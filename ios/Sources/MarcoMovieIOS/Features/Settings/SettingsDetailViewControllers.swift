@@ -708,7 +708,7 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
                 return c
             }
             let acc = embyAccounts[indexPath.row]
-            return makeSubtitleCell(title: acc.label.isEmpty ? "Emby" : acc.label, subtitle: "\(acc.baseUrl) · 点击测试连通性", accessory: .disclosureIndicator)
+            return makeSubtitleCell(title: acc.label.isEmpty ? "Emby" : acc.label, subtitle: "\(acc.baseUrl) · 点击进入浏览（左滑编辑/测速/移除）", accessory: .disclosureIndicator)
         }
         if otherAccounts.isEmpty {
             let c = makeValueCell(title: "未添加其他媒体库或 SMB 共享")
@@ -718,42 +718,23 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
         }
         let acc = otherAccounts[indexPath.row]
         let addr = acc.baseUrl.isEmpty ? (acc.host.isEmpty ? acc.path : "\(acc.host)/\(acc.shareName)") : acc.baseUrl
-        return makeSubtitleCell(title: "[\(acc.kind.displayName)] \(acc.label)", subtitle: "\(addr) · 点击测试连通性", accessory: .disclosureIndicator)
+        return makeSubtitleCell(title: "[\(acc.kind.displayName)] \(acc.label)", subtitle: "\(addr) · 点击进入浏览（左滑编辑/测速/移除）", accessory: .disclosureIndicator)
     }
 
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         if indexPath.section == 0 {
-            AddResourceLibraryViewController.presentSheet(from: self, store: store)
+            AddResourceLibraryViewController.presentSheet(from: self, store: store) { [weak self] in
+                self?.reloadAccounts()
+            }
         } else if indexPath.section == 1, indexPath.row < embyAccounts.count {
             let acc = embyAccounts[indexPath.row]
-            testConnection(site: CmsSite(
-                key: "emby_\(acc.key)",
-                name: acc.label,
-                type: 3,
-                api: "\(ExternalMediaLibraryDispatcher.embyPrefix)\(acc.key)",
-                isPrivate: acc.isPrivate
-            ))
+            let browser = store.makeBrowserViewController(for: .emby(acc))
+            navigationController?.pushViewController(browser, animated: true)
         } else if indexPath.section == 2, indexPath.row < otherAccounts.count {
             let acc = otherAccounts[indexPath.row]
-            let prefix: String
-            switch acc.kind {
-            case .emby: prefix = ExternalMediaLibraryDispatcher.embyPrefix
-            case .jellyfin: prefix = ExternalMediaLibraryDispatcher.jellyfinPrefix
-            case .plex: prefix = ExternalMediaLibraryDispatcher.plexPrefix
-            case .webdav: prefix = ExternalMediaLibraryDispatcher.webdavPrefix
-            case .alist: prefix = ExternalMediaLibraryDispatcher.alistPrefix
-            case .smb2: prefix = ExternalMediaLibraryDispatcher.smbPrefix
-            case .local: prefix = ExternalMediaLibraryDispatcher.localPrefix
-            case .personalCloud: prefix = ExternalMediaLibraryDispatcher.cloudPrefix
-            }
-            testConnection(site: CmsSite(
-                key: "\(acc.kind.rawValue)_\(acc.key)",
-                name: acc.label,
-                type: 3,
-                api: "\(prefix)\(acc.key)",
-                isPrivate: acc.isPrivate
-            ))
+            let browser = store.makeBrowserViewController(for: .mediaAccount(acc))
+            navigationController?.pushViewController(browser, animated: true)
         }
     }
 
@@ -761,15 +742,145 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
         (indexPath.section == 1 && !embyAccounts.isEmpty) || (indexPath.section == 2 && !otherAccounts.isEmpty)
     }
 
-    public override func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {
-        guard editingStyle == .delete else { return }
-        if indexPath.section == 1 && indexPath.row < embyAccounts.count {
-            let removed = embyAccounts.remove(at: indexPath.row)
-            store.storage.deleteEmbyAccount(key: removed.key)
-        } else if indexPath.section == 2 && indexPath.row < otherAccounts.count {
-            let removed = otherAccounts.remove(at: indexPath.row)
-            store.storage.deleteMediaLibraryAccount(kind: removed.kind, key: removed.key)
+    public override func tableView(
+        _ tableView: UITableView,
+        trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
+    ) -> UISwipeActionsConfiguration? {
+        if indexPath.section == 1, indexPath.row < embyAccounts.count {
+            let acc = embyAccounts[indexPath.row]
+            return makeSwipeActions(
+                onDelete: { [weak self] in self?.removeEmbyAccount(acc) },
+                onTest: { [weak self] in
+                    guard let self = self else { return }
+                    self.testConnection(site: self.store.makeMediaLibrarySite(forEmby: acc))
+                },
+                onEdit: { [weak self] in
+                    guard let self = self else { return }
+                    AddResourceLibraryViewController.presentEditSheet(from: self, store: self.store, emby: acc) { [weak self] in
+                        self?.reloadAccounts()
+                    }
+                }
+            )
         }
+        if indexPath.section == 2, indexPath.row < otherAccounts.count {
+            let acc = otherAccounts[indexPath.row]
+            return makeSwipeActions(
+                onDelete: { [weak self] in self?.removeMediaAccount(acc) },
+                onTest: { [weak self] in
+                    guard let self = self else { return }
+                    self.testConnection(site: self.store.makeMediaLibrarySite(forMediaAccount: acc))
+                },
+                onEdit: (acc.kind == .local || acc.kind == .personalCloud) ? nil : { [weak self] in
+                    guard let self = self else { return }
+                    AddResourceLibraryViewController.presentEditSheet(from: self, store: self.store, mediaAccount: acc) { [weak self] in
+                        self?.reloadAccounts()
+                    }
+                }
+            )
+        }
+        return nil
+    }
+
+    public override func tableView(
+        _ tableView: UITableView,
+        contextMenuConfigurationForRowAt indexPath: IndexPath,
+        point: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        if indexPath.section == 1, indexPath.row < embyAccounts.count {
+            let acc = embyAccounts[indexPath.row]
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                guard let self = self else { return nil }
+                return UIMenu(title: acc.label, children: [
+                    UIAction(title: "进入浏览", image: UIImage(systemName: "play.rectangle.on.rectangle")) { [weak self] _ in
+                        guard let self = self else { return }
+                        self.navigationController?.pushViewController(self.store.makeBrowserViewController(for: .emby(acc)), animated: true)
+                    },
+                    UIAction(title: "编辑参数", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
+                        guard let self = self else { return }
+                        AddResourceLibraryViewController.presentEditSheet(from: self, store: self.store, emby: acc) { [weak self] in
+                            self?.reloadAccounts()
+                        }
+                    },
+                    UIAction(title: "测试连通性", image: UIImage(systemName: "bolt.horizontal")) { [weak self] _ in
+                        guard let self = self else { return }
+                        self.testConnection(site: self.store.makeMediaLibrarySite(forEmby: acc))
+                    },
+                    UIAction(title: "移除", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                        self?.removeEmbyAccount(acc)
+                    },
+                ])
+            }
+        }
+        if indexPath.section == 2, indexPath.row < otherAccounts.count {
+            let acc = otherAccounts[indexPath.row]
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                guard let self = self else { return nil }
+                var actions: [UIAction] = [
+                    UIAction(title: "进入浏览", image: UIImage(systemName: "folder.fill")) { [weak self] _ in
+                        guard let self = self else { return }
+                        self.navigationController?.pushViewController(self.store.makeBrowserViewController(for: .mediaAccount(acc)), animated: true)
+                    },
+                ]
+                if acc.kind != .local && acc.kind != .personalCloud {
+                    actions.append(UIAction(title: "编辑参数", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
+                        guard let self = self else { return }
+                        AddResourceLibraryViewController.presentEditSheet(from: self, store: self.store, mediaAccount: acc) { [weak self] in
+                            self?.reloadAccounts()
+                        }
+                    })
+                }
+                actions.append(UIAction(title: "测试连通性", image: UIImage(systemName: "bolt.horizontal")) { [weak self] _ in
+                    guard let self = self else { return }
+                    self.testConnection(site: self.store.makeMediaLibrarySite(forMediaAccount: acc))
+                })
+                actions.append(UIAction(title: "移除", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                    self?.removeMediaAccount(acc)
+                })
+                return UIMenu(title: acc.label, children: actions)
+            }
+        }
+        return nil
+    }
+
+    private func makeSwipeActions(
+        onDelete: @escaping () -> Void,
+        onTest: @escaping () -> Void,
+        onEdit: (() -> Void)?
+    ) -> UISwipeActionsConfiguration {
+        var actions: [UIContextualAction] = []
+        let del = UIContextualAction(style: .destructive, title: "移除") { _, _, done in
+            onDelete()
+            done(true)
+        }
+        actions.append(del)
+        let test = UIContextualAction(style: .normal, title: "测速") { _, _, done in
+            onTest()
+            done(true)
+        }
+        test.backgroundColor = MarcoColors.accentTint
+        actions.append(test)
+        if let onEdit = onEdit {
+            let edit = UIContextualAction(style: .normal, title: "编辑") { _, _, done in
+                onEdit()
+                done(true)
+            }
+            edit.backgroundColor = .systemOrange
+            actions.append(edit)
+        }
+        let cfg = UISwipeActionsConfiguration(actions: actions)
+        cfg.performsFirstActionWithFullSwipe = false
+        return cfg
+    }
+
+    private func removeEmbyAccount(_ acc: EmbyAccount) {
+        store.storage.deleteEmbyAccount(key: acc.key)
+        store.reloadConfig()
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        reloadAccounts()
+    }
+
+    private func removeMediaAccount(_ acc: MediaLibraryAccount) {
+        store.storage.deleteMediaLibraryAccount(kind: acc.kind, key: acc.key)
         store.reloadConfig()
         NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
         reloadAccounts()
@@ -778,10 +889,12 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
     private func testConnection(site: CmsSite) {
         Task { [weak self] in
             guard let self = self else { return }
+            let started = Date()
             do {
                 let home = try await self.store.cmsClient.fetchHome(site: site, storage: self.store.storage)
+                let ms = max(1, Int(Date().timeIntervalSince(started) * 1000))
                 self.showMessage(
-                    title: "连接成功",
+                    title: "连接成功（\(ms) ms）",
                     message: "检测到 \(home.categories.count) 个分区，\(home.listing.videos.count) 项媒体条目。"
                 )
             } catch {

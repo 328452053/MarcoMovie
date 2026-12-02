@@ -3123,12 +3123,6 @@ public final class LibraryViewController: UIViewController,
     UITableViewDelegate,
     PHPickerViewControllerDelegate {
 
-    private enum MountedMediaLibraryEntry: Hashable {
-        case emby(EmbyAccount)
-        case mediaAccount(MediaLibraryAccount)
-        case netdisk(NetdiskProvider)
-    }
-
     private let store: AppStateStore
 
     private let inlineHeaderView = MarcoInlinePageHeaderView(title: "我的")
@@ -3377,14 +3371,7 @@ public final class LibraryViewController: UIViewController,
     }
 
     private func refreshMountedLibrariesSync() {
-        let isPriv = store.isPrivacySpaceUnlocked
-        var entries: [MountedMediaLibraryEntry] = []
-        entries.append(contentsOf: store.storage.embyAccounts(isPrivate: isPriv).map { .emby($0) })
-        entries.append(contentsOf: store.storage.mediaLibraryAccounts(isPrivate: isPriv).map { .mediaAccount($0) })
-        let loggedDriveKeys = Set(store.storage.loggedInNetdiskDrives().map { $0.lowercased() })
-        let loggedNetdisks = NetdiskProvider.defaultOrder.filter { loggedDriveKeys.contains($0.rawValue.lowercased()) }
-        entries.append(contentsOf: loggedNetdisks.map { .netdisk($0) })
-        mountedMediaEntries = entries
+        mountedMediaEntries = store.mountedMediaLibraries()
     }
 
     private func reloadAllData() {
@@ -3555,19 +3542,6 @@ public final class LibraryViewController: UIViewController,
 
     // MARK: - Media Library Routing & Swipe Actions
 
-    private static func mediaPrefix(for kind: MediaLibraryKind) -> String {
-        switch kind {
-        case .emby: return ExternalMediaLibraryDispatcher.embyPrefix
-        case .jellyfin: return ExternalMediaLibraryDispatcher.jellyfinPrefix
-        case .plex: return ExternalMediaLibraryDispatcher.plexPrefix
-        case .webdav: return ExternalMediaLibraryDispatcher.webdavPrefix
-        case .alist: return ExternalMediaLibraryDispatcher.alistPrefix
-        case .smb2: return ExternalMediaLibraryDispatcher.smbPrefix
-        case .local: return ExternalMediaLibraryDispatcher.localPrefix
-        case .personalCloud: return ExternalMediaLibraryDispatcher.cloudPrefix
-        }
-    }
-
     private static func displayHost(from rawUrl: String) -> String {
         let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
@@ -3581,43 +3555,7 @@ public final class LibraryViewController: UIViewController,
     }
 
     private func makeBrowserViewController(for entry: MountedMediaLibraryEntry) -> UIViewController {
-        switch entry {
-        case .emby(let acc):
-            let name = acc.label.isEmpty ? "Emby" : acc.label
-            let site = CmsSite(
-                key: "emby_\(acc.key)",
-                name: name,
-                type: 3,
-                api: "\(ExternalMediaLibraryDispatcher.embyPrefix)\(acc.key)",
-                isPrivate: acc.isPrivate
-            )
-            return NetdiskAndMediaBrowserViewController(
-                mode: .mediaLibrary(site: site, categoryId: "", title: name)
-            )
-
-        case .mediaAccount(let acc):
-            let name = acc.label.isEmpty ? acc.kind.displayName : acc.label
-            let site = CmsSite(
-                key: "\(acc.kind.rawValue)_\(acc.key)",
-                name: name,
-                type: 3,
-                api: "\(Self.mediaPrefix(for: acc.kind))\(acc.key)",
-                isPrivate: acc.isPrivate
-            )
-            return NetdiskAndMediaBrowserViewController(
-                mode: .mediaLibrary(site: site, categoryId: "", title: name)
-            )
-
-        case .netdisk(let provider):
-            return NetdiskAndMediaBrowserViewController(
-                mode: .personalNetdisk(
-                    provider: provider,
-                    folderId: provider.rootFolderId,
-                    driveId: nil,
-                    title: provider.displayName
-                )
-            )
-        }
+        store.makeBrowserViewController(for: entry)
     }
 
     private func openRecentWatch(_ hist: WatchHistoryItem, sourceView: UIView?) {

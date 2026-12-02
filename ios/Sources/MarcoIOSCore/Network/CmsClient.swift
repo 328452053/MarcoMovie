@@ -3890,13 +3890,69 @@ public final class CmsClient: @unchecked Sendable {
     ) async throws -> ResolvedPlayback {
         let site = await materializeEffectiveSite(rawSite, storage: storage)
         if site.isExternalMediaLibrary || episode.isExternalLibraryUrl, let storage = storage {
+            // Direct SMB2 Blu-ray / DVD ISO streaming without double loopback HTTP proxying.
+            let lowerEpUrl = episode.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lowerEpUrl.hasPrefix("mmsmb://play?"),
+               let comps = URLComponents(string: episode.url),
+               let key = comps.queryItems?.first(where: { $0.name == "key" })?.value,
+               let relPath = comps.queryItems?.first(where: { $0.name == "path" })?.value,
+               (BlurayIsoLease.isIsoTarget(relPath) || BlurayIsoLease.isIsoTarget(episode.name)),
+               let acc = storage.mediaLibraryAccounts().first(where: { $0.kind == .smb2 && $0.key == key })
+            {
+                let parsed = Smb2Client.parseAddress(
+                    acc.host.isEmpty ? acc.baseUrl : acc.host,
+                    shareName: acc.shareName,
+                    port: acc.port,
+                    username: acc.username,
+                    domain: acc.domain
+                )
+                let password = storage.mediaLibrarySecret(for: acc)
+                let reader = SmbIsoRangeReader(
+                    host: parsed.host,
+                    port: parsed.port,
+                    share: parsed.share,
+                    username: parsed.username,
+                    password: password,
+                    domain: parsed.domain,
+                    relativePath: relPath
+                )
+                let lease = try await openAndRetainIsoLease(reader: reader)
+                return ResolvedPlayback(
+                    originalUrl: episode.url,
+                    playableUrl: lease.url,
+                    headers: [:],
+                    isProxied: true,
+                    kernelLabel: lease.playlistInfo.isDvdVob ? "SMB DVD 原盘 ISO" : "SMB 蓝光原盘 ISO",
+                    resolutionBadge: "ISO 原盘",
+                    subtitleUrls: episode.subtitleUrls,
+                    externalSubtitles: episode.externalSubtitles,
+                    containerHint: "iso"
+                )
+            }
+
             let resolvedEp = try await ExternalMediaLibraryDispatcher.resolve(
                 site: site,
                 episode: episode,
                 storage: storage,
-                session: session
+                session: session,
+                rangeProxy: rangeProxy,
+                headerProxy: headerProxy
             )
-            let allowInvalidCert = Self.resolveExternalAllowInvalidCert(site: site, episodeUrl: episode.url, storage: storage)
+            let fallbackAllowInvalidCert = Self.resolveExternalAllowInvalidCert(site: site, episodeUrl: episode.url, storage: storage)
+            // Respect third-party STRM isolation: if Emby resolved to an external host and explicitly set allowInvalidCert=false,
+            // only apply account allowInvalidCert when target is same-origin or non-STRM.
+            let isThirdPartyStrm: Bool = {
+                guard let embyMeta = resolvedEp.embyPlaybackSession,
+                      let baseU = URL(string: embyMeta.baseUrl),
+                      let targetU = URL(string: resolvedEp.url)
+                else { return false }
+                return baseU.host?.lowercased() != targetU.host?.lowercased()
+            }()
+            let allowInvalidCert = isThirdPartyStrm ? resolvedEp.allowInvalidCert : (resolvedEp.allowInvalidCert || fallbackAllowInvalidCert)
+            let mergedSubUrls = resolvedEp.subtitleUrls.isEmpty ? episode.subtitleUrls : resolvedEp.subtitleUrls
+            let mergedExtSubs = resolvedEp.externalSubtitles.isEmpty ? episode.externalSubtitles : resolvedEp.externalSubtitles
+            let containerHint = resolvedEp.containerHint.isEmpty ? episode.containerHint : resolvedEp.containerHint
+            let audioCodecHint = resolvedEp.audioCodecHint.isEmpty ? episode.audioCodecHint : resolvedEp.audioCodecHint
             return try await finalizePlayableUrl(
                 urlStr: resolvedEp.url,
                 headers: resolvedEp.headers,
@@ -3905,7 +3961,12 @@ public final class CmsClient: @unchecked Sendable {
                 storage: storage,
                 headerProxy: headerProxy,
                 rangeProxy: rangeProxy,
-                allowInvalidCert: allowInvalidCert
+                allowInvalidCert: allowInvalidCert,
+                subtitleUrls: mergedSubUrls,
+                externalSubtitles: mergedExtSubs,
+                containerHint: containerHint,
+                audioCodecHint: audioCodecHint,
+                embyPlaybackSession: resolvedEp.embyPlaybackSession
             )
         }
 
@@ -4207,8 +4268,12 @@ public final class CmsClient: @unchecked Sendable {
         url: URL,
         headers: [String: String],
         stripHlsAds: Bool,
-        isLive: Bool = false
+        isLive: Bool = false,
+        allowInvalidCert: Bool = false
     ) -> Bool {
+        if allowInvalidCert && url.scheme?.lowercased() == "https" {
+            return true
+        }
         let ext = url.pathExtension.lowercased()
         let lowerPath = url.path.lowercased()
         let lowerQuery = (url.query ?? "").lowercased()
@@ -4259,6 +4324,15 @@ public final class CmsClient: @unchecked Sendable {
             }
         }
 
+        let hasBasicAuth = headers.contains { key, value in
+            let lowerKey = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let cleanVal = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return lowerKey == "authorization" && cleanVal.lowercased().hasPrefix("basic ")
+        }
+        if hasBasicAuth {
+            return true
+        }
+
         let hasSensitiveHeader = headers.contains { key, value in
             let lowerKey = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let cleanVal = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4283,7 +4357,12 @@ public final class CmsClient: @unchecked Sendable {
         headerProxy: LocalHeaderProxyServer?,
         rangeProxy: NetdiskRangeProxyServer?,
         allowInvalidCert: Bool = false,
-        preloadedAdHosts: [String]? = nil
+        preloadedAdHosts: [String]? = nil,
+        subtitleUrls: [String] = [],
+        externalSubtitles: [ExternalSubtitleTrack] = [],
+        containerHint: String = "",
+        audioCodecHint: String = "",
+        embyPlaybackSession: EmbyPlaybackSessionMetadata? = nil
     ) async throws -> ResolvedPlayback {
         let trimmed = urlStr.trimmingCharacters(in: .whitespacesAndNewlines)
         let isIso = BlurayIsoLease.isIsoTarget(trimmed) || BlurayIsoLease.isIsoTarget(episodeName)
@@ -4301,7 +4380,10 @@ public final class CmsClient: @unchecked Sendable {
                     headers: [:],
                     isProxied: true,
                     kernelLabel: lease.playlistInfo.isDvdVob ? "DVD 原盘 ISO 代理" : "蓝光原盘 ISO 代理",
-                    resolutionBadge: "ISO 原盘"
+                    resolutionBadge: "ISO 原盘",
+                    subtitleUrls: subtitleUrls,
+                    externalSubtitles: externalSubtitles,
+                    containerHint: "iso"
                 )
             }
             return ResolvedPlayback(
@@ -4310,7 +4392,11 @@ public final class CmsClient: @unchecked Sendable {
                 headers: [:],
                 isProxied: false,
                 kernelLabel: "本地离线直放",
-                resolutionBadge: NetdiskShareResolver.inferResolutionBadge(from: trimmed, fallbackQuality: "auto")
+                resolutionBadge: NetdiskShareResolver.inferResolutionBadge(from: trimmed, fallbackQuality: "auto"),
+                subtitleUrls: subtitleUrls,
+                externalSubtitles: externalSubtitles,
+                containerHint: containerHint.isEmpty ? localUrl.pathExtension.lowercased() : containerHint,
+                audioCodecHint: audioCodecHint
             )
         }
 
@@ -4335,7 +4421,13 @@ public final class CmsClient: @unchecked Sendable {
                 headers: [:],
                 isProxied: true,
                 kernelLabel: lease.playlistInfo.isDvdVob ? "DVD 原盘 ISO 代理" : "蓝光原盘 ISO 代理",
-                resolutionBadge: "ISO 原盘"
+                resolutionBadge: "ISO 原盘",
+                allowInvalidCert: allowInvalidCert,
+                subtitleUrls: subtitleUrls,
+                externalSubtitles: externalSubtitles,
+                containerHint: "iso",
+                audioCodecHint: audioCodecHint,
+                embyPlaybackSession: embyPlaybackSession
             )
         }
 
@@ -4344,7 +4436,8 @@ public final class CmsClient: @unchecked Sendable {
             url: finalUrl,
             headers: headers,
             stripHlsAds: prefs.hlsAdStripEnabled,
-            isLive: false
+            isLive: false,
+            allowInvalidCert: allowInvalidCert
         )
         if needsProxy, let proxy = headerProxy, (scheme == "http" || scheme == "https") {
             let (sessionId, proxiedUrl) = try await proxy.registerStreamWithId(
@@ -4352,16 +4445,23 @@ public final class CmsClient: @unchecked Sendable {
                 headers: headers,
                 isLive: false,
                 stripHlsAds: prefs.hlsAdStripEnabled,
-                adHosts: preloadedAdHosts ?? (storage?.mergedConfig().ads ?? [])
+                adHosts: preloadedAdHosts ?? (storage?.mergedConfig().ads ?? []),
+                allowInvalidCert: allowInvalidCert
             )
             return ResolvedPlayback(
                 originalUrl: finalUrl.absoluteString,
                 playableUrl: proxiedUrl,
                 headers: headers,
                 isProxied: true,
-                kernelLabel: "本地代理硬解",
+                kernelLabel: allowInvalidCert ? "本地代理硬解 (自签名)" : "本地代理硬解",
                 resolutionBadge: NetdiskShareResolver.inferResolutionBadge(from: finalUrl.absoluteString, fallbackQuality: "auto"),
-                headerProxySessionId: sessionId
+                headerProxySessionId: sessionId,
+                allowInvalidCert: allowInvalidCert,
+                subtitleUrls: subtitleUrls,
+                externalSubtitles: externalSubtitles,
+                containerHint: containerHint.isEmpty ? finalUrl.pathExtension.lowercased() : containerHint,
+                audioCodecHint: audioCodecHint,
+                embyPlaybackSession: embyPlaybackSession
             )
         }
 
@@ -4371,7 +4471,13 @@ public final class CmsClient: @unchecked Sendable {
             headers: headers,
             isProxied: false,
             kernelLabel: "AVPlayer 硬解",
-            resolutionBadge: NetdiskShareResolver.inferResolutionBadge(from: finalUrl.absoluteString, fallbackQuality: "auto")
+            resolutionBadge: NetdiskShareResolver.inferResolutionBadge(from: finalUrl.absoluteString, fallbackQuality: "auto"),
+            allowInvalidCert: allowInvalidCert,
+            subtitleUrls: subtitleUrls,
+            externalSubtitles: externalSubtitles,
+            containerHint: containerHint.isEmpty ? finalUrl.pathExtension.lowercased() : containerHint,
+            audioCodecHint: audioCodecHint,
+            embyPlaybackSession: embyPlaybackSession
         )
     }
 

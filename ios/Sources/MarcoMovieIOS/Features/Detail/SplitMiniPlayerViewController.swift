@@ -1522,7 +1522,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
                     probeResult = await StreamFirstPacketProbeResult.probeHead(
                         url: probeUrl,
                         headers: resolvedHeaders,
-                        timeoutMs: 200
+                        timeoutMs: 200,
+                        allowInvalidCert: resolved.allowInvalidCert
                     )
                 } else {
                     probeResult = nil
@@ -1536,14 +1537,19 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 let epDescriptor = episode.originalFileName.isEmpty
                     ? episode.name
                     : "\(episode.name) \(episode.originalFileName)"
+                let mergedSubUrls = resolved.subtitleUrls.isEmpty ? episode.subtitleUrls : resolved.subtitleUrls
                 let streamProfile = StreamFeatureProfile(
                     url: originalUrlStr,
                     episodeName: epDescriptor,
                     lineName: line.name,
                     videoTitle: targetVideo.title,
                     videoRemarks: targetVideo.remarks,
-                    subtitleUrl: episode.subtitleUrls.first ?? "",
-                    isLive: liveMode
+                    subtitleUrl: mergedSubUrls.first ?? "",
+                    subtitleUrls: mergedSubUrls,
+                    isLive: liveMode,
+                    allowInvalidCert: resolved.allowInvalidCert,
+                    containerHint: resolved.containerHint.isEmpty ? episode.containerHint : resolved.containerHint,
+                    audioCodecHint: resolved.audioCodecHint.isEmpty ? episode.audioCodecHint : resolved.audioCodecHint
                 )
                 let decision = StreamQualityAutoRouter.route(
                     stream: streamProfile,
@@ -1573,7 +1579,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
                         headers: resolvedHeaders,
                         isLive: liveMode,
                         stripHlsAds: prefs.hlsAdStripEnabled,
-                        adHosts: adHosts
+                        adHosts: adHosts,
+                        allowInvalidCert: resolved.allowInvalidCert
                     ) {
                         headerProxySid = wrapped.sessionId
                         newlyOwnedHeaderSid = wrapped.sessionId
@@ -1637,6 +1644,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
                     session.loadedStreamKey = streamKey
                     session.isStreamLoaded = true
                     session.fallbackEscalator = SilentFallbackEscalator(initialTier: decision.effectiveExecutionTier)
+                    session.configureEmbyReporter(
+                        for: resolved.embyPlaybackSession,
+                        startPositionMs: startPositionMs
+                    )
                     session.currentContext = CinemaPlayerLaunchContext(
                         video: targetVideo,
                         site: targetSite,
@@ -1772,12 +1783,14 @@ public final class SplitMiniPlayerViewController: UIViewController,
             session.mpvMetalView.setAnime4kEnabled(prefs.anime4kLightweight)
             session.mpvMetalView.setVolume(isMiniMuted ? 0.0 : 1.0)
             session.mpvMetalView.applyDecoderTier(tier)
+            let extSubs = session.currentResolvedPlayback?.externalSubtitles ?? []
             session.mpvMetalView.open(
                 url: url,
                 headers: headers,
                 startPositionMs: startPositionMs,
                 isLive: isLive,
-                adaptivePlan: plan
+                adaptivePlan: plan,
+                externalSubtitles: extSubs
             )
         }
 
@@ -3888,6 +3901,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         sharedPlaybackSession.currentPositionMs = positionMs
         if durationMs > 0 { sharedPlaybackSession.currentDurationMs = durationMs }
         sharedPlaybackSession.currentBufferedMs = bufferedMs
+        sharedPlaybackSession.reportEmbyProgress(positionMs: positionMs, isPaused: !isMiniPlaying)
         if positionMs > 0 && miniStagePosterView.alpha > 0.01 {
             UIView.animate(withDuration: 0.22) {
                 self.miniStagePosterView.alpha = 0.0
@@ -3912,9 +3926,18 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onPlaybackStateChanged state: MarcoAvPlayerState) {
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .avplayer else { return }
+        let wasPlaying = isMiniPlaying
         isMiniPlaying = state.isPlaying
         sharedPlaybackSession.isPlaying = state.isPlaying
         sharedPlaybackSession.isBuffering = state.isBuffering
+        if wasPlaying != state.isPlaying {
+            sharedPlaybackSession.reportEmbyProgress(
+                positionMs: sharedPlaybackSession.currentPositionMs,
+                isPaused: !state.isPlaying,
+                eventName: state.isPlaying ? "Unpause" : "Pause",
+                force: true
+            )
+        }
         if state.videoSize.width > 1 && state.videoSize.height > 1 {
             sharedPlaybackSession.naturalVideoSize = state.videoSize
         }
@@ -3964,6 +3987,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         isMiniPlaying = false
         sharedPlaybackSession.isPlaying = false
         sharedPlaybackSession.isBuffering = false
+        sharedPlaybackSession.stopEmbyReporter(positionMs: sharedPlaybackSession.currentDurationMs > 0 ? sharedPlaybackSession.currentDurationMs : sharedPlaybackSession.currentPositionMs)
         updateMiniStatusForActiveTier()
         refreshMiniPlayerOverlayUI()
     }
@@ -3985,6 +4009,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         sharedPlaybackSession.currentPositionMs = positionMs
         if durationMs > 0 { sharedPlaybackSession.currentDurationMs = durationMs }
         sharedPlaybackSession.currentBufferedMs = bufferedMs
+        sharedPlaybackSession.reportEmbyProgress(positionMs: positionMs, isPaused: !isMiniPlaying)
         if positionMs > 0 && miniStagePosterView.alpha > 0.01 {
             UIView.animate(withDuration: 0.22) {
                 self.miniStagePosterView.alpha = 0.0
@@ -4014,9 +4039,18 @@ public final class SplitMiniPlayerViewController: UIViewController,
         rate: Float
     ) {
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }
+        let wasPlaying = isMiniPlaying
         isMiniPlaying = isPlaying
         sharedPlaybackSession.isPlaying = isPlaying
         sharedPlaybackSession.isBuffering = isBuffering
+        if wasPlaying != isPlaying {
+            sharedPlaybackSession.reportEmbyProgress(
+                positionMs: sharedPlaybackSession.currentPositionMs,
+                isPaused: !isPlaying,
+                eventName: isPlaying ? "Unpause" : "Pause",
+                force: true
+            )
+        }
         if isPlaying && miniStagePosterView.alpha > 0.01 {
             UIView.animate(withDuration: 0.22) {
                 self.miniStagePosterView.alpha = 0.0

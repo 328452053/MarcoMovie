@@ -386,6 +386,7 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        navigationController?.setNavigationBarHidden(false, animated: animated)
         rebuildBreadcrumbs()
     }
 
@@ -398,6 +399,14 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
 
     // MARK: - Nav Bar & Chrome
 
+    private var isAListMediaLibrary: Bool {
+        mediaLibrarySite?.api.hasPrefix(ExternalMediaLibraryDispatcher.alistPrefix) == true
+    }
+
+    private var supportsServerSearch: Bool {
+        isPosterMediaServer || isAListMediaLibrary
+    }
+
     private func rebuildNavBarItems() {
         let layoutIcon = isGridLayout ? "list.bullet" : "square.grid.2x2"
         let toggleItem = UIBarButtonItem(
@@ -408,7 +417,39 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
         )
         toggleItem.accessibilityLabel = isGridLayout ? "切换为列表视图" : "切换为海报网格"
         let spinnerItem = UIBarButtonItem(customView: spinner)
-        navigationItem.rightBarButtonItems = [toggleItem, spinnerItem]
+
+        var rightItems: [UIBarButtonItem] = [toggleItem]
+        if case .personalNetdisk = mode {
+            let mountItem = UIBarButtonItem(
+                image: MarcoSymbols.image("folder.badge.plus", pointSize: 16, weight: .medium),
+                style: .plain,
+                target: self,
+                action: #selector(mountCurrentNetdiskFolderTapped)
+            )
+            mountItem.accessibilityLabel = "挂载当前文件夹到资源库"
+            mountItem.accessibilityIdentifier = "marco.media_browser.mount_folder_button"
+            rightItems.append(mountItem)
+        }
+        rightItems.append(spinnerItem)
+        navigationItem.rightBarButtonItems = rightItems
+    }
+
+    @objc private func mountCurrentNetdiskFolderTapped() {
+        guard case .personalNetdisk(let provider, let folderId, _, let title) = mode else { return }
+        MarcoHaptics.success()
+        let mounted = AppStateStore.shared.mountNetdiskFolderToLibrary(
+            provider: provider,
+            folderId: folderId,
+            driveId: activeDriveId,
+            label: title
+        )
+        let alert = UIAlertController(
+            title: "已挂载到资源库",
+            message: "「\(mounted.label)」已加入我的资源库，可在首页与我的页一键直达。",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "好的", style: .default))
+        present(alert, animated: true)
     }
 
     @objc private func toggleLayoutTapped() {
@@ -733,12 +774,16 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
         let q = filterQuery.lowercased()
         switch mode {
         case .personalNetdisk:
-            let base = q.isEmpty ? cloudFiles : cloudFiles.filter { $0.name.lowercased().contains(q) }
+            let mediaOnly = cloudFiles.filter { $0.isDir || ExternalMediaLibraryDispatcher.isVideoFileName($0.name) }
+            let base = q.isEmpty ? mediaOnly : mediaOnly.filter { $0.name.lowercased().contains(q) }
             return base.map { .cloudFile($0) }
         case .mediaLibrary:
+            if supportsServerSearch && !q.isEmpty && isServerSearchActive {
+                return serverSearchVideos.map { .mediaVideo($0) }
+            }
             if isPosterMediaServer {
                 if !q.isEmpty {
-                    let pool = isServerSearchActive ? serverSearchVideos : libraryVideos.filter {
+                    let pool = libraryVideos.filter {
                         $0.title.lowercased().contains(q) || $0.remarks.lowercased().contains(q)
                     }
                     return pool.map { .mediaVideo($0) }
@@ -822,7 +867,9 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
                             self.activePaginationCategoryId = self.selectedServerCategoryId
                             self.rebuildServerCategoryChips()
                         } else {
-                            self.libraryCategories = home.categories
+                            // Directory libraries (WebDAV/AList/SMB/Local/Cloud) already render root directory items directly;
+                            // omit the single synthetic "根目录" category row to prevent duplicate root listing.
+                            self.libraryCategories = home.categories.count > 1 ? home.categories : []
                             self.activePaginationCategoryId = home.categories.first?.id
                         }
                         self.libraryVideos = home.listing.videos
@@ -924,7 +971,7 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
     }
 
     private func triggerServerSearch(keyword: String, immediate: Bool) {
-        guard isPosterMediaServer, case .mediaLibrary(let site, _, _) = mode else { return }
+        guard supportsServerSearch, case .mediaLibrary(let site, _, _) = mode else { return }
         serverSearchTask?.cancel()
 
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -997,7 +1044,7 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
 
     public func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
         filterQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if isPosterMediaServer {
+        if supportsServerSearch {
             if filterQuery.isEmpty {
                 serverSearchTask?.cancel()
                 isServerSearchActive = false
@@ -1015,7 +1062,7 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
 
     public func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
         searchBar.resignFirstResponder()
-        if isPosterMediaServer && !filterQuery.isEmpty {
+        if supportsServerSearch && !filterQuery.isEmpty {
             triggerServerSearch(keyword: filterQuery, immediate: true)
         }
     }
@@ -1123,36 +1170,45 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
                 )
                 navigationController?.pushViewController(next, animated: true)
             } else {
-                spinner.startAnimating()
-                Task { [weak self] in
-                    guard let self = self else { return }
-                    defer { self.spinner.stopAnimating() }
-                    do {
-                        let resolved = try await store.personalNetdiskLibrary.resolveFile(
-                            file,
-                            rangeProxy: store.rangeProxy,
-                            headerProxy: store.headerProxy
-                        )
-                        let ep = CmsEpisode(name: file.name, url: resolved.playableUrl.absoluteString, headers: resolved.headers)
-                        let line = CmsLine(name: "\(provider.displayName) · \(resolved.resolutionBadge)", episodes: [ep])
-                        let video = CmsVideo(
-                            id: file.id,
-                            title: ExternalMediaLibraryDispatcher.cleanMediaTitle(file.name),
-                            poster: file.thumbnail,
-                            lines: [line]
-                        )
-                        let site = AppStateStore.makeSyntheticPlaybackSite(
-                            key: "cloud_\(provider.rawValue)",
-                            name: provider.displayName,
-                            isPrivate: store.isPrivacySpaceUnlocked
-                        )
-                        store.presentPlayer(from: self, video: video, site: site, lines: [line])
-                    } catch {
-                        let alert = UIAlertController(title: "解析失败", message: error.localizedDescription, preferredStyle: .alert)
-                        alert.addAction(UIAlertAction(title: "好的", style: .default))
-                        self.present(alert, animated: true)
-                    }
+                // Group sibling video files in the same netdisk folder into natural episode order.
+                let siblingVideos = cloudFiles
+                    .filter { !$0.isDir && ExternalMediaLibraryDispatcher.isVideoFileName($0.name) }
+                    .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                let targetIndex = siblingVideos.firstIndex(where: { $0.id == file.id }) ?? 0
+                let episodes: [CmsEpisode] = (siblingVideos.isEmpty ? [file] : siblingVideos).map { item in
+                    let effectiveDrive = item.driveId.isEmpty ? activeDriveId : item.driveId
+                    let qUrl = "mmcloudlib://\(provider.rawValue)/\(item.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? item.id)?name=\(item.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? item.name)&driveId=\(effectiveDrive)&path=\(item.path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? item.path)&pickCode=\(item.pickCode)"
+                    return CmsEpisode(
+                        name: ExternalMediaLibraryDispatcher.cleanMediaTitle(item.name),
+                        url: qUrl,
+                        originalFileName: item.name,
+                        directoryPath: item.path,
+                        containerHint: (item.name as NSString).pathExtension.lowercased()
+                    )
                 }
+                let line = CmsLine(name: "\(provider.displayName)原画", episodes: episodes)
+                let video = CmsVideo(
+                    id: file.id,
+                    title: ExternalMediaLibraryDispatcher.cleanMediaTitle(file.name),
+                    poster: file.thumbnail,
+                    remarks: formatBytes(file.size),
+                    lines: [line]
+                )
+                let site = CmsSite(
+                    key: "cloud_\(provider.rawValue)",
+                    name: provider.displayName,
+                    type: 3,
+                    api: "\(ExternalMediaLibraryDispatcher.cloudPrefix)\(provider.rawValue)",
+                    isPrivate: store.isPrivacySpaceUnlocked
+                )
+                store.presentPlayer(
+                    from: self,
+                    video: video,
+                    site: site,
+                    lines: [line],
+                    initialLineIndex: 0,
+                    initialEpisodeIndex: targetIndex
+                )
             }
 
         case .mediaCategory(let cat):

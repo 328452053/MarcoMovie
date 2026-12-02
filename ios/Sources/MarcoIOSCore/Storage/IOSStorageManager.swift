@@ -3741,8 +3741,6 @@ public final class IOSStorageManager: @unchecked Sendable {
         defer { lock.unlock() }
         if let idx = embyAccountsCache.firstIndex(where: { $0.key == account.key && $0.isPrivate == account.isPrivate }) {
             embyAccountsCache[idx] = account
-        } else if let idx = embyAccountsCache.firstIndex(where: { $0.key == account.key }) {
-            embyAccountsCache[idx] = account
         } else {
             embyAccountsCache.append(account)
         }
@@ -3794,8 +3792,6 @@ public final class IOSStorageManager: @unchecked Sendable {
             $0.kind == account.kind && $0.key == account.key && $0.isPrivate == account.isPrivate
         }) {
             mediaLibraryAccountsCache[idx] = account
-        } else if let idx = mediaLibraryAccountsCache.firstIndex(where: { $0.kind == account.kind && $0.key == account.key }) {
-            mediaLibraryAccountsCache[idx] = account
         } else {
             mediaLibraryAccountsCache.append(account)
         }
@@ -3818,6 +3814,8 @@ public final class IOSStorageManager: @unchecked Sendable {
                 try? deleteCachedKeychain(forAccount: Self.webDavPasswordKeychainAccount(forAccountId: acc.key))
             } else if acc.kind == .smb2 {
                 try? deleteCachedKeychain(forAccount: Self.smbPasswordKeychainAccount(forAccountId: acc.key))
+            } else if acc.kind == .alist {
+                try? deleteCachedKeychain(forAccount: Self.alistPasswordKeychainAccount(forAccountId: acc.key))
             }
         }
         syncMetadataTrackersLocked()
@@ -3846,6 +3844,37 @@ public final class IOSStorageManager: @unchecked Sendable {
 
     public static func smbPasswordKeychainAccount(forAccountId accountId: String) -> String {
         "media_smb_pass_\(accountId)"
+    }
+
+    public static func alistPasswordKeychainAccount(forAccountId accountId: String) -> String {
+        "media_alist_pass_\(accountId)"
+    }
+
+    public func embyDeviceId() -> String {
+        persistedMediaDeviceId(key: "emby_device_id", prefix: "marco-ios-")
+    }
+
+    public func plexClientIdentifier() -> String {
+        persistedMediaDeviceId(key: "plex_client_id", prefix: "marco-plex-")
+    }
+
+    private func persistedMediaDeviceId(key: String, prefix: String) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        let url = file("media_device_ids.json")
+        var map: [String: String] = [:]
+        if let data = try? Data(contentsOf: url),
+           let decoded = try? JSONDecoder().decode([String: String].self, from: data)
+        {
+            map = decoded
+        }
+        if let existing = map[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
+            return existing
+        }
+        let generated = prefix + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        map[key] = generated
+        writeCodableAtomically(map, to: url)
+        return generated
     }
 
     public func mediaWebDavPassword(forAccountId accountId: String) -> String? {
@@ -3890,6 +3919,23 @@ public final class IOSStorageManager: @unchecked Sendable {
         }
     }
 
+    public func mediaAListPassword(forAccountId accountId: String) -> String? {
+        let key = Self.alistPasswordKeychainAccount(forAccountId: accountId)
+        if let str = cachedKeychainString(forAccount: key), !str.isEmpty {
+            return str
+        }
+        return nil
+    }
+
+    public func setMediaAListPassword(_ password: String?, forAccountId accountId: String) throws {
+        let key = Self.alistPasswordKeychainAccount(forAccountId: accountId)
+        if let pass = password, !pass.isEmpty {
+            try setCachedKeychainString(pass, forAccount: key)
+        } else {
+            try deleteCachedKeychain(forAccount: key)
+        }
+    }
+
     public func mediaLibrarySecret(for account: MediaLibraryAccount) -> String {
         switch account.kind {
         case .webdav:
@@ -3921,6 +3967,153 @@ public final class IOSStorageManager: @unchecked Sendable {
         } else {
             try setCachedKeychainString(secret, forAccount: account.secretKeychainKey)
         }
+    }
+
+    // MARK: - Security-Scoped Bookmarks & Local Imported Media Files
+
+    public func createSecurityScopedBookmarkBase64(for url: URL) -> String {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessing {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        if let data = try? url.bookmarkData(
+            options: .minimalBookmark,
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ) {
+            return data.base64EncodedString()
+        }
+        if let data = try? url.bookmarkData(
+            options: [],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ) {
+            return data.base64EncodedString()
+        }
+        return ""
+    }
+
+    public func resolveSecurityScopedBookmark(base64: String) -> (url: URL, isStale: Bool, refreshedBase64: String?, stopAccess: () -> Void)? {
+        let trimmed = base64.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let data = Data(base64Encoded: trimmed) else { return nil }
+        var isStale = false
+        guard let url = try? URL(
+            resolvingBookmarkData: data,
+            options: [],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) else {
+            return nil
+        }
+        let accessed = url.startAccessingSecurityScopedResource()
+        var refreshed: String?
+        if isStale,
+           let nextData = try? url.bookmarkData(
+               options: .minimalBookmark,
+               includingResourceValuesForKeys: nil,
+               relativeTo: nil
+           )
+        {
+            refreshed = nextData.base64EncodedString()
+        }
+        return (url, isStale, refreshed, {
+            if accessed {
+                url.stopAccessingSecurityScopedResource()
+            }
+        })
+    }
+
+    public func resolveLocalAccountUrl(_ account: MediaLibraryAccount) -> (url: URL, stopAccess: () -> Void)? {
+        if let b64 = account.extra["bookmarkBase64"],
+           let resolved = resolveSecurityScopedBookmark(base64: b64)
+        {
+            if resolved.isStale, let refreshed = resolved.refreshedBase64, !refreshed.isEmpty {
+                var updated = account
+                updated.extra["bookmarkBase64"] = refreshed
+                updated.path = resolved.url.path
+                updated.updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
+                upsertMediaLibraryAccount(updated)
+            }
+            return (resolved.url, resolved.stopAccess)
+        }
+        let cleanPath = account.path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPath.isEmpty else { return nil }
+        let fallbackUrl = URL(fileURLWithPath: cleanPath)
+        let accessed = fallbackUrl.startAccessingSecurityScopedResource()
+        return (fallbackUrl, {
+            if accessed {
+                fallbackUrl.stopAccessingSecurityScopedResource()
+            }
+        })
+    }
+
+    public func localImportedFiles(for account: MediaLibraryAccount) -> [LocalImportedMediaFile] {
+        guard let json = account.extra["filesJson"],
+              let data = json.data(using: .utf8),
+              let items = try? JSONDecoder().decode([LocalImportedMediaFile].self, from: data)
+        else {
+            return []
+        }
+        return items
+    }
+
+    @discardableResult
+    public func upsertLocalImportedFiles(
+        _ urls: [URL],
+        accountKey: String = "local_imported_videos",
+        label: String = "本机影视库",
+        isPrivate: Bool? = nil
+    ) -> MediaLibraryAccount {
+        let targetPrivate = isPrivate ?? isPrivateSpaceActive
+        let existing = mediaLibraryAccounts(isPrivate: targetPrivate).first {
+            $0.kind == .local && $0.key == accountKey
+        }
+        var files = existing.map { localImportedFiles(for: $0) } ?? []
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        for url in urls {
+            let accessing = url.startAccessingSecurityScopedResource()
+            let bookmarkB64 = createSecurityScopedBookmarkBase64(for: url)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+            let fileSize = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            if accessing {
+                url.stopAccessingSecurityScopedResource()
+            }
+            let fileName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !fileName.isEmpty else { continue }
+            let entry = LocalImportedMediaFile(
+                id: "\(url.path)|\(fileName)",
+                name: fileName,
+                path: url.path,
+                bookmarkBase64: bookmarkB64,
+                sizeBytes: fileSize,
+                addedAt: now
+            )
+            if let idx = files.firstIndex(where: { $0.path == entry.path || $0.id == entry.id }) {
+                files[idx] = entry
+            } else {
+                files.append(entry)
+            }
+        }
+        var extra = existing?.extra ?? [:]
+        extra["mode"] = "files"
+        if let encoded = try? JSONEncoder().encode(files),
+           let jsonStr = String(data: encoded, encoding: .utf8)
+        {
+            extra["filesJson"] = jsonStr
+        }
+        let account = MediaLibraryAccount(
+            kind: .local,
+            key: accountKey,
+            label: existing?.label.isEmpty == false ? existing!.label : label,
+            path: existing?.path ?? "",
+            extra: extra,
+            updatedAt: now,
+            isPrivate: targetPrivate
+        )
+        upsertMediaLibraryAccount(account)
+        return account
     }
 
     public func downloadTasks() -> [DownloadTask] {

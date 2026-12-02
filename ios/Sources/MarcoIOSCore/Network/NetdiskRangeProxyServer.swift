@@ -11,6 +11,7 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
     public let baseHeaders: [String: String]
     public let cookieDomains: [String]
     public let allowInsecureLoopbackCredentials: Bool
+    public let allowSameOriginHttpCredentials: Bool
     public let defaultUserAgent: String
     public let isGeneralCmsStream: Bool
 
@@ -36,6 +37,9 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
         "cookie",
         "authorization",
         "proxy-authorization",
+        "x-emby-token",
+        "x-emby-authorization",
+        "x-plex-token",
     ]
 
     public init(
@@ -43,6 +47,7 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
         baseHeaders: [String: String] = [:],
         cookieDomains: [String] = [],
         allowInsecureLoopbackCredentials: Bool = false,
+        allowSameOriginHttpCredentials: Bool = false,
         defaultUserAgent: String = NetdiskService.desktopChromeUA,
         isGeneralCmsStream: Bool = false
     ) {
@@ -52,6 +57,7 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
             .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n")).lowercased() }
             .filter { $0.contains(".") && !$0.isEmpty }
         self.allowInsecureLoopbackCredentials = allowInsecureLoopbackCredentials
+        self.allowSameOriginHttpCredentials = allowSameOriginHttpCredentials
         self.defaultUserAgent = defaultUserAgent
         self.isGeneralCmsStream = isGeneralCmsStream
     }
@@ -67,18 +73,21 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
             return false
         }
 
-        let isLoopback = (targetHost == "127.0.0.1" || targetHost == "localhost" || targetHost == "::1")
-        if targetScheme != "https" {
-            guard allowInsecureLoopbackCredentials && targetScheme == "http" && isLoopback else {
-                return false
-            }
-        }
-
         let originScheme = originUrl.scheme?.lowercased() ?? ""
         let originHost = originUrl.host?.lowercased() ?? ""
         let sameOriginHostAndPort = (targetScheme == originScheme)
             && (targetHost == originHost)
             && (Self.effectivePort(for: targetUrl) == Self.effectivePort(for: originUrl))
+
+        let isLoopback = (targetHost == "127.0.0.1" || targetHost == "localhost" || targetHost == "::1")
+        if targetScheme != "https" {
+            let allowLanSameOrigin = allowSameOriginHttpCredentials && targetScheme == "http" && sameOriginHostAndPort
+            let allowLoopback = allowInsecureLoopbackCredentials && targetScheme == "http" && isLoopback
+            guard allowLanSameOrigin || allowLoopback else {
+                return false
+            }
+        }
+
         if sameOriginHostAndPort {
             return true
         }

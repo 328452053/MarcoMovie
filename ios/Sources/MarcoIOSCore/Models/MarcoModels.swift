@@ -1402,6 +1402,142 @@ public struct CmsFilterGroup: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+public struct ExternalSubtitleTrack: Codable, Hashable, Sendable {
+    public var title: String
+    public var language: String
+    public var format: String
+    public var url: String
+    public var headers: [String: String]
+    public var isDefault: Bool
+    public var allowInvalidCert: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case title, language, format, url, headers, isDefault, allowInvalidCert
+    }
+
+    public init(
+        title: String,
+        language: String = "",
+        format: String = "",
+        url: String,
+        headers: [String: String] = [:],
+        isDefault: Bool = false,
+        allowInvalidCert: Bool = false
+    ) {
+        self.title = title
+        self.language = language
+        self.format = format
+        self.url = url
+        self.headers = headers
+        self.isDefault = isDefault
+        self.allowInvalidCert = allowInvalidCert
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.language = try c.decodeIfPresent(String.self, forKey: .language) ?? ""
+        self.format = try c.decodeIfPresent(String.self, forKey: .format) ?? ""
+        self.url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        self.headers = try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
+        self.isDefault = try c.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
+        self.allowInvalidCert = try c.decodeIfPresent(Bool.self, forKey: .allowInvalidCert) ?? false
+    }
+}
+
+public struct EmbyPlaybackSessionMetadata: Codable, Hashable, Sendable {
+    public var accountKey: String
+    public var isJellyfin: Bool
+    public var baseUrl: String
+    public var userId: String
+    public var accessToken: String
+    public var deviceId: String
+    public var allowInvalidCert: Bool
+    public var itemId: String
+    public var mediaSourceId: String
+    public var playSessionId: String
+    public var playMethod: String
+    public var canSeek: Bool
+    public var resumePositionMs: Int64
+
+    private enum CodingKeys: String, CodingKey {
+        case accountKey, isJellyfin, baseUrl, userId, accessToken, deviceId, allowInvalidCert
+        case itemId, mediaSourceId, playSessionId, playMethod, canSeek, resumePositionMs
+    }
+
+    public init(
+        accountKey: String,
+        isJellyfin: Bool = false,
+        baseUrl: String,
+        userId: String,
+        accessToken: String,
+        deviceId: String,
+        allowInvalidCert: Bool = false,
+        itemId: String,
+        mediaSourceId: String,
+        playSessionId: String,
+        playMethod: String = "DirectStream",
+        canSeek: Bool = true,
+        resumePositionMs: Int64 = 0
+    ) {
+        self.accountKey = accountKey
+        self.isJellyfin = isJellyfin
+        self.baseUrl = baseUrl
+        self.userId = userId
+        self.accessToken = accessToken
+        self.deviceId = deviceId
+        self.allowInvalidCert = allowInvalidCert
+        self.itemId = itemId
+        self.mediaSourceId = mediaSourceId
+        self.playSessionId = playSessionId
+        self.playMethod = playMethod
+        self.canSeek = canSeek
+        self.resumePositionMs = max(0, resumePositionMs)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.accountKey = try c.decodeIfPresent(String.self, forKey: .accountKey) ?? ""
+        self.isJellyfin = try c.decodeIfPresent(Bool.self, forKey: .isJellyfin) ?? false
+        self.baseUrl = try c.decodeIfPresent(String.self, forKey: .baseUrl) ?? ""
+        self.userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
+        self.accessToken = try c.decodeIfPresent(String.self, forKey: .accessToken) ?? ""
+        self.deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId) ?? ""
+        self.allowInvalidCert = try c.decodeIfPresent(Bool.self, forKey: .allowInvalidCert) ?? false
+        self.itemId = try c.decodeIfPresent(String.self, forKey: .itemId) ?? ""
+        self.mediaSourceId = try c.decodeIfPresent(String.self, forKey: .mediaSourceId) ?? ""
+        self.playSessionId = try c.decodeIfPresent(String.self, forKey: .playSessionId) ?? ""
+        self.playMethod = try c.decodeIfPresent(String.self, forKey: .playMethod) ?? "DirectStream"
+        self.canSeek = try c.decodeIfPresent(Bool.self, forKey: .canSeek) ?? true
+        self.resumePositionMs = max(0, try c.decodeIfPresent(Int64.self, forKey: .resumePositionMs) ?? 0)
+    }
+}
+
+public struct LocalImportedMediaFile: Codable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var path: String
+    public var bookmarkBase64: String
+    public var sizeBytes: Int64
+    public var addedAt: Int64
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        path: String,
+        bookmarkBase64: String = "",
+        sizeBytes: Int64 = 0,
+        addedAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) {
+        self.id = id
+        self.name = name
+        self.path = path
+        self.bookmarkBase64 = bookmarkBase64
+        self.sizeBytes = max(0, sizeBytes)
+        self.addedAt = max(0, addedAt)
+    }
+}
+
 public struct CmsEpisode: Codable, Hashable, Identifiable, Sendable {
     public var id: String { "\(name)|\(url)" }
     public var name: String
@@ -1411,9 +1547,15 @@ public struct CmsEpisode: Codable, Hashable, Identifiable, Sendable {
     public var directoryPath: String
     public var nameIsGenerated: Bool
     public var subtitleUrls: [String]
+    public var allowInvalidCert: Bool
+    public var externalSubtitles: [ExternalSubtitleTrack]
+    public var containerHint: String
+    public var audioCodecHint: String
+    public var embyPlaybackSession: EmbyPlaybackSessionMetadata?
 
     private enum CodingKeys: String, CodingKey {
         case name, url, headers, originalFileName, directoryPath, nameIsGenerated, subtitleUrls
+        case allowInvalidCert, externalSubtitles, containerHint, audioCodecHint, embyPlaybackSession
     }
 
     public init(
@@ -1423,7 +1565,12 @@ public struct CmsEpisode: Codable, Hashable, Identifiable, Sendable {
         originalFileName: String = "",
         directoryPath: String = "",
         nameIsGenerated: Bool = false,
-        subtitleUrls: [String] = []
+        subtitleUrls: [String] = [],
+        allowInvalidCert: Bool = false,
+        externalSubtitles: [ExternalSubtitleTrack] = [],
+        containerHint: String = "",
+        audioCodecHint: String = "",
+        embyPlaybackSession: EmbyPlaybackSessionMetadata? = nil
     ) {
         self.name = name
         self.url = url
@@ -1432,6 +1579,11 @@ public struct CmsEpisode: Codable, Hashable, Identifiable, Sendable {
         self.directoryPath = directoryPath
         self.nameIsGenerated = nameIsGenerated
         self.subtitleUrls = subtitleUrls
+        self.allowInvalidCert = allowInvalidCert
+        self.externalSubtitles = externalSubtitles
+        self.containerHint = containerHint
+        self.audioCodecHint = audioCodecHint
+        self.embyPlaybackSession = embyPlaybackSession
     }
 
     public init(from decoder: Decoder) throws {
@@ -1443,6 +1595,11 @@ public struct CmsEpisode: Codable, Hashable, Identifiable, Sendable {
         self.directoryPath = try c.decodeIfPresent(String.self, forKey: .directoryPath) ?? ""
         self.nameIsGenerated = try c.decodeIfPresent(Bool.self, forKey: .nameIsGenerated) ?? false
         self.subtitleUrls = try c.decodeIfPresent([String].self, forKey: .subtitleUrls) ?? []
+        self.allowInvalidCert = try c.decodeIfPresent(Bool.self, forKey: .allowInvalidCert) ?? false
+        self.externalSubtitles = try c.decodeIfPresent([ExternalSubtitleTrack].self, forKey: .externalSubtitles) ?? []
+        self.containerHint = try c.decodeIfPresent(String.self, forKey: .containerHint) ?? ""
+        self.audioCodecHint = try c.decodeIfPresent(String.self, forKey: .audioCodecHint) ?? ""
+        self.embyPlaybackSession = try c.decodeIfPresent(EmbyPlaybackSessionMetadata.self, forKey: .embyPlaybackSession)
     }
 
     public var isScriptEpisode: Bool {
@@ -5603,6 +5760,12 @@ public struct ResolvedPlayback: Hashable, Sendable {
     public var resolutionBadge: String
     public var rangeProxyResourceId: String?
     public var headerProxySessionId: String?
+    public var allowInvalidCert: Bool
+    public var subtitleUrls: [String]
+    public var externalSubtitles: [ExternalSubtitleTrack]
+    public var containerHint: String
+    public var audioCodecHint: String
+    public var embyPlaybackSession: EmbyPlaybackSessionMetadata?
 
     public init(
         originalUrl: String,
@@ -5612,7 +5775,13 @@ public struct ResolvedPlayback: Hashable, Sendable {
         kernelLabel: String = "AVPlayer 硬解",
         resolutionBadge: String = "",
         rangeProxyResourceId: String? = nil,
-        headerProxySessionId: String? = nil
+        headerProxySessionId: String? = nil,
+        allowInvalidCert: Bool = false,
+        subtitleUrls: [String] = [],
+        externalSubtitles: [ExternalSubtitleTrack] = [],
+        containerHint: String = "",
+        audioCodecHint: String = "",
+        embyPlaybackSession: EmbyPlaybackSessionMetadata? = nil
     ) {
         self.originalUrl = originalUrl
         self.playableUrl = playableUrl
@@ -5622,6 +5791,12 @@ public struct ResolvedPlayback: Hashable, Sendable {
         self.resolutionBadge = resolutionBadge
         self.rangeProxyResourceId = rangeProxyResourceId
         self.headerProxySessionId = headerProxySessionId
+        self.allowInvalidCert = allowInvalidCert
+        self.subtitleUrls = subtitleUrls
+        self.externalSubtitles = externalSubtitles
+        self.containerHint = containerHint
+        self.audioCodecHint = audioCodecHint
+        self.embyPlaybackSession = embyPlaybackSession
     }
 }
 

@@ -1773,8 +1773,13 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
     private let titleLabel = UILabel()
     private let bodyLabel = UILabel()
     private let btnStack = UIStackView()
+    private let primaryRowStack = UIStackView()
     private let importButton = MarcoPrimaryButton(title: "+ 导入片源订阅")
     private let qrButton = MarcoSecondaryGlassButton(title: "扫码配置", symbolName: "qrcode.viewfinder")
+    private let connectMediaLibraryButton = MarcoSecondaryGlassButton(
+        title: "+ 连接 Emby / NAS / 网盘资源库",
+        symbolName: "externaldrive.connected.to.line.below"
+    )
     private let importOuterButton = MarcoSecondaryGlassButton(
         title: "一键读取外部空间设置",
         symbolName: "square.and.arrow.down"
@@ -1782,6 +1787,7 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
 
     var onImportSubscription: (() -> Void)?
     var onQrTapped: (() -> Void)?
+    var onConnectMediaLibrary: (() -> Void)?
     var onImportOuterSettings: (() -> Void)?
     var importOuterSettingsSourceView: UIView { importOuterButton }
 
@@ -1799,6 +1805,7 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
         super.prepareForReuse()
         onImportSubscription = nil
         onQrTapped = nil
+        onConnectMediaLibrary = nil
         onImportOuterSettings = nil
     }
 
@@ -1827,15 +1834,24 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
 
         importButton.addTarget(self, action: #selector(handleImport), for: .touchUpInside)
         qrButton.addTarget(self, action: #selector(handleQr), for: .touchUpInside)
+        connectMediaLibraryButton.accessibilityIdentifier = "marco.home.empty.connect_media_library_button"
+        connectMediaLibraryButton.addTarget(self, action: #selector(handleConnectMediaLibrary), for: .touchUpInside)
         importOuterButton.accessibilityIdentifier = "marco.privacy.import_outer_settings_button"
         importOuterButton.addTarget(self, action: #selector(handleImportOuterSettings), for: .touchUpInside)
 
+        primaryRowStack.translatesAutoresizingMaskIntoConstraints = false
+        primaryRowStack.axis = .horizontal
+        primaryRowStack.spacing = 10
+        primaryRowStack.alignment = .center
+        primaryRowStack.addArrangedSubview(importButton)
+        primaryRowStack.addArrangedSubview(qrButton)
+
         btnStack.translatesAutoresizingMaskIntoConstraints = false
-        btnStack.axis = .horizontal
+        btnStack.axis = .vertical
         btnStack.spacing = 10
-        btnStack.alignment = .center
-        btnStack.addArrangedSubview(importButton)
-        btnStack.addArrangedSubview(qrButton)
+        btnStack.alignment = .leading
+        btnStack.addArrangedSubview(primaryRowStack)
+        btnStack.addArrangedSubview(connectMediaLibraryButton)
         btnStack.addArrangedSubview(importOuterButton)
         card.addSubview(btnStack)
 
@@ -1877,12 +1893,11 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
                 hierarchicalColor: MarcoColors.ratingGold
             )
             titleLabel.text = "隐私空间尚未添加专属片源"
-            bodyLabel.text = "此处添加的片源仅保存在隐私空间内，退出即隐身且绝不云同步；也可以一键读取外部空间设置。"
+            bodyLabel.text = "此处添加的片源仅保存在隐私空间内，退出即隐身且绝不云同步；也可以直接挂载隐私专属媒体库或一键读取外部空间设置。"
             importButton.setContent(title: "+ 添加隐私专属片源", symbolName: nil)
             qrButton.isHidden = true
+            connectMediaLibraryButton.isHidden = false
             importOuterButton.isHidden = false
-            btnStack.axis = .vertical
-            btnStack.alignment = .leading
         } else {
             iconView.image = MarcoSymbols.image(
                 "film.fill",
@@ -1894,9 +1909,8 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
             bodyLabel.text = "本工具不内置、不提供、不托管任何影视内容或片源。请先导入您自有的合规订阅源、连接个人网盘或局域网媒体库（Emby / Jellyfin / Plex / WebDAV / SMB）。"
             importButton.setContent(title: "+ 导入片源订阅", symbolName: nil)
             qrButton.isHidden = false
+            connectMediaLibraryButton.isHidden = false
             importOuterButton.isHidden = true
-            btnStack.axis = .horizontal
-            btnStack.alignment = .center
         }
     }
 
@@ -1910,9 +1924,155 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
         onQrTapped?()
     }
 
+    @objc private func handleConnectMediaLibrary() {
+        MarcoHaptics.selection()
+        onConnectMediaLibrary?()
+    }
+
     @objc private func handleImportOuterSettings() {
         MarcoHaptics.selection()
         onImportOuterSettings?()
+    }
+}
+
+// MARK: - Home Mounted Media Library Quick-Launch Pill Cell
+
+private final class HomeMountedLibraryPillCell: UICollectionViewCell, UIPointerInteractionDelegate {
+    static let reuseIdentifier = "HomeMountedLibraryPillCell"
+
+    private let card = UIView()
+    private let brandIconView = MarcoGradientSquircleView(cornerRadius: 11, iconSize: 22)
+    private let addIconCircle = UIView()
+    private let addIconImageView = UIImageView()
+    private let titleLabel = UILabel()
+    private let subtitleLabel = UILabel()
+    private let chevronView = UIImageView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setup()
+        addInteraction(UIPointerInteraction(delegate: self))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.backgroundColor = MarcoColors.cardSurface
+        card.applyContinuousCorners(16)
+        card.applyHairlineBorder()
+        contentView.addSubview(card)
+
+        brandIconView.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(brandIconView)
+
+        addIconCircle.translatesAutoresizingMaskIntoConstraints = false
+        addIconCircle.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
+        addIconCircle.applyContinuousCorners(11)
+        addIconCircle.isHidden = true
+        card.addSubview(addIconCircle)
+
+        addIconImageView.translatesAutoresizingMaskIntoConstraints = false
+        addIconImageView.image = MarcoSymbols.image(
+            "plus.circle.fill",
+            pointSize: 20,
+            weight: .semibold,
+            hierarchicalColor: MarcoColors.accentTint
+        )
+        addIconImageView.contentMode = .scaleAspectFit
+        addIconCircle.addSubview(addIconImageView)
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        titleLabel.textColor = MarcoColors.primaryText
+        titleLabel.lineBreakMode = .byTruncatingTail
+
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.font = UIFont.systemFont(ofSize: 11, weight: .medium)
+        subtitleLabel.textColor = MarcoColors.secondaryText
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+
+        let textStack = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        textStack.axis = .vertical
+        textStack.spacing = 2
+        card.addSubview(textStack)
+
+        chevronView.translatesAutoresizingMaskIntoConstraints = false
+        chevronView.image = MarcoSymbols.image(
+            "chevron.right",
+            pointSize: 11,
+            weight: .semibold,
+            hierarchicalColor: MarcoColors.tertiaryText
+        )
+        chevronView.contentMode = .scaleAspectFit
+        card.addSubview(chevronView)
+
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: contentView.topAnchor),
+            card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+
+            brandIconView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            brandIconView.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            brandIconView.widthAnchor.constraint(equalToConstant: 38),
+            brandIconView.heightAnchor.constraint(equalToConstant: 38),
+
+            addIconCircle.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            addIconCircle.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            addIconCircle.widthAnchor.constraint(equalToConstant: 38),
+            addIconCircle.heightAnchor.constraint(equalToConstant: 38),
+
+            addIconImageView.centerXAnchor.constraint(equalTo: addIconCircle.centerXAnchor),
+            addIconImageView.centerYAnchor.constraint(equalTo: addIconCircle.centerYAnchor),
+            addIconImageView.widthAnchor.constraint(equalToConstant: 22),
+            addIconImageView.heightAnchor.constraint(equalToConstant: 22),
+
+            textStack.leadingAnchor.constraint(equalTo: brandIconView.trailingAnchor, constant: 9),
+            textStack.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: chevronView.leadingAnchor, constant: -6),
+
+            chevronView.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            chevronView.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            chevronView.widthAnchor.constraint(equalToConstant: 10),
+            chevronView.heightAnchor.constraint(equalToConstant: 12),
+        ])
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            UIView.animate(withDuration: 0.14, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+                self.card.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.96, y: 0.96) : .identity
+                self.card.alpha = self.isHighlighted ? 0.86 : 1.0
+            }
+        }
+    }
+
+    func configure(entry: MountedMediaLibraryEntry) {
+        brandIconView.isHidden = false
+        addIconCircle.isHidden = true
+        brandIconView.configure(brand: entry.brandIcon, iconSize: 22, cornerRadius: 11)
+        titleLabel.text = entry.displayTitle
+        subtitleLabel.text = entry.protocolBadge
+        chevronView.isHidden = false
+        accessibilityIdentifier = "marco.home.mounted_library.\(entry.stableId)"
+    }
+
+    func configureAddTrigger() {
+        brandIconView.isHidden = true
+        addIconCircle.isHidden = false
+        titleLabel.text = "添加资源库"
+        subtitleLabel.text = "Emby / NAS / 网盘"
+        chevronView.isHidden = true
+        accessibilityIdentifier = "marco.home.mounted_library.add_trigger"
+    }
+
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+        UIPointerStyle(effect: .lift(UITargetedPreview(view: card)))
     }
 }
 
@@ -2264,6 +2424,7 @@ public final class HomeViewController: UIViewController,
     private enum SectionKind: Hashable {
         case hero
         case emptySource
+        case mountedLibraries
         case continueWatching
         case curatedWidescreenRadar
         case curatedEditorialPicks
@@ -2302,6 +2463,8 @@ public final class HomeViewController: UIViewController,
     private enum HomeItem: Hashable {
         case heroSlide(index: Int, version: Int, video: CmsVideo)
         case emptySource(isPrivacySpace: Bool)
+        case mountedLibrary(MountedMediaLibraryEntry)
+        case addMountedLibraryTrigger
         case history(WatchHistoryItem)
         case radarVideo(CmsVideo)
         case editorialCard(CuratedCardSpec)
@@ -2321,6 +2484,10 @@ public final class HomeViewController: UIViewController,
     public var onRequestSearch: (() -> Void)?
     public var onRequestOpenSettings: (() -> Void)?
     public var onRequestOpenCurated: (() -> Void)?
+
+    public var mountedMediaLibraryCountForTesting: Int {
+        store.mountedMediaLibraries().count
+    }
 
     // Layer-0 Rex Ambient Glow
     private let ambientGlowView = AmbientGlowView()
@@ -2806,6 +2973,7 @@ public final class HomeViewController: UIViewController,
             withReuseIdentifier: HomeHeroPageIndicatorFooterView.reuseIdentifier
         )
         collectionView.register(HomeEmptySourceCardCell.self, forCellWithReuseIdentifier: HomeEmptySourceCardCell.reuseIdentifier)
+        collectionView.register(HomeMountedLibraryPillCell.self, forCellWithReuseIdentifier: HomeMountedLibraryPillCell.reuseIdentifier)
         collectionView.register(LandscapeCardCell.self, forCellWithReuseIdentifier: LandscapeCardCell.reuseIdentifier)
         collectionView.register(PosterCardCell.self, forCellWithReuseIdentifier: PosterCardCell.reuseIdentifier)
         collectionView.register(CuratedEditorialCardCell.self, forCellWithReuseIdentifier: CuratedEditorialCardCell.reuseIdentifier)
@@ -3366,6 +3534,13 @@ public final class HomeViewController: UIViewController,
             guard let self = self else { return }
             ConfigCenterViewController.presentSheet(from: self, store: self.store)
         }
+        let addMediaLib = UIAction(
+            title: "连接 Emby / NAS / 网盘资源库",
+            image: UIImage(systemName: "externaldrive.connected.to.line.below")
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            AddResourceLibraryViewController.presentSheet(from: self, store: self.store)
+        }
         let importSub = UIAction(title: "导入片源订阅", image: UIImage(systemName: "plus.circle")) { [weak self] _ in
             guard let self = self else { return }
             AddResourceLibraryViewController.presentSubscriptionImportSheet(from: self, store: self.store) { [weak self] in
@@ -3375,7 +3550,7 @@ public final class HomeViewController: UIViewController,
         let openScan = UIAction(title: "扫码导入 / 快传", image: UIImage(systemName: "qrcode.viewfinder")) { [weak self] _ in
             self?.presentQrBindScanner()
         }
-        return UIMenu(title: "配置中心", children: [openConfig, importSub, openScan])
+        return UIMenu(title: "配置中心", children: [openConfig, addMediaLib, importSub, openScan])
     }
 
     @objc private func handleSidebarToggleTapped() {
@@ -3425,14 +3600,31 @@ public final class HomeViewController: UIViewController,
             case .emptySource:
                 let topPad: CGFloat = isFirstSection ? 10 : 6
                 let item = NSCollectionLayoutItem(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(180))
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(210))
                 )
                 let group = NSCollectionLayoutGroup.vertical(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(180)),
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(210)),
                     subitems: [item]
                 )
                 let sec = NSCollectionLayoutSection(group: group)
                 sec.contentInsets = NSDirectionalEdgeInsets(top: topPad, leading: margin, bottom: 20, trailing: margin)
+                return sec
+
+            case .mountedLibraries:
+                let cardW: CGFloat = isRegular ? 182 : 160
+                let cardH: CGFloat = isRegular ? 64 : 60
+                let item = NSCollectionLayoutItem(
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .fractionalHeight(1.0))
+                )
+                let group = NSCollectionLayoutGroup.horizontal(
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .absolute(cardW), heightDimension: .absolute(cardH)),
+                    subitems: [item]
+                )
+                let sec = NSCollectionLayoutSection(group: group)
+                sec.orthogonalScrollingBehavior = .continuous
+                sec.interGroupSpacing = 10
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 20, trailing: margin)
+                sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
                 return sec
 
             case .continueWatching, .curatedWidescreenRadar:
@@ -3704,6 +3896,10 @@ public final class HomeViewController: UIViewController,
                     }
                 }
                 cell.onQrTapped = { [weak self] in self?.presentQrBindScanner() }
+                cell.onConnectMediaLibrary = { [weak self] in
+                    guard let self = self else { return }
+                    AddResourceLibraryViewController.presentSheet(from: self, store: self.store)
+                }
                 cell.onImportOuterSettings = { [weak self, weak cell] in
                     guard let self = self else { return }
                     self.store.presentImportOuterSettingsSheet(
@@ -3713,6 +3909,22 @@ public final class HomeViewController: UIViewController,
                         self?.loadInitialData()
                     }
                 }
+                return cell
+
+            case .mountedLibrary(let entry):
+                let cell = collectionView.dequeueReusableCell(
+                    withReuseIdentifier: HomeMountedLibraryPillCell.reuseIdentifier,
+                    for: indexPath
+                ) as! HomeMountedLibraryPillCell
+                cell.configure(entry: entry)
+                return cell
+
+            case .addMountedLibraryTrigger:
+                let cell = collectionView.dequeueReusableCell(
+                    withReuseIdentifier: HomeMountedLibraryPillCell.reuseIdentifier,
+                    for: indexPath
+                ) as! HomeMountedLibraryPillCell
+                cell.configureAddTrigger()
                 return cell
 
             case .history(let hist):
@@ -3916,6 +4128,16 @@ public final class HomeViewController: UIViewController,
             let sections = self.dataSource.snapshot().sectionIdentifiers
             guard indexPath.section < sections.count else { return header }
             switch sections[indexPath.section] {
+            case .mountedLibraries:
+                let count = self.store.mountedMediaLibraries().count
+                header.configure(
+                    title: "我的资源库",
+                    subtitle: "已挂载 \(count) 个媒体服务器 / NAS / 网盘",
+                    actionTitle: "管理"
+                ) { [weak self] in
+                    guard let self = self else { return }
+                    AddResourceLibraryViewController.presentSheet(from: self, store: self.store)
+                }
             case .continueWatching:
                 header.configure(title: "继续观看", subtitle: "从上次中断的位置无缝续播", actionTitle: "我的") { [weak self] in
                     self?.marcoRootCoordinator?.selectSection(.library)
@@ -4064,7 +4286,7 @@ public final class HomeViewController: UIViewController,
                         maxPixelDimension: 320
                     )
                 }
-            case .emptySource, .categoryChip, .filterTriggerChip, .gridSkeleton, .gridStatusCard:
+            case .emptySource, .mountedLibrary, .addMountedLibraryTrigger, .categoryChip, .filterTriggerChip, .gridSkeleton, .gridStatusCard:
                 break
             }
         }
@@ -4876,7 +5098,8 @@ public final class HomeViewController: UIViewController,
         selectedCategoryId = ""
         activeFilters.removeAll()
         catalogVideos = videos
-        siteHeroSlides = Array(videos.prefix(6))
+        let heroCandidates = videos.filter { $0.tag != ExternalMediaLibraryDispatcher.folderTag }
+        siteHeroSlides = Array(heroCandidates.prefix(6))
         heroDataVersion &+= 1
         currentPage = payload.listing.page
         pageCount = payload.listing.pageCount
@@ -5193,6 +5416,14 @@ public final class HomeViewController: UIViewController,
         } else if !hasConfiguredSources {
             snapshot.appendSections([.emptySource])
             snapshot.appendItems([.emptySource(isPrivacySpace: isPrivacySpace)], toSection: .emptySource)
+        }
+
+        let mountedEntries = store.mountedMediaLibraries()
+        if !mountedEntries.isEmpty {
+            snapshot.appendSections([.mountedLibraries])
+            var mountedItems = mountedEntries.map { HomeItem.mountedLibrary($0) }
+            mountedItems.append(.addMountedLibraryTrigger)
+            snapshot.appendItems(mountedItems, toSection: .mountedLibraries)
         }
 
         // Dynamic ordered sections driven by prefs.homeSectionOrder & prefs.homeSectionHidden
@@ -5661,6 +5892,13 @@ public final class HomeViewController: UIViewController,
             }
         case .emptySource, .gridSkeleton, .gridStatusCard:
             break
+        case .mountedLibrary(let entry):
+            MarcoHaptics.selection()
+            let browser = store.makeBrowserViewController(for: entry)
+            navigationController?.pushViewController(browser, animated: true)
+        case .addMountedLibraryTrigger:
+            MarcoHaptics.selection()
+            AddResourceLibraryViewController.presentSheet(from: self, store: store)
         case .history(let hist):
             MarcoHaptics.selection()
             let cell = collectionView.cellForItem(at: indexPath) as? LandscapeCardCell
@@ -5908,6 +6146,13 @@ public final class HomeViewController: UIViewController,
 
     private func openDetail(for video: CmsVideo, site explicitSite: CmsSite?, sourceView: UIView?) {
         guard let site = explicitSite ?? resolveActiveSite() else { return }
+        if video.tag == ExternalMediaLibraryDispatcher.folderTag {
+            let browser = NetdiskAndMediaBrowserViewController(
+                mode: .mediaLibrary(site: site, categoryId: video.id, title: video.title)
+            )
+            navigationController?.pushViewController(browser, animated: true)
+            return
+        }
         let detail = VideoDetailViewController(
             store: store,
             site: site,

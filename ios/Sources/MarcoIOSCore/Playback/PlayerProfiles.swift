@@ -501,7 +501,11 @@ public struct StreamFeatureProfile: Equatable, Sendable {
     public let videoTitle: String
     public let videoRemarks: String
     public let subtitleUrl: String
+    public let subtitleUrls: [String]
     public let isLive: Bool
+    public let allowInvalidCert: Bool
+    public let containerHint: String
+    public let audioCodecHint: String
 
     public init(
         url: String,
@@ -510,7 +514,11 @@ public struct StreamFeatureProfile: Equatable, Sendable {
         videoTitle: String = "",
         videoRemarks: String = "",
         subtitleUrl: String = "",
-        isLive: Bool = false
+        subtitleUrls: [String] = [],
+        isLive: Bool = false,
+        allowInvalidCert: Bool = false,
+        containerHint: String = "",
+        audioCodecHint: String = ""
     ) {
         self.url = url
         self.episodeName = episodeName
@@ -518,7 +526,11 @@ public struct StreamFeatureProfile: Equatable, Sendable {
         self.videoTitle = videoTitle
         self.videoRemarks = videoRemarks
         self.subtitleUrl = subtitleUrl
+        self.subtitleUrls = subtitleUrls
         self.isLive = isLive
+        self.allowInvalidCert = allowInvalidCert
+        self.containerHint = containerHint
+        self.audioCodecHint = audioCodecHint
     }
 
     private static let customNetdiskSchemes: Set<String> = [
@@ -781,8 +793,10 @@ public struct StreamFeatureProfile: Equatable, Sendable {
     /// True when an external subtitle uses `.ass`/`.ssa`/`.sup`/`.pgs`/`.idx`/`.sub` or
     /// episode/remarks explicitly indicate embedded ASS/PGS styled or bitmap subtitles.
     public var hasStyledOrBitmapSubtitle: Bool {
-        let subTrimmed = subtitleUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !subTrimmed.isEmpty {
+        let candidates = [subtitleUrl] + subtitleUrls
+        for rawSub in candidates {
+            let subTrimmed = rawSub.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !subTrimmed.isEmpty else { continue }
             let subLower = subTrimmed.lowercased()
             let subDecoded = (subTrimmed.removingPercentEncoding ?? subTrimmed).lowercased()
             let subPath = URL(string: subLower)?.path.lowercased() ?? subLower
@@ -1176,6 +1190,33 @@ public struct StreamFirstPacketProbeResult: Equatable, Hashable, Sendable {
         return URLSession(configuration: cfg)
     }()
 
+    private final class ProbeInsecureDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
+        func urlSession(
+            _ session: URLSession,
+            didReceive challenge: URLAuthenticationChallenge,
+            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+        ) {
+            if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+               let trust = challenge.protectionSpace.serverTrust
+            {
+                completionHandler(.useCredential, URLCredential(trust: trust))
+                return
+            }
+            completionHandler(.performDefaultHandling, nil)
+        }
+    }
+
+    private static let insecureProbeDelegate = ProbeInsecureDelegate()
+    private static let insecureProbeSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 2.0
+        cfg.timeoutIntervalForResource = 3.0
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.urlCache = nil
+        return URLSession(configuration: cfg, delegate: insecureProbeDelegate, delegateQueue: nil)
+    }()
+
     public init(
         magicKind: FirstPacketMagicKind = .unknown,
         detectedDisguisedImageHeader: Bool = false,
@@ -1278,14 +1319,15 @@ public struct StreamFirstPacketProbeResult: Equatable, Hashable, Sendable {
         url: URL,
         headers: [String: String] = [:],
         timeoutMs: Int = 200,
-        session: URLSession? = nil
+        session: URLSession? = nil,
+        allowInvalidCert: Bool = false
     ) async -> StreamFirstPacketProbeResult {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return StreamFirstPacketProbeResult()
         }
 
         let clampedTimeoutMs = max(20, min(timeoutMs, 5_000))
-        let activeSession = session ?? sharedProbeSession
+        let activeSession = session ?? (allowInvalidCert ? insecureProbeSession : sharedProbeSession)
 
         var request = URLRequest(
             url: url,
@@ -1518,9 +1560,21 @@ public enum StreamQualityAutoRouter {
     )
 
     private static let cinemaMultiChannelAudioRegex = try! NSRegularExpression(
-        pattern: #"(?<![a-z0-9])(?:dts(?:[\s._:\-]*(?:hd|x|ma|es))?|dtsx|truehd|flac|lpcm|pcm)(?![a-z0-9])"#,
+        pattern: #"(?<![a-z0-9])(?:dts(?:[\s._:\-]*(?:hd|x|ma|es))?|dtsx|dca|truehd|ac3|eac3|e[\s._\-]?ac[\s._\-]?3|flac|lpcm|pcm)(?![a-z0-9])"#,
         options: [.caseInsensitive]
     )
+
+    private static let mpvHardwareContainerHints: Set<String> = [
+        "mkv", "flv", "ts", "m2ts", "mts", "webm",
+    ]
+
+    private static let mpvSoftwareContainerHints: Set<String> = [
+        "avi", "wmv", "rmvb", "rm", "divx", "vob", "asf",
+    ]
+
+    private static let mpvMultiChannelAudioHints: Set<String> = [
+        "dts", "dca", "truehd", "ac3", "eac3", "flac", "pcm", "lpcm",
+    ]
 
     private static let antiHotlinkHeaderKeys: Set<String> = [
         "referer", "referrer", "cookie", "origin",
@@ -1539,7 +1593,8 @@ public enum StreamQualityAutoRouter {
     ) -> StreamTierRouteDecision {
         let hasHotlink = hasAntiHotlinkHeaders(headers)
         let hasDisguised = hasDisguisedImageMedia(probe)
-        let needsProxyWash = hasHotlink || hasDisguised
+        let needsCertProxyWash = stream.allowInvalidCert && stream.url.lowercased().hasPrefix("https://")
+        let needsProxyWash = hasHotlink || hasDisguised || needsCertProxyWash
 
         let resolvedTier: IosDecoderTier
         let baseReason: String
@@ -1569,6 +1624,8 @@ public enum StreamQualityAutoRouter {
             resolvedTier = .avPlayerProxyWash
             if hasDisguised {
                 baseReason = "检测到伪装图片头或伪装分片，启用本地代理洗流（AVPlayer 硬解）"
+            } else if needsCertProxyWash {
+                baseReason = "检测到自签名 HTTPS 媒体库流，启用本地代理通道（AVPlayer 硬解）"
             } else {
                 baseReason = "检测到防盗链请求头（Referer/Cookie/Origin），启用本地代理洗流（AVPlayer 硬解）"
             }
@@ -1654,7 +1711,7 @@ public enum StreamQualityAutoRouter {
 
     private static func combinedMetadataText(for stream: StreamFeatureProfile) -> String {
         let decodedUrl = stream.url.removingPercentEncoding ?? stream.url
-        return "\(stream.episodeName) \(stream.lineName) \(stream.videoTitle) \(stream.videoRemarks) \(decodedUrl)"
+        return "\(stream.episodeName) \(stream.lineName) \(stream.videoTitle) \(stream.videoRemarks) \(stream.containerHint) \(stream.audioCodecHint) \(decodedUrl)"
     }
 
     private static func hasAntiHotlinkHeaders(_ headers: [String: String]) -> Bool {
@@ -1683,6 +1740,11 @@ public enum StreamQualityAutoRouter {
     ) -> String? {
         if probe?.magicKind == .legacySoftwareContainer {
             return "首包探测到传统软解封装（AVI/RMVB/ASF/MPEG-PS），直连 libmpv 多核软解"
+        }
+
+        let cleanContainer = stream.containerHint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if mpvSoftwareContainerHints.contains(cleanContainer) {
+            return "检测到 \(cleanContainer.uppercased()) 传统容器封装，直连 libmpv 多核软解"
         }
 
         let decodedUrl = stream.url.removingPercentEncoding ?? stream.url
@@ -1726,6 +1788,16 @@ public enum StreamQualityAutoRouter {
             }
         }
 
+        let cleanContainer = stream.containerHint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if mpvHardwareContainerHints.contains(cleanContainer) {
+            return "检测到 \(cleanContainer.uppercased()) 封装，直连 libmpv Metal 硬解"
+        }
+
+        let cleanAudio = stream.audioCodecHint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if mpvMultiChannelAudioHints.contains(cleanAudio) {
+            return "检测到 \(cleanAudio.uppercased()) 音轨，直连 libmpv Metal 硬解"
+        }
+
         if stream.isRemuxOrHighBitrateContainer {
             return "检测到 4K Remux / 原盘 / BDMV / MKV 封装，零等待直连 libmpv Metal 硬解"
         }
@@ -1736,7 +1808,7 @@ public enum StreamQualityAutoRouter {
         }
 
         if matches(cinemaMultiChannelAudioRegex, in: combined) {
-            return "检测到 DTS / TrueHD / DTS-HD / DTS:X / FLAC / PCM 多声道无损音轨，直连 libmpv Metal 硬解"
+            return "检测到 DTS / TrueHD / AC3 / EAC3 / FLAC / PCM 多声道音轨，直连 libmpv Metal 硬解"
         }
 
         if stream.hasStyledOrBitmapSubtitle {

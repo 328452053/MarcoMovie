@@ -805,9 +805,17 @@ public final class ConfigCenterViewController: UIViewController {
     private var isImmediateQrPollInFlight = false
     private var didScrollToInitialDrive = false
 
-    public init(store: AppStateStore = .shared, initialDriveFilter: NetdiskProvider? = nil) {
+    private let autoOpenBrowserOnLogin: Bool
+    private var didAutoOpenBrowserAfterLogin = false
+
+    public init(
+        store: AppStateStore = .shared,
+        initialDriveFilter: NetdiskProvider? = nil,
+        autoOpenBrowserOnLogin: Bool = false
+    ) {
         self.store = store
         self.initialDriveFilter = initialDriveFilter
+        self.autoOpenBrowserOnLogin = autoOpenBrowserOnLogin
         super.init(nibName: nil, bundle: nil)
         if let initial = initialDriveFilter {
             expandedProviders.insert(initial)
@@ -828,9 +836,14 @@ public final class ConfigCenterViewController: UIViewController {
     public static func presentSheet(
         from presenter: UIViewController,
         store: AppStateStore = .shared,
-        initialDriveFilter: NetdiskProvider? = nil
+        initialDriveFilter: NetdiskProvider? = nil,
+        autoOpenBrowserOnLogin: Bool = false
     ) {
-        let vc = ConfigCenterViewController(store: store, initialDriveFilter: initialDriveFilter)
+        let vc = ConfigCenterViewController(
+            store: store,
+            initialDriveFilter: initialDriveFilter,
+            autoOpenBrowserOnLogin: autoOpenBrowserOnLogin
+        )
         vc.navigationItem.leftBarButtonItem = UIBarButtonItem(
             title: "完成",
             style: .done,
@@ -1791,6 +1804,10 @@ public final class ConfigCenterViewController: UIViewController {
                 feedbackByProvider[provider] = ("\(provider.displayName)授权成功，凭证已安全存入钥匙串并同步至全部订阅源", false)
                 cancelActiveQr()
                 syncAllCredentialsAfterMutation(receiptPrefix: "\(provider.displayName)授权成功")
+                if autoOpenBrowserOnLogin, !didAutoOpenBrowserAfterLogin, initialDriveFilter == provider {
+                    didAutoOpenBrowserAfterLogin = true
+                    openDriveBrowser(for: provider)
+                }
             } catch {
                 feedbackByProvider[provider] = ("凭据保存失败：\(error.localizedDescription)", true)
                 refreshCard(for: provider)
@@ -1879,6 +1896,10 @@ public final class ConfigCenterViewController: UIViewController {
                 MarcoHaptics.success()
                 self.feedbackByProvider[provider] = ("验证通过并已加密保存，已同步至全部订阅源", false)
                 self.syncAllCredentialsAfterMutation()
+                if self.autoOpenBrowserOnLogin, !self.didAutoOpenBrowserAfterLogin, self.initialDriveFilter == provider {
+                    self.didAutoOpenBrowserAfterLogin = true
+                    self.openDriveBrowser(for: provider)
+                }
             } catch {
                 MarcoHaptics.error()
                 self.feedbackByProvider[provider] = (error.localizedDescription, true)

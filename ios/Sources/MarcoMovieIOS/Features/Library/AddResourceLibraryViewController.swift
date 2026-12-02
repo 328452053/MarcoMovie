@@ -80,6 +80,8 @@ private final class ResourceSquircleTileCell: UICollectionViewCell, UIPointerInt
 
     private let squircleView = MarcoGradientSquircleView(cornerRadius: 16, iconSize: 44)
     private let statusBadge = UIImageView()
+    private let countBadgeContainer = UIView()
+    private let countBadgeLabel = UILabel()
     private let titleLabel = UILabel()
 
     override init(frame: CGRect) {
@@ -109,6 +111,20 @@ private final class ResourceSquircleTileCell: UICollectionViewCell, UIPointerInt
         statusBadge.isHidden = true
         contentView.addSubview(statusBadge)
 
+        countBadgeContainer.translatesAutoresizingMaskIntoConstraints = false
+        countBadgeContainer.backgroundColor = MarcoColors.success
+        countBadgeContainer.applyContinuousCorners(9)
+        countBadgeContainer.layer.borderWidth = 1.5
+        countBadgeContainer.layer.borderColor = MarcoColors.canvasBackground.cgColor
+        countBadgeContainer.isHidden = true
+        contentView.addSubview(countBadgeContainer)
+
+        countBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        countBadgeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold)
+        countBadgeLabel.textColor = .white
+        countBadgeLabel.textAlignment = .center
+        countBadgeContainer.addSubview(countBadgeLabel)
+
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.font = MarcoTypography.caption
         titleLabel.textColor = MarcoColors.primaryText
@@ -128,6 +144,15 @@ private final class ResourceSquircleTileCell: UICollectionViewCell, UIPointerInt
             statusBadge.widthAnchor.constraint(equalToConstant: 18),
             statusBadge.heightAnchor.constraint(equalToConstant: 18),
 
+            countBadgeContainer.topAnchor.constraint(equalTo: squircleView.topAnchor, constant: -5),
+            countBadgeContainer.trailingAnchor.constraint(equalTo: squircleView.trailingAnchor, constant: 6),
+            countBadgeContainer.heightAnchor.constraint(equalToConstant: 18),
+            countBadgeContainer.widthAnchor.constraint(greaterThanOrEqualToConstant: 18),
+
+            countBadgeLabel.leadingAnchor.constraint(equalTo: countBadgeContainer.leadingAnchor, constant: 4),
+            countBadgeLabel.trailingAnchor.constraint(equalTo: countBadgeContainer.trailingAnchor, constant: -4),
+            countBadgeLabel.centerYAnchor.constraint(equalTo: countBadgeContainer.centerYAnchor),
+
             titleLabel.topAnchor.constraint(equalTo: squircleView.bottomAnchor, constant: 6),
             titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2),
             titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
@@ -146,10 +171,18 @@ private final class ResourceSquircleTileCell: UICollectionViewCell, UIPointerInt
         }
     }
 
-    func configure(spec: ResourceWizardTileSpec, showConnectedBadge: Bool) {
+    func configure(spec: ResourceWizardTileSpec, showConnectedBadge: Bool, mountedCount: Int = 0) {
         squircleView.configure(brand: spec.brand, iconSize: 44, cornerRadius: 16)
         titleLabel.text = spec.title
-        statusBadge.isHidden = !showConnectedBadge
+        if mountedCount > 0 {
+            statusBadge.isHidden = true
+            countBadgeContainer.isHidden = false
+            countBadgeLabel.text = mountedCount > 99 ? "99+" : "\(mountedCount)"
+            countBadgeContainer.layer.borderColor = MarcoColors.canvasBackground.cgColor
+        } else {
+            countBadgeContainer.isHidden = true
+            statusBadge.isHidden = !showConnectedBadge
+        }
     }
 
     func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
@@ -246,6 +279,14 @@ private func makeGoldenPrivacyLockBannerView(message: String = kMarcoPrivacyOnly
 // MARK: - Inline Media Server / Network Storage Connection Form
 
 final class MediaServerConnectionFormViewController: UITableViewController {
+    private enum FormRowKind {
+        case textField(UITextField)
+        case httpsToggle
+        case plexModePicker
+        case plexDiscoverAction
+        case plexDiscoveredServer(PlexDiscoveredServer)
+    }
+
     private let store: AppStateStore
     private let kind: MediaLibraryKind
     private let editingEmby: EmbyAccount?
@@ -255,11 +296,21 @@ final class MediaServerConnectionFormViewController: UITableViewController {
     private let nameField = UITextField()
     private let hostUrlField = UITextField()
     private let shareOrPathField = UITextField()
+    private let extraField = UITextField()      // AList dirPassword OR SMB2 subPath
     private let portField = UITextField()
+    private let domainField = UITextField()     // SMB2 domain / workgroup
     private let usernameField = UITextField()
     private let secretField = UITextField()
+
+    private var useHttps = false
     private var allowInvalidCert = false
     private var lastBannerWidth: CGFloat = 0
+
+    // Plex dual mode: false = Plex account sign-in & discovery; true = manual server URL + X-Plex-Token
+    private var plexUseManualMode = false
+    private var isDiscoveringPlex = false
+    private var discoveredPlexServers: [PlexDiscoveredServer] = []
+    private var selectedPlexServer: PlexDiscoveredServer?
 
     private var isTesting = false
     private var isSaving = false
@@ -286,6 +337,7 @@ final class MediaServerConnectionFormViewController: UITableViewController {
         self.editingEmby = editingEmby
         self.editingMediaAccount = editingMediaAccount
         self.onSaved = onSaved
+        self.plexUseManualMode = (editingMediaAccount != nil)
         super.init(style: .insetGrouped)
         self.title = (editingEmby != nil || editingMediaAccount != nil)
             ? "编辑 \(kind.displayName)"
@@ -358,7 +410,7 @@ final class MediaServerConnectionFormViewController: UITableViewController {
     }
 
     private func configureFields() {
-        let fields = [nameField, hostUrlField, shareOrPathField, portField, usernameField, secretField]
+        let fields = [nameField, hostUrlField, shareOrPathField, extraField, portField, domainField, usernameField, secretField]
         for f in fields {
             f.font = MarcoTypography.body
             f.textColor = MarcoColors.primaryText
@@ -372,25 +424,32 @@ final class MediaServerConnectionFormViewController: UITableViewController {
 
         switch kind {
         case .emby:
-            hostUrlField.placeholder = "https://emby.example:8096"
+            hostUrlField.placeholder = "主机/域名（支持直接粘贴完整网页地址）"
+            portField.placeholder = "端口（默认 8096 / HTTPS 443）"
+            portField.keyboardType = .numberPad
+            shareOrPathField.placeholder = "可选子路径（如 /emby，留空自动探测）"
             usernameField.placeholder = "Emby 用户名（或 UserId）"
             secretField.placeholder = isEditingExisting
                 ? "留空保持原凭证，或输入新密码 / API Token"
                 : "登录密码（或 API Token）"
+            hostUrlField.addTarget(self, action: #selector(handleSmartHostPasteChanged), for: .editingChanged)
+            hostUrlField.addTarget(self, action: #selector(handleSmartHostPasteEnd), for: .editingDidEnd)
         case .jellyfin:
-            hostUrlField.placeholder = "http://jellyfin.example:8096"
+            hostUrlField.placeholder = "主机/域名（支持直接粘贴完整网页地址）"
+            portField.placeholder = "端口（默认 8096 / HTTPS 443）"
+            portField.keyboardType = .numberPad
+            shareOrPathField.placeholder = "可选子路径（如 /jellyfin，留空自动探测）"
             usernameField.placeholder = "Jellyfin 用户名（或 UserId）"
             secretField.placeholder = isEditingExisting
                 ? "留空保持原凭证，或输入新密码 / API Token"
                 : "登录密码（或 API Token）"
+            hostUrlField.addTarget(self, action: #selector(handleSmartHostPasteChanged), for: .editingChanged)
+            hostUrlField.addTarget(self, action: #selector(handleSmartHostPasteEnd), for: .editingDidEnd)
         case .plex:
-            hostUrlField.placeholder = "http://plex.example:32400"
-            usernameField.placeholder = "用户名（选填）"
-            secretField.placeholder = isEditingExisting
-                ? "留空保持原 X-Plex-Token"
-                : "X-Plex-Token"
+            updatePlexFieldPlaceholders()
         case .webdav:
-            hostUrlField.placeholder = "https://dav.example:5006/video/"
+            hostUrlField.placeholder = "https://dav.example:5006"
+            shareOrPathField.placeholder = "可选起始子路径（如 /video/）"
             usernameField.placeholder = "用户名（匿名访问可留空）"
             secretField.placeholder = isEditingExisting
                 ? "留空保持原密码，或输入新密码"
@@ -398,19 +457,23 @@ final class MediaServerConnectionFormViewController: UITableViewController {
         case .alist:
             hostUrlField.placeholder = "http://alist.example:5244"
             shareOrPathField.placeholder = "起始路径（默认 /）"
+            extraField.placeholder = "目录访问密码（选填，无密码目录留空）"
             usernameField.placeholder = "账号（公开站可留空）"
             secretField.placeholder = isEditingExisting
                 ? "留空保持原密码/Token，或输入新凭证"
-                : "密码或 Token（公开站可留空）"
+                : "登录密码或 Token（公开站可留空）"
         case .smb2:
-            hostUrlField.placeholder = "主机名或局域网 IP（如 nas.example）"
+            hostUrlField.placeholder = "主机/IP 或直接粘贴 smb://host/share 或 \\\\host\\share"
             shareOrPathField.placeholder = "共享目录名（如 Media）"
+            extraField.placeholder = "可选起始子路径（如 /Movies）"
             portField.placeholder = "端口（默认 445）"
             portField.keyboardType = .numberPad
+            domainField.placeholder = "域 / 工作组（选填，或用户名写 DOMAIN\\user）"
             usernameField.placeholder = "SMB 用户名（访客可留空）"
             secretField.placeholder = isEditingExisting
                 ? "留空保持原密码，或输入新密码"
                 : "SMB 密码（访客可留空）"
+            hostUrlField.addTarget(self, action: #selector(handleSmartSmbPasteEnd), for: .editingDidEnd)
         case .local, .personalCloud:
             hostUrlField.placeholder = "路径或标识"
         }
@@ -421,21 +484,183 @@ final class MediaServerConnectionFormViewController: UITableViewController {
         secretField.isSecureTextEntry = true
     }
 
+    private func updatePlexFieldPlaceholders() {
+        if plexUseManualMode {
+            hostUrlField.placeholder = "http://plex.example:32400"
+            usernameField.placeholder = "用户名（选填）"
+            secretField.placeholder = isEditingExisting
+                ? "留空保持原 X-Plex-Token"
+                : "X-Plex-Token"
+        } else {
+            hostUrlField.placeholder = "登录发现后将自动填入优选服务器地址"
+            usernameField.placeholder = "Plex 账号邮箱或用户名"
+            secretField.placeholder = "Plex 登录密码"
+        }
+    }
+
     private func prefillExistingAccountIfNeeded() {
         if let emby = editingEmby {
             nameField.text = emby.label
-            hostUrlField.text = emby.baseUrl
+            let parsed = ExternalMediaLibraryDispatcher.parseEmbyAddress(emby.baseUrl, defaultHttps: false)
+            useHttps = parsed.useHttps
+            hostUrlField.text = parsed.host.isEmpty ? emby.baseUrl : parsed.host
+            portField.text = parsed.portText
+            shareOrPathField.text = parsed.path
             usernameField.text = emby.username.isEmpty ? emby.userId : emby.username
             allowInvalidCert = emby.allowInvalidCert
         } else if let acc = editingMediaAccount {
             nameField.text = acc.label
-            hostUrlField.text = kind == .smb2 ? acc.host : acc.baseUrl
-            shareOrPathField.text = kind == .smb2 ? acc.shareName : acc.path
-            if let port = acc.port, port > 0 {
-                portField.text = String(port)
+            if kind == .jellyfin {
+                let parsed = ExternalMediaLibraryDispatcher.parseEmbyAddress(acc.baseUrl, defaultHttps: false)
+                useHttps = parsed.useHttps
+                hostUrlField.text = parsed.host.isEmpty ? acc.baseUrl : parsed.host
+                portField.text = parsed.portText
+                shareOrPathField.text = parsed.path
+            } else if kind == .smb2 {
+                hostUrlField.text = acc.host
+                shareOrPathField.text = acc.shareName
+                extraField.text = acc.path
+                domainField.text = acc.domain
+                if let port = acc.port, port > 0 {
+                    portField.text = String(port)
+                }
+            } else if kind == .alist {
+                hostUrlField.text = acc.baseUrl
+                shareOrPathField.text = acc.path
+                extraField.text = acc.extra["dirPassword"] ?? ""
+            } else {
+                hostUrlField.text = acc.baseUrl
+                shareOrPathField.text = acc.path
+                if let port = acc.port, port > 0 {
+                    portField.text = String(port)
+                }
             }
             usernameField.text = acc.username.isEmpty ? acc.userId : acc.username
             allowInvalidCert = acc.allowInvalidCert
+        } else if kind == .emby || kind == .jellyfin {
+            useHttps = false
+            portField.text = "8096"
+        }
+    }
+
+    @objc private func handleSmartHostPasteChanged() {
+        guard kind == .emby || kind == .jellyfin else { return }
+        let raw = (hostUrlField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // Auto-split immediately when pasting a full http(s):// URL or web console URL.
+        guard raw.contains("://") || raw.lowercased().contains("/web") || raw.contains("：//") else { return }
+        applySmartEmbyAddressParse(raw)
+    }
+
+    @objc private func handleSmartHostPasteEnd() {
+        guard kind == .emby || kind == .jellyfin else { return }
+        let raw = (hostUrlField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        if raw.contains("://") || raw.contains("/") || raw.contains(":") || raw.contains("：") || raw.contains("／") {
+            applySmartEmbyAddressParse(raw)
+        }
+    }
+
+    private func applySmartEmbyAddressParse(_ raw: String) {
+        let parsed = ExternalMediaLibraryDispatcher.parseEmbyAddress(raw, defaultHttps: useHttps)
+        guard !parsed.host.isEmpty else { return }
+        let httpsChanged = (parsed.useHttps != useHttps)
+        useHttps = parsed.useHttps
+        hostUrlField.text = parsed.host
+        portField.text = parsed.portText
+        if !parsed.path.isEmpty {
+            shareOrPathField.text = parsed.path
+        }
+        if httpsChanged {
+            tableView.reloadRows(at: [IndexPath(row: 1, section: 0)], with: .none)
+        }
+    }
+
+    @objc private func handleSmartSmbPasteEnd() {
+        guard kind == .smb2 else { return }
+        let raw = (hostUrlField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard raw.lowercased().hasPrefix("smb://") || raw.hasPrefix("\\\\") || raw.contains("/") || raw.contains("\\") else { return }
+        let parsed = Smb2Client.parseAddress(
+            raw,
+            shareName: shareOrPathField.text ?? "",
+            subPath: extraField.text ?? "",
+            port: Int((portField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)),
+            username: usernameField.text ?? "",
+            domain: domainField.text ?? ""
+        )
+        if !parsed.host.isEmpty { hostUrlField.text = parsed.host }
+        if !parsed.share.isEmpty { shareOrPathField.text = parsed.share }
+        if !parsed.subPath.isEmpty { extraField.text = parsed.subPath }
+        portField.text = "\(parsed.port)"
+        if !parsed.username.isEmpty { usernameField.text = parsed.username }
+        if !parsed.domain.isEmpty { domainField.text = parsed.domain }
+    }
+
+    private func section0Rows() -> [FormRowKind] {
+        switch kind {
+        case .emby, .jellyfin:
+            return [
+                .textField(nameField),
+                .httpsToggle,
+                .textField(hostUrlField),
+                .textField(portField),
+                .textField(shareOrPathField),
+                .textField(usernameField),
+                .textField(secretField),
+            ]
+        case .plex:
+            if plexUseManualMode {
+                return [
+                    .plexModePicker,
+                    .textField(nameField),
+                    .textField(hostUrlField),
+                    .textField(usernameField),
+                    .textField(secretField),
+                ]
+            } else {
+                var rows: [FormRowKind] = [
+                    .plexModePicker,
+                    .textField(usernameField),
+                    .textField(secretField),
+                    .plexDiscoverAction,
+                ]
+                for srv in discoveredPlexServers {
+                    rows.append(.plexDiscoveredServer(srv))
+                }
+                return rows
+            }
+        case .webdav:
+            return [
+                .textField(nameField),
+                .textField(hostUrlField),
+                .textField(shareOrPathField),
+                .textField(usernameField),
+                .textField(secretField),
+            ]
+        case .alist:
+            return [
+                .textField(nameField),
+                .textField(hostUrlField),
+                .textField(shareOrPathField),
+                .textField(extraField),
+                .textField(usernameField),
+                .textField(secretField),
+            ]
+        case .smb2:
+            return [
+                .textField(nameField),
+                .textField(hostUrlField),
+                .textField(shareOrPathField),
+                .textField(extraField),
+                .textField(portField),
+                .textField(domainField),
+                .textField(usernameField),
+                .textField(secretField),
+            ]
+        case .local, .personalCloud:
+            return [
+                .textField(nameField),
+                .textField(hostUrlField),
+            ]
         }
     }
 
@@ -456,7 +681,18 @@ final class MediaServerConnectionFormViewController: UITableViewController {
         }
         if section == 1 {
             if kind == .emby || kind == .jellyfin {
-                return "支持直接使用账号 + 密码登录（自动通过 /Users/AuthenticateByName 获取访问令牌），或直接填写 UserId + API Token；凭证均存入 Apple Keychain 加密保护。"
+                return "可直接粘贴完整网页地址（含 /web/...）自动拆分协议、端口与子路径；登录时自动探测子路径并持久化设备标识，凭证存入 Apple Keychain。"
+            }
+            if kind == .plex {
+                return plexUseManualMode
+                    ? "手动模式可直接填写内网/公网地址与 X-Plex-Token；令牌将通过 Apple Keychain 加密保存。"
+                    : "使用官方 Plex 账号登录后将自动发现名下及共享的 Plex 服务器，并优先选择局域网直连地址。"
+            }
+            if kind == .alist {
+                return "填写登录账号密码时将加密保存以支持 Token 过期后自动续期；加密目录可填写目录访问密码。"
+            }
+            if kind == .smb2 {
+                return "支持直接粘贴 smb://host/share/subpath 或 \\\\host\\share\\subpath，支持 DOMAIN\\user 域账号与 SMB2 原盘流式播放。"
             }
             return "密码与 API Token 将采用 Apple Keychain 加密保存，不以明文写入配置文件。"
         }
@@ -465,10 +701,7 @@ final class MediaServerConnectionFormViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0:
-            if kind == .smb2 { return 6 }
-            if kind == .alist { return 5 }
-            return 4
+        case 0: return section0Rows().count
         case 1: return 1
         case 2: return 2
         default: return 0
@@ -477,33 +710,96 @@ final class MediaServerConnectionFormViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         if indexPath.section == 0 {
-            let field: UITextField
-            if kind == .smb2 {
-                switch indexPath.row {
-                case 0: field = nameField
-                case 1: field = hostUrlField
-                case 2: field = shareOrPathField
-                case 3: field = portField
-                case 4: field = usernameField
-                default: field = secretField
+            let rows = section0Rows()
+            switch rows[indexPath.row] {
+            case .textField(let field):
+                return makeInputCell(field)
+
+            case .httpsToggle:
+                let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+                cell.backgroundColor = MarcoColors.cardSurface
+                cell.selectionStyle = .none
+                cell.textLabel?.text = "使用 HTTPS 加密连接"
+                cell.textLabel?.font = MarcoTypography.cardTitle
+                cell.textLabel?.textColor = MarcoColors.primaryText
+                cell.detailTextLabel?.text = useHttps ? "当前协议：https://（默认端口 443）" : "当前协议：http://（默认端口 8096）"
+                cell.detailTextLabel?.font = MarcoTypography.caption
+                cell.detailTextLabel?.textColor = MarcoColors.secondaryText
+                let toggle = UISwitch()
+                toggle.isOn = useHttps
+                toggle.onTintColor = MarcoColors.accentTint
+                toggle.addAction(UIAction { [weak self, weak toggle] _ in
+                    guard let self = self, let toggle = toggle else { return }
+                    MarcoHaptics.selection()
+                    let oldDefault = self.useHttps ? "443" : "8096"
+                    self.useHttps = toggle.isOn
+                    let newDefault = self.useHttps ? "443" : "8096"
+                    let curPort = (self.portField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if curPort.isEmpty || curPort == oldDefault {
+                        self.portField.text = newDefault
+                    }
+                    self.tableView.reloadRows(at: [IndexPath(row: 1, section: 0)], with: .none)
+                }, for: .valueChanged)
+                cell.accessoryView = toggle
+                return cell
+
+            case .plexModePicker:
+                let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+                cell.backgroundColor = MarcoColors.cardSurface
+                cell.selectionStyle = .none
+                let seg = UISegmentedControl(items: ["Plex 账号登录", "手动地址 + Token"])
+                seg.translatesAutoresizingMaskIntoConstraints = false
+                seg.selectedSegmentIndex = plexUseManualMode ? 1 : 0
+                seg.addAction(UIAction { [weak self, weak seg] _ in
+                    guard let self = self, let seg = seg else { return }
+                    MarcoHaptics.selection()
+                    self.plexUseManualMode = (seg.selectedSegmentIndex == 1)
+                    self.updatePlexFieldPlaceholders()
+                    self.tableView.reloadData()
+                }, for: .valueChanged)
+                cell.contentView.addSubview(seg)
+                NSLayoutConstraint.activate([
+                    seg.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 8),
+                    seg.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -8),
+                    seg.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 12),
+                    seg.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -12),
+                ])
+                return cell
+
+            case .plexDiscoverAction:
+                let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+                cell.backgroundColor = MarcoColors.cardSurface
+                cell.textLabel?.textAlignment = .center
+                cell.textLabel?.font = MarcoTypography.bodySemibold
+                cell.textLabel?.textColor = MarcoColors.accentTint
+                cell.textLabel?.text = isDiscoveringPlex
+                    ? "正在登录并发现名下 Plex 服务器…"
+                    : (discoveredPlexServers.isEmpty ? "登录并发现我的 Plex 服务器" : "重新发现 Plex 服务器")
+                return cell
+
+            case .plexDiscoveredServer(let srv):
+                let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+                cell.backgroundColor = MarcoColors.cardSurface
+                let isSelected = (selectedPlexServer?.clientIdentifier == srv.clientIdentifier)
+                let bestConn = srv.connections.first
+                let connTag: String
+                if bestConn?.local == true && bestConn?.relay == false {
+                    connTag = "局域网直连"
+                } else if bestConn?.relay == true {
+                    connTag = "中继线路"
+                } else {
+                    connTag = "远程直连"
                 }
-            } else if kind == .alist {
-                switch indexPath.row {
-                case 0: field = nameField
-                case 1: field = hostUrlField
-                case 2: field = shareOrPathField
-                case 3: field = usernameField
-                default: field = secretField
-                }
-            } else {
-                switch indexPath.row {
-                case 0: field = nameField
-                case 1: field = hostUrlField
-                case 2: field = usernameField
-                default: field = secretField
-                }
+                cell.textLabel?.text = "\(srv.name)\(srv.owned ? "" : "（共享）")"
+                cell.textLabel?.font = MarcoTypography.cardTitle
+                cell.textLabel?.textColor = MarcoColors.primaryText
+                cell.detailTextLabel?.text = "\(connTag) · \(srv.bestUri)"
+                cell.detailTextLabel?.font = MarcoTypography.caption
+                cell.detailTextLabel?.textColor = MarcoColors.secondaryText
+                cell.accessoryType = isSelected ? .checkmark : .none
+                cell.tintColor = MarcoColors.success
+                return cell
             }
-            return makeInputCell(field)
         }
 
         if indexPath.section == 1 {
@@ -564,6 +860,27 @@ final class MediaServerConnectionFormViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         view.endEditing(true)
+        if indexPath.section == 0 {
+            let rows = section0Rows()
+            guard indexPath.row < rows.count else { return }
+            switch rows[indexPath.row] {
+            case .plexDiscoverAction:
+                discoverPlexServersTapped()
+            case .plexDiscoveredServer(let srv):
+                MarcoHaptics.selection()
+                selectedPlexServer = srv
+                if (nameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    nameField.text = srv.name
+                }
+                hostUrlField.text = srv.bestUri
+                statusIsError = false
+                statusMessage = "已选择「\(srv.name)」（\(srv.bestUri)），可点击「保存并添加到资源库」立即挂载。"
+                tableView.reloadData()
+            default:
+                break
+            }
+            return
+        }
         if indexPath.section == 2 {
             if indexPath.row == 0 {
                 runConnectivityTest()
@@ -573,36 +890,176 @@ final class MediaServerConnectionFormViewController: UITableViewController {
         }
     }
 
-    private func buildValidatedInputs() -> (
-        rawName: String,
-        label: String,
-        endpoint: String,
-        shareOrPath: String,
-        port: Int?,
-        user: String,
-        secret: String
-    )? {
+    private func discoverPlexServersTapped() {
+        guard !isDiscoveringPlex, !isSaving else { return }
+        let user = (usernameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let pass = (secretField.text ?? "")
+        guard !user.isEmpty, !pass.isEmpty else {
+            statusIsError = true
+            statusMessage = "请先填写 Plex 账号与密码"
+            tableView.reloadSections(IndexSet(integer: 2), with: .none)
+            return
+        }
+        isDiscoveringPlex = true
+        statusIsError = false
+        statusMessage = "正在通过 Plex 官方账号认证并扫描名下服务器…"
+        tableView.reloadData()
+
+        let clientId = store.storage.plexClientIdentifier()
+        Task { [weak self] in
+            guard let self = self else { return }
+            defer {
+                self.isDiscoveringPlex = false
+                self.tableView.reloadData()
+            }
+            do {
+                let authToken = try await ExternalMediaLibraryDispatcher.authenticatePlexAccount(
+                    username: user,
+                    password: pass,
+                    clientIdentifier: clientId
+                )
+                let servers = try await ExternalMediaLibraryDispatcher.discoverPlexServers(
+                    authToken: authToken,
+                    clientIdentifier: clientId
+                )
+                self.discoveredPlexServers = servers
+                if let first = servers.first {
+                    self.selectedPlexServer = first
+                    self.hostUrlField.text = first.bestUri
+                    if (self.nameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        self.nameField.text = first.name
+                    }
+                    self.statusIsError = false
+                    self.statusMessage = "发现 \(servers.count) 台 Plex 服务器，已自动优选「\(first.name)」（\(first.bestUri)）。"
+                    MarcoHaptics.success()
+                } else {
+                    self.statusIsError = true
+                    self.statusMessage = "登录成功，但名下未发现可用的 Plex 媒体服务器。"
+                    MarcoHaptics.error()
+                }
+            } catch {
+                self.statusIsError = true
+                self.statusMessage = "Plex 登录发现失败：\(error.localizedDescription)"
+                MarcoHaptics.error()
+            }
+        }
+    }
+
+    private struct ValidatedFormInputs {
+        let rawName: String
+        let label: String
+        let endpoint: String
+        let shareOrPath: String
+        let extraText: String
+        let domainText: String
+        let port: Int?
+        let user: String
+        let secret: String
+    }
+
+    private func buildValidatedInputs() -> ValidatedFormInputs? {
         let rawName = (nameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let endpoint = (hostUrlField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawEndpoint = (hostUrlField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let shareOrPath = (shareOrPathField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let portVal = Int((portField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+        let extraText = (extraField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let domainText = (domainField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawPortText = (portField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let portVal = Int(rawPortText)
         let user = (usernameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let secret = (secretField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
-        guard !endpoint.isEmpty else {
-            statusMessage = kind == .smb2 ? "请填写 SMB 主机地址或局域网 IP" : "请填写服务器完整地址（http:// 或 https://）"
+        if kind == .emby || kind == .jellyfin {
+            do {
+                let composed = try ExternalMediaLibraryDispatcher.composeEmbyAddress(
+                    useHttps: useHttps,
+                    host: rawEndpoint,
+                    port: rawPortText,
+                    path: shareOrPath
+                )
+                return ValidatedFormInputs(
+                    rawName: rawName,
+                    label: rawName.isEmpty ? kind.displayName : rawName,
+                    endpoint: composed,
+                    shareOrPath: shareOrPath,
+                    extraText: extraText,
+                    domainText: domainText,
+                    port: portVal,
+                    user: user,
+                    secret: secret
+                )
+            } catch {
+                statusMessage = error.localizedDescription
+                statusIsError = true
+                tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                return nil
+            }
+        }
+
+        if kind == .plex && !plexUseManualMode {
+            guard let chosen = selectedPlexServer else {
+                statusMessage = "请先点击「登录并发现我的 Plex 服务器」并选择一台服务器，或切换至「手动地址 + Token」。"
+                statusIsError = true
+                tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                return nil
+            }
+            let effectiveName = rawName.isEmpty ? chosen.name : rawName
+            return ValidatedFormInputs(
+                rawName: effectiveName,
+                label: effectiveName.isEmpty ? "Plex" : effectiveName,
+                endpoint: chosen.bestUri,
+                shareOrPath: "",
+                extraText: "",
+                domainText: "",
+                port: nil,
+                user: user,
+                secret: chosen.accessToken
+            )
+        }
+
+        if kind == .smb2 {
+            let parsed = Smb2Client.parseAddress(
+                rawEndpoint,
+                shareName: shareOrPath,
+                subPath: extraText,
+                port: portVal,
+                username: user,
+                domain: domainText
+            )
+            guard !parsed.host.isEmpty else {
+                statusMessage = "请填写 SMB 主机地址、局域网 IP 或粘贴 smb://host/share 地址"
+                statusIsError = true
+                tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                return nil
+            }
+            return ValidatedFormInputs(
+                rawName: rawName,
+                label: rawName.isEmpty ? (parsed.share.isEmpty ? parsed.host : "\(parsed.host)/\(parsed.share)") : rawName,
+                endpoint: parsed.host,
+                shareOrPath: parsed.share,
+                extraText: parsed.subPath,
+                domainText: parsed.domain,
+                port: Int(parsed.port),
+                user: parsed.username,
+                secret: secret
+            )
+        }
+
+        guard !rawEndpoint.isEmpty else {
+            statusMessage = "请填写服务器完整地址（http:// 或 https://）"
             statusIsError = true
             tableView.reloadSections(IndexSet(integer: 2), with: .none)
             return nil
         }
-        return (
-            rawName,
-            rawName.isEmpty ? kind.displayName : rawName,
-            endpoint,
-            shareOrPath,
-            portVal,
-            user,
-            secret
+        return ValidatedFormInputs(
+            rawName: rawName,
+            label: rawName.isEmpty ? kind.displayName : rawName,
+            endpoint: rawEndpoint,
+            shareOrPath: shareOrPath,
+            extraText: extraText,
+            domainText: domainText,
+            port: portVal,
+            user: user,
+            secret: secret
         )
     }
 
@@ -637,6 +1094,19 @@ final class MediaServerConnectionFormViewController: UITableViewController {
             return input.user
         }()
 
+        let effectiveRootPath: String = {
+            switch kind {
+            case .alist:
+                return input.shareOrPath.isEmpty ? "/" : input.shareOrPath
+            case .webdav:
+                return input.shareOrPath
+            case .smb2:
+                return input.extraText
+            default:
+                return editingMediaAccount?.path ?? "/"
+            }
+        }()
+
         Task { [weak self] in
             guard let self = self else { return }
             let start = Date()
@@ -651,10 +1121,10 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                     username: probeUser,
                     secret: effectiveSecret,
                     shareName: self.kind == .smb2 ? input.shareOrPath : "",
-                    rootPath: self.kind == .alist
-                        ? (input.shareOrPath.isEmpty ? "/" : input.shareOrPath)
-                        : (self.editingMediaAccount?.path ?? "/"),
+                    rootPath: effectiveRootPath,
                     port: input.port ?? 445,
+                    domain: self.kind == .smb2 ? input.domainText : "",
+                    dirPassword: self.kind == .alist ? input.extraText : "",
                     allowInvalidCert: self.allowInvalidCert
                 )
                 let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
@@ -697,9 +1167,15 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                 switch self.kind {
                 case .emby, .jellyfin:
                     let isJellyfin = (self.kind == .jellyfin)
+                    let persistentDeviceId = self.editingEmby?.deviceId.isEmpty == false
+                        ? (self.editingEmby?.deviceId ?? self.store.storage.embyDeviceId())
+                        : (self.editingMediaAccount?.deviceId.isEmpty == false
+                            ? (self.editingMediaAccount?.deviceId ?? self.store.storage.embyDeviceId())
+                            : self.store.storage.embyDeviceId())
                     var resolvedUserId = self.editingEmby?.userId ?? self.editingMediaAccount?.userId ?? input.user
                     var resolvedToken = input.secret.isEmpty ? self.existingPersistedSecret() : input.secret
                     var resolvedLabel = input.label
+                    var resolvedBaseUrl = input.endpoint
 
                     if !input.user.isEmpty && !input.secret.isEmpty {
                         do {
@@ -708,10 +1184,14 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                                 username: input.user,
                                 password: input.secret,
                                 isJellyfin: isJellyfin,
-                                allowInvalidCert: self.allowInvalidCert
+                                allowInvalidCert: self.allowInvalidCert,
+                                deviceId: persistentDeviceId
                             )
                             resolvedUserId = auth.userId
                             resolvedToken = auth.accessToken
+                            if !auth.resolvedBaseUrl.isEmpty {
+                                resolvedBaseUrl = auth.resolvedBaseUrl
+                            }
                             if input.rawName.isEmpty, let srvName = auth.serverName, !srvName.isEmpty {
                                 resolvedLabel = srvName
                             }
@@ -739,10 +1219,11 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                         let acc = EmbyAccount(
                             key: key,
                             label: resolvedLabel,
-                            baseUrl: input.endpoint,
+                            baseUrl: resolvedBaseUrl,
                             username: input.user,
                             userId: resolvedUserId,
                             accessToken: "",
+                            deviceId: persistentDeviceId,
                             allowCloudSync: isPriv ? false : (self.editingEmby?.allowCloudSync ?? true),
                             allowInvalidCert: self.allowInvalidCert,
                             updatedAt: nowMs,
@@ -756,9 +1237,10 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                             kind: .jellyfin,
                             key: key,
                             label: resolvedLabel,
-                            baseUrl: input.endpoint,
+                            baseUrl: resolvedBaseUrl,
                             username: input.user,
                             userId: resolvedUserId,
+                            deviceId: persistentDeviceId,
                             allowInvalidCert: self.allowInvalidCert,
                             allowCloudSync: isPriv ? false : (self.editingMediaAccount?.allowCloudSync ?? false),
                             updatedAt: nowMs,
@@ -774,6 +1256,7 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                     let isPriv = self.targetIsPrivate
                     let key = self.editingMediaAccount?.key ?? String(UUID().uuidString.prefix(8).lowercased())
                     var resolvedToken = input.secret.isEmpty ? self.existingPersistedSecret() : input.secret
+                    var authenticatedWithPassword = false
                     if !input.user.isEmpty && !input.secret.isEmpty {
                         resolvedToken = try await ExternalMediaLibraryDispatcher.authenticateAList(
                             baseUrl: input.endpoint,
@@ -781,6 +1264,13 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                             password: input.secret,
                             allowInvalidCert: self.allowInvalidCert
                         )
+                        authenticatedWithPassword = true
+                    }
+                    var extra = self.editingMediaAccount?.extra ?? [:]
+                    if input.extraText.isEmpty {
+                        extra.removeValue(forKey: "dirPassword")
+                    } else {
+                        extra["dirPassword"] = input.extraText
                     }
                     let acc = MediaLibraryAccount(
                         kind: .alist,
@@ -791,6 +1281,7 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                         username: input.user,
                         allowInvalidCert: self.allowInvalidCert,
                         allowCloudSync: isPriv ? false : (self.editingMediaAccount?.allowCloudSync ?? false),
+                        extra: extra,
                         updatedAt: nowMs,
                         isPrivate: isPriv
                     )
@@ -798,8 +1289,83 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                     if !resolvedToken.isEmpty {
                         try? self.store.storage.setMediaLibrarySecret(resolvedToken, for: acc)
                     }
+                    if authenticatedWithPassword {
+                        try? self.store.storage.setMediaAListPassword(input.secret, forAccountId: acc.key)
+                    }
 
-                case .plex, .webdav, .smb2, .local, .personalCloud:
+                case .plex:
+                    let isPriv = self.targetIsPrivate
+                    let key = self.editingMediaAccount?.key ?? String(UUID().uuidString.prefix(8).lowercased())
+                    let clientId = self.editingMediaAccount?.deviceId.isEmpty == false
+                        ? (self.editingMediaAccount?.deviceId ?? self.store.storage.plexClientIdentifier())
+                        : self.store.storage.plexClientIdentifier()
+                    let acc = MediaLibraryAccount(
+                        kind: .plex,
+                        key: key,
+                        label: input.label,
+                        baseUrl: input.endpoint,
+                        username: input.user,
+                        userId: input.user,
+                        deviceId: clientId,
+                        allowInvalidCert: self.allowInvalidCert,
+                        allowCloudSync: isPriv ? false : (self.editingMediaAccount?.allowCloudSync ?? false),
+                        extra: self.editingMediaAccount?.extra ?? [:],
+                        updatedAt: nowMs,
+                        isPrivate: isPriv
+                    )
+                    self.store.storage.upsertMediaLibraryAccount(acc)
+                    if !input.secret.isEmpty {
+                        try? self.store.storage.setMediaLibrarySecret(input.secret, for: acc)
+                    }
+
+                case .webdav:
+                    let isPriv = self.targetIsPrivate
+                    let key = self.editingMediaAccount?.key ?? String(UUID().uuidString.prefix(8).lowercased())
+                    let acc = MediaLibraryAccount(
+                        kind: .webdav,
+                        key: key,
+                        label: input.label,
+                        baseUrl: input.endpoint,
+                        path: input.shareOrPath,
+                        username: input.user,
+                        userId: input.user,
+                        allowInvalidCert: self.allowInvalidCert,
+                        allowCloudSync: isPriv ? false : (self.editingMediaAccount?.allowCloudSync ?? false),
+                        extra: self.editingMediaAccount?.extra ?? [:],
+                        updatedAt: nowMs,
+                        isPrivate: isPriv
+                    )
+                    self.store.storage.upsertMediaLibraryAccount(acc)
+                    if !input.secret.isEmpty {
+                        try? self.store.storage.setMediaLibrarySecret(input.secret, for: acc)
+                    }
+
+                case .smb2:
+                    let isPriv = self.targetIsPrivate
+                    let key = self.editingMediaAccount?.key ?? String(UUID().uuidString.prefix(8).lowercased())
+                    let acc = MediaLibraryAccount(
+                        kind: .smb2,
+                        key: key,
+                        label: input.label,
+                        host: input.endpoint,
+                        port: input.port ?? 445,
+                        path: input.extraText,
+                        shareName: input.shareOrPath,
+                        username: input.user,
+                        domain: input.domainText,
+                        userId: input.user,
+                        allowInvalidCert: self.allowInvalidCert,
+                        allowCloudSync: isPriv ? false : (self.editingMediaAccount?.allowCloudSync ?? false),
+                        extra: self.editingMediaAccount?.extra ?? [:],
+                        updatedAt: nowMs,
+                        isPrivate: isPriv
+                    )
+                    self.store.storage.upsertMediaLibraryAccount(acc)
+                    if !input.secret.isEmpty {
+                        try? self.store.storage.setMediaLibrarySecret(input.secret, for: acc)
+                    }
+
+                case .local, .personalCloud:
                     let isPriv = self.targetIsPrivate
                     let key = self.editingMediaAccount?.key ?? String(UUID().uuidString.prefix(8).lowercased())
                     let preservedPath = self.editingMediaAccount?.path ?? ""
@@ -807,15 +1373,13 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                         kind: self.kind,
                         key: key,
                         label: input.label,
-                        baseUrl: self.kind == .smb2 ? "" : input.endpoint,
-                        host: self.kind == .smb2 ? input.endpoint : "",
-                        port: self.kind == .smb2 ? (input.port ?? 445) : nil,
+                        baseUrl: input.endpoint,
                         path: self.kind == .local ? input.endpoint : preservedPath,
-                        shareName: self.kind == .smb2 ? input.shareOrPath : "",
                         username: input.user,
                         userId: input.user,
                         allowInvalidCert: self.allowInvalidCert,
                         allowCloudSync: isPriv ? false : (self.editingMediaAccount?.allowCloudSync ?? false),
+                        extra: self.editingMediaAccount?.extra ?? [:],
                         updatedAt: nowMs,
                         isPrivate: isPriv
                     )
@@ -1072,8 +1636,12 @@ public final class AddResourceLibraryViewController: UIViewController,
         fatalError("init(coder:) has not been implemented")
     }
 
-    public static func presentSheet(from presenter: UIViewController, store: AppStateStore = .shared) {
-        let vc = AddResourceLibraryViewController(store: store)
+    public static func presentSheet(
+        from presenter: UIViewController,
+        store: AppStateStore = .shared,
+        onLibraryAdded: (() -> Void)? = nil
+    ) {
+        let vc = AddResourceLibraryViewController(store: store, onLibraryAdded: onLibraryAdded)
         let options = MarcoModalOptions(
             detents: [.fraction(0.66), .large],
             initialDetent: .fraction(0.66),
@@ -1305,6 +1873,34 @@ public final class AddResourceLibraryViewController: UIViewController,
         ])
     }
 
+    // MARK: - Mounted Count Helpers
+
+    public func badgeCountForTesting(kind: MediaLibraryKind) -> Int {
+        mountedCount(for: kind)
+    }
+
+    private func mountedCount(for kind: MediaLibraryKind) -> Int {
+        let isPriv = store.isPrivacySpaceUnlocked
+        if kind == .emby {
+            return store.storage.embyAccounts(isPrivate: isPriv).count
+                + store.storage.mediaLibraryAccounts(isPrivate: isPriv).filter { $0.kind == .emby }.count
+        }
+        return store.storage.mediaLibraryAccounts(isPrivate: isPriv).filter { $0.kind == kind }.count
+    }
+
+    private func mountedCount(for tileId: ResourceWizardTileId) -> Int {
+        switch tileId {
+        case .emby: return mountedCount(for: .emby)
+        case .jellyfin: return mountedCount(for: .jellyfin)
+        case .plex: return mountedCount(for: .plex)
+        case .webdav: return mountedCount(for: .webdav)
+        case .smb: return mountedCount(for: .smb2)
+        case .alist: return mountedCount(for: .alist)
+        case .importLocalFile: return mountedCount(for: .local)
+        case .netdisk, .addSubscription, .lanQrTransfer: return 0
+        }
+    }
+
     // MARK: - UICollectionViewDataSource
 
     public func numberOfSections(in collectionView: UICollectionView) -> Int {
@@ -1327,7 +1923,8 @@ public final class AddResourceLibraryViewController: UIViewController,
             }
             return false
         }()
-        cell.configure(spec: spec, showConnectedBadge: connected)
+        let count = mountedCount(for: spec.id)
+        cell.configure(spec: spec, showConnectedBadge: connected, mountedCount: count)
         return cell
     }
 
@@ -1365,12 +1962,42 @@ public final class AddResourceLibraryViewController: UIViewController,
         case .alist:
             pushConnectionForm(kind: .alist)
         case .netdisk(let provider):
-            let center = ConfigCenterViewController(store: store, initialDriveFilter: provider)
-            if let nav = navigationController {
-                MarcoModalPresenter.expandSheetToLarge(for: self)
-                nav.pushViewController(center, animated: true)
+            if store.storage.isNetdiskLoggedIn(provider.rawValue) {
+                let browser = NetdiskAndMediaBrowserViewController(
+                    mode: .personalNetdisk(
+                        provider: provider,
+                        folderId: provider.rootFolderId,
+                        driveId: nil,
+                        title: provider.displayName
+                    )
+                )
+                if let nav = navigationController {
+                    MarcoModalPresenter.expandSheetToLarge(for: self)
+                    nav.pushViewController(browser, animated: true)
+                } else {
+                    MarcoModalPresenter.present(
+                        browser,
+                        from: self,
+                        options: MarcoModalOptions(detents: [.large], wrapInNavigationController: true)
+                    )
+                }
             } else {
-                ConfigCenterViewController.presentSheet(from: self, store: store, initialDriveFilter: provider)
+                let center = ConfigCenterViewController(
+                    store: store,
+                    initialDriveFilter: provider,
+                    autoOpenBrowserOnLogin: true
+                )
+                if let nav = navigationController {
+                    MarcoModalPresenter.expandSheetToLarge(for: self)
+                    nav.pushViewController(center, animated: true)
+                } else {
+                    ConfigCenterViewController.presentSheet(
+                        from: self,
+                        store: store,
+                        initialDriveFilter: provider,
+                        autoOpenBrowserOnLogin: true
+                    )
+                }
             }
         case .addSubscription:
             MarcoModalPresenter.expandSheetToLarge(for: self)
@@ -1460,35 +2087,121 @@ public final class AddResourceLibraryViewController: UIViewController,
     }
 
     private func presentLocalDocumentPicker() {
-        let contentTypes: [UTType] = [.json, .plainText, .folder, .item]
+        let contentTypes: [UTType] = [
+            .folder,
+            .movie,
+            .video,
+            .mpeg4Movie,
+            .quickTimeMovie,
+            .avi,
+            .json,
+            .plainText,
+            .item,
+        ]
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: false)
         picker.delegate = self
-        picker.allowsMultipleSelection = false
+        picker.allowsMultipleSelection = true
         present(picker, animated: true)
     }
 
     public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let url = urls.first else { return }
-        let secured = url.startAccessingSecurityScopedResource()
-        defer { if secured { url.stopAccessingSecurityScopedResource() } }
-
+        guard !urls.isEmpty else { return }
         let isPriv = store.isPrivacySpaceUnlocked
-        var isDir: ObjCBool = false
-        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+
+        var folderUrls: [URL] = []
+        var videoUrls: [URL] = []
+        var otherFileUrls: [URL] = []
+
+        for url in urls {
+            let secured = url.startAccessingSecurityScopedResource()
+            defer { if secured { url.stopAccessingSecurityScopedResource() } }
+            var isDir: ObjCBool = false
+            let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+            if (exists && isDir.boolValue) || url.hasDirectoryPath {
+                folderUrls.append(url)
+            } else if ExternalMediaLibraryDispatcher.isVideoFileName(url.lastPathComponent) {
+                videoUrls.append(url)
+            } else {
+                otherFileUrls.append(url)
+            }
+        }
+
+        // 1. Mount picked local folders with persistent Security-Scoped Bookmarks.
+        var lastMountedFolderAcc: MediaLibraryAccount?
+        for folderUrl in folderUrls {
+            let bookmarkB64 = store.storage.createSecurityScopedBookmarkBase64(for: folderUrl)
+            var extra: [String: String] = [:]
+            if !bookmarkB64.isEmpty {
+                extra["bookmarkBase64"] = bookmarkB64
+            }
             let acc = MediaLibraryAccount(
                 kind: .local,
                 key: String(UUID().uuidString.prefix(8).lowercased()),
-                label: url.lastPathComponent.isEmpty ? "本地文件夹" : url.lastPathComponent,
-                path: url.path,
+                label: folderUrl.lastPathComponent.isEmpty ? "本地文件夹" : folderUrl.lastPathComponent,
+                path: folderUrl.path,
                 allowCloudSync: false,
-                updatedAt: Int64(Date().timeIntervalSince1970 * 1000),
+                extra: extra,
+                updatedAt: nowMs,
                 isPrivate: isPriv
             )
             store.storage.upsertMediaLibraryAccount(acc)
+            lastMountedFolderAcc = acc
+        }
+
+        // 2. Import picked single/multi local video files as Security-Scoped Bookmarks (NEVER load videos into RAM!).
+        var importedVideosAcc: MediaLibraryAccount?
+        if !videoUrls.isEmpty {
+            importedVideosAcc = store.storage.upsertLocalImportedFiles(videoUrls, isPrivate: isPriv)
+        }
+
+        if !folderUrls.isEmpty || !videoUrls.isEmpty {
             store.reloadConfig()
             NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
             onLibraryAdded?()
-            dismiss(animated: true)
+            MarcoHaptics.success()
+
+            if let targetAcc = importedVideosAcc ?? lastMountedFolderAcc {
+                let countDesc: String
+                if !folderUrls.isEmpty && !videoUrls.isEmpty {
+                    countDesc = "已挂载 \(folderUrls.count) 个本地文件夹并导入 \(videoUrls.count) 个本地视频（安全书签持久化，重启后仍可直接播放）。"
+                } else if !videoUrls.isEmpty {
+                    countDesc = "已将 \(videoUrls.count) 个本地视频加入「\(targetAcc.label)」（安全书签持久化，不额外占用存储空间）。"
+                } else {
+                    countDesc = "已挂载本地文件夹「\(targetAcc.label)」（安全书签持久化，支持自动关联同目录外挂字幕）。"
+                }
+                let alert = UIAlertController(title: "本机影视已挂载", message: countDesc, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "立即浏览观看", style: .default) { [weak self] _ in
+                    guard let self = self else { return }
+                    let browser = self.store.makeBrowserViewController(for: .mediaAccount(targetAcc))
+                    if let nav = self.navigationController {
+                        MarcoModalPresenter.expandSheetToLarge(for: self)
+                        nav.pushViewController(browser, animated: true)
+                    } else {
+                        self.dismiss(animated: true)
+                    }
+                })
+                alert.addAction(UIAlertAction(title: "完成", style: .cancel) { [weak self] _ in
+                    self?.dismiss(animated: true)
+                })
+                present(alert, animated: true)
+            } else {
+                dismiss(animated: true)
+            }
+            return
+        }
+
+        // 3. Fall back to config / M3U / backup file import for small text/JSON files only.
+        guard let url = otherFileUrls.first else { return }
+        let secured = url.startAccessingSecurityScopedResource()
+        defer { if secured { url.stopAccessingSecurityScopedResource() } }
+
+        // Guard against accidentally reading huge unknown binary files into RAM as JSON.
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let fileSize = (attrs[.size] as? NSNumber)?.int64Value,
+           fileSize > 32 * 1024 * 1024
+        {
+            showAlert(title: "文件过大", message: "所选文件超过 32 MB 且非可识别的视频格式，无法作为订阅配置文件解析。")
             return
         }
 
@@ -1505,7 +2218,7 @@ public final class AddResourceLibraryViewController: UIViewController,
                     url: "",
                     inlineContent: text,
                     enabled: true,
-                    updatedAt: Int64(Date().timeIntervalSince1970 * 1000),
+                    updatedAt: nowMs,
                     isPrivate: isPriv
                 )
                 store.storage.upsertStandaloneLiveSource(entry)

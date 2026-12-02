@@ -1068,11 +1068,26 @@ public final class SitePickerViewController: UIViewController,
                 navigationItem.leftBarButtonItem = nil
             }
 
+            let addMenu = UIMenu(title: "添加片源或资源库", children: [
+                UIAction(
+                    title: "导入片源订阅",
+                    image: MarcoSymbols.image("doc.badge.plus", pointSize: 15, weight: .medium)
+                ) { [weak self] _ in
+                    self?.handleOpenSubscriptionImport()
+                },
+                UIAction(
+                    title: "连接 Emby / NAS / 网盘 / 本地影视",
+                    image: MarcoSymbols.image("externaldrive.connected.to.line.below", pointSize: 15, weight: .medium)
+                ) { [weak self] _ in
+                    guard let self = self else { return }
+                    AddResourceLibraryViewController.presentSheet(from: self, store: self.store) { [weak self] in
+                        self?.rebuildData()
+                    }
+                },
+            ])
             let importButton = UIBarButtonItem(
-                title: "+ 导入",
-                style: .plain,
-                target: self,
-                action: #selector(handleOpenSubscriptionImport)
+                title: "+ 添加",
+                menu: addMenu
             )
             importButton.accessibilityIdentifier = "marco.sitepicker.import_button"
 

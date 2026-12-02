@@ -357,12 +357,20 @@ private final class LocalHeaderStreamingDelegate: NSObject, URLSessionDataDelega
         lock.unlock()
     }
 
+    private let allowInvalidCert: Bool
+
+    init(allowInvalidCert: Bool) {
+        self.allowInvalidCert = allowInvalidCert
+        super.init()
+    }
+
     func urlSession(
         _ session: URLSession,
         didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+        if allowInvalidCert,
+           challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
            let trust = challenge.protectionSpace.serverTrust
         {
             completionHandler(.useCredential, URLCredential(trust: trust))
@@ -377,7 +385,8 @@ private final class LocalHeaderStreamingDelegate: NSObject, URLSessionDataDelega
         didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+        if allowInvalidCert,
+           challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
            let trust = challenge.protectionSpace.serverTrust
         {
             completionHandler(.useCredential, URLCredential(trust: trust))
@@ -553,6 +562,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         let isLive: Bool
         let stripHlsAds: Bool
         let adHosts: [String]
+        let allowInvalidCert: Bool
         let createdAt: Date
     }
 
@@ -579,25 +589,36 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     private var totalStreamedBytes: Int64 = 0
     private var listener: NWListener?
     private(set) public var port: UInt16 = 0
-    private let streamingDelegate: LocalHeaderStreamingDelegate?
-    private let urlSession: URLSession?
+    private let strictStreamingDelegate: LocalHeaderStreamingDelegate?
+    private let strictUrlSession: URLSession?
+    private let insecureStreamingDelegate: LocalHeaderStreamingDelegate?
+    private let insecureUrlSession: URLSession?
     private let customUpstreamFetcher: ProxyUpstreamFetcher?
 
     public init(upstreamFetcher: ProxyUpstreamFetcher? = nil) {
         if let custom = upstreamFetcher {
-            self.streamingDelegate = nil
-            self.urlSession = nil
+            self.strictStreamingDelegate = nil
+            self.strictUrlSession = nil
+            self.insecureStreamingDelegate = nil
+            self.insecureUrlSession = nil
             self.customUpstreamFetcher = custom
         } else {
-            let delegate = LocalHeaderStreamingDelegate()
-            let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForRequest = 20
-            config.timeoutIntervalForResource = 0
-            config.httpShouldSetCookies = false
-            config.httpCookieAcceptPolicy = .never
-            let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-            self.streamingDelegate = delegate
-            self.urlSession = session
+            func makeConfig() -> URLSessionConfiguration {
+                let config = URLSessionConfiguration.ephemeral
+                config.timeoutIntervalForRequest = 20
+                config.timeoutIntervalForResource = 0
+                config.httpShouldSetCookies = false
+                config.httpCookieAcceptPolicy = .never
+                return config
+            }
+            let strictDelegate = LocalHeaderStreamingDelegate(allowInvalidCert: false)
+            let strictSession = URLSession(configuration: makeConfig(), delegate: strictDelegate, delegateQueue: nil)
+            let insecureDelegate = LocalHeaderStreamingDelegate(allowInvalidCert: true)
+            let insecureSession = URLSession(configuration: makeConfig(), delegate: insecureDelegate, delegateQueue: nil)
+            self.strictStreamingDelegate = strictDelegate
+            self.strictUrlSession = strictSession
+            self.insecureStreamingDelegate = insecureDelegate
+            self.insecureUrlSession = insecureSession
             self.customUpstreamFetcher = nil
         }
     }
@@ -675,7 +696,8 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         }
         current?.cancel()
         for h in allHandles { h.cancel() }
-        urlSession?.invalidateAndCancel()
+        strictUrlSession?.invalidateAndCancel()
+        insecureUrlSession?.invalidateAndCancel()
     }
 
     public func revokeSession(_ sessionId: String) {
@@ -934,7 +956,9 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         session streamSession: StreamSession,
         discardBodyImmediately: Bool = false
     ) async throws -> (resolvedUrl: URL, response: OpenedHeaderStreamResponse)? {
-        guard let urlSession = self.urlSession, let delegate = self.streamingDelegate else {
+        let selectedSession = streamSession.allowInvalidCert ? insecureUrlSession : strictUrlSession
+        let selectedDelegate = streamSession.allowInvalidCert ? insecureStreamingDelegate : strictStreamingDelegate
+        guard let urlSession = selectedSession, let delegate = selectedDelegate else {
             return nil
         }
         var currentUrl = targetUrl
@@ -1093,7 +1117,8 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         policy: NetdiskHeaderPolicy,
         isLive: Bool = false,
         stripHlsAds: Bool = true,
-        adHosts: [String] = []
+        adHosts: [String] = [],
+        allowInvalidCert: Bool = false
     ) async throws -> (sessionId: String, proxyUrl: URL) {
         let activePort = try await startIfNeeded()
         var tokenBytes = [UInt8](repeating: 0, count: 12)
@@ -1108,13 +1133,14 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             isLive: isLive,
             stripHlsAds: stripHlsAds,
             adHosts: adHosts,
+            allowInvalidCert: allowInvalidCert,
             createdAt: Date()
         )
 
         let evictedHandles = withLock { () -> [ActiveRequestHandle] in
             var evicted: [ActiveRequestHandle] = []
             if sessions.count >= 64,
-               let oldest = sessions.min(by: { $0.value.createdAt < $1.value.createdAt })?.key
+               let oldest = sessions.min(by: { $0.value.createdAt < $0.value.createdAt })?.key
             {
                 sessions.removeValue(forKey: oldest)
                 purgePrewarmEntriesLocked(sessionId: oldest)
@@ -1139,15 +1165,21 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         headers: [String: String],
         isLive: Bool = false,
         stripHlsAds: Bool = true,
-        adHosts: [String] = []
+        adHosts: [String] = [],
+        allowInvalidCert: Bool = false
     ) async throws -> (sessionId: String, proxyUrl: URL) {
         let host = (url.host ?? "").lowercased()
         let isLoopback = (host == "127.0.0.1" || host == "localhost" || host == "::1")
+        let hasMediaAuth = headers.keys.contains { key in
+            let lk = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return lk == "authorization" || lk == "x-emby-token" || lk == "x-emby-authorization" || lk == "x-plex-token"
+        }
         let policy = NetdiskHeaderPolicy(
             originUrl: url,
             baseHeaders: headers,
             cookieDomains: [],
             allowInsecureLoopbackCredentials: isLoopback,
+            allowSameOriginHttpCredentials: hasMediaAuth,
             defaultUserAgent: CmsClient.defaultSafariUserAgent,
             isGeneralCmsStream: true
         )
@@ -1156,16 +1188,25 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             policy: policy,
             isLive: isLive,
             stripHlsAds: stripHlsAds,
-            adHosts: adHosts
+            adHosts: adHosts,
+            allowInvalidCert: allowInvalidCert
         )
     }
 
-    public func registerStream(url: URL, policy: NetdiskHeaderPolicy) async throws -> URL {
-        try await registerStreamWithId(url: url, policy: policy).proxyUrl
+    public func registerStream(
+        url: URL,
+        policy: NetdiskHeaderPolicy,
+        allowInvalidCert: Bool = false
+    ) async throws -> URL {
+        try await registerStreamWithId(url: url, policy: policy, allowInvalidCert: allowInvalidCert).proxyUrl
     }
 
-    public func registerStream(url: URL, headers: [String: String]) async throws -> URL {
-        try await registerStreamWithId(url: url, headers: headers).proxyUrl
+    public func registerStream(
+        url: URL,
+        headers: [String: String],
+        allowInvalidCert: Bool = false
+    ) async throws -> URL {
+        try await registerStreamWithId(url: url, headers: headers, allowInvalidCert: allowInvalidCert).proxyUrl
     }
 
     // MARK: - Disguised MPEG-TS Header Stripping (`0x47` Sync Lock)

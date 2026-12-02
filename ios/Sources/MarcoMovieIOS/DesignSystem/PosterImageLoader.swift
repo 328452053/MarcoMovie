@@ -4257,19 +4257,22 @@ public final class PosterImageLoader: @unchecked Sendable {
         let storage = IOSStorageManager.shared
         let embyAccounts = storage.embyAccounts()
         for acc in embyAccounts {
-            guard Self.matchesServer(urlHost: urlHost, urlPort: urlPort, baseUrl: acc.baseUrl, fallbackHost: "", fallbackPort: nil) else {
+            guard Self.matchesServer(urlHost: urlHost, urlPort: urlPort, urlScheme: url.scheme, baseUrl: acc.baseUrl, fallbackHost: "", fallbackPort: nil) else {
                 continue
             }
             var headers: [String: String] = [:]
-            if !acc.accessToken.isEmpty {
-                headers["X-Emby-Token"] = acc.accessToken
+            let embyToken = acc.accessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? (storage.embyAccessToken(forAccountId: acc.id) ?? "")
+                : acc.accessToken
+            if !embyToken.isEmpty {
+                headers["X-Emby-Token"] = embyToken
             }
             return MediaServerPolicy(allowInvalidCert: acc.allowInvalidCert, scopedHeaders: headers)
         }
 
         let mediaAccounts = storage.mediaLibraryAccounts()
         for acc in mediaAccounts {
-            guard Self.matchesServer(urlHost: urlHost, urlPort: urlPort, baseUrl: acc.baseUrl, fallbackHost: acc.host, fallbackPort: acc.port) else {
+            guard Self.matchesServer(urlHost: urlHost, urlPort: urlPort, urlScheme: url.scheme, baseUrl: acc.baseUrl, fallbackHost: acc.host, fallbackPort: acc.port) else {
                 continue
             }
             var headers: [String: String] = [:]
@@ -4301,23 +4304,33 @@ public final class PosterImageLoader: @unchecked Sendable {
         return nil
     }
 
+    private static func effectivePort(for scheme: String?, explicitPort: Int?) -> Int {
+        if let p = explicitPort, p > 0 { return p }
+        return scheme?.lowercased() == "https" ? 443 : 80
+    }
+
     private static func matchesServer(
         urlHost: String,
         urlPort: Int?,
+        urlScheme: String?,
         baseUrl: String,
         fallbackHost: String,
         fallbackPort: Int?
     ) -> Bool {
+        let reqEffectivePort = effectivePort(for: urlScheme, explicitPort: urlPort)
         if let parsed = URL(string: baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)),
            let host = parsed.host?.lowercased(), !host.isEmpty
         {
-            if host == urlHost && (parsed.port == nil || urlPort == nil || parsed.port == urlPort) {
-                return true
+            if host == urlHost {
+                let parsedEffectivePort = effectivePort(for: parsed.scheme, explicitPort: parsed.port)
+                if parsedEffectivePort == reqEffectivePort {
+                    return true
+                }
             }
         }
         let cleanHost = fallbackHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !cleanHost.isEmpty && cleanHost == urlHost {
-            if fallbackPort == nil || urlPort == nil || fallbackPort == urlPort {
+            if fallbackPort == nil || fallbackPort == reqEffectivePort {
                 return true
             }
         }

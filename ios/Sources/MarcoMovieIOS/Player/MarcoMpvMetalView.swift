@@ -726,12 +726,16 @@ public final class MarcoMpvMetalView: UIView {
         currentTrackSpec = MediaTrackSpec()
     }
 
+    private var pendingExternalSubtitles: [ExternalSubtitleTrack] = []
+    private var hasLoadedCurrentFile = false
+
     public func open(
         url: URL,
         headers: [String: String] = [:],
         startPositionMs: Int64 = 0,
         isLive: Bool = false,
-        adaptivePlan: AdaptivePlaybackPlan? = nil
+        adaptivePlan: AdaptivePlaybackPlan? = nil,
+        externalSubtitles: [ExternalSubtitleTrack] = []
     ) {
         if let plan = adaptivePlan {
             activeAdaptivePlan = plan
@@ -739,6 +743,8 @@ public final class MarcoMpvMetalView: UIView {
             hdrToneMapping = plan.effectiveToneMapping
         }
         hasEmittedFatalErrorForCurrentLoad = false
+        hasLoadedCurrentFile = false
+        pendingExternalSubtitles = externalSubtitles
         guard Self.isRuntimeAvailable else {
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
@@ -923,9 +929,15 @@ public final class MarcoMpvMetalView: UIView {
     }
 
     public func addExternalSubtitle(path: String, title: String = "AI 精译字幕", select: Bool = true) {
-        #if canImport(MarcoNativeBridges)
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        if !hasLoadedCurrentFile {
+            pendingExternalSubtitles.append(
+                ExternalSubtitleTrack(title: title, url: trimmed, isDefault: select)
+            )
+            return
+        }
+        #if canImport(MarcoNativeBridges)
         bridge?.command(["sub-add", trimmed, select ? "select" : "auto", title])
         refreshTracksSnapshotFromBridge()
         #endif
@@ -941,6 +953,8 @@ public final class MarcoMpvMetalView: UIView {
     }
 
     public func stop() {
+        hasLoadedCurrentFile = false
+        pendingExternalSubtitles.removeAll()
         #if canImport(MarcoNativeBridges)
         bridge?.command(["stop"])
         #endif
@@ -1023,8 +1037,22 @@ public final class MarcoMpvMetalView: UIView {
     private func handleMpvEvent(name: String, payload: [String: Any]) {
         switch name {
         case "file-loaded":
+            hasLoadedCurrentFile = true
             isBuffering = false
             delegate?.mpvMetalView(self, onBufferingChanged: false)
+            if !pendingExternalSubtitles.isEmpty {
+                let queued = pendingExternalSubtitles
+                pendingExternalSubtitles.removeAll()
+                var hasSelectedDefault = false
+                for (idx, sub) in queued.enumerated() {
+                    let cleanUrl = sub.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !cleanUrl.isEmpty else { continue }
+                    let shouldSelect = !hasSelectedDefault && (sub.isDefault || idx == 0)
+                    if shouldSelect { hasSelectedDefault = true }
+                    let title = sub.title.isEmpty ? "外挂字幕 \(idx + 1)" : sub.title
+                    bridge?.command(["sub-add", cleanUrl, shouldSelect ? "select" : "auto", title])
+                }
+            }
             refreshTracksSnapshotFromBridge()
             syncTrackSpecPropertiesFromBridge()
             if anime4kEnabled {

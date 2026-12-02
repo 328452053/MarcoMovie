@@ -29,6 +29,31 @@ public struct Smb2FileHandle: Equatable, Sendable {
     }
 }
 
+public struct SmbParsedAddress: Equatable, Hashable, Sendable {
+    public let host: String
+    public let port: UInt16
+    public let share: String
+    public let subPath: String
+    public let username: String
+    public let domain: String
+
+    public init(
+        host: String,
+        port: UInt16 = 445,
+        share: String = "",
+        subPath: String = "",
+        username: String = "",
+        domain: String = ""
+    ) {
+        self.host = host
+        self.port = port
+        self.share = share
+        self.subPath = subPath
+        self.username = username
+        self.domain = domain
+    }
+}
+
 public struct Smb2Error: LocalizedError, Sendable {
     public let status: UInt32
     public let message: String
@@ -68,11 +93,143 @@ public actor Smb2Client {
     private var messageId: UInt64 = 0
     private var sessionId: UInt64 = 0
     private var treeId: UInt32 = 0
+    private var negotiatedDialect: UInt16 = 0x0202
     private var maxReadSize: Int = 65_536
     private var closed = false
 
     private init(connection: NWConnection) {
         self.connection = connection
+    }
+
+    /// Parses `smb://host[:port]/share/subpath`, `\\host\share\subpath`, `host:port/share/subpath`,
+    /// and `DOMAIN\user` / `DOMAIN;user@host` into normalized SMB connection fields.
+    public static func parseAddress(
+        _ rawAddress: String,
+        shareName: String = "",
+        subPath: String = "",
+        port: Int? = nil,
+        username: String = "",
+        domain: String = ""
+    ) -> SmbParsedAddress {
+        var cleaned = rawAddress
+            .replacingOccurrences(of: "\u{200B}", with: "")
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+            .replacingOccurrences(of: "：", with: ":")
+            .replacingOccurrences(of: "／", with: "/")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var resolvedHost = ""
+        var resolvedPort: Int = (port ?? 0) > 0 ? (port ?? 445) : 445
+        var resolvedShare = shareName
+            .replacingOccurrences(of: "\\", with: "/")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        var resolvedSubPath = subPath
+            .replacingOccurrences(of: "\\", with: "/")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        var resolvedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        var resolvedDomain = domain.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Normalize Windows UNC `\\host\share\subpath` or `//host/share/subpath` to smb://
+        if cleaned.hasPrefix("\\\\") {
+            let body = String(cleaned.dropFirst(2)).replacingOccurrences(of: "\\", with: "/")
+            cleaned = "smb://\(body)"
+        } else if cleaned.hasPrefix("//") {
+            cleaned = "smb:\(cleaned)"
+        } else {
+            cleaned = cleaned.replacingOccurrences(of: "\\", with: "/")
+        }
+
+        let probeString: String
+        if cleaned.lowercased().hasPrefix("smb://") || cleaned.lowercased().hasPrefix("cifs://") {
+            probeString = cleaned
+        } else if !cleaned.isEmpty {
+            probeString = "smb://\(cleaned)"
+        } else {
+            probeString = ""
+        }
+
+        if let comps = URLComponents(string: probeString), let h = comps.host, !h.isEmpty {
+            resolvedHost = h
+            if let p = comps.port, p > 0, (port == nil || port == 445) {
+                resolvedPort = p
+            }
+            if let urlUser = comps.user, !urlUser.isEmpty, resolvedUser.isEmpty {
+                if let semi = urlUser.firstIndex(of: ";") {
+                    let domPart = String(urlUser[..<semi])
+                    let usrPart = String(urlUser[urlUser.index(after: semi)...])
+                    if resolvedDomain.isEmpty { resolvedDomain = domPart }
+                    resolvedUser = usrPart
+                } else {
+                    resolvedUser = urlUser
+                }
+            }
+            let segments = comps.path
+                .split(separator: "/")
+                .map { String($0).removingPercentEncoding ?? String($0) }
+                .filter { !$0.isEmpty }
+            if !segments.isEmpty {
+                if resolvedShare.isEmpty {
+                    resolvedShare = segments[0]
+                    if resolvedSubPath.isEmpty && segments.count > 1 {
+                        resolvedSubPath = segments.dropFirst().joined(separator: "/")
+                    }
+                } else if resolvedSubPath.isEmpty {
+                    if segments[0].caseInsensitiveCompare(resolvedShare) == .orderedSame {
+                        if segments.count > 1 {
+                            resolvedSubPath = segments.dropFirst().joined(separator: "/")
+                        }
+                    } else {
+                        resolvedSubPath = segments.joined(separator: "/")
+                    }
+                }
+            }
+        } else if !cleaned.isEmpty {
+            let stripped = cleaned
+                .replacingOccurrences(of: "smb://", with: "", options: .caseInsensitive)
+                .replacingOccurrences(of: "cifs://", with: "", options: .caseInsensitive)
+            let parts = stripped.split(separator: "/").map(String.init)
+            if let hostPort = parts.first {
+                if let colon = hostPort.lastIndex(of: ":"),
+                   !hostPort.contains("]"),
+                   let parsedPort = Int(hostPort[hostPort.index(after: colon)...]),
+                   (1...65535).contains(parsedPort)
+                {
+                    resolvedHost = String(hostPort[..<colon])
+                    if port == nil || port == 445 {
+                        resolvedPort = parsedPort
+                    }
+                } else {
+                    resolvedHost = hostPort
+                }
+            }
+            if parts.count > 1 && resolvedShare.isEmpty {
+                resolvedShare = parts[1]
+            }
+            if parts.count > 2 && resolvedSubPath.isEmpty {
+                resolvedSubPath = parts.dropFirst(2).joined(separator: "/")
+            }
+        }
+
+        // Split `DOMAIN\username` when passed in the username field.
+        if let slash = resolvedUser.firstIndex(of: "\\") {
+            let domPart = String(resolvedUser[..<slash]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let usrPart = String(resolvedUser[resolvedUser.index(after: slash)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !usrPart.isEmpty {
+                if resolvedDomain.isEmpty && !domPart.isEmpty {
+                    resolvedDomain = domPart
+                }
+                resolvedUser = usrPart
+            }
+        }
+
+        return SmbParsedAddress(
+            host: resolvedHost.trimmingCharacters(in: .whitespacesAndNewlines),
+            port: UInt16(clamping: max(1, min(65535, resolvedPort))),
+            share: resolvedShare,
+            subPath: resolvedSubPath,
+            username: resolvedUser,
+            domain: resolvedDomain
+        )
     }
 
     public static func connect(
@@ -83,14 +240,18 @@ public actor Smb2Client {
         password: String = "",
         domain: String = ""
     ) async throws -> Smb2Client {
-        let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanShare = share
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "\\", with: "/")
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let parsed = parseAddress(
+            host,
+            shareName: share,
+            port: Int(port),
+            username: username,
+            domain: domain
+        )
+        let cleanHost = parsed.host
+        let cleanShare = parsed.share
         guard !cleanHost.isEmpty else { throw Smb2Error("请输入有效的 SMB 服务器地址") }
         guard !cleanShare.isEmpty else { throw Smb2Error("请填写 SMB 共享目录名称（例如 Movies）") }
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+        guard let nwPort = NWEndpoint.Port(rawValue: parsed.port) else {
             throw Smb2Error("SMB 端口号无效")
         }
 
@@ -100,9 +261,9 @@ public actor Smb2Client {
             try await client.startConnection()
             try await client.negotiate()
             try await client.authenticate(
-                username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                username: parsed.username,
                 password: password,
-                domain: domain.trimmingCharacters(in: .whitespacesAndNewlines)
+                domain: parsed.domain
             )
             try await client.treeConnect(host: cleanHost, share: cleanShare)
             return client
@@ -194,15 +355,19 @@ public actor Smb2Client {
     }
 
     public func readFileChunk(handle: Smb2FileHandle, offset: UInt64, length: Int) async throws -> Data {
-        let safeLen = min(length, min(maxReadSize, 65_536))
+        let dialectCap = negotiatedDialect >= 0x0210 ? 262_144 : 65_536
+        let safeLen = min(length, min(maxReadSize, dialectCap))
         guard safeLen > 0 else { return Data() }
+        let creditCharge: UInt16 = negotiatedDialect >= 0x0210
+            ? max(1, UInt16((safeLen + 65_535) / 65_536))
+            : 1
         var body = Data(count: 49)
         Self.writeU16LE(&body, at: 0, 49)
         Self.writeU32LE(&body, at: 4, UInt32(safeLen))
         Self.writeU64LE(&body, at: 8, offset)
         body.replaceSubrange(16..<32, with: handle.fileId.prefix(16))
 
-        let resp = try await exchange(command: Self.cmdRead, body: body)
+        let resp = try await exchange(command: Self.cmdRead, body: body, creditCharge: creditCharge)
         if resp.status == Self.statusEndOfFile { return Data() }
         guard resp.status == Self.statusSuccess else {
             throw Smb2Error(Self.describeStatus(resp.status, fallback: "读取 SMB 文件内容失败"), status: resp.status)
@@ -256,6 +421,9 @@ public actor Smb2Client {
         let resp = try await exchange(command: Self.cmdNegotiate, body: body)
         guard resp.status == Self.statusSuccess else {
             throw Smb2Error(Self.describeStatus(resp.status, fallback: "SMB2 协议协商失败"), status: resp.status)
+        }
+        if resp.payload.count >= 6 {
+            negotiatedDialect = Self.readU16LE(resp.payload, at: 4)
         }
         if resp.payload.count >= 36 {
             let serverMaxRead = Int(Self.readU32LE(resp.payload, at: 32))
@@ -352,9 +520,14 @@ public actor Smb2Client {
         _ = try? await exchange(command: Self.cmdClose, body: body)
     }
 
-    private func exchange(command: UInt16, body: Data) async throws -> (status: UInt32, treeId: UInt32, sessionId: UInt64, payload: Data) {
+    private func exchange(
+        command: UInt16,
+        body: Data,
+        creditCharge: UInt16 = 1
+    ) async throws -> (status: UInt32, treeId: UInt32, sessionId: UInt64, payload: Data) {
+        let effectiveCharge: UInt16 = negotiatedDialect >= 0x0210 ? max(1, creditCharge) : 1
         let msgId = messageId
-        messageId &+= 1
+        messageId &+= UInt64(effectiveCharge)
         let packetLen = 64 + body.count
         var frame = Data(count: 4 + packetLen)
         frame[0] = 0x00
@@ -364,7 +537,7 @@ public actor Smb2Client {
 
         frame[4] = 0xFE; frame[5] = 0x53; frame[6] = 0x4D; frame[7] = 0x42
         Self.writeU16LE(&frame, at: 4 + 4, 64)
-        Self.writeU16LE(&frame, at: 4 + 6, 1)
+        Self.writeU16LE(&frame, at: 4 + 6, effectiveCharge)
         Self.writeU16LE(&frame, at: 4 + 12, command)
         Self.writeU16LE(&frame, at: 4 + 14, 64)
         Self.writeU64LE(&frame, at: 4 + 24, msgId)
@@ -397,7 +570,7 @@ public actor Smb2Client {
     private func readExact(_ count: Int) async throws -> Data {
         while readBuffer.count < count {
             let chunk: Data = try await withCheckedThrowingContinuation { cont in
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, err in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 262_144) { data, _, isComplete, err in
                     if let err = err {
                         cont.resume(throwing: Smb2Error("SMB 接收失败：\(err)"))
                         return
@@ -1065,23 +1238,36 @@ public final class SmbMediaStreamProxy: @unchecked Sendable {
 
         let sentHeaders = await sendData(headerData, on: connection)
         if sentHeaders {
-            let chunkSize = 65_536
-            var offset = reqStart
-            var remaining = contentLen
-            while remaining > 0 && !Task.isCancelled {
-                let toRead = Int(min(remaining, Int64(chunkSize)))
-                guard let chunk = try? await client.readFileChunk(
-                    handle: handle,
-                    offset: UInt64(offset),
-                    length: toRead
-                ), !chunk.isEmpty else {
-                    break
+            let pipe = SmbReadAheadPipe(capacityBytes: 1_048_576)
+            let producerTask = Task {
+                let chunkSize = 262_144
+                var offset = reqStart
+                var remaining = contentLen
+                while remaining > 0 && !Task.isCancelled {
+                    let toRead = Int(min(remaining, Int64(chunkSize)))
+                    guard let chunk = try? await client.readFileChunk(
+                        handle: handle,
+                        offset: UInt64(offset),
+                        length: toRead
+                    ), !chunk.isEmpty else {
+                        break
+                    }
+                    let accepted = await pipe.push(chunk)
+                    if !accepted { break }
+                    offset += Int64(chunk.count)
+                    remaining -= Int64(chunk.count)
                 }
+                await pipe.finish()
+            }
+
+            while !Task.isCancelled {
+                guard let chunk = await pipe.pop() else { break }
                 let ok = await sendData(chunk, on: connection)
                 if !ok { break }
-                offset += Int64(chunk.count)
-                remaining -= Int64(chunk.count)
             }
+            await pipe.finish()
+            producerTask.cancel()
+            await producerTask.value
         }
 
         await client.closeFile(handle)
@@ -1145,5 +1331,197 @@ public final class SmbMediaStreamProxy: @unchecked Sendable {
         var bytes = [UInt8](repeating: 0, count: byteCount)
         _ = SecRandomCopyBytes(kSecRandomDefault, byteCount, &bytes)
         return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// Bounded 1 MiB producer-consumer read-ahead buffer decoupling SMB2 reads from NWConnection writes.
+private actor SmbReadAheadPipe {
+    private let capacityBytes: Int
+    private var queue: [Data] = []
+    private var bufferedBytes = 0
+    private var finished = false
+    private var producerWaiter: CheckedContinuation<Bool, Never>?
+    private var consumerWaiter: CheckedContinuation<Data?, Never>?
+
+    init(capacityBytes: Int = 1_048_576) {
+        self.capacityBytes = max(65_536, capacityBytes)
+    }
+
+    func push(_ chunk: Data) async -> Bool {
+        guard !finished else { return false }
+        if let consumer = consumerWaiter {
+            consumerWaiter = nil
+            consumer.resume(returning: chunk)
+            return true
+        }
+        queue.append(chunk)
+        bufferedBytes += chunk.count
+        if bufferedBytes >= capacityBytes && !finished {
+            return await withCheckedContinuation { cont in
+                if finished || bufferedBytes < capacityBytes {
+                    cont.resume(returning: !finished)
+                } else {
+                    producerWaiter = cont
+                }
+            }
+        }
+        return !finished
+    }
+
+    func pop() async -> Data? {
+        if !queue.isEmpty {
+            let chunk = queue.removeFirst()
+            bufferedBytes = max(0, bufferedBytes - chunk.count)
+            if bufferedBytes < capacityBytes, let producer = producerWaiter {
+                producerWaiter = nil
+                producer.resume(returning: !finished)
+            }
+            return chunk
+        }
+        if finished { return nil }
+        return await withCheckedContinuation { cont in
+            if !queue.isEmpty {
+                let chunk = queue.removeFirst()
+                bufferedBytes = max(0, bufferedBytes - chunk.count)
+                if bufferedBytes < capacityBytes, let producer = producerWaiter {
+                    producerWaiter = nil
+                    producer.resume(returning: !finished)
+                }
+                cont.resume(returning: chunk)
+            } else if finished {
+                cont.resume(returning: nil)
+            } else {
+                consumerWaiter = cont
+            }
+        }
+    }
+
+    func finish() {
+        guard !finished else { return }
+        finished = true
+        if let producer = producerWaiter {
+            producerWaiter = nil
+            producer.resume(returning: false)
+        }
+        if let consumer = consumerWaiter {
+            consumerWaiter = nil
+            consumer.resume(returning: nil)
+        }
+    }
+}
+
+/// Direct SMB2 random-access `IsoRangeReader` for streaming Blu-ray / DVD `.iso` images
+/// directly off an SMB share without double HTTP loopback proxying.
+public actor SmbIsoRangeReader: IsoRangeReader {
+    private let host: String
+    private let port: UInt16
+    private let share: String
+    private let username: String
+    private let password: String
+    private let domain: String
+    private let relativePath: String
+
+    private var client: Smb2Client?
+    private var handle: Smb2FileHandle?
+    private var cachedLength: Int64?
+    private var closed = false
+
+    public init(
+        host: String,
+        port: UInt16 = 445,
+        share: String,
+        username: String = "",
+        password: String = "",
+        domain: String = "",
+        relativePath: String
+    ) {
+        self.host = host
+        self.port = port
+        self.share = share
+        self.username = username
+        self.password = password
+        self.domain = domain
+        self.relativePath = relativePath
+    }
+
+    private func ensureOpen() async throws -> (client: Smb2Client, handle: Smb2FileHandle) {
+        guard !closed else { throw Smb2Error("SMB ISO 读取器已关闭") }
+        if let c = client, let h = handle {
+            return (c, h)
+        }
+        let connected = try await Smb2Client.connect(
+            host: host,
+            port: port,
+            share: share,
+            username: username,
+            password: password,
+            domain: domain
+        )
+        do {
+            let opened = try await connected.openFile(relativePath)
+            self.client = connected
+            self.handle = opened
+            self.cachedLength = opened.size
+            return (connected, opened)
+        } catch {
+            await connected.close()
+            throw error
+        }
+    }
+
+    private func resetConnection() async {
+        if let c = client {
+            if let h = handle {
+                await c.closeFile(h)
+            }
+            await c.close()
+        }
+        client = nil
+        handle = nil
+    }
+
+    public func totalLength() async throws -> Int64? {
+        if let len = cachedLength { return len }
+        _ = try await ensureOpen()
+        return cachedLength
+    }
+
+    public func readAt(offset: Int64, length: Int) async throws -> Data {
+        guard offset >= 0, length > 0 else { return Data() }
+        var lastError: Error?
+        for attempt in 0..<2 {
+            do {
+                let (c, h) = try await ensureOpen()
+                let total = cachedLength ?? h.size
+                guard offset < total else { return Data() }
+                let targetLen = Int(min(Int64(length), total - offset))
+                var collected = Data()
+                collected.reserveCapacity(targetLen)
+                var curOffset = UInt64(offset)
+                while collected.count < targetLen {
+                    try Task.checkCancellation()
+                    let remaining = targetLen - collected.count
+                    let chunk = try await c.readFileChunk(
+                        handle: h,
+                        offset: curOffset,
+                        length: remaining
+                    )
+                    if chunk.isEmpty { break }
+                    collected.append(chunk)
+                    curOffset += UInt64(chunk.count)
+                }
+                return collected
+            } catch {
+                lastError = error
+                if Task.isCancelled || attempt > 0 { break }
+                await resetConnection()
+            }
+        }
+        throw lastError ?? Smb2Error("读取 SMB ISO 数据失败")
+    }
+
+    public func close() async {
+        closed = true
+        await resetConnection()
     }
 }

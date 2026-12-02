@@ -66,6 +66,7 @@ public final class MarcoSharedPlaybackSession {
     public var activeHeaderProxySessionId: String?
     public var activeRangeProxyResourceId: String?
     public var activeOfflineHlsLease: OfflineHlsLease?
+    public var embyPlaybackReporter: EmbyPlaybackReporter?
 
     // Bidirectional route sync state (Stage 2 <-> Fullscreen Cinema Player)
     public var syncedSite: CmsSite?
@@ -193,6 +194,45 @@ public final class MarcoSharedPlaybackSession {
         hostView.layoutIfNeeded()
     }
 
+    // MARK: - Emby / Jellyfin Bidirectional Playback Progress Reporting
+
+    public func configureEmbyReporter(for metadata: EmbyPlaybackSessionMetadata?, startPositionMs: Int64) {
+        let previous = embyPlaybackReporter
+        let prevPos = currentPositionMs
+        if let prev = previous {
+            Task.detached(priority: .utility) {
+                await prev.reportStop(positionMs: prevPos)
+            }
+        }
+        guard let meta = metadata else {
+            embyPlaybackReporter = nil
+            return
+        }
+        let next = EmbyPlaybackReporter(metadata: meta)
+        embyPlaybackReporter = next
+        let pos = max(0, startPositionMs)
+        Task.detached(priority: .utility) {
+            await next.reportStart(positionMs: pos, isPaused: false)
+        }
+    }
+
+    public func reportEmbyProgress(positionMs: Int64, isPaused: Bool, eventName: String = "TimeUpdate", force: Bool = false) {
+        guard let reporter = embyPlaybackReporter else { return }
+        let pos = max(0, positionMs)
+        Task.detached(priority: .utility) {
+            await reporter.reportProgress(positionMs: pos, isPaused: isPaused, eventName: eventName, force: force)
+        }
+    }
+
+    public func stopEmbyReporter(positionMs: Int64? = nil) {
+        guard let reporter = embyPlaybackReporter else { return }
+        embyPlaybackReporter = nil
+        let finalPos = max(0, positionMs ?? currentPositionMs)
+        Task.detached(priority: .utility) {
+            await reporter.reportStop(positionMs: finalPos)
+        }
+    }
+
     // MARK: - Unified Controls
 
     public func setMuted(_ muted: Bool) {
@@ -208,6 +248,7 @@ public final class MarcoSharedPlaybackSession {
         } else {
             mpvMetalView.play()
         }
+        reportEmbyProgress(positionMs: currentPositionMs, isPaused: false, eventName: "Unpause", force: true)
     }
 
     public func pause() {
@@ -217,6 +258,7 @@ public final class MarcoSharedPlaybackSession {
         } else {
             mpvMetalView.pause()
         }
+        reportEmbyProgress(positionMs: currentPositionMs, isPaused: true, eventName: "Pause", force: true)
     }
 
     public func togglePlayPause() {
@@ -282,6 +324,7 @@ public final class MarcoSharedPlaybackSession {
         guard !isTornDown else { return }
         isTornDown = true
 
+        stopEmbyReporter(positionMs: currentPositionMs)
         avEngine.delegate = nil
         mpvMetalView.delegate = nil
         avEngine.stop()

@@ -2,6 +2,7 @@
 // Marco Movie iOS — Hosted iOS / iPadOS Simulator UI, Runtime & HD Screenshot Verification Suite
 
 import Foundation
+import Network
 import XCTest
 @testable import MarcoIOSCore
 
@@ -4693,6 +4694,11 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertTrue(failedCell.needsArtworkReload, "Failed poster cell must mark needsArtworkReload = true for VPN self-healing")
         XCTAssertNotNil(failedCell.displayedPosterImageForTesting, "Failed poster cell must render titled cinema fallback instead of nil")
 
+        PosterImageLoader.shared.seedMemoryCacheForTesting(
+            image: keepAliveImage,
+            urlString: keepAliveUrl,
+            maxPixelDimension: 780
+        )
         let landscapeCell = LandscapeCardCell(frame: CGRect(x: 0, y: 0, width: 240, height: 180))
         landscapeCell.configure(with: cellModelA, showPlayGlyph: true)
         XCTAssertTrue(landscapeCell.hasLoadedRealArtworkForTesting)
@@ -4728,9 +4734,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let depotPicker = MultiDepotPickerViewController(subscription: multiSub, dismissOnSwitch: false)
         depotPicker.depotSwitchUiTimeoutSeconds = 0.35
         depotPicker.depotSwitchOverrideForTesting = { _, _ in
-            try await withCheckedThrowingContinuation { (_: CheckedContinuation<SubscriptionEntry, Error>) in
-                // Deliberately never resumes to verify hard UI timeout guard
-            }
+            try await Task.sleep(nanoseconds: 10_000_000_000)
+            throw CancellationError()
         }
         let depotNav = UINavigationController(rootViewController: depotPicker)
         _ = await mountInWindow(
@@ -4754,6 +4759,305 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             ?? depotPicker.presentedViewController as? UIAlertController
         XCTAssertNotNil(presentedAlert, "Timed-out depot switch must present a clear error alert")
         presentedAlert?.dismiss(animated: false)
+    }
+
+    // MARK: - V12 Simulator QA: End-to-End Emby + WebDAV + Local Media Library Entry, Browse & Playback
+
+    private final class Sim15LoopbackServer: @unchecked Sendable {
+        typealias Handler = @Sendable (String, String) -> (statusLine: String, contentType: String, body: Data)
+
+        private let queue = DispatchQueue(label: "com.pilipala.sim15.loopback")
+        private let handler: Handler
+        private var listener: NWListener?
+        private var connections: [NWConnection] = []
+
+        init(handler: @escaping Handler) {
+            self.handler = handler
+        }
+
+        deinit {
+            stop()
+        }
+
+        func start() async throws -> UInt16 {
+            let params = NWParameters.tcp
+            params.allowLocalEndpointReuse = true
+            params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+            let nwListener = try NWListener(using: params)
+            let port: UInt16 = try await withCheckedThrowingContinuation { cont in
+                let once = MarcoOnceFlag()
+                nwListener.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        guard once.tryClaim() else { return }
+                        if let p = nwListener.port?.rawValue, p > 0 {
+                            cont.resume(returning: p)
+                        } else {
+                            cont.resume(throwing: MarcoError.networkFailure("Sim15 bind failed"))
+                        }
+                    case .failed(let err):
+                        guard once.tryClaim() else { return }
+                        cont.resume(throwing: err)
+                    case .cancelled:
+                        guard once.tryClaim() else { return }
+                        cont.resume(throwing: MarcoError.cancelled)
+                    default:
+                        break
+                    }
+                }
+                nwListener.newConnectionHandler = { [weak self] conn in
+                    self?.accept(conn)
+                }
+                nwListener.start(queue: queue)
+            }
+            self.listener = nwListener
+            return port
+        }
+
+        func stop() {
+            for c in connections { c.cancel() }
+            connections.removeAll()
+            listener?.cancel()
+            listener = nil
+        }
+
+        private func accept(_ conn: NWConnection) {
+            connections.append(conn)
+            conn.start(queue: queue)
+            read(conn: conn, buf: Data())
+        }
+
+        private func read(conn: NWConnection, buf: Data) {
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 32_768) { [weak self] data, _, done, err in
+                guard let self = self, err == nil else { conn.cancel(); return }
+                var next = buf
+                if let d = data { next.append(d) }
+                let sep = Data("\r\n\r\n".utf8)
+                if let range = next.range(of: sep) {
+                    let head = String(decoding: next.subdata(in: 0..<range.lowerBound), as: UTF8.self)
+                    let first = (head.components(separatedBy: "\r\n").first ?? "").split(separator: " ")
+                    let method = first.count >= 1 ? String(first[0]).uppercased() : "GET"
+                    let target = first.count >= 2 ? String(first[1]) : "/"
+                    let rep = self.handler(method, target)
+                    let respHead = "HTTP/1.1 \(rep.statusLine)\r\nContent-Type: \(rep.contentType)\r\nContent-Length: \(rep.body.count)\r\nConnection: close\r\n\r\n"
+                    var wire = Data(respHead.utf8)
+                    if method != "HEAD" { wire.append(rep.body) }
+                    conn.send(content: wire, isComplete: true, completion: .contentProcessed { _ in conn.cancel() })
+                    return
+                }
+                if done || next.count > 131_072 { conn.cancel(); return }
+                self.read(conn: conn, buf: next)
+            }
+        }
+    }
+
+    func testSim15EndToEndEmbyWebDavLocalMediaLibraryBrowseAndPlay() async throws {
+        let (window, scene, isPad, wantLandscape) = try prepareHostContext()
+        let store = AppStateStore.shared
+        let storage = store.storage
+
+        let mockServer = Sim15LoopbackServer { method, target in
+            let path = target.split(separator: "?").first.map(String.init) ?? target
+
+            // Emby endpoints
+            if path == "/emby/Users/u_sim15/Views" {
+                let d = (try? JSONSerialization.data(withJSONObject: [
+                    "Items": [["Id": "sim15_movies", "Name": "影院电影", "CollectionType": "movies"]]
+                ])) ?? Data()
+                return ("200 OK", "application/json", d)
+            }
+            if path == "/emby/Users/u_sim15/Items/Resume" || path == "/emby/Users/u_sim15/Items/Latest" || path == "/emby/Users/u_sim15/Items" {
+                let d = (try? JSONSerialization.data(withJSONObject: [
+                    "Items": [["Id": "sim15_mov_1", "Name": "沙丘2", "Type": "Movie", "ProductionYear": 2024]],
+                    "TotalRecordCount": 1,
+                ])) ?? Data()
+                return ("200 OK", "application/json", d)
+            }
+            if path == "/emby/Users/u_sim15/Items/sim15_mov_1" {
+                let d = (try? JSONSerialization.data(withJSONObject: [
+                    "Id": "sim15_mov_1",
+                    "Name": "沙丘2",
+                    "Type": "Movie",
+                    "ProductionYear": 2024,
+                    "Overview": "Simulator V12 E2E Emby Movie",
+                    "MediaSources": [["Id": "ms_sim15", "Name": "4K Remux", "Container": "mkv"]],
+                ])) ?? Data()
+                return ("200 OK", "application/json", d)
+            }
+            if method == "POST" && path == "/emby/Items/sim15_mov_1/PlaybackInfo" {
+                let d = (try? JSONSerialization.data(withJSONObject: [
+                    "PlaySessionId": "ps_sim15_001",
+                    "MediaSources": [[
+                        "Id": "ms_sim15",
+                        "Protocol": "File",
+                        "Container": "mkv",
+                        "SupportsDirectStream": true,
+                        "MediaStreams": [
+                            ["Type": "Audio", "Index": 1, "Codec": "truehd"],
+                            [
+                                "Type": "Subtitle",
+                                "Index": 2,
+                                "Codec": "ass",
+                                "DisplayTitle": "简体中文 ASS",
+                                "IsExternal": true,
+                                "DeliveryUrl": "/Videos/sim15_mov_1/ms_sim15/Subtitles/2/0/Stream.ass",
+                            ],
+                        ],
+                    ]],
+                ])) ?? Data()
+                return ("200 OK", "application/json", d)
+            }
+
+            // WebDAV endpoints
+            if method == "PROPFIND" && (path == "/dav/" || path == "/dav") {
+                let xml = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <D:multistatus xmlns:D="DAV:">
+                  <D:response><D:href>/dav/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+                  <D:response><D:href>/dav/%E7%BB%8F%E5%85%B8%E7%94%B5%E5%BD%B1/</D:href><D:propstat><D:prop><D:displayname>经典电影</D:displayname><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+                  <D:response><D:href>/dav/Blade.S01E01.mkv</D:href><D:propstat><D:prop><D:displayname>Blade.S01E01.mkv</D:displayname><D:getcontentlength>4096</D:getcontentlength><D:resourcetype/></D:prop></D:propstat></D:response>
+                  <D:response><D:href>/dav/Blade.S01E01.ass</D:href><D:propstat><D:prop><D:displayname>Blade.S01E01.ass</D:displayname><D:resourcetype/></D:prop></D:propstat></D:response>
+                </D:multistatus>
+                """
+                return ("207 Multi-Status", "application/xml; charset=utf-8", Data(xml.utf8))
+            }
+            if method == "PROPFIND" && path.contains("%E7%BB%8F%E5%85%B8") {
+                let xml = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <D:multistatus xmlns:D="DAV:">
+                  <D:response><D:href>/dav/%E7%BB%8F%E5%85%B8%E7%94%B5%E5%BD%B1/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+                  <D:response><D:href>/dav/%E7%BB%8F%E5%85%B8%E7%94%B5%E5%BD%B1/Classic.mp4</D:href><D:propstat><D:prop><D:displayname>Classic.mp4</D:displayname><D:getcontentlength>2048</D:getcontentlength><D:resourcetype/></D:prop></D:propstat></D:response>
+                </D:multistatus>
+                """
+                return ("207 Multi-Status", "application/xml; charset=utf-8", Data(xml.utf8))
+            }
+            return ("404 Not Found", "text/plain", Data("not found".utf8))
+        }
+
+        let port = try await mockServer.start()
+        defer { mockServer.stop() }
+
+        // Create temp local media file + sibling .srt
+        let localDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("marco-sim15-local-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: localDir) }
+
+        let localMp4 = localDir.appendingPathComponent("SimLocalMovie.mp4")
+        let localSrt = localDir.appendingPathComponent("SimLocalMovie.srt")
+        try Data("SIM15_LOCAL_MP4".utf8).write(to: localMp4)
+        try Data("1\n00:00:00,000 --> 00:00:02,000\nHello Sim15\n".utf8).write(to: localSrt)
+
+        // Mount Emby, WebDAV, and Local Security-Scoped video library
+        let embyKey = "sim15_emby"
+        let davKey = "sim15_dav"
+        let localKey = "sim15_local"
+
+        let embyAcc = EmbyAccount(
+            key: embyKey,
+            label: "Sim15 Emby",
+            baseUrl: "http://127.0.0.1:\(port)/emby",
+            username: "tester",
+            userId: "u_sim15",
+            accessToken: "",
+            deviceId: storage.embyDeviceId()
+        )
+        storage.upsertEmbyAccount(embyAcc)
+        storage.setEmbyAccessToken("sim15_emby_tok", forAccountId: embyAcc.id)
+
+        let davAcc = MediaLibraryAccount(
+            kind: .webdav,
+            key: davKey,
+            label: "Sim15 WebDAV",
+            baseUrl: "http://127.0.0.1:\(port)/dav",
+            path: "/",
+            username: "davuser"
+        )
+        storage.upsertMediaLibraryAccount(davAcc)
+        try? storage.setMediaLibrarySecret("davpass", for: davAcc)
+
+        let localAcc = storage.upsertLocalImportedFiles([localMp4], accountKey: localKey, label: "Sim15 本机影视", isPrivate: false)
+        store.reloadConfig()
+
+        defer {
+            storage.deleteEmbyAccount(key: embyKey)
+            storage.deleteMediaLibraryAccount(kind: .webdav, key: davKey)
+            storage.deleteMediaLibraryAccount(kind: .local, key: localKey)
+            store.reloadConfig()
+        }
+
+        // 1. HomeViewController displays mounted resource libraries strip (`我的资源库`)
+        let homeVC = HomeViewController(store: store)
+        _ = await mountInWindow(homeVC, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        await settle(seconds: 0.20)
+        XCTAssertGreaterThanOrEqual(homeVC.mountedMediaLibraryCountForTesting, 3, "Home must surface mounted Emby + WebDAV + Local libraries")
+
+        // 2. AddResourceLibraryViewController displays accurate green mounted count badges
+        let wizardVC = AddResourceLibraryViewController(store: store)
+        _ = await mountInWindow(UINavigationController(rootViewController: wizardVC), window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        await settle(seconds: 0.15)
+        XCTAssertGreaterThanOrEqual(wizardVC.badgeCountForTesting(kind: .emby), 1)
+        XCTAssertGreaterThanOrEqual(wizardVC.badgeCountForTesting(kind: .webdav), 1)
+        XCTAssertGreaterThanOrEqual(wizardVC.badgeCountForTesting(kind: .local), 1)
+
+        // 3. MediaLibrarySettingsViewController tapping an Emby entry directly pushes NetdiskAndMediaBrowserViewController
+        let mediaSettingsVC = MediaLibrarySettingsViewController(store: store)
+        let settingsNav = UINavigationController(rootViewController: mediaSettingsVC)
+        _ = await mountInWindow(settingsNav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        await settle(seconds: 0.15)
+        mediaSettingsVC.tableView(mediaSettingsVC.tableView, didSelectRowAt: IndexPath(row: 0, section: 1))
+        await settle(seconds: 0.25)
+        XCTAssertTrue(
+            settingsNav.topViewController is NetdiskAndMediaBrowserViewController,
+            "Tapping a configured library in MediaLibrarySettingsViewController MUST enter NetdiskAndMediaBrowserViewController directly"
+        )
+
+        // 4. End-to-end CmsClient browse + folder drill-down + playback resolution across Emby, WebDAV, and Local
+        let embySite = store.makeMediaLibrarySite(forEmby: embyAcc)
+        let embyHome = try await store.cmsClient.fetchHome(site: embySite, storage: storage)
+        XCTAssertTrue(embyHome.categories.contains(where: { $0.id == "sim15_movies" }))
+        let embyDetail = try await store.cmsClient.fetchDetail(
+            site: embySite,
+            video: CmsVideo(id: "sim15_mov_1", title: "沙丘2"),
+            storage: storage
+        )
+        let embyEp = try XCTUnwrap(embyDetail.sources.first?.episodes.first)
+        let embyResolved = try await store.cmsClient.resolvePlayableStream(
+            site: embySite,
+            lineName: embyDetail.sources.first?.name ?? "Emby",
+            episode: embyEp,
+            storage: storage
+        )
+        XCTAssertTrue(embyResolved.url.contains("/emby/Videos/sim15_mov_1/stream.mkv?"))
+        XCTAssertTrue(embyResolved.subtitleUrls.contains(where: { $0.contains("Stream.ass") }))
+        XCTAssertEqual(embyResolved.embyPlaybackSession?.playSessionId, "ps_sim15_001")
+
+        let davSite = store.makeMediaLibrarySite(forMediaAccount: davAcc)
+        let davHome = try await store.cmsClient.fetchHome(site: davSite, storage: storage)
+        let davFolder = try XCTUnwrap(davHome.listing.videos.first(where: { $0.tag == ExternalMediaLibraryDispatcher.folderTag }))
+        XCTAssertEqual(davFolder.title, "经典电影")
+        let drilled = try await store.cmsClient.fetchCategory(
+            site: davSite,
+            categoryId: davFolder.id,
+            page: 1,
+            filters: [:],
+            storage: storage
+        )
+        XCTAssertTrue(drilled.videos.contains(where: { $0.title.contains("Classic") }))
+
+        let localSite = store.makeMediaLibrarySite(forMediaAccount: localAcc)
+        let localHome = try await store.cmsClient.fetchHome(site: localSite, storage: storage)
+        let localVideo = try XCTUnwrap(localHome.listing.videos.first)
+        let localDetail = try await store.cmsClient.fetchDetail(site: localSite, video: localVideo, storage: storage)
+        let localEp = try XCTUnwrap(localDetail.sources.first?.episodes.first)
+        let localResolved = try await store.cmsClient.resolvePlayableStream(
+            site: localSite,
+            lineName: "本机影视",
+            episode: localEp,
+            storage: storage
+        )
+        XCTAssertTrue(localResolved.url.hasPrefix("file://"))
+        XCTAssertTrue(localResolved.subtitleUrls.contains(where: { $0.contains("SimLocalMovie.srt") }))
     }
 }
 #endif

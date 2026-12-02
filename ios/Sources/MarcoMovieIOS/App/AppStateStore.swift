@@ -17,6 +17,76 @@ public extension Notification.Name {
     static let marcoDockVisibilityDidChange = Notification.Name("com.pilipala.marcoMovie.dockVisibilityDidChange")
 }
 
+// MARK: - Shared Mounted Media Library Model (Home / Mine / Settings)
+
+public enum MountedMediaLibraryEntry: Hashable {
+    case emby(EmbyAccount)
+    case mediaAccount(MediaLibraryAccount)
+    case netdisk(NetdiskProvider)
+
+    public var stableId: String {
+        switch self {
+        case .emby(let acc): return "emby:\(acc.key)"
+        case .mediaAccount(let acc): return "media:\(acc.kind.rawValue):\(acc.key)"
+        case .netdisk(let provider): return "netdisk:\(provider.rawValue)"
+        }
+    }
+
+    public var displayTitle: String {
+        switch self {
+        case .emby(let acc):
+            let name = acc.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return name.isEmpty ? "Emby" : name
+        case .mediaAccount(let acc):
+            let name = acc.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return name.isEmpty ? acc.kind.displayName : name
+        case .netdisk(let provider):
+            return provider.displayName
+        }
+    }
+
+    public var protocolBadge: String {
+        switch self {
+        case .emby: return "Emby"
+        case .mediaAccount(let acc):
+            switch acc.kind {
+            case .emby: return "Emby"
+            case .jellyfin: return "Jellyfin"
+            case .plex: return "Plex"
+            case .webdav: return "WebDAV"
+            case .alist: return "AList"
+            case .smb2: return "SMB2"
+            case .local: return acc.extra["mode"] == "files" ? "本机影视" : "本机目录"
+            case .personalCloud: return "网盘目录"
+            }
+        case .netdisk: return "个人网盘"
+        }
+    }
+
+    public var brandIcon: MarcoResourceBrandIcon {
+        switch self {
+        case .emby: return .emby
+        case .mediaAccount(let acc):
+            switch acc.kind {
+            case .emby: return .emby
+            case .jellyfin: return .jellyfin
+            case .plex: return .plex
+            case .webdav: return .webdav
+            case .alist: return .alist
+            case .smb2: return .smb
+            case .local: return .localDevice
+            case .personalCloud:
+                if let raw = acc.extra["provider"], let p = NetdiskProvider.fromKey(raw) {
+                    return MarcoResourceBrandIcon.from(provider: p)
+                }
+                return .localDevice
+            }
+        case .netdisk(let provider):
+            return MarcoResourceBrandIcon.from(provider: provider)
+        }
+    }
+}
+
 // MARK: - Ed25519 AI Lab Passcode Verifier (MMAILAB1)
 
 public struct AiLabPasscodeClaims: Equatable, Sendable {
@@ -313,6 +383,7 @@ public final class AppStateStore {
 
         let loggedInKeys = storage.loggedInNetdiskDrives()
         cachedLoggedInNetdiskCount = loggedInKeys.count
+        reloadConfig(postNotification: false)
         let matchedSites = NetdiskCredentialSyncBridge.countMatchingSites(
             in: visibleAvailableSites(),
             storage: storage
@@ -330,6 +401,120 @@ public final class AppStateStore {
             userInfo: ["netdiskCountRefreshed": true]
         )
         return report
+    }
+
+    // MARK: - Unified Mounted Media Libraries (Home / Mine / Settings)
+
+    public func mountedMediaLibraries() -> [MountedMediaLibraryEntry] {
+        let isPriv = isPrivacySpaceUnlocked
+        var entries: [MountedMediaLibraryEntry] = []
+        entries.append(contentsOf: storage.embyAccounts(isPrivate: isPriv).map { .emby($0) })
+        entries.append(contentsOf: storage.mediaLibraryAccounts(isPrivate: isPriv).map { .mediaAccount($0) })
+        let loggedDriveKeys = Set(storage.loggedInNetdiskDrives().map { $0.lowercased() })
+        let loggedNetdisks = NetdiskProvider.defaultOrder.filter { loggedDriveKeys.contains($0.rawValue.lowercased()) }
+        entries.append(contentsOf: loggedNetdisks.map { .netdisk($0) })
+        return entries
+    }
+
+    public func makeMediaLibrarySite(forEmby acc: EmbyAccount) -> CmsSite {
+        CmsSite(
+            key: "emby_\(acc.key)",
+            name: acc.label.isEmpty ? "Emby" : acc.label,
+            type: 3,
+            api: "\(ExternalMediaLibraryDispatcher.embyPrefix)\(acc.key)",
+            isPrivate: acc.isPrivate
+        )
+    }
+
+    public func makeMediaLibrarySite(forMediaAccount acc: MediaLibraryAccount) -> CmsSite {
+        let prefix: String
+        switch acc.kind {
+        case .emby: prefix = ExternalMediaLibraryDispatcher.embyPrefix
+        case .jellyfin: prefix = ExternalMediaLibraryDispatcher.jellyfinPrefix
+        case .plex: prefix = ExternalMediaLibraryDispatcher.plexPrefix
+        case .webdav: prefix = ExternalMediaLibraryDispatcher.webdavPrefix
+        case .alist: prefix = ExternalMediaLibraryDispatcher.alistPrefix
+        case .smb2: prefix = ExternalMediaLibraryDispatcher.smbPrefix
+        case .local: prefix = ExternalMediaLibraryDispatcher.localPrefix
+        case .personalCloud: prefix = ExternalMediaLibraryDispatcher.cloudPrefix
+        }
+        return CmsSite(
+            key: "\(acc.kind.rawValue)_\(acc.key)",
+            name: acc.label.isEmpty ? acc.kind.displayName : acc.label,
+            type: 3,
+            api: "\(prefix)\(acc.key)",
+            isPrivate: acc.isPrivate
+        )
+    }
+
+    public func makeBrowserViewController(for entry: MountedMediaLibraryEntry) -> NetdiskAndMediaBrowserViewController {
+        switch entry {
+        case .emby(let acc):
+            let site = makeMediaLibrarySite(forEmby: acc)
+            return NetdiskAndMediaBrowserViewController(
+                mode: .mediaLibrary(site: site, categoryId: nil, title: site.name)
+            )
+        case .mediaAccount(let acc):
+            if acc.kind == .personalCloud,
+               let providerRaw = acc.extra["provider"],
+               let provider = NetdiskProvider.fromKey(providerRaw)
+            {
+                let rootId = acc.path.trimmingCharacters(in: .whitespacesAndNewlines)
+                return NetdiskAndMediaBrowserViewController(
+                    mode: .personalNetdisk(
+                        provider: provider,
+                        folderId: rootId.isEmpty ? provider.rootFolderId : rootId,
+                        driveId: acc.extra["driveId"],
+                        title: acc.label.isEmpty ? provider.displayName : acc.label
+                    )
+                )
+            }
+            let site = makeMediaLibrarySite(forMediaAccount: acc)
+            return NetdiskAndMediaBrowserViewController(
+                mode: .mediaLibrary(site: site, categoryId: nil, title: site.name)
+            )
+        case .netdisk(let provider):
+            return NetdiskAndMediaBrowserViewController(
+                mode: .personalNetdisk(
+                    provider: provider,
+                    folderId: provider.rootFolderId,
+                    driveId: nil,
+                    title: provider.displayName
+                )
+            )
+        }
+    }
+
+    @discardableResult
+    public func mountNetdiskFolderToLibrary(
+        provider: NetdiskProvider,
+        folderId: String,
+        driveId: String,
+        label: String
+    ) -> MediaLibraryAccount {
+        let isPriv = isPrivacySpaceUnlocked
+        let cleanFolder = folderId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveFolder = cleanFolder.isEmpty ? provider.rootFolderId : cleanFolder
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalLabel = cleanLabel.isEmpty ? "\(provider.displayName)目录" : "\(provider.displayName) · \(cleanLabel)"
+        let key = "\(provider.rawValue)_\(effectiveFolder.replacingOccurrences(of: "/", with: "_").prefix(24))"
+        var extra: [String: String] = ["provider": provider.rawValue]
+        if !driveId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            extra["driveId"] = driveId.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let account = MediaLibraryAccount(
+            kind: .personalCloud,
+            key: key,
+            label: finalLabel,
+            path: effectiveFolder,
+            allowCloudSync: false,
+            extra: extra,
+            updatedAt: Int64(Date().timeIntervalSince1970 * 1000),
+            isPrivate: isPriv
+        )
+        storage.upsertMediaLibraryAccount(account)
+        reloadConfig()
+        return account
     }
 
     public func headers(forSiteKey siteKey: String) -> [String: String] {

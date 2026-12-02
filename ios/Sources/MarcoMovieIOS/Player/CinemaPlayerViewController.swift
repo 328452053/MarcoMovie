@@ -2777,7 +2777,8 @@ public final class CinemaPlayerViewController: UIViewController,
     /// using cached `AppStateStore.shared.config.ads`, revoking any previous header-proxy session first.
     private func registerFreshProxyWashURL(
         from rawUrl: URL,
-        headers: [String: String]
+        headers: [String: String],
+        allowInvalidCert: Bool = false
     ) async -> URL? {
         guard let scheme = rawUrl.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
@@ -2796,7 +2797,8 @@ public final class CinemaPlayerViewController: UIViewController,
             headers: headers,
             isLive: context.isLive,
             stripHlsAds: prefs.hlsAdStripEnabled,
-            adHosts: adHosts
+            adHosts: adHosts,
+            allowInvalidCert: allowInvalidCert
         ) {
             activeHeaderProxySessionId = sid
             return proxied
@@ -2815,6 +2817,7 @@ public final class CinemaPlayerViewController: UIViewController,
         startPositionMs: Int64
     ) async {
         let effectiveOriginal = originalUrlStr.isEmpty ? resolvedURL.absoluteString : originalUrlStr
+        let allowInvalidCert = resolvedPlayback?.allowInvalidCert ?? currentEpisode()?.allowInvalidCert ?? false
         var probeResult: StreamFirstPacketProbeResult?
         if let probeUrl = URL(string: effectiveOriginal),
            let scheme = probeUrl.scheme?.lowercased(),
@@ -2824,7 +2827,8 @@ public final class CinemaPlayerViewController: UIViewController,
             probeResult = await StreamFirstPacketProbeResult.probeHead(
                 url: probeUrl,
                 headers: headers,
-                timeoutMs: 200
+                timeoutMs: 200,
+                allowInvalidCert: allowInvalidCert
             )
         }
         if Task.isCancelled { return }
@@ -2833,7 +2837,7 @@ public final class CinemaPlayerViewController: UIViewController,
         let hardware = DeviceHardwareProfile.current(
             maxPotentialEdrHeadroom: MarcoAvPlayerEngine.potentialEdrHeadroom()
         )
-        let streamProfile = makeStreamFeatureProfile(for: effectiveOriginal)
+        let streamProfile = makeStreamFeatureProfile(for: effectiveOriginal, resolvedPlayback: resolvedPlayback)
         let decision = StreamQualityAutoRouter.route(
             stream: streamProfile,
             headers: headers,
@@ -2859,7 +2863,7 @@ public final class CinemaPlayerViewController: UIViewController,
             if activeRangeProxyResourceId != nil || activeOfflineHlsLease != nil {
                 finalPlayableURL = resolvedURL
             } else if let rawUpstream = URL(string: effectiveOriginal) ?? (Self.isLoopbackHost(resolvedURL.host) ? nil : resolvedURL),
-                      let proxied = await registerFreshProxyWashURL(from: rawUpstream, headers: headers)
+                      let proxied = await registerFreshProxyWashURL(from: rawUpstream, headers: headers, allowInvalidCert: allowInvalidCert)
             {
                 finalPlayableURL = proxied
             } else if MarcoMpvMetalView.isRuntimeAvailable,
@@ -2905,6 +2909,10 @@ public final class CinemaPlayerViewController: UIViewController,
                 episodeUrl: epUrl
             )
             self.playbackSession.isStreamLoaded = true
+            self.playbackSession.configureEmbyReporter(
+                for: resolvedPlayback?.embyPlaybackSession,
+                startPositionMs: startPositionMs
+            )
 
             self.refreshMetadataLabels()
             self.startPlayback(
@@ -2913,6 +2921,9 @@ public final class CinemaPlayerViewController: UIViewController,
                 headers: headers,
                 startPositionMs: startPositionMs
             )
+            if let resolved = resolvedPlayback, (!resolved.externalSubtitles.isEmpty || !resolved.subtitleUrls.isEmpty) {
+                self.fetchEpisodeExternalSubtitlesIfNeeded()
+            }
         }
     }
 
@@ -3233,19 +3244,37 @@ public final class CinemaPlayerViewController: UIViewController,
         refreshFavoriteButtonAppearance()
     }
 
-    private func makeStreamFeatureProfile(for urlString: String) -> StreamFeatureProfile {
+    private func makeStreamFeatureProfile(
+        for urlString: String,
+        resolvedPlayback: ResolvedPlayback? = nil
+    ) -> StreamFeatureProfile {
         let ep = currentEpisode()
+        let activeResolved = resolvedPlayback ?? playbackSession.currentResolvedPlayback
         let epName = ep?.name ?? ""
         let origName = ep?.originalFileName ?? ""
         let epDescriptor = origName.isEmpty ? epName : "\(epName) \(origName)"
+        let mergedSubUrls = (activeResolved?.subtitleUrls.isEmpty == false)
+            ? (activeResolved?.subtitleUrls ?? [])
+            : (ep?.subtitleUrls ?? [])
+        let containerHint = (activeResolved?.containerHint.isEmpty == false)
+            ? (activeResolved?.containerHint ?? "")
+            : (ep?.containerHint ?? "")
+        let audioCodecHint = (activeResolved?.audioCodecHint.isEmpty == false)
+            ? (activeResolved?.audioCodecHint ?? "")
+            : (ep?.audioCodecHint ?? "")
+        let allowInvalidCert = activeResolved?.allowInvalidCert ?? ep?.allowInvalidCert ?? false
         return StreamFeatureProfile(
             url: urlString,
             episodeName: epDescriptor,
             lineName: currentLine()?.name ?? "",
             videoTitle: effectiveDisplayTitle(),
             videoRemarks: context.video.remarks,
-            subtitleUrl: ep?.subtitleUrls.first ?? "",
-            isLive: context.isLive
+            subtitleUrl: mergedSubUrls.first ?? "",
+            subtitleUrls: mergedSubUrls,
+            isLive: context.isLive,
+            allowInvalidCert: allowInvalidCert,
+            containerHint: containerHint,
+            audioCodecHint: audioCodecHint
         )
     }
 
@@ -3283,6 +3312,30 @@ public final class CinemaPlayerViewController: UIViewController,
             mpvMetalView.applyAdaptivePlan(updatedPlan)
         }
         updateSpecBadgesUI()
+    }
+
+    private func resolvedExternalSubtitlesForCurrentEpisode() -> [ExternalSubtitleTrack] {
+        if let resolved = playbackSession.currentResolvedPlayback, !resolved.externalSubtitles.isEmpty {
+            return resolved.externalSubtitles
+        }
+        if let ep = currentEpisode() {
+            if !ep.externalSubtitles.isEmpty {
+                return ep.externalSubtitles
+            }
+            if !ep.subtitleUrls.isEmpty {
+                return ep.subtitleUrls.enumerated().map { idx, u in
+                    ExternalSubtitleTrack(
+                        title: "外挂字幕 \(idx + 1)",
+                        format: (u as NSString).pathExtension.lowercased(),
+                        url: u,
+                        headers: ep.headers,
+                        isDefault: idx == 0,
+                        allowInvalidCert: ep.allowInvalidCert
+                    )
+                }
+            }
+        }
+        return []
     }
 
     private func startPlayback(
@@ -3340,7 +3393,8 @@ public final class CinemaPlayerViewController: UIViewController,
                 headers: headers,
                 startPositionMs: startPositionMs,
                 isLive: context.isLive,
-                adaptivePlan: plan
+                adaptivePlan: plan,
+                externalSubtitles: resolvedExternalSubtitlesForCurrentEpisode()
             )
         }
         syncStateToSharedSession()
@@ -3789,6 +3843,7 @@ public final class CinemaPlayerViewController: UIViewController,
         } else {
             mpvMetalView.seek(toMs: clamped)
         }
+        playbackSession.reportEmbyProgress(positionMs: clamped, isPaused: !isPlaying, eventName: "Seek", force: true)
         danmakuView.updatePlaybackTime(ms: clamped, isPlaying: isPlaying)
         updateScrubberUI()
         scheduleHudAutoHide()
@@ -3869,6 +3924,7 @@ public final class CinemaPlayerViewController: UIViewController,
         playbackSession.currentPositionMs = currentPositionMs
         playbackSession.currentDurationMs = currentDurationMs
         playbackSession.currentBufferedMs = currentBufferedMs
+        playbackSession.reportEmbyProgress(positionMs: currentPositionMs, isPaused: !isPlaying)
 
         if !isScrubbing {
             updateScrubberUI()
@@ -4860,32 +4916,44 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func fetchEpisodeExternalSubtitlesIfNeeded() {
-        guard !context.isLive, let ep = currentEpisode(), !ep.subtitleUrls.isEmpty else { return }
-        let urls = ep.subtitleUrls
-        let headers = ep.headers
+        guard !context.isLive else { return }
+        let tracks = resolvedExternalSubtitlesForCurrentEpisode()
+        guard !tracks.isEmpty else { return }
+        let fallbackHeaders = playbackSession.currentResolvedHeaders.isEmpty
+            ? (currentEpisode()?.headers ?? [:])
+            : playbackSession.currentResolvedHeaders
         let durationHint = currentDurationMs
         aiSubtitleTask?.cancel()
         aiSubtitleTask = Task { [weak self] in
             guard let self = self else { return }
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.timeoutIntervalForRequest = 10
-            cfg.timeoutIntervalForResource = 20
-            cfg.httpShouldSetCookies = false
-            let subSession = URLSession(configuration: cfg)
-            defer { subSession.invalidateAndCancel() }
 
-            for rawUrl in urls {
+            for track in tracks {
                 if Task.isCancelled { return }
-                guard let url = URL(string: rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)) else { continue }
-                var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-                req.httpMethod = "GET"
-                for (k, v) in headers {
-                    req.setValue(v, forHTTPHeaderField: k)
+                let rawUrl = track.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !rawUrl.isEmpty else { continue }
+                let data: Data
+                if rawUrl.lowercased().hasPrefix("file://"), let fileUrl = URL(string: rawUrl) {
+                    guard let fileData = try? Data(contentsOf: fileUrl), !fileData.isEmpty else { continue }
+                    data = fileData
+                } else if rawUrl.hasPrefix("/") {
+                    guard let fileData = try? Data(contentsOf: URL(fileURLWithPath: rawUrl)), !fileData.isEmpty else { continue }
+                    data = fileData
+                } else if let url = URL(string: rawUrl) {
+                    let subSession = ExternalMediaLibraryDispatcher.sessionFor(allowInvalidCert: track.allowInvalidCert)
+                    var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+                    req.httpMethod = "GET"
+                    let effectiveHeaders = track.headers.isEmpty ? fallbackHeaders : track.headers
+                    for (k, v) in effectiveHeaders {
+                        req.setValue(v, forHTTPHeaderField: k)
+                    }
+                    guard let (fetchedData, resp) = try? await subSession.marcoData(for: req),
+                          let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                          !fetchedData.isEmpty
+                    else { continue }
+                    data = fetchedData
+                } else {
+                    continue
                 }
-                guard let (data, resp) = try? await subSession.marcoData(for: req),
-                      let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                      !data.isEmpty
-                else { continue }
 
                 let text = String(data: data, encoding: .utf8)
                     ?? String(decoding: data, as: UTF8.self)
