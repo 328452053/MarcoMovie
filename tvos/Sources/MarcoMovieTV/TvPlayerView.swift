@@ -471,7 +471,14 @@ private struct NativeTvOSPlayerRepresentable: UIViewControllerRepresentable {
                 }
                 items.append(episodeAction)
             }
-            if vodLineNames.count > 1 {
+            if vodLineNames.count == 2 {
+                let alternate = activeVodLineIndex == 0 ? 1 : 0
+                let switchLine = UIAction(
+                    title: "切换至\(vodLineNames[alternate])",
+                    image: UIImage(systemName: "arrow.triangle.branch")
+                ) { _ in coordinator.onSelectVodLine(alternate) }
+                items.append(switchLine)
+            } else if vodLineNames.count > 2 {
                 let lineActions = vodLineNames.enumerated().map { idx, name in
                     UIAction(
                         title: name,

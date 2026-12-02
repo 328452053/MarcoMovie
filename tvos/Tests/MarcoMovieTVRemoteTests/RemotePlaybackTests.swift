@@ -61,11 +61,8 @@ final class RemotePlaybackTests: XCTestCase {
         // AVKit exposes the app's customTransportBarMenuItems when the transport
         // controls are visible. Use the same menu a Siri Remote user operates.
         remote.press(.select)
-        let menu = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "切换线路")).firstMatch
-        try await focus(menu, in: app, initial: .down)
-        remote.press(.select)
-        let alternate = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "备用线路")).firstMatch
-        try await focus(alternate, in: app, initial: .down)
+        let alternate = app.cells.matching(NSPredicate(format: "label == %@", "切换至备用线路")).firstMatch
+        try await focus(alternate, in: app, initial: .up)
         remote.press(.select)
         let switched = try await waitForDecodedClock(alternate: true, minimum: 0)
         XCTAssertGreaterThanOrEqual(switched + 1, original, "The new stream restarted from zero")
@@ -103,17 +100,27 @@ final class RemotePlaybackTests: XCTestCase {
         // Navigate by the geometry reported by the real focus engine. If a lazy
         // row hasn't been created yet, scroll toward it with the remote.
         var used = Set<String>()
-        for _ in 0..<32 {
-            if element.exists && element.hasFocus { return }
-            let current = app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == YES")).firstMatch
+        let screenHeight = app.frame.height
+        let focused = app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == YES")).firstMatch
+        for _ in 0..<24 {
+            let target = element.exists ? try element.snapshot() : nil
+            let current = focused.exists ? try focused.snapshot() : nil
+            if target?.hasFocus == true { return }
+            // AVKit lists each transport cell twice in the accessibility tree.
+            // The focused copy is the one activated by the Siri Remote.
+            if let target, let current, target.elementType == .cell, current.elementType == .cell,
+               !target.label.isEmpty && current.label == target.label { return }
             var choices = [initial]
-            if element.exists && current.exists {
-                let dst = element.frame, src = current.frame
+            if let target, let current {
+                let dst = target.frame, src = current.frame
                 let horizontal: XCUIRemote.Button = dst.midX >= src.midX ? .right : .left
                 let vertical: XCUIRemote.Button = dst.midY >= src.midY ? .down : .up
                 choices = abs(dst.midY - src.midY) > src.height / 2 ? [vertical, horizontal] : [horizontal, vertical]
+                if src.height >= screenHeight * 0.95 && target.elementType == .cell {
+                    choices = [.up, .right, .down]
+                }
             }
-            let fingerprint = current.exists ? "\(current.identifier)|\(current.label)|\(current.frame.midX)" : "none"
+            let fingerprint = current.map { "\($0.identifier)|\($0.label)|\($0.frame.midX)" } ?? "none"
             choices.append(contentsOf: [.down, .right, .up, .left])
             let button = choices.first { used.insert("\(fingerprint)|\($0.rawValue)").inserted } ?? initial
             remote.press(button)
