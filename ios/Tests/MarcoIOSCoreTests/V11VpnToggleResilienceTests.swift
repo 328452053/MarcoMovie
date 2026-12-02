@@ -419,7 +419,7 @@ final class V11VpnToggleResilienceTests: XCTestCase {
         )
 
         let escapedUrl = URL(string: "https://stale-fakeip-site.test/api.php/provide/vod/?ac=list")!
-        let (data, http) = try await client.get(url: escapedUrl, maxRetries: 0, retryWithDoh: true)
+        let (data, http, _) = try await client.send(URLRequest(url: escapedUrl), retryWithDoh: true)
         XCTAssertEqual(http.statusCode, 200)
         XCTAssertTrue(String(data: data, encoding: .utf8)?.contains("doh_direct_ip") == true)
         XCTAssertTrue(dohQueriedHosts.value.contains("stale-fakeip-site.test"), "VPN-off -1001 timeout must invoke DoH resolution")
