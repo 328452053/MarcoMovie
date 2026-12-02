@@ -1166,6 +1166,14 @@ final class NetdiskAndRangeProxyTests: XCTestCase {
 // MARK: - Controlled Virtual Large-File HTTP 200 (Range-Ignoring) Upstream Server
 
 final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
+    // The first 32 KiB of a 256 × 128 black RGB PNG. The IDAT chunk contains a
+    // stored DEFLATE block, so its initial scanlines are literal zero bytes.
+    static let artworkPrefix: Data = {
+        var bytes = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAQAAAACACAIAAABr1yBdAAGAlUlEQVR4AQD7/wQAAAAAAAAAAAA=")!
+        bytes.append(Data(repeating: 0, count: 32 * 1024 - bytes.count))
+        return bytes
+    }()
+
     struct Stats {
         let requestCount: Int
         let totalBytesWritten: Int64
@@ -1176,7 +1184,7 @@ final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
 
     let virtualSize: Int64
     private let streamBlockSize: Int
-    private let holdArtworkBody: Bool
+    private let stallAfterPNGPrefix: Bool
     private let queue = DispatchQueue(label: "com.pilipala.marcoMovie.tests.large200", attributes: .concurrent)
     private let lock = NSLock()
     private var listener: NWListener?
@@ -1191,8 +1199,8 @@ final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
     private var redirectLocation: String?
     private var redirectPathMarker = "redirect"
 
-    init(virtualSize: Int64, streamBlockSize: Int = 65_536, holdArtworkBody: Bool = false) {
-        self.holdArtworkBody = holdArtworkBody
+    init(virtualSize: Int64, streamBlockSize: Int = 65_536, stallAfterPNGPrefix: Bool = false) {
+        self.stallAfterPNGPrefix = stallAfterPNGPrefix
         self.virtualSize = virtualSize
         self.streamBlockSize = streamBlockSize
     }
@@ -1233,6 +1241,17 @@ final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
             recordedCookies: recordedCookies,
             recordedAuthorizations: recordedAuthorizations
         )
+    }
+
+    func statsAfterPrefixWrite() async throws -> Stats {
+        // The client and NWConnection's send completion run on different queues.
+        let deadline = Date().addingTimeInterval(2)
+        var stats = snapshotStats()
+        while stats.totalBytesWritten == 0 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 5_000_000)
+            stats = snapshotStats()
+        }
+        return stats
     }
 
     func start() async throws -> UInt16 {
@@ -1355,15 +1374,20 @@ final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
             return
         }
 
-        if holdArtworkBody {
-            // Send an unambiguous image MIME type on the wire. The connection stays
-            // open without a single body byte until the URLSession cancels it.
+        if stallAfterPNGPrefix {
+            // Flush enough PNG data for CFNetwork to deliver the HTTP response,
+            // then leave the incomplete body open until the client cancels it.
             let header = [
                 "HTTP/1.1 200 OK", "Content-Type: image/png", "X-Content-Type-Options: nosniff",
                 "Content-Length: \(virtualSize)", "Cache-Control: no-store", "Connection: close", "", "",
             ].joined(separator: "\r\n")
-            conn.send(content: Data(header.utf8), completion: .contentProcessed { error in
+            var response = Data(header.utf8)
+            response.append(Self.artworkPrefix)
+            conn.send(content: response, completion: .contentProcessed { error in
                 guard error == nil else { conn.cancel(); return }
+                self.lock.lock()
+                self.totalBytesWritten += Int64(Self.artworkPrefix.count)
+                self.lock.unlock()
                 conn.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in
                     conn.cancel()
                 }

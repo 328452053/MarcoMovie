@@ -27,6 +27,8 @@ public final class ArtworkDownloader: @unchecked Sendable {
         self.session = URLSession(configuration: isolated, delegate: responses, delegateQueue: nil)
     }
 
+    // CFNetwork can withhold the response delegate callback until body data arrives.
+    // An idle peer that sent only headers may time out with zero buffered bytes.
     static func declaresOversize(_ http: HTTPURLResponse) -> Bool {
         let declared = http.value(forHTTPHeaderField: "Content-Length")?.trimmingCharacters(in: .whitespaces)
         let oversizedHeader = declared.map { value in

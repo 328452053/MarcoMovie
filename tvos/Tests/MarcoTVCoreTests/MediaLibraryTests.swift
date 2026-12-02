@@ -54,7 +54,7 @@ private final class LibraryFixture: URLProtocol {
 final class MediaLibraryTests: XCTestCase {
     func testAuthenticatedImageUsesTheStreamingSizeLimit() async throws {
         let server = LoopbackLargeNonRangeUpstreamServer(
-            virtualSize: Int64(ArtworkDownloader.maximumBytes) + 1, holdArtworkBody: true)
+            virtualSize: Int64(ArtworkDownloader.maximumBytes) + 1, stallAfterPNGPrefix: true)
         defer { server.stop() }
         let port = try await server.start()
         let account = MediaLibraryAccount(id: "fixture", base: URL(string: "http://127.0.0.1:\(port)/library")!,
@@ -67,13 +67,13 @@ final class MediaLibraryTests: XCTestCase {
         let url = try XCTUnwrap(URL(string: "mmemby-image://\(account.id)/series/Logo"))
         do {
             _ = try await client.readImage(url)
-            XCTFail("Expected to reject the authenticated image before reading its body")
+            XCTFail("Expected to reject the authenticated image before the remaining body or EOF")
         } catch {
             XCTAssertEqual((error as? URLError)?.code, .dataLengthExceedsMaximum)
         }
-        let stats = server.snapshotStats()
+        let stats = try await server.statsAfterPrefixWrite()
         XCTAssertEqual(stats.requestCount, 1)
-        XCTAssertEqual(stats.totalBytesWritten, 0)
+        XCTAssertEqual(stats.totalBytesWritten, 32 * 1024)
         XCTAssertEqual(stats.recordedAuthorizations.count, 1)
         XCTAssertTrue(stats.recordedAuthorizations.first?.contains(account.token) == true)
     }

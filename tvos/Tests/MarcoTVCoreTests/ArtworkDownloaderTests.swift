@@ -69,9 +69,9 @@ final class ArtworkDownloaderTests: XCTestCase {
         return (ArtworkDownloader(configuration: config), URLRequest(url: url))
     }
 
-    func testDeclaredOversizeCancelsAfterHeadersWithoutWaitingForBody() async throws {
+    func testDeclaredOversizeCancelsOnDeliveredResponseBeforeTheRemainingBody() async throws {
         let server = LoopbackLargeNonRangeUpstreamServer(
-            virtualSize: Int64(ArtworkDownloader.maximumBytes) + 1, holdArtworkBody: true)
+            virtualSize: Int64(ArtworkDownloader.maximumBytes) + 1, stallAfterPNGPrefix: true)
         defer { server.stop() }
         let port = try await server.start()
         let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/poster.png"))
@@ -84,8 +84,9 @@ final class ArtworkDownloaderTests: XCTestCase {
         } catch {
             XCTAssertEqual((error as? URLError)?.code, .dataLengthExceedsMaximum)
         }
-        XCTAssertEqual(server.snapshotStats().requestCount, 1)
-        XCTAssertEqual(server.snapshotStats().totalBytesWritten, 0)
+        let stats = try await server.statsAfterPrefixWrite()
+        XCTAssertEqual(stats.requestCount, 1)
+        XCTAssertEqual(stats.totalBytesWritten, 32 * 1024)
     }
 
     func testDeclaredLengthBeyondUInt64IsAlsoOversize() throws {
