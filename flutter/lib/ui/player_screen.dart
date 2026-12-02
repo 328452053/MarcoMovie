@@ -77,6 +77,7 @@ import 'player/slim_progress_bar.dart';
 import 'player/speed_capsule.dart';
 import 'player/start_spec_overlay.dart';
 import 'poster_image.dart';
+import 'ohos_hero_artwork.dart';
 import 'series_scrape_sheet.dart';
 import 'source_verification_dialog.dart';
 import 'tv/tv_player_overlay.dart';
@@ -150,6 +151,7 @@ class PlayerScreen extends StatefulWidget {
   final int initialPositionMs;
   final StorageService storage;
   final CmsClient? client;
+  final Widget? initialCover;
   final List<WorkSourceRef> alternativeSources;
   final Map<String, CmsVideo> preloadedSourceDetails;
   final bool isLive;
@@ -216,6 +218,7 @@ class PlayerScreen extends StatefulWidget {
     required this.initialEpisodeIndex,
     required this.storage,
     this.client,
+    this.initialCover,
     this.alternativeSources = const [],
     this.preloadedSourceDetails = const {},
     this.initialPositionMs = 0,
@@ -989,6 +992,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _userPausedPlayback = false;
   bool _pausedEngineInvalidated = false;
   bool _ohosRenderedFirstFrame = false;
+  int? _ohosExpectedFrameGeneration;
   bool _switchingIosKernel = false;
   late List<String> _iosToolbarItems;
 
@@ -2444,14 +2448,15 @@ class _PlayerScreenState extends State<PlayerScreen>
     final isOhosPlatform = boundPlayer.platform is OhosPlatformPlayer;
     if (isOhosPlatform) {
       final ohosPlatform = boundPlayer.platform as OhosPlatformPlayer;
-      _playerSubscriptions.add(ohosPlatform.firstFrameStream.listen((_) {
+      _playerSubscriptions.add(ohosPlatform.firstFrameStream.listen((generation) {
         if (!mounted ||
             !identical(boundPlayer, _player) ||
+            generation != _ohosExpectedFrameGeneration ||
             !_allowEvents ||
             !_matchesActiveMedia) {
           return;
         }
-        _ohosRenderedFirstFrame = true;
+        setState(() => _ohosRenderedFirstFrame = true);
         if (_isLiveStream) {
           _confirmLiveVideoOutput();
           if (!_userPausedPlayback) {
@@ -4832,6 +4837,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _aiNonTextTrackNotifiedForSession = false;
     _userPausedPlayback = false;
     _pausedEngineInvalidated = false;
+    _ohosExpectedFrameGeneration = null;
     _ohosRenderedFirstFrame = false;
     if (_hudText.startsWith('已暂停')) {
       _hudTimer?.cancel();
@@ -5349,6 +5355,11 @@ class _PlayerScreenState extends State<PlayerScreen>
             isProxied: pendingLocalLease != null || pendingBlurayLease != null,
             preferUdpRtsp: preferUdpRtsp,
           );
+          if (!mounted || session != _playSession) return;
+          final platform = _player.platform;
+          if (platform is OhosPlatformPlayer) {
+            _ohosExpectedFrameGeneration = platform.mediaGeneration + 1;
+          }
           await _player.open(
             Media(
               effectiveOpenUrl,
@@ -8647,6 +8658,27 @@ class _PlayerScreenState extends State<PlayerScreen>
                       ),
               ),
             ),
+            if (_usesOhosAvPlayer && !_isLiveStream)
+              IgnorePointer(
+                child: AnimatedSwitcher(
+                  key: ValueKey(('ohosCover', _playSession)),
+                  duration: reduceMotion || !OhosRuntime.supportsInteractiveMaterials
+                      ? const Duration(milliseconds: 80)
+                      : const Duration(milliseconds: 160),
+                  child: _ohosRenderedFirstFrame
+                      ? const SizedBox.shrink()
+                      : SizedBox.expand(
+                          key: const Key('ohos-waiting-for-frame'),
+                          child: widget.initialCover != null &&
+                                  _activeSite.key == widget.site.key &&
+                                  _activeSite.subscriptionId == widget.site.subscriptionId &&
+                                  _activeSite.sourceApi == widget.site.sourceApi &&
+                                  _activeVideo.id == widget.video.id
+                              ? widget.initialCover
+                              : OhosHeroArtwork.backdrop(site: _activeSite, video: _activeVideo),
+                        ),
+                ),
+              ),
             // M3b: DanmuLayer strictly ABOVE video surface and BELOW subtitles & HUD.
             if (activeDanmuWidget != null && !OhosRuntime.isOhos)
               Positioned.fill(
@@ -13253,6 +13285,43 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  Widget _playbackControlSurface({
+    required Key key,
+    required double radius,
+    required Widget child,
+    double? width,
+    double? height,
+    EdgeInsets? padding,
+  }) {
+    if (_usesOhosAvPlayer) {
+      final solid = MediaQuery.disableAnimationsOf(context) ||
+          !OhosRuntime.supportsInteractiveMaterials || _isEffectiveReduceTransparency(context);
+      return Container(
+        key: key,
+        width: width,
+        height: height,
+        padding: padding,
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          // White labels retain contrast even over HDR white frames.
+          color: solid ? const Color(0xFF181C23) : const Color(0xEB181C23),
+          border: Border.all(color: const Color(0x50798493)),
+          borderRadius: BorderRadius.circular(radius),
+        ),
+        child: child,
+      );
+    }
+    if (padding != null) {
+      return AppleGlassSurface(
+        key: key, padding: padding, borderRadius: BorderRadius.circular(radius), child: child,
+      );
+    }
+    return LiquidGlass(
+      key: key, width: width, height: height, borderRadius: radius,
+      tint: const Color(0x47141418), blur: 18, child: child,
+    );
+  }
+
   /// Standalone floating Progress Bar capsule with Fullscreen / Orientation toggle button.
   Widget _buildProgressBarCapsule(
     BuildContext context,
@@ -13277,13 +13346,13 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     return ConstrainedBox(
       constraints: BoxConstraints(maxWidth: 740 * scale),
-      child: AppleGlassSurface(
+      child: _playbackControlSurface(
         key: const Key('player-progress-bar'),
         padding: EdgeInsets.symmetric(
           horizontal: 16 * scale,
           vertical: 8 * scale,
         ),
-        borderRadius: BorderRadius.circular(22 * scale),
+        radius: 22 * scale,
         child: Row(
           children: [
             Text(
@@ -13588,13 +13657,11 @@ class _PlayerScreenState extends State<PlayerScreen>
                 );
               }
             },
-            child: LiquidGlass(
+            child: _playbackControlSurface(
               key: const Key('player-tool-dock-landscape'),
               width: dockWidth,
               height: math.min(contentH, maxH),
-              borderRadius: dockWidth / 2,
-              tint: const Color(0x47141418),
-              blur: 18,
+              radius: dockWidth / 2,
               child: AppleEdgeFade(
                 axis: Axis.vertical,
                 fadeWidth: scrollable ? 18 * scale : 0,
@@ -13623,11 +13690,9 @@ class _PlayerScreenState extends State<PlayerScreen>
             );
           }
         },
-        child: LiquidGlass(
+        child: _playbackControlSurface(
           key: const Key('player-tool-dock-portrait'),
-          borderRadius: 24 * scale,
-          tint: const Color(0x47141418),
-          blur: 18,
+          radius: 24 * scale,
           child: AppleEdgeFade(
             fadeWidth: 14 * scale,
             child: DesktopHorizontalScroller(
@@ -13662,7 +13727,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// caption underneath; active toggles take the system tint.
   Widget _buildRailButton(_PlayerAction action, [double scale = 1.0]) {
     final tint = action.active
-        ? const Color(0xFF3E9BFF)
+        ? (_usesOhosAvPlayer ? const Color(0xFF80C0FF) : const Color(0xFF3E9BFF))
         : AppleColors.labelPrimary;
     return CupertinoButton(
       padding: EdgeInsets.zero,
@@ -13707,7 +13772,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Widget _buildToolTile(_PlayerAction action, [double scale = 1.0]) {
     final tint = action.active
-        ? const Color(0xFF3E9BFF)
+        ? (_usesOhosAvPlayer ? const Color(0xFF80C0FF) : const Color(0xFF3E9BFF))
         : AppleColors.labelPrimary;
     return CupertinoButton(
       padding: EdgeInsets.zero,

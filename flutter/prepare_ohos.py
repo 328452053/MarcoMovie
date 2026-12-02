@@ -31,7 +31,7 @@ HAP_BRAND_MASTERS = {
 DEFAULT_OHOS_VERSION_NAME = "0.1.2"
 DEFAULT_OHOS_VERSION_CODE = 1000003
 MIN_OHOS_SDK_VERSION = "5.0.0(12)"
-TARGET_OHOS_SDK_VERSION = "5.0.0(12)"
+TARGET_OHOS_SDK_VERSION = "26.0.0"
 MIN_OHOS_API_CODE = 50000012
 DEFAULT_OHOS_ABI_FILTERS = ("arm64-v8a",)
 REQUIRED_DEVICE_TYPES = frozenset({"phone", "tablet", "2in1", "tv"})
@@ -243,7 +243,6 @@ def _write_text_idempotent(path: Path, content: str) -> bool:
     return True
 
 
-OHOS_SDK_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+\(\d+\)$")
 
 
 def sync_ohos_version(project_root: Path = ROOT) -> tuple[str, int]:
@@ -277,11 +276,9 @@ def sync_ohos_version(project_root: Path = ROOT) -> tuple[str, int]:
             if str(product.get("targetSdkVersion") or "").strip() != TARGET_OHOS_SDK_VERSION:
                 product["targetSdkVersion"] = TARGET_OHOS_SDK_VERSION
                 changed_root = True
-            if "compileSdkVersion" in product:
-                compile_sdk = str(product.get("compileSdkVersion") or "").strip()
-                if not OHOS_SDK_VERSION_RE.match(compile_sdk):
-                    del product["compileSdkVersion"]
-                    changed_root = True
+            if product.get("compileSdkVersion") != TARGET_OHOS_SDK_VERSION:
+                product["compileSdkVersion"] = TARGET_OHOS_SDK_VERSION
+                changed_root = True
         if changed_root:
             _write_text_idempotent(root_profile, json.dumps(root_doc, indent=2, ensure_ascii=False))
 
@@ -302,6 +299,10 @@ def sync_ohos_version(project_root: Path = ROOT) -> tuple[str, int]:
         mod_doc = load_json5(module_json5)
         mod_obj = mod_doc.setdefault("module", {})
         mod_obj["deviceTypes"] = ["phone", "tablet", "2in1", "tv"]
+        material_key = "ohos.arkui.UIMaterial.state"
+        mod_obj["metadata"] = [item for item in mod_obj.get("metadata", [])
+                               if item.get("name") != material_key]
+        mod_obj["metadata"].append({"name": material_key, "value": "enable"})
         abilities = mod_obj.get("abilities", [])
         for ability in abilities:
             if isinstance(ability, dict) and ability.get("name") == "EntryAbility":
@@ -557,6 +558,8 @@ def verify_hap_package(
 
         min_api = int(app_info.get("minAPIVersion") or 0)
         target_api = int(app_info.get("targetAPIVersion") or 0)
+        if target_api != 260000026:
+            raise ValueError(f"HAP targetAPIVersion mismatch: got {target_api}, expected HarmonyOS 7 (26.0.0)")
         if min_api != expected_min_api:
             raise ValueError(
                 f"HAP minAPIVersion mismatch: got {min_api}, expected {expected_min_api} ({MIN_OHOS_SDK_VERSION})"

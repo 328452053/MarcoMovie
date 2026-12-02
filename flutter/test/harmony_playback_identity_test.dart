@@ -298,7 +298,7 @@ void main() {
     final open = calls.where((call) => call.method == 'open').single;
     expect(open.arguments['url'], 'https://localhost/2.mp4');
     expect(open.arguments['startPositionMs'], 123000);
-    native.success({'type': 'firstFrame', 'width': 1920, 'height': 1080});
+    native.success({'type': 'firstFrame', 'mediaGeneration': open.arguments['mediaGeneration'], 'width': 1920, 'height': 1080});
     native.success({'type': 'state', 'playing': true, 'buffering': false});
     native.success(
         {'type': 'position', 'positionMs': 149000, 'durationMs': 800000});
@@ -440,7 +440,7 @@ void main() {
       expect(opens.single.arguments['url'], 'https://localhost/b.mp4');
       expect(opens.single.arguments['startPositionMs'], 38000);
       native.handleNativeEvent(
-          {'type': 'firstFrame', 'width': 1920, 'height': 1080});
+          {'type': 'firstFrame', 'mediaGeneration': native.mediaGeneration, 'width': 1920, 'height': 1080});
       native.handleNativeEvent(
           {'type': 'state', 'playing': true, 'buffering': false});
       native.handleNativeEvent(

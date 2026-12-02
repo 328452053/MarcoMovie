@@ -85,8 +85,8 @@ class OhosPlatformPlayer extends PlatformPlayer {
   int _bufferingPercent = 100;
   int _streamBitrate = 0;
   bool _hasRenderedFirstFrame = false;
-  final StreamController<void> _firstFrameController =
-      StreamController<void>.broadcast();
+  final StreamController<int> _firstFrameController =
+      StreamController<int>.broadcast();
 
   OhosPlatformPlayer({
     super.configuration = const PlayerConfiguration(),
@@ -100,7 +100,8 @@ class OhosPlatformPlayer extends PlatformPlayer {
   int get bufferingPercent => _bufferingPercent;
   int get streamBitrate => _streamBitrate;
   bool get hasRenderedFirstFrame => _hasRenderedFirstFrame;
-  Stream<void> get firstFrameStream => _firstFrameController.stream;
+  int get mediaGeneration => _mediaGeneration;
+  Stream<int> get firstFrameStream => _firstFrameController.stream;
   String get videoResolutionLabel => state.videoResolutionLabel;
   Map<String, String> get properties => Map<String, String>.unmodifiable(_properties);
 
@@ -200,6 +201,9 @@ class OhosPlatformPlayer extends PlatformPlayer {
         break;
       case 'firstFrame':
       case 'startRenderFrame':
+        final generation = _mediaGeneration;
+        if (generation <= 0 || event['mediaGeneration'] != generation ||
+            _hasRenderedFirstFrame) return;
         _hasRenderedFirstFrame = true;
         final w = (event['width'] as num?)?.toInt() ?? 0;
         final h = (event['height'] as num?)?.toInt() ?? 0;
@@ -209,7 +213,7 @@ class OhosPlatformPlayer extends PlatformPlayer {
           heightController.add(h);
         }
         if (!_firstFrameController.isClosed) {
-          _firstFrameController.add(null);
+          _firstFrameController.add(generation);
         }
         break;
       case 'bufferingPercent':

@@ -653,26 +653,6 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
       this.emitVideoSize(session, width, height);
     });
 
-    avPlayer.on('startRenderFrame', () => {
-      if (session.disposed) {
-        return;
-      }
-      session.renderedFirstFrame = true;
-      session.buffering = false;
-      const width: number = avPlayer.width > 0 ? Math.trunc(avPlayer.width) : session.videoWidth;
-      const height: number = avPlayer.height > 0 ? Math.trunc(avPlayer.height) : session.videoHeight;
-      if (width > 0 && height > 0) {
-        session.videoWidth = width;
-        session.videoHeight = height;
-      }
-      const firstFramePayload: Record<string, Object> = {
-        'type': 'firstFrame',
-        'width': width,
-        'height': height
-      };
-      session.streamHandler.emit(firstFramePayload);
-    });
-
     avPlayer.on('speedDone', (speed: number) => {
       if (session.disposed) {
         return;
@@ -693,6 +673,30 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
         Number(err?.code ?? -1),
         String(err?.message ?? 'AVPlayer playback error')
       );
+    });
+  }
+
+  private observeFirstFrame(session: PlayerSession, generation: number): void {
+    const avPlayer: media.AVPlayer = session.avPlayer;
+    avPlayer.on('startRenderFrame', () => {
+      if (session.disposed || generation !== session.mediaGeneration || session.renderedFirstFrame) {
+        return;
+      }
+      session.renderedFirstFrame = true;
+      session.buffering = false;
+      const width: number = avPlayer.width > 0 ? Math.trunc(avPlayer.width) : session.videoWidth;
+      const height: number = avPlayer.height > 0 ? Math.trunc(avPlayer.height) : session.videoHeight;
+      if (width > 0 && height > 0) {
+        session.videoWidth = width;
+        session.videoHeight = height;
+      }
+      const firstFramePayload: Record<string, Object> = {
+        'type': 'firstFrame',
+        'mediaGeneration': generation,
+        'width': width,
+        'height': height
+      };
+      session.streamHandler.emit(firstFramePayload);
     });
   }
 
@@ -726,10 +730,17 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     if (trimmedUrl.length === 0) {
       throw new Error('OhosAvPlayer open requires a non-empty url');
     }
+    if (session.mediaGeneration > 0) {
+      session.avPlayer.off('startRenderFrame');
+    }
     session.mediaGeneration = mediaGeneration;
     if (session.avPlayer.state !== 'idle') {
       await session.avPlayer.reset();
     }
+    if (session.disposed || session.mediaGeneration !== mediaGeneration) {
+      return false;
+    }
+    this.observeFirstFrame(session, mediaGeneration);
     session.playing = false;
     session.buffering = true;
     session.completed = false;

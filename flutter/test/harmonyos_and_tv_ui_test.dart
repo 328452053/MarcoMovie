@@ -3767,6 +3767,7 @@ http://127.0.0.1:18080/b1.m3u8
         });
         player.handleNativeEvent({
           'type': 'firstFrame',
+          'mediaGeneration': player.mediaGeneration,
           'width': 1920,
           'height': 1080,
         });

@@ -463,7 +463,10 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
   @override
   Widget build(BuildContext context) {
     final isWin = defaultTargetPlatform == TargetPlatform.windows;
-    final primaryFont = isWin ? 'Microsoft YaHei UI' : null;
+    final primaryFont = OhosRuntime.isOhos ? 'HarmonyOS Sans' : isWin ? 'Microsoft YaHei UI' : null;
+    final fontFallback = OhosRuntime.isOhos
+        ? const ['HarmonyOS Sans SC', 'sans-serif']
+        : MarcoMovieApp._cjkFontFallback;
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: AppleTheme.mode,
       builder: (context, themeMode, _) {
@@ -476,7 +479,7 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
           theme: ThemeData(
             brightness: Brightness.light,
             fontFamily: primaryFont,
-            fontFamilyFallback: MarcoMovieApp._cjkFontFallback,
+            fontFamilyFallback: fontFallback,
             scaffoldBackgroundColor: ApplePalette.light.background,
             canvasColor: ApplePalette.light.groupedPrimary,
             primaryColor: ApplePalette.light.accent,
@@ -490,7 +493,7 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
                 textStyle: TextStyle(
                   color: ApplePalette.light.labelPrimary,
                   fontFamily: primaryFont,
-                  fontFamilyFallback: MarcoMovieApp._cjkFontFallback,
+                  fontFamilyFallback: fontFallback,
                 ),
               ),
             ),
@@ -515,7 +518,7 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
           darkTheme: ThemeData(
             brightness: Brightness.dark,
             fontFamily: primaryFont,
-            fontFamilyFallback: MarcoMovieApp._cjkFontFallback,
+            fontFamilyFallback: fontFallback,
             scaffoldBackgroundColor: AppleColors.background,
             canvasColor: AppleColors.groupedPrimary,
             primaryColor: AppleColors.systemBlue,
@@ -529,7 +532,7 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
                 textStyle: TextStyle(
                   color: AppleColors.labelPrimary,
                   fontFamily: primaryFont,
-                  fontFamilyFallback: MarcoMovieApp._cjkFontFallback,
+                  fontFamilyFallback: fontFallback,
                 ),
               ),
             ),
@@ -574,12 +577,12 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
                 : (_isIosAppPlatform()
                     ? IosLaunchCurtainHost(child: child)
                     : child);
-            return AnnotatedRegion<SystemUiOverlayStyle>(
+            final content = AnnotatedRegion<SystemUiOverlayStyle>(
               value: overlayStyle,
               child: DefaultTextStyle.merge(
                 style: TextStyle(
                   fontFamily: primaryFont,
-                  fontFamilyFallback: MarcoMovieApp._cjkFontFallback,
+                  fontFamilyFallback: fontFallback,
                 ),
                 child: isWin
                     ? WindowsAppearanceHost(
@@ -588,6 +591,18 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
                       )
                     : wrapped,
               ),
+            );
+            if (!OhosRuntime.isOhos) return content;
+            return ValueListenableBuilder<bool>(
+              valueListenable: OhosRuntime.reduceMotion,
+              child: content,
+              builder: (context, reduce, child) {
+                final media = MediaQuery.of(context);
+                return MediaQuery(
+                  data: media.copyWith(disableAnimations: reduce || media.disableAnimations),
+                  child: child!,
+                );
+              },
             );
           },
           home: ValueListenableBuilder<int>(

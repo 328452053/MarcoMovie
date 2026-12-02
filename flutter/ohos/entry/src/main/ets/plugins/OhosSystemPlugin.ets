@@ -13,6 +13,7 @@ import { bundleManager, common, Want } from '@kit.AbilityKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { preferences as dataPreferences } from '@kit.ArkData';
 import { asset } from '@kit.AssetStoreKit';
+import { accessibility } from '@kit.AccessibilityKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
@@ -124,11 +125,22 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
     return 'OhosSystemPlugin';
   }
 
+  private observingMotion: boolean = false;
+  private readonly motionChanged = (enabled: boolean): void => {
+    this.channel?.invokeMethod('animationReduceChanged', enabled);
+  };
+
   onAttachedToEngine(binding: FlutterPluginBinding): void {
     this.appContext = binding.getApplicationContext();
     const messenger: BinaryMessenger = binding.getBinaryMessenger();
     this.channel = new MethodChannel(messenger, CHANNEL_NAME);
     this.channel.setMethodCallHandler(this);
+    if (deviceInfo.sdkApiVersion >= 23 && canIUse('SystemCapability.BarrierFree.Accessibility.Core')) {
+      try {
+        accessibility.onAnimationReduceStateChange(this.motionChanged);
+        this.observingMotion = true;
+      } catch (_) {}
+    }
     this.remoteChannel = new MethodChannel(messenger, REMOTE_KEY_CHANNEL_NAME);
     this.registerStandardFlutterChannels(messenger);
     this.bindRemoteEventHubIfReady();
@@ -136,6 +148,10 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
 
   onDetachedFromEngine(_binding: FlutterPluginBinding): void {
     this.unbindRemoteEventHub();
+    if (this.observingMotion) {
+      try { accessibility.offAnimationReduceStateChange(this.motionChanged); } catch (_) {}
+      this.observingMotion = false;
+    }
     if (this.channel !== null) {
       this.channel.setMethodCallHandler(null);
       this.channel = null;
@@ -290,7 +306,7 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
     try {
       switch (call.method) {
         case 'getDeviceProfile': {
-          result.success(this.handleGetDeviceProfile());
+          result.success(await this.handleGetDeviceProfile());
           return;
         }
         case 'getDirectories': {
@@ -429,12 +445,42 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
     return 'phone';
   }
 
-  private handleGetDeviceProfile(): Record<string, Object> {
-    const normalizedType: string = this.normalizeDeviceType(String(deviceInfo.deviceType ?? 'phone'));
+  private async handleGetDeviceProfile(): Promise<Record<string, Object>> {
+    const api: number = Math.trunc(Number(deviceInfo.sdkApiVersion ?? 12));
+    const symbols: Record<string, number> = {};
+    const ids: Record<string, number> = {
+      'home': $r('sys.symbol.house').id,
+      'live': $r('sys.symbol.dot_radiowaves_left_and_right').id,
+      'library': $r('sys.symbol.rectangle_stack').id,
+      'settings': $r('sys.symbol.gearshape').id
+    };
+    for (const name of Object.keys(ids)) {
+      try {
+        const value: number = this.requireContext().resourceManager.getSymbol(ids[name]);
+        if (value > 0) symbols[name] = value;
+      } catch (_) {
+        // A device can provide only a subset of the current symbol catalogue.
+      }
+    }
+    let interactive: boolean = false;
+    if (api >= 26 && canIUse('SystemCapability.ArkUI.ArkUI.Full')) {
+      try {
+        // The optional module must never be resolved while starting on API 12.
+        const material = await import('./OhosImmersiveMaterial');
+        interactive = material.supportsInteractiveMaterials();
+      } catch (_) {}
+    }
+    let reduceMotion: boolean = false;
+    if (api >= 23 && canIUse('SystemCapability.BarrierFree.Accessibility.Core')) {
+      try { reduceMotion = accessibility.isAnimationReduceEnabledSync(); } catch (_) {}
+    }
     const profile: Record<string, Object> = {
-      'deviceType': normalizedType,
+      'reduceMotion': reduceMotion,
+      'deviceType': this.normalizeDeviceType(String(deviceInfo.deviceType ?? 'phone')),
       'osFullName': String(deviceInfo.osFullName ?? ''),
-      'sdkApiVersion': Math.trunc(Number(deviceInfo.sdkApiVersion ?? 12))
+      'sdkApiVersion': api,
+      'interactiveMaterials': interactive,
+      'navigationSymbols': symbols
     };
     return profile;
   }

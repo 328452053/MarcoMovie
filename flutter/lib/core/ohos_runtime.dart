@@ -36,11 +36,15 @@ class OhosDeviceProfile {
   final String deviceType; // 'phone' | 'tablet' | '2in1' | 'tv'
   final String osFullName;
   final int sdkApiVersion;
+  final bool supportsInteractiveMaterials;
+  final Map<String, int> navigationSymbols;
 
   const OhosDeviceProfile({
     this.deviceType = 'phone',
     this.osFullName = '',
     this.sdkApiVersion = 12,
+    this.supportsInteractiveMaterials = false,
+    this.navigationSymbols = const {},
   });
 
   bool get isTv => deviceType.toLowerCase() == 'tv';
@@ -68,6 +72,7 @@ class OhosRuntime {
 
   /// Notifies the root shell immediately when the user toggles TV mode in Settings.
   static final ValueNotifier<int> uiModeRevision = ValueNotifier<int>(0);
+  static final ValueNotifier<bool> reduceMotion = ValueNotifier<bool>(false);
 
   static bool get isOhos =>
       !kIsWeb && (debugIsOhosOverride ?? (Platform.operatingSystem == 'ohos'));
@@ -77,8 +82,13 @@ class OhosRuntime {
           deviceType: debugDeviceTypeOverride!,
           osFullName: _profile.osFullName,
           sdkApiVersion: _profile.sdkApiVersion,
+          supportsInteractiveMaterials: _profile.supportsInteractiveMaterials,
+          navigationSymbols: _profile.navigationSymbols,
         )
       : _profile;
+
+  static bool get supportsInteractiveMaterials =>
+      isOhos && deviceProfile.sdkApiVersion >= 26 && deviceProfile.supportsInteractiveMaterials;
 
   static bool get isSmartScreenHardware => isOhos && deviceProfile.isTv;
 
@@ -100,6 +110,7 @@ class OhosRuntime {
     debugIsOhosOverride = null;
     debugDeviceTypeOverride = null;
     _profile = const OhosDeviceProfile();
+    reduceMotion.value = false;
     _filesDir = null;
     _cacheDir = null;
     _tempDir = null;
@@ -113,11 +124,25 @@ class OhosRuntime {
         debugIsOhosOverride == null) {
       return;
     }
+    systemChannel.setMethodCallHandler((call) async {
+      if (call.method == 'animationReduceChanged' && call.arguments is bool) {
+        reduceMotion.value = call.arguments as bool;
+      }
+    });
     try {
       final rawProfile =
           await systemChannel.invokeMapMethod<String, dynamic>('getDeviceProfile');
       if (rawProfile != null) {
+        reduceMotion.value = rawProfile['reduceMotion'] == true;
+        final symbols = rawProfile['navigationSymbols'];
         _profile = OhosDeviceProfile(
+          supportsInteractiveMaterials: rawProfile['interactiveMaterials'] == true,
+          navigationSymbols: {
+            if (symbols is Map)
+              for (final name in ['home', 'live', 'library', 'settings'])
+                if (symbols[name] is int && symbols[name] > 0 && symbols[name] <= 0x10ffff)
+                  name: symbols[name] as int,
+          },
           deviceType: (rawProfile['deviceType']?.toString() ?? 'phone').trim(),
           osFullName: rawProfile['osFullName']?.toString() ?? '',
           sdkApiVersion: (rawProfile['sdkApiVersion'] is num)

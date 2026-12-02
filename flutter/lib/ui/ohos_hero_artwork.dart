@@ -4,10 +4,12 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import '../core/curated_discovery.dart';
 import '../core/models.dart';
+import 'ohos_mobile_controls.dart';
 import 'poster_image.dart';
 import 'tv/tv_focus_widgets.dart';
 
@@ -30,6 +32,7 @@ class OhosHeroArtwork extends StatefulWidget {
   final CmsSite site;
   final CmsVideo video;
   final bool logo;
+  final ImageProvider? fallbackImage;
   final double titleSize;
   final Alignment alignment;
 
@@ -37,6 +40,7 @@ class OhosHeroArtwork extends StatefulWidget {
     super.key,
     required this.site,
     required this.video,
+    this.fallbackImage,
   })  : logo = false,
         titleSize = 0,
         alignment = Alignment.center;
@@ -47,7 +51,7 @@ class OhosHeroArtwork extends StatefulWidget {
     required this.video,
     this.titleSize = 32,
     this.alignment = Alignment.centerLeft,
-  }) : logo = true;
+  }) : logo = true, fallbackImage = null;
 
   String get _sourceUrl {
     if (logo) return video.clearLogo;
@@ -250,7 +254,11 @@ class _OhosHeroArtworkState extends State<OhosHeroArtwork> {
         ),
       );
     }
-    if (bytes == null) return const ColoredBox(color: _canvas);
+    final fallback = ColoredBox(color: _canvas, child: widget.fallbackImage == null
+        ? null
+        : Image(image: widget.fallbackImage!, fit: BoxFit.contain, excludeFromSemantics: true,
+            errorBuilder: (_, __, ___) => const SizedBox.expand()));
+    if (bytes == null) return fallback;
     return LayoutBuilder(
         builder: (context, box) => Image.memory(
               bytes,
@@ -262,7 +270,8 @@ class _OhosHeroArtworkState extends State<OhosHeroArtwork> {
                       .ceil()
                       .clamp(1, 3840),
               gaplessPlayback: false,
-              errorBuilder: (_, __, ___) => const ColoredBox(color: _canvas),
+              frameBuilder: (context, child, frame, sync) => sync || frame != null ? child : fallback,
+              errorBuilder: (_, __, ___) => fallback,
             ));
   }
 }
@@ -273,6 +282,8 @@ class OhosFeaturedHero extends StatelessWidget {
   final bool tv;
   final bool autofocus;
   final bool resume;
+  final String? playLabel;
+  final ValueListenable<double>? scrollOffset;
   final bool showPlay;
   final VoidCallback onOpen;
   final VoidCallback onPlay;
@@ -286,12 +297,14 @@ class OhosFeaturedHero extends StatelessWidget {
     this.tv = false,
     this.autofocus = false,
     this.resume = false,
+    this.playLabel,
+    this.scrollOffset,
     this.showPlay = true,
   });
 
   @override
   Widget build(BuildContext context) {
-    final label = resume ? '继续观看' : '播放';
+    final label = playLabel ?? (resume ? '继续观看' : '播放');
     return LayoutBuilder(builder: (context, constraints) {
       final compact = constraints.maxWidth < 600;
       final padding = tv
@@ -304,33 +317,41 @@ class OhosFeaturedHero extends StatelessWidget {
           constraints.maxWidth * 9 / 16,
           math.max(tv ? 220.0 : 160.0,
               MediaQuery.sizeOf(context).height * (tv ? .50 : .53)));
+      final artwork = Align(
+          alignment: Alignment.centerRight,
+          child: AspectRatio(
+            aspectRatio: 16 / 9,
+            child: DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(
+                  gradient: height * 16 / 9 < constraints.maxWidth - 1
+                      ? const LinearGradient(colors: [
+                          _canvas,
+                          Color(0x8810151C),
+                          Colors.transparent
+                        ], stops: [
+                          0,
+                          .12,
+                          .35
+                        ])
+                      : null),
+              child: OhosHeroArtwork.backdrop(site: site, video: video),
+            ),
+          ));
       return ClipRRect(
         borderRadius: BorderRadius.circular(tv ? 18 : 20),
         child: SizedBox(
             height: height,
             child: Stack(fit: StackFit.expand, children: [
               const ColoredBox(color: _canvas),
-              Align(
-                  alignment: Alignment.centerRight,
-                  child: AspectRatio(
-                    aspectRatio: 16 / 9,
-                    child: DecoratedBox(
-                      position: DecorationPosition.foreground,
-                      decoration: BoxDecoration(
-                          gradient: height * 16 / 9 < constraints.maxWidth - 1
-                              ? const LinearGradient(colors: [
-                                  _canvas,
-                                  Color(0x8810151C),
-                                  Colors.transparent
-                                ], stops: [
-                                  0,
-                                  .12,
-                                  .35
-                                ])
-                              : null),
-                      child: OhosHeroArtwork.backdrop(site: site, video: video),
-                    ),
-                  )),
+              if (scrollOffset == null)
+                artwork
+              else
+                OhosScrollLayer(
+                    key: const ValueKey('ohos-hero-scroll-layer'),
+                    offset: scrollOffset!,
+                    distance: 12,
+                    child: artwork),
               const DecoratedBox(
                   decoration: BoxDecoration(
                       gradient: LinearGradient(
@@ -371,14 +392,10 @@ class OhosFeaturedHero extends StatelessWidget {
                                         fontSize: 22,
                                         fontWeight: FontWeight.w700)))
                           else
-                            FilledButton.icon(
-                                style: FilledButton.styleFrom(
-                                    backgroundColor: Colors.white,
-                                    foregroundColor: _canvas,
-                                    minimumSize: const Size(108, 48)),
-                                onPressed: onPlay,
-                                icon: const Icon(Icons.play_arrow_rounded),
-                                label: Text(label)),
+                            OhosPlayButton(
+                                label: label,
+                                title: video.title,
+                                onPressed: onPlay),
                           const SizedBox(width: 12),
                         ],
                         if (tv)

@@ -140,7 +140,7 @@ class PrepareOhosTests(unittest.TestCase):
             patched_root = prepare_ohos.load_json5(sandbox / "ohos" / "build-profile.json5")
             prod0 = patched_root["app"]["products"][0]
             self.assertEqual(prod0["compatibleSdkVersion"], "5.0.0(12)")
-            self.assertEqual(prod0["targetSdkVersion"], "5.0.0(12)")
+            self.assertEqual(prod0["targetSdkVersion"], "26.0.0")
 
     def test_patch_and_restore_pubspec_roundtrip_is_byte_identical(self) -> None:
         icon_master = REPO_ROOT / "docs" / "images" / "app-icon-512.png"
@@ -202,9 +202,9 @@ class PrepareOhosTests(unittest.TestCase):
         products = build_profile["app"]["products"]
         self.assertGreaterEqual(len(products), 1)
         default_product = products[0]
-        self.assertEqual(default_product["compileSdkVersion"], "5.0.0(12)")
+        self.assertEqual(default_product["compileSdkVersion"], "26.0.0")
         self.assertEqual(default_product["compatibleSdkVersion"], "5.0.0(12)")
-        self.assertEqual(default_product["targetSdkVersion"], "5.0.0(12)")
+        self.assertEqual(default_product["targetSdkVersion"], "26.0.0")
         module_names = [m["name"] for m in build_profile["modules"]]
         self.assertIn("entry", module_names)
 
@@ -422,7 +422,7 @@ class PrepareOhosTests(unittest.TestCase):
                     "buildMode": build_mode,
                     "debug": debug,
                     "minAPIVersion": min_api,
-                    "targetAPIVersion": min_api,
+                    "targetAPIVersion": 260000026,
                     "compileSdkVersion": "26.0.0.105",
                 },
                 "module": {

@@ -59,6 +59,7 @@ part 'windows_detail.dart';
 ///   360 Baike `tvplot`, Bilibili PGC, and Bangumi, with honest non-repetitive display
 class DetailScreen extends StatefulWidget {
   final bool playOnOpen;
+  final ImageProvider? initialPoster;
   final CmsSite site;
   final CmsVideo initialVideo;
   final CmsClient client;
@@ -101,6 +102,7 @@ class DetailScreen extends StatefulWidget {
     required this.storage,
     this.initialSources = const [],
     this.playOnOpen = false,
+    this.initialPoster,
     this.debugPlayerBuilder,
     this.debugPlayerWithConfirmationBuilder,
     this.debugTransitionCapturer,
@@ -218,6 +220,15 @@ typedef _LineIdentitySnapshot = ({
 });
 
 class _DetailScreenState extends State<DetailScreen> {
+  Widget _ohosCover(CmsSite site, CmsVideo video) => OhosHeroArtwork.backdrop(
+    site: site,
+    video: video,
+    fallbackImage: site.historySourceId == widget.site.historySourceId &&
+            video.id == widget.initialVideo.id
+        ? widget.initialPoster
+        : null,
+  );
+
   static const double _kPullRefreshArmThreshold = 72.0;
   static const double _kPullRefreshDisarmThreshold = 48.0;
 
@@ -3372,6 +3383,7 @@ class _DetailScreenState extends State<DetailScreen> {
         );
       }
       return PlayerScreen(
+        initialCover: OhosRuntime.isOhos ? _ohosCover(targetSite, targetVideo) : null,
         site: targetSite,
         video: targetVideo,
         initialLineIndex: safeLine,
@@ -5047,7 +5059,7 @@ class _DetailScreenState extends State<DetailScreen> {
                     );
                   },
                   child: OhosRuntime.isOhos
-                      ? OhosHeroArtwork.backdrop(site: _activeSite, video: _video)
+                      ? _ohosCover(_activeSite, _video)
                       : isMac
                       ? LandscapePosterImage(
                           key: const ValueKey('mac-detail-narrow-backdrop'),
@@ -7521,7 +7533,7 @@ class _DetailScreenState extends State<DetailScreen> {
                           );
                         },
                         child: OhosRuntime.isOhos
-                            ? OhosHeroArtwork.backdrop(site: _activeSite, video: _video)
+                            ? _ohosCover(_activeSite, _video)
                             : isMac
                             ? LandscapePosterImage(
                                 key: const ValueKey('mac-detail-backdrop'),

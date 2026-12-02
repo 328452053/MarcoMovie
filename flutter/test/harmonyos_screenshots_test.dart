@@ -196,6 +196,11 @@ void main() {
         await _saveShot(tester, capture, '$device-home', ratio);
       }
       await tester.tap(open);
+      if (device == 'phone') {
+        // The second command can already have been dispatched when the first
+        // pointer pushes the route. Exercise both entries before the next frame.
+        tester.widget<OhosFeaturedHero>(hero).onOpen();
+      }
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 650));
       expect(find.byType(device == 'tv' ? TvDetailScreen : DetailScreen),
@@ -204,6 +209,16 @@ void main() {
       expect(find.text('正片'), findsWidgets);
       if (capture != null) {
         await _saveShot(tester, capture, '$device-detail', ratio);
+      }
+      if (device == 'phone') {
+        final detail = tester.widget<DetailScreen>(find.byType(DetailScreen));
+        expect(detail.initialPoster, isNotNull);
+        final navigator = Navigator.of(tester.element(find.byType(DetailScreen)));
+        navigator.pop();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(navigator.canPop(), isFalse);
+        expect(open.hitTestable(), findsOneWidget);
       }
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 2));
