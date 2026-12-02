@@ -179,7 +179,8 @@ def run(root, out):
         require(set(report["lines"]["A"]["pixelFramePNGSHA256"]).isdisjoint(transport["afterSeek"]["pixelFramePNGSHA256"]),
                 "Seek replayed the same initial frames")
         report.pop("session")
-        report.update({"xcode": xcode, "runtime": runtime["name"], "device": device})
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=TVOS, text=True).strip()
+        report.update({"commit": commit, "xcode": xcode, "runtime": runtime["name"], "device": device})
         (out / "tvos-decoded.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
     finally:
         scheme.unlink(missing_ok=True)
