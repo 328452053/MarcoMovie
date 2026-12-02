@@ -669,6 +669,7 @@ struct MarcoDanmakuCanvasView: View {
     }
   }
 
+  @ViewBuilder
   private func danmakuCanvas(size: CGSize, tickDate: Date, revision: UInt64) -> some View {
     // Directly read the lock-free atomic playback clock on every display-link frame tick
     // without observing controller.position or triggering any parent SwiftUI view redraw.
@@ -683,36 +684,50 @@ struct MarcoDanmakuCanvasView: View {
     )
     let layerOpacity = min(1.0, max(0.15, engine.settings.opacity))
 
-    return Canvas(opaque: false, rendersAsynchronously: false) { context, _ in
-      guard !renderItems.isEmpty else { return }
-      context.opacity = layerOpacity
+    if MarcoMetalCapabilities.supportsRenderBoxMetal {
+      Canvas(opaque: false, rendersAsynchronously: false) { context, _ in
+        guard !renderItems.isEmpty else { return }
+        context.opacity = layerOpacity
 
-      for item in renderItems {
-        let font = Font.system(size: item.fontSize, weight: .semibold, design: .default)
-        let anchor: UnitPoint = (item.mode == 4 || item.mode == 5) ? .top : .topLeading
+        for item in renderItems {
+          let font = Font.system(size: item.fontSize, weight: .semibold, design: .default)
+          let anchor: UnitPoint = (item.mode == 4 || item.mode == 5) ? .top : .topLeading
 
-        let outlineResolved = context.resolve(
-          Text(item.text)
-            .font(font)
-            .foregroundColor(Color.black.opacity(0.86))
-        )
-        let foregroundResolved = context.resolve(
-          Text(item.text)
-            .font(font)
-            .foregroundColor(item.color)
-        )
+          let outlineResolved = context.resolve(
+            Text(item.text)
+              .font(font)
+              .foregroundColor(Color.black.opacity(0.86))
+          )
+          let foregroundResolved = context.resolve(
+            Text(item.text)
+              .font(font)
+              .foregroundColor(item.color)
+          )
 
-        let x = item.x
-        let y = item.y
+          let x = item.x
+          let y = item.y
 
-        // Crisp dark stroke outline + soft drop shadow for legibility over bright 4K HDR highlights
-        context.draw(outlineResolved, at: CGPoint(x: x - 0.9, y: y), anchor: anchor)
-        context.draw(outlineResolved, at: CGPoint(x: x + 0.9, y: y), anchor: anchor)
-        context.draw(outlineResolved, at: CGPoint(x: x, y: y - 0.9), anchor: anchor)
-        context.draw(outlineResolved, at: CGPoint(x: x, y: y + 1.0), anchor: anchor)
-        context.draw(outlineResolved, at: CGPoint(x: x + 1.1, y: y + 1.3), anchor: anchor)
-        context.draw(foregroundResolved, at: CGPoint(x: x, y: y), anchor: anchor)
+          // Crisp dark stroke outline + soft drop shadow for legibility over bright 4K HDR highlights
+          context.draw(outlineResolved, at: CGPoint(x: x - 0.9, y: y), anchor: anchor)
+          context.draw(outlineResolved, at: CGPoint(x: x + 0.9, y: y), anchor: anchor)
+          context.draw(outlineResolved, at: CGPoint(x: x, y: y - 0.9), anchor: anchor)
+          context.draw(outlineResolved, at: CGPoint(x: x, y: y + 1.0), anchor: anchor)
+          context.draw(outlineResolved, at: CGPoint(x: x + 1.1, y: y + 1.3), anchor: anchor)
+          context.draw(foregroundResolved, at: CGPoint(x: x, y: y), anchor: anchor)
+        }
       }
+    } else {
+      ZStack(alignment: .topLeading) {
+        ForEach(renderItems, id: \.id) { item in
+          Text(item.text)
+            .font(.system(size: item.fontSize, weight: .semibold, design: .default))
+            .foregroundColor(item.color)
+            .shadow(color: Color.black.opacity(0.86), radius: 1.4, x: 0.8, y: 1.0)
+            .offset(x: item.x, y: item.y)
+        }
+      }
+      .frame(width: size.width, height: size.height, alignment: .topLeading)
+      .opacity(layerOpacity)
     }
   }
 }

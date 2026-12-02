@@ -1384,7 +1384,7 @@ private struct MarcoDetailHeroBackdropLayer: View {
             }
             .clipped()
             .mask(
-              RadialGradient(
+              MarcoSafeRadialGradient(
                 gradient: Gradient(stops: [
                   .init(color: .black.opacity(0.92), location: 0.0),
                   .init(color: .black.opacity(0.48), location: 0.54),

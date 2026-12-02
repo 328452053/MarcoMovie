@@ -124,7 +124,7 @@ struct MarcoDiscoverAmbientBackdropWash: View {
     let washHeight = heroHeight + 420
 
     ZStack(alignment: .top) {
-      RadialGradient(
+      MarcoSafeRadialGradient(
         gradient: Gradient(stops: [
           .init(color: ambientStore.ambientGlowColor.opacity(isDark ? 0.40 : 0.22), location: 0.0),
           .init(color: ambientStore.ambientGlowColor.opacity(isDark ? 0.28 : 0.15), location: 0.24),
@@ -138,7 +138,7 @@ struct MarcoDiscoverAmbientBackdropWash: View {
       )
       .frame(height: washHeight)
 
-      RadialGradient(
+      MarcoSafeRadialGradient(
         gradient: Gradient(stops: [
           .init(color: ambientStore.highlightGlowColor.opacity(isDark ? 0.28 : 0.15), location: 0.0),
           .init(color: ambientStore.highlightGlowColor.opacity(isDark ? 0.18 : 0.10), location: 0.26),
@@ -2118,7 +2118,7 @@ private struct MarcoCollectionPortalCard: View {
         endPoint: .bottomTrailing
       )
 
-      RadialGradient(
+      MarcoSafeRadialGradient(
         colors: [
           resolvedAccent.opacity(isDark ? 0.36 : 0.20),
           Color.clear,
@@ -2231,7 +2231,7 @@ private struct MarcoCollectionDetailSheet: View {
         endPoint: .bottomTrailing
       )
 
-      RadialGradient(
+      MarcoSafeRadialGradient(
         gradient: Gradient(stops: [
           .init(color: headerAccent.opacity(isDark ? 0.34 : 0.20), location: 0.0),
           .init(color: headerAccent.opacity(isDark ? 0.22 : 0.12), location: 0.28),
@@ -2244,7 +2244,7 @@ private struct MarcoCollectionDetailSheet: View {
         endRadius: 560
       )
     }
-    .drawingGroup()
+    .marcoSafeDrawingGroup()
     .ignoresSafeArea()
     .allowsHitTesting(false)
   }
@@ -2297,7 +2297,7 @@ private struct MarcoCollectionDetailSheet: View {
           endPoint: .trailing
         )
 
-        RadialGradient(
+        MarcoSafeRadialGradient(
           colors: [
             Color.clear,
             Color.black.opacity(0.56),

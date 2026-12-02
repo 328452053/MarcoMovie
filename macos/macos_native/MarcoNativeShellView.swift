@@ -1,8 +1,101 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 import AppKit
 import Combine
+import Metal
 import QuartzCore
 import SwiftUI
+
+// MARK: - Metal / RenderBox Capability Guard (Paravirtualized Intel VM Safety)
+
+enum MarcoMetalCapabilities {
+  /// Returns `true` only when the default Metal device exposes a real hardware GPU
+  /// architecture capable of SwiftUI RenderBox offscreen rendering (`.drawingGroup()`,
+  /// `Canvas`, `RadialGradient`). Paravirtualized macOS 15 Intel VMs expose
+  /// `Apple Paravirtual device` with `supportsFamily(.mac2) == false` and
+  /// `architecture.name == "Unknown"`, which aborts in `+[MTLLoader sliceIDForDevice:...]`
+  /// when RenderBox loads its precompiled Metal binary archive.
+  static let supportsRenderBoxMetal: Bool = {
+    guard let device = MTLCreateSystemDefaultDevice() else { return false }
+    let loweredName = device.name.lowercased()
+    if loweredName.contains("paravirt") || loweredName.contains("software") {
+      return false
+    }
+    if !device.supportsFamily(.mac2) {
+      return false
+    }
+    let archName = device.architecture.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    if archName.isEmpty || archName.caseInsensitiveCompare("unknown") == .orderedSame {
+      return false
+    }
+    return true
+  }()
+}
+
+extension View {
+  /// Applies `.drawingGroup()` on hardware Metal GPUs while safely falling back to
+  /// CoreAnimation compositing on paravirtualized/headless GPUs.
+  @MainActor
+  @ViewBuilder
+  func marcoSafeDrawingGroup() -> some View {
+    if MarcoMetalCapabilities.supportsRenderBoxMetal {
+      self.drawingGroup()
+    } else {
+      self
+    }
+  }
+}
+
+@MainActor
+struct MarcoSafeRadialGradient: View {
+  let gradient: Gradient
+  let center: UnitPoint
+  let startRadius: CGFloat
+  let endRadius: CGFloat
+
+  init(
+    gradient: Gradient,
+    center: UnitPoint,
+    startRadius: CGFloat,
+    endRadius: CGFloat
+  ) {
+    self.gradient = gradient
+    self.center = center
+    self.startRadius = startRadius
+    self.endRadius = endRadius
+  }
+
+  init(
+    colors: [Color],
+    center: UnitPoint,
+    startRadius: CGFloat,
+    endRadius: CGFloat
+  ) {
+    self.gradient = Gradient(colors: colors)
+    self.center = center
+    self.startRadius = startRadius
+    self.endRadius = endRadius
+  }
+
+  var body: some View {
+    if MarcoMetalCapabilities.supportsRenderBoxMetal {
+      RadialGradient(
+        gradient: gradient,
+        center: center,
+        startRadius: startRadius,
+        endRadius: endRadius
+      )
+    } else {
+      LinearGradient(
+        gradient: gradient,
+        startPoint: center,
+        endPoint: UnitPoint(
+          x: center.x >= 0.5 ? 0.0 : 1.0,
+          y: center.y >= 0.5 ? 0.0 : 1.0
+        )
+      )
+    }
+  }
+}
 
 // MARK: - Spatial Cinema Design Tokens & Window Drag Helper
 
@@ -423,7 +516,7 @@ struct MarcoCinemaCanvasBackground: View {
 
     return ZStack {
       // Orb 1: Primary vibrant cinema crown (5-stop Gaussian feather, zero full-window live blur)
-      RadialGradient(
+      MarcoSafeRadialGradient(
         gradient: gaussianOrbGradient(color: primaryColor, peak: primaryPeak),
         center: UnitPoint(x: 0.36, y: 0.12),
         startRadius: 12,
@@ -431,7 +524,7 @@ struct MarcoCinemaCanvasBackground: View {
       )
 
       // Orb 2: Secondary shifted-hue cinema depth
-      RadialGradient(
+      MarcoSafeRadialGradient(
         gradient: gaussianOrbGradient(color: secondaryColor, peak: secondaryPeak),
         center: UnitPoint(x: 0.84, y: 0.66),
         startRadius: 14,
@@ -439,14 +532,14 @@ struct MarcoCinemaCanvasBackground: View {
       )
 
       // Orb 3: Complementary warm/cool rim wash
-      RadialGradient(
+      MarcoSafeRadialGradient(
         gradient: gaussianOrbGradient(color: highlightColor, peak: highlightPeak),
         center: UnitPoint(x: 0.14, y: 0.78),
         startRadius: 12,
         endRadius: 720
       )
     }
-    .drawingGroup()
+    .marcoSafeDrawingGroup()
     .allowsHitTesting(false)
   }
 
@@ -2344,7 +2437,7 @@ struct MarcoPosterImageView: View {
         }
         .clipped()
         .mask(
-          RadialGradient(
+          MarcoSafeRadialGradient(
             gradient: Gradient(stops: [
               .init(color: .black.opacity(0.85), location: 0.0),
               .init(color: .black.opacity(0.45), location: 0.55),
@@ -2356,7 +2449,7 @@ struct MarcoPosterImageView: View {
           )
         )
 
-      RadialGradient(
+      MarcoSafeRadialGradient(
         colors: [
           tintColor.opacity(0.38),
           Color.clear,
@@ -2366,7 +2459,7 @@ struct MarcoPosterImageView: View {
         endRadius: 460
       )
     }
-    .drawingGroup()
+    .marcoSafeDrawingGroup()
   }
 
   private func deliverDominantColorIfNeeded(key: String, image: NSImage) async {
@@ -2624,7 +2717,7 @@ struct MarcoSpatialHoverCardModifier: ViewModifier {
     ZStack {
       if isHovered {
         // Glossy specular radial hotspot following pointer
-        RadialGradient(
+        MarcoSafeRadialGradient(
           colors: [
             Color.white.opacity(0.25),
             Color.white.opacity(0.08),
