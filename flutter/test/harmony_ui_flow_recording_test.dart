@@ -55,7 +55,7 @@ final _catalog = [
   },
 ];
 
-// The two Blu-ray-size backdrops and transparent titles are the exact Apple
+// The two full-resolution backdrops and transparent titles are the exact Apple
 // TV showcase assets at 0c5662f7. The third card exercises missing HD art.
 const _filmId = 'film-a';
 const _secondFilm = 'film-b';
@@ -523,17 +523,22 @@ Future<void> _artworkFlow(
     await settled(id);
     await rec.snapshot('focused-$id');
     if (id == _secondFilm) {
-      for (int i = 0; i < 8 && t.getRect(stage).top < -16; i++)
-        await key(LogicalKeyboardKey.arrowUp, frames: 6);
-      await rec.frames(12);
+      await key(LogicalKeyboardKey.arrowUp, frames: 7);
+      await key(LogicalKeyboardKey.arrowUp, frames: 7);
+      await key(LogicalKeyboardKey.pageUp, frames: 12);
       expect(heroId(), _secondFilm);
-      rec.note(
-          'second film full stage', {'stage': t.getRect(stage).toString()});
+      rec.note('second film after upward traversal',
+          {'stage': t.getRect(stage).toString()});
       await rec.snapshot('second-film-stage');
-      for (int i = 0; i < 12 && focusedId() == null; i++)
+      for (int i = 0; i < 12 && focusedId() == null; i++) {
         await key(LogicalKeyboardKey.arrowDown);
-      if (focusedId() == _filmId)
+      }
+      // Directional traversal lands on the closest card to the upper control.
+      if (focusedId() == _filmId) {
         await key(LogicalKeyboardKey.arrowRight, frames: 7);
+      } else if (focusedId() == 'ed') {
+        await key(LogicalKeyboardKey.arrowLeft, frames: 7);
+      }
       expect(focusedId(), _secondFilm);
     }
   }
@@ -548,6 +553,8 @@ Future<void> _artworkFlow(
   await rec.snapshot('detail');
   await key(LogicalKeyboardKey.escape, frames: 12);
   expect(find.byType(TvDetailScreen), findsNothing);
+  expect(focusedId(), _filmId);
+  expect(heroId(), _filmId);
   rec.note('remote returned home',
       {'focusVideo': focusedId(), 'heroVideo': heroId()});
   await rec.frames(8);
