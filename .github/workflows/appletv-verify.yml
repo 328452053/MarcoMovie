@@ -163,7 +163,7 @@ jobs:
   discover-showcase:
     name: Full-HD Apple TV Discover screenshots and remote recording
     runs-on: ${{ inputs.simulator_runner || 'macos-15-intel' }}
-    timeout-minutes: 35
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -186,9 +186,11 @@ jobs:
             ${{ runner.temp }}/discover-showcase/xcodebuild.log
             ${{ runner.temp }}/discover-showcase/simctl.log
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: always()
         with:
           name: MarcoMovie-AppleTV-Discover-Recording-Diagnostics
+          if-no-files-found: ignore
+          retention-days: 7
           path: ${{ runner.temp }}/discover-showcase/diagnostics/
       - uses: actions/upload-artifact@v4
         if: success()

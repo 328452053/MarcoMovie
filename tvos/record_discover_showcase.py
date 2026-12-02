@@ -46,8 +46,9 @@ def prepare_film_sample(work):
 
 
 class Capture:
-    def __init__(self, udid, env, out, work):
+    def __init__(self, udid, env, out, work, mode):
         self.udid, self.env, self.out, self.work = udid, env, out, work
+        self.mode = mode
         self.process = None
         self.start_time = None
         self.events = []
@@ -55,23 +56,26 @@ class Capture:
         self.simctl = sim._run(["xcrun", "--find", "simctl"], env=env).stdout.strip()
         self.window_dir = None
 
-    def recording_inputs(self, result_bundle, diagnostics):
-        exports = self.work / "xctest-attachments"
+    def export_attachments(self, result_bundle, diagnostics):
+        exports = diagnostics / "xcresult-attachments"
         result = sim._run(["xcrun", "xcresulttool", "export", "attachments", "--path", str(result_bundle),
                            "--output-path", str(exports)], env=self.env, check=False)
         (diagnostics / "attachment-export.log").write_text(result.stdout + result.stderr)
-        if exports.exists():
-            manifest = exports / "manifest.json"
-            if manifest.is_file():
-                shutil.copyfile(manifest, diagnostics / "manifest.json")
-            for path in sorted(exports.rglob("*")):
-                if path.is_file():
-                    with path.open("rb") as stream:
-                        if path.suffix.lower() in {".mp4", ".mov", ".m4v"} or stream.read(12)[4:8] == b"ftyp":
-                            yield "XCTest automatic screen recording", path
-        native = self.work / "live.mov"
-        if native.is_file() and native.stat().st_size:
-            yield "simctl io recordVideo", native
+        manifest = exports / "manifest.json"
+        if manifest.is_file():
+            shutil.copyfile(manifest, diagnostics / "manifest.json")
+        return exports
+
+    def recording_inputs(self, exports, diagnostics):
+        for path in sorted(exports.rglob("*")):
+            if path.is_file():
+                with path.open("rb") as stream:
+                    if path.suffix.lower() in {".mp4", ".mov", ".m4v"} or stream.read(12)[4:8] == b"ftyp":
+                        yield "XCTest automatic screen recording", path
+        if self.mode == "surface":
+            native = self.work / "display.mp4"
+            if native.is_file() and native.stat().st_size:
+                yield "CoreSimulator TV display IOSurface and AVAssetWriter", native
         if self.window_dir is not None:
             for name in ("timestamps.json", "error"):
                 if (self.window_dir / name).is_file():
@@ -80,16 +84,23 @@ class Capture:
             if window.is_file() and window.stat().st_size:
                 yield "live UIKit window via CADisplayLink and AVAssetWriter", window
 
-    def command(self, action):
+    def command(self, action, png=b""):
         if action == "start":
             if self.start_time is not None:
                 raise ValueError("Duplicate recording start")
             self.start_time = time.monotonic()
-            with (self.out / "simctl.log").open("w") as log:
-                self.process = subprocess.Popen([self.simctl, "io", self.udid, "recordVideo", "--codec=h264",
-                                                 str(self.work / "live.mov")], env=self.env, stdout=log, stderr=log,
-                                                start_new_session=True)
-            if self.env.get("MARCO_CAPTURE_UIKIT") == "1":
+            if self.mode == "surface":
+                display_log = self.out / "diagnostics" / self.mode / "display.log"
+                with display_log.open("w") as log:
+                    self.process = subprocess.Popen([str(self.work / "simcap"), self.udid, str(self.work / "display.mp4"),
+                                                     "1920", "1080", "30"], env=self.env, stdout=log, stderr=log,
+                                                    start_new_session=True)
+                deadline = time.monotonic() + 8
+                while "FIRST_FRAME" not in display_log.read_text() and self.process.poll() is None:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.05)
+            if self.mode == "uikit":
                 container = sim._run([self.simctl, "get_app_container", self.udid,
                                       "com.pilipala.marcoMovie.tv", "data"], env=self.env).stdout.strip()
                 self.window_dir = Path(container) / "tmp" / "marco-discover-recording"
@@ -99,12 +110,14 @@ class Capture:
                     print("The simulator window did not acknowledge its first frame", flush=True)
             time.sleep(0.7)
         elif action == "stop":
-            if self.process is None:
+            if self.start_time is None:
                 raise ValueError("Recording did not start")
             self.stop()
         elif action in SCREENSHOTS:
             original = self.work / (action + ".png")
-            sim._run(["xcrun", "simctl", "io", self.udid, "screenshot", str(original)], env=self.env)
+            if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ValueError("Missing XCTest screen capture")
+            original.write_bytes(png)
             info = sim._png_info(original)
             size = [info["width"], info["height"]]
             if size[0] * 9 != size[1] * 16 or size[0] < 1920:
@@ -121,19 +134,18 @@ class Capture:
         self.events.append({"action": action, "secondsSinceRecordingStart": round(time.monotonic() - self.start_time, 2)})
 
     def stop(self):
-        if self.process is not None and self.window_dir is not None:
+        if self.window_dir is not None and not (self.window_dir / "timestamps.json").exists():
             (self.window_dir / "control").write_text("stop")
             wait_for_file(self.window_dir / "timestamps.json", seconds=6)
         p, self.process = self.process, None
         if p is not None and p.poll() is None:
             os.killpg(p.pid, signal.SIGINT)
             try:
-                p.wait(timeout=18)
+                p.wait(timeout=45)
             except subprocess.TimeoutExpired:
                 p.kill()
                 p.wait()
-                with (self.out / "simctl.log").open("a") as log:
-                    log.write("Native simctl writer did not finalize after SIGINT.\n")
+                print("Native display writer did not finalize after SIGINT", flush=True)
 
 
 class CaptureHandler(BaseHTTPRequestHandler):
@@ -158,7 +170,10 @@ class CaptureHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         try:
-            self.capture.command(self.path[len(prefix):])
+            length = int(self.headers.get("Content-Length", 0))
+            if length < 0 or length > 32 * 1024 * 1024:
+                raise ValueError("Unexpected screenshot length")
+            self.capture.command(self.path[len(prefix):], self.rfile.read(length))
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             self.send_error(500, str(error))
             return
@@ -193,12 +208,12 @@ def wait_for_file(path, seconds):
     return False
 
 
-def cadence(timestamps):
+def cadence(timestamps, *, native_vfr=False):
     if len(timestamps) < 2:
         raise ValueError("No usable live frame timestamps")
     gaps = [b - a for a, b in zip(timestamps, timestamps[1:])]
     fps = len(gaps) / (timestamps[-1] - timestamps[0])
-    if min(gaps) <= 0 or fps < 12 or max(gaps) > 0.6:
+    if min(gaps) <= 0 or (not native_vfr and (fps < 12 or max(gaps) > 0.6)):
         raise ValueError(f"Insufficient live capture cadence: {fps:.2f} fps, longest gap {max(gaps):.3f}s")
     return {"averageAcquiredFramesPerSecond": round(fps, 2), "acquiredFrames": len(timestamps),
             "maximumFrameGapSeconds": round(max(gaps), 4)}
@@ -214,6 +229,32 @@ def sample_pixels(path, video=False):
     filters = ("fps=5," if video else "") + "scale=64:36:flags=area,format=rgb24"
     return subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-vf", filters,
                                     "-f", "rawvideo", "-an", "-"])
+
+
+def native_motion(video, timestamps, start, end):
+    # System VFR can stop emitting frames on a static poster. Count *changing*
+    # native frames at native PTS during the actual down-to-shelf transition.
+    raw = subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", "-i", str(video),
+                                   "-vf", "scale=64:36:flags=area,format=rgb24", "-fps_mode", "passthrough",
+                                   "-f", "rawvideo", "-an", "-"])
+    stride = 64 * 36 * 3
+    if len(raw) // stride != len(timestamps):
+        raise ValueError("Native video frames and presentation timestamps disagree")
+    previous = None
+    moving = []
+    for i, t in enumerate(timestamps):
+        if not start <= t <= end:
+            continue
+        frame = raw[i*stride:(i+1)*stride]
+        if previous is not None:
+            gap = t - timestamps[i-1]
+            delta = sum(abs(a-b) for a, b in zip(previous, frame)) / stride
+            if 0 < gap <= 0.13 and delta > 0.55:
+                moving.append(round(t, 4))
+        previous = frame
+    if not any(moving[i+2] - moving[i] <= 0.45 for i in range(len(moving)-2)):
+        raise ValueError("No closely spaced changing native frames during shelf focus motion")
+    return moving
 
 
 def video_info(video):
@@ -275,7 +316,7 @@ def validate_recording(video, shots):
             "bytes": video.stat().st_size, "filmOrderInRecordedFrames": observed}
 
 
-def record(out):
+def record(out, mode):
     assets = sim.TVOS_DIR / "Tests" / "DiscoverShowcaseAssets"
     readme = assets / "README.md"
     credits = [readme] + [p for p in sorted(assets.glob("*.md")) if p != readme]
@@ -293,7 +334,15 @@ def record(out):
         with tempfile.TemporaryDirectory(prefix="marco-discover-") as temp:
             work = Path(temp)
             sample = prepare_film_sample(work)
-            capture = Capture(udid, env, out, work)
+            capture = Capture(udid, env, out, work, mode)
+            diagnostics = out / "diagnostics" / mode
+            diagnostics.mkdir(parents=True, exist_ok=True)
+            if mode == "surface":
+                recorder = sim.TVOS_DIR / "Tests" / "DiscoverCapture" / "SimulatorSurfaceRecorder.m"
+                sim._run(["xcrun", "clang", "-O2", "-fobjc-arc", "-fblocks", str(recorder),
+                          "-framework", "Foundation", "-framework", "CoreFoundation", "-framework", "AVFoundation",
+                          "-framework", "CoreVideo", "-framework", "CoreMedia", "-framework", "IOSurface",
+                          "-o", str(work / "simcap")], env=env)
             nonce = secrets.token_hex(16)
             handler = partial(CaptureHandler, capture=capture, nonce=nonce)
             with HTTPServer(("127.0.0.1", 0), handler) as listener:
@@ -303,10 +352,10 @@ def record(out):
                 action = tree.find("TestAction")
                 action.set("shouldUseLaunchSchemeArgsEnv", "NO")
                 action.set("systemAttachmentLifetime", "keepAlways")
-                action.set("preferredScreenCaptureFormat", "screenRecording")
+                action.set("preferredScreenCaptureFormat", "screenRecording" if mode == "xctest" else "screenshots")
                 variables = ET.SubElement(action, "EnvironmentVariables")
                 ET.SubElement(variables, "EnvironmentVariable", key="MARCO_SHOWCASE_CAPTURE", value=endpoint, isEnabled="YES")
-                if env.get("MARCO_CAPTURE_UIKIT") == "1":
+                if mode == "uikit":
                     ET.SubElement(variables, "EnvironmentVariable", key="MARCO_CAPTURE_UIKIT", value="1", isEnabled="YES")
                 tree.write(scheme, encoding="utf-8", xml_declaration=True)
                 threading.Thread(target=listener.serve_forever, daemon=True).start()
@@ -318,17 +367,22 @@ def record(out):
                            "OTHER_SWIFT_FLAGS=$(inherited) -DMARCO_SHOWCASE_RECORDING",
                            "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-", "CODE_SIGNING_REQUIRED=NO"]
                     with (out / "xcodebuild.log").open("w") as log:
-                        subprocess.run(cmd, env=env, check=True, stdout=log, stderr=subprocess.STDOUT)
+                        test = subprocess.run(cmd, env=env, stdout=log, stderr=subprocess.STDOUT)
                 finally:
                     listener.shutdown()
                     capture.stop()
+            shutil.copyfile(out / "xcodebuild.log", diagnostics / "xcodebuild.log")
+            exports = capture.export_attachments(work / "Discover.xcresult", diagnostics)
+            acquisition = work / "display.mp4.json"
+            if acquisition.is_file():
+                shutil.copyfile(acquisition, diagnostics / "display-timestamps.json")
+            if test.returncode:
+                raise subprocess.CalledProcessError(test.returncode, cmd)
             if [e["action"] for e in capture.events] != ["start", "film-a", "film-b", "first-row", "stop", "detail"]:
                 raise ValueError(f"Incomplete recording or stills: {capture.events}")
             video = out / "discover-remote.mp4"
-            diagnostics = out / "diagnostics"
-            diagnostics.mkdir(exist_ok=True)
             attempts = []
-            for index, (capture_tool, source) in enumerate(capture.recording_inputs(work / "Discover.xcresult", diagnostics)):
+            for index, (capture_tool, source) in enumerate(capture.recording_inputs(exports, diagnostics)):
                 attempt = {"captureTool": capture_tool, "file": source.name}
                 attempts.append(attempt)
                 try:
@@ -338,9 +392,13 @@ def record(out):
                         raise ValueError(f"Native video is not full HD: {info}")
                     start, end, _ = navigation_segment(source, out)
                     end = min(duration, end)
-                    stamps = [t for t in frame_timestamps(source) if start <= t <= end]
+                    native_pts = frame_timestamps(source)
+                    stamps = [t for t in native_pts if start <= t <= end]
                     attempt.update({"startSeconds": start, "endSeconds": end, "timestamps": stamps})
-                    source_cadence = cadence(stamps)
+                    is_system_movie = capture_tool == "XCTest automatic screen recording"
+                    source_cadence = cadence(stamps, native_vfr=is_system_movie)
+                    motion = native_motion(source, native_pts, max(start, end - 4.3), end)
+                    source_cadence["nativeMotionFrameTimesNearFirstRow"] = motion
                     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", str(start),
                                     "-i", str(source), "-t", str(end - start), "-an",
                                     "-vf", "scale=1920:1080:flags=lanczos", "-fps_mode", "vfr", "-c:v", "libx264",
@@ -352,7 +410,8 @@ def record(out):
                     break
                 except (ValueError, KeyError, IndexError, OSError, subprocess.CalledProcessError) as error:
                     attempt["reason"] = str(error)
-                    shutil.copyfile(source, diagnostics / f"candidate-{index}.mov")
+                    if not source.is_relative_to(diagnostics):
+                        shutil.copyfile(source, diagnostics / f"candidate-{index}.mov")
                     print(f"{capture_tool} validation failed: {error}", flush=True)
                 finally:
                     (diagnostics / "candidates.json").write_text(json.dumps(attempts, indent=2))
@@ -373,6 +432,17 @@ def record(out):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument("--capture-mode", choices=("auto", "xctest", "surface", "uikit"), default="auto")
     args = parser.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    record(args.output_dir)
+    modes = ("xctest", "surface") if args.capture_mode == "auto" else (args.capture_mode,)
+    failures = []
+    for mode in modes:
+        try:
+            record(args.output_dir, mode)
+            break
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            failures.append(f"{mode}: {error}")
+            print(f"Capture pass failed: {failures[-1]}", flush=True)
+    else:
+        raise SystemExit("\n".join(failures))

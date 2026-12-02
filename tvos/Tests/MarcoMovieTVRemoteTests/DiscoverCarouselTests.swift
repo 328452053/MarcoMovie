@@ -137,16 +137,26 @@ final class DiscoverCarouselTests: XCTestCase {
     }
 
     private func capture(_ action: String) async throws {
-        if let origin = captureOrigin {
-            var request = URLRequest(url: origin.appendingPathComponent(action))
-            request.httpMethod = "POST"
-            let (body, response) = try await URLSession.shared.data(for: request)
-            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, String(decoding: body, as: UTF8.self))
-        } else if action != "start" && action != "stop" {
-            let shot = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+        let png: Data?
+        if action == "start" || action == "stop" {
+            png = nil
+        } else {
+            let screen = XCUIScreen.main.screenshot().pngRepresentation
+            let shot = XCTAttachment(data: screen, uniformTypeIdentifier: "public.png")
             shot.name = "showcase-" + action
             shot.lifetime = .keepAlways
             add(shot)
+            png = screen
+        }
+        if let origin = captureOrigin {
+            var request = URLRequest(url: origin.appendingPathComponent(action))
+            request.httpMethod = "POST"
+            if let png {
+                request.httpBody = png
+                request.setValue("image/png", forHTTPHeaderField: "Content-Type")
+            }
+            let (body, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, String(decoding: body, as: UTF8.self))
         }
     }
 }
