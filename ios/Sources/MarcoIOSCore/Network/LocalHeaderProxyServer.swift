@@ -1140,7 +1140,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         let evictedHandles = withLock { () -> [ActiveRequestHandle] in
             var evicted: [ActiveRequestHandle] = []
             if sessions.count >= 64,
-               let oldest = sessions.min(by: { $0.value.createdAt < $0.value.createdAt })?.key
+               let oldest = sessions.min(by: { $0.value.createdAt < $1.value.createdAt })?.key
             {
                 sessions.removeValue(forKey: oldest)
                 purgePrewarmEntriesLocked(sessionId: oldest)

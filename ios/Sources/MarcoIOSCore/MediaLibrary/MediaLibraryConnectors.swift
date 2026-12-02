@@ -2400,7 +2400,7 @@ public enum ExternalMediaLibraryDispatcher {
                     let label = epNum > 0 ? "第\(epNum)集 \(epTitle)" : epTitle
                     let firstSrc = (ep["MediaSources"] as? [[String: Any]])?.first
                     let sourceId = (firstSrc?["Id"] as? String) ?? ""
-                    let hints = firstSrc.map(embyContainerAndAudioHints) ?? ("", "")
+                    let hints = firstSrc.map(embyContainerAndAudioHints) ?? (container: "", audioCodec: "")
                     let sourcePart = sourceId.isEmpty ? "" : "&source=\(qEnc(sourceId))"
                     let playUrl = "\(scheme)://play?key=\(qEnc(accountKey))&id=\(qEnc(epId))\(sourcePart)"
                     bySeason[seasonNum, default: []].append(
@@ -2443,7 +2443,7 @@ public enum ExternalMediaLibraryDispatcher {
             } else {
                 let firstSrc = sources.first
                 let sourceId = (firstSrc?["Id"] as? String) ?? ""
-                let hints = firstSrc.map(embyContainerAndAudioHints) ?? ("", "")
+                let hints = firstSrc.map(embyContainerAndAudioHints) ?? (container: "", audioCodec: "")
                 let sourcePart = sourceId.isEmpty ? "" : "&source=\(qEnc(sourceId))"
                 let playUrl = "\(scheme)://play?key=\(qEnc(accountKey))&id=\(qEnc(fallback.id))\(sourcePart)"
                 lines = [
