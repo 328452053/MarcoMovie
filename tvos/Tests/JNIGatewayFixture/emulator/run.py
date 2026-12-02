@@ -26,7 +26,7 @@ def main(fixture, evidence):
     if adb("shell", "getprop", "ro.kernel.qemu") != "1" or adb("shell", "getprop", "ro.product.cpu.abi") != "x86_64":
         raise RuntimeError("This setup requires a fresh x86_64 Android emulator")
     app = "com.pilipala.marcomovie"
-    if adb("shell", "pm", "path", app):
+    if "package:" + app in adb("shell", "pm", "list", "packages", app).splitlines():
         raise RuntimeError("Use a fresh AVD without a Marco Movie installation")
     build = HERE.parents[3] / "android-mobile/build/phone-source-probe"
     adb("install", "--no-incremental", str(build / "fixture.apk"))
