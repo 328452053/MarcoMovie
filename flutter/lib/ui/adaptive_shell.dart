@@ -82,6 +82,7 @@ import 'poster_expand_route.dart';
 import 'ohos_library_panes.dart';
 import 'ohos_hero_artwork.dart';
 import 'ohos_mobile_controls.dart';
+import 'ohos_native_dock.dart';
 import 'poster_image.dart';
 import 'release_notes_view.dart';
 import 'source_verification_dialog.dart';
@@ -465,6 +466,7 @@ class OfflineDownloadsResolver {
 /// - macOS / iPadOS / Desktop (`width >= 700`): Translucent sidebar with traffic-light inset & source card
 /// - iOS (`width < 700`): Frosted-glass top navigation bar and translucent Cupertino bottom tab bar
 class AdaptiveShell extends StatefulWidget {
+  final ValueListenable<int>? ohosCoveringTransitions;
   final StorageService storage;
   final CmsClient client;
   @visibleForTesting
@@ -492,6 +494,7 @@ class AdaptiveShell extends StatefulWidget {
 
   const AdaptiveShell({
     super.key,
+    this.ohosCoveringTransitions,
     required this.storage,
     required this.client,
     this.onSetPreventCloseForTest,
@@ -5201,10 +5204,18 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       }
     }
     final dock = OhosRuntime.isOhos
-        ? _privacyPortalAnimating ? const SizedBox.shrink() : OhosMobileNavigation(
-            selectedIndex: safeTabIndex, onSelect: _handleRootNativeTabSelected,
-            onHomeReselect: _scrollHomeToTop, onLongPress: _showOhosNavigationActions,
-          )
+        ? (_privacyPortalAnimating
+            ? const SizedBox.shrink()
+            : ValueListenableBuilder<int>(
+                valueListenable: widget.ohosCoveringTransitions ?? const AlwaysStoppedAnimation(0),
+                builder: (context, exiting, _) => OhosNativeDock(
+                  covered: exiting > 0,
+                  selectedIndex: safeTabIndex,
+                  onSelect: _handleRootNativeTabSelected,
+                  onHomeReselect: _scrollHomeToTop,
+                  onLongPress: _showOhosNavigationActions,
+                ),
+              ))
         : Center(
       heightFactor: 1,
       child: AppleLiquidGlassDock(

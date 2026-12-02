@@ -456,7 +456,21 @@ class MarcoMovieApp extends StatefulWidget {
   State<MarcoMovieApp> createState() => _MarcoMovieAppState();
 }
 
+// A popped route stops being current before its overlay entries disappear.
+// Keep native chrome below the exiting sheet or detail until Flutter removes it.
+class _OhosDockNavigatorObserver extends NavigatorObserver {
+  final coveringTransitions = ValueNotifier<int>(0);
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (previousRoute == null || route is! TransitionRoute<dynamic>) return;
+    coveringTransitions.value++;
+    route.completed.then((_) => coveringTransitions.value--);
+  }
+}
+
 class _MarcoMovieAppState extends State<MarcoMovieApp> {
+  late final _ohosDockObserver = _OhosDockNavigatorObserver();
   late final _ohosWindowChanges = Listenable.merge([
     OhosRuntime.reduceMotion,
     OhosRuntime.foldGeometry,
@@ -480,7 +494,10 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
       builder: (context, themeMode, _) {
         return MaterialApp(
           scrollBehavior: const AppScrollBehavior(),
-          navigatorObservers: <NavigatorObserver>[_rootTabNavigatorObserver],
+          navigatorObservers: <NavigatorObserver>[
+            _rootTabNavigatorObserver,
+            if (OhosRuntime.isOhos) _ohosDockObserver,
+          ],
           title: 'Marco Movie',
           debugShowCheckedModeBanner: false,
           themeMode: themeMode,
@@ -632,6 +649,8 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
                 );
               }
               return AdaptiveShell(
+                ohosCoveringTransitions: OhosRuntime.isOhos
+                    ? _ohosDockObserver.coveringTransitions : null,
                 storage: widget.storage,
                 client: widget.client,
               );

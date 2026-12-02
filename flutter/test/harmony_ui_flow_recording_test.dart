@@ -285,7 +285,7 @@ class _Recorder {
       await File('$dir/$name.json')
           .writeAsString(const JsonEncoder.withIndent('  ').convert({
         'recording':
-            'Flutter Linux software renderer. Native player MethodChannel and events simulated, texture has no video image. Original production screens, no post-render replacements.',
+            'Flutter Linux software renderer; touch navigation uses the Flutter fallback. Native player MethodChannel and events simulated, texture has no video image. Original production screens, no post-render replacements.',
         'fps': 20,
         'frames': frame,
         'logicalWindow': [size.width, size.height],

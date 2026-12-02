@@ -417,6 +417,7 @@ class PrepareOhosTests(unittest.TestCase):
             catpaw_count: int = 12,
             wrong_logo: bool = False,
             wrong_entry_icon: bool = False,
+            stale_dock: bool = False,
         ) -> None:
             module_doc = {
                 "app": {
@@ -442,6 +443,8 @@ class PrepareOhosTests(unittest.TestCase):
             }
             with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr("module.json", json.dumps(module_doc))
+                abc = b"PANDA\0\0\0com.pilipala.marcomovie/ohos_dock\0"
+                zf.writestr("ets/modules.abc", abc if stale_dock else abc + b"barFloatingStyle\0")
                 for resource, master in prepare_ohos.HAP_BRAND_MASTERS.items():
                     data = master.read_bytes()
                     if wrong_logo and resource.endswith("/brand-horizontal-dark.png"):
@@ -475,7 +478,11 @@ class PrepareOhosTests(unittest.TestCase):
             self.assertEqual(list(summary["abis"].keys()), ["arm64-v8a"])
             self.assertGreaterEqual(summary["catpawAssetCount"], 15)
 
-            for flag, message in (("wrong_logo", "brand resource"), ("wrong_entry_icon", "unexpected icon")):
+            for flag, message in (
+                ("wrong_logo", "brand resource"),
+                ("wrong_entry_icon", "unexpected icon"),
+                ("stale_dock", "barFloatingStyle"),
+            ):
                 bad_hap = tmp_dir / f"{flag}.hap"
                 write_hap(bad_hap, **{flag: True})
                 with self.assertRaisesRegex(ValueError, message):

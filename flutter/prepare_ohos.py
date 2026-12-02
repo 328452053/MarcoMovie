@@ -571,6 +571,19 @@ def verify_hap_package(
                 f"HAP deviceTypes mismatch: got {sorted(device_types)}, expected {sorted(REQUIRED_DEVICE_TYPES)}"
             )
 
+        # The build regenerates the Flutter runner. Verify that the packaged
+        # Ark bytecode still contains the channel and the system tab-bar API.
+        abc_path = "ets/modules.abc"
+        if abc_path not in names:
+            raise ValueError(f"HAP missing compiled ArkTS entry: {abc_path}")
+        abc = zf.read(abc_path)
+        if not abc.startswith(b"PANDA\0\0\0"):
+            raise ValueError(f"Invalid Ark bytecode in HAP: {abc_path}")
+        dock_symbols = ("com.pilipala.marcomovie/ohos_dock", "barFloatingStyle")
+        for symbol in dock_symbols:
+            if (symbol.encode("ascii") + b"\0") not in abc:
+                raise ValueError(f"HAP compiled native Dock is missing {symbol}")
+
         entry = next((a for a in mod_info.get("abilities", []) if a.get("name") == "EntryAbility"), {})
         if (app_info.get("icon"), entry.get("icon"), entry.get("startWindowIcon")) != (
             "$media:app_icon", "$media:icon", "$media:icon"
@@ -627,6 +640,7 @@ def verify_hap_package(
         "deviceTypes": sorted(device_types),
         "abis": {abi: sorted(libs) for abi, libs in sorted(abi_libs.items())},
         "catpawAssetCount": len(catpaw_files),
+        "nativeDockSymbols": list(dock_symbols),
         "verifiedBrandAssets": sorted(HAP_BRAND_MASTERS),
     }
 

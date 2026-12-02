@@ -155,7 +155,7 @@ def package_results(root):
     report.write_text(
         "# HarmonyOS 界面录制与截图\n\n"
         f"基线提交 `6dd83b70`。本包从 `{revision}` 的工作树生成。{ci_link}\n\n"
-        "以主机 Flutter 软件渲染器运行生产 MarcoMovieApp，逐帧录制真实控件、转场和输入。"
+        "以主机 Flutter 软件渲染器运行生产 MarcoMovieApp。手机、平板和折叠屏录像中的导航来自 Flutter 回退界面。"
         "手机对比使用同一 390 × 844 窗口、深色主题、1.0 文字缩放、12 集离线片单，"
         "初始历史为《大雄兔》第 5 集 02:27。两侧均加载同一套 API 26 Previewer 字体。"
         "AVPlayer 元数据、事件和音轨确认来自本地测试通道；播放器的黑色纹理不含真机视频。\n\n"
