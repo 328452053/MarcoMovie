@@ -26,3 +26,5 @@ python verify_gateway.py --output-dir "$fixture_dir" --gateway "$GATEWAY_ORIGIN"
 ## CI
 
 `Apple TV Android JNI playback` 工作流编译仓库手机端、使用现有 x86_64 测试 APK 和独立 instrumentation 在一次性 Android 模拟器上开启网关。测试通过 adb 映射端口，实际调用其 SpiderGatewayServer、DexClassLoader 和 JNI。Android 制品包含 config.json、recording.json、result.json、frame.png 和第 5 集媒体。后续 tvOS 模拟器可重放这份记录并用 AVPlayer 验证解码。重放报告与两台设备同一局域网直连的验证分开记录。
+
+tvOS 回放还会在第 5 集 A 线实际跳到第 12 秒，检查跳转后画面的像素摘要与起播帧不同，并保存 AVPlayer 的当前位置。用同一目录重新打开观看历史，由原片源重新解析第 5 集 A 线，再用新 AVPlayer 从读回的进度播放。每一步至少需要两个不同的解码画面和递增的显示时间戳。制品中的 `tvos-decoded.json` 记录跳转目标、落盘进度、读回进度及各帧时间；`episode-5-seek.png`、`episode-5-resume.png` 分别保留跳转和续播后的首帧。模拟器这里执行播放器 seek API，Siri Remote 触控拖动和两台真机同网直连仍需独立核验。

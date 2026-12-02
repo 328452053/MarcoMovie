@@ -157,9 +157,27 @@ def run(root, out):
         report = json.loads((evidence / "decoded.json").read_text())
         require(report["session"] == token[:12] and report["abi"] == rec["verifiedABI"] and
                 report["mediaSHA256"] == rec["mediaSHA256"], "Stale or mismatched Apple decode evidence")
-        for flag in ("A", "B"):
-            require(report["lines"][flag]["distinctDecodedFrames"] >= 2, "Missing moving AVPlayer frames")
-            shutil.copyfile(evidence / f"episode-5-{flag}.png", out / f"episode-5-{flag}.png")
+        transport = report["transport"]
+        saved_ms = transport["savedPositionMs"]
+        require(transport["resumeEpisode"] == "第5集" and transport["resumeLine"] == "A" and
+                transport["reloadedPositionMs"] == saved_ms, "Watch history did not restore episode 5 and its position")
+        seek_target = transport["seekTargetSeconds"]
+        require(seek_target == 12 and saved_ms / 1000 >= seek_target - 0.1, "Missing progress after the real seek")
+        for label, sample, target in [
+            ("A", report["lines"]["A"], None), ("B", report["lines"]["B"], None),
+            ("seek", transport["afterSeek"], seek_target), ("resume", transport["afterResume"], saved_ms / 1000),
+        ]:
+            times, digests = sample["timestamps"], sample["pixelFramePNGSHA256"]
+            require(len(set(digests)) == sample["distinctDecodedFrames"] == len(times) >= 2 and
+                    times[-1] > times[0], f"Missing distinct moving AVPlayer frames for {label}")
+            if target is not None:
+                require(target - 0.1 <= times[0] <= target + 4, f"First {label} frame does not match its target time")
+            image = evidence / f"episode-5-{label}.png"
+            require(hashlib.sha256(image.read_bytes()).hexdigest() == digests[0],
+                    f"{label} screenshot differs from its captured pixel buffer")
+            shutil.copyfile(image, out / image.name)
+        require(set(report["lines"]["A"]["pixelFramePNGSHA256"]).isdisjoint(transport["afterSeek"]["pixelFramePNGSHA256"]),
+                "Seek replayed the same initial frames")
         report.pop("session")
         report.update({"xcode": xcode, "runtime": runtime["name"], "device": device})
         (out / "tvos-decoded.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
