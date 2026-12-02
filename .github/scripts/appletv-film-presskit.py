@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import subprocess
 import tempfile
 import zipfile
 from html.parser import HTMLParser
@@ -14,7 +15,7 @@ from urllib.request import Request, urlopen
 from PIL import Image, ImageDraw, ImageOps
 
 PRESS = "https://mango.blender.org/events/"
-LICENSE = "https://mango.blender.org/sharing/"
+LICENSE = "https://mango.blender.org/about/"
 DEST = Path(sys.argv[1])
 DEST.mkdir(parents=True, exist_ok=True)
 
@@ -40,8 +41,13 @@ def fetch(url):
 def render(archive, item):
     content = archive.read(item)
     if item.filename.lower().endswith(".svg"):
-        import cairosvg
-        content = cairosvg.svg2png(bytestring=content, output_width=1600)
+        # This press SVG places part of STEEL outside its page. Use the drawing bounds.
+        with tempfile.TemporaryDirectory() as folder:
+            svg, png = Path(folder) / "title.svg", Path(folder) / "title.png"
+            svg.write_bytes(content)
+            subprocess.run(["inkscape", str(svg), "--export-background-opacity=0", "--export-area-drawing",
+                            "--export-width=1600", f"--export-filename={png}"], check=True, timeout=60)
+            content = png.read_bytes()
     with Image.open(io.BytesIO(content)) as source:
         return ImageOps.exif_transpose(source).convert("RGBA")
 

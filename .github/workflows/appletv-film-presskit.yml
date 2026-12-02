@@ -13,7 +13,8 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
-      - run: python3 -m venv "$RUNNER_TEMP/film-tools" && "$RUNNER_TEMP/film-tools/bin/pip" install Pillow==11.3.0 CairoSVG==2.8.2
+      - run: command -v inkscape || (sudo apt-get -qq update && sudo apt-get -y --no-install-recommends install inkscape)
+      - run: python3 -m venv "$RUNNER_TEMP/film-tools" && "$RUNNER_TEMP/film-tools/bin/pip" install Pillow==11.3.0
       - name: Collect Tears of Steel press stills and title
         run: '"$RUNNER_TEMP/film-tools/bin/python" .github/scripts/appletv-film-presskit.py "$RUNNER_TEMP/film-art"'
       - uses: actions/upload-artifact@v4
