@@ -5021,10 +5021,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             video: CmsVideo(id: "sim15_mov_1", title: "沙丘2"),
             storage: storage
         )
-        let embyEp = try XCTUnwrap(embyDetail.sources.first?.episodes.first)
+        let embyEp = try XCTUnwrap(embyDetail.lines.first?.episodes.first)
         let embyResolved = try await store.cmsClient.resolvePlayableStream(
             site: embySite,
-            lineName: embyDetail.sources.first?.name ?? "Emby",
+            lineName: embyDetail.lines.first?.name ?? "Emby",
             episode: embyEp,
             storage: storage
         )
@@ -5049,7 +5049,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let localHome = try await store.cmsClient.fetchHome(site: localSite, storage: storage)
         let localVideo = try XCTUnwrap(localHome.listing.videos.first)
         let localDetail = try await store.cmsClient.fetchDetail(site: localSite, video: localVideo, storage: storage)
-        let localEp = try XCTUnwrap(localDetail.sources.first?.episodes.first)
+        let localEp = try XCTUnwrap(localDetail.lines.first?.episodes.first)
         let localResolved = try await store.cmsClient.resolvePlayableStream(
             site: localSite,
             lineName: "本机影视",

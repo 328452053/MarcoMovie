@@ -462,7 +462,7 @@ final class V12ProductionMediaLibrariesTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("marco-v12-media-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let storage = IOSStorageManager(directory: dir, keychain: InMemoryKeychainStore())
+        let storage = IOSStorageManager(storageDirectory: dir, keychain: InMemoryKeychainStore())
         return (storage, dir)
     }
 
@@ -766,9 +766,9 @@ final class V12ProductionMediaLibrariesTests: XCTestCase {
         XCTAssertEqual(movieDetail.director, "丹尼斯·维伦纽瓦")
         XCTAssertTrue(movieDetail.actor.contains("瑞恩·高斯林"))
         XCTAssertEqual(movieDetail.doubanScore ?? 0, 8.5, accuracy: 0.01)
-        XCTAssertEqual(movieDetail.sources.count, 2, "Multi-version MediaSources must map to 2 switchable lines")
-        XCTAssertTrue(movieDetail.sources[0].name.contains("4K DoVi Remux"))
-        XCTAssertTrue(movieDetail.sources[1].name.contains("1080p WebDL"))
+        XCTAssertEqual(movieDetail.lines.count, 2, "Multi-version MediaSources must map to 2 switchable lines")
+        XCTAssertTrue(movieDetail.lines[0].name.contains("4K DoVi Remux"))
+        XCTAssertTrue(movieDetail.lines[1].name.contains("1080p WebDL"))
 
         // Detail (Series): >200 paginated episodes (235 total)
         let seriesDetail = try await ExternalMediaLibraryDispatcher.detail(
@@ -777,7 +777,7 @@ final class V12ProductionMediaLibrariesTests: XCTestCase {
             storage: storage,
             session: .shared
         )
-        let totalEpisodes = seriesDetail.sources.reduce(0) { $0 + $1.episodes.count }
+        let totalEpisodes = seriesDetail.lines.reduce(0) { $0 + $1.episodes.count }
         XCTAssertEqual(totalEpisodes, 235, "Emby series episode paging must load all >200 episodes")
 
         // Resolve (a) STRM: external URL + RequiredHttpHeaders, ZERO X-Emby-Token leak!
@@ -1035,8 +1035,8 @@ final class V12ProductionMediaLibrariesTests: XCTestCase {
             storage: storage,
             session: .shared
         )
-        XCTAssertGreaterThanOrEqual(detail.sources.count, 2, "Multi-version Plex Media entries must expose switchable lines")
-        let firstEp = try XCTUnwrap(detail.sources.first?.episodes.first)
+        XCTAssertGreaterThanOrEqual(detail.lines.count, 2, "Multi-version Plex Media entries must expose switchable lines")
+        let firstEp = try XCTUnwrap(detail.lines.first?.episodes.first)
         XCTAssertTrue(firstEp.subtitleUrls.contains(where: { $0.contains("/library/streams/9101.ass") }))
 
         // Universal Transcode HLS URL resolution
@@ -1159,12 +1159,12 @@ final class V12ProductionMediaLibrariesTests: XCTestCase {
             storage: storage,
             session: .shared
         )
-        XCTAssertEqual(detail.sources.count, 1)
-        XCTAssertEqual(detail.sources[0].episodes.count, 2, "Sibling videos in same directory must group as episodes")
-        XCTAssertTrue(detail.sources[0].episodes[0].name.contains("S01E02"))
-        XCTAssertTrue(detail.sources[0].episodes[1].name.contains("S01E10"))
+        XCTAssertEqual(detail.lines.count, 1)
+        XCTAssertEqual(detail.lines[0].episodes.count, 2, "Sibling videos in same directory must group as episodes")
+        XCTAssertTrue(detail.lines[0].episodes[0].name.contains("S01E02"))
+        XCTAssertTrue(detail.lines[0].episodes[1].name.contains("S01E10"))
         XCTAssertTrue(
-            detail.sources[0].episodes[0].subtitleUrls.contains(where: { $0.contains("Show.S01E02.ass") }),
+            detail.lines[0].episodes[0].subtitleUrls.contains(where: { $0.contains("Show.S01E02.ass") }),
             "Sibling .ass subtitle must automatically pair with Show.S01E02.mkv"
         )
     }
@@ -1358,10 +1358,10 @@ final class V12ProductionMediaLibrariesTests: XCTestCase {
             domain: "",
             relativePath: "Disc/Movie.iso"
         )
-        let totalLen = try await reader.length()
+        let totalLen = try await reader.totalLength()
         XCTAssertEqual(totalLen, Int64(payload.count))
 
-        let slice = try await reader.read(offset: 1024, length: 200 * 1024)
+        let slice = try await reader.readAt(offset: 1024, length: 200 * 1024)
         XCTAssertEqual(slice, payload.subdata(in: 1024..<(1024 + 200 * 1024)))
         await reader.close()
 
@@ -1408,8 +1408,8 @@ final class V12ProductionMediaLibrariesTests: XCTestCase {
             storage: storage,
             session: .shared
         )
-        XCTAssertEqual(detail.sources.first?.episodes.count, 2)
-        let ep1ToResolve = try XCTUnwrap(detail.sources.first?.episodes.first(where: { $0.name.contains("E01") }))
+        XCTAssertEqual(detail.lines.first?.episodes.count, 2)
+        let ep1ToResolve = try XCTUnwrap(detail.lines.first?.episodes.first(where: { $0.name.contains("E01") }))
         let resolved = try await ExternalMediaLibraryDispatcher.resolve(
             site: site,
             episode: ep1ToResolve,
