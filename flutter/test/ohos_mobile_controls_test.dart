@@ -200,8 +200,8 @@ void main() {
     });
     final config = await storage.saveConfig(jsonEncode({
       'sites': [
-        {'key': 'a', 'name': '甲站', 'type': 1, 'api': 'https://a.fixture/vod'},
-        {'key': 'b', 'name': '乙站', 'type': 1, 'api': 'https://b.fixture/vod'},
+        {'key': 'a', 'name': '甲站', 'type': 1, 'api': 'https://a.example/vod'},
+        {'key': 'b', 'name': '乙站', 'type': 1, 'api': 'https://b.example/vod'},
       ],
     }));
     final a = config.sites.first;
@@ -220,9 +220,9 @@ void main() {
                   'list': [
                     {
                       'vod_id': '1',
-                      'vod_name': request.url.host == 'a.fixture' ? '甲片' : '乙片',
+                      'vod_name': request.url.host == 'a.example' ? '甲片' : '乙片',
                       'vod_play_from': '原线',
-                      'vod_play_url': '第05集\$https://media.fixture/x.mp4'
+                      'vod_play_url': '第05集\$https://media.example/x.mp4'
                     }
                   ],
                   'page': 1,
