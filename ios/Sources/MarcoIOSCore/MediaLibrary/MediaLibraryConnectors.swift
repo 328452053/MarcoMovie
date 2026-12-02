@@ -1280,8 +1280,8 @@ public enum ExternalMediaLibraryDispatcher {
                                 resolvedExtSubs.append(
                                     ExternalSubtitleTrack(
                                         title: name,
-                                        url: urlStr,
                                         format: subUrl.pathExtension.lowercased(),
+                                        url: urlStr,
                                         isDefault: resolvedExtSubs.isEmpty
                                     )
                                 )
