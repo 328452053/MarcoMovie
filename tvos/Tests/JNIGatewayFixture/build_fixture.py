@@ -44,9 +44,10 @@ def build(root, ndk, sdk, platform, build_tools, origin):
         classes = work / "classes"
         classes.mkdir()
         run(*compiler, "-source", "8", "-target", "8", "-encoding", "UTF-8", "-bootclasspath", android, "-d", classes,
-            HERE / "compile-only/Spider.java", HERE / "MarcoJniFixture.java")
+            HERE / "compile-only/Spider.java", HERE.parents[2] / "android-mobile/tests/device/plugin/Init.java",
+            HERE / "MarcoJniFixture.java")
         run("java", "-cp", d8, "com.android.tools.r8.D8", "--min-api", "21", "--lib", android,
-            "--classpath", classes, "--output", work, classes / "com/github/catvod/spider/MarcoJniFixture.class")
+            "--classpath", classes, "--output", work, *sorted((classes / "com/github/catvod/spider").glob("*.class")))
         with ZipFile(jar, "w") as archive:
             archive.write(work / "classes.dex", "classes.dex")
             for abi, target in TARGETS.items():

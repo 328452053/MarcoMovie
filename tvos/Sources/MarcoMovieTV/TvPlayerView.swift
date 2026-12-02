@@ -650,6 +650,7 @@ private struct TvPlayerContentView: View {
     @State private var pickerDescending: Bool = false
     @State private var missingEpisodePrompt: VodLineSwitchMissingEpisodeInfo?
     @FocusState private var missingPromptStayFocused: Bool
+    @FocusState private var retryFocused: Bool
 
     private let speedChoices: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
 
@@ -682,27 +683,32 @@ private struct TvPlayerContentView: View {
             Color.black.ignoresSafeArea()
 
             #if os(tvOS)
-            NativeTvOSPlayerRepresentable(
-                player: engine.avPlayer,
-                title: currentSession.video.title,
-                subtitle: currentEpisode?.name ?? "",
-                isLiveStream: currentSession.isLiveStream,
-                hasEpisodePicker: !currentSession.isLiveStream && !currentSession.video.lines.isEmpty,
-                vodLineNames: currentSession.video.lines.map(\.name),
-                activeVodLineIndex: currentSession.lineIndex,
-                liveLineCount: currentSession.liveLineCount,
-                activeLiveLineIndex: currentSession.episodeIndex,
-                onOpenEpisodeSelection: {
-                    openEpisodeSelection()
-                },
-                onSelectVodLine: { lineIdx in
-                    handleVodLineSwitch(coordinator.switchVodLine(to: lineIdx))
-                },
-                onSelectLiveLine: { lineIdx in
-                    _ = coordinator.switchLiveLine(to: lineIdx)
-                }
-            )
-            .ignoresSafeArea()
+            // AVKit owns a fullscreen UIKit focus environment. Give the remote
+            // to the recovery controls while preserving the engine and session.
+            if coordinator.errorMessage == nil && missingEpisodePrompt == nil {
+                NativeTvOSPlayerRepresentable(
+                    player: engine.avPlayer,
+                    title: currentSession.video.title,
+                    subtitle: currentEpisode?.name ?? "",
+                    isLiveStream: currentSession.isLiveStream,
+                    hasEpisodePicker: !currentSession.isLiveStream && !currentSession.video.lines.isEmpty,
+                    vodLineNames: currentSession.video.lines.map(\.name),
+                    activeVodLineIndex: currentSession.lineIndex,
+                    liveLineCount: currentSession.liveLineCount,
+                    activeLiveLineIndex: currentSession.episodeIndex,
+                    onOpenEpisodeSelection: {
+                        openEpisodeSelection()
+                    },
+                    onSelectVodLine: { lineIdx in
+                        handleVodLineSwitch(coordinator.switchVodLine(to: lineIdx))
+                    },
+                    onSelectLiveLine: { lineIdx in
+                        _ = coordinator.switchLiveLine(to: lineIdx)
+                    }
+                )
+                .ignoresSafeArea()
+                .onMoveCommand(perform: currentSession.isLiveStream && !currentSession.liveFlatChannels.isEmpty ? moveLiveChannel : nil)
+            }
             #else
             VideoPlayer(player: engine.avPlayer)
                 .ignoresSafeArea()
@@ -719,11 +725,11 @@ private struct TvPlayerContentView: View {
                 .background(.ultraThinMaterial)
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let err = coordinator.errorMessage {
+            } else if missingEpisodePrompt == nil, let err = coordinator.errorMessage {
                 errorOverlayView(errorText: err)
             }
 
-            if showHudBanner {
+            if showHudBanner && coordinator.errorMessage == nil && missingEpisodePrompt == nil {
                 hudBannerView
             }
             #if !os(tvOS)
@@ -787,19 +793,6 @@ private struct TvPlayerContentView: View {
             .frame(minWidth: 1120, minHeight: 680)
         }
         #endif
-        #if os(tvOS)
-        .onMoveCommand { direction in
-            guard missingEpisodePrompt == nil, currentSession.isLiveStream, !currentSession.liveFlatChannels.isEmpty else { return }
-            switch direction {
-            case .up:
-                coordinator.switchLiveChannel(delta: -1)
-            case .down:
-                coordinator.switchLiveChannel(delta: 1)
-            default:
-                break
-            }
-        }
-        #endif
         .tvExitHandler {
             if missingEpisodePrompt != nil {
                 missingEpisodePrompt = nil
@@ -821,6 +814,16 @@ private struct TvPlayerContentView: View {
             hudHideTask = nil
         }
     }
+
+    #if os(tvOS)
+    private func moveLiveChannel(_ direction: MoveCommandDirection) {
+        switch direction {
+        case .up: coordinator.switchLiveChannel(delta: -1)
+        case .down: coordinator.switchLiveChannel(delta: 1)
+        default: break
+        }
+    }
+    #endif
 
     private func errorOverlayView(errorText: String) -> some View {
         let prefix = coordinator.errorIsPlaybackFailure ? "播放失败" : "播放地址解析失败"
@@ -853,6 +856,8 @@ private struct TvPlayerContentView: View {
                 }
                 .accessibilityIdentifier("player.retry")
                 .buttonStyle(TvPillButtonStyle(prominent: true))
+                .focused($retryFocused)
+                .onAppear { retryFocused = true }
 
                 if currentSession.isLiveStream {
                     if liveLines > 1 {

@@ -956,38 +956,39 @@ public struct RemotePosterView: View {
     }
 
     public var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.14), Color.white.opacity(0.06)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
+        GeometryReader { bounds in
+            ZStack {
+                LinearGradient(
+                    colors: [Color.white.opacity(0.14), Color.white.opacity(0.06)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
                 )
-
-            ArtworkImage(request: request) { image in
-                if let cg = image {
-                    Image(decorative: cg, scale: 1.0, orientation: .up)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    VStack(spacing: 8) {
-                        Image(systemName: "film.stack")
-                            .font(.system(size: 26))
-                            .foregroundColor(TvTheme.mutedText)
-                        if !title.isEmpty {
-                            Text(title)
-                                .font(TvFont.caption)
-                                .foregroundColor(TvTheme.secondaryText)
-                                .multilineTextAlignment(.center)
-                                .lineLimit(2)
-                                .padding(.horizontal, 10)
+                ArtworkImage(request: request) { image in
+                    if let cg = image {
+                        Image(decorative: cg, scale: 1.0, orientation: .up)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: bounds.size.width, height: bounds.size.height)
+                            .clipped()
+                    } else {
+                        VStack(spacing: 8) {
+                            Image(systemName: "film.stack")
+                                .font(.system(size: 26))
+                                .foregroundColor(TvTheme.mutedText)
+                            if !title.isEmpty {
+                                Text(title)
+                                    .font(TvFont.caption)
+                                    .foregroundColor(TvTheme.secondaryText)
+                                    .multilineTextAlignment(.center)
+                                    .lineLimit(2)
+                                    .padding(.horizontal, 10)
+                            }
                         }
                     }
                 }
             }
+            .frame(width: bounds.size.width, height: bounds.size.height)
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }

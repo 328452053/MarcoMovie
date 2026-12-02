@@ -150,6 +150,13 @@ struct MovieStillBackdrop: View {
                     if let image {
                         Image(decorative: image, scale: 1, orientation: .up)
                             .resizable().aspectRatio(16.0 / 9.0, contentMode: .fit)
+                            .mask {
+                                LinearGradient(stops: [
+                                    .init(color: .clear, location: 0),
+                                    .init(color: .white.opacity(0.32), location: 0.12),
+                                    .init(color: .white, location: 0.36),
+                                ], startPoint: .leading, endPoint: .trailing)
+                            }
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                     }
                 }

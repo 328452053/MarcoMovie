@@ -382,6 +382,41 @@ extension SimLoopbackMediaServer {
         }
         setPosterPng(scene, forPath: "/poster/scene.png")
         setPosterPng(logo, forPath: "/poster/title.png")
-        setPosterPng(scene, forPath: "/poster/public_1.png")
+        // Each movie has a distinct portrait poster in both hosted and remote tests.
+        let poster = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 480), format: format).pngData { _ in
+            UIImage(data: scene)?.draw(in: CGRect(x: -470, y: 0, width: 854, height: 480))
+            ("星际漫游记" as NSString).draw(at: CGPoint(x: 24, y: 390), withAttributes: [
+                .font: UIFont.boldSystemFont(ofSize: 40), .foregroundColor: UIColor.white,
+            ])
+        }
+        setPosterPng(poster, forPath: "/poster/public_1.png")
+        setPosterPng(makePosterPng(top: UIColor(red: 0.09, green: 0.42, blue: 0.48, alpha: 1),
+                                   bottom: UIColor(red: 0.04, green: 0.12, blue: 0.17, alpha: 1),
+                                   title: "深海观测站"), forPath: "/poster/public_2.png")
+        setPosterPng(makePosterPng(top: UIColor(red: 0.36, green: 0.19, blue: 0.52, alpha: 1),
+                                   bottom: UIColor(red: 0.08, green: 0.06, blue: 0.16, alpha: 1),
+                                   title: "极光列车"), forPath: "/poster/public_3.png")
+    }
+}
+
+@MainActor func makePosterPng(top: UIColor, bottom: UIColor, title: String) -> Data {
+    let size = CGSize(width: 320, height: 480)
+    let renderer = UIGraphicsImageRenderer(size: size)
+    return renderer.pngData { ctx in
+        let colors = [top.cgColor, bottom.cgColor] as CFArray
+        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+            ctx.cgContext.drawLinearGradient(
+                grad,
+                start: CGPoint(x: 0, y: 0),
+                end: CGPoint(x: size.width, y: size.height),
+                options: []
+            )
+        }
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.boldSystemFont(ofSize: 34),
+            .foregroundColor: UIColor.white,
+        ]
+        let textRect = CGRect(x: 24, y: size.height - 120, width: size.width - 48, height: 96)
+        (title as NSString).draw(in: textRect, withAttributes: attrs)
     }
 }

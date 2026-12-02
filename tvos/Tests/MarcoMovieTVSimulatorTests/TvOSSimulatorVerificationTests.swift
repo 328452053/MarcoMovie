@@ -404,28 +404,6 @@ final class TvOSSimulatorVerificationTests: XCTestCase {
         return dir
     }
 
-    private func makePosterPng(top: UIColor, bottom: UIColor, title: String) -> Data {
-        let size = CGSize(width: 320, height: 480)
-        let renderer = UIGraphicsImageRenderer(size: size)
-        return renderer.pngData { ctx in
-            let colors = [top.cgColor, bottom.cgColor] as CFArray
-            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
-                ctx.cgContext.drawLinearGradient(
-                    grad,
-                    start: CGPoint(x: 0, y: 0),
-                    end: CGPoint(x: size.width, y: size.height),
-                    options: []
-                )
-            }
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.boldSystemFont(ofSize: 34),
-                .foregroundColor: UIColor.white,
-            ]
-            let textRect = CGRect(x: 24, y: size.height - 120, width: size.width - 48, height: 96)
-            (title as NSString).draw(in: textRect, withAttributes: attrs)
-        }
-    }
-
     private func activeSimulatorWindow() throws -> UIWindow {
         guard let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
@@ -595,18 +573,6 @@ final class TvOSSimulatorVerificationTests: XCTestCase {
     func testSim02_TwoDevicesSameUrlWebDavSyncResumeAndDiscoverDetailUI() async throws {
         let mediaServer = SimLoopbackMediaServer()
         mediaServer.installMovieArtwork()
-        mediaServer.setPosterPng(
-            makePosterPng(top: UIColor(red: 0.11, green: 0.25, blue: 0.56, alpha: 1), bottom: UIColor(red: 0.05, green: 0.09, blue: 0.18, alpha: 1), title: "星际漫游记"),
-            forPath: "/poster/public_1.png"
-        )
-        mediaServer.setPosterPng(
-            makePosterPng(top: UIColor(red: 0.09, green: 0.42, blue: 0.48, alpha: 1), bottom: UIColor(red: 0.04, green: 0.12, blue: 0.17, alpha: 1), title: "深海观测站"),
-            forPath: "/poster/public_2.png"
-        )
-        mediaServer.setPosterPng(
-            makePosterPng(top: UIColor(red: 0.36, green: 0.19, blue: 0.52, alpha: 1), bottom: UIColor(red: 0.08, green: 0.06, blue: 0.16, alpha: 1), title: "极光列车"),
-            forPath: "/poster/public_3.png"
-        )
         let davServer = SimLoopbackWebDavServer()
         try await mediaServer.start()
         try await davServer.start()

@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 from build_fixture import frame_hashes, TARGETS
@@ -37,8 +38,16 @@ def verify(root, gateway, token, abi, evidence=None):
     def request(path, payload=None):
         data = json.dumps(payload).encode() if payload is not None else None
         req = Request(gateway.rstrip("/") + "/marco-gateway/v1/" + path, data, headers)
-        with opener.open(req, timeout=60) as response:
-            reply = json.load(response)
+        try:
+            with opener.open(req, timeout=60) as response:
+                reply = json.load(response)
+        except HTTPError as error:
+            try:
+                reason = json.loads(error.read(8192)).get("error", "")
+            except ValueError:
+                reason = ""
+            action = payload["action"] if payload else path
+            raise RuntimeError(f"Android gateway {action} returned HTTP {error.code}: {reason}") from error
         check(reply.get("ok") is True, "Gateway rejected " + path)
         return reply
 
