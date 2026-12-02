@@ -231,6 +231,9 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
 
     private var imageToken: PosterImageLoadToken?
     private var currentGroupId: String?
+    private var hasLoadedRealArtwork: Bool = false
+    private var needsArtworkReload: Bool = false
+    private var lastConfig: (group: AggregatedWorkGroup, expanded: Bool, headers: [String: String], isPrivate: Bool)?
 
     var onSelectSource: ((WorkSourceRef, UIView?) -> Void)?
     var onToggleExpand: (() -> Void)?
@@ -375,13 +378,20 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
         imageToken?.cancel()
         imageToken = nil
         currentGroupId = nil
+        hasLoadedRealArtwork = false
+        needsArtworkReload = false
+        lastConfig = nil
         posterImageView.image = nil
     }
 
     func configure(group: AggregatedWorkGroup, expanded: Bool, headers: [String: String], isPrivate: Bool) {
+        let isSameGroup = (currentGroupId == group.id)
+        let preserveExistingArtwork = isSameGroup && hasLoadedRealArtwork && posterImageView.image != nil
+
         imageToken?.cancel()
         imageToken = nil
         currentGroupId = group.id
+        lastConfig = (group, expanded, headers, isPrivate)
         titleLabel.text = group.displayTitle
 
         let metaParts = [group.year, group.area, group.tag].filter { !$0.isEmpty }
@@ -439,8 +449,18 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
             year: group.year
         ) {
             posterImageView.image = cached
+            hasLoadedRealArtwork = true
+            needsArtworkReload = false
             return
         }
+
+        if preserveExistingArtwork {
+            needsArtworkReload = false
+            return
+        }
+
+        hasLoadedRealArtwork = false
+        needsArtworkReload = true
 
         let placeholder = PosterImageLoader.makeStudioPlaceholder(
             title: group.displayTitle,
@@ -460,9 +480,33 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
             year: group.year,
             maxPixelDimension: 480
         ) { [weak self] img in
-            guard let self = self, self.currentGroupId == expectedId, let img = img else { return }
-            self.posterImageView.image = img
+            guard let self = self, self.currentGroupId == expectedId else { return }
+            if let img = img {
+                self.hasLoadedRealArtwork = true
+                self.needsArtworkReload = false
+                self.posterImageView.image = img
+            } else if !self.hasLoadedRealArtwork {
+                self.needsArtworkReload = true
+                self.posterImageView.image = PosterImageLoader.makeStudioPlaceholder(
+                    title: group.displayTitle,
+                    subtitle: group.year,
+                    seed: group.id,
+                    aspectRatio: 2.0 / 3.0,
+                    includeText: true
+                )
+            }
         }
+    }
+
+    func reloadArtworkIfNeeded() {
+        guard needsArtworkReload,
+              !hasLoadedRealArtwork,
+              let cfg = lastConfig,
+              currentGroupId == cfg.group.id
+        else {
+            return
+        }
+        configure(group: cfg.group, expanded: cfg.expanded, headers: cfg.headers, isPrivate: cfg.isPrivate)
     }
 
     private func makeSourcePillButton(for ref: WorkSourceRef) -> UIButton {
@@ -763,6 +807,7 @@ public final class SearchViewController: UIViewController,
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(handleStateOrPrivacyChanged), name: .marcoPrivacyDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateOrPrivacyChanged), name: .marcoStateDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleNetworkEnvironmentDidChange), name: .marcoNetworkEnvironmentDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleKeyboardWillChangeFrame(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         nc.addObserver(self, selector: #selector(handleKeyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
 
@@ -774,6 +819,21 @@ public final class SearchViewController: UIViewController,
             applySearchQuery(pendingQuery)
         } else {
             applySnapshot()
+        }
+    }
+
+    @objc private func handleNetworkEnvironmentDidChange() {
+        Task { @MainActor [weak self] in
+            guard let self = self, let cv = self.collectionView else { return }
+            for cell in cv.visibleCells {
+                if let posterCell = cell as? PosterCardCell {
+                    posterCell.reloadArtworkIfNeeded()
+                } else if let landscapeCell = cell as? LandscapeCardCell {
+                    landscapeCell.reloadArtworkIfNeeded()
+                } else if let workCell = cell as? AggregatedWorkCardCell {
+                    workCell.reloadArtworkIfNeeded()
+                }
+            }
         }
     }
 

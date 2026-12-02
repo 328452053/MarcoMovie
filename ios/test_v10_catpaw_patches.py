@@ -861,6 +861,27 @@ console.log(JSON.stringify({ ok: true, redirectHopsVerified: hopLog.length, sele
         self.assertEqual(res["redirectHopsVerified"], 3)
         self.assertEqual(res["selectorCasesVerified"], 4)
 
+    def test_06_v11_host_reset_network_pool_patch(self) -> None:
+        host_js = CATPAW_DIR / "host.cjs"
+        self.assertTrue(host_js.is_file(), f"Missing patched host.cjs at {host_js}")
+        text = host_js.read_text(encoding="utf-8")
+        for token in (
+            "MARCO_IOS_CATPAW_PATCHED_V1",
+            "route === '_reset_network'",
+            "destroyMainThreadNetworkPools",
+            "__iosDestroyWorkerNetworkPools",
+            "marco_reset_network",
+            "undici.globalDispatcher.1",
+        ):
+            self.assertIn(token, text, f"host.cjs missing V11 token: {token}")
+        proc = subprocess.run(
+            ["node", "--check", str(host_js)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"node --check failed on patched host.cjs: {proc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

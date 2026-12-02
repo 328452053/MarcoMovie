@@ -34,6 +34,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     public static let shared = TmdbNetworkCoordinator()
 
     public static let coldStartProbeTimeoutSeconds: TimeInterval = 0.8
+    public static let noVpnDirectProbeTimeoutSeconds: TimeInterval = 0.9
     public static let directProbeTimeoutSeconds: TimeInterval = 2.6
     public static let customMirrorTimeoutSeconds: TimeInterval = 3.0
     public static let circuitBreakerDurationSeconds: TimeInterval = 120.0
@@ -254,6 +255,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     private let dohResolver: DohResolver
     private let allowDohFallbackWithCustomProtocol: Bool
     private let enablePathMonitor: Bool
+    private let networkCoordinator: NetworkPathTransitionCoordinator
+    private var networkTransitionToken: UUID?
     private var pathMonitor: NWPathMonitor?
     private var pathMonitorStarted = false
     private var lastPathFingerprint: String?
@@ -265,14 +268,22 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     public init(
         dohResolver: DohResolver = .shared,
         enablePathMonitor: Bool = true,
-        allowDohFallbackWithCustomProtocol: Bool = false
+        allowDohFallbackWithCustomProtocol: Bool = false,
+        networkCoordinator: NetworkPathTransitionCoordinator = .shared
     ) {
         self.dohResolver = dohResolver
         self.enablePathMonitor = enablePathMonitor
         self.allowDohFallbackWithCustomProtocol = allowDohFallbackWithCustomProtocol
+        self.networkCoordinator = networkCoordinator
+        self.networkTransitionToken = networkCoordinator.registerTransitionHandler { [weak self] _ in
+            self?.resetCircuitBreakers()
+        }
     }
 
     deinit {
+        if let token = networkTransitionToken {
+            networkCoordinator.unregisterTransitionHandler(token)
+        }
         lock.lock()
         let monitor = pathMonitor
         pathMonitor = nil
@@ -641,10 +652,13 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         guard let directUrl = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)) else {
             return nil
         }
+        let vpnActive = networkCoordinator.isVpnOrProxyActive
+        let probeTimeout = vpnActive ? Self.directProbeTimeoutSeconds : Self.noVpnDirectProbeTimeoutSeconds
+        let directStart = CFAbsoluteTimeGetCurrent()
         var req = URLRequest(
             url: directUrl,
             cachePolicy: .reloadIgnoringLocalCacheData,
-            timeoutInterval: Self.directProbeTimeoutSeconds
+            timeoutInterval: probeTimeout
         )
         req.httpMethod = "GET"
         req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
@@ -657,7 +671,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             let (data, resp) = try await Self.performTimedRequest(
                 req,
                 session: session,
-                timeoutSeconds: Self.directProbeTimeoutSeconds
+                timeoutSeconds: probeTimeout
             )
             if let http = resp as? HTTPURLResponse {
                 if (200...299).contains(http.statusCode) {
@@ -673,11 +687,20 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         } catch {
             if Task.isCancelled { return nil }
 
-            let canUseDoh = shouldAttemptDohFallback(for: session)
+            let directElapsed = CFAbsoluteTimeGetCurrent() - directStart
+            let allowSecondaryDoh = vpnActive || allowDohFallbackWithCustomProtocol
+            let canUseDoh = allowSecondaryDoh && shouldAttemptDohFallback(for: session)
             let directHost = directUrl.host?.lowercased() ?? ""
-            let backupUrl: URL? = (directHost == TmdbHostKind.api.officialHost)
-                ? Self.makeBackupApiUrl(from: directUrl)
-                : nil
+            // When VPN is OFF: if the primary probe actually hung until ~0.9s, trip the breaker
+            // immediately without stalling further; if it failed fast (<0.75s, e.g. instant RST or
+            // offline mock), allow `api.tmdb.org` strictly within the remaining 0.9s budget.
+            let remainingNoVpnBudget = probeTimeout - directElapsed
+            let canTryBackupApi: Bool = (directHost == TmdbHostKind.api.officialHost)
+                && (vpnActive || allowDohFallbackWithCustomProtocol || remainingNoVpnBudget >= 0.2)
+            let backupUrl: URL? = canTryBackupApi ? Self.makeBackupApiUrl(from: directUrl) : nil
+            let backupTimeout = vpnActive
+                ? Self.directProbeTimeoutSeconds
+                : max(0.2, min(probeTimeout, remainingNoVpnBudget))
             let eligible = Self.isFallbackEligibleError(error) || allowDohFallbackWithCustomProtocol
 
             if eligible && (canUseDoh || backupUrl != nil) {
@@ -702,7 +725,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                             var backupReq = URLRequest(
                                 url: backupUrl,
                                 cachePolicy: .reloadIgnoringLocalCacheData,
-                                timeoutInterval: Self.directProbeTimeoutSeconds
+                                timeoutInterval: backupTimeout
                             )
                             backupReq.httpMethod = "GET"
                             backupReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
@@ -715,7 +738,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                                 let (backupData, backupResp) = try await Self.performTimedRequest(
                                     backupReq,
                                     session: session,
-                                    timeoutSeconds: Self.directProbeTimeoutSeconds
+                                    timeoutSeconds: backupTimeout
                                 )
                                 if let http = backupResp as? HTTPURLResponse,
                                    (200...299).contains(http.statusCode)
@@ -762,9 +785,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     }
 
     /// Fetches a TMDB image after normalizing it to `preferredSize` and swapping to any configured
-    /// custom image mirror, applying a 2.6s direct fetch, racing DoH direct-IP resolution against
-    /// official backup CDN `media.themoviedb.org` before tripping the 2-minute `.image` circuit breaker,
-    /// and 0ms short-circuit when the `.image` circuit is already open.
+    /// custom image mirror, applying a 0.9s fast probe when VPN is inactive (or 2.6s direct fetch
+    /// + `media.themoviedb.org` / DoH recovery while VPN is active) before tripping the 2-minute
+    /// `.image` circuit breaker, and 0ms short-circuit when the `.image` circuit is already open.
     public func fetchImageData(
         rawUrl: String,
         preferredSize: TmdbImageSize,
@@ -816,10 +839,12 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             }
             ensurePathMonitorStarted()
 
+            let vpnActive = networkCoordinator.isVpnOrProxyActive
+            let probeTimeout = vpnActive ? Self.directProbeTimeoutSeconds : Self.noVpnDirectProbeTimeoutSeconds
             var req = URLRequest(
                 url: url,
                 cachePolicy: .reloadIgnoringLocalCacheData,
-                timeoutInterval: Self.directProbeTimeoutSeconds
+                timeoutInterval: probeTimeout
             )
             req.httpMethod = "GET"
             req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
@@ -829,7 +854,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 let (data, resp) = try await Self.performTimedRequest(
                     req,
                     session: session,
-                    timeoutSeconds: Self.directProbeTimeoutSeconds
+                    timeoutSeconds: probeTimeout
                 )
                 if let http = resp as? HTTPURLResponse {
                     if (200...299).contains(http.statusCode), !data.isEmpty {
@@ -844,8 +869,13 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             } catch {
                 if Task.isCancelled { return nil }
 
-                let canUseDoh = shouldAttemptDohFallback(for: session)
-                let backupImageUrl = Self.makeBackupImageUrl(from: url)
+                // When VPN/proxy is inactive and no custom image mirror is configured, skip the
+                // slow secondary `media.themoviedb.org` serial wait and immediately trip the `.image`
+                // circuit breaker so `PosterImageLoader` step 5 seamlessly backfills Douban HD covers
+                // in <0.9s (0ms after breaker trips).
+                let allowSecondaryFallback = vpnActive || allowDohFallbackWithCustomProtocol
+                let canUseDoh = allowSecondaryFallback && shouldAttemptDohFallback(for: session)
+                let backupImageUrl = allowSecondaryFallback ? Self.makeBackupImageUrl(from: url) : nil
                 let eligible = Self.isFallbackEligibleError(error) || allowDohFallbackWithCustomProtocol
 
                 if eligible && (canUseDoh || backupImageUrl != nil) {
@@ -1450,10 +1480,12 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         guard canAttemptDirect(host: .api) else { return nil }
         ensurePathMonitorStarted()
 
+        let vpnActive = networkCoordinator.isVpnOrProxyActive
+        let probeTimeout = vpnActive ? Self.directProbeTimeoutSeconds : Self.noVpnDirectProbeTimeoutSeconds
         var req = URLRequest(
             url: url,
             cachePolicy: .reloadIgnoringLocalCacheData,
-            timeoutInterval: Self.directProbeTimeoutSeconds
+            timeoutInterval: probeTimeout
         )
         req.httpMethod = "GET"
         req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
@@ -1464,7 +1496,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             let (data, resp) = try await Self.performTimedRequest(
                 req,
                 session: session,
-                timeoutSeconds: Self.directProbeTimeoutSeconds
+                timeoutSeconds: probeTimeout
             )
             if let http = resp as? HTTPURLResponse {
                 if (200...299).contains(http.statusCode), !data.isEmpty {
@@ -1479,8 +1511,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         } catch {
             if Task.isCancelled { return nil }
 
+            let allowSecondaryFallback = vpnActive || allowDohFallbackWithCustomProtocol
             let eligible = Self.isFallbackEligibleError(error) || allowDohFallbackWithCustomProtocol
-            if eligible && shouldAttemptDohFallback(for: session) {
+            if allowSecondaryFallback && eligible && shouldAttemptDohFallback(for: session) {
                 if let (fallbackData, fallbackHttp) = await fetchViaDohFallback(
                     request: req,
                     host: Self.officialWebHost,
@@ -2504,21 +2537,12 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         try Task.checkCancellation()
         var timedRequest = request
         timedRequest.timeoutInterval = timeoutSeconds
-        let timeoutNs = UInt64(max(0.1, timeoutSeconds) * 1_000_000_000)
-
-        return try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
-            group.addTask {
-                try await session.marcoData(for: timedRequest)
-            }
-            group.addTask {
-                try await Task.sleep(nanoseconds: timeoutNs)
-                throw URLError(.timedOut)
-            }
-            defer { group.cancelAll() }
-            guard let first = try await group.next() else {
-                throw CancellationError()
-            }
-            return first
+        let reqCopy = timedRequest
+        return try await marcoWithHardTimeout(
+            seconds: max(0.1, timeoutSeconds),
+            timeoutError: { URLError(.timedOut) }
+        ) {
+            try await session.marcoData(for: reqCopy)
         }
     }
 

@@ -770,6 +770,9 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
     private let progressFill = UIView()
     private var currentProgressFraction: CGFloat = 0
     private var currentItemKey: String = ""
+    private var hasLoadedRealArtwork: Bool = false
+    private var needsArtworkReload: Bool = false
+    private var lastConfig: (item: WatchHistoryItem, headers: [String: String], isPrivate: Bool)?
 
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
@@ -901,6 +904,9 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
         imageToken?.cancel()
         imageToken = nil
         currentItemKey = ""
+        hasLoadedRealArtwork = false
+        needsArtworkReload = false
+        lastConfig = nil
         currentProgressFraction = 0
         progressFill.frame = .zero
         posterImageView.image = nil
@@ -909,7 +915,9 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
 
     func configure(item: WatchHistoryItem, headers: [String: String], isPrivate: Bool) {
         let expectedKey = "\(item.key)|\(item.poster)|\(isPrivate ? 1 : 0)"
+        let preserveExistingArtwork = (currentItemKey == expectedKey) && hasLoadedRealArtwork && posterImageView.image != nil
         currentItemKey = expectedKey
+        lastConfig = (item, headers, isPrivate)
 
         titleLabel.text = item.title
         subtitleLabel.text = historyCardSubtitle(item)
@@ -935,8 +943,18 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
             maxPixelDimension: 480
         ) {
             posterImageView.image = cached
+            hasLoadedRealArtwork = true
+            needsArtworkReload = false
             return
         }
+
+        if preserveExistingArtwork {
+            needsArtworkReload = false
+            return
+        }
+
+        hasLoadedRealArtwork = false
+        needsArtworkReload = true
 
         posterImageView.image = PosterImageLoader.makeStudioPlaceholder(
             title: item.title,
@@ -954,10 +972,34 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
                 title: item.title,
                 maxPixelDimension: 480
             ) { [weak self] img in
-                guard let self = self, self.currentItemKey == expectedKey, let img = img else { return }
-                self.posterImageView.image = img
+                guard let self = self, self.currentItemKey == expectedKey else { return }
+                if let img = img {
+                    self.hasLoadedRealArtwork = true
+                    self.needsArtworkReload = false
+                    self.posterImageView.image = img
+                } else if !self.hasLoadedRealArtwork {
+                    self.needsArtworkReload = true
+                    self.posterImageView.image = PosterImageLoader.makeStudioPlaceholder(
+                        title: item.title,
+                        subtitle: item.episode,
+                        seed: item.key,
+                        aspectRatio: 2.0 / 3.0,
+                        includeText: true
+                    )
+                }
             }
         }
+    }
+
+    func reloadArtworkIfNeeded() {
+        guard needsArtworkReload,
+              !hasLoadedRealArtwork,
+              let cfg = lastConfig,
+              currentItemKey == "\(cfg.item.key)|\(cfg.item.poster)|\(cfg.isPrivate ? 1 : 0)"
+        else {
+            return
+        }
+        configure(item: cfg.item, headers: cfg.headers, isPrivate: cfg.isPrivate)
     }
 
     func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
@@ -1373,9 +1415,23 @@ public final class FavoritesCollectionViewController: UIViewController,
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoStateDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoPrivacyDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleNetworkEnvironmentDidChange), name: .marcoNetworkEnvironmentDidChange, object: nil)
         hasLoadedInitialData = true
         needsDataRefresh = false
         reloadFavorites()
+    }
+
+    @objc private func handleNetworkEnvironmentDidChange() {
+        Task { @MainActor [weak self] in
+            guard let self = self, let cv = self.collectionView else { return }
+            for cell in cv.visibleCells {
+                if let posterCell = cell as? PosterCardCell {
+                    posterCell.reloadArtworkIfNeeded()
+                } else if let landscapeCell = cell as? LandscapeCardCell {
+                    landscapeCell.reloadArtworkIfNeeded()
+                }
+            }
+        }
     }
 
     public override func viewWillAppear(_ animated: Bool) {
@@ -1640,9 +1696,23 @@ public final class WatchHistoryListViewController: UIViewController,
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoStateDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoPrivacyDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleNetworkEnvironmentDidChange), name: .marcoNetworkEnvironmentDidChange, object: nil)
         hasLoadedInitialData = true
         needsDataRefresh = false
         reloadHistory()
+    }
+
+    @objc private func handleNetworkEnvironmentDidChange() {
+        Task { @MainActor [weak self] in
+            guard let self = self, let cv = self.collectionView else { return }
+            for cell in cv.visibleCells {
+                if let historyCell = cell as? HistoryPosterWallCell {
+                    historyCell.reloadArtworkIfNeeded()
+                } else if let posterCell = cell as? PosterCardCell {
+                    posterCell.reloadArtworkIfNeeded()
+                }
+            }
+        }
     }
 
     public override func viewWillAppear(_ animated: Bool) {
@@ -2465,6 +2535,9 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
     private let progressFill = UIView()
     private var currentProgressFraction: CGFloat = 0
     private var currentItemKey: String = ""
+    private var hasLoadedRealArtwork: Bool = false
+    private var needsArtworkReload: Bool = false
+    private var lastConfig: (item: WatchHistoryItem, headers: [String: String], isPrivate: Bool)?
     private let titleLabel = UILabel()
     private var imageToken: PosterImageLoadToken?
 
@@ -2589,6 +2662,9 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
         imageToken?.cancel()
         imageToken = nil
         currentItemKey = ""
+        hasLoadedRealArtwork = false
+        needsArtworkReload = false
+        lastConfig = nil
         currentProgressFraction = 0
         progressFill.frame = .zero
         thumbImageView.image = nil
@@ -2596,7 +2672,9 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
 
     func configure(item: WatchHistoryItem, headers: [String: String], isPrivate: Bool) {
         let expectedKey = "\(item.key)|\(item.poster)|\(isPrivate ? 1 : 0)"
+        let preserveExistingArtwork = (currentItemKey == expectedKey) && hasLoadedRealArtwork && thumbImageView.image != nil
         currentItemKey = expectedKey
+        lastConfig = (item, headers, isPrivate)
 
         titleLabel.text = item.title
         let epTrim = item.episode.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2619,8 +2697,18 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
             maxPixelDimension: 420
         ) {
             thumbImageView.image = cached
+            hasLoadedRealArtwork = true
+            needsArtworkReload = false
             return
         }
+
+        if preserveExistingArtwork {
+            needsArtworkReload = false
+            return
+        }
+
+        hasLoadedRealArtwork = false
+        needsArtworkReload = true
 
         thumbImageView.image = PosterImageLoader.makeStudioPlaceholder(
             title: item.title,
@@ -2638,10 +2726,34 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
                 title: item.title,
                 maxPixelDimension: 420
             ) { [weak self] img in
-                guard let self = self, self.currentItemKey == expectedKey, let img = img else { return }
-                self.thumbImageView.image = img
+                guard let self = self, self.currentItemKey == expectedKey else { return }
+                if let img = img {
+                    self.hasLoadedRealArtwork = true
+                    self.needsArtworkReload = false
+                    self.thumbImageView.image = img
+                } else if !self.hasLoadedRealArtwork {
+                    self.needsArtworkReload = true
+                    self.thumbImageView.image = PosterImageLoader.makeStudioPlaceholder(
+                        title: item.title,
+                        subtitle: item.episode,
+                        seed: item.key,
+                        aspectRatio: 16.0 / 9.0,
+                        includeText: true
+                    )
+                }
             }
         }
+    }
+
+    func reloadArtworkIfNeeded() {
+        guard needsArtworkReload,
+              !hasLoadedRealArtwork,
+              let cfg = lastConfig,
+              currentItemKey == "\(cfg.item.key)|\(cfg.item.poster)|\(cfg.isPrivate ? 1 : 0)"
+        else {
+            return
+        }
+        configure(item: cfg.item, headers: cfg.headers, isPrivate: cfg.isPrivate)
     }
 }
 
@@ -2752,6 +2864,12 @@ private final class MineRecentWatchStripCell: UITableViewCell, UICollectionViewD
             isPrivate: isPrivateProvider?(item.site) ?? false
         )
         return cell
+    }
+
+    func reloadVisibleArtworkIfNeeded() {
+        for cell in collectionView.visibleCells {
+            (cell as? RecentWatchMiniCardCell)?.reloadArtworkIfNeeded()
+        }
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
@@ -3237,6 +3355,16 @@ public final class LibraryViewController: UIViewController,
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoStateDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoPrivacyDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoDownloadsDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleNetworkEnvironmentDidChange), name: .marcoNetworkEnvironmentDidChange, object: nil)
+    }
+
+    @objc private func handleNetworkEnvironmentDidChange() {
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            for cell in self.tableView.visibleCells {
+                (cell as? MineRecentWatchStripCell)?.reloadVisibleArtworkIfNeeded()
+            }
+        }
     }
 
     @objc private func handleStateChanged() {

@@ -62,18 +62,41 @@ public final class SpiderGatewayClient: @unchecked Sendable {
     public static let discoveryProbePayload = "MARCO_SPIDER_GATEWAY_PROBE_V1"
     public static let maxResponseBytes = 8 * 1024 * 1024
 
-    private let session: URLSession
+    private let sessionLock = NSLock()
+    private let customSessionInjected: Bool
+    private var sessionStorage: URLSession
+
+    private var session: URLSession {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        return sessionStorage
+    }
 
     public init(session: URLSession? = nil) {
         if let session = session {
-            self.session = session
+            self.sessionStorage = session
+            self.customSessionInjected = ResilientHttpClient.hasCustomUrlProtocol(session) || session.delegate != nil
         } else {
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.timeoutIntervalForRequest = 15
-            cfg.timeoutIntervalForResource = 30
-            cfg.httpShouldSetCookies = false
-            self.session = URLSession(configuration: cfg)
+            self.sessionStorage = Self.makeSession()
+            self.customSessionInjected = false
         }
+    }
+
+    private static func makeSession() -> URLSession {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 15
+        cfg.timeoutIntervalForResource = 30
+        cfg.httpShouldSetCookies = false
+        return URLSession(configuration: cfg)
+    }
+
+    public func rotateNetworkSession() {
+        guard !customSessionInjected else { return }
+        sessionLock.lock()
+        let old = sessionStorage
+        sessionStorage = Self.makeSession()
+        sessionLock.unlock()
+        old.invalidateAndCancel()
     }
 
     public func checkHealth(config: SpiderGatewayConfig) async -> SpiderGatewayHealth {

@@ -385,7 +385,18 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
 
     private let searchController = UISearchController(searchResultsController: nil)
 
+    public var depotSwitchUiTimeoutSeconds: TimeInterval = 6.5
+    public var depotSwitchOverrideForTesting: (@Sendable (CmsDepot, SubscriptionEntry) async throws -> SubscriptionEntry)?
+
     // MARK: - Testing Hooks
+
+    public var busyDepotUrlForTesting: String? {
+        busyDepotUrl
+    }
+
+    public func triggerDepotSwitchForTesting(_ depot: CmsDepot) {
+        switchToDepot(depot)
+    }
 
     public var visibleDepotUrlsForTesting: [String] {
         cachedFilteredDepots.map(\.url)
@@ -1361,10 +1372,22 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         rebuildNavBarItems()
         tableView.reloadData()
 
+        let timeoutSeconds = max(0.2, depotSwitchUiTimeoutSeconds)
+        let overrideHandler = depotSwitchOverrideForTesting
+        let storeRef = store
+
         activeTask = Task { [weak self] in
             guard let self = self else { return }
             do {
-                let updated = try await self.store.switchDepot(depot, for: currentSub)
+                let updated: SubscriptionEntry = try await marcoWithHardTimeout(
+                    seconds: timeoutSeconds,
+                    timeoutError: MarcoError.networkFailure("子仓库切换超时（\(String(format: "%.1f", timeoutSeconds))s），请检查网络或尝试其他线路。")
+                ) {
+                    if let overrideHandler {
+                        return try await overrideHandler(depot, currentSub)
+                    }
+                    return try await storeRef.switchDepot(depot, for: currentSub)
+                }
                 guard !Task.isCancelled, self.activeOperationID == operationID else { return }
                 self.subscription = updated
                 self.busyDepotUrl = nil

@@ -4489,5 +4489,271 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Locking Privacy Space must remove marco.privacy.import_outer_settings_button from Settings header"
         )
     }
+
+    // MARK: - Sim Test 14: V11 VPN Toggle Self-Healing Covers, Channel Isolation & Depot Switch Hard Timeout Recovery
+
+    func testSim14VpnToggleSelfHealingCoversAndSwitchRecovery() async throws {
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+
+        let prevDemoMode = AppStateStore.shared.isSimulatorDemoMode
+        let prevRoot = window.rootViewController
+        let prevFrame = window.frame
+
+        defer {
+            if let presented = window.rootViewController?.presentedViewController {
+                presented.dismiss(animated: false)
+            }
+            NetworkPathTransitionCoordinator.shared.restoreLiveSamplingForTesting()
+            TmdbNetworkCoordinator.shared.resetCircuitBreakers()
+            AppStateStore.shared.isSimulatorDemoMode = prevDemoMode
+            AppStateStore.shared.reloadConfig()
+            window.rootViewController = prevRoot
+            window.frame = prevFrame
+            window.bounds = CGRect(origin: .zero, size: prevFrame.size)
+        }
+
+        func makeSyntheticPoster(color: UIColor, size: CGSize = CGSize(width: 120, height: 180)) -> UIImage {
+            let fmt = UIGraphicsImageRendererFormat.default()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                color.setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+            }
+        }
+
+        // 1. PosterImageLoader: memory warning preserves standardMemoryCache, .visibleCard == 12 slots,
+        //    overseas TMDB isolated to 3 slots (never starves domestic covers), generic attempts <= 3,
+        //    and VPN ON -> OFF atomically rotates all 4 URLSession pools.
+        let keepAliveUrl = "https://poster.marco.test/v11_keep_alive_cover.jpg"
+        let keepAliveImage = makeSyntheticPoster(color: .systemIndigo)
+        PosterImageLoader.shared.storeMemoryImageForTesting(
+            keepAliveImage,
+            urlString: keepAliveUrl,
+            isPrivate: false,
+            preferHighRes: false,
+            maxPixelDimension: 540
+        )
+        XCTAssertNotNil(
+            PosterImageLoader.shared.cachedImage(urlString: keepAliveUrl, maxPixelDimension: 540),
+            "Sanity: stored poster must hit standardMemoryCache"
+        )
+
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        await settle(seconds: 0.08)
+        XCTAssertTrue(
+            PosterImageLoader.shared.cachedImage(urlString: keepAliveUrl, maxPixelDimension: 540) === keepAliveImage,
+            "V11 Zero-Loss Guard: didReceiveMemoryWarningNotification must NOT wipe standardMemoryCache"
+        )
+
+        XCTAssertEqual(PosterImageLoader.shared.visibleCardMaxConcurrencyForTesting, 12)
+        XCTAssertEqual(PosterImageLoader.shared.tmdbOverseasMaxConcurrencyForTesting, 3)
+        XCTAssertTrue(PosterImageLoader.isOverseasTmdbHost("https://image.tmdb.org/t/p/w500/abc.jpg"))
+        XCTAssertTrue(PosterImageLoader.isOverseasTmdbHost("https://api.themoviedb.org/3/movie/1"))
+        XCTAssertFalse(PosterImageLoader.isOverseasTmdbHost("https://img3.doubanio.com/view/photo/m_ratio_poster/public/p1.jpg"))
+
+        let genericAttempts = PosterImageLoader.buildFetchAttempts(
+            rawUrlString: "https://generic-cms.marco.test/posters/film.jpg"
+        )
+        XCTAssertGreaterThanOrEqual(genericAttempts.count, 2)
+        XCTAssertLessThanOrEqual(genericAttempts.count, 3, "Generic CMS anti-hotlink chain must be capped at 3 high-hit attempts")
+
+        // Prove 5 slow overseas TMDB tasks (capped at 3 slots) NEVER starve 6 concurrent domestic cards
+        let domesticStart = CFAbsoluteTimeGetCurrent()
+        let slowTmdbTasks: [Task<Void, Never>] = (0..<5).map { _ in
+            Task.detached {
+                _ = await PosterImageLoader.shared.runScheduledForTesting(
+                    priority: .visibleCard,
+                    isTmdbOverseas: true
+                ) { () async -> Int? in
+                    try? await Task.sleep(nanoseconds: 900_000_000)
+                    return 1
+                }
+            }
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let domesticCompletedCount: Int = await withTaskGroup(of: Int.self) { group in
+            for idx in 0..<6 {
+                group.addTask {
+                    let value = await PosterImageLoader.shared.runScheduledForTesting(
+                        priority: .visibleCard,
+                        isTmdbOverseas: false
+                    ) { () async -> Int? in
+                        idx
+                    }
+                    return value == nil ? 0 : 1
+                }
+            }
+            var total = 0
+            for await c in group { total += c }
+            return total
+        }
+        let domesticElapsed = CFAbsoluteTimeGetCurrent() - domesticStart
+        for task in slowTmdbTasks { task.cancel() }
+        XCTAssertEqual(domesticCompletedCount, 6)
+        XCTAssertLessThan(domesticElapsed, 0.5, "Slow overseas TMDB tasks must NEVER starve domestic visibleCard slots")
+
+        // Simulate VPN ON -> VPN OFF and verify all 4 PosterImageLoader URLSessions rotate while memory cache stays intact
+        let vpnOnSnap = NetworkEnvironmentSnapshot(
+            isSatisfied: true,
+            activeTunnelInterfaces: ["utun4"],
+            primaryInterfaceNames: ["en0:wifi"],
+            proxyFingerprint: "http=127.0.0.1:7890",
+            hasActiveSystemProxy: true
+        )
+        let vpnOffSnap = NetworkEnvironmentSnapshot(
+            isSatisfied: true,
+            activeTunnelInterfaces: [],
+            primaryInterfaceNames: ["en0:wifi"],
+            proxyFingerprint: "none",
+            hasActiveSystemProxy: false
+        )
+        NetworkPathTransitionCoordinator.shared.resetForTesting(initialSnapshot: vpnOnSnap, resetGeneration: false)
+        let loaderGenBefore = PosterImageLoader.shared.sessionGenerationForTesting
+        let loaderIdsBefore = Set(PosterImageLoader.shared.allSessionIdentitiesForTesting)
+
+        AppStateStore.shared.isSimulatorDemoMode = true
+        AppStateStore.shared.reloadConfig()
+        let homeVC = HomeViewController(store: AppStateStore.shared)
+        _ = await mountInWindow(
+            homeVC,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+        await settle(seconds: 0.25)
+        let heroSessionBefore = homeVC.heroEnrichmentSessionIdentityForTesting
+
+        let emitted = NetworkPathTransitionCoordinator.shared.simulateTransitionForTesting(
+            to: vpnOffSnap,
+            trigger: "sim14_vpn_off"
+        )
+        XCTAssertEqual(emitted?.kind, .vpnTurnedOff)
+        await settle(seconds: 0.15)
+
+        let loaderGenAfter = PosterImageLoader.shared.sessionGenerationForTesting
+        let loaderIdsAfter = Set(PosterImageLoader.shared.allSessionIdentitiesForTesting)
+        XCTAssertGreaterThan(loaderGenAfter, loaderGenBefore, "PosterImageLoader must rotate sessions on VPN OFF")
+        XCTAssertTrue(loaderIdsBefore.isDisjoint(with: loaderIdsAfter), "All 4 PosterImageLoader URLSessions must be freshly rebuilt")
+        XCTAssertTrue(
+            PosterImageLoader.shared.cachedImage(urlString: keepAliveUrl, maxPixelDimension: 540) === keepAliveImage,
+            "VPN OFF session rotation must keep standardMemoryCache intact"
+        )
+        XCTAssertNotEqual(
+            homeVC.heroEnrichmentSessionIdentityForTesting,
+            heroSessionBefore,
+            "HomeViewController.heroEnrichmentSession must rotate on .marcoNetworkEnvironmentDidChange"
+        )
+
+        // 2. PosterCardCell & LandscapeCardCell zero-loss preservation on rebind + titled failure fallback + reloadArtworkIfNeeded
+        let cellModelA = PosterCardModel(
+            id: "v11_zero_loss_card",
+            title: "星际穿越",
+            subtitle: "2014 · 科幻",
+            posterURL: keepAliveUrl,
+            year: "2014"
+        )
+        let posterCell = PosterCardCell(frame: CGRect(x: 0, y: 0, width: 140, height: 260))
+        posterCell.configure(with: cellModelA)
+        XCTAssertTrue(posterCell.hasLoadedRealArtworkForTesting)
+        XCTAssertTrue(posterCell.displayedPosterImageForTesting === keepAliveImage)
+        XCTAssertFalse(posterCell.needsArtworkReload)
+
+        // Rebind same model.id after cache miss -> MUST retain real image without flashing blank placeholder!
+        let uncachedRebindModel = PosterCardModel(
+            id: "v11_zero_loss_card",
+            title: "星际穿越",
+            subtitle: "2014 · 科幻",
+            posterURL: "",
+            year: "2014"
+        )
+        posterCell.configure(with: uncachedRebindModel)
+        XCTAssertTrue(posterCell.hasLoadedRealArtworkForTesting, "Same-ID rebind must keep hasLoadedRealArtwork == true")
+        XCTAssertTrue(
+            posterCell.displayedPosterImageForTesting === keepAliveImage,
+            "Same-ID rebind must NEVER flash back to a blank placeholder"
+        )
+
+        // Failed private load (no Douban backfill) -> marks needsArtworkReload = true & renders titled cinema fallback
+        let failedCell = PosterCardCell(frame: CGRect(x: 0, y: 0, width: 140, height: 260))
+        failedCell.configure(
+            with: PosterCardModel(
+                id: "v11_failed_card",
+                title: "沙丘2",
+                subtitle: "2024",
+                posterURL: "",
+                isPrivate: true
+            )
+        )
+        await settle(seconds: 0.12)
+        XCTAssertFalse(failedCell.hasLoadedRealArtworkForTesting)
+        XCTAssertTrue(failedCell.needsArtworkReload, "Failed poster cell must mark needsArtworkReload = true for VPN self-healing")
+        XCTAssertNotNil(failedCell.displayedPosterImageForTesting, "Failed poster cell must render titled cinema fallback instead of nil")
+
+        let landscapeCell = LandscapeCardCell(frame: CGRect(x: 0, y: 0, width: 240, height: 180))
+        landscapeCell.configure(with: cellModelA, showPlayGlyph: true)
+        XCTAssertTrue(landscapeCell.hasLoadedRealArtworkForTesting)
+        XCTAssertTrue(landscapeCell.displayedPosterImageForTesting === keepAliveImage)
+        landscapeCell.configure(with: uncachedRebindModel, showPlayGlyph: true)
+        XCTAssertTrue(
+            landscapeCell.displayedPosterImageForTesting === keepAliveImage,
+            "LandscapeCardCell must also preserve loaded real artwork on same-ID rebind"
+        )
+
+        // Mount SearchViewController and FavoritesCollectionViewController to confirm safe network self-heal observer wiring
+        let searchVC = SearchViewController(store: AppStateStore.shared)
+        _ = await mountInWindow(searchVC, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        await settle(seconds: 0.15)
+        let favVC = FavoritesCollectionViewController(store: AppStateStore.shared)
+        _ = await mountInWindow(favVC, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        await settle(seconds: 0.15)
+        NetworkPathTransitionCoordinator.shared.simulateTransitionForTesting(to: vpnOnSnap, trigger: "sim14_vpn_on")
+        await settle(seconds: 0.10)
+
+        // 3. MultiDepotPickerViewController hard UI timeout stops spinner & resets busyDepotUrl on time
+        let depotA = CmsDepot(name: "高速主仓", url: "https://depot-a.marco.test/config.json")
+        let depotB = CmsDepot(name: "卡死测试仓", url: "https://depot-b.marco.test/config.json")
+        let multiSub = SubscriptionEntry(
+            id: "v11_sim14_sub",
+            name: "V11 多仓测试",
+            url: depotA.url,
+            warehouseUrl: "https://warehouse.marco.test/dc.json",
+            activeDepotUrl: depotA.url,
+            activeDepotName: depotA.name,
+            depots: [depotA, depotB]
+        )
+        let depotPicker = MultiDepotPickerViewController(subscription: multiSub, dismissOnSwitch: false)
+        depotPicker.depotSwitchUiTimeoutSeconds = 0.35
+        depotPicker.depotSwitchOverrideForTesting = { _, _ in
+            try await withCheckedThrowingContinuation { (_: CheckedContinuation<SubscriptionEntry, Error>) in
+                // Deliberately never resumes to verify hard UI timeout guard
+            }
+        }
+        let depotNav = UINavigationController(rootViewController: depotPicker)
+        _ = await mountInWindow(
+            depotNav,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+        await settle(seconds: 0.15)
+
+        depotPicker.triggerDepotSwitchForTesting(depotB)
+        XCTAssertEqual(depotPicker.busyDepotUrlForTesting, depotB.url, "Switching depot must enter busy spinner state immediately")
+
+        await settle(seconds: 0.65)
+        XCTAssertNil(
+            depotPicker.busyDepotUrlForTesting,
+            "MultiDepotPickerViewController hard UI timeout MUST clear busyDepotUrl on time and never spin forever"
+        )
+        let presentedAlert = depotNav.presentedViewController as? UIAlertController
+            ?? depotPicker.presentedViewController as? UIAlertController
+        XCTAssertNotNil(presentedAlert, "Timed-out depot switch must present a clear error alert")
+        presentedAlert?.dismiss(animated: false)
+    }
 }
 #endif

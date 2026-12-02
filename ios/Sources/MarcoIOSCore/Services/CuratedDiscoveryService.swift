@@ -50,6 +50,49 @@ private final class CuratedDiscoveryStateBox: @unchecked Sendable {
     var backdropById: [String: String] = [:]
     var genreById: [String: String] = [:]
     var diskWarmed: Bool = false
+    private var doubanSession: URLSession
+    private var transitionToken: UUID?
+
+    init() {
+        self.doubanSession = Self.makeDoubanSession()
+        self.transitionToken = NetworkPathTransitionCoordinator.shared.registerTransitionHandler { [weak self] _ in
+            self?.rotateNetworkSessions()
+        }
+    }
+
+    deinit {
+        if let token = transitionToken {
+            NetworkPathTransitionCoordinator.shared.unregisterTransitionHandler(token)
+        }
+        lock.lock()
+        let current = doubanSession
+        lock.unlock()
+        current.invalidateAndCancel()
+    }
+
+    private static func makeDoubanSession() -> URLSession {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 6
+        cfg.timeoutIntervalForResource = 10
+        cfg.httpShouldSetCookies = true
+        cfg.httpCookieAcceptPolicy = .onlyFromMainDocumentDomain
+        cfg.urlCache = nil
+        return URLSession(configuration: cfg)
+    }
+
+    func currentDoubanSession() -> URLSession {
+        lock.lock()
+        defer { lock.unlock() }
+        return doubanSession
+    }
+
+    func rotateNetworkSessions() {
+        lock.lock()
+        let old = doubanSession
+        doubanSession = Self.makeDoubanSession()
+        lock.unlock()
+        old.invalidateAndCancel()
+    }
 
     func reset() {
         lock.lock()
@@ -79,15 +122,18 @@ public enum CuratedDiscoveryService {
     private static let desktopUserAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
-    private static let sharedDoubanSession: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 6
-        cfg.timeoutIntervalForResource = 10
-        cfg.httpShouldSetCookies = true
-        cfg.httpCookieAcceptPolicy = .onlyFromMainDocumentDomain
-        cfg.urlCache = nil
-        return URLSession(configuration: cfg)
-    }()
+    private static var sharedDoubanSession: URLSession {
+        state.currentDoubanSession()
+    }
+
+    /// Atomically rotates the internal Douban `URLSession` and cancels stalled sockets.
+    public static func rotateNetworkSessions() {
+        state.rotateNetworkSessions()
+    }
+
+    public static var sharedDoubanSessionIdentityForTesting: ObjectIdentifier {
+        ObjectIdentifier(state.currentDoubanSession())
+    }
 
     private static let state = CuratedDiscoveryStateBox()
 

@@ -55,10 +55,12 @@ public enum PosterResolutionBucket: String, Equatable, Sendable {
     case heroUhd
 }
 
-/// Thread-safe bounded 3-lane concurrency scheduler for poster image loading:
+/// Thread-safe bounded 3-lane concurrency scheduler + overseas TMDB channel isolation:
 /// - Lane 0 (`.heroImmediate`, max concurrent = 4, FIFO): Home Hero, Stage 1 Detail, Stage 2 Mini-Stage main artwork.
-/// - Lane 1 (`.visibleCard`, max concurrent = 8, LIFO): visible grid/carousel cards (newest visible card wins during fast scroll).
+/// - Lane 1 (`.visibleCard`, max concurrent = 12, LIFO): visible grid/carousel cards (newest visible card wins during fast scroll).
 /// - Lane 2 (`.backgroundPrefetch`, max concurrent = 2, FIFO): background prefetch (never starves visible UI).
+/// - Overseas TMDB Cap (`tmdb.org` / `themoviedb.org`, max concurrent = 3, LIFO): guarantees slow overseas requests
+///   can occupy at most 3 slots and never starve domestic Douban / CMS posters.
 internal final class PosterPriorityScheduler: @unchecked Sendable {
     private struct Waiter {
         let id: UUID
@@ -75,15 +77,28 @@ internal final class PosterPriorityScheduler: @unchecked Sendable {
     private let lock = NSLock()
     private var lanes: [PosterImageLoader.LoadPriority: LaneState] = [
         .heroImmediate: LaneState(maxConcurrent: 4, lifo: false),
-        .visibleCard: LaneState(maxConcurrent: 8, lifo: true),
+        .visibleCard: LaneState(maxConcurrent: 12, lifo: true),
         .backgroundPrefetch: LaneState(maxConcurrent: 2, lifo: false),
     ]
+    private var tmdbOverseasLane = LaneState(maxConcurrent: 3, lifo: true)
 
     func run<T: Sendable>(
         priority: PosterImageLoader.LoadPriority,
+        isTmdbOverseas: Bool = false,
         operation: @escaping @Sendable () async -> T?
     ) async -> T? {
         guard !Task.isCancelled else { return nil }
+        if isTmdbOverseas {
+            let acquiredOverseas = await acquireTmdbOverseasSlot()
+            guard acquiredOverseas else { return nil }
+            defer { releaseTmdbOverseasSlotSync() }
+            guard !Task.isCancelled else { return nil }
+            let acquired = await acquireSlot(for: priority)
+            guard acquired else { return nil }
+            defer { releaseSlotSync(for: priority) }
+            guard !Task.isCancelled else { return nil }
+            return await operation()
+        }
         let acquired = await acquireSlot(for: priority)
         guard acquired else { return nil }
         defer { releaseSlotSync(for: priority) }
@@ -103,6 +118,18 @@ internal final class PosterPriorityScheduler: @unchecked Sendable {
         return lanes[priority]?.maxConcurrent ?? 4
     }
 
+    var tmdbOverseasMaxConcurrency: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return tmdbOverseasLane.maxConcurrent
+    }
+
+    var tmdbOverseasActiveCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return tmdbOverseasLane.activeCount
+    }
+
     private func tryAcquireFastSync(for priority: PosterImageLoader.LoadPriority) -> Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -111,6 +138,16 @@ internal final class PosterPriorityScheduler: @unchecked Sendable {
         }
         lane.activeCount += 1
         lanes[priority] = lane
+        return true
+    }
+
+    private func tryAcquireTmdbOverseasFastSync() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard tmdbOverseasLane.activeCount < tmdbOverseasLane.maxConcurrent else {
+            return false
+        }
+        tmdbOverseasLane.activeCount += 1
         return true
     }
 
@@ -138,6 +175,24 @@ internal final class PosterPriorityScheduler: @unchecked Sendable {
         return nil
     }
 
+    private func enqueueOrAcquireTmdbOverseasSync(
+        waiterId: UUID,
+        continuation: CheckedContinuation<Bool, Never>,
+        isCancelled: Bool
+    ) -> Bool? {
+        lock.lock()
+        defer { lock.unlock() }
+        if isCancelled {
+            return false
+        }
+        if tmdbOverseasLane.activeCount < tmdbOverseasLane.maxConcurrent {
+            tmdbOverseasLane.activeCount += 1
+            return true
+        }
+        tmdbOverseasLane.waiters.append(Waiter(id: waiterId, continuation: continuation))
+        return nil
+    }
+
     private func cancelWaiterSync(
         priority: PosterImageLoader.LoadPriority,
         waiterId: UUID
@@ -154,6 +209,15 @@ internal final class PosterPriorityScheduler: @unchecked Sendable {
         return removed.continuation
     }
 
+    private func cancelTmdbOverseasWaiterSync(waiterId: UUID) -> CheckedContinuation<Bool, Never>? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let idx = tmdbOverseasLane.waiters.firstIndex(where: { $0.id == waiterId }) else {
+            return nil
+        }
+        return tmdbOverseasLane.waiters.remove(at: idx).continuation
+    }
+
     private func releaseSlotSync(for priority: PosterImageLoader.LoadPriority) {
         var nextContinuation: CheckedContinuation<Bool, Never>?
         lock.lock()
@@ -166,6 +230,19 @@ internal final class PosterPriorityScheduler: @unchecked Sendable {
                 lane.activeCount = max(0, lane.activeCount - 1)
                 lanes[priority] = lane
             }
+        }
+        lock.unlock()
+        nextContinuation?.resume(returning: true)
+    }
+
+    private func releaseTmdbOverseasSlotSync() {
+        var nextContinuation: CheckedContinuation<Bool, Never>?
+        lock.lock()
+        if !tmdbOverseasLane.waiters.isEmpty {
+            let next = tmdbOverseasLane.lifo ? tmdbOverseasLane.waiters.removeLast() : tmdbOverseasLane.waiters.removeFirst()
+            nextContinuation = next.continuation
+        } else {
+            tmdbOverseasLane.activeCount = max(0, tmdbOverseasLane.activeCount - 1)
         }
         lock.unlock()
         nextContinuation?.resume(returning: true)
@@ -189,6 +266,28 @@ internal final class PosterPriorityScheduler: @unchecked Sendable {
             }
         } onCancel: { [weak self] in
             if let cont = self?.cancelWaiterSync(priority: priority, waiterId: waiterId) {
+                cont.resume(returning: false)
+            }
+        }
+    }
+
+    private func acquireTmdbOverseasSlot() async -> Bool {
+        if Task.isCancelled { return false }
+        if tryAcquireTmdbOverseasFastSync() { return true }
+
+        let waiterId = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                if let immediate = enqueueOrAcquireTmdbOverseasSync(
+                    waiterId: waiterId,
+                    continuation: continuation,
+                    isCancelled: Task.isCancelled
+                ) {
+                    continuation.resume(returning: immediate)
+                }
+            }
+        } onCancel: { [weak self] in
+            if let cont = self?.cancelTmdbOverseasWaiterSync(waiterId: waiterId) {
                 cont.resume(returning: false)
             }
         }
@@ -360,13 +459,69 @@ public final class PosterImageLoader: @unchecked Sendable {
         try! NSRegularExpression(pattern: #"/subject/(\d+)"#, options: [])
     }()
 
-    private final class InFlightRequest {
+    private final class InFlightRequest: @unchecked Sendable {
         let isPrivate: Bool
         var asyncTask: Task<Void, Never>?
         var waiters: [(id: UUID, completion: (UIImage?) -> Void, onHighResUpgrade: ((UIImage) -> Void)?)] = []
 
+        private let taskLock = NSLock()
+        private var activeTasks: [ObjectIdentifier: URLSessionTask] = [:]
+        private var isCancelledFlag = false
+
         init(isPrivate: Bool) {
             self.isPrivate = isPrivate
+        }
+
+        func registerTask(_ task: URLSessionTask) {
+            let cancelImmediately: Bool
+            taskLock.lock()
+            if isCancelledFlag {
+                cancelImmediately = true
+            } else {
+                activeTasks[ObjectIdentifier(task)] = task
+                cancelImmediately = false
+            }
+            taskLock.unlock()
+            if cancelImmediately {
+                task.cancel()
+            }
+        }
+
+        func unregisterTask(_ task: URLSessionTask) {
+            taskLock.lock()
+            activeTasks.removeValue(forKey: ObjectIdentifier(task))
+            taskLock.unlock()
+        }
+
+        func cancelAllActiveTasks() {
+            let tasks: [URLSessionTask]
+            taskLock.lock()
+            isCancelledFlag = true
+            tasks = Array(activeTasks.values)
+            activeTasks.removeAll()
+            taskLock.unlock()
+            for task in tasks {
+                task.cancel()
+            }
+        }
+    }
+
+    private final class PosterAttemptTaskBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: URLSessionDataTask?
+
+        func store(_ task: URLSessionDataTask) {
+            lock.lock()
+            self.task = task
+            lock.unlock()
+        }
+
+        func take() -> URLSessionDataTask? {
+            lock.lock()
+            defer { lock.unlock() }
+            let current = task
+            task = nil
+            return current
         }
     }
 
@@ -457,11 +612,78 @@ public final class PosterImageLoader: @unchecked Sendable {
     private let strictDelegate = PosterSessionDelegate(allowInvalidCert: false)
     private let insecureDelegate = PosterSessionDelegate(allowInvalidCert: true)
     private let standardUrlCache: URLCache
-    private let standardSession: URLSession
-    private let privateSession: URLSession
-    private let standardInsecureSession: URLSession
-    private let privateInsecureSession: URLSession
+    private let sessionLock = NSLock()
+    private var _standardSession: URLSession
+    private var _privateSession: URLSession
+    private var _standardInsecureSession: URLSession
+    private var _privateInsecureSession: URLSession
+    private var _sessionGeneration: UInt64 = 1
+    private var networkTransitionToken: UUID?
     private let diskCacheURL: URL?
+
+    private var standardSession: URLSession {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        return _standardSession
+    }
+
+    private var privateSession: URLSession {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        return _privateSession
+    }
+
+    private var standardInsecureSession: URLSession {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        return _standardInsecureSession
+    }
+
+    private var privateInsecureSession: URLSession {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        return _privateInsecureSession
+    }
+
+    private static func makeStandardSession(urlCache: URLCache, delegate: PosterSessionDelegate) -> URLSession {
+        let stdConfig = URLSessionConfiguration.default
+        stdConfig.timeoutIntervalForRequest = 8
+        stdConfig.timeoutIntervalForResource = 16
+        stdConfig.httpMaximumConnectionsPerHost = 10
+        stdConfig.urlCache = urlCache
+        return URLSession(configuration: stdConfig, delegate: delegate, delegateQueue: nil)
+    }
+
+    private static func makeStandardInsecureSession(delegate: PosterSessionDelegate) -> URLSession {
+        let stdInsecureConfig = URLSessionConfiguration.default
+        stdInsecureConfig.timeoutIntervalForRequest = 8
+        stdInsecureConfig.timeoutIntervalForResource = 16
+        stdInsecureConfig.httpMaximumConnectionsPerHost = 8
+        stdInsecureConfig.urlCache = nil
+        return URLSession(configuration: stdInsecureConfig, delegate: delegate, delegateQueue: nil)
+    }
+
+    private static func makePrivateSession(delegate: PosterSessionDelegate) -> URLSession {
+        let privConfig = URLSessionConfiguration.ephemeral
+        privConfig.timeoutIntervalForRequest = 8
+        privConfig.timeoutIntervalForResource = 16
+        privConfig.httpMaximumConnectionsPerHost = 6
+        privConfig.urlCache = nil
+        privConfig.httpCookieStorage = nil
+        privConfig.httpShouldSetCookies = false
+        return URLSession(configuration: privConfig, delegate: delegate, delegateQueue: nil)
+    }
+
+    private static func makePrivateInsecureSession(delegate: PosterSessionDelegate) -> URLSession {
+        let privInsecureConfig = URLSessionConfiguration.ephemeral
+        privInsecureConfig.timeoutIntervalForRequest = 8
+        privInsecureConfig.timeoutIntervalForResource = 16
+        privInsecureConfig.httpMaximumConnectionsPerHost = 6
+        privInsecureConfig.urlCache = nil
+        privInsecureConfig.httpCookieStorage = nil
+        privInsecureConfig.httpShouldSetCookies = false
+        return URLSession(configuration: privInsecureConfig, delegate: delegate, delegateQueue: nil)
+    }
 
     private init() {
         if Thread.isMainThread {
@@ -475,38 +697,10 @@ public final class PosterImageLoader: @unchecked Sendable {
             diskPath: "marco_ios_poster_urlcache"
         )
         self.standardUrlCache = posterUrlCache
-
-        let stdConfig = URLSessionConfiguration.default
-        stdConfig.timeoutIntervalForRequest = 10
-        stdConfig.timeoutIntervalForResource = 20
-        stdConfig.httpMaximumConnectionsPerHost = 10
-        stdConfig.urlCache = posterUrlCache
-        self.standardSession = URLSession(configuration: stdConfig, delegate: strictDelegate, delegateQueue: nil)
-
-        let stdInsecureConfig = URLSessionConfiguration.default
-        stdInsecureConfig.timeoutIntervalForRequest = 10
-        stdInsecureConfig.timeoutIntervalForResource = 20
-        stdInsecureConfig.httpMaximumConnectionsPerHost = 8
-        stdInsecureConfig.urlCache = nil
-        self.standardInsecureSession = URLSession(configuration: stdInsecureConfig, delegate: insecureDelegate, delegateQueue: nil)
-
-        let privConfig = URLSessionConfiguration.ephemeral
-        privConfig.timeoutIntervalForRequest = 10
-        privConfig.timeoutIntervalForResource = 20
-        privConfig.httpMaximumConnectionsPerHost = 6
-        privConfig.urlCache = nil
-        privConfig.httpCookieStorage = nil
-        privConfig.httpShouldSetCookies = false
-        self.privateSession = URLSession(configuration: privConfig, delegate: strictDelegate, delegateQueue: nil)
-
-        let privInsecureConfig = URLSessionConfiguration.ephemeral
-        privInsecureConfig.timeoutIntervalForRequest = 10
-        privInsecureConfig.timeoutIntervalForResource = 20
-        privInsecureConfig.httpMaximumConnectionsPerHost = 6
-        privInsecureConfig.urlCache = nil
-        privInsecureConfig.httpCookieStorage = nil
-        privInsecureConfig.httpShouldSetCookies = false
-        self.privateInsecureSession = URLSession(configuration: privInsecureConfig, delegate: insecureDelegate, delegateQueue: nil)
+        self._standardSession = Self.makeStandardSession(urlCache: posterUrlCache, delegate: strictDelegate)
+        self._standardInsecureSession = Self.makeStandardInsecureSession(delegate: insecureDelegate)
+        self._privateSession = Self.makePrivateSession(delegate: strictDelegate)
+        self._privateInsecureSession = Self.makePrivateInsecureSession(delegate: insecureDelegate)
 
         if let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
             let dir = cachesDir.appendingPathComponent(Self.diskDirectoryName, isDirectory: true)
@@ -525,6 +719,10 @@ public final class PosterImageLoader: @unchecked Sendable {
             object: nil
         )
 
+        self.networkTransitionToken = NetworkPathTransitionCoordinator.shared.registerTransitionHandler { [weak self] _ in
+            self?.rotateNetworkSessionsOnTransition()
+        }
+
         if !Thread.isMainThread {
             DispatchQueue.main.async { [weak self] in
                 self?.captureDisplayScaleIfOnMainThread()
@@ -537,6 +735,70 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         diskQueue.asyncAfter(deadline: .now() + 8.0) { [weak self] in
             self?.pruneDiskCacheIfNeeded()
+        }
+    }
+
+    deinit {
+        if let token = networkTransitionToken {
+            NetworkPathTransitionCoordinator.shared.unregisterTransitionHandler(token)
+        }
+    }
+
+    /// Atomically rotates all 4 underlying `URLSession` pools (`<10ms`) and immediately tears down
+    /// dead half-open `utun` / proxy sockets via `invalidateAndCancel()`, while strictly preserving
+    /// `standardMemoryCache` so visible card covers never disappear during VPN toggling.
+    public func rotateNetworkSessionsOnTransition() {
+        let nextStd = Self.makeStandardSession(urlCache: standardUrlCache, delegate: strictDelegate)
+        let nextStdInsecure = Self.makeStandardInsecureSession(delegate: insecureDelegate)
+        let nextPriv = Self.makePrivateSession(delegate: strictDelegate)
+        let nextPrivInsecure = Self.makePrivateInsecureSession(delegate: insecureDelegate)
+
+        let oldSessions: [URLSession]
+        sessionLock.lock()
+        oldSessions = [
+            _standardSession,
+            _standardInsecureSession,
+            _privateSession,
+            _privateInsecureSession,
+        ]
+        _standardSession = nextStd
+        _standardInsecureSession = nextStdInsecure
+        _privateSession = nextPriv
+        _privateInsecureSession = nextPrivInsecure
+        _sessionGeneration &+= 1
+        sessionLock.unlock()
+
+        for oldSession in oldSessions {
+            oldSession.invalidateAndCancel()
+        }
+
+        // Clear negative/miss caches so previously blocked covers retry cleanly on the new network path.
+        textlessLock.lock()
+        textlessKeyArtMissUntil.removeAll()
+        textlessLock.unlock()
+
+        stateQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.backfillFailedAt.removeAll()
+            self.uhdUpgradeFailedAt.removeAll()
+        }
+
+        cancelAllPrefetches()
+    }
+
+    /// Cancels all queued or running off-screen background prefetches without discarding loaded card covers.
+    public func cancelAllPrefetches() {
+        var tokensToCancel: [PosterImageLoadToken] = []
+        stateQueue.sync {
+            for (_, entry) in prefetchTokens {
+                if let token = entry.token {
+                    tokensToCancel.append(token)
+                }
+            }
+            prefetchTokens.removeAll()
+        }
+        for token in tokensToCancel {
+            token.cancel()
         }
     }
 
@@ -615,10 +877,93 @@ public final class PosterImageLoader: @unchecked Sendable {
         return max(scale, 1.0)
     }
 
+    /// V11 Zero-Loss Cover Guard: memory warnings (frequently fired when backgrounding to toggle VPN)
+    /// release only optional high-resolution `textlessKeyArtCache`, placeholder bitmaps, and off-screen
+    /// prefetches; `standardMemoryCache` is preserved so on-screen cards never go blank.
     @objc private func handleMemoryWarning() {
-        standardMemoryCache.removeAllObjects()
-        privateMemoryCache.removeAllObjects()
         textlessKeyArtCache.removeAllObjects()
+        Self.placeholderCache.removeAllObjects()
+        cancelAllPrefetches()
+    }
+
+    // MARK: - V11 Testing & Diagnostic Accessors
+
+    public var sessionGenerationForTesting: UInt64 {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        return _sessionGeneration
+    }
+
+    public var standardSessionIdentityForTesting: ObjectIdentifier {
+        ObjectIdentifier(standardSession)
+    }
+
+    public var allSessionIdentitiesForTesting: [ObjectIdentifier] {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        return [
+            ObjectIdentifier(_standardSession),
+            ObjectIdentifier(_standardInsecureSession),
+            ObjectIdentifier(_privateSession),
+            ObjectIdentifier(_privateInsecureSession),
+        ]
+    }
+
+    public var visibleCardMaxConcurrencyForTesting: Int {
+        priorityScheduler.maxConcurrency(for: .visibleCard)
+    }
+
+    public var tmdbOverseasMaxConcurrencyForTesting: Int {
+        priorityScheduler.tmdbOverseasMaxConcurrency
+    }
+
+    public func runScheduledForTesting<T: Sendable>(
+        priority: LoadPriority,
+        isTmdbOverseas: Bool,
+        operation: @escaping @Sendable () async -> T?
+    ) async -> T? {
+        await priorityScheduler.run(
+            priority: priority,
+            isTmdbOverseas: isTmdbOverseas,
+            operation: operation
+        )
+    }
+
+    public func storeMemoryImageForTesting(
+        _ image: UIImage,
+        urlString: String,
+        isPrivate: Bool = false,
+        preferHighRes: Bool = false,
+        maxPixelDimension: CGFloat = 1280
+    ) {
+        let bucket = Self.resolutionBucket(for: maxPixelDimension, preferHighRes: preferHighRes)
+        let key = Self.cacheKey(
+            urlString: urlString,
+            headers: [:],
+            isPrivate: isPrivate,
+            preferHighRes: preferHighRes,
+            bucket: bucket
+        )
+        storeInMemory(image, keys: [key], isPrivate: isPrivate)
+    }
+
+    public static func isOverseasTmdbHost(_ rawUrlString: String) -> Bool {
+        let trimmed = rawUrlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        var normalized = extractUrlAndInlineHeaders(from: trimmed).url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if normalized.hasPrefix("//") {
+            normalized = "https:" + normalized
+        }
+        guard let url = makeSafeURL(from: normalized),
+              let host = url.host?.lowercased(),
+              !host.isEmpty
+        else {
+            return false
+        }
+        return host == "tmdb.org"
+            || host.hasSuffix(".tmdb.org")
+            || host == "themoviedb.org"
+            || host.hasSuffix(".themoviedb.org")
     }
 
     // MARK: - Resolution Buckets & Testing Helpers
@@ -856,6 +1201,7 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         let waiterID = UUID()
         var shouldStart = false
+        var startedEntry: InFlightRequest?
 
         stateQueue.sync {
             if let existing = inFlight[primaryKey] {
@@ -864,15 +1210,20 @@ public final class PosterImageLoader: @unchecked Sendable {
                 let entry = InFlightRequest(isPrivate: isPrivate)
                 entry.waiters.append((id: waiterID, completion: completion, onHighResUpgrade: onHighResUpgrade))
                 inFlight[primaryKey] = entry
+                startedEntry = entry
                 shouldStart = true
             }
         }
 
-        if shouldStart {
+        if shouldStart, let activeEntry = startedEntry {
             let swiftPriority = Self.taskPriority(for: priority)
+            let isTmdbOverseas = hasDirectSource && Self.isOverseasTmdbHost(rawTrimmed)
             let task = Task.detached(priority: swiftPriority) { [weak self] in
                 guard let self = self else { return }
-                let outcome: PipelineOutcome? = await self.priorityScheduler.run(priority: priority) { [weak self] () async -> PipelineOutcome? in
+                let outcome: PipelineOutcome? = await self.priorityScheduler.run(
+                    priority: priority,
+                    isTmdbOverseas: isTmdbOverseas
+                ) { [weak self] () async -> PipelineOutcome? in
                     guard let self = self else { return nil }
                     return await self.resolveImagePipeline(
                         rawUrlString: rawTrimmed,
@@ -885,7 +1236,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                         bucket: bucket,
                         displayScale: displayScale,
                         primaryKey: primaryKey,
-                        backfillKey: backfillKey
+                        backfillKey: backfillKey,
+                        inFlightEntry: activeEntry
                     )
                 }
                 guard !Task.isCancelled else { return }
@@ -1731,6 +2083,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             let privateKeys = self.inFlight.compactMap { $0.value.isPrivate ? $0.key : nil }
             for key in privateKeys {
                 if let entry = self.inFlight.removeValue(forKey: key) {
+                    entry.cancelAllActiveTasks()
                     entry.asyncTask?.cancel()
                     let waiters = entry.waiters
                     DispatchQueue.main.async {
@@ -2036,7 +2389,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             return attempts
         }
 
-        // 8. Generic CMS / media server / third-party source images
+        // 8. Generic CMS / media server / third-party source images (V11: bounded to at most 3 high-hit attempts)
         let portPart = primaryUrl.port.map { ":\($0)" } ?? ""
         let originReferer = "\(scheme)://\(host)\(portPart)/"
 
@@ -2049,14 +2402,14 @@ public final class PosterImageLoader: @unchecked Sendable {
                 firstHeaders["Accept"] = genericAccept
             }
             addAttempt(primaryUrl, firstHeaders)
+        } else {
+            // Same-origin Referer + Mobile Safari UA
+            addAttempt(primaryUrl, mergeHeaders(base: preservedAuth, override: [
+                "User-Agent": mobileSafariUA,
+                "Referer": originReferer,
+                "Accept": genericAccept,
+            ]))
         }
-
-        // Same-origin Referer + Mobile Safari UA
-        addAttempt(primaryUrl, mergeHeaders(base: preservedAuth, override: [
-            "User-Agent": mobileSafariUA,
-            "Referer": originReferer,
-            "Accept": genericAccept,
-        ]))
 
         // Strip Referer + TvBox okhttp/3.15 UA (defeats strict anti-referer proxies)
         addAttempt(primaryUrl, mergeHeaders(base: preservedAuth, override: [
@@ -2064,30 +2417,31 @@ public final class PosterImageLoader: @unchecked Sendable {
             "Accept": genericAccept,
         ]))
 
-        // Strip Referer + Desktop Safari UA
-        addAttempt(primaryUrl, mergeHeaders(base: preservedAuth, override: [
-            "User-Agent": desktopSafariUA,
-            "Accept": genericAccept,
-        ]))
-
-        // Toggle https <-> http scheme
-        let altScheme = (scheme == "https") ? "http" : "https"
-        addAttempt(rewriteURL(primaryUrl, scheme: altScheme), mergeHeaders(base: preservedAuth, override: [
-            "User-Agent": tvBoxUA,
-            "Accept": genericAccept,
-        ]))
-
-        // Original un-upgraded URL if HD upgrade altered path/query
+        // 3rd high-hit fallback: original un-upgraded URL (if HD upgrade altered path/query),
+        // else same-origin Referer (when caller headers failed), else toggle https <-> http scheme.
         if let orig = originalUrl, orig != primaryUrl {
-            addAttempt(orig, mergeHeaders(base: preservedAuth, override: [
-                "User-Agent": mobileSafariUA,
-                "Referer": originReferer,
-                "Accept": genericAccept,
-            ]))
             addAttempt(orig, mergeHeaders(base: preservedAuth, override: [
                 "User-Agent": tvBoxUA,
                 "Accept": genericAccept,
             ]))
+        } else if !mergedCaller.isEmpty {
+            addAttempt(primaryUrl, mergeHeaders(base: preservedAuth, override: [
+                "User-Agent": mobileSafariUA,
+                "Referer": originReferer,
+                "Accept": genericAccept,
+            ]))
+        }
+
+        if attempts.count < 3 {
+            let altScheme = (scheme == "https") ? "http" : "https"
+            addAttempt(rewriteURL(primaryUrl, scheme: altScheme), mergeHeaders(base: preservedAuth, override: [
+                "User-Agent": tvBoxUA,
+                "Accept": genericAccept,
+            ]))
+        }
+
+        if attempts.count > 3 {
+            attempts = Array(attempts.prefix(3))
         }
 
         return attempts
@@ -2131,7 +2485,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         bucket: PosterResolutionBucket,
         displayScale: CGFloat,
         primaryKey: String,
-        backfillKey: String?
+        backfillKey: String?,
+        inFlightEntry: InFlightRequest? = nil
     ) async -> PipelineOutcome {
         let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let canAutoUpgradeUhd = (bucket == .heroUhd && !isPrivate && maxPixelDimension >= 1800 && !cleanTitle.isEmpty)
@@ -2264,7 +2619,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                     policy: policy,
                     maxPixelDimension: maxPixelDimension,
                     displayScale: displayScale,
-                    autoCorrectSidewaysPortrait: maxPixelDimension >= 600
+                    autoCorrectSidewaysPortrait: maxPixelDimension >= 600,
+                    inFlightEntry: inFlightEntry
                 ) {
                     let pixelWidth = Self.decodedPixelWidth(of: fetched.image)
                     if canAutoUpgradeUhd && pixelWidth < Self.minUhdPixelWidth {
@@ -2390,16 +2746,11 @@ public final class PosterImageLoader: @unchecked Sendable {
         policy: MediaServerPolicy?,
         maxPixelDimension: CGFloat,
         displayScale: CGFloat,
-        autoCorrectSidewaysPortrait: Bool = false
+        autoCorrectSidewaysPortrait: Bool = false,
+        inFlightEntry: InFlightRequest? = nil
     ) async -> (image: UIImage, data: Data)? {
         let allowInvalidCert = policy?.allowInvalidCert ?? false
         let scopedHeaders = policy?.scopedHeaders ?? [:]
-        let session: URLSession
-        if isPrivate {
-            session = allowInvalidCert ? privateInsecureSession : privateSession
-        } else {
-            session = allowInvalidCert ? standardInsecureSession : standardSession
-        }
         let cachePolicy: URLRequest.CachePolicy = (isPrivate || allowInvalidCert)
             ? .reloadIgnoringLocalCacheData
             : .useProtocolCachePolicy
@@ -2407,8 +2758,16 @@ public final class PosterImageLoader: @unchecked Sendable {
         for attempt in attempts {
             if Task.isCancelled { return nil }
 
+            // Re-read the active session on every attempt so a VPN/network rotation immediately takes effect.
+            let session: URLSession
+            if isPrivate {
+                session = allowInvalidCert ? privateInsecureSession : privateSession
+            } else {
+                session = allowInvalidCert ? standardInsecureSession : standardSession
+            }
+
             // Route TMDB image URLs (official or custom mirror) through TmdbNetworkCoordinator
-            // for 1.8s fast probe timeout, DoH direct-IP fallback, custom mirror routing & 15-min circuit breaker.
+            // for fast 0.9s VPN-off probe timeout, custom mirror routing & circuit breaker.
             if Self.isTmdbImageURL(attempt.url) {
                 let preferredSize = Self.preferredTmdbImageSize(for: attempt.url, maxPixelDimension: maxPixelDimension)
                 if let (data, response) = await TmdbNetworkCoordinator.shared.fetchImageData(
@@ -2445,7 +2804,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                 continue
             }
 
-            var request = URLRequest(url: attempt.url, cachePolicy: cachePolicy, timeoutInterval: 8)
+            var request = URLRequest(url: attempt.url, cachePolicy: cachePolicy, timeoutInterval: 3.0)
             request.httpMethod = "GET"
             let finalHeaders = scopedHeaders.isEmpty
                 ? attempt.headers
@@ -2453,8 +2812,21 @@ public final class PosterImageLoader: @unchecked Sendable {
             for (k, v) in finalHeaders {
                 request.setValue(v, forHTTPHeaderField: k)
             }
+            let capturedRequest = request
+            let taskBox = PosterAttemptTaskBox()
             do {
-                let (data, response) = try await session.marcoData(for: request)
+                let (data, response) = try await marcoWithHardTimeout(
+                    seconds: 3.0,
+                    timeoutError: URLError(.timedOut)
+                ) {
+                    try await session.marcoData(for: capturedRequest) { createdTask in
+                        taskBox.store(createdTask)
+                        inFlightEntry?.registerTask(createdTask)
+                    }
+                }
+                if let finishedTask = taskBox.take() {
+                    inFlightEntry?.unregisterTask(finishedTask)
+                }
                 guard !Task.isCancelled else { return nil }
                 guard !data.isEmpty, data.count <= Self.maxImageBytes else { continue }
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
@@ -2479,8 +2851,16 @@ public final class PosterImageLoader: @unchecked Sendable {
                 }
                 return (image, data)
             } catch is CancellationError {
+                if let activeTask = taskBox.take() {
+                    inFlightEntry?.unregisterTask(activeTask)
+                    activeTask.cancel()
+                }
                 return nil
             } catch {
+                if let activeTask = taskBox.take() {
+                    inFlightEntry?.unregisterTask(activeTask)
+                    activeTask.cancel()
+                }
                 continue
             }
         }
@@ -4258,6 +4638,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             if let entry = self.inFlight[cacheKey] {
                 entry.waiters.removeAll { $0.id == waiterID }
                 if entry.waiters.isEmpty {
+                    entry.cancelAllActiveTasks()
                     entry.asyncTask?.cancel()
                     self.inFlight.removeValue(forKey: cacheKey)
                 }

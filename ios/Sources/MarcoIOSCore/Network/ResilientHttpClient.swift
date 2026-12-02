@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 
+import Darwin
 import Foundation
 
 /// Normalizes and classifies cloud share links across Quark, UC, Baidu, AliyunDrive, and 115.
@@ -414,6 +415,8 @@ public final class ResilientHttpClient: @unchecked Sendable {
         "kimi.com",
     ]
 
+    public static let fastDirectProbeTimeoutSeconds: TimeInterval = 3.5
+
     private static let builtInProtocolClassNames: Set<String> = {
         var names = Set<String>()
         for cls in URLSessionConfiguration.ephemeral.protocolClasses ?? [] {
@@ -425,27 +428,37 @@ public final class ResilientHttpClient: @unchecked Sendable {
         return names
     }()
 
-    private let primarySession: URLSession
+    private static let fakeIpRegex: NSRegularExpression = {
+        try! NSRegularExpression(pattern: #"(?:^|[^0-9])198\.(?:18|19)\.\d{1,3}\.\d{1,3}(?:[^0-9]|$)"#)
+    }()
+
     private let customSessionInjected: Bool
     private let requestTimeout: TimeInterval
     private let resourceTimeout: TimeInterval
     private let redirectDelegate = ResilientNoRedirectDelegate(allowUntrustedTls: false)
     private let relaxedTlsDelegate = ResilientNoRedirectDelegate(allowUntrustedTls: true)
     private let dohResolver: DohResolver
+    private let networkCoordinator: NetworkPathTransitionCoordinator
+    private var networkTransitionToken: UUID?
 
     private let stateLock = NSLock()
+    private var primarySessionStorage: URLSession
     private var directSessionStorage: URLSession?
     private var relaxedTlsSessionStorage: URLSession?
     private var relaxedTlsDirectSessionStorage: URLSession?
     private var preferDirect = false
+    private var sessionGenerationStorage: UInt64 = 0
+    private var lastInvalidatedCountStorage: Int = 0
 
     public init(
         session: URLSession? = nil,
         dohResolver: DohResolver = .shared,
         requestTimeout: TimeInterval = 15,
-        resourceTimeout: TimeInterval = 35
+        resourceTimeout: TimeInterval = 35,
+        networkCoordinator: NetworkPathTransitionCoordinator = .shared
     ) {
         self.dohResolver = dohResolver
+        self.networkCoordinator = networkCoordinator
         if let session = session {
             let cfgTimeoutReq = session.configuration.timeoutIntervalForRequest
             let cfgTimeoutRes = session.configuration.timeoutIntervalForResource
@@ -453,27 +466,131 @@ public final class ResilientHttpClient: @unchecked Sendable {
             self.resourceTimeout = cfgTimeoutRes > 0 ? cfgTimeoutRes : resourceTimeout
             let hasCustomProtocol = Self.hasCustomUrlProtocol(session)
             if session.delegate == nil {
-                self.primarySession = URLSession(
+                self.primarySessionStorage = URLSession(
                     configuration: session.configuration,
                     delegate: redirectDelegate,
                     delegateQueue: nil
                 )
                 self.customSessionInjected = hasCustomProtocol
             } else {
-                self.primarySession = session
+                self.primarySessionStorage = session
                 self.customSessionInjected = true
             }
         } else {
             self.requestTimeout = requestTimeout
             self.resourceTimeout = resourceTimeout
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.timeoutIntervalForRequest = requestTimeout
-            cfg.timeoutIntervalForResource = resourceTimeout
-            cfg.httpShouldSetCookies = false
-            cfg.httpCookieAcceptPolicy = .never
-            self.primarySession = URLSession(configuration: cfg, delegate: redirectDelegate, delegateQueue: nil)
+            self.primarySessionStorage = Self.makeEphemeralSession(
+                requestTimeout: requestTimeout,
+                resourceTimeout: resourceTimeout,
+                directOnly: false,
+                delegate: redirectDelegate
+            )
             self.customSessionInjected = false
         }
+
+        self.networkTransitionToken = networkCoordinator.registerTransitionHandler { [weak self] _ in
+            self?.rotateSessionsOnNetworkTransition()
+        }
+    }
+
+    deinit {
+        if let token = networkTransitionToken {
+            networkCoordinator.unregisterTransitionHandler(token)
+        }
+        if !customSessionInjected {
+            stateLock.lock()
+            let owned = [
+                primarySessionStorage,
+                directSessionStorage,
+                relaxedTlsSessionStorage,
+                relaxedTlsDirectSessionStorage,
+            ].compactMap { $0 }
+            directSessionStorage = nil
+            relaxedTlsSessionStorage = nil
+            relaxedTlsDirectSessionStorage = nil
+            stateLock.unlock()
+            for sess in owned {
+                sess.invalidateAndCancel()
+            }
+        }
+    }
+
+    /// Atomically rotates all owned `URLSession` pools, resets `preferDirect = false`,
+    /// and invokes `invalidateAndCancel()` on every previous session to immediately sever
+    /// half-open HTTP/2 streams stuck on torn-down VPN `utun` interfaces or dead local proxies.
+    public func rotateSessionsOnNetworkTransition() {
+        var oldSessions: [URLSession] = []
+        stateLock.lock()
+        preferDirect = false
+        sessionGenerationStorage &+= 1
+        if !customSessionInjected {
+            oldSessions.append(primarySessionStorage)
+            if let d = directSessionStorage { oldSessions.append(d) }
+            if let r = relaxedTlsSessionStorage { oldSessions.append(r) }
+            if let rd = relaxedTlsDirectSessionStorage { oldSessions.append(rd) }
+            primarySessionStorage = Self.makeEphemeralSession(
+                requestTimeout: requestTimeout,
+                resourceTimeout: resourceTimeout,
+                directOnly: false,
+                delegate: redirectDelegate
+            )
+            directSessionStorage = nil
+            relaxedTlsSessionStorage = nil
+            relaxedTlsDirectSessionStorage = nil
+            lastInvalidatedCountStorage = oldSessions.count
+        }
+        stateLock.unlock()
+
+        for old in oldSessions {
+            old.invalidateAndCancel()
+        }
+    }
+
+    public var currentSessionGeneration: UInt64 {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return sessionGenerationStorage
+    }
+
+    public var primarySessionIdentityForTesting: ObjectIdentifier {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return ObjectIdentifier(primarySessionStorage)
+    }
+
+    public var isPreferDirectForTesting: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return preferDirect
+    }
+
+    public var lastInvalidatedSessionCountForTesting: Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return lastInvalidatedCountStorage
+    }
+
+    private func currentPrimarySession() -> URLSession {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return primarySessionStorage
+    }
+
+    private static func makeEphemeralSession(
+        requestTimeout: TimeInterval,
+        resourceTimeout: TimeInterval,
+        directOnly: Bool,
+        delegate: URLSessionDelegate
+    ) -> URLSession {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = requestTimeout
+        cfg.timeoutIntervalForResource = resourceTimeout
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        if directOnly {
+            cfg.connectionProxyDictionary = [:]
+        }
+        return URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
     }
 
     // MARK: - Classification Helpers
@@ -569,6 +686,36 @@ public final class ResilientHttpClient: @unchecked Sendable {
         return lp == rp
     }
 
+    /// Returns `true` if `ip` lies inside RFC 2544 `198.18.0.0/15` (Clash / Shadowrocket Fake-IP pool).
+    public static func isFakeIpAddress(_ ip: String) -> Bool {
+        DohResolver.isFakeIp(ip)
+    }
+
+    /// Returns `true` when `text` references an RFC 2544 `198.18.0.0/15` Fake-IP address.
+    public static func containsFakeIpAddress(in text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        let range = NSRange(text.startIndex..., in: text)
+        return fakeIpRegex.firstMatch(in: text, range: range) != nil
+    }
+
+    public static func containsFakeIpError(_ error: Error) -> Bool {
+        containsFakeIpError(error as NSError, depth: 0)
+    }
+
+    private static func containsFakeIpError(_ nsError: NSError, depth: Int) -> Bool {
+        guard depth < 6 else { return false }
+        let msg = "\(nsError.localizedDescription) \(nsError.userInfo)"
+        if containsFakeIpAddress(in: msg) {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError,
+           containsFakeIpError(underlying, depth: depth + 1)
+        {
+            return true
+        }
+        return false
+    }
+
     public static func isDeadLocalSystemProxyError(targetUrl: URL, error: Error) -> Bool {
         if let host = targetUrl.host, isLoopbackHost(host) {
             return false
@@ -582,6 +729,99 @@ public final class ResilientHttpClient: @unchecked Sendable {
             || msg.contains("errno = 111")
             || msg.contains("ECONNREFUSED")
         return hitsLoopback && refused
+    }
+
+    /// Detects errors caused by a dead local proxy, torn-down VPN tunnel (`ENETDOWN`, `ENETUNREACH`,
+    /// `EADDRNOTAVAIL`, `ECONNRESET`, `NSURLErrorNetworkConnectionLost`), or stale `198.18.0.0/15` Fake-IP route.
+    public static func isDeadTunnelOrProxyError(targetUrl: URL, error: Error) -> Bool {
+        if let host = targetUrl.host, isLoopbackHost(host) {
+            return false
+        }
+        if isDeadLocalSystemProxyError(targetUrl: targetUrl, error: error) {
+            return true
+        }
+        return matchesDeadTunnelError(error as NSError, depth: 0)
+    }
+
+    private static func matchesDeadTunnelError(_ nsError: NSError, depth: Int) -> Bool {
+        guard depth < 6 else { return false }
+        if (nsError.domain == NSURLErrorDomain || nsError.domain == "kCFErrorDomainCFNetwork"),
+           nsError.code == NSURLErrorNetworkConnectionLost
+        {
+            return true
+        }
+        if nsError.domain == NSPOSIXErrorDomain {
+            switch nsError.code {
+            case Int(ENETDOWN), Int(ENETUNREACH), Int(EADDRNOTAVAIL), Int(ECONNRESET):
+                return true
+            default:
+                break
+            }
+        }
+        let rawMsg = "\(nsError.localizedDescription) \(nsError.userInfo)"
+        if containsFakeIpAddress(in: rawMsg) {
+            return true
+        }
+        let lower = rawMsg.lowercased()
+        if lower.contains("enetdown")
+            || lower.contains("enetunreach")
+            || lower.contains("eaddrnotavail")
+            || lower.contains("econnreset")
+            || lower.contains("network is down")
+            || lower.contains("no route to host")
+            || lower.contains("can't assign requested address")
+            || lower.contains("connection reset by peer")
+            || lower.contains("network connection was lost")
+        {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError,
+           matchesDeadTunnelError(underlying, depth: depth + 1)
+        {
+            return true
+        }
+        return false
+    }
+
+    /// Detects timeout or connect errors consistent with iOS `mDNSResponder` holding a stale
+    /// `198.18.x.x` Fake-IP cache entry after VPN shutoff (often surfaced as `-1001 TimedOut`
+    /// or `-1004 CannotConnectToHost` instead of `-1003 CannotFindHost`).
+    public static func isStaleFakeIpTimeoutOrConnectError(_ error: Error) -> Bool {
+        matchesStaleFakeIpTimeoutOrConnect(error as NSError, depth: 0)
+    }
+
+    private static func matchesStaleFakeIpTimeoutOrConnect(_ nsError: NSError, depth: Int) -> Bool {
+        guard depth < 6 else { return false }
+        if nsError.domain == NSURLErrorDomain || nsError.domain == "kCFErrorDomainCFNetwork" {
+            switch nsError.code {
+            case NSURLErrorTimedOut,
+                 NSURLErrorCannotConnectToHost,
+                 NSURLErrorNetworkConnectionLost,
+                 NSURLErrorCannotLoadFromNetwork:
+                return true
+            default:
+                break
+            }
+        }
+        if nsError.domain == NSPOSIXErrorDomain {
+            switch nsError.code {
+            case Int(ETIMEDOUT), Int(ENETDOWN), Int(ENETUNREACH), Int(EHOSTUNREACH),
+                 Int(EADDRNOTAVAIL), Int(ECONNRESET):
+                return true
+            default:
+                break
+            }
+        }
+        let msg = "\(nsError.localizedDescription) \(nsError.userInfo)"
+        if containsFakeIpAddress(in: msg) {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError,
+           matchesStaleFakeIpTimeoutOrConnect(underlying, depth: depth + 1)
+        {
+            return true
+        }
+        return false
     }
 
     public static func isDnsResolutionError(_ error: Error) -> Bool {
@@ -820,10 +1060,37 @@ public final class ResilientHttpClient: @unchecked Sendable {
             return preferDirect
         }()
 
-        let activeSession = useDirectFirst ? getOrCreateDirectSession() : primarySession
+        let activeSession = useDirectFirst ? getOrCreateDirectSession() : currentPrimarySession()
+        let vpnInactive = !networkCoordinator.isVpnOrProxyActive
+        let isPublicHostname = !isLoopback && !host.isEmpty && !DohResolver.isIpLiteral(host)
+        let shouldCapFastProbe = !customSessionInjected
+            && retryWithDoh
+            && vpnInactive
+            && isPublicHostname
+            && !DohResolver.isPrivateOrLocalHost(host)
+
+        var initialRequest = request
+        let baseTimeout = request.timeoutInterval > 0 ? request.timeoutInterval : requestTimeout
+        let initialProbeTimeout = shouldCapFastProbe
+            ? min(baseTimeout, Self.fastDirectProbeTimeoutSeconds)
+            : baseTimeout
+        if shouldCapFastProbe {
+            initialRequest.timeoutInterval = initialProbeTimeout
+        }
 
         do {
-            let (data, resp) = try await activeSession.marcoData(for: request)
+            let (data, resp): (Data, URLResponse)
+            if shouldCapFastProbe {
+                let reqCopy = initialRequest
+                (data, resp) = try await marcoWithHardTimeout(
+                    seconds: initialProbeTimeout,
+                    timeoutError: { URLError(.timedOut) }
+                ) {
+                    try await activeSession.marcoData(for: reqCopy)
+                }
+            } else {
+                (data, resp) = try await activeSession.marcoData(for: initialRequest)
+            }
             guard let http = resp as? HTTPURLResponse else {
                 throw MarcoError.networkFailure("服务器未返回有效的 HTTP 响应")
             }
@@ -841,15 +1108,35 @@ public final class ResilientHttpClient: @unchecked Sendable {
             var lastError: Error = error
             var usedDirect = useDirectFirst
 
-            // 1. Dead local system proxy -> switch to direct session (`DIRECT`)
+            // 1. Dead local proxy, torn-down VPN tunnel (`ENETDOWN`/`ENETUNREACH`/`EADDRNOTAVAIL`/
+            //    `ECONNRESET`/`NSURLErrorNetworkConnectionLost`), or stale `198.18.0.0/15` Fake-IP
+            //    -> switch immediately to `directSession` (`connectionProxyDictionary = [:]`).
             if !customSessionInjected && !useDirectFirst && !isLoopback
-                && Self.isDeadLocalSystemProxyError(targetUrl: url, error: error)
+                && Self.isDeadTunnelOrProxyError(targetUrl: url, error: error)
             {
                 markPreferDirect()
                 usedDirect = true
                 let direct = getOrCreateDirectSession()
+                var directReq = request
+                let directTimeout = shouldCapFastProbe
+                    ? min(baseTimeout, Self.fastDirectProbeTimeoutSeconds)
+                    : baseTimeout
+                if shouldCapFastProbe {
+                    directReq.timeoutInterval = directTimeout
+                }
                 do {
-                    let (data, resp) = try await direct.marcoData(for: request)
+                    let (data, resp): (Data, URLResponse)
+                    if shouldCapFastProbe {
+                        let reqCopy = directReq
+                        (data, resp) = try await marcoWithHardTimeout(
+                            seconds: directTimeout,
+                            timeoutError: { URLError(.timedOut) }
+                        ) {
+                            try await direct.marcoData(for: reqCopy)
+                        }
+                    } else {
+                        (data, resp) = try await direct.marcoData(for: directReq)
+                    }
                     guard let http = resp as? HTTPURLResponse else {
                         throw MarcoError.networkFailure("服务器未返回有效的 HTTP 响应")
                     }
@@ -898,8 +1185,16 @@ public final class ResilientHttpClient: @unchecked Sendable {
                 }
             }
 
-            // 3. DoH fallback on DNS failure for public hosts
-            if retryWithDoh && !isLoopback && !host.isEmpty && Self.isDnsResolutionError(lastError) {
+            // 3. DoH direct-IP escape on DNS failure, explicit `198.18.0.0/15` Fake-IP error,
+            //    or VPN-off timeout / cannot-connect (when iOS `mDNSResponder` still serves
+            //    a cached `198.18.x.x` Fake-IP that manifests as `-1001 TimedOut` rather than `-1003`).
+            let shouldEscapeViaDoh = retryWithDoh
+                && isPublicHostname
+                && (Self.isDnsResolutionError(lastError)
+                    || Self.containsFakeIpError(lastError)
+                    || (vpnInactive && Self.isStaleFakeIpTimeoutOrConnectError(lastError)))
+
+            if shouldEscapeViaDoh {
                 let dohIps = await dohResolver.resolveViaDohOnly(host: host)
                 if !dohIps.isEmpty {
                     let timeout = request.timeoutInterval > 0 ? request.timeoutInterval : 12

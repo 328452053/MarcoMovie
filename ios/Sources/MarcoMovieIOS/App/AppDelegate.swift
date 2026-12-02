@@ -2,6 +2,7 @@
 // Marco Movie iOS — Pure UIKit Multi-Scene Application Delegate
 
 import AVFoundation
+import MarcoIOSCore
 import UIKit
 
 @main
@@ -11,6 +12,7 @@ public final class AppDelegate: UIResponder, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         configureAudioSession()
+        NetworkPathTransitionCoordinator.shared.startMonitoring()
         // Initialize central state store and run idempotent Flutter migration early.
         _ = AppStateStore.shared
         return true

@@ -262,6 +262,15 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private var hasAppliedTextlessKeyArt = false
     private var currentVideoId: String?
     private var hasLoadedRealImage: Bool = false
+    private var needsArtworkReload: Bool = false
+    private var lastHeroConfig: (
+        video: CmsVideo,
+        override: SeriesScrapeOverride?,
+        headers: [String: String],
+        tmdbApiKey: String,
+        isPrivate: Bool,
+        explicitPreferPortrait: Bool?
+    )?
     private var overscrollAmount: CGFloat = 0
     private var lastHorizontalRel: CGFloat = 0
     private var lastContainerWidth: CGFloat = 0
@@ -530,6 +539,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         hasAppliedTextlessKeyArt = false
         currentVideoId = nil
         hasLoadedRealImage = false
+        needsArtworkReload = false
+        lastHeroConfig = nil
         artworkView.image = nil
         overscrollAmount = 0
         lastHorizontalRel = 0
@@ -824,6 +835,9 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         isPrivate: Bool,
         preferPortrait explicitPreferPortrait: Bool? = nil
     ) {
+        let isSameVideo = (currentVideoId == video.id)
+        let preserveExistingArtwork = isSameVideo && hasLoadedRealImage && artworkView.image != nil
+
         imageToken?.cancel()
         imageToken = nil
         if let token = textlessLoadToken {
@@ -832,9 +846,13 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         }
         textlessRequestGeneration &+= 1
         let expectedTextlessGen = textlessRequestGeneration
-        hasAppliedTextlessKeyArt = false
+        if !preserveExistingArtwork {
+            hasAppliedTextlessKeyArt = false
+            hasLoadedRealImage = false
+            needsArtworkReload = true
+        }
         currentVideoId = video.id
-        hasLoadedRealImage = false
+        lastHeroConfig = (video, override, headers, tmdbApiKey, isPrivate, explicitPreferPortrait)
         lastHorizontalRel = 0
 
         let rawBadge = video.remarks.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -881,6 +899,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         {
             hasAppliedTextlessKeyArt = true
             hasLoadedRealImage = true
+            needsArtworkReload = false
             artworkView.image = cachedTextless
             resolveCinemaBackdropColor(
                 for: cachedTextless,
@@ -918,6 +937,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 self.textlessLoadToken = nil
                 self.hasAppliedTextlessKeyArt = true
                 self.hasLoadedRealImage = true
+                self.needsArtworkReload = false
                 if cleanImage !== self.artworkView.image {
                     if UIAccessibility.isReduceMotionEnabled {
                         self.artworkView.image = cleanImage
@@ -960,6 +980,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             maxPixelDimension: 2600
         ) {
             hasLoadedRealImage = true
+            needsArtworkReload = false
             artworkView.image = cachedUhd
             resolveCinemaBackdropColor(
                 for: cachedUhd,
@@ -972,7 +993,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             return
         }
 
-        // 3. Display lower-bucket preview immediately if cached (zero blank flash), else studio placeholder
+        // 3. Display lower-bucket preview immediately if cached (zero blank flash),
+        //    or preserve existing real artwork for the same video.id, else studio placeholder.
         if let cachedPreview = PosterImageLoader.shared.cachedImage(
             urlString: posterUrl,
             headers: headers,
@@ -983,6 +1005,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             maxPixelDimension: 1280
         ) {
             hasLoadedRealImage = true
+            needsArtworkReload = false
             artworkView.image = cachedPreview
             resolveCinemaBackdropColor(
                 for: cachedPreview,
@@ -992,6 +1015,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 isPrivate: isPrivate,
                 forceExtract: false
             )
+        } else if preserveExistingArtwork {
+            needsArtworkReload = false
         } else {
             let placeholder = PosterImageLoader.makeStudioPlaceholder(
                 title: video.title,
@@ -1030,6 +1055,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                       !self.hasAppliedTextlessKeyArt
                 else { return }
                 self.hasLoadedRealImage = true
+                self.needsArtworkReload = false
                 if upgraded !== self.artworkView.image {
                     if UIAccessibility.isReduceMotionEnabled {
                         self.artworkView.image = upgraded
@@ -1056,11 +1082,17 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             completion: { [weak self] loaded in
                 guard let self = self,
                       self.currentVideoId == expectedId,
-                      !self.hasAppliedTextlessKeyArt,
-                      let loaded = loaded
+                      !self.hasAppliedTextlessKeyArt
                 else { return }
+                guard let loaded = loaded else {
+                    if !self.hasLoadedRealImage {
+                        self.needsArtworkReload = true
+                    }
+                    return
+                }
                 let wasPlaceholder = !self.hasLoadedRealImage
                 self.hasLoadedRealImage = true
+                self.needsArtworkReload = false
                 if loaded !== self.artworkView.image {
                     if UIAccessibility.isReduceMotionEnabled {
                         self.artworkView.image = loaded
@@ -1084,6 +1116,24 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                     forceExtract: false
                 )
             }
+        )
+    }
+
+    func reloadArtworkIfNeeded() {
+        guard needsArtworkReload,
+              !hasLoadedRealImage,
+              let cfg = lastHeroConfig,
+              currentVideoId == cfg.video.id
+        else {
+            return
+        }
+        configure(
+            video: cfg.video,
+            override: cfg.override,
+            headers: cfg.headers,
+            tmdbApiKey: cfg.tmdbApiKey,
+            isPrivate: cfg.isPrivate,
+            preferPortrait: cfg.explicitPreferPortrait
         )
     }
 
@@ -2367,13 +2417,25 @@ public final class HomeViewController: UIViewController,
     private var studioLogoPrewarmTask: Task<Void, Never>?
     private var hasScheduledStudioLogoPrewarm = false
     private var enrichedHeroVideoKeys = Set<String>()
-    private lazy var heroEnrichmentSession: URLSession = {
+    private var heroEnrichmentSession: URLSession = HomeViewController.makeHeroEnrichmentSession()
+
+    private static func makeHeroEnrichmentSession() -> URLSession {
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 6
-        cfg.timeoutIntervalForResource = 10
+        cfg.timeoutIntervalForRequest = 5
+        cfg.timeoutIntervalForResource = 8
         cfg.urlCache = nil
         return URLSession(configuration: cfg)
-    }()
+    }
+
+    private func rotateHeroEnrichmentSession() {
+        let previous = heroEnrichmentSession
+        heroEnrichmentSession = Self.makeHeroEnrichmentSession()
+        previous.invalidateAndCancel()
+    }
+
+    public var heroEnrichmentSessionIdentityForTesting: ObjectIdentifier {
+        ObjectIdentifier(heroEnrichmentSession)
+    }
 
     public init(store: AppStateStore = .shared) {
         self.store = store
@@ -3246,8 +3308,26 @@ public final class HomeViewController: UIViewController,
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self = self else { return }
-                    if (try? await self.store.switchDepot(depot, for: sub)) != nil {
+                    self.loadTask?.cancel()
+                    self.heroEnrichmentTask?.cancel()
+                    self.store.cmsClient.abortInFlightScriptHosts(resetRuntimePools: false)
+                    let storeRef = self.store
+                    do {
+                        _ = try await marcoWithHardTimeout(
+                            seconds: 6.5,
+                            timeoutError: MarcoError.networkFailure("子仓库切换超时（6.5s），请稍后重试或切换网络。")
+                        ) {
+                            try await storeRef.switchDepot(depot, for: sub)
+                        }
                         self.loadInitialData()
+                    } catch {
+                        let alert = UIAlertController(
+                            title: "切换子仓库失败",
+                            message: error.localizedDescription,
+                            preferredStyle: .alert
+                        )
+                        alert.addAction(UIAlertAction(title: "好的", style: .default))
+                        MarcoModalPresenter.topPresenter(from: self).present(alert, animated: true)
                     }
                 }
             }
@@ -4498,6 +4578,34 @@ public final class HomeViewController: UIViewController,
         nc.addObserver(self, selector: #selector(handleStoreChanged), name: .marcoStateDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleSiteChanged), name: .marcoSiteDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStoreChanged), name: .marcoPrivacyDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleNetworkEnvironmentDidChange), name: .marcoNetworkEnvironmentDidChange, object: nil)
+    }
+
+    @objc private func handleNetworkEnvironmentDidChange() {
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            self.rotateHeroEnrichmentSession()
+            self.reloadVisibleArtworkIfNeeded()
+            if self.viewIfLoaded?.window != nil,
+               case .failed = self.catalogLoadState,
+               !self.isHomeFetchInFlight
+            {
+                self.loadInitialData()
+            }
+        }
+    }
+
+    private func reloadVisibleArtworkIfNeeded() {
+        guard let cv = collectionView else { return }
+        for cell in cv.visibleCells {
+            if let posterCell = cell as? PosterCardCell {
+                posterCell.reloadArtworkIfNeeded()
+            } else if let landscapeCell = cell as? LandscapeCardCell {
+                landscapeCell.reloadArtworkIfNeeded()
+            } else if let heroCell = cell as? HomeHeroSlideCell {
+                heroCell.reloadArtworkIfNeeded()
+            }
+        }
     }
 
     private func syncTmdbConfigurationChangesIfNeeded() {
@@ -4580,7 +4688,11 @@ public final class HomeViewController: UIViewController,
             needsStateRefreshWhenVisible = true
             return
         }
+        loadTask?.cancel()
         heroEnrichmentTask?.cancel()
+        if !store.isSimulatorDemoMode {
+            store.cmsClient.abortInFlightScriptHosts(resetRuntimePools: false)
+        }
         updateFloatingHeaderControls()
         let nextSiteKey = store.activeSite?.key
         if let nextSiteKey = nextSiteKey {
@@ -4712,15 +4824,17 @@ public final class HomeViewController: UIViewController,
     private nonisolated static func probeFallbackSites(
         candidates: [CmsSite],
         cmsClient: CmsClient,
-        storage: IOSStorageManager
+        storage: IOSStorageManager,
+        timeoutSeconds: Double = 3.0
     ) async -> FallbackProbeWinner? {
         guard !candidates.isEmpty else { return nil }
+        let boundedTimeout = max(0.8, timeoutSeconds)
         return await withTaskGroup(of: FallbackProbeWinner?.self) { group in
             for candidate in candidates {
                 group.addTask {
                     let probeStart = CFAbsoluteTimeGetCurrent()
                     do {
-                        let probePayload = try await Self.runWithUiTimeout(seconds: 6.0) {
+                        let probePayload = try await Self.runWithUiTimeout(seconds: boundedTimeout) {
                             try await cmsClient.fetchHome(site: candidate, storage: storage)
                         }
                         let probeVideos = Self.deduplicateVideos(probePayload.listing.videos)
@@ -4849,12 +4963,14 @@ public final class HomeViewController: UIViewController,
                 }
             }
 
+            let hardCeilingSeconds: Double = 6.0
             let startedAt = CFAbsoluteTimeGetCurrent()
+            let primaryBudgetSeconds: Double = (allowFallbackProbe && !fallbackCandidates.isEmpty) ? 3.5 : hardCeilingSeconds
             var emptyPayload: SiteHomePayload?
             var failureMessage: String?
 
             do {
-                let payload = try await Self.runWithUiTimeout(seconds: 8.0) {
+                let payload = try await Self.runWithUiTimeout(seconds: primaryBudgetSeconds) {
                     try await cmsClient.fetchHome(site: site, storage: storage)
                 }
                 let elapsedMs = max(1.0, (CFAbsoluteTimeGetCurrent() - startedAt) * 1000.0)
@@ -4890,11 +5006,13 @@ public final class HomeViewController: UIViewController,
                 return
             }
 
-            if allowFallbackProbe && !fallbackCandidates.isEmpty {
+            let remainingSeconds = hardCeilingSeconds - (CFAbsoluteTimeGetCurrent() - startedAt)
+            if allowFallbackProbe && !fallbackCandidates.isEmpty && remainingSeconds >= 1.0 {
                 if let winner = await Self.probeFallbackSites(
                     candidates: fallbackCandidates,
                     cmsClient: cmsClient,
-                    storage: storage
+                    storage: storage,
+                    timeoutSeconds: min(remainingSeconds, 2.5)
                 ) {
                     guard !Task.isCancelled, self.loadGeneration == generation else { return }
                     self.store.selectSite(winner.site, postStateNotification: false)
@@ -4976,7 +5094,7 @@ public final class HomeViewController: UIViewController,
                 }
             }
             do {
-                let listing = try await Self.runWithUiTimeout(seconds: 8.0) {
+                let listing = try await Self.runWithUiTimeout(seconds: 6.0) {
                     try await cmsClient.fetchCategory(
                         site: site,
                         categoryId: targetCat,

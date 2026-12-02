@@ -38,6 +38,16 @@ extension URLSession {
     /// iOS 14.0+ & macOS 13.0+ async/await replacement for URLSession async request tasks.
     /// Propagates structured Swift Task cancellation directly to the underlying `URLSessionDataTask`.
     public func marcoData(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try await marcoData(for: request, onTaskCreated: nil)
+    }
+
+    /// iOS 14.0+ & macOS 13.0+ async/await replacement exposing the underlying `URLSessionDataTask`
+    /// upon creation so callers (e.g. `PosterImageLoader.cancelWaiter`) can synchronously cancel
+    /// stalled tasks the instant all waiters depart.
+    public func marcoData(
+        for request: URLRequest,
+        onTaskCreated: (@Sendable (URLSessionDataTask) -> Void)?
+    ) async throws -> (Data, URLResponse) {
         try Task.checkCancellation()
         let box = MarcoDataTaskCancellationBox()
         return try await withTaskCancellationHandler {
@@ -62,6 +72,7 @@ extension URLSession {
                     }
                     continuation.resume(returning: (data ?? Data(), response))
                 }
+                onTaskCreated?(dataTask)
                 box.attachAndResume(dataTask)
             }
         } onCancel: {
@@ -91,6 +102,111 @@ public final class MarcoOnceFlag: @unchecked Sendable {
         claimed = true
         return true
     }
+}
+
+/// Thread-safe one-shot race gate used by `marcoWithHardTimeout` so an expired deadline
+/// resumes the caller immediately without waiting for hung CFNetwork / socket / script tasks.
+public final class MarcoTimeoutRaceGate<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+    private var pendingResult: Result<T, Error>?
+    private var resolved = false
+
+    public init() {}
+
+    public func install(_ continuation: CheckedContinuation<T, Error>) {
+        let immediate: Result<T, Error>?
+        lock.lock()
+        if let pending = pendingResult {
+            pendingResult = nil
+            resolved = true
+            immediate = pending
+        } else {
+            self.continuation = continuation
+            immediate = nil
+        }
+        lock.unlock()
+
+        if let immediate = immediate {
+            continuation.resume(with: immediate)
+        }
+    }
+
+    public func complete(_ result: Result<T, Error>) {
+        let target: CheckedContinuation<T, Error>?
+        lock.lock()
+        if resolved || pendingResult != nil {
+            lock.unlock()
+            return
+        }
+        if let cont = continuation {
+            continuation = nil
+            resolved = true
+            target = cont
+        } else {
+            pendingResult = result
+            target = nil
+        }
+        lock.unlock()
+
+        target?.resume(with: result)
+    }
+}
+
+/// Unstructured hard-timeout race gate: when `seconds` elapses, immediately throws
+/// `timeoutError()` and cancels `operation` asynchronously without waiting for stalled
+/// child tasks (unlike structured `withThrowingTaskGroup`, which blocks until all children exit).
+public func marcoWithHardTimeout<T: Sendable>(
+    seconds: TimeInterval,
+    timeoutError: @escaping @Sendable () -> Error,
+    operation: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    try Task.checkCancellation()
+    let clampedSeconds = max(0.05, seconds)
+    let nanos = UInt64(clampedSeconds * 1_000_000_000)
+    let gate = MarcoTimeoutRaceGate<T>()
+
+    let workTask = Task<Void, Never> {
+        do {
+            let value = try await operation()
+            gate.complete(.success(value))
+        } catch {
+            gate.complete(.failure(error))
+        }
+    }
+    let timerTask = Task<Void, Never> {
+        try? await Task.sleep(nanoseconds: nanos)
+        if !Task.isCancelled {
+            workTask.cancel()
+            gate.complete(.failure(timeoutError()))
+        }
+    }
+
+    defer {
+        timerTask.cancel()
+    }
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+            gate.install(continuation)
+        }
+    } onCancel: {
+        workTask.cancel()
+        timerTask.cancel()
+        gate.complete(.failure(CancellationError()))
+    }
+}
+
+/// Convenience overload of `marcoWithHardTimeout` accepting a pre-constructed `Error` value directly.
+public func marcoWithHardTimeout<T: Sendable>(
+    seconds: TimeInterval,
+    timeoutError: Error,
+    operation: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    try await marcoWithHardTimeout(
+        seconds: seconds,
+        timeoutError: { timeoutError },
+        operation: operation
+    )
 }
 
 /// Compile-time native runtime capabilities for Marco Movie iOS builds.

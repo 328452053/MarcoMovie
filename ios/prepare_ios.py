@@ -800,6 +800,33 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
         "    };\n"
         "    Object.defineProperty(globalThis, 'fetch', { configurable: true, writable: true, value: __iosWrappedWorkerFetch });\n"
         "  }\n"
+        "  const __iosDestroyWorkerNetworkPools = () => {\n"
+        "    try { require('node:http').globalAgent?.destroy?.(); } catch (_) {}\n"
+        "    try { require('node:https').globalAgent?.destroy?.(); } catch (_) {}\n"
+        "    try {\n"
+        "      const sym = Symbol.for('undici.globalDispatcher.1');\n"
+        "      const prev = globalThis[sym];\n"
+        "      if (prev) {\n"
+        "        try { if (typeof prev.destroy === 'function') prev.destroy(); else if (typeof prev.close === 'function') prev.close(); } catch (_) {}\n"
+        "        try { delete globalThis[sym]; } catch (_) {}\n"
+        "      }\n"
+        "    } catch (_) {}\n"
+        "    try {\n"
+        "      const u = require('undici');\n"
+        "      const d = u?.getGlobalDispatcher?.();\n"
+        "      if (d) { try { d.destroy?.() ?? d.close?.(); } catch (_) {} }\n"
+        "      if (typeof u?.Agent === 'function' && typeof u?.setGlobalDispatcher === 'function') {\n"
+        "        u.setGlobalDispatcher(new u.Agent());\n"
+        "      }\n"
+        "    } catch (_) {}\n"
+        "  };\n"
+        "  if (parentPort && typeof parentPort.on === 'function') {\n"
+        "    parentPort.on('message', (msg) => {\n"
+        "      if (msg && msg.type === 'marco_reset_network') {\n"
+        "        __iosDestroyWorkerNetworkPools();\n"
+        "      }\n"
+        "    });\n"
+        "  }\n"
         "  // A separate Node isolate gives each subscription its own globals and module cache."
     )
     text = _patch_replace_once(text, worker_anchor, worker_replacement, "host.cjs worker fetch interceptor")
@@ -958,6 +985,27 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
     }
   }
 
+  function destroyMainThreadNetworkPools() {
+    try { http.globalAgent?.destroy?.(); } catch (_) {}
+    try { require('node:https').globalAgent?.destroy?.(); } catch (_) {}
+    try {
+      const sym = Symbol.for('undici.globalDispatcher.1');
+      const prev = globalThis[sym];
+      if (prev) {
+        try { if (typeof prev.destroy === 'function') prev.destroy(); else if (typeof prev.close === 'function') prev.close(); } catch (_) {}
+        try { delete globalThis[sym]; } catch (_) {}
+      }
+    } catch (_) {}
+    try {
+      const u = require('undici');
+      const d = u?.getGlobalDispatcher?.();
+      if (d) { try { d.destroy?.() ?? d.close?.(); } catch (_) {} }
+      if (typeof u?.Agent === 'function' && typeof u?.setGlobalDispatcher === 'function') {
+        u.setGlobalDispatcher(new u.Agent());
+      }
+    } catch (_) {}
+  }
+
   function readJsonRequestBody(req, maxBytes = 1024 * 1024) {
     return new Promise((resolve, reject) => {
       const chunks = [];
@@ -995,10 +1043,24 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
   }"""
     text = _patch_replace_once(text, sync_pan_anchor, sync_pan_replacement, "host.cjs syncPanConfigToState 11-drive")
 
-    # 5. Main thread: add POST /<secret>/_reload_config route
+    # 5. Main thread: add POST /<secret>/_reload_config & POST /<secret>/_reset_network routes
     reload_anchor = "      if (route === '_port-bootstrap' && req.method === 'POST') return portBootstrap(req, res);"
     reload_replacement = (
         "      if (route === '_port-bootstrap' && req.method === 'POST') return portBootstrap(req, res);\n"
+        "      if (route === '_reset_network' && req.method === 'POST') {\n"
+        "        req.resume();\n"
+        "        destroyMainThreadNetworkPools();\n"
+        "        let notifiedWorkers = 0;\n"
+        "        for (const inst of runtimes.values()) {\n"
+        "          try {\n"
+        "            if (inst.worker && typeof inst.worker.postMessage === 'function') {\n"
+        "              inst.worker.postMessage({ type: 'marco_reset_network' });\n"
+        "              notifiedWorkers++;\n"
+        "            }\n"
+        "          } catch (_) {}\n"
+        "        }\n"
+        "        return respond(res, 200, { resetNetwork: true, workers: notifiedWorkers });\n"
+        "      }\n"
         "      if (route === '_reload_config' && req.method === 'POST') {\n"
         "        req.resume();\n"
         "        let reloaded = 0;\n"

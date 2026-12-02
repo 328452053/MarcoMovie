@@ -11,6 +11,11 @@ import Security
 public final class DohResolver: @unchecked Sendable {
     public typealias SystemLookupHandler = @Sendable (_ host: String) async throws -> [String]
     public typealias DohQueryHandler = @Sendable (_ endpointUrl: URL, _ bootstrapIp: String) async throws -> Data
+    public typealias DirectIpFetchHandler = @Sendable (
+        _ request: URLRequest,
+        _ ips: [String],
+        _ timeoutSeconds: TimeInterval
+    ) async throws -> (Data, HTTPURLResponse)
 
     public struct DohProvider: Hashable, Sendable {
         public let endpoint: String
@@ -37,16 +42,20 @@ public final class DohResolver: @unchecked Sendable {
     /// Per-IP connection/read timeout cap during Happy-Eyeballs fallback.
     public static let happyEyeballsPerIpCapSeconds: TimeInterval = 3.5
 
-    /// Constructs an HTTPS IP-literal DoH endpoint URL cleanly via `URLComponents`.
-    public static func makeIpDohEndpointUrl(bootstrapIp: String, path: String) -> String {
+    /// Constructs an IP-literal DoH / HTTP-DNS endpoint URL cleanly via `URLComponents`.
+    public static func makeIpDohEndpointUrl(
+        bootstrapIp: String,
+        path: String,
+        scheme: String = "https"
+    ) -> String {
         var components = URLComponents()
-        components.scheme = "https"
+        components.scheme = scheme
         components.host = bootstrapIp
         components.path = path.hasPrefix("/") ? path : "/\(path)"
         return components.url?.absoluteString ?? ""
     }
 
-    /// Domestic fast DoH tier (Alibaba Public DNS IP/domain + Tencent DNSPod Public DNS IP).
+    /// Domestic fast DoH & public HTTP-DNS tier (Alibaba 223.5.5.5 + Tencent DNSPod 1.12.12.12 / 119.29.29.29).
     public static let domesticProviders: [DohProvider] = [
         DohProvider(
             endpoint: makeIpDohEndpointUrl(bootstrapIp: "223.5.5.5", path: "/resolve"),
@@ -66,6 +75,11 @@ public final class DohResolver: @unchecked Sendable {
         DohProvider(
             endpoint: makeIpDohEndpointUrl(bootstrapIp: "1.12.12.12", path: "/dns-query"),
             bootstrapIp: "1.12.12.12",
+            isDomestic: true
+        ),
+        DohProvider(
+            endpoint: makeIpDohEndpointUrl(bootstrapIp: "119.29.29.29", path: "/d", scheme: "http"),
+            bootstrapIp: "119.29.29.29",
             isDomestic: true
         ),
     ]
@@ -104,6 +118,7 @@ public final class DohResolver: @unchecked Sendable {
 
     private let systemLookup: SystemLookupHandler
     private let dohQuery: DohQueryHandler?
+    private let directIpFetch: DirectIpFetchHandler?
     private let providers: [DohProvider]
     private let lookupTimeoutSeconds: TimeInterval
     private let queryTimeoutSeconds: TimeInterval
@@ -119,6 +134,7 @@ public final class DohResolver: @unchecked Sendable {
     public init(
         systemLookup: SystemLookupHandler? = nil,
         dohQuery: DohQueryHandler? = nil,
+        directIpFetch: DirectIpFetchHandler? = nil,
         providers: [DohProvider] = DohResolver.defaultProviders,
         lookupTimeoutSeconds: TimeInterval = 2.0,
         queryTimeoutSeconds: TimeInterval = 3.0,
@@ -128,6 +144,7 @@ public final class DohResolver: @unchecked Sendable {
             try await Self.performSystemGetAddrInfo(host: host, timeoutSeconds: lookupTimeoutSeconds)
         }
         self.dohQuery = dohQuery
+        self.directIpFetch = directIpFetch
         self.providers = providers
         self.lookupTimeoutSeconds = max(0.2, lookupTimeoutSeconds)
         self.queryTimeoutSeconds = max(0.2, queryTimeoutSeconds)
@@ -139,6 +156,15 @@ public final class DohResolver: @unchecked Sendable {
         cache.removeAll()
         cacheOrder.removeAll()
         cacheLock.unlock()
+
+        inFlightLock.lock()
+        let staleTasks = inFlightLookups.values.map(\.task)
+        inFlightLookups.removeAll()
+        inFlightLock.unlock()
+
+        for task in staleTasks {
+            task.cancel()
+        }
     }
 
     // MARK: - Resolution Entrypoint
@@ -306,6 +332,36 @@ public final class DohResolver: @unchecked Sendable {
         if Task.isCancelled { return nil }
         guard let baseEndpoint = URL(string: provider.endpoint) else { return nil }
 
+        // Tencent DNSPod public HTTP-DNS (`119.29.29.29/d?dn=<host>&ttl=1`) plaintext fast path
+        if baseEndpoint.path == "/d" {
+            guard let dnspodUrl = Self.buildDnspodHttpDnsQueryUrl(base: baseEndpoint, name: normalized),
+                  let raw = try? await self.executeDohQuery(
+                      url: dnspodUrl,
+                      bootstrapIp: provider.bootstrapIp,
+                      timeoutSeconds: timeoutSeconds
+                  ),
+                  !Task.isCancelled
+            else {
+                return nil
+            }
+            let parsed = Self.parseDnspodHttpDnsResponse(raw, queriedName: normalized)
+            guard !parsed.isEmpty else { return nil }
+            var resolvedIps: [String] = []
+            var seen = Set<String>()
+            var minTtl = Self.maxTtlSeconds
+            for item in parsed {
+                if seen.insert(item.ip).inserted {
+                    resolvedIps.append(item.ip)
+                }
+                let clamped = min(max(0, item.ttl), Self.maxTtlSeconds)
+                if clamped < minTtl {
+                    minTtl = clamped
+                }
+            }
+            guard !resolvedIps.isEmpty else { return nil }
+            return DohQueryOutcome(ips: resolvedIps, minTtl: minTtl, sawRecord: true)
+        }
+
         let queryA = Self.buildDohQueryUrl(base: baseEndpoint, name: normalized, recordType: "A")
         let queryAAAA = Self.buildDohQueryUrl(base: baseEndpoint, name: normalized, recordType: "AAAA")
 
@@ -421,6 +477,10 @@ public final class DohResolver: @unchecked Sendable {
             throw MarcoError.networkFailure("DoH 未解析出可用的目标 IP 地址")
         }
 
+        if let customDirectFetch = directIpFetch {
+            return try await customDirectFetch(request, candidates, timeoutSeconds)
+        }
+
         let wireRequest = Self.buildHttp11RequestData(request: request, url: url, host: host, isHttps: isHttps, port: Int(portNumber))
         let isHead = (request.httpMethod ?? "GET").uppercased() == "HEAD"
         let perAttemptTimeout = min(max(0.5, timeoutSeconds), Self.happyEyeballsPerIpCapSeconds)
@@ -522,6 +582,75 @@ public final class DohResolver: @unchecked Sendable {
         let stripped = stripHostBrackets(text)
         var addr = in6_addr()
         return stripped.withCString { inet_pton(AF_INET6, $0, &addr) == 1 }
+    }
+
+    /// Returns `true` if `ip` is an RFC 2544 `198.18.0.0/15` Fake-IP address
+    /// (commonly allocated by Clash / Shadowrocket / Surge TUN engines) or its IPv4-mapped IPv6 form.
+    public static func isFakeIp(_ ip: String) -> Bool {
+        let clean = stripHostBrackets(ip.trimmingCharacters(in: .whitespacesAndNewlines))
+        var v4 = in_addr()
+        if clean.withCString({ inet_pton(AF_INET, $0, &v4) == 1 }) {
+            let hostOrder = UInt32(bigEndian: v4.s_addr)
+            let b0 = UInt8((hostOrder >> 24) & 0xFF)
+            let b1 = UInt8((hostOrder >> 16) & 0xFF)
+            return b0 == 198 && (b1 == 18 || b1 == 19)
+        }
+        var v6 = in6_addr()
+        if clean.withCString({ inet_pton(AF_INET6, $0, &v6) == 1 }) {
+            let bytes = withUnsafeBytes(of: &v6) { Array($0) }
+            if bytes.count == 16,
+               bytes[0..<10].allSatisfy({ $0 == 0 }),
+               bytes[10] == 0xFF, bytes[11] == 0xFF
+            {
+                return bytes[12] == 198 && (bytes[13] == 18 || bytes[13] == 19)
+            }
+        }
+        return false
+    }
+
+    internal static func buildDnspodHttpDnsQueryUrl(base: URL, name: String) -> URL? {
+        guard var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+        var items = comps.queryItems ?? []
+        items.append(URLQueryItem(name: "dn", value: name))
+        items.append(URLQueryItem(name: "ttl", value: "1"))
+        comps.queryItems = items
+        return comps.url
+    }
+
+    /// Parses Tencent DNSPod public HTTP-DNS (`119.29.29.29/d?dn=<host>&ttl=1`) plaintext answers
+    /// such as `1.2.3.4;5.6.7.8,600`, strictly rejecting bogon / Fake-IP / poisoned results.
+    internal static func parseDnspodHttpDnsResponse(
+        _ data: Data,
+        queriedName: String
+    ) -> [(ip: String, ttl: TimeInterval)] {
+        let raw = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return [] }
+        let ttlSplit = raw.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false)
+        let ipListPart = String(ttlSplit[0]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let ttlSeconds: TimeInterval
+        if ttlSplit.count > 1,
+           let parsedTtl = TimeInterval(String(ttlSplit[1]).trimmingCharacters(in: .whitespacesAndNewlines)),
+           parsedTtl >= 0
+        {
+            ttlSeconds = parsedTtl
+        } else {
+            ttlSeconds = 60
+        }
+        let normalizedQuery = normalizeDnsName(queriedName)
+        var out: [(ip: String, ttl: TimeInterval)] = []
+        var seen = Set<String>()
+        for rawIp in ipListPart.split(separator: ";") {
+            let ip = String(rawIp).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !ip.isEmpty,
+                  isIpLiteral(ip),
+                  !isPoisonedIp(ip, forHost: normalizedQuery),
+                  seen.insert(ip).inserted
+            else {
+                continue
+            }
+            out.append((ip: ip, ttl: ttlSeconds))
+        }
+        return out
     }
 
     /// Rejects bogon, private/RFC1918, link-local, CGNAT, multicast, reserved, and known GFW

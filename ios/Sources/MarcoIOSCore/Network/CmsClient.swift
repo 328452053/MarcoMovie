@@ -240,7 +240,14 @@ public final class CmsClient: @unchecked Sendable {
 
     public let latencyTracker: SiteLatencyTracker
 
-    private let session: URLSession
+    private let sessionLock = NSLock()
+    private let customSessionInjected: Bool
+    private var sessionStorage: URLSession
+    private var session: URLSession {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        return sessionStorage
+    }
     private let timeoutSeconds: TimeInterval
     private let resilientClient: ResilientHttpClient
     private let cloudShareClient: CloudShareClient
@@ -271,6 +278,16 @@ public final class CmsClient: @unchecked Sendable {
     private let pythonHost: PythonSourceHost
     private let catpawHost: CatpawSourceHost
     private let gatewayClient: SpiderGatewayClient
+    private let networkCoordinator: NetworkPathTransitionCoordinator
+    private var networkTransitionToken: UUID?
+
+    private static func makeEphemeralSession(timeoutSeconds: TimeInterval) -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeoutSeconds
+        config.timeoutIntervalForResource = timeoutSeconds * 2
+        config.httpShouldSetCookies = false
+        return URLSession(configuration: config)
+    }
 
     public init(
         timeoutSeconds: TimeInterval = 8.0,
@@ -279,25 +296,26 @@ public final class CmsClient: @unchecked Sendable {
         catpawHost: CatpawSourceHost = .shared,
         gatewayClient: SpiderGatewayClient? = nil,
         cloudShareClient: CloudShareClient? = nil,
-        latencyTracker: SiteLatencyTracker = .shared
+        latencyTracker: SiteLatencyTracker = .shared,
+        networkCoordinator: NetworkPathTransitionCoordinator = .shared
     ) {
         self.latencyTracker = latencyTracker
         self.timeoutSeconds = timeoutSeconds
+        self.networkCoordinator = networkCoordinator
         let effectiveSession: URLSession
         if let session = session {
             effectiveSession = session
+            self.customSessionInjected = ResilientHttpClient.hasCustomUrlProtocol(session) || session.delegate != nil
         } else {
-            let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForRequest = timeoutSeconds
-            config.timeoutIntervalForResource = timeoutSeconds * 2
-            config.httpShouldSetCookies = false
-            effectiveSession = URLSession(configuration: config)
+            effectiveSession = Self.makeEphemeralSession(timeoutSeconds: timeoutSeconds)
+            self.customSessionInjected = false
         }
-        self.session = effectiveSession
+        self.sessionStorage = effectiveSession
         let resilient = ResilientHttpClient(
-            session: effectiveSession,
+            session: session,
             requestTimeout: timeoutSeconds,
-            resourceTimeout: timeoutSeconds * 2
+            resourceTimeout: timeoutSeconds * 2,
+            networkCoordinator: networkCoordinator
         )
         self.resilientClient = resilient
         let shareClient = cloudShareClient ?? CloudShareClient(httpClient: resilient)
@@ -311,11 +329,91 @@ public final class CmsClient: @unchecked Sendable {
         self.htmlFallbackSource = MacCmsHtmlFallbackSource(httpClient: resilient)
         self.pythonHost = pythonHost
         self.catpawHost = catpawHost
-        self.gatewayClient = gatewayClient ?? SpiderGatewayClient(session: effectiveSession)
+        self.gatewayClient = gatewayClient ?? SpiderGatewayClient(session: session)
+
+        self.networkTransitionToken = networkCoordinator.registerTransitionHandler { [weak self] _ in
+            self?.resetNetworkConnectionsAndPools(drainScriptHosts: true)
+        }
     }
 
     deinit {
+        if let token = networkTransitionToken {
+            networkCoordinator.unregisterTransitionHandler(token)
+        }
+        if !customSessionInjected {
+            sessionLock.lock()
+            let owned = sessionStorage
+            sessionLock.unlock()
+            owned.invalidateAndCancel()
+        }
         revokeAllBlurayIsoLeases()
+    }
+
+    public var sessionIdentityForTesting: ObjectIdentifier {
+        ObjectIdentifier(session)
+    }
+
+    public var resilientClientGenerationForTesting: UInt64 {
+        resilientClient.currentSessionGeneration
+    }
+
+    /// Immediately rotates internal `URLSession` pools (`CmsClient`, `ResilientHttpClient`,
+    /// `SpiderGatewayClient`) and drains active JS/DRPY/CatPaw/Python runtime pools in <10ms.
+    public func resetNetworkConnectionsAndPools(drainScriptHosts: Bool = true) {
+        resilientClient.rotateSessionsOnNetworkTransition()
+        gatewayClient.rotateNetworkSession()
+
+        if !customSessionInjected {
+            sessionLock.lock()
+            let oldSession = sessionStorage
+            sessionStorage = Self.makeEphemeralSession(timeoutSeconds: timeoutSeconds)
+            sessionLock.unlock()
+            oldSession.invalidateAndCancel()
+        }
+
+        if drainScriptHosts {
+            abortInFlightScriptHosts(resetRuntimePools: true)
+        }
+    }
+
+    /// Immediately aborts active QuickJS / DRPY hosts & in-flight script host tasks
+    /// without blocking the caller, optionally resetting CatPaw & Python runtime pools.
+    public func abortInFlightScriptHosts(resetRuntimePools: Bool = false) {
+        jsHostLock.lock()
+        let jsHosts = Array(jsHostsBySiteKey.values)
+        let drpyHosts = Array(drpyHostsBySiteKey.values)
+        let inFlightTasks = inFlightScriptHostTasks.values.map(\.task)
+        jsHostsBySiteKey.removeAll()
+        drpyHostsBySiteKey.removeAll()
+        inFlightScriptHostTasks.removeAll()
+        pythonSourceBySiteKey.removeAll()
+        jsHostLock.unlock()
+
+        for task in inFlightTasks {
+            task.cancel()
+        }
+        for host in jsHosts {
+            host.signalImmediateAbort()
+        }
+        for host in drpyHosts {
+            host.signalImmediateAbort()
+        }
+        DispatchQueue.global(qos: .utility).async {
+            for host in jsHosts {
+                host.close()
+            }
+            for host in drpyHosts {
+                host.close()
+            }
+        }
+        if resetRuntimePools {
+            let activeCatpawHost = self.catpawHost
+            let activePythonHost = self.pythonHost
+            Task.detached(priority: .userInitiated) {
+                await activeCatpawHost.resetNetworkPools()
+                await activePythonHost.resetNetworkPools()
+            }
+        }
     }
 
     /// Registers or clears the thread-safe headless web sniffer callback invoked for
@@ -722,6 +820,212 @@ public final class CmsClient: @unchecked Sendable {
         throw lastError ?? MarcoError.networkFailure("无法读取配置地址")
     }
 
+    /// Returns `true` when `rawUrl` targets GitHub raw / gist / repo endpoints that frequently
+    /// stall or fail on mainland networks after VPN shutoff.
+    public static func isGitHubConfigUrl(_ rawUrl: String) -> Bool {
+        guard let url = URL(string: rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let host = url.host?.lowercased()
+        else {
+            return false
+        }
+        return host == "raw.githubusercontent.com"
+            || host == "gist.githubusercontent.com"
+            || host == "github.com"
+    }
+
+    /// Builds ordered domestic high-speed mirror URLs for a GitHub config endpoint using
+    /// `URLComponents` (preserves original URL separately as config `origin`).
+    public static func buildGitHubMirrorUrls(for rawUrl: String) -> [String] {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let host = url.host?.lowercased()
+        else {
+            return []
+        }
+
+        func buildMirrorUrl(mirrorHost: String, path: String) -> String? {
+            var comps = URLComponents()
+            comps.scheme = "https"
+            comps.host = mirrorHost
+            comps.path = path.hasPrefix("/") ? path : "/\(path)"
+            return comps.url?.absoluteString
+        }
+
+        var mirrors: [String] = []
+        var seen = Set<String>([trimmed])
+        func appendUnique(_ candidate: String?) {
+            guard let candidate = candidate, !candidate.isEmpty, seen.insert(candidate).inserted else { return }
+            mirrors.append(candidate)
+        }
+
+        let segs = url.path.split(separator: "/").map(String.init)
+        var rawEquivUrl = trimmed
+        if host == "raw.githubusercontent.com", segs.count >= 4 {
+            let owner = segs[0]
+            let repo = segs[1]
+            let ref = segs[2]
+            let rest = segs.dropFirst(3).joined(separator: "/")
+            let jsdPath = "/gh/\(owner)/\(repo)@\(ref)/\(rest)"
+            appendUnique(buildMirrorUrl(mirrorHost: "cdn.jsdelivr.net", path: jsdPath))
+            appendUnique(buildMirrorUrl(mirrorHost: "fastly.jsdelivr.net", path: jsdPath))
+        } else if host == "github.com",
+                  segs.count >= 5,
+                  (segs[2] == "raw" || segs[2] == "blob")
+        {
+            let owner = segs[0]
+            let repo = segs[1]
+            let ref = segs[3]
+            let rest = segs.dropFirst(4).joined(separator: "/")
+            let jsdPath = "/gh/\(owner)/\(repo)@\(ref)/\(rest)"
+            appendUnique(buildMirrorUrl(mirrorHost: "cdn.jsdelivr.net", path: jsdPath))
+            appendUnique(buildMirrorUrl(mirrorHost: "fastly.jsdelivr.net", path: jsdPath))
+            if let canonicalRaw = buildMirrorUrl(
+                mirrorHost: "raw.githubusercontent.com",
+                path: "/\(owner)/\(repo)/\(ref)/\(rest)"
+            ) {
+                rawEquivUrl = canonicalRaw
+                appendUnique(canonicalRaw)
+            }
+        }
+
+        if host == "raw.githubusercontent.com"
+            || host == "gist.githubusercontent.com"
+            || host == "github.com"
+        {
+            appendUnique(buildMirrorUrl(mirrorHost: "ghfast.top", path: "/\(rawEquivUrl)"))
+            appendUnique(buildMirrorUrl(mirrorHost: "gh-proxy.com", path: "/\(rawEquivUrl)"))
+        }
+
+        return mirrors
+    }
+
+    private final class FirstSuccessRaceState<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var remaining: Int
+        private var firstError: Error?
+        private var tasks: [Task<Void, Never>] = []
+        private var finished = false
+        private let gate = MarcoTimeoutRaceGate<T>()
+
+        init(totalCount: Int) {
+            self.remaining = max(0, totalCount)
+        }
+
+        func install(_ continuation: CheckedContinuation<T, Error>) {
+            gate.install(continuation)
+        }
+
+        func registerTasks(_ spawned: [Task<Void, Never>]) {
+            var shouldCancel = false
+            lock.lock()
+            tasks = spawned
+            shouldCancel = finished
+            lock.unlock()
+            if shouldCancel {
+                for task in spawned { task.cancel() }
+            }
+        }
+
+        func finishSuccess(_ value: T) {
+            let toCancel: [Task<Void, Never>]
+            lock.lock()
+            if finished {
+                lock.unlock()
+                return
+            }
+            finished = true
+            toCancel = tasks
+            tasks.removeAll()
+            lock.unlock()
+            for task in toCancel { task.cancel() }
+            gate.complete(.success(value))
+        }
+
+        func recordFailure(_ error: Error) {
+            var terminalError: Error?
+            lock.lock()
+            if finished {
+                lock.unlock()
+                return
+            }
+            if firstError == nil && !(error is CancellationError) {
+                firstError = error
+            }
+            remaining -= 1
+            if remaining <= 0 {
+                finished = true
+                terminalError = firstError ?? error
+                tasks.removeAll()
+            }
+            lock.unlock()
+            if let terminalError = terminalError {
+                gate.complete(.failure(terminalError))
+            }
+        }
+
+        func failImmediately(_ error: Error) {
+            let toCancel: [Task<Void, Never>]
+            lock.lock()
+            if finished {
+                lock.unlock()
+                return
+            }
+            finished = true
+            toCancel = tasks
+            tasks.removeAll()
+            lock.unlock()
+            for task in toCancel { task.cancel() }
+            gate.complete(.failure(error))
+        }
+    }
+
+    private static func raceFirstSuccess<T: Sendable>(
+        timeoutSeconds: TimeInterval,
+        timeoutMessage: String,
+        operations: [@Sendable () async throws -> T]
+    ) async throws -> T {
+        try Task.checkCancellation()
+        guard !operations.isEmpty else {
+            throw MarcoError.networkFailure("无法连接配置地址")
+        }
+        let state = FirstSuccessRaceState<T>(totalCount: operations.count)
+        let clampedSeconds = max(0.05, timeoutSeconds)
+        let nanos = UInt64(clampedSeconds * 1_000_000_000)
+
+        var spawned: [Task<Void, Never>] = []
+        spawned.reserveCapacity(operations.count + 1)
+        for op in operations {
+            let t = Task<Void, Never> {
+                do {
+                    let value = try await op()
+                    state.finishSuccess(value)
+                } catch {
+                    state.recordFailure(error)
+                }
+            }
+            spawned.append(t)
+        }
+        let timerTask = Task<Void, Never> {
+            try? await Task.sleep(nanoseconds: nanos)
+            if !Task.isCancelled {
+                state.failImmediately(MarcoError.networkFailure(timeoutMessage))
+            }
+        }
+        spawned.append(timerTask)
+        state.registerTasks(spawned)
+
+        defer {
+            timerTask.cancel()
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                state.install(continuation)
+            }
+        } onCancel: {
+            state.failImmediately(CancellationError())
+        }
+    }
+
     public func fetchConfig(
         from rawUrl: String,
         defaultGroup: String = "默认分组",
@@ -752,6 +1056,96 @@ public final class CmsClient: @unchecked Sendable {
             throw MarcoError.invalidFormat("请输入有效的 HTTP(S) 配置地址")
         }
 
+        // When VPN/proxy is inactive and a non-private config points at GitHub raw/gist/repo,
+        // race direct + domestic mirrors + direct-IP DoH concurrently so switching GitHub depots
+        // completes in milliseconds instead of stalling on blocked overseas routes.
+        if !isPrivate
+            && Self.isGitHubConfigUrl(normalized)
+            && !networkCoordinator.isVpnOrProxyActive
+        {
+            let effectiveTimeout = max(0.5, timeoutOverride ?? 3.5)
+            let mirrorUrls = Self.buildGitHubMirrorUrls(for: normalized)
+            var raceUrls: [String] = [normalized]
+            raceUrls.append(contentsOf: mirrorUrls.prefix(3))
+            var raceOps: [@Sendable () async throws -> FetchedConfigPair] = raceUrls.map { candidateUrl in
+                { [self] in
+                    try Task.checkCancellation()
+                    let (data, _) = try await self.fetchRawData(
+                        from: candidateUrl,
+                        headers: ["User-Agent": Self.tvBoxUserAgent],
+                        isPrivate: false,
+                        timeoutOverride: effectiveTimeout,
+                        storage: storage,
+                        retryUaFallback: false
+                    )
+                    let decoded = try ConfigDecoder.decodeConfigDocument(data)
+                    if Self.looksLikeHtmlLandingPage(decoded) {
+                        throw MarcoError.invalidFormat("服务器返回了网页而非 JSON 配置")
+                    }
+                    let config = try CmsParser.parseConfig(
+                        decoded,
+                        origin: normalized,
+                        defaultGroup: defaultGroup,
+                        isPrivate: false,
+                        subscriptionId: subscriptionId,
+                        defaultName: defaultName
+                    )
+                    return FetchedConfigPair(rawContent: decoded, config: config)
+                }
+            }
+
+            // Concurrent direct-IP DoH lane for real network sessions (never leaks in mock-protocol tests).
+            if !customSessionInjected,
+               let directUrl = URL(string: normalized),
+               let directHost = directUrl.host,
+               !directHost.isEmpty
+            {
+                raceOps.append {
+                    try Task.checkCancellation()
+                    let ips = await DohResolver.shared.resolveViaDohOnly(host: directHost)
+                    guard !ips.isEmpty else {
+                        throw MarcoError.networkFailure("DoH 未解析出 GitHub 地址")
+                    }
+                    var req = URLRequest(
+                        url: directUrl,
+                        cachePolicy: .reloadIgnoringLocalCacheData,
+                        timeoutInterval: effectiveTimeout
+                    )
+                    req.httpMethod = "GET"
+                    req.setValue(Self.tvBoxUserAgent, forHTTPHeaderField: "User-Agent")
+                    req.setValue("*/*", forHTTPHeaderField: "Accept")
+                    let (data, http) = try await DohResolver.shared.fetchOverResolvedIp(
+                        request: req,
+                        ips: ips,
+                        timeoutSeconds: effectiveTimeout
+                    )
+                    guard (200...299).contains(http.statusCode) else {
+                        throw MarcoError.networkFailure("服务器返回 HTTP \(http.statusCode)")
+                    }
+                    let decoded = try ConfigDecoder.decodeConfigDocument(data)
+                    if Self.looksLikeHtmlLandingPage(decoded) {
+                        throw MarcoError.invalidFormat("服务器返回了网页而非 JSON 配置")
+                    }
+                    let config = try CmsParser.parseConfig(
+                        decoded,
+                        origin: normalized,
+                        defaultGroup: defaultGroup,
+                        isPrivate: false,
+                        subscriptionId: subscriptionId,
+                        defaultName: defaultName
+                    )
+                    return FetchedConfigPair(rawContent: decoded, config: config)
+                }
+            }
+
+            let pair = try await Self.raceFirstSuccess(
+                timeoutSeconds: effectiveTimeout,
+                timeoutMessage: "GitHub 仓库配置读取超时（\(Int(effectiveTimeout.rounded()))s）",
+                operations: raceOps
+            )
+            return (pair.rawContent, pair.config)
+        }
+
         if concurrentUaRace {
             let raceUas = [
                 Self.tvBoxUserAgent,
@@ -759,59 +1153,37 @@ public final class CmsClient: @unchecked Sendable {
                 Self.fallbackOkHttpUserAgent,
                 Self.fallbackChromeUserAgent,
             ]
-            let effectiveTimeout = max(0.5, timeoutOverride ?? 6.0)
-            let pair = try await Self.withTimeout(
-                seconds: effectiveTimeout,
-                timeoutMessage: "仓库配置读取超时（\(Int(effectiveTimeout.rounded()))s）"
-            ) { [self] in
-                try await withThrowingTaskGroup(of: Result<FetchedConfigPair, Error>.self) { group in
-                    for ua in raceUas {
-                        group.addTask { [self] in
-                            try Task.checkCancellation()
-                            do {
-                                let (data, _) = try await self.fetchRawData(
-                                    from: normalized,
-                                    headers: ["User-Agent": ua],
-                                    isPrivate: isPrivate,
-                                    timeoutOverride: effectiveTimeout,
-                                    storage: storage
-                                )
-                                let decoded = try ConfigDecoder.decodeConfigDocument(data)
-                                if Self.looksLikeHtmlLandingPage(decoded) {
-                                    return .failure(MarcoError.invalidFormat("服务器返回了网页而非 JSON 配置"))
-                                }
-                                let config = try CmsParser.parseConfig(
-                                    decoded,
-                                    origin: normalized,
-                                    defaultGroup: defaultGroup,
-                                    isPrivate: isPrivate,
-                                    subscriptionId: subscriptionId,
-                                    defaultName: defaultName
-                                )
-                                return .success(FetchedConfigPair(rawContent: decoded, config: config))
-                            } catch is CancellationError {
-                                throw CancellationError()
-                            } catch {
-                                return .failure(error)
-                            }
-                        }
+            let effectiveTimeout = max(0.5, timeoutOverride ?? 3.5)
+            let uaOps: [@Sendable () async throws -> FetchedConfigPair] = raceUas.map { ua in
+                { [self] in
+                    try Task.checkCancellation()
+                    let (data, _) = try await self.fetchRawData(
+                        from: normalized,
+                        headers: ["User-Agent": ua],
+                        isPrivate: isPrivate,
+                        timeoutOverride: effectiveTimeout,
+                        storage: storage
+                    )
+                    let decoded = try ConfigDecoder.decodeConfigDocument(data)
+                    if Self.looksLikeHtmlLandingPage(decoded) {
+                        throw MarcoError.invalidFormat("服务器返回了网页而非 JSON 配置")
                     }
-
-                    var firstError: Error?
-                    for try await outcome in group {
-                        switch outcome {
-                        case .success(let winner):
-                            group.cancelAll()
-                            return winner
-                        case .failure(let err):
-                            if firstError == nil {
-                                firstError = err
-                            }
-                        }
-                    }
-                    throw firstError ?? MarcoError.networkFailure("无法连接配置地址")
+                    let config = try CmsParser.parseConfig(
+                        decoded,
+                        origin: normalized,
+                        defaultGroup: defaultGroup,
+                        isPrivate: isPrivate,
+                        subscriptionId: subscriptionId,
+                        defaultName: defaultName
+                    )
+                    return FetchedConfigPair(rawContent: decoded, config: config)
                 }
             }
+            let pair = try await Self.raceFirstSuccess(
+                timeoutSeconds: effectiveTimeout,
+                timeoutMessage: "仓库配置读取超时（\(Int(effectiveTimeout.rounded()))s）",
+                operations: uaOps
+            )
             return (pair.rawContent, pair.config)
         }
 
@@ -863,7 +1235,7 @@ public final class CmsClient: @unchecked Sendable {
     /// nested multi-depot trees & UA-gated `/dc` endpoints), or raw pasted JSON/Base64/M3U/Script
     /// into a ready-to-persist `ResolvedSubscriptionInput`.
     ///
-    /// Guarantees bounded traversal (`maxDepth <= 6`, `maxRequests <= 32`, deadline budget, cycle guard),
+    /// Guarantees bounded traversal (`maxDepth <= 6`, `maxRequests`, deadline budget, cycle guard),
     /// automatic sibling fallback when leading sub-depots are offline or malformed, and retention of
     /// every discovered branch in deterministic order.
     public func resolveSubscriptionInput(
@@ -916,6 +1288,8 @@ public final class CmsClient: @unchecked Sendable {
             trimmedUrl = trimmedText
             trimmedText = ""
         }
+
+        let walkDeadline = Date().addingTimeInterval(max(0.5, totalTimeoutSeconds))
 
         let rootOrigin: String
         let rootRaw: String
@@ -1039,12 +1413,19 @@ public final class CmsClient: @unchecked Sendable {
                 var lastError: Error?
                 for depot in catalog.depots {
                     try Task.checkCancellation()
-                    if requestCount >= maxRequests || Date() >= deadline {
+                    let remaining = deadline.timeIntervalSinceNow
+                    if requestCount >= maxRequests || remaining <= 0.1 {
                         break
                     }
                     guard visited.insert(depot.url).inserted else { continue }
                     requestCount += 1
                     let label = discoveredByUrl[depot.url]?.name ?? depot.name
+                    let effectivePerReq: TimeInterval? = {
+                        if let reqCap = perRequestTimeoutSeconds {
+                            return max(0.3, min(reqCap, remaining))
+                        }
+                        return max(0.3, min(remaining, 8.0))
+                    }()
                     do {
                         let fetched = try await client.fetchConfig(
                             from: depot.url,
@@ -1052,7 +1433,7 @@ public final class CmsClient: @unchecked Sendable {
                             isPrivate: isPrivate || depot.isPrivate,
                             subscriptionId: subscriptionId,
                             defaultName: defaultName.isEmpty ? depot.name : defaultName,
-                            timeoutOverride: perRequestTimeoutSeconds,
+                            timeoutOverride: effectivePerReq,
                             concurrentUaRace: concurrentUaRace,
                             storage: storage
                         )
@@ -1083,7 +1464,7 @@ public final class CmsClient: @unchecked Sendable {
             rootOrigin: rootOrigin,
             maxDepth: maxDepth,
             maxRequests: maxRequests,
-            deadline: Date().addingTimeInterval(max(6, totalTimeoutSeconds)),
+            deadline: walkDeadline,
             defaultGroup: defaultGroup,
             isPrivate: isPrivate,
             subscriptionId: subscriptionId,
@@ -1114,9 +1495,9 @@ public final class CmsClient: @unchecked Sendable {
         )
     }
 
-    /// Resolves a user-selected sub-depot (including nested multi-depot branches) using a fast 5.0s
-    /// concurrent UA race, merges newly discovered child branches into the preserved warehouse directory,
-    /// and imports any missing non-private netdisk credentials from config-center sites.
+    /// Resolves a user-selected sub-depot (including nested multi-depot branches) under a strict
+    /// V11 budget (`maxRequests: 6`, `totalTimeoutSeconds: 6.0`, `perRequestTimeoutSeconds: 3.5`)
+    /// wrapped in a non-blocking hard timeout gate so depot switching never spins indefinitely.
     public func resolveDepotSwitch(
         _ depot: CmsDepot,
         existingDepots: [CmsDepot],
@@ -1124,22 +1505,32 @@ public final class CmsClient: @unchecked Sendable {
         defaultGroup: String = "默认分组",
         isPrivate: Bool = false,
         subscriptionId: String = "",
-        perRequestTimeoutSeconds: TimeInterval = 5.0,
+        maxRequests: Int = 6,
+        totalTimeoutSeconds: TimeInterval = 6.0,
+        perRequestTimeoutSeconds: TimeInterval = 3.5,
         concurrentUaRace: Bool = true,
         storage: IOSStorageManager = .shared
     ) async throws -> ResolvedSubscriptionInput {
         let effectivePrivate = isPrivate || depot.isPrivate
-        let resolved = try await resolveSubscriptionInput(
-            urlInput: depot.url,
-            defaultGroup: defaultGroup,
-            isPrivate: effectivePrivate,
-            subscriptionId: subscriptionId,
-            defaultName: depot.name,
-            totalTimeoutSeconds: 18,
-            perRequestTimeoutSeconds: perRequestTimeoutSeconds,
-            concurrentUaRace: concurrentUaRace,
-            storage: storage
-        )
+        let effectiveTotalTimeout = max(0.5, totalTimeoutSeconds)
+        let effectivePerRequest = max(0.3, min(perRequestTimeoutSeconds, effectiveTotalTimeout))
+        let resolved = try await Self.withTimeout(
+            seconds: effectiveTotalTimeout,
+            timeoutMessage: "切换子仓库超时（\(Int(effectiveTotalTimeout.rounded()))s），请检查网络或更换其他子仓"
+        ) { [self] in
+            try await self.resolveSubscriptionInput(
+                urlInput: depot.url,
+                defaultGroup: defaultGroup,
+                isPrivate: effectivePrivate,
+                subscriptionId: subscriptionId,
+                defaultName: depot.name,
+                maxRequests: max(1, maxRequests),
+                totalTimeoutSeconds: effectiveTotalTimeout,
+                perRequestTimeoutSeconds: effectivePerRequest,
+                concurrentUaRace: concurrentUaRace,
+                storage: storage
+            )
+        }
         var order: [String] = []
         var byUrl: [String: CmsDepot] = [:]
         for item in existingDepots + resolved.depots {
@@ -2607,20 +2998,11 @@ public final class CmsClient: @unchecked Sendable {
     ) async throws -> T {
         let clamped = max(0.05, seconds)
         let message = timeoutMessage ?? "网盘目录展开超时（\(Int(clamped.rounded()))s）"
-        return try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask {
-                try await operation()
-            }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(clamped * 1_000_000_000))
-                throw MarcoError.networkFailure(message)
-            }
-            defer { group.cancelAll() }
-            guard let first = try await group.next() else {
-                throw MarcoError.networkFailure(message)
-            }
-            return first
-        }
+        return try await marcoWithHardTimeout(
+            seconds: clamped,
+            timeoutError: MarcoError.networkFailure(message),
+            operation: operation
+        )
     }
 
     public static func isGenericPlaceholderVodId(_ rawId: String) -> Bool {

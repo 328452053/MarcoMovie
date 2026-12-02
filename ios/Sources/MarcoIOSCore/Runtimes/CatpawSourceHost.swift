@@ -57,6 +57,31 @@ private final class UnavailableCatpawTransport: CatpawNativeBridgeTransport {
     func status() -> (started: Bool, exited: Bool) { (false, false) }
 }
 
+private final class CatpawTransitionRegistrationBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var coordinator: NetworkPathTransitionCoordinator?
+    private var token: UUID?
+
+    func attach(coordinator: NetworkPathTransitionCoordinator, token: UUID) {
+        lock.lock()
+        self.coordinator = coordinator
+        self.token = token
+        lock.unlock()
+    }
+
+    deinit {
+        lock.lock()
+        let coord = coordinator
+        let tok = token
+        coordinator = nil
+        token = nil
+        lock.unlock()
+        if let coord = coord, let tok = tok {
+            coord.unregisterTransitionHandler(tok)
+        }
+    }
+}
+
 /// Pure-Swift host managing the embedded NodeMobile (`MMCatpawNativeBridge`) loopback server
 /// for `catpaw://` bundles, including asset staging, `ready.json` handshake, `wexfnwconfig.json`
 /// netdisk credential sync, and post-background XNU socket rebind recovery.
@@ -65,14 +90,26 @@ public actor CatpawSourceHost {
 
     private let transport: CatpawNativeBridgeTransport
     private let rootDirectory: URL
-    private let session: URLSession
+    private let customSessionInjected: Bool
+    private let transitionRegistration = CatpawTransitionRegistrationBox()
+    private var session: URLSession
     private var baseUrl: URL?
     private var rebindSeq: Int = 0
+    private var networkResetCount: Int = 0
+
+    private static func makeLoopbackSession() -> URLSession {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 45
+        cfg.httpShouldSetCookies = false
+        return URLSession(configuration: cfg)
+    }
 
     public init(
         transport: CatpawNativeBridgeTransport? = nil,
         rootDirectory: URL? = nil,
-        session: URLSession? = nil
+        session: URLSession? = nil,
+        networkCoordinator: NetworkPathTransitionCoordinator = .shared
     ) {
         if let custom = transport {
             self.transport = custom
@@ -92,12 +129,54 @@ public actor CatpawSourceHost {
         }
         if let session = session {
             self.session = session
+            self.customSessionInjected = ResilientHttpClient.hasCustomUrlProtocol(session) || session.delegate != nil
         } else {
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.timeoutIntervalForRequest = 20
-            cfg.timeoutIntervalForResource = 45
-            cfg.httpShouldSetCookies = false
-            self.session = URLSession(configuration: cfg)
+            self.session = Self.makeLoopbackSession()
+            self.customSessionInjected = false
+        }
+
+        let regBox = self.transitionRegistration
+        let tok = networkCoordinator.registerTransitionHandler { [weak self] _ in
+            Task.detached(priority: .userInitiated) { [weak self] in
+                await self?.resetNetworkPools()
+            }
+        }
+        regBox.attach(coordinator: networkCoordinator, token: tok)
+    }
+
+    public func sessionIdentityForTesting() -> ObjectIdentifier {
+        ObjectIdentifier(session)
+    }
+
+    public func networkResetCountForTesting() -> Int {
+        networkResetCount
+    }
+
+    /// Rotates the Swift loopback `URLSession` and signals the embedded Node.js `host.cjs`
+    /// (`POST /<secret>/_reset_network`) to destroy `http.globalAgent`, `https.globalAgent`,
+    /// and `undici` idle keep-alive sockets across the main thread and every active worker isolate.
+    public func resetNetworkPools() async {
+        networkResetCount += 1
+        if !customSessionInjected {
+            let old = session
+            session = Self.makeLoopbackSession()
+            old.invalidateAndCancel()
+        }
+        guard let activeBase = baseUrl,
+              let resetUrl = URL(string: "\(activeBase.absoluteString)/_reset_network")
+        else {
+            return
+        }
+        let activeSession = session
+        var req = URLRequest(url: resetUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2.0)
+        req.httpMethod = "POST"
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = Data("{}".utf8)
+        _ = try? await marcoWithHardTimeout(
+            seconds: 2.0,
+            timeoutError: { URLError(.timedOut) }
+        ) {
+            try await activeSession.marcoData(for: req)
         }
     }
 
@@ -843,7 +922,7 @@ public actor CatpawSourceHost {
             effectiveBody["spiderPath"] = sp
         }
 
-        let hostControlRoutes: Set<String> = ["/_reload_config", "/_reset", "/_port-bootstrap", "/health"]
+        let hostControlRoutes: Set<String> = ["/_reload_config", "/_reset_network", "/_reset", "/_port-bootstrap", "/health"]
         let isHostControl = hostControlRoutes.contains(endpointPath)
 
         let base = try await ensureRunning(storage: isPrivateRequest ? nil : storage)

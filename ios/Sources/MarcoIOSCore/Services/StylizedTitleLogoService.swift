@@ -1575,26 +1575,102 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     private var diskIndexGeneration: UInt64 = 0
     private let diskCacheDirectory: URL?
 
-    private static let sharedApiSession: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 6
-        cfg.timeoutIntervalForResource = 12
-        cfg.httpShouldSetCookies = false
-        cfg.httpCookieAcceptPolicy = .never
-        return URLSession(configuration: cfg)
-    }()
+    private final class SessionPoolBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var apiSession: URLSession
+        private var bingSession: URLSession
+        private var transitionToken: UUID?
 
-    private static let sharedBingSession: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 6
-        cfg.timeoutIntervalForResource = 12
-        cfg.httpShouldSetCookies = true
-        cfg.httpCookieAcceptPolicy = .always
-        if cfg.httpCookieStorage == nil {
-            cfg.httpCookieStorage = HTTPCookieStorage()
+        init() {
+            self.apiSession = Self.makeApiSession()
+            self.bingSession = Self.makeBingSession()
+            self.transitionToken = NetworkPathTransitionCoordinator.shared.registerTransitionHandler { [weak self] _ in
+                self?.rotate()
+            }
         }
-        return URLSession(configuration: cfg)
-    }()
+
+        deinit {
+            if let token = transitionToken {
+                NetworkPathTransitionCoordinator.shared.unregisterTransitionHandler(token)
+            }
+        }
+
+        private static func makeApiSession() -> URLSession {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 6
+            cfg.timeoutIntervalForResource = 12
+            cfg.httpShouldSetCookies = false
+            cfg.httpCookieAcceptPolicy = .never
+            return URLSession(configuration: cfg)
+        }
+
+        private static func makeBingSession() -> URLSession {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 6
+            cfg.timeoutIntervalForResource = 12
+            cfg.httpShouldSetCookies = true
+            cfg.httpCookieAcceptPolicy = .always
+            if cfg.httpCookieStorage == nil {
+                cfg.httpCookieStorage = HTTPCookieStorage()
+            }
+            return URLSession(configuration: cfg)
+        }
+
+        func currentApiSession() -> URLSession {
+            lock.lock()
+            defer { lock.unlock() }
+            return apiSession
+        }
+
+        func currentBingSession() -> URLSession {
+            lock.lock()
+            defer { lock.unlock() }
+            return bingSession
+        }
+
+        func rotate() {
+            lock.lock()
+            let oldApi = apiSession
+            let oldBing = bingSession
+            apiSession = Self.makeApiSession()
+            bingSession = Self.makeBingSession()
+            lock.unlock()
+            oldApi.invalidateAndCancel()
+            oldBing.invalidateAndCancel()
+        }
+    }
+
+    private static let sharedSessionPool = SessionPoolBox()
+    private var networkTransitionToken: UUID?
+
+    private static var sharedApiSession: URLSession {
+        sharedSessionPool.currentApiSession()
+    }
+
+    private static var sharedBingSession: URLSession {
+        sharedSessionPool.currentBingSession()
+    }
+
+    /// Atomically rotates shared API & Bing `URLSession` pools and cancels stalled connections.
+    public static func rotateSharedNetworkSessions() {
+        sharedSessionPool.rotate()
+    }
+
+    public static var sharedApiSessionIdentityForTesting: ObjectIdentifier {
+        ObjectIdentifier(sharedSessionPool.currentApiSession())
+    }
+
+    public static var sharedBingSessionIdentityForTesting: ObjectIdentifier {
+        ObjectIdentifier(sharedSessionPool.currentBingSession())
+    }
+
+    /// Rotates network sessions and clears negative miss cache so logos retry cleanly after VPN/network switch.
+    public func rotateNetworkSessions() {
+        Self.rotateSharedNetworkSessions()
+        lock.lock()
+        missCache.removeAll()
+        lock.unlock()
+    }
 
     public init(cacheDirectory: URL? = nil, userDefaults: UserDefaults = .standard) {
         let resolvedDir: URL?
@@ -1616,6 +1692,13 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
         self.diskCacheDirectory = resolvedDir
 
+        self.networkTransitionToken = NetworkPathTransitionCoordinator.shared.registerTransitionHandler { [weak self] _ in
+            guard let self = self else { return }
+            self.lock.lock()
+            self.missCache.removeAll()
+            self.lock.unlock()
+        }
+
         if let dir = resolvedDir {
             let generation: UInt64 = 0
             diskWriteQueue.async { [weak self] in
@@ -1632,6 +1715,12 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 }
                 self.lock.unlock()
             }
+        }
+    }
+
+    deinit {
+        if let token = networkTransitionToken {
+            NetworkPathTransitionCoordinator.shared.unregisterTransitionHandler(token)
         }
     }
 

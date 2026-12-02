@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 // Marco Movie iOS — Multi-Scene Window Delegate (iPhone & iPadOS Stage Manager / Split View)
 
+import MarcoIOSCore
 import UIKit
 
 public final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
@@ -37,7 +38,12 @@ public final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         handleIncomingDeepLink(url)
     }
 
+    public func sceneWillEnterForeground(_ scene: UIScene) {
+        NetworkPathTransitionCoordinator.shared.sampleNow(trigger: "sceneWillEnterForeground")
+    }
+
     public func sceneDidBecomeActive(_ scene: UIScene) {
+        NetworkPathTransitionCoordinator.shared.sampleNow(trigger: "sceneDidBecomeActive")
         AppStateStore.shared.handleSceneDidBecomeActive()
     }
 

@@ -3964,10 +3964,16 @@ public final class VideoDetailViewController: UIViewController,
         }
         refreshRouteControlCard()
 
+        let storeRef = store
         depotSwitchTask = Task { [weak self] in
             guard let self = self else { return }
             do {
-                let depotSites = try await self.store.activateDepotOption(option)
+                let depotSites = try await marcoWithHardTimeout(
+                    seconds: 6.5,
+                    timeoutError: MarcoError.networkFailure("切换仓库超时（6.5s），请稍后重试或检查网络。")
+                ) {
+                    try await storeRef.activateDepotOption(option)
+                }
                 guard !Task.isCancelled else { return }
                 await MainActor.run { [weak self] in
                     guard let self = self, self.selectedDepotOptionId == option.id else { return }
@@ -4165,17 +4171,11 @@ public final class VideoDetailViewController: UIViewController,
         cmsClient: CmsClient,
         storage: IOSStorageManager
     ) async -> [CmsVideo]? {
-        await withTaskGroup(of: [CmsVideo]?.self) { group in
-            group.addTask {
-                try? await cmsClient.search(site: site, keyword: keyword, page: 1, storage: storage)
-            }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(max(0.5, timeoutSeconds) * 1_000_000_000))
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
+        try? await marcoWithHardTimeout(
+            seconds: max(0.5, timeoutSeconds),
+            timeoutError: URLError(.timedOut)
+        ) {
+            try await cmsClient.search(site: site, keyword: keyword, page: 1, storage: storage)
         }
     }
 
@@ -4192,11 +4192,17 @@ public final class VideoDetailViewController: UIViewController,
         isSwitchingDepot = true
         refreshRouteControlCard()
 
+        let storeRef = store
         depotSwitchTask?.cancel()
         depotSwitchTask = Task { [weak self] in
             guard let self = self else { return }
             do {
-                _ = try await self.store.switchDepot(depot, for: subscription)
+                _ = try await marcoWithHardTimeout(
+                    seconds: 6.5,
+                    timeoutError: MarcoError.networkFailure("切换仓库超时（6.5s），请稍后重试或检查网络。")
+                ) {
+                    try await storeRef.switchDepot(depot, for: subscription)
+                }
                 await MainActor.run { [weak self] in
                     guard let self = self else { return }
                     self.isSwitchingDepot = false

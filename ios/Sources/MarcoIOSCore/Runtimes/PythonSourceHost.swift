@@ -945,6 +945,31 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
 // MARK: - Native CPython 3.14 Source Host
 
 /// Manages session-pooled native CPython 3.14 TVBox Spider execution on iOS (`MMPythonNativeBridge`)
+private final class PythonTransitionRegistrationBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var coordinator: NetworkPathTransitionCoordinator?
+    private var token: UUID?
+
+    func attach(coordinator: NetworkPathTransitionCoordinator, token: UUID) {
+        lock.lock()
+        self.coordinator = coordinator
+        self.token = token
+        lock.unlock()
+    }
+
+    deinit {
+        lock.lock()
+        let coord = coordinator
+        let tok = token
+        coordinator = nil
+        token = nil
+        lock.unlock()
+        if let coord = coord, let tok = tok {
+            coord.unregisterTransitionHandler(tok)
+        }
+    }
+}
+
 /// with an embedded loopback HTTP `/proxy` server (`PythonLocalProxyServer`).
 public actor PythonSourceHost {
     public static let shared = PythonSourceHost()
@@ -972,16 +997,22 @@ public actor PythonSourceHost {
     private let transport: PythonNativeBridgeTransport
     private let privacyGate: PythonBridgePrivacyGate
     private let proxyServer = PythonLocalProxyServer()
+    private let transitionRegistration = PythonTransitionRegistrationBox()
     private var openSessionsByKey: [String: String] = [:]
     private var sessionKeyById: [String: String] = [:]
     private var proxyTokensBySessionId: [String: String] = [:]
     private var sessionAccessOrder: [String] = []
     private var busySessionKeys: Set<String> = []
     private var sessionWaitersByKey: [String: [SessionQueueWaiter]] = [:]
+    private var activeCallIdsBySessionId: [String: Set<String>] = [:]
     private var lastSyncedCredentialsFingerprint: String?
     private var lastSyncedSandboxDir: String?
+    private var networkResetCount: Int = 0
 
-    public init(transport: PythonNativeBridgeTransport? = nil) {
+    public init(
+        transport: PythonNativeBridgeTransport? = nil,
+        networkCoordinator: NetworkPathTransitionCoordinator = .shared
+    ) {
         let gate = PythonBridgePrivacyGate()
         self.privacyGate = gate
         if let custom = transport {
@@ -993,6 +1024,31 @@ public actor PythonSourceHost {
             self.transport = UnavailablePythonTransport()
             #endif
         }
+        let regBox = self.transitionRegistration
+        let tok = networkCoordinator.registerTransitionHandler { [weak self] _ in
+            Task.detached(priority: .userInitiated) { [weak self] in
+                await self?.resetNetworkPools()
+            }
+        }
+        regBox.attach(coordinator: networkCoordinator, token: tok)
+    }
+
+    public func networkResetCountForTesting() -> Int {
+        networkResetCount
+    }
+
+    /// Cancels all active in-flight Python spider calls immediately and closes open sessions
+    /// so urllib3 / requests / httpx keep-alive pools pinned to dead VPN tunnels are purged.
+    public func resetNetworkPools() async {
+        networkResetCount += 1
+        let activeSnapshot = activeCallIdsBySessionId
+        activeCallIdsBySessionId.removeAll()
+        for (sid, callIds) in activeSnapshot {
+            for cid in callIds {
+                transport.cancelCall(sessionId: sid, callId: cid)
+            }
+        }
+        await closeAll()
     }
 
     public nonisolated var isRuntimeAvailable: Bool {
@@ -1788,6 +1844,17 @@ public actor PythonSourceHost {
         let argData = try JSONSerialization.data(withJSONObject: arguments)
         let argsJson = String(decoding: argData, as: UTF8.self)
         let callId = Self.randomCallId()
+        activeCallIdsBySessionId[sessionId, default: []].insert(callId)
+        defer {
+            if var set = activeCallIdsBySessionId[sessionId] {
+                set.remove(callId)
+                if set.isEmpty {
+                    activeCallIdsBySessionId.removeValue(forKey: sessionId)
+                } else {
+                    activeCallIdsBySessionId[sessionId] = set
+                }
+            }
+        }
         let isPrivate = privacyGate.isPrivateSession(sessionId)
         if isPrivate { privacyGate.beginPrivateCall() }
         defer { if isPrivate { privacyGate.endPrivateCall() } }

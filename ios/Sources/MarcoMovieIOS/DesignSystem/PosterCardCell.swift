@@ -77,11 +77,22 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
 
     private var imageToken: PosterImageLoadToken?
     private var currentModelID: String?
+    private var lastConfiguredModel: PosterCardModel?
+    private var hasLoadedRealArtwork: Bool = false
+    public private(set) var needsArtworkReload: Bool = false
     private var lastShadowBounds: CGRect = .zero
 
     /// Source view used by `MarcoZoomTransitionHelper` on iOS 18+ to zoom smoothly out of the poster.
     public var zoomSourceView: UIView {
         posterContainerView
+    }
+
+    public var hasLoadedRealArtworkForTesting: Bool {
+        hasLoadedRealArtwork
+    }
+
+    public var displayedPosterImageForTesting: UIImage? {
+        posterImageView.image
     }
 
     public override init(frame: CGRect) {
@@ -311,6 +322,9 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
         imageToken?.cancel()
         imageToken = nil
         currentModelID = nil
+        lastConfiguredModel = nil
+        hasLoadedRealArtwork = false
+        needsArtworkReload = false
         shadowContainerView.transform = .identity
         posterImageView.image = nil
         badgeContainerView.isHidden = true
@@ -328,9 +342,14 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
     }
 
     public func configure(with model: PosterCardModel) {
+        let previousModel = lastConfiguredModel
+        let isSameModel = (currentModelID == model.id)
+        let preserveExistingArtwork = isSameModel && hasLoadedRealArtwork && posterImageView.image != nil
+
         imageToken?.cancel()
         imageToken = nil
         currentModelID = model.id
+        lastConfiguredModel = model
         shadowContainerView.transform = .identity
 
         titleLabel.text = model.title
@@ -387,10 +406,40 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
             maxPixelDimension: 540
         ) {
             posterImageView.image = cached
+            hasLoadedRealArtwork = true
+            needsArtworkReload = false
             return
         }
 
-        // Instant editorial studio placeholder prevents gray boxes during load or missing artwork.
+        // V11 Zero-Loss Guard: never flash a cell holding real artwork for the same model back to a blank placeholder.
+        if preserveExistingArtwork {
+            needsArtworkReload = false
+            let prevUrl = (previousModel?.posterURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let nextUrl = (model.posterURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !nextUrl.isEmpty, nextUrl != prevUrl else {
+                return
+            }
+            let expectedID = model.id
+            imageToken = PosterImageLoader.shared.loadImage(
+                urlString: model.posterURL,
+                headers: model.headers,
+                isPrivate: model.isPrivate,
+                title: model.title,
+                year: model.year,
+                maxPixelDimension: 540
+            ) { [weak self] image in
+                guard let self = self, self.currentModelID == expectedID, let image = image else { return }
+                self.hasLoadedRealArtwork = true
+                self.needsArtworkReload = false
+                self.applyLoadedArtwork(image)
+            }
+            return
+        }
+
+        hasLoadedRealArtwork = false
+        needsArtworkReload = true
+
+        // Instant editorial studio placeholder prevents gray boxes during initial load.
         let placeholder = PosterImageLoader.makeStudioPlaceholder(
             title: model.title,
             subtitle: model.subtitle,
@@ -409,20 +458,50 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
             year: model.year,
             maxPixelDimension: 540
         ) { [weak self] image in
-            guard let self = self, self.currentModelID == expectedID, let image = image else { return }
-            if UIAccessibility.isReduceMotionEnabled {
-                self.posterImageView.image = image
-            } else {
-                UIView.transition(
-                    with: self.posterImageView,
-                    duration: 0.22,
-                    options: [.transitionCrossDissolve, .allowUserInteraction],
-                    animations: {
-                        self.posterImageView.image = image
-                    }
+            guard let self = self, self.currentModelID == expectedID else { return }
+            if let image = image {
+                self.hasLoadedRealArtwork = true
+                self.needsArtworkReload = false
+                self.applyLoadedArtwork(image)
+            } else if !self.hasLoadedRealArtwork {
+                self.needsArtworkReload = true
+                let titledFallback = PosterImageLoader.makeStudioPlaceholder(
+                    title: model.title,
+                    subtitle: model.subtitle,
+                    seed: model.id,
+                    aspectRatio: 2.0 / 3.0,
+                    includeText: true
                 )
+                self.posterImageView.image = titledFallback
             }
         }
+    }
+
+    private func applyLoadedArtwork(_ image: UIImage) {
+        if UIAccessibility.isReduceMotionEnabled {
+            posterImageView.image = image
+        } else {
+            UIView.transition(
+                with: posterImageView,
+                duration: 0.22,
+                options: [.transitionCrossDissolve, .allowUserInteraction],
+                animations: {
+                    self.posterImageView.image = image
+                }
+            )
+        }
+    }
+
+    /// Silently retries loading artwork after a VPN/network hot-switch if this cell is still on a placeholder/fallback.
+    public func reloadArtworkIfNeeded() {
+        guard needsArtworkReload,
+              !hasLoadedRealArtwork,
+              let model = lastConfiguredModel,
+              currentModelID == model.id
+        else {
+            return
+        }
+        configure(with: model)
     }
 
     /// Triggers subtle SF Symbol bounce feedback on the rating star icon.
@@ -490,10 +569,22 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
 
     private var imageToken: PosterImageLoadToken?
     private var currentModelID: String?
+    private var lastConfiguredModel: PosterCardModel?
+    private var lastShowPlayGlyph: Bool = false
+    private var hasLoadedRealArtwork: Bool = false
+    public private(set) var needsArtworkReload: Bool = false
     private var lastShadowBounds: CGRect = .zero
 
     public var zoomSourceView: UIView {
         artworkContainerView
+    }
+
+    public var hasLoadedRealArtworkForTesting: Bool {
+        hasLoadedRealArtwork
+    }
+
+    public var displayedPosterImageForTesting: UIImage? {
+        artworkImageView.image
     }
 
     /// Controls whether the understated bottom-right play glyph chip is displayed (ideal for episodes/continue watching).
@@ -713,6 +804,10 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
         imageToken?.cancel()
         imageToken = nil
         currentModelID = nil
+        lastConfiguredModel = nil
+        lastShowPlayGlyph = false
+        hasLoadedRealArtwork = false
+        needsArtworkReload = false
         shadowContainerView.transform = .identity
         artworkImageView.image = nil
         badgeContainerView.isHidden = true
@@ -730,9 +825,15 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
     }
 
     public func configure(with model: PosterCardModel, showPlayGlyph: Bool = false) {
+        let previousModel = lastConfiguredModel
+        let isSameModel = (currentModelID == model.id)
+        let preserveExistingArtwork = isSameModel && hasLoadedRealArtwork && artworkImageView.image != nil
+
         imageToken?.cancel()
         imageToken = nil
         currentModelID = model.id
+        lastConfiguredModel = model
+        lastShowPlayGlyph = showPlayGlyph
         shadowContainerView.transform = .identity
         showsPlayGlyph = showPlayGlyph
 
@@ -780,8 +881,38 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
             maxPixelDimension: 780
         ) {
             artworkImageView.image = cached
+            hasLoadedRealArtwork = true
+            needsArtworkReload = false
             return
         }
+
+        // V11 Zero-Loss Guard: preserve loaded real artwork for the same model across rebinds or network switches.
+        if preserveExistingArtwork {
+            needsArtworkReload = false
+            let prevUrl = (previousModel?.posterURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let nextUrl = (model.posterURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !nextUrl.isEmpty, nextUrl != prevUrl else {
+                return
+            }
+            let expectedID = model.id
+            imageToken = PosterImageLoader.shared.loadImage(
+                urlString: model.posterURL,
+                headers: model.headers,
+                isPrivate: model.isPrivate,
+                title: model.title,
+                year: model.year,
+                maxPixelDimension: 780
+            ) { [weak self] image in
+                guard let self = self, self.currentModelID == expectedID, let image = image else { return }
+                self.hasLoadedRealArtwork = true
+                self.needsArtworkReload = false
+                self.applyLoadedArtwork(image)
+            }
+            return
+        }
+
+        hasLoadedRealArtwork = false
+        needsArtworkReload = true
 
         let placeholder = PosterImageLoader.makeStudioPlaceholder(
             title: model.title,
@@ -801,20 +932,50 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
             year: model.year,
             maxPixelDimension: 780
         ) { [weak self] image in
-            guard let self = self, self.currentModelID == expectedID, let image = image else { return }
-            if UIAccessibility.isReduceMotionEnabled {
-                self.artworkImageView.image = image
-            } else {
-                UIView.transition(
-                    with: self.artworkImageView,
-                    duration: 0.22,
-                    options: [.transitionCrossDissolve, .allowUserInteraction],
-                    animations: {
-                        self.artworkImageView.image = image
-                    }
+            guard let self = self, self.currentModelID == expectedID else { return }
+            if let image = image {
+                self.hasLoadedRealArtwork = true
+                self.needsArtworkReload = false
+                self.applyLoadedArtwork(image)
+            } else if !self.hasLoadedRealArtwork {
+                self.needsArtworkReload = true
+                let titledFallback = PosterImageLoader.makeStudioPlaceholder(
+                    title: model.title,
+                    subtitle: model.subtitle,
+                    seed: model.id,
+                    aspectRatio: 16.0 / 9.0,
+                    includeText: true
                 )
+                self.artworkImageView.image = titledFallback
             }
         }
+    }
+
+    private func applyLoadedArtwork(_ image: UIImage) {
+        if UIAccessibility.isReduceMotionEnabled {
+            artworkImageView.image = image
+        } else {
+            UIView.transition(
+                with: artworkImageView,
+                duration: 0.22,
+                options: [.transitionCrossDissolve, .allowUserInteraction],
+                animations: {
+                    self.artworkImageView.image = image
+                }
+            )
+        }
+    }
+
+    /// Silently retries loading artwork after a VPN/network hot-switch if this cell is still on a placeholder/fallback.
+    public func reloadArtworkIfNeeded() {
+        guard needsArtworkReload,
+              !hasLoadedRealArtwork,
+              let model = lastConfiguredModel,
+              currentModelID == model.id
+        else {
+            return
+        }
+        configure(with: model, showPlayGlyph: lastShowPlayGlyph)
     }
 
     public func bouncePlayGlyph() {
