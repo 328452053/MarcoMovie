@@ -732,7 +732,7 @@ public final class CinemaCascadingRouteSheetController: UIViewController {
                 && !site.isPickerHiddenUtilitySite
                 && !site.isDoubanSearchUtilitySite
                 && !CuratedDiscoveryService.isCuratedSite(site)
-                && (store.isPrivacySpaceUnlocked || !site.isEffectivelyPrivate)
+                && (site.isEffectivelyPrivate == store.isPrivacySpaceUnlocked)
                 && !existingKeys.contains("\(site.subscriptionId):\(site.key)")
         }
 

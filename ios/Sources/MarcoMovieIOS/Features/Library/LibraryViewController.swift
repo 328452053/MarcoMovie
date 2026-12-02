@@ -1452,7 +1452,7 @@ public final class FavoritesCollectionViewController: UIViewController,
         dataSource = UICollectionViewDiffableDataSource<Int, FavoriteItem>(collectionView: collectionView) { [weak self] cv, ip, fav in
             guard let self = self else { return nil }
             let cell = cv.dequeueReusableCell(withReuseIdentifier: PosterCardCell.reuseIdentifier, for: ip) as! PosterCardCell
-            let isPriv = self.store.config.isPrivateSiteKey(fav.site)
+            let isPriv = self.store.isPrivacySpaceUnlocked || self.store.config.isPrivateSiteKey(fav.site)
             let subtitleMode = self.store.storage.preferences().cardSubtitleMode
             cell.configure(with: PosterCardModel(
                 id: fav.key,
@@ -1489,13 +1489,13 @@ public final class FavoritesCollectionViewController: UIViewController,
         if store.isSimulatorDemoMode {
             items = SimulatorDemoFixtures.favorites
         } else if store.isPrivacySpaceUnlocked {
-            items = store.storage.privateFavorites() + store.storage.favorites()
+            items = store.storage.privateFavorites()
         } else {
             items = store.storage.favorites().filter { !store.config.isPrivateSiteKey($0.site) }
         }
         #else
         if store.isPrivacySpaceUnlocked {
-            items = store.storage.privateFavorites() + store.storage.favorites()
+            items = store.storage.privateFavorites()
         } else {
             items = store.storage.favorites().filter { !store.config.isPrivateSiteKey($0.site) }
         }
@@ -1521,7 +1521,7 @@ public final class FavoritesCollectionViewController: UIViewController,
             PosterImageLoader.shared.prefetch(
                 urlString: fav.poster,
                 headers: store.headers(forSiteKey: fav.site),
-                isPrivate: store.config.isPrivateSiteKey(fav.site),
+                isPrivate: store.isPrivacySpaceUnlocked || store.config.isPrivateSiteKey(fav.site),
                 title: fav.title
             )
         }
@@ -1533,7 +1533,7 @@ public final class FavoritesCollectionViewController: UIViewController,
             PosterImageLoader.shared.cancelPrefetch(
                 urlString: fav.poster,
                 headers: store.headers(forSiteKey: fav.site),
-                isPrivate: store.config.isPrivateSiteKey(fav.site)
+                isPrivate: store.isPrivacySpaceUnlocked || store.config.isPrivateSiteKey(fav.site)
             )
         }
     }
@@ -1565,7 +1565,11 @@ public final class FavoritesCollectionViewController: UIViewController,
 
     private func openFavorite(_ fav: FavoriteItem, sourceView: UIView?) {
         let site = store.storage.resolveSite(matching: fav.site, in: store.visibleAvailableSites())
-            ?? AppStateStore.makeSyntheticPlaybackSite(key: fav.site, name: "收藏片源")
+            ?? AppStateStore.makeSyntheticPlaybackSite(
+                key: fav.site,
+                name: "收藏片源",
+                isPrivate: store.isPrivacySpaceUnlocked
+            )
         var video = CmsVideo(id: fav.id, title: fav.title, poster: fav.poster, remarks: fav.remarks)
         #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode,
@@ -1579,8 +1583,8 @@ public final class FavoritesCollectionViewController: UIViewController,
     }
 
     private func removeFavorite(_ fav: FavoriteItem) {
-        let privFavs = store.storage.privateFavorites()
-        if privFavs.contains(where: { $0.key == fav.key }) {
+        if store.isPrivacySpaceUnlocked {
+            let privFavs = store.storage.privateFavorites()
             store.storage.savePrivateFavorites(privFavs.filter { $0.key != fav.key })
             NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
         } else {
@@ -1756,7 +1760,7 @@ public final class WatchHistoryListViewController: UIViewController,
             cell.configure(
                 item: hist,
                 headers: self.store.headers(forSiteKey: hist.site),
-                isPrivate: self.store.config.isPrivateSiteKey(hist.site)
+                isPrivate: self.store.isPrivacySpaceUnlocked || self.store.config.isPrivateSiteKey(hist.site)
             )
             return cell
         }
@@ -1792,7 +1796,7 @@ public final class WatchHistoryListViewController: UIViewController,
             PosterImageLoader.shared.prefetch(
                 urlString: hist.poster,
                 headers: store.headers(forSiteKey: hist.site),
-                isPrivate: store.config.isPrivateSiteKey(hist.site),
+                isPrivate: store.isPrivacySpaceUnlocked || store.config.isPrivateSiteKey(hist.site),
                 title: hist.title,
                 maxPixelDimension: 480
             )
@@ -1805,7 +1809,7 @@ public final class WatchHistoryListViewController: UIViewController,
             PosterImageLoader.shared.cancelPrefetch(
                 urlString: hist.poster,
                 headers: store.headers(forSiteKey: hist.site),
-                isPrivate: store.config.isPrivateSiteKey(hist.site)
+                isPrivate: store.isPrivacySpaceUnlocked || store.config.isPrivateSiteKey(hist.site)
             )
         }
     }
@@ -1840,7 +1844,11 @@ public final class WatchHistoryListViewController: UIViewController,
 
     private func openHistory(_ hist: WatchHistoryItem, autoResume: Bool, sourceView: UIView?) {
         let site = store.storage.resolveSite(matching: hist.site, in: store.visibleAvailableSites())
-            ?? AppStateStore.makeSyntheticPlaybackSite(key: hist.site, name: "续播片源")
+            ?? AppStateStore.makeSyntheticPlaybackSite(
+                key: hist.site,
+                name: "续播片源",
+                isPrivate: store.isPrivacySpaceUnlocked
+            )
         var video = CmsVideo(id: hist.id, title: hist.title, poster: hist.poster)
         #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode,
@@ -1861,7 +1869,11 @@ public final class WatchHistoryListViewController: UIViewController,
     private func deleteHistoryWithUndo(_ hist: WatchHistoryItem) {
         lastDeletedHistory = hist
         store.storage.removeWatchHistory(site: hist.site, id: hist.id)
-        store.notifyMutatedPublicData()
+        if store.isPrivacySpaceUnlocked {
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        } else {
+            store.notifyMutatedPublicData()
+        }
         showUndoToast(for: hist.title)
     }
 
@@ -1902,7 +1914,11 @@ public final class WatchHistoryListViewController: UIViewController,
         lastDeletedHistory = nil
         hideUndoToast()
         store.storage.upsertWatchHistory(item)
-        store.notifyMutatedPublicData()
+        if store.isPrivacySpaceUnlocked {
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        } else {
+            store.notifyMutatedPublicData()
+        }
     }
 
     @objc private func confirmClearAll() {
@@ -1915,7 +1931,11 @@ public final class WatchHistoryListViewController: UIViewController,
         alert.addAction(UIAlertAction(title: "清空", style: .destructive) { [weak self] _ in
             guard let self = self else { return }
             self.store.storage.clearWatchHistory()
-            self.store.notifyMutatedPublicData()
+            if self.store.isPrivacySpaceUnlocked {
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+            } else {
+                self.store.notifyMutatedPublicData()
+            }
         })
         present(alert, animated: true)
     }
@@ -2056,7 +2076,12 @@ public final class DownloadsManagerViewController: UIViewController, UICollectio
                 return
             }
             #endif
-            self.cachedDownloads = await self.store.downloadManager.allTasks(includePrivate: self.store.isPrivacySpaceUnlocked)
+            if self.store.isPrivacySpaceUnlocked {
+                self.cachedDownloads = []
+                self.applySnapshot()
+                return
+            }
+            self.cachedDownloads = await self.store.downloadManager.allTasks(includePrivate: false)
             self.applySnapshot()
         }
     }
@@ -2076,11 +2101,14 @@ public final class DownloadsManagerViewController: UIViewController, UICollectio
         snapshot.appendItems(items, toSection: 0)
         dataSource.apply(snapshot, animatingDifferences: false)
 
+        let emptySubtitle = store.isPrivacySpaceUnlocked
+            ? "隐私空间不展示外部正常空间的离线下载内容。"
+            : "在影片详情页选择剧集离线缓存，同一剧集将自动折叠归组管理。"
         collectionView.backgroundView = groups.isEmpty
             ? makeLibraryEmptyStateView(
                 symbol: "arrow.down.circle",
                 title: "暂无离线下载",
-                subtitle: "在影片详情页选择剧集离线缓存，同一剧集将自动折叠归组管理。"
+                subtitle: emptySubtitle
             )
             : nil
     }
@@ -3221,10 +3249,12 @@ public final class LibraryViewController: UIViewController,
     }
 
     private func refreshMountedLibrariesSync() {
+        let isPriv = store.isPrivacySpaceUnlocked
         var entries: [MountedMediaLibraryEntry] = []
-        entries.append(contentsOf: store.storage.embyAccounts().map { .emby($0) })
-        entries.append(contentsOf: store.storage.mediaLibraryAccounts().map { .mediaAccount($0) })
-        let loggedNetdisks = NetdiskProvider.defaultOrder.filter { store.storage.isNetdiskLoggedIn($0) }
+        entries.append(contentsOf: store.storage.embyAccounts(isPrivate: isPriv).map { .emby($0) })
+        entries.append(contentsOf: store.storage.mediaLibraryAccounts(isPrivate: isPriv).map { .mediaAccount($0) })
+        let loggedDriveKeys = Set(store.storage.loggedInNetdiskDrives().map { $0.lowercased() })
+        let loggedNetdisks = NetdiskProvider.defaultOrder.filter { loggedDriveKeys.contains($0.rawValue.lowercased()) }
         entries.append(contentsOf: loggedNetdisks.map { .netdisk($0) })
         mountedMediaEntries = entries
     }
@@ -3243,16 +3273,19 @@ public final class LibraryViewController: UIViewController,
         #endif
 
         if store.isPrivacySpaceUnlocked {
-            favoritesCount = store.storage.privateFavorites().count + store.storage.favorites().count
-        } else {
-            favoritesCount = store.storage.favorites().filter { !store.config.isPrivateSiteKey($0.site) }.count
+            favoritesCount = store.storage.privateFavorites().count
+            downloadsCount = 0
+            tableView.reloadData()
+            return
         }
+
+        favoritesCount = store.storage.favorites().filter { !store.config.isPrivateSiteKey($0.site) }.count
         tableView.reloadData()
 
         Task { [weak self] in
             guard let self = self else { return }
-            let tasks = await self.store.downloadManager.allTasks(includePrivate: self.store.isPrivacySpaceUnlocked)
-            let newDownloadsCount = tasks.count
+            let tasks = await self.store.downloadManager.allTasks(includePrivate: false)
+            let newDownloadsCount = self.store.isPrivacySpaceUnlocked ? 0 : tasks.count
             guard newDownloadsCount != self.downloadsCount else { return }
             self.downloadsCount = newDownloadsCount
             if self.viewIfLoaded?.window == nil {
@@ -3427,7 +3460,8 @@ public final class LibraryViewController: UIViewController,
                 key: "emby_\(acc.key)",
                 name: name,
                 type: 3,
-                api: "\(ExternalMediaLibraryDispatcher.embyPrefix)\(acc.key)"
+                api: "\(ExternalMediaLibraryDispatcher.embyPrefix)\(acc.key)",
+                isPrivate: acc.isPrivate
             )
             return NetdiskAndMediaBrowserViewController(
                 mode: .mediaLibrary(site: site, categoryId: "", title: name)
@@ -3439,7 +3473,8 @@ public final class LibraryViewController: UIViewController,
                 key: "\(acc.kind.rawValue)_\(acc.key)",
                 name: name,
                 type: 3,
-                api: "\(Self.mediaPrefix(for: acc.kind))\(acc.key)"
+                api: "\(Self.mediaPrefix(for: acc.kind))\(acc.key)",
+                isPrivate: acc.isPrivate
             )
             return NetdiskAndMediaBrowserViewController(
                 mode: .mediaLibrary(site: site, categoryId: "", title: name)
@@ -3459,7 +3494,11 @@ public final class LibraryViewController: UIViewController,
 
     private func openRecentWatch(_ hist: WatchHistoryItem, sourceView: UIView?) {
         let site = store.storage.resolveSite(matching: hist.site, in: store.visibleAvailableSites())
-            ?? AppStateStore.makeSyntheticPlaybackSite(key: hist.site, name: "续播片源")
+            ?? AppStateStore.makeSyntheticPlaybackSite(
+                key: hist.site,
+                name: "续播片源",
+                isPrivate: store.isPrivacySpaceUnlocked
+            )
         var video = CmsVideo(id: hist.id, title: hist.title, poster: hist.poster)
         #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode,
@@ -3480,13 +3519,9 @@ public final class LibraryViewController: UIViewController,
     private func removeMountedEntry(_ entry: MountedMediaLibraryEntry) {
         switch entry {
         case .emby(let acc):
-            let next = store.storage.embyAccounts().filter { $0.key != acc.key }
-            store.storage.setEmbyAccessToken("", forAccountId: acc.id)
-            store.storage.saveEmbyAccounts(next)
+            store.storage.deleteEmbyAccount(key: acc.key)
         case .mediaAccount(let acc):
-            let next = store.storage.mediaLibraryAccounts().filter { $0.id != acc.id }
-            try? store.storage.setMediaLibrarySecret("", for: acc)
-            store.storage.saveMediaLibraryAccounts(next)
+            store.storage.deleteMediaLibraryAccount(kind: acc.kind, key: acc.key)
         case .netdisk:
             return
         }
@@ -3651,7 +3686,10 @@ public final class LibraryViewController: UIViewController,
                 cell.configure(
                     items: recentWatchHistory,
                     headersProvider: { [weak self] siteKey in self?.store.headers(forSiteKey: siteKey) ?? [:] },
-                    isPrivateProvider: { [weak self] siteKey in self?.store.config.isPrivateSiteKey(siteKey) ?? false }
+                    isPrivateProvider: { [weak self] siteKey in
+                        (self?.store.isPrivacySpaceUnlocked ?? false)
+                            || (self?.store.config.isPrivateSiteKey(siteKey) ?? false)
+                    }
                 )
                 cell.onSelectHistory = { [weak self] hist, sourceView in
                     self?.openRecentWatch(hist, sourceView: sourceView)

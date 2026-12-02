@@ -512,24 +512,55 @@ final class V9UhdClearLogoAndSourceCompatTests: XCTestCase {
         XCTAssertTrue(firstBing.contains("w=800"))
         XCTAssertFalse(firstBing.contains("c=7"), "upgradeBingTurlForHighRes must strip c=7 so PNG alpha is preserved")
 
-        // 2F. Domestic 360 & Baidu JSON transparent PNG candidate parsers
-        let so360Json = try JSONSerialization.data(withJSONObject: [
-            "list": [
-                ["title": "繁花 透明 logo png", "img": "https://cdn.v9.test/fanhua_logo.png"],
-                ["title": "繁花 剧照", "img": "https://cdn.v9.test/fanhua_poster.jpg"],
-            ],
-        ])
-        let so360Candidates = StylizedTitleLogoService.parseSo360TransparentLogoCandidates(data: so360Json, targetTitle: "繁花")
-        XCTAssertEqual(so360Candidates, ["https://cdn.v9.test/fanhua_logo.png"])
-
-        let baiduJson = try JSONSerialization.data(withJSONObject: [
+        // 2F. V10 Authoritative Bilibili explicit logo whitelist & Vision OCR title consistency gate
+        let bilibiliItem: [String: Any] = [
+            "title": "<em>繁花</em>",
+            "season_id": 44556,
+            "pubtime": 1703635200,
+            "title_logo": "https://cdn.v9.test/fanhua_title_logo.png",
+            "horizontal_logo": "https://cdn.v9.test/fanhua_horizontal_logo.png",
+            "cover": "https://cdn.v9.test/fanhua_cover.png",
+            "square_cover": "https://cdn.v9.test/fanhua_square_cover.png",
+            "badge": "https://cdn.v9.test/fanhua_badge.png",
+            "images": ["large": "https://cdn.v9.test/fanhua_images_large.png"],
+        ]
+        let bilibiliPayload: [String: Any] = [
             "data": [
-                ["fromPageTitleEnc": "繁花 剧集 透明PNG logo", "hoverURL": "https://cdn.v9.test/baidu_fanhua.png"],
-                ["fromPageTitleEnc": "繁花 壁纸", "hoverURL": "https://cdn.v9.test/baidu_fanhua.jpg"],
+                "result": [bilibiliItem],
             ],
-        ])
-        let baiduCandidates = StylizedTitleLogoService.parseBaiduTransparentLogoCandidates(data: baiduJson, targetTitle: "繁花")
-        XCTAssertEqual(baiduCandidates, ["https://cdn.v9.test/baidu_fanhua.png"])
+        ]
+        let bilibiliJson = try JSONSerialization.data(withJSONObject: bilibiliPayload)
+        let bilibiliCandidates = StylizedTitleLogoService.parseBilibiliSearchExplicitLogoUrls(
+            data: bilibiliJson,
+            targetTitle: "繁花",
+            year: "2023"
+        )
+        XCTAssertEqual(
+            bilibiliCandidates,
+            [
+                "https://cdn.v9.test/fanhua_title_logo.png",
+                "https://cdn.v9.test/fanhua_horizontal_logo.png",
+            ],
+            "parseBilibiliSearchExplicitLogoUrls must extract ONLY explicit title_logo/horizontal_logo fields and reject cover/square_cover/badge"
+        )
+
+        let emptyOcr = LogoTitleContentVerifier.evaluateTitleMatch(recognizedText: "", targetTitle: "繁花")
+        XCTAssertFalse(emptyOcr.accepted, "Empty OCR text must be rejected")
+        XCTAssertEqual(emptyOcr.reason, "empty_ocr_no_text")
+
+        let spamJianMo = LogoTitleContentVerifier.evaluateTitleMatch(recognizedText: "3D JianMo", targetTitle: "繁花")
+        XCTAssertFalse(spamJianMo.accepted, "Watermark '3D JianMo' must be rejected")
+        XCTAssertTrue(spamJianMo.reason.hasPrefix("watermark_or_spam_rejected"))
+
+        let spamQunYin = LogoTitleContentVerifier.evaluateTitleMatch(recognizedText: "群音殿", targetTitle: "繁花")
+        XCTAssertFalse(spamQunYin.accepted, "Watermark '群音殿' must be rejected")
+        XCTAssertTrue(spamQunYin.reason.hasPrefix("watermark_or_spam_rejected"))
+
+        let wrongTitle = LogoTitleContentVerifier.evaluateTitleMatch(recognizedText: "笑到懵", targetTitle: "繁花")
+        XCTAssertFalse(wrongTitle.accepted, "Unrelated OCR text '笑到懵' must be rejected")
+
+        let matchedTitle = LogoTitleContentVerifier.evaluateTitleMatch(recognizedText: "繁花", targetTitle: "繁花")
+        XCTAssertTrue(matchedTitle.accepted, "Exact title '繁花' must be accepted by LogoTitleContentVerifier")
     }
 
     // MARK: - 3. Seven Third-Party Source Compatibility Root-Cause Fixes

@@ -807,16 +807,26 @@ public final class IOSStorageManager: @unchecked Sendable {
     private static let accountWebDavSecret = "webdav_credentials_v1"
     private static let accountPrivacyPin = "privacy_pin_v2"
     private static let accountSpiderGatewaySecret = "spider_gateway_token_v1"
+    private static let accountPrivateSpiderGatewaySecret = "private_spider_gateway_token_v1"
     private static let accountAiApiKey = "marco_ai_api_key_v1"
     private static let accountAiOAuthSession = "marco_ai_oauth_session_v1"
     private static let accountAiLabToken = "marco_ai_lab_token_v1"
     private static let accountDanmuAppSecret = "danmu_app_secret_v1"
+    private static let accountPrivateDanmuAppSecret = "private_danmu_app_secret_v1"
     private static let tmdbApiKeyAccount = "marco_tmdb_api_key_v1"
+    private static let privateTmdbApiKeyAccount = "private_marco_tmdb_api_key_v1"
+
+    public static func privateNetdiskKeychainAccount(for normalizedKey: String) -> String {
+        let clean = normalizedKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let canonical = NetdiskProvider.fromKey(clean)?.rawValue ?? clean
+        return "private_netdisk_\(canonical)"
+    }
 
     public static let maxSyncTombstones = 300
     public static let maxVideoSkipRecords = 500
 
     private let lock = NSRecursiveLock()
+    private let stateLock = NSLock()
     private let keychainCacheLock = NSLock()
     private let persistCoordinator: DirectoryPersistCoordinator
     public let storageDirectory: URL
@@ -824,34 +834,62 @@ public final class IOSStorageManager: @unchecked Sendable {
     public let keychain: KeychainStoreProtocol
     public let defaults: UserDefaults
 
+    private var activeSpaceIsPrivate: Bool = false
+
+    public var isPrivateSpaceActive: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return activeSpaceIsPrivate
+    }
+
+    public func setActiveSpace(isPrivate: Bool) {
+        var changed = false
+        stateLock.lock()
+        if activeSpaceIsPrivate != isPrivate {
+            activeSpaceIsPrivate = isPrivate
+            changed = true
+        }
+        stateLock.unlock()
+        if changed {
+            bumpConfigVersion()
+        }
+    }
+
     private var keychainMemCache: [String: Data?] = [:]
     private var webDavConfigCache: WebDavConfig?
     private var webDavConfigLoaded: Bool = false
 
     private var parsedSubscriptionCache: [String: (fingerprint: String, parsed: CmsConfig)] = [:]
     private var configVersion: UInt64 = 1
-    private var mergedConfigCache: (version: UInt64, config: CmsConfig)?
+    private var mergedConfigCache: (version: UInt64, isPrivate: Bool, config: CmsConfig)?
 
     private var subscriptionsCache: [SubscriptionEntry] = []
     private var favoritesCache: [FavoriteItem] = []
     private var privateFavoritesCache: [FavoriteItem] = []
     private var historyCache: [WatchHistoryItem] = []
+    private var privateHistoryCache: [WatchHistoryItem] = []
     private var searchHistoryCache: [String] = []
     private var privateSearchHistoryCache: [String] = []
     private var preferencesCache = PlaybackPreferences()
+    private var privatePreferencesCache = PlaybackPreferences()
     private var userProfileCache = UserProfile()
+    private var privateUserProfileCache = UserProfile()
     private var tombstonesCache: [String: Int64] = [:]
     private var videoSkipRecordsCache: [String: VideoSkipRecord] = [:]
     private var privateVideoSkipRecordsCache: [String: VideoSkipRecord] = [:]
     private var standaloneLivesCache: [StandaloneLiveSource] = []
     private var siteOverridesCache: [String: SiteOverride] = [:]
+    private var privateSiteOverridesCache: [String: SiteOverride] = [:]
     private var pickerSiteOrderCache: [String] = []
+    private var privatePickerSiteOrderCache: [String] = []
     private var pickerRemovedSitesCache: [String] = []
+    private var privatePickerRemovedSitesCache: [String] = []
     private var siteHealthResultsCache: [String: SiteHealthProbeResult] = [:]
     private var depotHealthResultsCache: [String: DepotHealthProbeResult] = [:]
     private var episodeScrapeOverridesCache: [String: EpisodeScrapeOverride] = [:]
     private var seriesScrapeOverridesCache: [String: SeriesScrapeOverride] = [:]
     private var danmuSettingsCache = DanmuSettings()
+    private var privateDanmuSettingsCache = DanmuSettings()
     private var danmuAuthHintsCache: [String] = []
     private var danmuSyncDocCache = DanmuSourceSyncDocument()
     private var danmuSyncBaseDocCache: DanmuSourceSyncDocument?
@@ -864,6 +902,7 @@ public final class IOSStorageManager: @unchecked Sendable {
     private var personalCloudAccountsCache: [PersonalCloudAccount] = []
     private var downloadTasksCache: [DownloadTask] = []
     private var spiderGatewayCache = SpiderGatewayConfig()
+    private var privateSpiderGatewayCache = SpiderGatewayConfig()
 
     private var knownPrivateSubscriptionIdsCache: Set<String> = []
     private var knownPrivateSiteKeysCache: Set<String> = []
@@ -932,16 +971,22 @@ public final class IOSStorageManager: @unchecked Sendable {
         favoritesCache = readCodable(from: file("favorites.json")) ?? []
         privateFavoritesCache = readCodable(from: file("private_favorites.json")) ?? []
         historyCache = readCodable(from: file("history.json")) ?? []
+        privateHistoryCache = readCodable(from: file("private_history.json")) ?? []
         searchHistoryCache = readCodable(from: file("search_history.json")) ?? []
         privateSearchHistoryCache = readCodable(from: file("private_search_history.json")) ?? []
         preferencesCache = readCodable(from: file("preferences.json")) ?? PlaybackPreferences()
+        privatePreferencesCache = readCodable(from: file("private_preferences.json")) ?? PlaybackPreferences()
         userProfileCache = readCodable(from: file("user_profile.json")) ?? UserProfile()
+        privateUserProfileCache = readCodable(from: file("private_user_profile.json")) ?? UserProfile()
         tombstonesCache = readCodable(from: file("tombstones.json")) ?? [:]
         videoSkipRecordsCache = readCodable(from: file("video_skip_records.json")) ?? [:]
         standaloneLivesCache = readCodable(from: file("standalone_lives.json")) ?? []
         siteOverridesCache = readCodable(from: file("site_overrides.json")) ?? [:]
+        privateSiteOverridesCache = readCodable(from: file("private_site_overrides.json")) ?? [:]
         pickerSiteOrderCache = readCodable(from: file("picker_site_order.json")) ?? []
+        privatePickerSiteOrderCache = readCodable(from: file("private_picker_site_order.json")) ?? []
         pickerRemovedSitesCache = readCodable(from: file("picker_removed_sites.json")) ?? []
+        privatePickerRemovedSitesCache = readCodable(from: file("private_picker_removed_sites.json")) ?? []
         siteHealthResultsCache = readCodable(from: file("site_health_results.json")) ?? [:]
         depotHealthResultsCache = readCodable(from: file("depot_health_results.json")) ?? [:]
         episodeScrapeOverridesCache = readCodable(from: file("episode_scrape_overrides.json")) ?? [:]
@@ -949,6 +994,10 @@ public final class IOSStorageManager: @unchecked Sendable {
         danmuSettingsCache = readCodable(from: file("danmu_settings.json")) ?? DanmuSettings()
         if let secret = cachedKeychainString(forAccount: Self.accountDanmuAppSecret), !secret.isEmpty {
             danmuSettingsCache.appSecret = secret
+        }
+        privateDanmuSettingsCache = readCodable(from: file("private_danmu_settings.json")) ?? DanmuSettings()
+        if let privSecret = cachedKeychainString(forAccount: Self.accountPrivateDanmuAppSecret), !privSecret.isEmpty {
+            privateDanmuSettingsCache.appSecret = privSecret
         }
         danmuAuthHintsCache = readCodable(from: file("danmu_auth_hints.json")) ?? []
         danmuSyncDocCache = readCodable(from: file("danmu_sync_doc.json")) ?? DanmuSourceSyncDocument()
@@ -974,6 +1023,10 @@ public final class IOSStorageManager: @unchecked Sendable {
         spiderGatewayCache = readCodable(from: file("spider_gateway.json")) ?? SpiderGatewayConfig()
         if let tok = cachedKeychainString(forAccount: Self.accountSpiderGatewaySecret), !tok.isEmpty {
             spiderGatewayCache.token = tok
+        }
+        privateSpiderGatewayCache = readCodable(from: file("private_spider_gateway.json")) ?? SpiderGatewayConfig()
+        if let privTok = cachedKeychainString(forAccount: Self.accountPrivateSpiderGatewaySecret), !privTok.isEmpty {
+            privateSpiderGatewayCache.token = privTok
         }
 
         if let meta: PrivacyAndIdentityMetadata = readCodable(from: file("privacy_meta.json")) {
@@ -1041,18 +1094,39 @@ public final class IOSStorageManager: @unchecked Sendable {
         let cleanDepotUrl = activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanDepotName = activeDepotName.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanTargetId = existingTargetId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let explicitGroup = group?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let groupImpliesPrivate = explicitGroup.contains("隐私") || explicitGroup.contains("私密")
 
         lock.lock()
+        let targetById: SubscriptionEntry? = !cleanTargetId.isEmpty
+            ? subscriptionsCache.first(where: { $0.id == cleanTargetId })
+            : nil
+        let targetEffectivePrivate: Bool = {
+            if let explicitPriv = isPrivate {
+                return explicitPriv || groupImpliesPrivate
+            }
+            if let byId = targetById {
+                return byId.isEffectivelyPrivate || groupImpliesPrivate
+            }
+            return groupImpliesPrivate
+        }()
         let existingSnapshot: SubscriptionEntry? = {
-            if !cleanTargetId.isEmpty, let byId = subscriptionsCache.first(where: { $0.id == cleanTargetId }) {
+            if let byId = targetById {
                 return byId
             }
             if !cleanWarehouse.isEmpty,
-               let byWh = subscriptionsCache.first(where: { $0.warehouseUrl == cleanWarehouse || $0.url == cleanWarehouse })
+               let byWh = subscriptionsCache.first(where: {
+                   $0.isEffectivelyPrivate == targetEffectivePrivate
+                       && ($0.warehouseUrl == cleanWarehouse || $0.url == cleanWarehouse)
+               })
             {
                 return byWh
             }
-            if !cleanUrl.isEmpty, let byUrl = subscriptionsCache.first(where: { $0.url == cleanUrl }) {
+            if !cleanUrl.isEmpty,
+               let byUrl = subscriptionsCache.first(where: {
+                   $0.isEffectivelyPrivate == targetEffectivePrivate && $0.url == cleanUrl
+               })
+            {
                 return byUrl
             }
             return nil
@@ -1060,28 +1134,14 @@ public final class IOSStorageManager: @unchecked Sendable {
         let existingIdsSnapshot = Set(subscriptionsCache.map(\.id))
         lock.unlock()
 
-        let effectiveWarehouseForId = !cleanWarehouse.isEmpty ? cleanWarehouse : (existingSnapshot?.warehouseUrl ?? "")
-        let subId: String = {
-            if let prevId = existingSnapshot?.id, !prevId.isEmpty { return prevId }
-            if !cleanTargetId.isEmpty { return cleanTargetId }
-            if let deterministic = WebDavSyncService.canonicalWireSubscriptionId(
-                url: cleanUrl,
-                rawContent: rawContent,
-                warehouseUrl: effectiveWarehouseForId
-            ), !existingIdsSnapshot.contains(deterministic) {
-                return deterministic
-            }
-            return "sub_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10).lowercased())"
-        }()
-
         let effectiveGroup: String = {
-            if let explicit = group?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
-                return explicit
+            if !explicitGroup.isEmpty {
+                return explicitGroup
             }
             if let prev = existingSnapshot?.group.trimmingCharacters(in: .whitespacesAndNewlines), !prev.isEmpty {
                 return prev
             }
-            return "默认分组"
+            return targetEffectivePrivate ? "隐私空间" : "默认分组"
         }()
         let effectivePrivate = (isPrivate ?? existingSnapshot?.isEffectivelyPrivate ?? false)
             || effectiveGroup.contains("隐私")
@@ -1090,6 +1150,34 @@ public final class IOSStorageManager: @unchecked Sendable {
         let effectiveWarehouse = !cleanWarehouse.isEmpty ? cleanWarehouse : (existingSnapshot?.warehouseUrl ?? "")
         let effectiveActiveDepotUrl = !cleanDepotUrl.isEmpty ? cleanDepotUrl : (existingSnapshot?.activeDepotUrl ?? "")
         let effectiveActiveDepot = !cleanDepotName.isEmpty ? cleanDepotName : (existingSnapshot?.activeDepotName ?? "")
+
+        let subId: String = {
+            if let prevId = existingSnapshot?.id, !prevId.isEmpty { return prevId }
+            if !cleanTargetId.isEmpty { return cleanTargetId }
+            if effectivePrivate {
+                let seedSource = !effectiveWarehouse.isEmpty
+                    ? effectiveWarehouse
+                    : (!cleanUrl.isEmpty ? cleanUrl : rawContent)
+                if !seedSource.isEmpty {
+                    let digest = SHA256.hash(data: Data(seedSource.utf8))
+                        .map { String(format: "%02x", $0) }
+                        .joined()
+                    let deterministic = "priv_sub_\(digest.prefix(16))"
+                    if !existingIdsSnapshot.contains(deterministic) {
+                        return deterministic
+                    }
+                }
+                return "priv_sub_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased())"
+            }
+            if let deterministic = WebDavSyncService.canonicalWireSubscriptionId(
+                url: cleanUrl,
+                rawContent: rawContent,
+                warehouseUrl: effectiveWarehouse
+            ), !existingIdsSnapshot.contains(deterministic) {
+                return deterministic
+            }
+            return "sub_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10).lowercased())"
+        }()
 
         let displayName: String = {
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1123,11 +1211,18 @@ public final class IOSStorageManager: @unchecked Sendable {
                 return idx
             }
             if !cleanWarehouse.isEmpty,
-               let idx = subscriptionsCache.firstIndex(where: { $0.warehouseUrl == cleanWarehouse || $0.url == cleanWarehouse })
+               let idx = subscriptionsCache.firstIndex(where: {
+                   $0.isEffectivelyPrivate == effectivePrivate
+                       && ($0.warehouseUrl == cleanWarehouse || $0.url == cleanWarehouse)
+               })
             {
                 return idx
             }
-            if !cleanUrl.isEmpty, let idx = subscriptionsCache.firstIndex(where: { $0.url == cleanUrl }) {
+            if !cleanUrl.isEmpty,
+               let idx = subscriptionsCache.firstIndex(where: {
+                   $0.isEffectivelyPrivate == effectivePrivate && $0.url == cleanUrl
+               })
+            {
                 return idx
             }
             return nil
@@ -1200,6 +1295,16 @@ public final class IOSStorageManager: @unchecked Sendable {
                 subscriptionId: subId
             )
             writeCodableAtomically(preferencesCache, to: file("preferences.json"))
+        } else if effectiveEnabled,
+                  effectivePrivate,
+                  privatePreferencesCache.selectedSiteKey.isEmpty,
+                  let firstAvail = CspBridge.selectDefaultSite(from: parsed.privateAvailableSites)
+        {
+            privatePreferencesCache.selectedSiteKey = CmsSite.canonicalScopedKey(
+                rawKey: firstAvail.rawKey,
+                subscriptionId: subId
+            )
+            writeCodableAtomically(privatePreferencesCache, to: file("private_preferences.json"))
         }
 
         if !effectivePrivate {
@@ -1352,6 +1457,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         from allSubsSnapshot: [SubscriptionEntry],
         standaloneLives: [StandaloneLiveSource] = [],
         siteOverrides: [String: SiteOverride] = [:],
+        privateSiteOverrides: [String: SiteOverride] = [:],
         knownPrivateSubscriptionIds: Set<String>,
         knownPrivateSiteKeys: Set<String>,
         ambiguousLegacyRawKeys: Set<String>,
@@ -1427,10 +1533,26 @@ public final class IOSStorageManager: @unchecked Sendable {
                 site.subscriptionId = sub.id
                 site.isPrivate = subPriv || site.isEffectivelyPrivate
 
-                let appliedOverride = siteOverrides.isEmpty ? nil : Self.resolveSiteOverride(for: site, in: siteOverrides)
-                if let override = appliedOverride {
+                let initiallyPrivate = site.isEffectivelyPrivate
+                let activeSpaceOverrides = initiallyPrivate ? privateSiteOverrides : siteOverrides
+                var isHiddenByOverride = false
+                if !activeSpaceOverrides.isEmpty,
+                   let override = Self.resolveSiteOverride(for: site, in: activeSpaceOverrides)
+                {
+                    if override.hidden == true {
+                        isHiddenByOverride = true
+                    }
                     site = override.applyTo(site)
                     site.isPrivate = subPriv || site.isEffectivelyPrivate
+                }
+                if !initiallyPrivate && site.isEffectivelyPrivate && !privateSiteOverrides.isEmpty,
+                   let privOverride = Self.resolveSiteOverride(for: site, in: privateSiteOverrides)
+                {
+                    if privOverride.hidden == true {
+                        isHiddenByOverride = true
+                    }
+                    site = privOverride.applyTo(site)
+                    site.isPrivate = true
                 }
 
                 allOwners.append(
@@ -1446,7 +1568,7 @@ public final class IOSStorageManager: @unchecked Sendable {
                         unsupportedReason: site.unsupportedReason
                     )
                 )
-                if appliedOverride?.hidden == true {
+                if isHiddenByOverride {
                     continue
                 }
                 scopedSites.append(site)
@@ -1511,8 +1633,16 @@ public final class IOSStorageManager: @unchecked Sendable {
     }
 
     public func mergedConfig() -> CmsConfig {
+        buildMergedConfig(isPrivateActive: isPrivateSpaceActive, allowCache: true)
+    }
+
+    private func buildMergedConfig(isPrivateActive: Bool, allowCache: Bool) -> CmsConfig {
         lock.lock()
-        if let cached = mergedConfigCache, cached.version == configVersion {
+        if allowCache,
+           let cached = mergedConfigCache,
+           cached.version == configVersion,
+           cached.isPrivate == isPrivateActive
+        {
             lock.unlock()
             return cached.config
         }
@@ -1520,9 +1650,12 @@ public final class IOSStorageManager: @unchecked Sendable {
         let capturedVersion = configVersion
         let allSubsSnapshot = subscriptionsCache
         let livesSnap = standaloneLivesCache
-        let overridesSnap = siteOverridesCache
-        let removedSnap = pickerRemovedSitesCache
-        let orderSnap = pickerSiteOrderCache
+        let pubOverridesSnap = siteOverridesCache
+        let pubRemovedSnap = pickerRemovedSitesCache
+        let pubOrderSnap = pickerSiteOrderCache
+        let privOverridesSnap = privateSiteOverridesCache
+        let privRemovedSnap = privatePickerRemovedSitesCache
+        let privOrderSnap = privatePickerSiteOrderCache
         let privSubs = knownPrivateSubscriptionIdsCache
         let privKeys = knownPrivateSiteKeysCache
         let ambigRaw = ambiguousLegacyRawKeysCache
@@ -1531,13 +1664,14 @@ public final class IOSStorageManager: @unchecked Sendable {
         let parsedCacheSnap = parsedSubscriptionCache
         lock.unlock()
 
-        let loggedInDrives = loggedInNetdiskDrives()
+        let loggedInDrives = loggedInNetdiskDrives(isPrivate: isPrivateActive)
         var newlyParsed: [String: (fingerprint: String, parsed: CmsConfig)] = [:]
 
         let rawConfig = Self.buildOwnershipConfig(
             from: allSubsSnapshot,
             standaloneLives: livesSnap,
-            siteOverrides: overridesSnap,
+            siteOverrides: pubOverridesSnap,
+            privateSiteOverrides: privOverridesSnap,
             knownPrivateSubscriptionIds: privSubs,
             knownPrivateSiteKeys: privKeys,
             ambiguousLegacyRawKeys: ambigRaw,
@@ -1567,13 +1701,21 @@ public final class IOSStorageManager: @unchecked Sendable {
 
         var mergedSites = rawConfig.sites
         var mergedOwners = rawConfig.siteOwners
+        var extraKnownPrivSites = rawConfig.knownPrivateSiteKeys
         var addedVirtualSite = false
         var seenSiteKeys = Set(mergedSites.map(\.key))
         var seenOwnerKeys = Set(mergedOwners.map(\.canonicalKey))
         func appendVirtualSite(_ site: CmsSite, ownerLabel: String) {
             guard !site.key.isEmpty, seenSiteKeys.insert(site.key).inserted else { return }
+            let siteIsPriv = site.isEffectivelyPrivate
             mergedSites.append(site)
             addedVirtualSite = true
+            if siteIsPriv {
+                extraKnownPrivSites.insert(site.key)
+                if !site.api.isEmpty {
+                    extraKnownPrivSites.insert(site.api)
+                }
+            }
             if seenOwnerKeys.insert(site.key).inserted {
                 mergedOwners.append(
                     SiteOwnershipRecord(
@@ -1583,7 +1725,7 @@ public final class IOSStorageManager: @unchecked Sendable {
                         subscriptionName: ownerLabel,
                         siteName: site.name,
                         isEnabled: true,
-                        isPrivate: false,
+                        isPrivate: siteIsPriv,
                         isSupported: site.supported,
                         unsupportedReason: site.unsupportedReason
                     )
@@ -1602,10 +1744,10 @@ public final class IOSStorageManager: @unchecked Sendable {
                 type: 3,
                 api: "\(ExternalMediaLibraryDispatcher.embyPrefix)\(trimmedKey)",
                 searchable: true,
-                group: "媒体库",
-                isPrivate: false
+                group: acc.isPrivate ? "隐私媒体库" : "媒体库",
+                isPrivate: acc.isPrivate
             )
-            appendVirtualSite(site, ownerLabel: "媒体库")
+            appendVirtualSite(site, ownerLabel: acc.isPrivate ? "隐私媒体库" : "媒体库")
         }
 
         for acc in mediaLibSnap {
@@ -1620,10 +1762,10 @@ public final class IOSStorageManager: @unchecked Sendable {
                 type: 3,
                 api: "\(prefix)\(trimmedKey)",
                 searchable: true,
-                group: "媒体库",
-                isPrivate: false
+                group: acc.isPrivate ? "隐私媒体库" : "媒体库",
+                isPrivate: acc.isPrivate
             )
-            appendVirtualSite(site, ownerLabel: "媒体库")
+            appendVirtualSite(site, ownerLabel: acc.isPrivate ? "隐私媒体库" : "媒体库")
         }
 
         for driveKey in loggedInDrives {
@@ -1636,10 +1778,10 @@ public final class IOSStorageManager: @unchecked Sendable {
                 type: 3,
                 api: "\(ExternalMediaLibraryDispatcher.cloudPrefix)\(provider.rawValue)",
                 searchable: false,
-                group: "个人网盘",
-                isPrivate: false
+                group: isPrivateActive ? "隐私网盘" : "个人网盘",
+                isPrivate: isPrivateActive
             )
-            appendVirtualSite(site, ownerLabel: "个人网盘")
+            appendVirtualSite(site, ownerLabel: isPrivateActive ? "隐私网盘" : "个人网盘")
         }
 
         let combinedConfig: CmsConfig
@@ -1656,18 +1798,21 @@ public final class IOSStorageManager: @unchecked Sendable {
                 privateSubscriptionIds: rawConfig.privateSubscriptionIds,
                 publicSubscriptionIds: rawConfig.publicSubscriptionIds,
                 unhydratedPublicSubscriptionIds: rawConfig.unhydratedPublicSubscriptionIds,
-                knownPrivateSiteKeys: rawConfig.knownPrivateSiteKeys,
+                knownPrivateSiteKeys: extraKnownPrivSites,
                 ambiguousLegacyRawKeys: rawConfig.ambiguousLegacyRawKeys
             )
         } else {
             combinedConfig = rawConfig
         }
 
-        let finalConfig = Self.applySiteOverrides(
+        let finalConfig = Self.applyDualSpaceSiteOverrides(
             to: combinedConfig,
-            overrides: overridesSnap,
-            removed: removedSnap,
-            order: orderSnap
+            publicOverrides: pubOverridesSnap,
+            publicRemoved: pubRemovedSnap,
+            publicOrder: pubOrderSnap,
+            privateOverrides: privOverridesSnap,
+            privateRemoved: privRemovedSnap,
+            privateOrder: privOrderSnap
         )
 
         lock.lock()
@@ -1677,8 +1822,8 @@ public final class IOSStorageManager: @unchecked Sendable {
             }
             pruneParsedSubscriptionCacheLocked()
         }
-        if configVersion == capturedVersion {
-            mergedConfigCache = (capturedVersion, finalConfig)
+        if allowCache && configVersion == capturedVersion {
+            mergedConfigCache = (capturedVersion, isPrivateActive, finalConfig)
         }
         lock.unlock()
 
@@ -1924,29 +2069,40 @@ public final class IOSStorageManager: @unchecked Sendable {
         return nil
     }
 
-    /// Applies persisted `pickerSiteOverrides`, `pickerRemovedSites`, and `pickerSiteOrder`
-    /// onto `config` cleanly and idempotently.
+    /// Applies persisted public & private `pickerSiteOverrides`, `pickerRemovedSites`,
+    /// and `pickerSiteOrder` onto `config` cleanly and idempotently without cross-space bleed.
     public func applySiteOverrides(to config: CmsConfig) -> CmsConfig {
         lock.lock()
-        let overridesSnap = siteOverridesCache
-        let removedSnap = pickerRemovedSitesCache
-        let orderSnap = pickerSiteOrderCache
+        let pubOverridesSnap = siteOverridesCache
+        let pubRemovedSnap = pickerRemovedSitesCache
+        let pubOrderSnap = pickerSiteOrderCache
+        let privOverridesSnap = privateSiteOverridesCache
+        let privRemovedSnap = privatePickerRemovedSitesCache
+        let privOrderSnap = privatePickerSiteOrderCache
         lock.unlock()
-        return Self.applySiteOverrides(
+        return Self.applyDualSpaceSiteOverrides(
             to: config,
-            overrides: overridesSnap,
-            removed: removedSnap,
-            order: orderSnap
+            publicOverrides: pubOverridesSnap,
+            publicRemoved: pubRemovedSnap,
+            publicOrder: pubOrderSnap,
+            privateOverrides: privOverridesSnap,
+            privateRemoved: privRemovedSnap,
+            privateOrder: privOrderSnap
         )
     }
 
-    private static func applySiteOverrides(
+    private static func applyDualSpaceSiteOverrides(
         to config: CmsConfig,
-        overrides overridesSnap: [String: SiteOverride],
-        removed removedSnap: [String],
-        order orderSnap: [String]
+        publicOverrides: [String: SiteOverride],
+        publicRemoved: [String],
+        publicOrder: [String],
+        privateOverrides: [String: SiteOverride],
+        privateRemoved: [String],
+        privateOrder: [String]
     ) -> CmsConfig {
-        guard !overridesSnap.isEmpty || !removedSnap.isEmpty || !orderSnap.isEmpty else {
+        let hasAnyPublic = !publicOverrides.isEmpty || !publicRemoved.isEmpty || !publicOrder.isEmpty
+        let hasAnyPrivate = !privateOverrides.isEmpty || !privateRemoved.isEmpty || !privateOrder.isEmpty
+        guard hasAnyPublic || hasAnyPrivate else {
             return config
         }
 
@@ -1959,29 +2115,61 @@ public final class IOSStorageManager: @unchecked Sendable {
             ownerIdxByKey[owner.canonicalKey] = idx
         }
         var extraPrivateKeys = config.knownPrivateSiteKeys
-        let needsOrder = !orderSnap.isEmpty
+        let needsOrder = !publicOrder.isEmpty || !privateOrder.isEmpty
         var orderedIdSetsBySiteIndex: [Set<String>] = []
         if needsOrder {
             orderedIdSetsBySiteIndex.reserveCapacity(config.sites.count)
         }
 
         for site in config.sites {
-            let orderedIds = (!removedSnap.isEmpty || !overridesSnap.isEmpty || needsOrder)
-                ? sitePickerIdentities(for: site)
-                : []
+            let initiallyPrivate = site.isEffectivelyPrivate
+            let primaryRemoved = initiallyPrivate ? privateRemoved : publicRemoved
+            let primaryOverrides = initiallyPrivate ? privateOverrides : publicOverrides
+            let needsIdentity = !primaryRemoved.isEmpty
+                || !primaryOverrides.isEmpty
+                || (!initiallyPrivate && (!privateRemoved.isEmpty || !privateOverrides.isEmpty))
+                || needsOrder
+            let orderedIds = needsIdentity ? sitePickerIdentities(for: site) : []
             let idSet = orderedIds.isEmpty ? Set<String>() : Set(orderedIds)
 
-            if !removedSnap.isEmpty {
-                let isRemoved = removedSnap.contains { matchesPickerIdentityKey($0, site: site, precomputed: idSet) }
+            if !primaryRemoved.isEmpty {
+                let isRemoved = primaryRemoved.contains { matchesPickerIdentityKey($0, site: site, precomputed: idSet) }
                 if isRemoved { continue }
             }
 
-            let override = overridesSnap.isEmpty
+            let primaryOverride = primaryOverrides.isEmpty
                 ? nil
-                : resolveSiteOverride(for: site, in: overridesSnap, precomputedOrderedIds: orderedIds, precomputedIdSet: idSet)
-            if override?.hidden == true { continue }
+                : resolveSiteOverride(for: site, in: primaryOverrides, precomputedOrderedIds: orderedIds, precomputedIdSet: idSet)
+            if primaryOverride?.hidden == true { continue }
 
-            let effective = override?.applyTo(site) ?? site
+            var effective = primaryOverride?.applyTo(site) ?? site
+            var appliedAnyOverride = primaryOverride != nil
+
+            // If a public override transitioned this site into private space, also honor private-space removals/overrides.
+            if !initiallyPrivate && effective.isEffectivelyPrivate {
+                let effOrderedIds = appliedAnyOverride ? sitePickerIdentities(for: effective) : orderedIds
+                let effIdSet = appliedAnyOverride ? Set(effOrderedIds) : idSet
+                if !privateRemoved.isEmpty {
+                    let isPrivRemoved = privateRemoved.contains {
+                        matchesPickerIdentityKey($0, site: effective, precomputed: effIdSet)
+                    }
+                    if isPrivRemoved { continue }
+                }
+                if !privateOverrides.isEmpty,
+                   let privOverride = resolveSiteOverride(
+                       for: effective,
+                       in: privateOverrides,
+                       precomputedOrderedIds: effOrderedIds,
+                       precomputedIdSet: effIdSet
+                   )
+                {
+                    if privOverride.hidden == true { continue }
+                    effective = privOverride.applyTo(effective)
+                    effective.isPrivate = true
+                    appliedAnyOverride = true
+                }
+            }
+
             if effective.isEffectivelyPrivate {
                 extraPrivateKeys.insert(effective.key)
                 if !effective.subscriptionId.isEmpty {
@@ -1996,7 +2184,7 @@ public final class IOSStorageManager: @unchecked Sendable {
             }
             nextSites.append(effective)
             if needsOrder {
-                if override != nil {
+                if appliedAnyOverride {
                     orderedIdSetsBySiteIndex.append(Set(sitePickerIdentities(for: effective)))
                 } else {
                     orderedIdSetsBySiteIndex.append(idSet)
@@ -2007,7 +2195,10 @@ public final class IOSStorageManager: @unchecked Sendable {
         if needsOrder && nextSites.count > 1 {
             let indexed = nextSites.enumerated().map { originalIdx, site -> (rank: Int, originalIdx: Int, site: CmsSite) in
                 let ids = orderedIdSetsBySiteIndex[originalIdx]
-                let rank = orderSnap.firstIndex { matchesPickerIdentityKey($0, site: site, precomputed: ids) } ?? Int.max
+                let orderList = site.isEffectivelyPrivate ? privateOrder : publicOrder
+                let rank = orderList.isEmpty
+                    ? Int.max
+                    : (orderList.firstIndex { matchesPickerIdentityKey($0, site: site, precomputed: ids) } ?? Int.max)
                 return (rank, originalIdx, site)
             }
             nextSites = indexed.sorted { lhs, rhs in
@@ -2206,10 +2397,42 @@ public final class IOSStorageManager: @unchecked Sendable {
 
     // MARK: - Watch History & Favorites
 
-    public func watchHistory() -> [WatchHistoryItem] {
+    public func publicWatchHistory() -> [WatchHistoryItem] {
         lock.lock()
         defer { lock.unlock() }
         return historyCache
+    }
+
+    public func privateWatchHistory() -> [WatchHistoryItem] {
+        lock.lock()
+        defer { lock.unlock() }
+        let legacyPriv = historyCache.filter { isPrivateHistoryEntryLocked($0) }
+        if legacyPriv.isEmpty {
+            return privateHistoryCache
+        }
+        var byKey: [String: WatchHistoryItem] = [:]
+        for item in legacyPriv {
+            byKey[item.key] = item
+        }
+        for item in privateHistoryCache {
+            if let existing = byKey[item.key] {
+                if item.updated >= existing.updated {
+                    byKey[item.key] = item
+                }
+            } else {
+                byKey[item.key] = item
+            }
+        }
+        return Array(
+            byKey.values.sorted { a, b in
+                if a.updated != b.updated { return a.updated > b.updated }
+                return a.key < b.key
+            }.prefix(CmsParser.maxHistoryEntries)
+        )
+    }
+
+    public func watchHistory() -> [WatchHistoryItem] {
+        isPrivateSpaceActive ? privateWatchHistory() : publicWatchHistory()
     }
 
     public func saveWatchHistoryRaw(_ items: [WatchHistoryItem]) {
@@ -2220,9 +2443,44 @@ public final class IOSStorageManager: @unchecked Sendable {
         writeCodableAtomically(historyCache, to: file("history.json"))
     }
 
-    public func upsertWatchHistory(_ item: WatchHistoryItem) {
+    public func savePrivateWatchHistoryRaw(_ items: [WatchHistoryItem]) {
         lock.lock()
         defer { lock.unlock() }
+        privateHistoryCache = Array(items.prefix(CmsParser.maxHistoryEntries))
+        writeCodableAtomically(privateHistoryCache, to: file("private_history.json"))
+    }
+
+    public func upsertWatchHistory(_ item: WatchHistoryItem) {
+        let isPrivActive = isPrivateSpaceActive
+        lock.lock()
+        defer { lock.unlock() }
+
+        if isPrivActive {
+            var normalized = item
+            if let prevExisting = privateHistoryCache.first(where: { $0.key == item.key }),
+               normalized.updated <= prevExisting.updated
+            {
+                normalized.updated = prevExisting.updated + 1
+            }
+            if let parsed = CmsSite.parseScopedKey(normalized.site) {
+                let legacySuffixed = "\(parsed.rawKey)_\(parsed.subscriptionId)"
+                let legacyMatches = privateHistoryCache.filter { existing in
+                    guard existing.id == normalized.id, existing.site != normalized.site else { return false }
+                    return existing.site == legacySuffixed
+                }
+                if !legacyMatches.isEmpty {
+                    for old in legacyMatches where normalized.updated <= old.updated {
+                        normalized.updated = old.updated + 1
+                    }
+                    let legacyKeys = Set(legacyMatches.map(\.key))
+                    privateHistoryCache.removeAll { legacyKeys.contains($0.key) }
+                }
+            }
+            privateHistoryCache = CmsParser.upsertHistory(privateHistoryCache, entry: normalized)
+            writeCodableAtomically(privateHistoryCache, to: file("private_history.json"))
+            return
+        }
+
         var normalized = item
         if let prevDel = tombstonesCache["hist:\(item.key)"], normalized.updated <= prevDel {
             normalized.updated = prevDel + 1
@@ -2263,9 +2521,30 @@ public final class IOSStorageManager: @unchecked Sendable {
     }
 
     public func removeWatchHistory(site: String, id: String, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
+        let isPrivActive = isPrivateSpaceActive
         lock.lock()
         defer { lock.unlock() }
         let targetKey = "\(site)\n\(id)"
+
+        if isPrivActive {
+            privateHistoryCache.removeAll {
+                $0.key == targetKey || ($0.id == id && siteKeysEquivalentLocked($0.site, site))
+            }
+            writeCodableAtomically(privateHistoryCache, to: file("private_history.json"))
+            let hadLegacyPrivMatch = historyCache.contains {
+                isPrivateHistoryEntryLocked($0)
+                    && ($0.key == targetKey || ($0.id == id && siteKeysEquivalentLocked($0.site, site)))
+            }
+            if hadLegacyPrivMatch {
+                historyCache.removeAll {
+                    isPrivateHistoryEntryLocked($0)
+                        && ($0.key == targetKey || ($0.id == id && siteKeysEquivalentLocked($0.site, site)))
+                }
+                writeCodableAtomically(historyCache, to: file("history.json"))
+            }
+            return
+        }
+
         let existingTs = historyCache.first(where: { $0.key == targetKey })?.updated ?? 0
         historyCache.removeAll { $0.key == targetKey }
         recordTombstoneLocked(key: "hist:\(targetKey)", timestampMs: max(nowMs, existingTs + 1))
@@ -2274,8 +2553,21 @@ public final class IOSStorageManager: @unchecked Sendable {
     }
 
     public func clearWatchHistory(nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
+        let isPrivActive = isPrivateSpaceActive
         lock.lock()
         defer { lock.unlock() }
+
+        if isPrivActive {
+            privateHistoryCache = []
+            writeCodableAtomically(privateHistoryCache, to: file("private_history.json"))
+            let hadLegacyPriv = historyCache.contains { isPrivateHistoryEntryLocked($0) }
+            if hadLegacyPriv {
+                historyCache.removeAll { isPrivateHistoryEntryLocked($0) }
+                writeCodableAtomically(historyCache, to: file("history.json"))
+            }
+            return
+        }
+
         for item in historyCache {
             tombstonesCache["hist:\(item.key)"] = max(nowMs, item.updated + 1)
         }
@@ -2326,6 +2618,16 @@ public final class IOSStorageManager: @unchecked Sendable {
             return true
         }
         return false
+    }
+
+    public func isFavorite(site: String, id: String, isPrivateSpace: Bool) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let cleanSite = site.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSite.isEmpty, !cleanId.isEmpty else { return false }
+        let target = isPrivateSpace ? privateFavoritesCache : favoritesCache
+        return target.contains(where: { $0.id == cleanId && siteKeysEquivalentLocked($0.site, cleanSite) })
     }
 
     @discardableResult
@@ -2690,6 +2992,12 @@ public final class IOSStorageManager: @unchecked Sendable {
         return standaloneLivesCache
     }
 
+    public func standaloneLiveSources(isPrivate: Bool) -> [StandaloneLiveSource] {
+        lock.lock()
+        defer { lock.unlock() }
+        return standaloneLivesCache.filter { $0.isPrivate == isPrivate }
+    }
+
     public func saveStandaloneLiveSources(_ sources: [StandaloneLiveSource]) {
         lock.lock()
         defer { lock.unlock() }
@@ -2698,18 +3006,64 @@ public final class IOSStorageManager: @unchecked Sendable {
         writeCodableAtomically(standaloneLivesCache, to: file("standalone_lives.json"))
     }
 
-    public func siteOverrides() -> [String: SiteOverride] {
+    public func upsertStandaloneLiveSource(_ source: StandaloneLiveSource) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let idx = standaloneLivesCache.firstIndex(where: { $0.id == source.id }) {
+            standaloneLivesCache[idx] = source
+        } else {
+            standaloneLivesCache.append(source)
+        }
+        bumpConfigVersionLocked()
+        writeCodableAtomically(standaloneLivesCache, to: file("standalone_lives.json"))
+    }
+
+    public func deleteStandaloneLiveSource(id: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        standaloneLivesCache.removeAll { $0.id == id }
+        bumpConfigVersionLocked()
+        writeCodableAtomically(standaloneLivesCache, to: file("standalone_lives.json"))
+    }
+
+    public func publicSiteOverrides() -> [String: SiteOverride] {
         lock.lock()
         defer { lock.unlock() }
         return siteOverridesCache
     }
 
-    public func saveSiteOverrides(_ overrides: [String: SiteOverride]) {
+    public func savePublicSiteOverrides(_ overrides: [String: SiteOverride]) {
         lock.lock()
         defer { lock.unlock() }
         siteOverridesCache = overrides.filter { !$0.value.isEmpty }
         bumpConfigVersionLocked()
         writeCodableAtomically(siteOverridesCache, to: file("site_overrides.json"))
+    }
+
+    public func privateSiteOverrides() -> [String: SiteOverride] {
+        lock.lock()
+        defer { lock.unlock() }
+        return privateSiteOverridesCache
+    }
+
+    public func savePrivateSiteOverrides(_ overrides: [String: SiteOverride]) {
+        lock.lock()
+        defer { lock.unlock() }
+        privateSiteOverridesCache = overrides.filter { !$0.value.isEmpty }
+        bumpConfigVersionLocked()
+        writeCodableAtomically(privateSiteOverridesCache, to: file("private_site_overrides.json"))
+    }
+
+    public func siteOverrides() -> [String: SiteOverride] {
+        isPrivateSpaceActive ? privateSiteOverrides() : publicSiteOverrides()
+    }
+
+    public func saveSiteOverrides(_ overrides: [String: SiteOverride]) {
+        if isPrivateSpaceActive {
+            savePrivateSiteOverrides(overrides)
+        } else {
+            savePublicSiteOverrides(overrides)
+        }
     }
 
     public func pickerSiteOverrides() -> [String: SiteOverride] {
@@ -2720,13 +3074,13 @@ public final class IOSStorageManager: @unchecked Sendable {
         saveSiteOverrides(overrides)
     }
 
-    public func pickerSiteOrder() -> [String] {
+    public func publicPickerSiteOrder() -> [String] {
         lock.lock()
         defer { lock.unlock() }
         return pickerSiteOrderCache
     }
 
-    public func savePickerSiteOrder(_ order: [String]) {
+    public func savePublicPickerSiteOrder(_ order: [String]) {
         lock.lock()
         defer { lock.unlock() }
         pickerSiteOrderCache = order
@@ -2734,18 +3088,70 @@ public final class IOSStorageManager: @unchecked Sendable {
         writeCodableAtomically(pickerSiteOrderCache, to: file("picker_site_order.json"))
     }
 
-    public func pickerRemovedSites() -> [String] {
+    public func privatePickerSiteOrder() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return privatePickerSiteOrderCache
+    }
+
+    public func savePrivatePickerSiteOrder(_ order: [String]) {
+        lock.lock()
+        defer { lock.unlock() }
+        privatePickerSiteOrderCache = order
+        bumpConfigVersionLocked()
+        writeCodableAtomically(privatePickerSiteOrderCache, to: file("private_picker_site_order.json"))
+    }
+
+    public func pickerSiteOrder() -> [String] {
+        isPrivateSpaceActive ? privatePickerSiteOrder() : publicPickerSiteOrder()
+    }
+
+    public func savePickerSiteOrder(_ order: [String]) {
+        if isPrivateSpaceActive {
+            savePrivatePickerSiteOrder(order)
+        } else {
+            savePublicPickerSiteOrder(order)
+        }
+    }
+
+    public func publicPickerRemovedSites() -> [String] {
         lock.lock()
         defer { lock.unlock() }
         return pickerRemovedSitesCache
     }
 
-    public func savePickerRemovedSites(_ ids: [String]) {
+    public func savePublicPickerRemovedSites(_ ids: [String]) {
         lock.lock()
         defer { lock.unlock() }
         pickerRemovedSitesCache = ids
         bumpConfigVersionLocked()
         writeCodableAtomically(pickerRemovedSitesCache, to: file("picker_removed_sites.json"))
+    }
+
+    public func privatePickerRemovedSites() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return privatePickerRemovedSitesCache
+    }
+
+    public func savePrivatePickerRemovedSites(_ ids: [String]) {
+        lock.lock()
+        defer { lock.unlock() }
+        privatePickerRemovedSitesCache = ids
+        bumpConfigVersionLocked()
+        writeCodableAtomically(privatePickerRemovedSitesCache, to: file("private_picker_removed_sites.json"))
+    }
+
+    public func pickerRemovedSites() -> [String] {
+        isPrivateSpaceActive ? privatePickerRemovedSites() : publicPickerRemovedSites()
+    }
+
+    public func savePickerRemovedSites(_ ids: [String]) {
+        if isPrivateSpaceActive {
+            savePrivatePickerRemovedSites(ids)
+        } else {
+            savePublicPickerRemovedSites(ids)
+        }
     }
 
     // MARK: - Source & Multi-Depot Health Probe Persistence
@@ -2818,13 +3224,23 @@ public final class IOSStorageManager: @unchecked Sendable {
 
     // MARK: - Preferences
 
-    public func preferences() -> PlaybackPreferences {
+    public func publicPreferences() -> PlaybackPreferences {
         lock.lock()
         defer { lock.unlock() }
         return preferencesCache
     }
 
-    public func updatePreferences(_ transform: (inout PlaybackPreferences) -> Void) {
+    public func privatePreferences() -> PlaybackPreferences {
+        lock.lock()
+        defer { lock.unlock() }
+        return privatePreferencesCache
+    }
+
+    public func preferences() -> PlaybackPreferences {
+        isPrivateSpaceActive ? privatePreferences() : publicPreferences()
+    }
+
+    public func updatePublicPreferences(_ transform: (inout PlaybackPreferences) -> Void) {
         lock.lock()
         defer { lock.unlock() }
         let previous = preferencesCache
@@ -2843,15 +3259,52 @@ public final class IOSStorageManager: @unchecked Sendable {
         writeCodableAtomically(preferencesCache, to: file("preferences.json"))
     }
 
+    public func updatePrivatePreferences(_ transform: (inout PlaybackPreferences) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        let previous = privatePreferencesCache
+        var next = previous
+        transform(&next)
+        privatePreferencesCache = next
+        if next.selectedSiteKey != previous.selectedSiteKey
+            || next.preferredSiteKey != previous.preferredSiteKey
+            || next.netdiskDriveOrder != previous.netdiskDriveOrder
+            || next.prioritizeLoggedInDrives != previous.prioritizeLoggedInDrives
+            || next.liveAutoCategorize != previous.liveAutoCategorize
+            || next.liveHideUnreachable != previous.liveHideUnreachable
+        {
+            bumpConfigVersionLocked()
+        }
+        writeCodableAtomically(privatePreferencesCache, to: file("private_preferences.json"))
+    }
+
+    public func updatePreferences(_ transform: (inout PlaybackPreferences) -> Void) {
+        if isPrivateSpaceActive {
+            updatePrivatePreferences(transform)
+        } else {
+            updatePublicPreferences(transform)
+        }
+    }
+
     // MARK: - User Profile & Custom Avatar
 
-    public func userProfile() -> UserProfile {
+    public func publicUserProfile() -> UserProfile {
         lock.lock()
         defer { lock.unlock() }
         return userProfileCache
     }
 
-    public func updateUserProfile(_ transform: (inout UserProfile) -> Void) {
+    public func privateUserProfile() -> UserProfile {
+        lock.lock()
+        defer { lock.unlock() }
+        return privateUserProfileCache
+    }
+
+    public func userProfile() -> UserProfile {
+        isPrivateSpaceActive ? privateUserProfile() : publicUserProfile()
+    }
+
+    public func updatePublicUserProfile(_ transform: (inout UserProfile) -> Void) {
         lock.lock()
         defer { lock.unlock() }
         var next = userProfileCache
@@ -2867,21 +3320,54 @@ public final class IOSStorageManager: @unchecked Sendable {
         writeCodableAtomically(userProfileCache, to: file("user_profile.json"))
     }
 
+    public func updatePrivateUserProfile(_ transform: (inout UserProfile) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        var next = privateUserProfileCache
+        transform(&next)
+        next.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        privateUserProfileCache = UserProfile(
+            nickname: next.nickname,
+            bio: next.bio,
+            presetAvatarId: next.presetAvatarId,
+            customAvatarFileName: next.customAvatarFileName,
+            updatedAtMs: next.updatedAtMs
+        )
+        writeCodableAtomically(privateUserProfileCache, to: file("private_user_profile.json"))
+    }
+
+    public func updateUserProfile(_ transform: (inout UserProfile) -> Void) {
+        if isPrivateSpaceActive {
+            updatePrivateUserProfile(transform)
+        } else {
+            updatePublicUserProfile(transform)
+        }
+    }
+
     @discardableResult
     public func saveCustomAvatarImageData(_ data: Data) -> URL? {
+        let isPrivActive = isPrivateSpaceActive
         lock.lock()
         defer { lock.unlock() }
         guard !data.isEmpty else { return nil }
         try? FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
-        let fileName = "user_profile_avatar.jpg"
+        let fileName = isPrivActive ? "private_user_profile_avatar.jpg" : "user_profile_avatar.jpg"
         let targetUrl = file(fileName)
         do {
             try data.write(to: targetUrl, options: [.atomic])
-            var next = userProfileCache
-            next.customAvatarFileName = fileName
-            next.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000.0)
-            userProfileCache = next
-            writeCodableAtomically(userProfileCache, to: file("user_profile.json"))
+            if isPrivActive {
+                var next = privateUserProfileCache
+                next.customAvatarFileName = fileName
+                next.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+                privateUserProfileCache = next
+                writeCodableAtomically(privateUserProfileCache, to: file("private_user_profile.json"))
+            } else {
+                var next = userProfileCache
+                next.customAvatarFileName = fileName
+                next.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+                userProfileCache = next
+                writeCodableAtomically(userProfileCache, to: file("user_profile.json"))
+            }
             return targetUrl
         } catch {
             return nil
@@ -2889,8 +3375,9 @@ public final class IOSStorageManager: @unchecked Sendable {
     }
 
     public func customAvatarFileURL() -> URL? {
+        let isPrivActive = isPrivateSpaceActive
         lock.lock()
-        let fileName = userProfileCache.customAvatarFileName
+        let fileName = isPrivActive ? privateUserProfileCache.customAvatarFileName : userProfileCache.customAvatarFileName
         lock.unlock()
         guard let fileName, !fileName.isEmpty else { return nil }
         let url = file(fileName)
@@ -2898,16 +3385,28 @@ public final class IOSStorageManager: @unchecked Sendable {
     }
 
     public func removeCustomAvatar() {
+        let isPrivActive = isPrivateSpaceActive
         lock.lock()
         defer { lock.unlock() }
-        if let fileName = userProfileCache.customAvatarFileName, !fileName.isEmpty {
-            try? FileManager.default.removeItem(at: file(fileName))
+        if isPrivActive {
+            if let fileName = privateUserProfileCache.customAvatarFileName, !fileName.isEmpty {
+                try? FileManager.default.removeItem(at: file(fileName))
+            }
+            var next = privateUserProfileCache
+            next.customAvatarFileName = nil
+            next.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+            privateUserProfileCache = next
+            writeCodableAtomically(privateUserProfileCache, to: file("private_user_profile.json"))
+        } else {
+            if let fileName = userProfileCache.customAvatarFileName, !fileName.isEmpty {
+                try? FileManager.default.removeItem(at: file(fileName))
+            }
+            var next = userProfileCache
+            next.customAvatarFileName = nil
+            next.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+            userProfileCache = next
+            writeCodableAtomically(userProfileCache, to: file("user_profile.json"))
         }
-        var next = userProfileCache
-        next.customAvatarFileName = nil
-        next.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000.0)
-        userProfileCache = next
-        writeCodableAtomically(userProfileCache, to: file("user_profile.json"))
     }
 
     public func setEmbyAccessToken(_ token: String, forAccountId accountId: String) {
@@ -2929,13 +3428,13 @@ public final class IOSStorageManager: @unchecked Sendable {
 
     // MARK: - Danmaku, AI, Media Libraries & Downloads
 
-    public func danmuSettings() -> DanmuSettings {
+    public func publicDanmuSettings() -> DanmuSettings {
         lock.lock()
         defer { lock.unlock() }
         return danmuSettingsCache
     }
 
-    public func saveDanmuSettings(_ settings: DanmuSettings) {
+    public func savePublicDanmuSettings(_ settings: DanmuSettings) {
         lock.lock()
         defer { lock.unlock() }
         danmuSettingsCache = settings
@@ -2946,6 +3445,38 @@ public final class IOSStorageManager: @unchecked Sendable {
             try? deleteCachedKeychain(forAccount: Self.accountDanmuAppSecret)
         } else {
             try? setCachedKeychainString(settings.appSecret, forAccount: Self.accountDanmuAppSecret)
+        }
+    }
+
+    public func privateDanmuSettings() -> DanmuSettings {
+        lock.lock()
+        defer { lock.unlock() }
+        return privateDanmuSettingsCache
+    }
+
+    public func savePrivateDanmuSettings(_ settings: DanmuSettings) {
+        lock.lock()
+        defer { lock.unlock() }
+        privateDanmuSettingsCache = settings
+        var sanitized = settings
+        sanitized.appSecret = ""
+        writeCodableAtomically(sanitized, to: file("private_danmu_settings.json"))
+        if settings.appSecret.isEmpty {
+            try? deleteCachedKeychain(forAccount: Self.accountPrivateDanmuAppSecret)
+        } else {
+            try? setCachedKeychainString(settings.appSecret, forAccount: Self.accountPrivateDanmuAppSecret)
+        }
+    }
+
+    public func danmuSettings() -> DanmuSettings {
+        isPrivateSpaceActive ? privateDanmuSettings() : publicDanmuSettings()
+    }
+
+    public func saveDanmuSettings(_ settings: DanmuSettings) {
+        if isPrivateSpaceActive {
+            savePrivateDanmuSettings(settings)
+        } else {
+            savePublicDanmuSettings(settings)
         }
     }
 
@@ -3118,19 +3649,47 @@ public final class IOSStorageManager: @unchecked Sendable {
         }
     }
 
-    public func tmdbApiKey() -> String {
+    public func publicTmdbApiKey() -> String {
         guard let raw = cachedKeychainString(forAccount: Self.tmdbApiKeyAccount) else {
             return ""
         }
         return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    public func saveTmdbApiKey(_ rawKey: String) {
+    public func savePublicTmdbApiKey(_ rawKey: String) {
         let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             try? deleteCachedKeychain(forAccount: Self.tmdbApiKeyAccount)
         } else {
             try? setCachedKeychainString(trimmed, forAccount: Self.tmdbApiKeyAccount)
+        }
+    }
+
+    public func privateTmdbApiKey() -> String {
+        guard let raw = cachedKeychainString(forAccount: Self.privateTmdbApiKeyAccount) else {
+            return ""
+        }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func savePrivateTmdbApiKey(_ rawKey: String) {
+        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            try? deleteCachedKeychain(forAccount: Self.privateTmdbApiKeyAccount)
+        } else {
+            try? setCachedKeychainString(trimmed, forAccount: Self.privateTmdbApiKeyAccount)
+        }
+    }
+
+    public func tmdbApiKey() -> String {
+        isPrivateSpaceActive ? privateTmdbApiKey() : publicTmdbApiKey()
+    }
+
+    public func saveTmdbApiKey(_ rawKey: String) {
+        if isPrivateSpaceActive {
+            savePrivateTmdbApiKey(rawKey)
+        } else {
+            savePublicTmdbApiKey(rawKey)
         }
     }
 
@@ -3161,24 +3720,49 @@ public final class IOSStorageManager: @unchecked Sendable {
         return embyAccountsCache
     }
 
+    public func embyAccounts(isPrivate: Bool) -> [EmbyAccount] {
+        lock.lock()
+        defer { lock.unlock() }
+        return embyAccountsCache.filter { $0.isPrivate == isPrivate }
+    }
+
     public func saveEmbyAccounts(_ accounts: [EmbyAccount]) {
         lock.lock()
         defer { lock.unlock() }
         embyAccountsCache = accounts
+        syncMetadataTrackersLocked()
         bumpConfigVersionLocked()
         writeCodableAtomically(embyAccountsCache, to: file("emby_accounts.json"))
+        persistPrivacyMetaLocked()
     }
 
     public func upsertEmbyAccount(_ account: EmbyAccount) {
         lock.lock()
         defer { lock.unlock() }
-        if let idx = embyAccountsCache.firstIndex(where: { $0.key == account.key }) {
+        if let idx = embyAccountsCache.firstIndex(where: { $0.key == account.key && $0.isPrivate == account.isPrivate }) {
+            embyAccountsCache[idx] = account
+        } else if let idx = embyAccountsCache.firstIndex(where: { $0.key == account.key }) {
             embyAccountsCache[idx] = account
         } else {
             embyAccountsCache.append(account)
         }
+        syncMetadataTrackersLocked()
         bumpConfigVersionLocked()
         writeCodableAtomically(embyAccountsCache, to: file("emby_accounts.json"))
+        persistPrivacyMetaLocked()
+    }
+
+    public func deleteEmbyAccount(key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else { return }
+        embyAccountsCache.removeAll { $0.key == cleanKey }
+        try? deleteCachedKeychain(forAccount: "emby_token_\(cleanKey)")
+        syncMetadataTrackersLocked()
+        bumpConfigVersionLocked()
+        writeCodableAtomically(embyAccountsCache, to: file("emby_accounts.json"))
+        persistPrivacyMetaLocked()
     }
 
     public func mediaLibraryAccounts() -> [MediaLibraryAccount] {
@@ -3187,24 +3771,59 @@ public final class IOSStorageManager: @unchecked Sendable {
         return mediaLibraryAccountsCache
     }
 
+    public func mediaLibraryAccounts(isPrivate: Bool) -> [MediaLibraryAccount] {
+        lock.lock()
+        defer { lock.unlock() }
+        return mediaLibraryAccountsCache.filter { $0.isPrivate == isPrivate }
+    }
+
     public func saveMediaLibraryAccounts(_ accounts: [MediaLibraryAccount]) {
         lock.lock()
         defer { lock.unlock() }
         mediaLibraryAccountsCache = accounts
+        syncMetadataTrackersLocked()
         bumpConfigVersionLocked()
         writeCodableAtomically(mediaLibraryAccountsCache, to: file("media_library_accounts.json"))
+        persistPrivacyMetaLocked()
     }
 
     public func upsertMediaLibraryAccount(_ account: MediaLibraryAccount) {
         lock.lock()
         defer { lock.unlock() }
-        if let idx = mediaLibraryAccountsCache.firstIndex(where: { $0.kind == account.kind && $0.key == account.key }) {
+        if let idx = mediaLibraryAccountsCache.firstIndex(where: {
+            $0.kind == account.kind && $0.key == account.key && $0.isPrivate == account.isPrivate
+        }) {
+            mediaLibraryAccountsCache[idx] = account
+        } else if let idx = mediaLibraryAccountsCache.firstIndex(where: { $0.kind == account.kind && $0.key == account.key }) {
             mediaLibraryAccountsCache[idx] = account
         } else {
             mediaLibraryAccountsCache.append(account)
         }
+        syncMetadataTrackersLocked()
         bumpConfigVersionLocked()
         writeCodableAtomically(mediaLibraryAccountsCache, to: file("media_library_accounts.json"))
+        persistPrivacyMetaLocked()
+    }
+
+    public func deleteMediaLibraryAccount(kind: MediaLibraryKind, key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else { return }
+        let removed = mediaLibraryAccountsCache.filter { $0.kind == kind && $0.key == cleanKey }
+        mediaLibraryAccountsCache.removeAll { $0.kind == kind && $0.key == cleanKey }
+        for acc in removed {
+            try? deleteCachedKeychain(forAccount: acc.secretKeychainKey)
+            if acc.kind == .webdav {
+                try? deleteCachedKeychain(forAccount: Self.webDavPasswordKeychainAccount(forAccountId: acc.key))
+            } else if acc.kind == .smb2 {
+                try? deleteCachedKeychain(forAccount: Self.smbPasswordKeychainAccount(forAccountId: acc.key))
+            }
+        }
+        syncMetadataTrackersLocked()
+        bumpConfigVersionLocked()
+        writeCodableAtomically(mediaLibraryAccountsCache, to: file("media_library_accounts.json"))
+        persistPrivacyMetaLocked()
     }
 
     public func personalCloudAccounts() -> [PersonalCloudAccount] {
@@ -3325,13 +3944,13 @@ public final class IOSStorageManager: @unchecked Sendable {
         writeCodableAtomically(downloadTasksCache, to: file("downloads.json"))
     }
 
-    public func spiderGatewayConfig() -> SpiderGatewayConfig {
+    public func publicSpiderGatewayConfig() -> SpiderGatewayConfig {
         lock.lock()
         defer { lock.unlock() }
         return spiderGatewayCache
     }
 
-    public func saveSpiderGatewayConfig(_ config: SpiderGatewayConfig) throws {
+    public func savePublicSpiderGatewayConfig(_ config: SpiderGatewayConfig) throws {
         lock.lock()
         spiderGatewayCache = config
         bumpConfigVersionLocked()
@@ -3343,6 +3962,39 @@ public final class IOSStorageManager: @unchecked Sendable {
             try deleteCachedKeychain(forAccount: Self.accountSpiderGatewaySecret)
         } else {
             try setCachedKeychainString(config.token, forAccount: Self.accountSpiderGatewaySecret)
+        }
+    }
+
+    public func privateSpiderGatewayConfig() -> SpiderGatewayConfig {
+        lock.lock()
+        defer { lock.unlock() }
+        return privateSpiderGatewayCache
+    }
+
+    public func savePrivateSpiderGatewayConfig(_ config: SpiderGatewayConfig) throws {
+        lock.lock()
+        privateSpiderGatewayCache = config
+        bumpConfigVersionLocked()
+        var diskCopy = config
+        diskCopy.token = ""
+        writeCodableAtomically(diskCopy, to: file("private_spider_gateway.json"))
+        lock.unlock()
+        if config.token.isEmpty {
+            try deleteCachedKeychain(forAccount: Self.accountPrivateSpiderGatewaySecret)
+        } else {
+            try setCachedKeychainString(config.token, forAccount: Self.accountPrivateSpiderGatewaySecret)
+        }
+    }
+
+    public func spiderGatewayConfig() -> SpiderGatewayConfig {
+        isPrivateSpaceActive ? privateSpiderGatewayConfig() : publicSpiderGatewayConfig()
+    }
+
+    public func saveSpiderGatewayConfig(_ config: SpiderGatewayConfig) throws {
+        if isPrivateSpaceActive {
+            try savePrivateSpiderGatewayConfig(config)
+        } else {
+            try savePublicSpiderGatewayConfig(config)
         }
     }
 
@@ -3480,15 +4132,19 @@ public final class IOSStorageManager: @unchecked Sendable {
             for provider in NetdiskProvider.defaultOrder {
                 _ = self.cachedKeychainData(forAccount: provider.keychainKey)
                 _ = self.cachedKeychainData(forAccount: "netdisk.\(provider.rawValue)")
+                _ = self.cachedKeychainData(forAccount: Self.privateNetdiskKeychainAccount(for: provider.rawValue))
             }
             _ = self.loadWebDavConfig()
             _ = self.cachedKeychainData(forAccount: Self.tmdbApiKeyAccount)
+            _ = self.cachedKeychainData(forAccount: Self.privateTmdbApiKeyAccount)
             _ = self.cachedKeychainData(forAccount: Self.accountPrivacyPin)
             _ = self.cachedKeychainData(forAccount: Self.accountAiApiKey)
             _ = self.cachedKeychainData(forAccount: Self.accountAiOAuthSession)
             _ = self.cachedKeychainData(forAccount: Self.accountAiLabToken)
             _ = self.cachedKeychainData(forAccount: Self.accountDanmuAppSecret)
+            _ = self.cachedKeychainData(forAccount: Self.accountPrivateDanmuAppSecret)
             _ = self.cachedKeychainData(forAccount: Self.accountSpiderGatewaySecret)
+            _ = self.cachedKeychainData(forAccount: Self.accountPrivateSpiderGatewaySecret)
         }
     }
 
@@ -3499,11 +4155,11 @@ public final class IOSStorageManager: @unchecked Sendable {
         return "netdisk.\(driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
     }
 
-    public func setNetdiskCredential(_ credential: String, for provider: NetdiskProvider) throws {
-        try setNetdiskCredential(credential, for: provider.rawValue)
+    public func setPublicNetdiskCredential(_ credential: String, for provider: NetdiskProvider) throws {
+        try setPublicNetdiskCredential(credential, for: provider.rawValue)
     }
 
-    public func setNetdiskCredential(_ credential: String, for driveKey: String) throws {
+    public func setPublicNetdiskCredential(_ credential: String, for driveKey: String) throws {
         let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard let provider = NetdiskProvider.fromKey(rawKey) else {
             throw MarcoError.invalidFormat("不支持的网盘类型：\(driveKey)")
@@ -3518,11 +4174,38 @@ public final class IOSStorageManager: @unchecked Sendable {
         bumpConfigVersion()
     }
 
-    public func netdiskCredential(for provider: NetdiskProvider) -> String {
-        netdiskCredential(for: provider.rawValue)
+    public func setPrivateNetdiskCredential(_ credential: String, for provider: NetdiskProvider) throws {
+        try setPrivateNetdiskCredential(credential, for: provider.rawValue)
     }
 
-    public func netdiskCredential(for driveKey: String) -> String {
+    public func setPrivateNetdiskCredential(_ credential: String, for driveKey: String) throws {
+        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let provider = NetdiskProvider.fromKey(rawKey) else {
+            throw MarcoError.invalidFormat("不支持的网盘类型：\(driveKey)")
+        }
+        let canonicalKey = provider.rawValue
+        let normalized = try NetdiskSessionValidator.validateCredential(driveKey: canonicalKey, rawCredential: credential)
+        try setCachedKeychainString(normalized, forAccount: Self.privateNetdiskKeychainAccount(for: canonicalKey))
+        bumpConfigVersion()
+    }
+
+    public func setNetdiskCredential(_ credential: String, for provider: NetdiskProvider) throws {
+        try setNetdiskCredential(credential, for: provider.rawValue)
+    }
+
+    public func setNetdiskCredential(_ credential: String, for driveKey: String) throws {
+        if isPrivateSpaceActive {
+            try setPrivateNetdiskCredential(credential, for: driveKey)
+        } else {
+            try setPublicNetdiskCredential(credential, for: driveKey)
+        }
+    }
+
+    public func publicNetdiskCredential(for provider: NetdiskProvider) -> String {
+        publicNetdiskCredential(for: provider.rawValue)
+    }
+
+    public func publicNetdiskCredential(for driveKey: String) -> String {
         let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard let provider = NetdiskProvider.fromKey(rawKey) else { return "" }
         let canonicalKey = provider.rawValue
@@ -3544,11 +4227,44 @@ public final class IOSStorageManager: @unchecked Sendable {
         return ""
     }
 
-    public func removeNetdiskCredential(for provider: NetdiskProvider) throws {
-        try removeNetdiskCredential(for: provider.rawValue)
+    public func privateNetdiskCredential(for provider: NetdiskProvider) -> String {
+        privateNetdiskCredential(for: provider.rawValue)
     }
 
-    public func removeNetdiskCredential(for driveKey: String) throws {
+    public func privateNetdiskCredential(for driveKey: String) -> String {
+        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let provider = NetdiskProvider.fromKey(rawKey) else { return "" }
+        let canonicalKey = provider.rawValue
+        let account = Self.privateNetdiskKeychainAccount(for: canonicalKey)
+        if let raw = cachedKeychainString(forAccount: account),
+           NetdiskSessionValidator.isUsable(driveKey: canonicalKey, credential: raw)
+        {
+            return raw
+        }
+        return ""
+    }
+
+    public func netdiskCredential(for provider: NetdiskProvider, isPrivate: Bool) -> String {
+        netdiskCredential(for: provider.rawValue, isPrivate: isPrivate)
+    }
+
+    public func netdiskCredential(for driveKey: String, isPrivate: Bool) -> String {
+        isPrivate ? privateNetdiskCredential(for: driveKey) : publicNetdiskCredential(for: driveKey)
+    }
+
+    public func netdiskCredential(for provider: NetdiskProvider) -> String {
+        netdiskCredential(for: provider.rawValue)
+    }
+
+    public func netdiskCredential(for driveKey: String) -> String {
+        netdiskCredential(for: driveKey, isPrivate: isPrivateSpaceActive)
+    }
+
+    public func removePublicNetdiskCredential(for provider: NetdiskProvider) throws {
+        try removePublicNetdiskCredential(for: provider.rawValue)
+    }
+
+    public func removePublicNetdiskCredential(for driveKey: String) throws {
         let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let canonicalKey = NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
         try deleteCachedKeychain(forAccount: Self.netdiskAccountKey(for: canonicalKey))
@@ -3559,6 +4275,29 @@ public final class IOSStorageManager: @unchecked Sendable {
         bumpConfigVersion()
     }
 
+    public func removePrivateNetdiskCredential(for provider: NetdiskProvider) throws {
+        try removePrivateNetdiskCredential(for: provider.rawValue)
+    }
+
+    public func removePrivateNetdiskCredential(for driveKey: String) throws {
+        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let canonicalKey = NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
+        try deleteCachedKeychain(forAccount: Self.privateNetdiskKeychainAccount(for: canonicalKey))
+        bumpConfigVersion()
+    }
+
+    public func removeNetdiskCredential(for provider: NetdiskProvider) throws {
+        try removeNetdiskCredential(for: provider.rawValue)
+    }
+
+    public func removeNetdiskCredential(for driveKey: String) throws {
+        if isPrivateSpaceActive {
+            try removePrivateNetdiskCredential(for: driveKey)
+        } else {
+            try removePublicNetdiskCredential(for: driveKey)
+        }
+    }
+
     public func isNetdiskLoggedIn(_ provider: NetdiskProvider) -> Bool {
         isNetdiskLoggedIn(provider.rawValue)
     }
@@ -3567,8 +4306,20 @@ public final class IOSStorageManager: @unchecked Sendable {
         !netdiskCredential(for: driveKey).isEmpty
     }
 
+    public func isNetdiskLoggedIn(_ provider: NetdiskProvider, isPrivate: Bool) -> Bool {
+        isNetdiskLoggedIn(provider.rawValue, isPrivate: isPrivate)
+    }
+
+    public func isNetdiskLoggedIn(_ driveKey: String, isPrivate: Bool) -> Bool {
+        !netdiskCredential(for: driveKey, isPrivate: isPrivate).isEmpty
+    }
+
+    public func loggedInNetdiskDrives(isPrivate: Bool) -> [String] {
+        NetdiskProvider.defaultOrder.map(\.rawValue).filter { isNetdiskLoggedIn($0, isPrivate: isPrivate) }
+    }
+
     public func loggedInNetdiskDrives() -> [String] {
-        NetdiskProvider.defaultOrder.map(\.rawValue).filter { isNetdiskLoggedIn($0) }
+        loggedInNetdiskDrives(isPrivate: isPrivateSpaceActive)
     }
 
     public func loadWebDavConfig() -> WebDavConfig {
@@ -3667,7 +4418,7 @@ public final class IOSStorageManager: @unchecked Sendable {
     // MARK: - Backup Export, Import & Reset
 
     public func exportBackupJson(exportedAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) throws -> String {
-        let cfg = mergedConfig()
+        let cfg = buildMergedConfig(isPrivateActive: false, allowCache: false)
         lock.lock()
         let pubSubs = subscriptionsCache.compactMap { $0.sanitizedForPublicExport() }
         let safeHist = historyCache.filter { cfg.isPublicDisplayAllowed($0.site) }
@@ -3738,9 +4489,298 @@ public final class IOSStorageManager: @unchecked Sendable {
         return mergedConfig()
     }
 
+    // MARK: - Privacy Space One-Click Import Outer Settings
+
+    @discardableResult
+    public func importOuterSettingsIntoPrivacySpace(
+        scope: PrivacyOuterImportScope
+    ) throws -> PrivacyOuterImportResult {
+        lock.lock()
+        defer { lock.unlock() }
+
+        func copyPublicDanmuToPrivateLocked() throws {
+            var copied = danmuSettingsCache
+            let pubSecret = cachedKeychainString(forAccount: Self.accountDanmuAppSecret) ?? copied.appSecret
+            copied.appSecret = pubSecret
+            privateDanmuSettingsCache = copied
+            var sanitized = copied
+            sanitized.appSecret = ""
+            writeCodableAtomically(sanitized, to: file("private_danmu_settings.json"))
+            if pubSecret.isEmpty {
+                try? deleteCachedKeychain(forAccount: Self.accountPrivateDanmuAppSecret)
+            } else {
+                try setCachedKeychainString(pubSecret, forAccount: Self.accountPrivateDanmuAppSecret)
+            }
+        }
+
+        func copyPublicSpiderGatewayToPrivateLocked() throws {
+            var copied = spiderGatewayCache
+            let pubToken = cachedKeychainString(forAccount: Self.accountSpiderGatewaySecret) ?? copied.token
+            copied.token = pubToken
+            privateSpiderGatewayCache = copied
+            var sanitized = copied
+            sanitized.token = ""
+            writeCodableAtomically(sanitized, to: file("private_spider_gateway.json"))
+            if pubToken.isEmpty {
+                try? deleteCachedKeychain(forAccount: Self.accountPrivateSpiderGatewaySecret)
+            } else {
+                try setCachedKeychainString(pubToken, forAccount: Self.accountPrivateSpiderGatewaySecret)
+            }
+        }
+
+        func copyPublicTmdbKeyToPrivateLocked() throws -> Bool {
+            let pubKey = publicTmdbApiKey()
+            guard !pubKey.isEmpty else { return false }
+            try setCachedKeychainString(pubKey, forAccount: Self.privateTmdbApiKeyAccount)
+            return true
+        }
+
+        func copyPublicNetdiskCredentialsToPrivateLocked() throws -> Int {
+            var copiedCount = 0
+            for provider in NetdiskProvider.allCases {
+                let cred = publicNetdiskCredential(for: provider.rawValue)
+                guard !cred.isEmpty else { continue }
+                let privAccount = Self.privateNetdiskKeychainAccount(for: provider.rawValue)
+                try setCachedKeychainString(cred, forAccount: privAccount)
+                copiedCount += 1
+            }
+            return copiedCount
+        }
+
+        var copiedNetdiskCount = 0
+        var copiedTmdbKey = false
+        var clonedSubscriptionCount = 0
+        var clonedLiveCount = 0
+        var clonedMediaLibraryCount = 0
+
+        switch scope {
+        case .allSettingsOnly, .allSettingsAndCloneSources:
+            let preservedSelected = privatePreferencesCache.selectedSiteKey
+            let preservedPreferred = privatePreferencesCache.preferredSiteKey
+            var copiedPrefs = preferencesCache
+            copiedPrefs.selectedSiteKey = preservedSelected
+            copiedPrefs.preferredSiteKey = preservedPreferred
+            privatePreferencesCache = copiedPrefs
+            writeCodableAtomically(privatePreferencesCache, to: file("private_preferences.json"))
+
+            try copyPublicDanmuToPrivateLocked()
+            try copyPublicSpiderGatewayToPrivateLocked()
+            copiedTmdbKey = try copyPublicTmdbKeyToPrivateLocked()
+            copiedNetdiskCount = try copyPublicNetdiskCredentialsToPrivateLocked()
+
+            if scope == .allSettingsAndCloneSources {
+                let enabledPublicSubs = subscriptionsCache.filter { !$0.isEffectivelyPrivate && $0.enabled }
+                for sub in enabledPublicSubs {
+                    let origId: String = {
+                        let trimmed = sub.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { return trimmed }
+                        let seed = !sub.warehouseUrl.isEmpty ? sub.warehouseUrl : (!sub.url.isEmpty ? sub.url : sub.rawContent)
+                        let digest = SHA256.hash(data: Data(seed.utf8)).map { String(format: "%02x", $0) }.joined()
+                        return String(digest.prefix(12))
+                    }()
+                    let cloneId = "priv_clone_\(origId)"
+                    let cloneGroup = sub.group.contains("隐私") ? sub.group : "隐私 · \(sub.group)"
+                    let clonedDepots = sub.depots.map { d in
+                        CmsDepot(
+                            name: d.name,
+                            url: d.url,
+                            subscriptionId: cloneId,
+                            isPrivate: true
+                        )
+                    }
+                    var cloned = sub
+                    cloned.id = cloneId
+                    cloned.group = cloneGroup
+                    cloned.isPrivate = true
+                    cloned.enabled = true
+                    cloned.depots = clonedDepots
+                    if let idx = subscriptionsCache.firstIndex(where: { $0.id == cloneId }) {
+                        subscriptionsCache[idx] = cloned
+                    } else {
+                        subscriptionsCache.append(cloned)
+                    }
+                    clonedSubscriptionCount += 1
+                }
+                if clonedSubscriptionCount > 0 {
+                    writeCodableAtomically(subscriptionsCache, to: file("subscriptions.json"))
+                }
+
+                let enabledPublicLives = standaloneLivesCache.filter { !$0.isPrivate && $0.enabled }
+                for live in enabledPublicLives {
+                    let cloneId = "priv_clone_\(live.id)"
+                    var cloned = live
+                    cloned.id = cloneId
+                    cloned.isPrivate = true
+                    cloned.enabled = true
+                    if let idx = standaloneLivesCache.firstIndex(where: { $0.id == cloneId }) {
+                        standaloneLivesCache[idx] = cloned
+                    } else {
+                        standaloneLivesCache.append(cloned)
+                    }
+                    clonedLiveCount += 1
+                }
+                if clonedLiveCount > 0 {
+                    writeCodableAtomically(standaloneLivesCache, to: file("standalone_lives.json"))
+                }
+
+                let publicEmbyAccounts = embyAccountsCache.filter { !$0.isPrivate }
+                var clonedEmbyCount = 0
+                for acc in publicEmbyAccounts {
+                    let cloneKey = "priv_clone_\(acc.key)"
+                    var cloned = acc
+                    cloned.key = cloneKey
+                    cloned.isPrivate = true
+                    cloned.allowCloudSync = false
+                    if let idx = embyAccountsCache.firstIndex(where: { $0.key == cloneKey }) {
+                        embyAccountsCache[idx] = cloned
+                    } else {
+                        embyAccountsCache.append(cloned)
+                    }
+                    if let token = embyAccessToken(forAccountId: acc.key), !token.isEmpty {
+                        try setCachedKeychainString(token, forAccount: "emby_token_\(cloneKey)")
+                    } else if !acc.accessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        try setCachedKeychainString(acc.accessToken, forAccount: "emby_token_\(cloneKey)")
+                    }
+                    clonedEmbyCount += 1
+                }
+                if clonedEmbyCount > 0 {
+                    writeCodableAtomically(embyAccountsCache, to: file("emby_accounts.json"))
+                }
+
+                let publicMediaAccounts = mediaLibraryAccountsCache.filter { !$0.isPrivate }
+                var clonedOtherMediaCount = 0
+                for acc in publicMediaAccounts {
+                    let cloneKey = "priv_clone_\(acc.key)"
+                    var cloned = acc
+                    cloned.key = cloneKey
+                    cloned.isPrivate = true
+                    cloned.allowCloudSync = false
+                    if let idx = mediaLibraryAccountsCache.firstIndex(where: {
+                        $0.kind == cloned.kind && $0.key == cloneKey
+                    }) {
+                        mediaLibraryAccountsCache[idx] = cloned
+                    } else {
+                        mediaLibraryAccountsCache.append(cloned)
+                    }
+                    if let webdavPass = cachedKeychainString(forAccount: Self.webDavPasswordKeychainAccount(forAccountId: acc.key)),
+                       !webdavPass.isEmpty
+                    {
+                        try setCachedKeychainString(
+                            webdavPass,
+                            forAccount: Self.webDavPasswordKeychainAccount(forAccountId: cloneKey)
+                        )
+                    }
+                    if let smbPass = cachedKeychainString(forAccount: Self.smbPasswordKeychainAccount(forAccountId: acc.key)),
+                       !smbPass.isEmpty
+                    {
+                        try setCachedKeychainString(
+                            smbPass,
+                            forAccount: Self.smbPasswordKeychainAccount(forAccountId: cloneKey)
+                        )
+                    }
+                    if let genericSecret = cachedKeychainString(forAccount: acc.secretKeychainKey),
+                       !genericSecret.isEmpty
+                    {
+                        try setCachedKeychainString(genericSecret, forAccount: cloned.secretKeychainKey)
+                    }
+                    clonedOtherMediaCount += 1
+                }
+                if clonedOtherMediaCount > 0 {
+                    writeCodableAtomically(mediaLibraryAccountsCache, to: file("media_library_accounts.json"))
+                }
+                clonedMediaLibraryCount = clonedEmbyCount + clonedOtherMediaCount
+
+                pruneParsedSubscriptionCacheLocked()
+                syncMetadataTrackersLocked()
+                persistPrivacyMetaLocked()
+            }
+            bumpConfigVersionLocked()
+
+        case .appearanceAndHomeOnly:
+            var next = privatePreferencesCache
+            next.appThemeMode = preferencesCache.appThemeMode
+            next.ambientGlowEnabled = preferencesCache.ambientGlowEnabled
+            next.ambientTheme = preferencesCache.ambientTheme
+            next.ambientIntensity = preferencesCache.ambientIntensity
+            next.ambientPosterSync = preferencesCache.ambientPosterSync
+            next.gridDensity = preferencesCache.gridDensity
+            next.cardSubtitleMode = preferencesCache.cardSubtitleMode
+            next.showHeroBanner = preferencesCache.showHeroBanner
+            next.showContinueWatching = preferencesCache.showContinueWatching
+            next.showCuratedDiscovery = preferencesCache.showCuratedDiscovery
+            next.homeSectionOrder = preferencesCache.homeSectionOrder
+            next.homeSectionHidden = preferencesCache.homeSectionHidden
+            privatePreferencesCache = next
+            writeCodableAtomically(privatePreferencesCache, to: file("private_preferences.json"))
+
+        case .playbackDanmuAndNetdiskOnly:
+            var next = privatePreferencesCache
+            next.skipIntroSec = preferencesCache.skipIntroSec
+            next.skipOutroSec = preferencesCache.skipOutroSec
+            next.playSpeed = preferencesCache.playSpeed
+            next.autoNext = preferencesCache.autoNext
+            next.episodesDescending = preferencesCache.episodesDescending
+            next.repeatMode = preferencesCache.repeatMode
+            next.preferredLine = preferencesCache.preferredLine
+            next.netdiskQuality = preferencesCache.netdiskQuality
+            next.preferredQuality = preferencesCache.preferredQuality
+            next.playerKernel = preferencesCache.playerKernel
+            next.iosEngineMode = preferencesCache.iosEngineMode
+            next.preferredDecoderTier = preferencesCache.preferredDecoderTier
+            next.hdrToneMapping = preferencesCache.hdrToneMapping
+            next.vocalLoudness = preferencesCache.vocalLoudness
+            next.anime4kLightweight = preferencesCache.anime4kLightweight
+            next.iosMpvLargeBuffer = preferencesCache.iosMpvLargeBuffer
+            next.defaultAspectMode = preferencesCache.defaultAspectMode
+            next.playerAlwaysShowClock = preferencesCache.playerAlwaysShowClock
+            next.iosPlayerToolbarItems = preferencesCache.iosPlayerToolbarItems
+            next.doubleTapLeftAction = preferencesCache.doubleTapLeftAction
+            next.doubleTapCenterAction = preferencesCache.doubleTapCenterAction
+            next.doubleTapRightAction = preferencesCache.doubleTapRightAction
+            next.hlsAdStripEnabled = preferencesCache.hlsAdStripEnabled
+            next.diskCacheMaxMb = preferencesCache.diskCacheMaxMb
+            next.netdiskDriveOrder = preferencesCache.netdiskDriveOrder
+            next.prioritizeLoggedInDrives = preferencesCache.prioritizeLoggedInDrives
+            privatePreferencesCache = next
+            writeCodableAtomically(privatePreferencesCache, to: file("private_preferences.json"))
+
+            try copyPublicDanmuToPrivateLocked()
+            copiedNetdiskCount = try copyPublicNetdiskCredentialsToPrivateLocked()
+            bumpConfigVersionLocked()
+
+        case .resetPrivacyDefaults:
+            privatePreferencesCache = PlaybackPreferences()
+            privateDanmuSettingsCache = DanmuSettings()
+            privateSpiderGatewayCache = SpiderGatewayConfig()
+            writeCodableAtomically(privatePreferencesCache, to: file("private_preferences.json"))
+            writeCodableAtomically(privateDanmuSettingsCache, to: file("private_danmu_settings.json"))
+            writeCodableAtomically(privateSpiderGatewayCache, to: file("private_spider_gateway.json"))
+            try? deleteCachedKeychain(forAccount: Self.accountPrivateDanmuAppSecret)
+            try? deleteCachedKeychain(forAccount: Self.accountPrivateSpiderGatewaySecret)
+            try? deleteCachedKeychain(forAccount: Self.privateTmdbApiKeyAccount)
+            for provider in NetdiskProvider.allCases {
+                try? deleteCachedKeychain(forAccount: Self.privateNetdiskKeychainAccount(for: provider.rawValue))
+            }
+            bumpConfigVersionLocked()
+        }
+
+        return PrivacyOuterImportResult(
+            scope: scope,
+            copiedNetdiskCount: copiedNetdiskCount,
+            copiedTmdbKey: copiedTmdbKey,
+            clonedSubscriptionCount: clonedSubscriptionCount,
+            clonedLiveCount: clonedLiveCount,
+            clonedMediaLibraryCount: clonedMediaLibraryCount
+        )
+    }
+
     public func resetAllData() throws {
         lock.lock()
         defer { lock.unlock() }
+        stateLock.lock()
+        activeSpaceIsPrivate = false
+        stateLock.unlock()
+
         let mediaAccountsToClear = mediaLibraryAccountsCache
         let embyAccountsToClear = embyAccountsCache
         let aiProfilesToClear = aiProfilesCache
@@ -3748,21 +4788,29 @@ public final class IOSStorageManager: @unchecked Sendable {
         favoritesCache = []
         privateFavoritesCache = []
         historyCache = []
+        privateHistoryCache = []
         searchHistoryCache = []
         privateSearchHistoryCache = []
         preferencesCache = PlaybackPreferences()
+        privatePreferencesCache = PlaybackPreferences()
+        userProfileCache = UserProfile()
+        privateUserProfileCache = UserProfile()
         tombstonesCache = [:]
         videoSkipRecordsCache = [:]
         privateVideoSkipRecordsCache = [:]
         standaloneLivesCache = []
         siteOverridesCache = [:]
+        privateSiteOverridesCache = [:]
         pickerSiteOrderCache = []
+        privatePickerSiteOrderCache = []
         pickerRemovedSitesCache = []
+        privatePickerRemovedSitesCache = []
         siteHealthResultsCache = [:]
         depotHealthResultsCache = [:]
         episodeScrapeOverridesCache = [:]
         seriesScrapeOverridesCache = [:]
         danmuSettingsCache = DanmuSettings()
+        privateDanmuSettingsCache = DanmuSettings()
         danmuAuthHintsCache = []
         danmuSyncDocCache = DanmuSourceSyncDocument()
         danmuSyncBaseDocCache = nil
@@ -3775,6 +4823,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         personalCloudAccountsCache = []
         downloadTasksCache = []
         spiderGatewayCache = SpiderGatewayConfig()
+        privateSpiderGatewayCache = SpiderGatewayConfig()
         knownPrivateSubscriptionIdsCache = []
         knownPrivateSiteKeysCache = []
         ambiguousLegacyRawKeysCache = []
@@ -3791,11 +4840,14 @@ public final class IOSStorageManager: @unchecked Sendable {
         try? deleteCachedKeychain(forAccount: Self.accountWebDavSecret)
         try? deleteCachedKeychain(forAccount: Self.accountPrivacyPin)
         try? deleteCachedKeychain(forAccount: Self.accountSpiderGatewaySecret)
+        try? deleteCachedKeychain(forAccount: Self.accountPrivateSpiderGatewaySecret)
         try? deleteCachedKeychain(forAccount: Self.accountAiApiKey)
         try? deleteCachedKeychain(forAccount: Self.accountAiOAuthSession)
         try? deleteCachedKeychain(forAccount: Self.accountAiLabToken)
         try? deleteCachedKeychain(forAccount: Self.accountDanmuAppSecret)
+        try? deleteCachedKeychain(forAccount: Self.accountPrivateDanmuAppSecret)
         try? deleteCachedKeychain(forAccount: Self.tmdbApiKeyAccount)
+        try? deleteCachedKeychain(forAccount: Self.privateTmdbApiKeyAccount)
         for acc in embyAccountsToClear {
             try? deleteCachedKeychain(forAccount: "emby_token_\(acc.key)")
         }
@@ -3810,6 +4862,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         for provider in NetdiskProvider.allCases {
             try? deleteCachedKeychain(forAccount: provider.keychainKey)
             try? deleteCachedKeychain(forAccount: "netdisk.\(provider.rawValue)")
+            try? deleteCachedKeychain(forAccount: Self.privateNetdiskKeychainAccount(for: provider.rawValue))
         }
 
         keychainCacheLock.lock()
@@ -3854,6 +4907,18 @@ public final class IOSStorageManager: @unchecked Sendable {
             return true
         }
         for privSubId in knownPrivateSubscriptionIdsCache where !privSubId.isEmpty && clean.hasSuffix("_\(privSubId)") {
+            return true
+        }
+        return false
+    }
+
+    private func isPrivateHistoryEntryLocked(_ item: WatchHistoryItem) -> Bool {
+        let cleanSite = item.site.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isKnownPrivateSiteKeyLocked(cleanSite) {
+            return true
+        }
+        let subId = item.subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !subId.isEmpty && knownPrivateSubscriptionIdsCache.contains(subId) {
             return true
         }
         return false
@@ -4019,6 +5084,20 @@ public final class IOSStorageManager: @unchecked Sendable {
 
         for prevSub in additionalSubs { inspectSub(prevSub, isCurrent: false) }
         for curSub in subscriptionsCache { inspectSub(curSub, isCurrent: true) }
+
+        for acc in embyAccountsCache where acc.isPrivate {
+            let trimmedKey = acc.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedKey.isEmpty else { continue }
+            knownPrivateSiteKeysCache.insert("emby_\(trimmedKey)")
+            knownPrivateSiteKeysCache.insert("\(ExternalMediaLibraryDispatcher.embyPrefix)\(trimmedKey)")
+        }
+        for acc in mediaLibraryAccountsCache where acc.isPrivate {
+            let trimmedKey = acc.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedKey.isEmpty else { continue }
+            let prefix = Self.externalLibraryPrefix(for: acc.kind)
+            knownPrivateSiteKeysCache.insert("\(acc.kind.rawValue)_\(trimmedKey)")
+            knownPrivateSiteKeysCache.insert("\(prefix)\(trimmedKey)")
+        }
 
         for curKey in previousPublicSiteKeys where knownPrivateSiteKeysCache.contains(curKey) {
             transitionedToPrivateSiteKeysCache.insert(curKey)

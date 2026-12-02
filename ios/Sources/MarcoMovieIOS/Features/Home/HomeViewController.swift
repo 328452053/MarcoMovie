@@ -898,7 +898,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             let directBackdrop = video.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines)
             let overrideBackdrop = override?.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let rawBackdrop = !directBackdrop.isEmpty ? directBackdrop : overrideBackdrop
-            let trimmedPoster = posterUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedPoster = video.poster.trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanBackdrop: String? = (!rawBackdrop.isEmpty && rawBackdrop != trimmedPoster) ? rawBackdrop : nil
             let token = PosterImageLoader.shared.loadTextlessKeyArt(
                 title: lookupTitle,
@@ -907,7 +907,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 tmdbApiKey: tmdbApiKey,
                 maxPixelDimension: 2400,
                 videoId: video.id,
-                videoBackdropUrl: cleanBackdrop
+                videoBackdropUrl: cleanBackdrop,
+                hasOriginalPoster: !trimmedPoster.isEmpty
             ) { @MainActor [weak self] cleanImage in
                 guard let self = self,
                       self.currentVideoId == expectedId,
@@ -1721,11 +1722,18 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
     private let bodyLabel = UILabel()
+    private let btnStack = UIStackView()
     private let importButton = MarcoPrimaryButton(title: "+ 导入片源订阅")
     private let qrButton = MarcoSecondaryGlassButton(title: "扫码配置", symbolName: "qrcode.viewfinder")
+    private let importOuterButton = MarcoSecondaryGlassButton(
+        title: "一键读取外部空间设置",
+        symbolName: "square.and.arrow.down"
+    )
 
     var onImportSubscription: (() -> Void)?
     var onQrTapped: (() -> Void)?
+    var onImportOuterSettings: (() -> Void)?
+    var importOuterSettingsSourceView: UIView { importOuterButton }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1737,6 +1745,13 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        onImportSubscription = nil
+        onQrTapped = nil
+        onImportOuterSettings = nil
+    }
+
     private func setup() {
         card.translatesAutoresizingMaskIntoConstraints = false
         card.backgroundColor = MarcoColors.cardSurface
@@ -1746,23 +1761,15 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
 
         iconView.translatesAutoresizingMaskIntoConstraints = false
         iconView.contentMode = .scaleAspectFit
-        iconView.image = MarcoSymbols.image(
-            "film.fill",
-            pointSize: 26,
-            weight: .semibold,
-            hierarchicalColor: MarcoColors.accentTint
-        )
         card.addSubview(iconView)
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.text = "欢迎使用 Marco Movie"
         titleLabel.font = MarcoTypography.sectionHeader
         titleLabel.textColor = MarcoColors.primaryText
         titleLabel.numberOfLines = 0
         card.addSubview(titleLabel)
 
         bodyLabel.translatesAutoresizingMaskIntoConstraints = false
-        bodyLabel.text = "本工具不内置、不提供、不托管任何影视内容或片源。请先导入您自有的合规订阅源、连接个人网盘或局域网媒体库（Emby / Jellyfin / Plex / WebDAV / SMB）。"
         bodyLabel.font = MarcoTypography.cardSubtitle
         bodyLabel.textColor = MarcoColors.secondaryText
         bodyLabel.numberOfLines = 0
@@ -1770,12 +1777,16 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
 
         importButton.addTarget(self, action: #selector(handleImport), for: .touchUpInside)
         qrButton.addTarget(self, action: #selector(handleQr), for: .touchUpInside)
+        importOuterButton.accessibilityIdentifier = "marco.privacy.import_outer_settings_button"
+        importOuterButton.addTarget(self, action: #selector(handleImportOuterSettings), for: .touchUpInside)
 
-        let btnStack = UIStackView(arrangedSubviews: [importButton, qrButton])
         btnStack.translatesAutoresizingMaskIntoConstraints = false
         btnStack.axis = .horizontal
         btnStack.spacing = 10
         btnStack.alignment = .center
+        btnStack.addArrangedSubview(importButton)
+        btnStack.addArrangedSubview(qrButton)
+        btnStack.addArrangedSubview(importOuterButton)
         card.addSubview(btnStack)
 
         NSLayoutConstraint.activate([
@@ -1803,6 +1814,40 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
             btnStack.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -18),
             btnStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -18),
         ])
+
+        configure(isPrivacySpace: false)
+    }
+
+    func configure(isPrivacySpace: Bool) {
+        if isPrivacySpace {
+            iconView.image = MarcoSymbols.image(
+                "lock.fill",
+                pointSize: 26,
+                weight: .semibold,
+                hierarchicalColor: MarcoColors.ratingGold
+            )
+            titleLabel.text = "隐私空间尚未添加专属片源"
+            bodyLabel.text = "此处添加的片源仅保存在隐私空间内，退出即隐身且绝不云同步；也可以一键读取外部空间设置。"
+            importButton.setContent(title: "+ 添加隐私专属片源", symbolName: nil)
+            qrButton.isHidden = true
+            importOuterButton.isHidden = false
+            btnStack.axis = .vertical
+            btnStack.alignment = .leading
+        } else {
+            iconView.image = MarcoSymbols.image(
+                "film.fill",
+                pointSize: 26,
+                weight: .semibold,
+                hierarchicalColor: MarcoColors.accentTint
+            )
+            titleLabel.text = "欢迎使用 Marco Movie"
+            bodyLabel.text = "本工具不内置、不提供、不托管任何影视内容或片源。请先导入您自有的合规订阅源、连接个人网盘或局域网媒体库（Emby / Jellyfin / Plex / WebDAV / SMB）。"
+            importButton.setContent(title: "+ 导入片源订阅", symbolName: nil)
+            qrButton.isHidden = false
+            importOuterButton.isHidden = true
+            btnStack.axis = .horizontal
+            btnStack.alignment = .center
+        }
     }
 
     @objc private func handleImport() {
@@ -1813,6 +1858,11 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
     @objc private func handleQr() {
         MarcoHaptics.selection()
         onQrTapped?()
+    }
+
+    @objc private func handleImportOuterSettings() {
+        MarcoHaptics.selection()
+        onImportOuterSettings?()
     }
 }
 
@@ -2201,7 +2251,7 @@ public final class HomeViewController: UIViewController,
 
     private enum HomeItem: Hashable {
         case heroSlide(index: Int, version: Int, video: CmsVideo)
-        case emptySource
+        case emptySource(isPrivacySpace: Bool)
         case history(WatchHistoryItem)
         case radarVideo(CmsVideo)
         case editorialCard(CuratedCardSpec)
@@ -3028,7 +3078,7 @@ public final class HomeViewController: UIViewController,
         )
 
         // 2. Source manager pill (ALWAYS visible, fixed title "源管理", crisp compact capsule without chevron)
-        let isPrivateSite = store.activeSite?.isEffectivelyPrivate == true
+        let isPrivateSite = store.isPrivacySpaceUnlocked || (store.activeSite?.isEffectivelyPrivate == true)
         let siteName = store.activeSite?.name ?? (store.visibleAvailableSites().isEmpty ? "未配置" : "选择片源")
         sitePill.isHidden = false
         sitePill.configure(
@@ -3561,11 +3611,12 @@ public final class HomeViewController: UIViewController,
                 }
                 return cell
 
-            case .emptySource:
+            case .emptySource(let isPrivacySpace):
                 let cell = collectionView.dequeueReusableCell(
                     withReuseIdentifier: HomeEmptySourceCardCell.reuseIdentifier,
                     for: indexPath
                 ) as! HomeEmptySourceCardCell
+                cell.configure(isPrivacySpace: isPrivacySpace)
                 cell.onImportSubscription = { [weak self] in
                     guard let self = self else { return }
                     AddResourceLibraryViewController.presentSubscriptionImportSheet(from: self, store: self.store) { [weak self] in
@@ -3573,6 +3624,15 @@ public final class HomeViewController: UIViewController,
                     }
                 }
                 cell.onQrTapped = { [weak self] in self?.presentQrBindScanner() }
+                cell.onImportOuterSettings = { [weak self, weak cell] in
+                    guard let self = self else { return }
+                    self.store.presentImportOuterSettingsSheet(
+                        from: self,
+                        sourceView: cell?.importOuterSettingsSourceView
+                    ) { [weak self] _ in
+                        self?.loadInitialData()
+                    }
+                }
                 return cell
 
             case .history(let hist):
@@ -4077,7 +4137,8 @@ public final class HomeViewController: UIViewController,
                 videoId: item.id,
                 videoBackdropUrl: cleanBackdrop,
                 videoArea: item.area,
-                videoTag: item.tag
+                videoTag: item.tag,
+                hasOriginalPoster: !trimmedPoster.isEmpty
             )
         }
     }
@@ -4975,12 +5036,19 @@ public final class HomeViewController: UIViewController,
         let hidden = Set(prefs.homeSectionHidden)
         var snapshot = NSDiffableDataSourceSnapshot<SectionKind, HomeItem>()
 
+        let isPrivacySpace = store.isPrivacySpaceUnlocked
         let hasConfiguredSources = !store.visibleAvailableSites().isEmpty || store.isSimulatorDemoMode
+        let isPrivacyEmptyWithoutSources = isPrivacySpace
+            && store.visibleAvailableSites().isEmpty
+            && !store.isSimulatorDemoMode
 
         // Resolve Hero slides: active site slides first, falling back to curated `weekly_trending` when enabled
         let resolvedSlides: [CmsVideo]
-        if !siteHeroSlides.isEmpty {
+        if hasConfiguredSources && !siteHeroSlides.isEmpty {
             resolvedSlides = Self.deduplicateVideos(siteHeroSlides)
+            heroSlidesAreCuratedFallback = false
+        } else if isPrivacyEmptyWithoutSources && !prefs.showCuratedDiscovery {
+            resolvedSlides = []
             heroSlidesAreCuratedFallback = false
         } else if prefs.showCuratedDiscovery {
             resolvedSlides = Self.deduplicateVideos(Array(curatedItems(for: "weekly_trending").prefix(6)))
@@ -5002,11 +5070,11 @@ public final class HomeViewController: UIViewController,
             )
             if !hasConfiguredSources {
                 snapshot.appendSections([.emptySource])
-                snapshot.appendItems([.emptySource], toSection: .emptySource)
+                snapshot.appendItems([.emptySource(isPrivacySpace: isPrivacySpace)], toSection: .emptySource)
             }
         } else if !hasConfiguredSources {
             snapshot.appendSections([.emptySource])
-            snapshot.appendItems([.emptySource], toSection: .emptySource)
+            snapshot.appendItems([.emptySource(isPrivacySpace: isPrivacySpace)], toSection: .emptySource)
         }
 
         // Dynamic ordered sections driven by prefs.homeSectionOrder & prefs.homeSectionHidden

@@ -81,12 +81,86 @@ public enum CatPawAssetLoader {
     }
 }
 
+/// Bounded async concurrency limiter for heavy Guard plugin extraction and QuickJS
+/// DRPY host bootstrap so concurrent health probes never starve CPU/RAM.
+public actor GuardInitLimiter {
+    public static let shared = GuardInitLimiter(maxConcurrency: 3)
+
+    private let maxConcurrency: Int
+    private var activeCount: Int = 0
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
+
+    public init(maxConcurrency: Int = 3) {
+        self.maxConcurrency = max(1, maxConcurrency)
+    }
+
+    public func acquire() async throws {
+        try Task.checkCancellation()
+        if activeCount < maxConcurrency {
+            activeCount += 1
+            return
+        }
+        let waiterId = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if activeCount < maxConcurrency {
+                    activeCount += 1
+                    continuation.resume()
+                    return
+                }
+                waiters.append((id: waiterId, continuation: continuation))
+            }
+        } onCancel: {
+            Task {
+                await self.cancelWaiter(id: waiterId)
+            }
+        }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        if let idx = waiters.firstIndex(where: { $0.id == id }) {
+            let entry = waiters.remove(at: idx)
+            entry.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    public func release() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.continuation.resume()
+        } else if activeCount > 0 {
+            activeCount -= 1
+        }
+    }
+
+    /// Runs `operation` with a bounded permit outside the limiter actor's executor so up to
+    /// `maxConcurrency` heavy QuickJS extractions/bootstraps execute in parallel without starving the system.
+    public nonisolated func withPermit<T>(
+        _ operation: () async throws -> T
+    ) async throws -> T {
+        try await acquire()
+        do {
+            let result = try await operation()
+            await release()
+            return result
+        } catch {
+            await release()
+            throw error
+        }
+    }
+}
+
 /// Runs the verbatim `shared/catpaw/drpy-*-extractor.cjs` & `drpy-*-adapter.cjs`
 /// pipeline inside a short-lived `QuickJSBridge` (`CQuickJS`) on iOS & macOS.
 public enum GuardPluginExtractor {
     public static let maxArtifactBytes = 48 * 1024 * 1024
+    private static let extractCacheVersion = "v1"
 
-    public struct ExtractedRule: Sendable {
+    public struct ExtractedRule: Codable, Equatable, Sendable {
         public let rule: String
         public let origin: String
 
@@ -94,6 +168,122 @@ public enum GuardPluginExtractor {
             self.rule = rule
             self.origin = origin
         }
+    }
+
+    private final class ExtractCacheStore: @unchecked Sendable {
+        private let lock = NSLock()
+        private var memory: [String: ExtractedRule] = [:]
+        private var order: [String] = []
+        private let maxMemoryEntries = 64
+        private let maxDiskFiles = 128
+
+        private func diskCacheDirectory() -> URL? {
+            guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+                return nil
+            }
+            let dir = caches.appendingPathComponent("MarcoGuardExtracts", isDirectory: true)
+            if !FileManager.default.fileExists(atPath: dir.path) {
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            }
+            return dir
+        }
+
+        func get(forKey key: String) -> ExtractedRule? {
+            lock.lock()
+            if let hit = memory[key] {
+                if let idx = order.firstIndex(of: key) {
+                    order.remove(at: idx)
+                    order.append(key)
+                }
+                lock.unlock()
+                return hit
+            }
+            lock.unlock()
+
+            guard let dir = diskCacheDirectory() else { return nil }
+            let fileURL = dir.appendingPathComponent("\(key).json")
+            guard let data = try? Data(contentsOf: fileURL),
+                  let decoded = try? JSONDecoder().decode(ExtractedRule.self, from: data),
+                  !decoded.rule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  decoded.origin.lowercased().hasPrefix("http://") || decoded.origin.lowercased().hasPrefix("https://")
+            else {
+                return nil
+            }
+            setMemoryOnly(decoded, forKey: key)
+            return decoded
+        }
+
+        func set(_ value: ExtractedRule, forKey key: String) {
+            setMemoryOnly(value, forKey: key)
+            guard let dir = diskCacheDirectory() else { return }
+            let fileURL = dir.appendingPathComponent("\(key).json")
+            if let encoded = try? JSONEncoder().encode(value) {
+                try? encoded.write(to: fileURL, options: .atomic)
+                pruneDiskIfNeeded(in: dir)
+            }
+        }
+
+        private func setMemoryOnly(_ value: ExtractedRule, forKey key: String) {
+            lock.lock()
+            defer { lock.unlock() }
+            if let idx = order.firstIndex(of: key) {
+                order.remove(at: idx)
+            } else {
+                while order.count >= maxMemoryEntries {
+                    let oldest = order.removeFirst()
+                    memory.removeValue(forKey: oldest)
+                }
+            }
+            memory[key] = value
+            order.append(key)
+        }
+
+        private func pruneDiskIfNeeded(in dir: URL) {
+            let fm = FileManager.default
+            guard let files = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ), files.count > maxDiskFiles else {
+                return
+            }
+            let sorted = files.sorted { lhs, rhs in
+                let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return lDate < rDate
+            }
+            let overflow = sorted.count - maxDiskFiles
+            for url in sorted.prefix(overflow) {
+                try? fm.removeItem(at: url)
+            }
+        }
+
+        func clear() {
+            lock.lock()
+            memory.removeAll()
+            order.removeAll()
+            lock.unlock()
+            if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+                let dir = caches.appendingPathComponent("MarcoGuardExtracts", isDirectory: true)
+                try? FileManager.default.removeItem(at: dir)
+            }
+        }
+    }
+
+    private static let extractCache = ExtractCacheStore()
+
+    public static func clearExtractCacheForTesting() {
+        extractCache.clear()
+    }
+
+    private static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func makeExtractCacheKey(artifactBytes: Data, adapter: String, extValue: String?) -> String {
+        let jarSha = sha256Hex(artifactBytes)
+        let extSha = sha256Hex(Data((extValue ?? "").utf8))
+        return sha256Hex(Data("\(extractCacheVersion)|\(jarSha)|\(adapter)|\(extSha)".utf8))
     }
 
     /// Parses a TVBox `jar` / `spider` reference such as `https://fixture.invalid/spider.jar;md5;abcdef...`.
@@ -134,10 +324,13 @@ public enum GuardPluginExtractor {
         try await JarDexAnalyzer.fetchJarBytes(reference: reference, headers: headers, fetcher: fetcher)
     }
 
-    /// Purely in-memory iOS relaxation patch for bundled `drpy-*-extractor.cjs` assets
-    /// (raises archive/ZIP ceilings for 48MB aggregated JARs and removes hard native `.so` SHA lock
-    /// without modifying `shared/catpaw/*.cjs`).
+    /// Minimal defensive in-memory fallback when bundled `catpaw/*.cjs` assets were NOT pre-patched
+    /// by `ios/prepare_ios.py` (`MARCO_IOS_CATPAW_PATCHED_V1`). When the patch marker is present,
+    /// returns `source` untouched.
     private static func patchGuardExtractorSource(named rawName: String, source: String) -> String {
+        if source.contains("MARCO_IOS_CATPAW_PATCHED_V1") {
+            return source
+        }
         var name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         if name.hasPrefix("./") { name = String(name.dropFirst(2)) }
         var patched = source
@@ -159,102 +352,6 @@ public enum GuardPluginExtractor {
                 of: "if ((budget.bytes += size) > 64 * 1024 * 1024) fail();",
                 with: "if ((budget.bytes += size) > 128 * 1024 * 1024) fail();"
             )
-            let originalReadFty = """
-            function readFtyGuardArtifact(bytes, needDex = true) {
-              const artifactSha = Buffer.isBuffer(bytes) && bytes.length <= MAX ? sha(bytes) : '';
-              if (artifactSha && needDex) {
-                const cached = ftyArtifactCache.get(artifactSha);
-                if (cached && cached.reader) return cached;
-              }
-              const budget = { bytes: 0, entries: 0 };
-              let native;
-              try {
-                native = zipMember(bytes, 'assets/ftyguard_v8.so', budget);
-              } catch (_) {
-                throw Error('guard_artifact_unsupported');
-              }
-              const nativeSha = sha(native);
-              if (native.length !== 102440 || !Object.hasOwn(FTY_NATIVE_MASKS, nativeSha)) {
-                throw Error('guard_artifact_unsupported');
-              }
-              const result = { native, nativeSha, mask: FTY_NATIVE_MASKS[nativeSha] };
-              if (!needDex) return result;
-              const payload = zipMember(bytes, 'assets/ftyshinidie.guard', budget);
-              const dex = zipMember(unwrapGuard(payload), 'classes.dex', budget);
-              const full = { ...result, reader: new Dex(dex) };
-              if (artifactSha) {
-                if (ftyArtifactCache.size >= 2) ftyArtifactCache.delete(ftyArtifactCache.keys().next().value);
-                ftyArtifactCache.set(artifactSha, full);
-              }
-              return full;
-            }
-            """
-            let relaxedReadFty = """
-            function __marcoFindGuardMemberName(bytes) {
-              if (!Buffer.isBuffer(bytes) || bytes.length < 22) return null;
-              let end = -1;
-              for (let p = bytes.length - 22; p >= Math.max(0, bytes.length - 65557); p--) {
-                if (bytes.readUInt32LE(p) === 0x06054b50 && p + 22 + bytes.readUInt16LE(p + 20) === bytes.length) { end = p; break; }
-              }
-              if (end < 0) return null;
-              const count = bytes.readUInt16LE(end + 10);
-              let p = bytes.readUInt32LE(end + 16);
-              for (let i = 0; i < count && p + 46 <= end; i++) {
-                if (bytes.readUInt32LE(p) !== 0x02014b50) break;
-                const nl = bytes.readUInt16LE(p + 28), ex = bytes.readUInt16LE(p + 30), cm = bytes.readUInt16LE(p + 32);
-                const nm = bytes.subarray(p + 46, p + 46 + nl).toString('utf8');
-                if (nm.startsWith('assets/') && nm.endsWith('.guard')) return nm;
-                p += 46 + nl + ex + cm;
-              }
-              return null;
-            }
-            function readFtyGuardArtifact(bytes, needDex = true) {
-              const artifactSha = Buffer.isBuffer(bytes) && bytes.length <= MAX ? sha(bytes) : '';
-              if (artifactSha && needDex) {
-                const cached = ftyArtifactCache.get(artifactSha);
-                if (cached && cached.reader) return cached;
-              }
-              const budget = { bytes: 0, entries: 0 };
-              let native = null;
-              let nativeSha = '';
-              let mask = 0;
-              try {
-                const candidate = zipMember(bytes, 'assets/ftyguard_v8.so', budget);
-                const cSha = sha(candidate);
-                if (candidate.length === 102440 && Object.hasOwn(FTY_NATIVE_MASKS, cSha)) {
-                  native = candidate;
-                  nativeSha = cSha;
-                  mask = FTY_NATIVE_MASKS[cSha];
-                }
-              } catch (_) {}
-              const result = { native, nativeSha, mask };
-              if (!needDex) return result;
-              let dex = null;
-              try {
-                const payload = zipMember(bytes, 'assets/ftyshinidie.guard', budget);
-                dex = zipMember(unwrapGuard(payload), 'classes.dex', budget);
-              } catch (_) {
-                const altGuard = __marcoFindGuardMemberName(bytes);
-                if (altGuard) {
-                  try {
-                    const altPayload = zipMember(bytes, altGuard, budget);
-                    const unwrapped = unwrapGuard(altPayload);
-                    try { dex = zipMember(unwrapped, 'classes.dex', budget); } catch (__) { dex = zipMember(altPayload, 'classes.dex', budget); }
-                  } catch (__) {}
-                }
-                if (!dex) {
-                  dex = zipMember(bytes, 'classes.dex', budget);
-                }
-              }
-              const full = { ...result, reader: new Dex(dex) };
-              if (artifactSha) {
-                if (ftyArtifactCache.size >= 2) ftyArtifactCache.delete(ftyArtifactCache.keys().next().value);
-                ftyArtifactCache.set(artifactSha, full);
-              }
-              return full;
-            }
-            """
-            patched = patched.replacingOccurrences(of: originalReadFty, with: relaxedReadFty)
         } else if name == "drpy-fty-extractor.cjs" {
             patched = patched.replacingOccurrences(
                 of: "const key = elfBytes(native, 0x19198, 13).map(v => v ^ mask);",
@@ -269,6 +366,23 @@ public enum GuardPluginExtractor {
         return patched
     }
 
+    public static func extractAsync(
+        artifactBytes: Data,
+        adapter: String,
+        extension extValue: String? = nil
+    ) async throws -> ExtractedRule {
+        guard !artifactBytes.isEmpty, artifactBytes.count <= maxArtifactBytes else {
+            throw MarcoError.scriptExecutionFailed("插件包文件大小无效")
+        }
+        let cacheKey = makeExtractCacheKey(artifactBytes: artifactBytes, adapter: adapter, extValue: extValue)
+        if let cached = extractCache.get(forKey: cacheKey) {
+            return cached
+        }
+        return try await GuardInitLimiter.shared.withPermit {
+            try extract(artifactBytes: artifactBytes, adapter: adapter, extension: extValue)
+        }
+    }
+
     public static func extract(
         artifactBytes: Data,
         adapter: String,
@@ -277,6 +391,11 @@ public enum GuardPluginExtractor {
         guard !artifactBytes.isEmpty, artifactBytes.count <= maxArtifactBytes else {
             throw MarcoError.scriptExecutionFailed("插件包文件大小无效")
         }
+        let cacheKey = makeExtractCacheKey(artifactBytes: artifactBytes, adapter: adapter, extValue: extValue)
+        if let cached = extractCache.get(forKey: cacheKey) {
+            return cached
+        }
+
         let bridge = try QuickJSBridge(
             memoryLimitBytes: 160 * 1024 * 1024,
             maxStackBytes: 2 * 1024 * 1024
@@ -323,8 +442,8 @@ public enum GuardPluginExtractor {
             };
             var nodeZlib = {
                 inflateRawSync: function(buf, opts) {
-                    var requested = (opts && typeof opts.maxOutputLength === "number") ? opts.maxOutputLength : (16 * 1024 * 1024);
-                    var maxOut = Math.min(Math.max(1, requested), 16 * 1024 * 1024);
+                    var requested = (opts && typeof opts.maxOutputLength === "number") ? opts.maxOutputLength : (48 * 1024 * 1024);
+                    var maxOut = Math.min(Math.max(1, requested), 48 * 1024 * 1024);
                     var b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
                     return Buffer.from(__hostZlib("inflateRaw", toArrayBuffer(b), maxOut));
                 }
@@ -356,7 +475,7 @@ public enum GuardPluginExtractor {
                     var isFty = ftyMod.FTY_ADAPTERS.includes(adapter);
                     var isWex = wexMod.WEX_ADAPTERS.includes(adapter);
                     if (!isFty && !isWex && !["dm84-v1", "auete-v1", "bttwoo-v1", "appgz-v1", "t4-v1", "apptt-v1", "fy-v1"].includes(adapter)) {
-                        throw new Error("guard_artifact_invalid");
+                        throw new Error("guard_artifact_invalid: unknown adapter " + String(adapter));
                     }
                     var extVal = (extArg === null || extArg === undefined) ? undefined : String(extArg);
                     var config = isFty ? ftyMod.extractFty(data, adapter, extVal)
@@ -381,9 +500,24 @@ public enum GuardPluginExtractor {
                     var rule = customRequire(factory)(config);
                     return JSON.stringify({ version: 1, rule: rule, origin: config.origin });
                 } catch (err) {
-                    var msg = err && err.message ? String(err.message) : "";
-                    var code = (msg === "guard_artifact_unsupported" || msg === "guard_artifact_integrity") ? msg : "guard_artifact_invalid";
-                    return JSON.stringify({ error: code });
+                    var msg = err && err.message ? String(err.message) : String(err || "");
+                    var code = "guard_artifact_invalid";
+                    var detail = "";
+                    if (msg === "guard_artifact_unsupported" || msg.indexOf("guard_artifact_unsupported:") === 0) {
+                        code = "guard_artifact_unsupported";
+                        detail = msg.indexOf(":") > 0 ? msg.slice(msg.indexOf(":") + 1).trim() : "";
+                    } else if (msg === "guard_artifact_integrity" || msg.indexOf("guard_artifact_integrity:") === 0) {
+                        code = "guard_artifact_integrity";
+                        detail = msg.indexOf(":") > 0 ? msg.slice(msg.indexOf(":") + 1).trim() : "";
+                    } else if (msg === "guard_artifact_invalid" || msg.indexOf("guard_artifact_invalid:") === 0) {
+                        code = "guard_artifact_invalid";
+                        detail = msg.indexOf(":") > 0 ? msg.slice(msg.indexOf(":") + 1).trim() : "";
+                    } else {
+                        detail = msg.trim();
+                    }
+                    if (!detail && err && err.detail) detail = String(err.detail).trim();
+                    if (detail.length > 240) detail = detail.slice(0, 240);
+                    return JSON.stringify({ error: code, detail: detail });
                 }
             };
         })();
@@ -400,13 +534,16 @@ public enum GuardPluginExtractor {
             throw MarcoError.scriptExecutionFailed("插件解析结果格式无效")
         }
         if let errCode = obj["error"] as? String {
+            let detail = (obj["detail"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let suffix = detail.isEmpty ? errCode : "\(errCode): \(detail)"
             switch errCode {
             case "guard_artifact_unsupported":
-                throw MarcoError.scriptExecutionFailed("当前插件版本尚未完成本机移植（\(errCode)）")
+                throw MarcoError.scriptExecutionFailed("当前插件版本尚未完成本机移植（\(suffix)）")
             case "guard_artifact_integrity":
-                throw MarcoError.scriptExecutionFailed("插件文件校验失败（\(errCode)）")
+                throw MarcoError.scriptExecutionFailed("插件文件校验失败（\(suffix)）")
             default:
-                throw MarcoError.scriptExecutionFailed("插件包格式无效（\(errCode)）")
+                throw MarcoError.scriptExecutionFailed("插件包格式无效（\(suffix)）")
             }
         }
         guard let rule = obj["rule"] as? String,
@@ -416,7 +553,9 @@ public enum GuardPluginExtractor {
         else {
             throw MarcoError.scriptExecutionFailed("插件解析结果缺少规则或源站地址")
         }
-        return ExtractedRule(rule: rule, origin: origin)
+        let extracted = ExtractedRule(rule: rule, origin: origin)
+        extractCache.set(extracted, forKey: cacheKey)
+        return extracted
     }
 }
 
@@ -667,7 +806,9 @@ public final class DrpySourceHost: @unchecked Sendable {
 
         let rawHome = try await invoke("home", arguments: [filter], timeoutSeconds: 4.5)
         var categories = CmsParser.parseCategories(rawHome)
+        let homeFilters = CmsParser.parseFilters(rawHome)
         var listing = try CmsParser.parseListing(rawHome)
+        let effectiveHomeFilters = homeFilters.isEmpty ? listing.filters : homeFilters
 
         if listing.videos.isEmpty {
             try Task.checkCancellation()
@@ -682,7 +823,14 @@ public final class DrpySourceHost: @unchecked Sendable {
                let vodListing = try? CmsParser.parseListing(rawHomeVod),
                !vodListing.videos.isEmpty
             {
-                listing = vodListing
+                let mergedFilters = effectiveHomeFilters.isEmpty ? vodListing.filters : effectiveHomeFilters
+                listing = CmsListing(
+                    page: vodListing.page,
+                    pageCount: vodListing.pageCount,
+                    videos: vodListing.videos,
+                    sourceFiltered: vodListing.sourceFiltered,
+                    filters: mergedFilters
+                )
             }
 
             if listing.videos.isEmpty, let firstCat = categories.first {
@@ -697,7 +845,14 @@ public final class DrpySourceHost: @unchecked Sendable {
                         extend: [:],
                         timeoutSeconds: min(2.5, remainingForCategory)
                     ), !catListing.videos.isEmpty {
-                        listing = catListing
+                        let mergedFilters = effectiveHomeFilters.isEmpty ? catListing.filters : effectiveHomeFilters
+                        listing = CmsListing(
+                            page: catListing.page,
+                            pageCount: catListing.pageCount,
+                            videos: catListing.videos,
+                            sourceFiltered: catListing.sourceFiltered,
+                            filters: mergedFilters
+                        )
                     }
                 }
             }
@@ -705,7 +860,11 @@ public final class DrpySourceHost: @unchecked Sendable {
         if categories.isEmpty && !listing.videos.isEmpty {
             categories = [CmsCategory(id: "all", name: "精选")]
         }
-        return SiteHomePayload(categories: categories, listing: listing)
+        let finalFilters = effectiveHomeFilters.isEmpty ? listing.filters : effectiveHomeFilters
+        if listing.filters.isEmpty && !finalFilters.isEmpty {
+            listing.filters = finalFilters
+        }
+        return SiteHomePayload(categories: categories, listing: listing, filters: finalFilters)
     }
 
     public func categoryContent(

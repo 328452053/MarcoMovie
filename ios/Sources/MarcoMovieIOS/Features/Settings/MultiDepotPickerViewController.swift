@@ -585,6 +585,12 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
             name: .marcoStateDidChange,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handlePrivacyDidChange),
+            name: .marcoPrivacyDidChange,
+            object: nil
+        )
     }
 
     public override func viewWillAppear(_ animated: Bool) {
@@ -671,11 +677,9 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
     }
 
     private func visibleSubscriptions() -> [SubscriptionEntry] {
-        let all = store.storage.subscriptions()
-        if store.isPrivacySpaceUnlocked {
-            return all
+        store.storage.subscriptions().filter {
+            $0.isEffectivelyPrivate == store.isPrivacySpaceUnlocked
         }
-        return all.filter { !$0.isEffectivelyPrivate }
     }
 
     private func rebuildFilteredDepots() {
@@ -683,12 +687,15 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
             cachedFilteredDepots = []
             return
         }
+        let scopedDepots = sub.depots.filter {
+            (sub.isEffectivelyPrivate || $0.isPrivate) == store.isPrivacySpaceUnlocked
+        }
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else {
-            cachedFilteredDepots = sub.depots
+            cachedFilteredDepots = scopedDepots
             return
         }
-        cachedFilteredDepots = sub.depots.filter {
+        cachedFilteredDepots = scopedDepots.filter {
             $0.name.lowercased().contains(q) || $0.url.lowercased().contains(q)
         }
     }
@@ -737,9 +744,30 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         tableView.reloadData()
     }
 
+    @objc private func handlePrivacyDidChange() {
+        cancelActiveOperation(resetState: true)
+        if let currentSub = subscription,
+           currentSub.isEffectivelyPrivate != store.isPrivacySpaceUnlocked
+        {
+            if startedInManagementMode {
+                exitDepotListMode()
+            } else if let nextMulti = store.activeMultiDepotSubscription() {
+                enterDepotListMode(for: nextMulti)
+            } else {
+                dismissPickerCleanly(animated: true)
+            }
+            return
+        }
+        handleStoreStateChanged()
+    }
+
     @objc private func handleStoreStateChanged() {
         guard !isBusyGlobal && busyDepotUrl == nil else { return }
         if let currentSub = subscription {
+            if currentSub.isEffectivelyPrivate != store.isPrivacySpaceUnlocked {
+                handlePrivacyDidChange()
+                return
+            }
             if let latest = store.storage.subscriptions().first(where: { $0.id == currentSub.id }) {
                 subscription = latest
             }

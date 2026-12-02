@@ -385,16 +385,28 @@ public final class LanConfigServer: @unchecked Sendable {
             }
             let driveKey = ((json["drive"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let credential = ((json["credential"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let targetPrivate: Bool = {
+                if let b = json["isPrivate"] as? Bool { return b }
+                if let n = json["isPrivate"] as? NSNumber { return n.intValue != 0 }
+                if let s = json["space"] as? String {
+                    return s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "private"
+                }
+                return false
+            }()
             guard let driveInfo = NetdiskDriveInfo.info(for: driveKey) else {
                 sendJsonObject(connection: connection, status: 400, obj: ["ok": false, "error": "不支持的网盘类型"])
                 return
             }
             do {
-                try storage.setNetdiskCredential(credential, for: driveInfo.key)
+                if targetPrivate {
+                    try storage.setPrivateNetdiskCredential(credential, for: driveInfo.key)
+                } else {
+                    try storage.setPublicNetdiskCredential(credential, for: driveInfo.key)
+                }
                 let evt = LanConfigAppliedEvent(
-                    historyCount: storage.watchHistory().count,
+                    historyCount: storage.publicWatchHistory().count,
                     favoriteCount: storage.favorites().count,
-                    subscriptionCount: storage.subscriptions().count,
+                    subscriptionCount: storage.subscriptions().filter { !$0.isEffectivelyPrivate }.count,
                     message: "已绑定 \(driveInfo.tvName)（\(driveInfo.providerName)）"
                 )
                 onApplied?(evt)
@@ -475,10 +487,10 @@ public final class LanConfigServer: @unchecked Sendable {
                     let backupText = !backupJson.isEmpty ? backupJson : rawConfig
                     let cfg = try self.storage.importBackupJson(backupText)
                     let evt = LanConfigAppliedEvent(
-                        historyCount: self.storage.watchHistory().count,
+                        historyCount: self.storage.publicWatchHistory().count,
                         favoriteCount: self.storage.favorites().count,
-                        subscriptionCount: self.storage.subscriptions().count,
-                        message: "备份恢复成功（可用片源 \(cfg.availableSites.count) / 共 \(cfg.sites.count)）"
+                        subscriptionCount: self.storage.subscriptions().filter { !$0.isEffectivelyPrivate }.count,
+                        message: "备份恢复成功（可用片源 \(cfg.publicAvailableSites.count) / 共 \(cfg.sites.filter { !$0.isEffectivelyPrivate }.count)）"
                     )
                     self.onApplied?(evt)
                     self.sendJsonObject(connection: connection, status: 200, obj: ["ok": true, "message": evt.message])
@@ -505,22 +517,25 @@ public final class LanConfigServer: @unchecked Sendable {
                         name: resolvedDisplayName,
                         url: resolved.origin,
                         rawContent: resolved.rawContent,
+                        isPrivate: false,
                         warehouseUrl: resolved.warehouseUrl,
                         activeDepotUrl: resolved.activeDepotUrl,
                         activeDepotName: resolved.activeDepotName,
                         depots: resolved.depots
                     )
+                    let publicAvailableCount = cfg.publicAvailableSites.count
+                    let publicTotalCount = cfg.sites.filter { !$0.isEffectivelyPrivate }.count
                     let msg: String
                     if !resolved.depots.isEmpty {
                         let activeLabel = resolved.activeDepotName.isEmpty ? "默认仓" : resolved.activeDepotName
-                        msg = "多仓已加载（共 \(resolved.depots.count) 个子仓 · 当前：\(activeLabel)，可用片源 \(cfg.availableSites.count) / 共 \(cfg.sites.count)）"
+                        msg = "多仓已加载（共 \(resolved.depots.count) 个子仓 · 当前：\(activeLabel)，可用片源 \(publicAvailableCount) / 共 \(publicTotalCount)）"
                     } else {
-                        msg = "订阅源已导入（可用片源 \(cfg.availableSites.count) / 共 \(cfg.sites.count)）"
+                        msg = "订阅源已导入（可用片源 \(publicAvailableCount) / 共 \(publicTotalCount)）"
                     }
                     let evt = LanConfigAppliedEvent(
-                        historyCount: self.storage.watchHistory().count,
+                        historyCount: self.storage.publicWatchHistory().count,
                         favoriteCount: self.storage.favorites().count,
-                        subscriptionCount: self.storage.subscriptions().count,
+                        subscriptionCount: self.storage.subscriptions().filter { !$0.isEffectivelyPrivate }.count,
                         message: msg
                     )
                     self.onApplied?(evt)

@@ -251,7 +251,7 @@ public final class CmsClient: @unchecked Sendable {
     private let netdiskSearchSource: NetdiskSearchSource
     private let htmlFallbackSource: MacCmsHtmlFallbackSource
     private let jarFallbackLock = NSLock()
-    private var jarFallbackRouteBySite: [String: JarFallbackRoute] = [:]
+    private var jarFallbackRouteBySite: [String: CachedJarFallbackRoute] = [:]
     private let jsHostLock = NSLock()
     private var jsHostsBySiteKey: [String: JsSourceHost] = [:]
     private var drpyHostsBySiteKey: [String: DrpySourceHost] = [:]
@@ -1516,13 +1516,48 @@ public final class CmsClient: @unchecked Sendable {
     private func materializeEffectiveSite(
         _ site: CmsSite,
         storage: IOSStorageManager? = nil
-    ) -> CmsSite {
-        let materialized: CmsSite
+    ) async -> CmsSite {
+        var materialized: CmsSite
         if let rule = SpiderPluginRegistry.shared.matchAdapterRule(for: site) {
             materialized = rule.materializeSite(site)
         } else {
             materialized = site
         }
+
+        // Automatically decode FTY `fty_0_0_` / shifted / base64-wrapped extensions so native Swift engines
+        // (AppGet, CspRuleEngines, CspBridge, MacCmsHtmlFallback, Wogg, Netdisk) receive plaintext JSON/URL,
+        // while preserving `rawExtension` for Guard extractors (e.g. `t4-v1`) that expect the original raw token.
+        let trimmedExt = materialized.ext.trimmingCharacters(in: .whitespacesAndNewlines)
+        var preservedRawExt = materialized.rawExtension
+        if !trimmedExt.isEmpty
+            && !trimmedExt.hasPrefix("{")
+            && !trimmedExt.hasPrefix("[")
+            && !trimmedExt.lowercased().hasPrefix("http://")
+            && !trimmedExt.lowercased().hasPrefix("https://")
+        {
+            let pluginRef = materialized.pluginReference.trimmingCharacters(in: .whitespacesAndNewlines)
+            var jarData: Data?
+            if trimmedExt.hasPrefix("fty_0_0_") && !pluginRef.isEmpty {
+                if let cached = JarDexAnalyzer.cachedJarBytesIfFresh(reference: pluginRef, headers: materialized.headers) {
+                    jarData = cached
+                } else if let fetched = try? await JarDexAnalyzer.fetchJarBytes(
+                    reference: pluginRef,
+                    headers: materialized.headers,
+                    fetcher: makeBytesFetcher(isPrivate: materialized.isEffectivelyPrivate)
+                ) {
+                    jarData = fetched.data
+                }
+            } else if !pluginRef.isEmpty {
+                jarData = JarDexAnalyzer.cachedJarBytesIfFresh(reference: pluginRef, headers: materialized.headers)
+            }
+            let decodedExt = JarDexAnalyzer.decodeGuardExtension(trimmedExt, jarData: jarData)
+            if decodedExt != trimmedExt && !decodedExt.isEmpty {
+                preservedRawExt = preservedRawExt ?? materialized.ext
+                materialized.rawExtension = preservedRawExt
+                materialized.ext = decodedExt
+            }
+        }
+
         guard !materialized.isEffectivelyPrivate else {
             return materialized
         }
@@ -1533,7 +1568,9 @@ public final class CmsClient: @unchecked Sendable {
             injected = NetdiskCredentialSyncBridge.injectNetdiskCredentials(into: materialized)
         }
         if injected.ext != materialized.ext && injected.rawExtension == materialized.rawExtension {
-            injected.rawExtension = injected.ext
+            if injected.guardAdapterKey != "t4-v1" {
+                injected.rawExtension = injected.ext
+            }
         }
         return injected
     }
@@ -1543,7 +1580,7 @@ public final class CmsClient: @unchecked Sendable {
         storage: IOSStorageManager? = nil
     ) async throws -> SiteHomePayload {
         let fetchStart = Date()
-        let site = materializeEffectiveSite(rawSite, storage: storage)
+        let site = await materializeEffectiveSite(rawSite, storage: storage)
         var payload: SiteHomePayload
         var isClassicMacCms = false
         var alreadyProbedFirstCategory = false
@@ -1629,69 +1666,85 @@ public final class CmsClient: @unchecked Sendable {
             }
         } else if site.isMacCmsHtmlFallbackSource {
             payload = try await htmlFallbackSource.fetchHome(site: site)
-        } else if site.hasJarDexFallback,
-                  let fallbackPayload = try? await fetchHomeViaJarFallback(site: site)
-        {
-            payload = fallbackPayload
-        } else if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
-            let gwConfig = storage.spiderGatewayConfig()
-            let raw = try await gatewayClient.invoke(
-                config: gwConfig,
-                site: site,
-                action: "home",
-                params: ["filter": true]
-            )
-            let categories = CmsParser.parseCategories(raw)
-            let parsedFilters = CmsParser.parseFilters(raw)
-            var listing = try CmsParser.parseListing(raw)
-            if listing.videos.isEmpty,
-               let vodRaw = try? await gatewayClient.invoke(
-                   config: gwConfig,
-                   site: site,
-                   action: "homeVod",
-                   params: [:]
-               ),
-               let vodListing = try? CmsParser.parseListing(vodRaw),
-               !vodListing.videos.isEmpty
-            {
-                listing = vodListing
-            }
-            payload = SiteHomePayload(categories: categories, listing: listing, filters: parsedFilters)
         } else {
-            guard site.supported else {
-                throw MarcoError.unsupportedSite(site.unsupportedReason)
+            var jarFallbackPayload: SiteHomePayload?
+            var jarFallbackError: Error?
+            if site.hasJarDexFallback {
+                do {
+                    jarFallbackPayload = try await fetchHomeViaJarFallback(site: site)
+                } catch {
+                    if error is CancellationError { throw error }
+                    jarFallbackError = error
+                }
             }
 
-            if site.type == 4 {
-                let body = try await fetchT4Text(site: site, params: [:])
-                let categories = CmsParser.parseCategories(body)
-                let parsedFilters = CmsParser.parseFilters(body)
-                let listing = try CmsParser.parseListing(body)
+            if let fallbackPayload = jarFallbackPayload {
+                payload = fallbackPayload
+            } else if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
+                let gwConfig = storage.spiderGatewayConfig()
+                let raw = try await gatewayClient.invoke(
+                    config: gwConfig,
+                    site: site,
+                    action: "home",
+                    params: ["filter": true]
+                )
+                let categories = CmsParser.parseCategories(raw)
+                let parsedFilters = CmsParser.parseFilters(raw)
+                var listing = try CmsParser.parseListing(raw)
+                if listing.videos.isEmpty,
+                   let vodRaw = try? await gatewayClient.invoke(
+                       config: gwConfig,
+                       site: site,
+                       action: "homeVod",
+                       params: [:]
+                   ),
+                   let vodListing = try? CmsParser.parseListing(vodRaw),
+                   !vodListing.videos.isEmpty
+                {
+                    listing = vodListing
+                }
                 payload = SiteHomePayload(categories: categories, listing: listing, filters: parsedFilters)
+            } else if let jarErr = jarFallbackError {
+                throw jarErr
             } else {
-                isClassicMacCms = true
-                let catUrl = appendQuery(site.api, params: ["ac": "list"])
-                let catBody = try await fetchSiteApiText(from: catUrl, site: site)
-                let categories = CmsParser.parseCategories(catBody)
+                guard site.supported else {
+                    throw MarcoError.unsupportedSite(site.unsupportedReason)
+                }
+                guard site.isHttpApi else {
+                    throw MarcoError.unsupportedSite("当前片源接口暂未完成原生适配（\(site.api)）")
+                }
 
-                let primaryAc = (site.type == 0) ? "videolist" : "detail"
-                let secondaryAc = (site.type == 0) ? "detail" : "videolist"
-                var listing = CmsListing()
-                for ac in [primaryAc, secondaryAc] {
-                    let u = appendQuery(site.api, params: ["ac": ac, "pg": "1"])
-                    if let body = try? await fetchSiteApiText(from: u, site: site),
-                       let parsed = try? CmsParser.parseListing(body),
-                       !parsed.videos.isEmpty
-                    {
-                        listing = parsed
-                        break
+                if site.type == 4 {
+                    let body = try await fetchT4Text(site: site, params: [:])
+                    let categories = CmsParser.parseCategories(body)
+                    let parsedFilters = CmsParser.parseFilters(body)
+                    let listing = try CmsParser.parseListing(body)
+                    payload = SiteHomePayload(categories: categories, listing: listing, filters: parsedFilters)
+                } else {
+                    isClassicMacCms = true
+                    let catUrl = appendQuery(site.api, params: ["ac": "list"])
+                    let catBody = try await fetchSiteApiText(from: catUrl, site: site)
+                    let categories = CmsParser.parseCategories(catBody)
+
+                    let primaryAc = (site.type == 0) ? "videolist" : "detail"
+                    let secondaryAc = (site.type == 0) ? "detail" : "videolist"
+                    var listing = CmsListing()
+                    for ac in [primaryAc, secondaryAc] {
+                        let u = appendQuery(site.api, params: ["ac": ac, "pg": "1"])
+                        if let body = try? await fetchSiteApiText(from: u, site: site),
+                           let parsed = try? CmsParser.parseListing(body),
+                           !parsed.videos.isEmpty
+                        {
+                            listing = parsed
+                            break
+                        }
                     }
+                    if listing.videos.isEmpty {
+                        try CmsParser.validateCmsJsonEnvelope(catBody)
+                        listing = try CmsParser.parseListing(catBody)
+                    }
+                    payload = SiteHomePayload(categories: categories, listing: listing, filters: listing.filters)
                 }
-                if listing.videos.isEmpty {
-                    try CmsParser.validateCmsJsonEnvelope(catBody)
-                    listing = try CmsParser.parseListing(catBody)
-                }
-                payload = SiteHomePayload(categories: categories, listing: listing, filters: listing.filters)
             }
         }
 
@@ -1752,7 +1805,7 @@ public final class CmsClient: @unchecked Sendable {
         filters: [String: String] = [:],
         storage: IOSStorageManager? = nil
     ) async throws -> CmsListing {
-        let site = materializeEffectiveSite(rawSite, storage: storage)
+        let site = await materializeEffectiveSite(rawSite, storage: storage)
         if site.isExternalMediaLibrary, let storage = storage {
             return try await ExternalMediaLibraryDispatcher.list(
                 site: site,
@@ -1835,10 +1888,21 @@ public final class CmsClient: @unchecked Sendable {
         if site.isMacCmsHtmlFallbackSource {
             return try await htmlFallbackSource.fetchCategory(site: site, categoryId: categoryId, page: page, filters: filters)
         }
-        if site.hasJarDexFallback,
-           let fallbackListing = try? await fetchCategoryViaJarFallback(site: site, categoryId: categoryId, page: page, filters: filters)
-        {
-            return fallbackListing
+        var jarFallbackError: Error?
+        if site.hasJarDexFallback {
+            do {
+                if let fallbackListing = try await fetchCategoryViaJarFallback(
+                    site: site,
+                    categoryId: categoryId,
+                    page: page,
+                    filters: filters
+                ) {
+                    return fallbackListing
+                }
+            } catch {
+                if error is CancellationError { throw error }
+                jarFallbackError = error
+            }
         }
         if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
             let raw = try await gatewayClient.invoke(
@@ -1849,8 +1913,14 @@ public final class CmsClient: @unchecked Sendable {
             )
             return try CmsParser.parseListing(raw)
         }
+        if let jarErr = jarFallbackError {
+            throw jarErr
+        }
 
         guard site.supported else { throw MarcoError.unsupportedSite(site.unsupportedReason) }
+        guard site.isHttpApi else {
+            throw MarcoError.unsupportedSite("当前片源接口暂未完成原生适配（\(site.api)）")
+        }
 
         if site.type == 4 {
             var params: [String: String] = ["pg": "\(max(1, page))"]
@@ -1892,7 +1962,7 @@ public final class CmsClient: @unchecked Sendable {
         storage: IOSStorageManager? = nil,
         forceRefresh: Bool = false
     ) async throws -> CmsVideo {
-        let site = materializeEffectiveSite(rawSite, storage: storage)
+        let site = await materializeEffectiveSite(rawSite, storage: storage)
         if !forceRefresh, !video.id.isEmpty,
            let cached = peekFreshCachedDetail(siteKey: site.key, videoId: video.id),
            !hasPendingDetailRetry(siteKey: site.key, videoId: video.id)
@@ -1929,7 +1999,7 @@ public final class CmsClient: @unchecked Sendable {
         stage1TimeoutSeconds: TimeInterval = 3.2,
         onRemainingExpanded: (@Sendable (CmsVideo) -> Void)? = nil
     ) async throws -> CmsVideo {
-        let site = materializeEffectiveSite(rawSite, storage: storage)
+        let site = await materializeEffectiveSite(rawSite, storage: storage)
         if !forceRefresh, !video.id.isEmpty,
            let cached = peekFreshCachedDetail(siteKey: site.key, videoId: video.id),
            !hasPendingDetailRetry(siteKey: site.key, videoId: video.id)
@@ -2069,46 +2139,62 @@ public final class CmsClient: @unchecked Sendable {
                 primary: try await htmlFallbackSource.fetchDetail(site: site, video: video),
                 fallback: video
             )
-        } else if site.hasJarDexFallback,
-                  let fallbackDetail = try? await fetchDetailViaJarFallback(site: site, video: video)
-        {
-            detailed = mergeVideoFallback(primary: fallbackDetail, fallback: video)
-        } else if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
-            let raw = try await gatewayClient.invoke(
-                config: storage.spiderGatewayConfig(),
-                site: site,
-                action: "detail",
-                params: ["ids": [video.id]]
-            )
-            if let parsed = try CmsParser.parseListing(raw).videos.first {
-                detailed = mergeVideoFallback(primary: parsed, fallback: video)
-            } else {
-                detailed = video
-            }
         } else {
-            guard site.supported else { throw MarcoError.unsupportedSite(site.unsupportedReason) }
-            if site.type == 4 {
-                let body = try await fetchT4Text(site: site, params: ["ids": video.id])
-                if let parsed = try CmsParser.parseListing(body).videos.first {
+            var jarFallbackDetail: CmsVideo?
+            var jarFallbackError: Error?
+            if site.hasJarDexFallback {
+                do {
+                    jarFallbackDetail = try await fetchDetailViaJarFallback(site: site, video: video)
+                } catch {
+                    if error is CancellationError { throw error }
+                    jarFallbackError = error
+                }
+            }
+
+            if let fallbackDetail = jarFallbackDetail {
+                detailed = mergeVideoFallback(primary: fallbackDetail, fallback: video)
+            } else if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
+                let raw = try await gatewayClient.invoke(
+                    config: storage.spiderGatewayConfig(),
+                    site: site,
+                    action: "detail",
+                    params: ["ids": [video.id]]
+                )
+                if let parsed = try CmsParser.parseListing(raw).videos.first {
                     detailed = mergeVideoFallback(primary: parsed, fallback: video)
                 } else {
                     detailed = video
                 }
+            } else if let jarErr = jarFallbackError {
+                throw jarErr
             } else {
-                let primaryAc = (site.type == 0) ? "videolist" : "detail"
-                let secondaryAc = (site.type == 0) ? "detail" : "videolist"
-                var resolvedDetail: CmsVideo?
-                for ac in [primaryAc, secondaryAc] {
-                    if let body = try? await fetchSiteApiText(from: appendQuery(site.api, params: ["ac": ac, "ids": video.id]), site: site),
-                       let parsed = try? CmsParser.parseListing(body).videos.first
-                    {
-                        resolvedDetail = mergeVideoFallback(primary: parsed, fallback: video)
-                        if !parsed.lines.isEmpty || ac == secondaryAc {
-                            break
+                guard site.supported else { throw MarcoError.unsupportedSite(site.unsupportedReason) }
+                guard site.isHttpApi else {
+                    throw MarcoError.unsupportedSite("当前片源接口暂未完成原生适配（\(site.api)）")
+                }
+                if site.type == 4 {
+                    let body = try await fetchT4Text(site: site, params: ["ids": video.id])
+                    if let parsed = try CmsParser.parseListing(body).videos.first {
+                        detailed = mergeVideoFallback(primary: parsed, fallback: video)
+                    } else {
+                        detailed = video
+                    }
+                } else {
+                    let primaryAc = (site.type == 0) ? "videolist" : "detail"
+                    let secondaryAc = (site.type == 0) ? "detail" : "videolist"
+                    var resolvedDetail: CmsVideo?
+                    for ac in [primaryAc, secondaryAc] {
+                        if let body = try? await fetchSiteApiText(from: appendQuery(site.api, params: ["ac": ac, "ids": video.id]), site: site),
+                           let parsed = try? CmsParser.parseListing(body).videos.first
+                        {
+                            resolvedDetail = mergeVideoFallback(primary: parsed, fallback: video)
+                            if !parsed.lines.isEmpty || ac == secondaryAc {
+                                break
+                            }
                         }
                     }
+                    detailed = resolvedDetail ?? video
                 }
-                detailed = resolvedDetail ?? video
             }
         }
 
@@ -2899,9 +2985,7 @@ public final class CmsClient: @unchecked Sendable {
         let eligibleSites = sites.filter {
             $0.supported
                 && $0.searchable
-                && !$0.isBannerNoticeSite
-                && !$0.isPickerHiddenUtilitySite
-                && !$0.isDoubanSearchUtilitySite
+                && !CspBridge.isGuideOrDirectorySite($0)
                 && !CuratedDiscoveryService.isCuratedSite($0)
         }
         guard !eligibleSites.isEmpty else { return nil }
@@ -3082,7 +3166,7 @@ public final class CmsClient: @unchecked Sendable {
         page: Int = 1,
         storage: IOSStorageManager? = nil
     ) async throws -> [CmsVideo] {
-        let site = materializeEffectiveSite(rawSite, storage: storage)
+        let site = await materializeEffectiveSite(rawSite, storage: storage)
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
@@ -3198,10 +3282,16 @@ public final class CmsClient: @unchecked Sendable {
             let videos = try await htmlFallbackSource.search(site: site, keyword: trimmed, page: page)
             return (videos, true)
         }
-        if site.hasJarDexFallback,
-           let fallbackResults = try? await searchViaJarFallback(site: site, keyword: trimmed, page: page)
-        {
-            return (fallbackResults, true)
+        var jarFallbackError: Error?
+        if site.hasJarDexFallback {
+            do {
+                if let fallbackResults = try await searchViaJarFallback(site: site, keyword: trimmed, page: page) {
+                    return (fallbackResults, true)
+                }
+            } catch {
+                if error is CancellationError { throw error }
+                jarFallbackError = error
+            }
         }
         if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
             let raw = try await gatewayClient.invoke(
@@ -3212,8 +3302,14 @@ public final class CmsClient: @unchecked Sendable {
             )
             return (try CmsParser.parseListing(raw).videos, true)
         }
+        if let jarErr = jarFallbackError {
+            throw jarErr
+        }
 
         guard site.supported else { return ([], true) }
+        guard site.isHttpApi else {
+            throw MarcoError.unsupportedSite("当前片源接口暂未完成原生适配（\(site.api)）")
+        }
 
         if site.type == 4 {
             let body = try await fetchT4Text(site: site, params: ["wd": trimmed, "pg": "\(max(1, page))"])
@@ -3336,7 +3432,7 @@ public final class CmsClient: @unchecked Sendable {
         site rawSite: CmsSite,
         storage: IOSStorageManager? = nil
     ) async throws -> SourceVerificationChallenge {
-        let site = materializeEffectiveSite(rawSite, storage: storage)
+        let site = await materializeEffectiveSite(rawSite, storage: storage)
         let raw = try await catpawHost.callEndpoint(
             path: "/verify",
             body: ["site": sitePayloadDict(site), "operation": "challenge"],
@@ -3366,7 +3462,7 @@ public final class CmsClient: @unchecked Sendable {
     ) async throws -> Bool {
         let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        let site = materializeEffectiveSite(rawSite, storage: storage)
+        let site = await materializeEffectiveSite(rawSite, storage: storage)
         let raw = try await catpawHost.callEndpoint(
             path: "/verify",
             body: [
@@ -3391,7 +3487,7 @@ public final class CmsClient: @unchecked Sendable {
         site rawSite: CmsSite,
         storage: IOSStorageManager? = nil
     ) async {
-        let site = materializeEffectiveSite(rawSite, storage: storage)
+        let site = await materializeEffectiveSite(rawSite, storage: storage)
         _ = try? await catpawHost.callEndpoint(
             path: "/verify",
             body: ["site": sitePayloadDict(site), "operation": "reset"],
@@ -3410,7 +3506,7 @@ public final class CmsClient: @unchecked Sendable {
         headerProxy: LocalHeaderProxyServer? = nil,
         rangeProxy: NetdiskRangeProxyServer? = nil
     ) async throws -> ResolvedPlayback {
-        let site = materializeEffectiveSite(rawSite, storage: storage)
+        let site = await materializeEffectiveSite(rawSite, storage: storage)
         if site.isExternalMediaLibrary || episode.isExternalLibraryUrl, let storage = storage {
             let resolvedEp = try await ExternalMediaLibraryDispatcher.resolve(
                 site: site,
@@ -3522,31 +3618,46 @@ public final class CmsClient: @unchecked Sendable {
                     throw error
                 }
             }
-        } else if site.hasJarDexFallback && !episode.isDirectPlayable,
-                  let fallbackResolved = try? await resolvePlayViaJarFallback(site: site, episodeUrl: urlStr)
-        {
-            urlStr = fallbackResolved.url
-            mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, fallbackResolved.headers])
-        } else if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
-            let raw = try await gatewayClient.invoke(
-                config: storage.spiderGatewayConfig(),
-                site: site,
-                action: "play",
-                params: ["flag": effectiveFlag, "id": urlStr]
-            )
-            if let data = raw.data(using: .utf8),
-               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        } else {
+            var jarResolved: (url: String, headers: [String: String])?
+            var jarFallbackError: Error?
+            if site.hasJarDexFallback && !episode.isDirectPlayable {
+                do {
+                    jarResolved = try await resolvePlayViaJarFallback(site: site, episodeUrl: urlStr)
+                } catch {
+                    if error is CancellationError { throw error }
+                    jarFallbackError = error
+                }
+            }
+            if let fallbackResolved = jarResolved {
+                urlStr = fallbackResolved.url
+                mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, fallbackResolved.headers])
+            } else if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
+                let raw = try await gatewayClient.invoke(
+                    config: storage.spiderGatewayConfig(),
+                    site: site,
+                    action: "play",
+                    params: ["flag": effectiveFlag, "id": urlStr]
+                )
+                if let data = raw.data(using: .utf8),
+                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                {
+                    if let resolved = obj["url"] as? String, !resolved.isEmpty {
+                        urlStr = resolved.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    if Self.indicatesParseOrJx(obj) {
+                        forceParseOrSniff = true
+                    }
+                    let extra = Self.extractHeaderMap(from: obj)
+                    if !extra.isEmpty {
+                        mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, extra])
+                    }
+                }
+            } else if let jarErr = jarFallbackError,
+                      !episode.isDirectPlayable,
+                      NetdiskShareResolver.detectDriveKey(for: urlStr, lineName: lineName) == nil
             {
-                if let resolved = obj["url"] as? String, !resolved.isEmpty {
-                    urlStr = resolved.trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-                if Self.indicatesParseOrJx(obj) {
-                    forceParseOrSniff = true
-                }
-                let extra = Self.extractHeaderMap(from: obj)
-                if !extra.isEmpty {
-                    mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, extra])
-                }
+                throw jarErr
             }
         }
 
@@ -3968,6 +4079,11 @@ public final class CmsClient: @unchecked Sendable {
         case html([String])
     }
 
+    private enum CachedJarFallbackRoute: Sendable {
+        case route(JarFallbackRoute)
+        case none
+    }
+
     private static func looksLikeDeclarativeRuleJson(_ obj: [String: Any]) -> Bool {
         let ruleKeys = [
             "分类url", "分类链接", "主页url", "数组", "列表数组规则", "首页片单列表数组规则",
@@ -3983,7 +4099,10 @@ public final class CmsClient: @unchecked Sendable {
         let cached = jarFallbackRouteBySite[site.key]
         jarFallbackLock.unlock()
         if let cached = cached {
-            return cached
+            switch cached {
+            case .route(let route): return route
+            case .none: return nil
+            }
         }
 
         let pluginRef = site.pluginReference.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3996,25 +4115,40 @@ public final class CmsClient: @unchecked Sendable {
             return nil
         }
 
+        let decodedExt = JarDexAnalyzer.decodeGuardExtension(site.ext, jarData: fetched.data)
+        var effectiveSite = site
+        if !decodedExt.isEmpty && decodedExt != site.ext {
+            effectiveSite.ext = decodedExt
+        }
+
         let route: JarFallbackRoute?
-        if let ruleText = JarDexAnalyzer.extractRuleAsset(
+        if let extData = ConfigDecoder.stripJsonComments(effectiveSite.ext).data(using: .utf8),
+           let extObj = (try? JSONSerialization.jsonObject(with: extData)) as? [String: Any],
+           Self.looksLikeDeclarativeRuleJson(extObj)
+        {
+            route = .ruleAsset(effectiveSite.ext)
+        } else if let ruleText = JarDexAnalyzer.extractRuleAsset(
             jarData: fetched.data,
-            api: site.api,
-            siteKey: site.sourceKey,
-            siteName: site.name,
-            extHint: site.ext
+            api: effectiveSite.api,
+            siteKey: effectiveSite.sourceKey,
+            siteName: effectiveSite.name,
+            extHint: effectiveSite.ext
         ),
            let data = ConfigDecoder.stripJsonComments(ruleText).data(using: .utf8),
            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            Self.looksLikeDeclarativeRuleJson(obj)
         {
             route = .ruleAsset(ruleText)
+        } else if let extAppGet = AppGetNativeClient.parseConfigs(from: effectiveSite).first,
+                  !extAppGet.dataKey.isEmpty
+        {
+            route = .appGet(extAppGet)
         } else {
             let analysis = JarDexAnalyzer.analyze(
                 jarData: fetched.data,
-                api: site.api,
-                siteKey: site.sourceKey,
-                siteName: site.name
+                api: effectiveSite.api,
+                siteKey: effectiveSite.sourceKey,
+                siteName: effectiveSite.name
             )
             let hasAppGetPath = analysis.apiPaths.contains(where: { p in
                 let l = p.lowercased()
@@ -4024,7 +4158,21 @@ public final class CmsClient: @unchecked Sendable {
                 return l.contains("initv119") || l.contains("getappapi") || l.contains("qijiappapi")
             })
 
-            let appApiUrl = analysis.allExtractedUrls.first(where: { u in
+            let extLower = effectiveSite.ext.lowercased()
+            let extAppApiUrl: String? = {
+                guard extLower.hasPrefix("http://") || extLower.hasPrefix("https://") else { return nil }
+                if extLower.contains("api.php/app")
+                    || extLower.contains("xgapp.php")
+                    || extLower.contains("api.php/v1.vod")
+                    || extLower.contains("api.php/v2.vod")
+                    || extLower.contains("api.php/provide/vod")
+                {
+                    return effectiveSite.ext.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                return nil
+            }()
+
+            let appApiUrl = extAppApiUrl ?? analysis.allExtractedUrls.first(where: { u in
                 let l = u.lowercased()
                 return l.contains("api.php/app")
                     || l.contains("xgapp.php")
@@ -4033,12 +4181,21 @@ public final class CmsClient: @unchecked Sendable {
                     || l.contains("api.php/provide/vod")
             })
 
-            if hasAppGetPath, let firstOrigin = analysis.candidateDomains.first {
+            let extHtmlOrigins = MacCmsHtmlFallbackSource.parseConfiguredOrigins(from: effectiveSite)
+            var mergedHtmlOrigins: [String] = []
+            var seenOrigins = Set<String>()
+            for origin in extHtmlOrigins + analysis.candidateDomains {
+                if seenOrigins.insert(origin).inserted {
+                    mergedHtmlOrigins.append(origin)
+                }
+            }
+
+            if hasAppGetPath, let firstOrigin = mergedHtmlOrigins.first {
                 let isQiji = analysis.apiPaths.contains(where: { $0.lowercased().contains("qijiappapi") })
                     || analysis.allExtractedUrls.contains(where: { $0.lowercased().contains("qijiappapi") })
                 let key = analysis.aesKeys.first ?? ""
                 let iv = analysis.aesIvs.first ?? key
-                let ua = analysis.userAgents.first ?? site.ua
+                let ua = analysis.userAgents.first ?? effectiveSite.ua
                 route = .appGet(
                     AppGetNativeClient.AppGetConfig(
                         origin: firstOrigin,
@@ -4049,24 +4206,22 @@ public final class CmsClient: @unchecked Sendable {
                     )
                 )
             } else if let appApiUrl = appApiUrl {
-                var synth = site
+                var synth = effectiveSite
                 synth.ext = appApiUrl
                 route = .cspApp(synth)
-            } else if !analysis.candidateDomains.isEmpty {
-                route = .html(analysis.candidateDomains)
+            } else if !mergedHtmlOrigins.isEmpty {
+                route = .html(mergedHtmlOrigins)
             } else {
                 route = nil
             }
         }
 
-        if let route = route {
-            jarFallbackLock.lock()
-            if jarFallbackRouteBySite.count >= 64, let oldest = jarFallbackRouteBySite.keys.first {
-                jarFallbackRouteBySite.removeValue(forKey: oldest)
-            }
-            jarFallbackRouteBySite[site.key] = route
-            jarFallbackLock.unlock()
+        jarFallbackLock.lock()
+        if jarFallbackRouteBySite.count >= 128, let oldest = jarFallbackRouteBySite.keys.first {
+            jarFallbackRouteBySite.removeValue(forKey: oldest)
         }
+        jarFallbackRouteBySite[site.key] = route.map { .route($0) } ?? .none
+        jarFallbackLock.unlock()
         return route
     }
 
@@ -4340,17 +4495,20 @@ public final class CmsClient: @unchecked Sendable {
                 fetcher: makeBytesFetcher(isPrivate: site.isEffectivelyPrivate)
             )
             try Task.checkCancellation()
-            let extracted = try GuardPluginExtractor.extract(
-                artifactBytes: fetched.data,
-                adapter: adapter,
-                extension: site.rawExtension ?? (site.ext.isEmpty ? nil : site.ext)
-            )
-            try Task.checkCancellation()
-            let drpyHost = try DrpySourceHost(
-                site: site,
-                ruleSource: extracted.rule,
-                origin: extracted.origin
-            )
+            let drpyHost: DrpySourceHost = try await GuardInitLimiter.shared.withPermit {
+                try Task.checkCancellation()
+                let extracted = try GuardPluginExtractor.extract(
+                    artifactBytes: fetched.data,
+                    adapter: adapter,
+                    extension: site.rawExtension ?? (site.ext.isEmpty ? nil : site.ext)
+                )
+                try Task.checkCancellation()
+                return try DrpySourceHost(
+                    site: site,
+                    ruleSource: extracted.rule,
+                    origin: extracted.origin
+                )
+            }
             if Task.isCancelled {
                 drpyHost.signalImmediateAbort()
                 DispatchQueue.global(qos: .utility).async {
@@ -4401,11 +4559,15 @@ public final class CmsClient: @unchecked Sendable {
         try Task.checkCancellation()
 
         if DrpySourceHost.looksLikeDrpyRule(scriptSource) || site.isDrpySource {
-            let drpyHost = try DrpySourceHost(
-                site: site,
-                ruleSource: scriptSource,
-                origin: resolvedOrigin
-            )
+            let finalOrigin = resolvedOrigin
+            let drpyHost: DrpySourceHost = try await GuardInitLimiter.shared.withPermit {
+                try Task.checkCancellation()
+                return try DrpySourceHost(
+                    site: site,
+                    ruleSource: scriptSource,
+                    origin: finalOrigin
+                )
+            }
             if Task.isCancelled {
                 drpyHost.signalImmediateAbort()
                 DispatchQueue.global(qos: .utility).async {

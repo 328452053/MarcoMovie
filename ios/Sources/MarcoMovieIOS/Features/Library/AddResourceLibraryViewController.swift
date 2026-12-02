@@ -199,6 +199,50 @@ private final class WizardSectionHeaderView: UICollectionReusableView {
     }
 }
 
+// MARK: - Golden Privacy Space Notice Banner Helper
+
+private let kMarcoPrivacyOnlyAddingNotice = "当前处于隐私空间 · 新增片源仅保存在隐私空间内，退出后自动隐藏且绝不云同步"
+
+private func makeGoldenPrivacyLockBannerView(message: String = kMarcoPrivacyOnlyAddingNotice) -> UIView {
+    let card = UIView()
+    card.translatesAutoresizingMaskIntoConstraints = false
+    card.backgroundColor = MarcoColors.ratingGold.withAlphaComponent(0.13)
+    card.applyContinuousCorners(12)
+    card.applyHairlineBorder(color: MarcoColors.ratingGold.withAlphaComponent(0.45))
+
+    let icon = UIImageView(image: MarcoSymbols.image(
+        "lock.fill",
+        pointSize: 15,
+        weight: .semibold,
+        hierarchicalColor: MarcoColors.ratingGold
+    ))
+    icon.translatesAutoresizingMaskIntoConstraints = false
+    icon.contentMode = .scaleAspectFit
+    icon.setContentHuggingPriority(.required, for: .horizontal)
+
+    let label = UILabel()
+    label.translatesAutoresizingMaskIntoConstraints = false
+    label.text = message
+    label.font = MarcoTypography.caption
+    label.textColor = MarcoColors.ratingGold
+    label.numberOfLines = 0
+
+    card.addSubview(icon)
+    card.addSubview(label)
+    NSLayoutConstraint.activate([
+        icon.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+        icon.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+        icon.widthAnchor.constraint(equalToConstant: 16),
+        icon.heightAnchor.constraint(equalToConstant: 16),
+
+        label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
+        label.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+        label.topAnchor.constraint(equalTo: card.topAnchor, constant: 9),
+        label.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -9),
+    ])
+    return card
+}
+
 // MARK: - Inline Media Server / Network Storage Connection Form
 
 final class MediaServerConnectionFormViewController: UITableViewController {
@@ -215,6 +259,7 @@ final class MediaServerConnectionFormViewController: UITableViewController {
     private let usernameField = UITextField()
     private let secretField = UITextField()
     private var allowInvalidCert = false
+    private var lastBannerWidth: CGFloat = 0
 
     private var isTesting = false
     private var isSaving = false
@@ -223,6 +268,10 @@ final class MediaServerConnectionFormViewController: UITableViewController {
 
     private var isEditingExisting: Bool {
         editingEmby != nil || editingMediaAccount != nil
+    }
+
+    private var targetIsPrivate: Bool {
+        editingEmby?.isPrivate ?? editingMediaAccount?.isPrivate ?? store.isPrivacySpaceUnlocked
     }
 
     init(
@@ -263,6 +312,45 @@ final class MediaServerConnectionFormViewController: UITableViewController {
 
         configureFields()
         prefillExistingAccountIfNeeded()
+        updatePrivacyHeaderBanner(force: true)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = tableView.bounds.width
+        if targetIsPrivate && w > 0 && abs(w - lastBannerWidth) > 0.5 {
+            updatePrivacyHeaderBanner(force: false)
+        }
+    }
+
+    private func updatePrivacyHeaderBanner(force: Bool) {
+        guard targetIsPrivate else {
+            tableView.tableHeaderView = nil
+            lastBannerWidth = 0
+            return
+        }
+        let targetWidth = max(tableView.bounds.width, 320)
+        if !force && tableView.tableHeaderView != nil && abs(targetWidth - lastBannerWidth) <= 0.5 {
+            return
+        }
+        lastBannerWidth = targetWidth
+        let wrapper = UIView(frame: CGRect(x: 0, y: 0, width: targetWidth, height: 64))
+        wrapper.backgroundColor = .clear
+        let banner = makeGoldenPrivacyLockBannerView()
+        wrapper.addSubview(banner)
+        NSLayoutConstraint.activate([
+            banner.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 10),
+            banner.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 16),
+            banner.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -16),
+            banner.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor, constant: -2),
+        ])
+        let fitted = wrapper.systemLayoutSizeFitting(
+            CGSize(width: targetWidth, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        )
+        wrapper.frame = CGRect(x: 0, y: 0, width: targetWidth, height: ceil(fitted.height))
+        tableView.tableHeaderView = wrapper
     }
 
     @objc func closeModalTapped() {
@@ -645,6 +733,7 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                         }
                     }
 
+                    let isPriv = self.targetIsPrivate
                     if !isJellyfin {
                         let key = self.editingEmby?.key ?? String(UUID().uuidString.prefix(8).lowercased())
                         let acc = EmbyAccount(
@@ -654,8 +743,10 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                             username: input.user,
                             userId: resolvedUserId,
                             accessToken: "",
+                            allowCloudSync: isPriv ? false : (self.editingEmby?.allowCloudSync ?? true),
                             allowInvalidCert: self.allowInvalidCert,
-                            updatedAt: nowMs
+                            updatedAt: nowMs,
+                            isPrivate: isPriv
                         )
                         self.store.storage.upsertEmbyAccount(acc)
                         self.store.storage.setEmbyAccessToken(resolvedToken, forAccountId: acc.id)
@@ -669,7 +760,9 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                             username: input.user,
                             userId: resolvedUserId,
                             allowInvalidCert: self.allowInvalidCert,
-                            updatedAt: nowMs
+                            allowCloudSync: isPriv ? false : (self.editingMediaAccount?.allowCloudSync ?? false),
+                            updatedAt: nowMs,
+                            isPrivate: isPriv
                         )
                         self.store.storage.upsertMediaLibraryAccount(acc)
                         if !resolvedToken.isEmpty {
@@ -678,6 +771,7 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                     }
 
                 case .alist:
+                    let isPriv = self.targetIsPrivate
                     let key = self.editingMediaAccount?.key ?? String(UUID().uuidString.prefix(8).lowercased())
                     var resolvedToken = input.secret.isEmpty ? self.existingPersistedSecret() : input.secret
                     if !input.user.isEmpty && !input.secret.isEmpty {
@@ -696,7 +790,9 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                         path: input.shareOrPath.isEmpty ? "/" : input.shareOrPath,
                         username: input.user,
                         allowInvalidCert: self.allowInvalidCert,
-                        updatedAt: nowMs
+                        allowCloudSync: isPriv ? false : (self.editingMediaAccount?.allowCloudSync ?? false),
+                        updatedAt: nowMs,
+                        isPrivate: isPriv
                     )
                     self.store.storage.upsertMediaLibraryAccount(acc)
                     if !resolvedToken.isEmpty {
@@ -704,6 +800,7 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                     }
 
                 case .plex, .webdav, .smb2, .local, .personalCloud:
+                    let isPriv = self.targetIsPrivate
                     let key = self.editingMediaAccount?.key ?? String(UUID().uuidString.prefix(8).lowercased())
                     let preservedPath = self.editingMediaAccount?.path ?? ""
                     let acc = MediaLibraryAccount(
@@ -718,7 +815,9 @@ final class MediaServerConnectionFormViewController: UITableViewController {
                         username: input.user,
                         userId: input.user,
                         allowInvalidCert: self.allowInvalidCert,
-                        updatedAt: nowMs
+                        allowCloudSync: isPriv ? false : (self.editingMediaAccount?.allowCloudSync ?? false),
+                        updatedAt: nowMs,
+                        isPrivate: isPriv
                     )
                     self.store.storage.upsertMediaLibraryAccount(acc)
                     if !input.secret.isEmpty {
@@ -760,14 +859,12 @@ private final class QuickSubscriptionImportViewController: UITableViewController
 
     private let nameField = UITextField()
     private let urlOrRawTextView = UITextView()
-    private var isPrivateSpaceTarget = false
     private var isImporting = false
     private var feedbackText = ""
 
     init(store: AppStateStore, onImported: @escaping () -> Void) {
         self.store = store
         self.onImported = onImported
-        self.isPrivateSpaceTarget = store.isPrivacySpaceUnlocked
         super.init(style: .insetGrouped)
         self.title = "添加片源订阅"
     }
@@ -775,6 +872,10 @@ private final class QuickSubscriptionImportViewController: UITableViewController
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     override func viewDidLoad() {
@@ -802,6 +903,16 @@ private final class QuickSubscriptionImportViewController: UITableViewController
         )
         tableView.contentInset.bottom = 24
         tableView.verticalScrollIndicatorInsets.bottom = 24
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handlePrivacyDidChange),
+            name: .marcoPrivacyDidChange,
+            object: nil
+        )
+    }
+
+    @objc private func handlePrivacyDidChange() {
+        tableView.reloadData()
     }
 
     @objc func closeModalTapped() {
@@ -815,7 +926,7 @@ private final class QuickSubscriptionImportViewController: UITableViewController
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
         case 0: return "订阅地址或 JSON 文本（支持单仓 / 多仓 / Base64）"
-        case 1: return store.isPrivacySpaceUnlocked ? "隐私隔离选项" : nil
+        case 1: return store.isPrivacySpaceUnlocked ? "隐私空间强制隔离" : nil
         default: return nil
         }
     }
@@ -864,23 +975,17 @@ private final class QuickSubscriptionImportViewController: UITableViewController
         }
 
         if store.isPrivacySpaceUnlocked && indexPath.section == 1 {
-            let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-            cell.backgroundColor = MarcoColors.cardSurface
+            let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+            cell.backgroundColor = .clear
             cell.selectionStyle = .none
-            cell.textLabel?.text = "导入到隐私空间"
-            cell.textLabel?.font = MarcoTypography.cardTitle
-            cell.textLabel?.textColor = MarcoColors.primaryText
-            cell.detailTextLabel?.text = "仅解锁隐私空间后可见，绝不随 WebDAV 公开同步"
-            cell.detailTextLabel?.font = MarcoTypography.caption
-            cell.detailTextLabel?.textColor = MarcoColors.secondaryText
-            cell.detailTextLabel?.numberOfLines = 0
-            let toggle = UISwitch()
-            toggle.isOn = isPrivateSpaceTarget
-            toggle.onTintColor = MarcoColors.accentTint
-            toggle.addAction(UIAction { [weak self, weak toggle] _ in
-                self?.isPrivateSpaceTarget = toggle?.isOn ?? false
-            }, for: .valueChanged)
-            cell.accessoryView = toggle
+            let banner = makeGoldenPrivacyLockBannerView()
+            cell.contentView.addSubview(banner)
+            NSLayoutConstraint.activate([
+                banner.topAnchor.constraint(equalTo: cell.contentView.topAnchor),
+                banner.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor),
+                banner.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor),
+                banner.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor),
+            ])
             return cell
         }
 
@@ -911,7 +1016,7 @@ private final class QuickSubscriptionImportViewController: UITableViewController
             return
         }
         let name = (nameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let isPriv = store.isPrivacySpaceUnlocked && isPrivateSpaceTarget
+        let isPriv = store.isPrivacySpaceUnlocked
 
         isImporting = true
         feedbackText = "正在解析订阅配置…"
@@ -951,7 +1056,10 @@ public final class AddResourceLibraryViewController: UIViewController,
     private let store: AppStateStore
     private let onLibraryAdded: (() -> Void)?
     private let sections = ResourceWizardSectionSpec.allSections
+    private let privacyBannerContainer = UIView()
     private var collectionView: UICollectionView!
+    private var collectionTopToBannerConstraint: NSLayoutConstraint?
+    private var collectionTopToViewConstraint: NSLayoutConstraint?
 
     public init(store: AppStateStore = .shared, onLibraryAdded: (() -> Void)? = nil) {
         self.store = store
@@ -1081,10 +1189,17 @@ public final class AddResourceLibraryViewController: UIViewController,
         )
 
         setupCollectionView()
+        updatePrivacyBannerVisibility()
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleStateChanged),
             name: .marcoStateDidChange,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleStateChanged),
+            name: .marcoPrivacyDidChange,
             object: nil
         )
     }
@@ -1098,10 +1213,29 @@ public final class AddResourceLibraryViewController: UIViewController,
     }
 
     @objc private func handleStateChanged() {
+        updatePrivacyBannerVisibility()
         collectionView.reloadData()
     }
 
+    private func updatePrivacyBannerVisibility() {
+        let unlocked = store.isPrivacySpaceUnlocked
+        privacyBannerContainer.isHidden = !unlocked
+        collectionTopToBannerConstraint?.isActive = unlocked
+        collectionTopToViewConstraint?.isActive = !unlocked
+    }
+
     private func setupCollectionView() {
+        privacyBannerContainer.translatesAutoresizingMaskIntoConstraints = false
+        let banner = makeGoldenPrivacyLockBannerView()
+        privacyBannerContainer.addSubview(banner)
+        NSLayoutConstraint.activate([
+            banner.topAnchor.constraint(equalTo: privacyBannerContainer.topAnchor, constant: 8),
+            banner.leadingAnchor.constraint(equalTo: privacyBannerContainer.leadingAnchor, constant: 16),
+            banner.trailingAnchor.constraint(equalTo: privacyBannerContainer.trailingAnchor, constant: -16),
+            banner.bottomAnchor.constraint(equalTo: privacyBannerContainer.bottomAnchor, constant: -4),
+        ])
+        view.addSubview(privacyBannerContainer)
+
         let layout = UICollectionViewCompositionalLayout { _, env in
             let availW = max(env.container.effectiveContentSize.width - 32, 280)
             let cols: Int
@@ -1156,8 +1290,15 @@ public final class AddResourceLibraryViewController: UIViewController,
         )
         view.addSubview(collectionView)
 
+        let guide = view.safeAreaLayoutGuide
+        collectionTopToBannerConstraint = collectionView.topAnchor.constraint(equalTo: privacyBannerContainer.bottomAnchor)
+        collectionTopToViewConstraint = collectionView.topAnchor.constraint(equalTo: view.topAnchor)
+
         NSLayoutConstraint.activate([
-            collectionView.topAnchor.constraint(equalTo: view.topAnchor),
+            privacyBannerContainer.topAnchor.constraint(equalTo: guide.topAnchor),
+            privacyBannerContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            privacyBannerContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
             collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -1305,7 +1446,10 @@ public final class AddResourceLibraryViewController: UIViewController,
                 } else if raw.lowercased().hasPrefix("http://") || raw.lowercased().hasPrefix("https://") {
                     _ = try await self.store.addSubscriptionFromUrl(raw, isPrivate: self.store.isPrivacySpaceUnlocked)
                     self.onLibraryAdded?()
-                    self.showAlert(title: "订阅导入成功", message: "已从二维码导入片源订阅。")
+                    let msg = self.store.isPrivacySpaceUnlocked
+                        ? "已从二维码导入片源订阅至隐私空间（退出后自动隐藏且绝不云同步）。"
+                        : "已从二维码导入片源订阅。"
+                    self.showAlert(title: "订阅导入成功", message: msg)
                 } else {
                     self.showAlert(title: "已读取二维码", message: raw)
                 }
@@ -1328,6 +1472,7 @@ public final class AddResourceLibraryViewController: UIViewController,
         let secured = url.startAccessingSecurityScopedResource()
         defer { if secured { url.stopAccessingSecurityScopedResource() } }
 
+        let isPriv = store.isPrivacySpaceUnlocked
         var isDir: ObjCBool = false
         if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
             let acc = MediaLibraryAccount(
@@ -1335,7 +1480,9 @@ public final class AddResourceLibraryViewController: UIViewController,
                 key: String(UUID().uuidString.prefix(8).lowercased()),
                 label: url.lastPathComponent.isEmpty ? "本地文件夹" : url.lastPathComponent,
                 path: url.path,
-                updatedAt: Int64(Date().timeIntervalSince1970 * 1000)
+                allowCloudSync: false,
+                updatedAt: Int64(Date().timeIntervalSince1970 * 1000),
+                isPrivate: isPriv
             )
             store.storage.upsertMediaLibraryAccount(acc)
             store.reloadConfig()
@@ -1352,19 +1499,22 @@ public final class AddResourceLibraryViewController: UIViewController,
             let ext = url.pathExtension.lowercased()
 
             if ext == "m3u" || ext == "m3u8" || text.hasPrefix("#EXTM3U") || text.contains(",#genre#") {
-                var lives = store.storage.standaloneLiveSources()
-                lives.append(StandaloneLiveSource(
+                let entry = StandaloneLiveSource(
                     id: UUID().uuidString,
                     name: fileName.isEmpty ? "本地直播列表" : fileName,
                     url: "",
                     inlineContent: text,
                     enabled: true,
-                    updatedAt: Int64(Date().timeIntervalSince1970 * 1000)
-                ))
-                store.storage.saveStandaloneLiveSources(lives)
+                    updatedAt: Int64(Date().timeIntervalSince1970 * 1000),
+                    isPrivate: isPriv
+                )
+                store.storage.upsertStandaloneLiveSource(entry)
                 store.reloadConfig()
                 onLibraryAdded?()
-                showAlert(title: "本地直播列表已导入", message: "已导入「\(fileName)」，可在电视直播页查看。")
+                let msg = isPriv
+                    ? "已将「\(fileName)」导入隐私空间独立直播列表（退出后自动隐藏）。"
+                    : "已导入「\(fileName)」，可在电视直播页查看。"
+                showAlert(title: "本地直播列表已导入", message: msg)
                 return
             }
 
@@ -1372,6 +1522,13 @@ public final class AddResourceLibraryViewController: UIViewController,
                 guard let self = self else { return }
                 do {
                     if BackupCodec.isBackupPayload(text) {
+                        if self.store.isPrivacySpaceUnlocked {
+                            self.showAlert(
+                                title: "公开备份仅适用于外部正常空间",
+                                message: "当前处于隐私空间，公开备份文件仅能恢复至外部正常空间。如需将外部设置同步到隐私空间，请使用「一键读取外部空间设置」。"
+                            )
+                            return
+                        }
                         _ = try self.store.storage.importBackupJson(text)
                         self.store.reloadConfig()
                         self.onLibraryAdded?()
@@ -1383,7 +1540,10 @@ public final class AddResourceLibraryViewController: UIViewController,
                             isPrivate: self.store.isPrivacySpaceUnlocked
                         )
                         self.onLibraryAdded?()
-                        self.showAlert(title: "本地配置导入成功", message: "已解析并添加「\(fileName)」。")
+                        let msg = self.store.isPrivacySpaceUnlocked
+                            ? "已解析并添加「\(fileName)」至隐私空间。"
+                            : "已解析并添加「\(fileName)」。"
+                        self.showAlert(title: "本地配置导入成功", message: msg)
                     }
                 } catch {
                     self.showAlert(title: "文件导入失败", message: error.localizedDescription)

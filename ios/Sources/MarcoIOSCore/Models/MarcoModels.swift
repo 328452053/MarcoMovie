@@ -1354,6 +1354,10 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         CspBridge.isDoubanSearchUtilitySite(self)
     }
 
+    public var isGuideOrDirectorySite: Bool {
+        CspBridge.isGuideOrDirectorySite(self)
+    }
+
     public var isPrimaryPlayableVodSite: Bool {
         CspBridge.isPrimaryPlayableVodSite(self)
     }
@@ -1901,6 +1905,11 @@ public struct StandaloneLiveSource: Codable, Hashable, Identifiable, Sendable {
     public var autoCategorize: Bool
     public var enabled: Bool
     public var updatedAt: Int64
+    public var isPrivate: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, url, inlineContent, userAgent, logoTemplate, autoCategorize, enabled, updatedAt, isPrivate
+    }
 
     public init(
         id: String,
@@ -1911,7 +1920,8 @@ public struct StandaloneLiveSource: Codable, Hashable, Identifiable, Sendable {
         logoTemplate: String = "",
         autoCategorize: Bool = true,
         enabled: Bool = true,
-        updatedAt: Int64 = 0
+        updatedAt: Int64 = 0,
+        isPrivate: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -1922,6 +1932,21 @@ public struct StandaloneLiveSource: Codable, Hashable, Identifiable, Sendable {
         self.autoCategorize = autoCategorize
         self.enabled = enabled
         self.updatedAt = updatedAt
+        self.isPrivate = isPrivate
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        self.inlineContent = try c.decodeIfPresent(String.self, forKey: .inlineContent) ?? ""
+        self.userAgent = try c.decodeIfPresent(String.self, forKey: .userAgent) ?? ""
+        self.logoTemplate = try c.decodeIfPresent(String.self, forKey: .logoTemplate) ?? ""
+        self.autoCategorize = try c.decodeIfPresent(Bool.self, forKey: .autoCategorize) ?? true
+        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        self.updatedAt = try c.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
+        self.isPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
     }
 
     public func toLiveSource() -> LiveSource {
@@ -1930,8 +1955,8 @@ public struct StandaloneLiveSource: Codable, Hashable, Identifiable, Sendable {
             name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "自建直播源" : name.trimmingCharacters(in: .whitespacesAndNewlines),
             url: url.trimmingCharacters(in: .whitespacesAndNewlines),
             headers: trimmedUa.isEmpty ? [:] : ["User-Agent": trimmedUa],
-            group: "电视直播",
-            isPrivate: false,
+            group: isPrivate ? "隐私直播" : "电视直播",
+            isPrivate: isPrivate,
             subscriptionId: "standalone_live:\(id)",
             origin: url.trimmingCharacters(in: .whitespacesAndNewlines),
             inlineContent: inlineContent
@@ -1939,6 +1964,17 @@ public struct StandaloneLiveSource: Codable, Hashable, Identifiable, Sendable {
     }
 
     public static func fromDictionary(_ dict: [String: Any]) -> StandaloneLiveSource? {
+        func parseBool(_ raw: Any?, fallback: Bool) -> Bool {
+            guard let raw = raw, !(raw is NSNull) else { return fallback }
+            if let b = raw as? Bool { return b }
+            if let n = raw as? NSNumber { return n.intValue != 0 }
+            if let s = raw as? String {
+                let lower = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if ["1", "true", "yes"].contains(lower) { return true }
+                if ["0", "false", "no"].contains(lower) { return false }
+            }
+            return fallback
+        }
         let id = (dict["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let url = (dict["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let inline = (dict["inlineContent"] as? String) ?? ""
@@ -1946,6 +1982,7 @@ public struct StandaloneLiveSource: Codable, Hashable, Identifiable, Sendable {
             return nil
         }
         let rawName = (dict["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isPriv = parseBool(dict["isPrivate"], fallback: false) || parseBool(dict["private"], fallback: false)
         return StandaloneLiveSource(
             id: id,
             name: rawName.isEmpty ? "自建直播源" : rawName,
@@ -1953,9 +1990,10 @@ public struct StandaloneLiveSource: Codable, Hashable, Identifiable, Sendable {
             inlineContent: inline,
             userAgent: (dict["userAgent"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
             logoTemplate: (dict["logoTemplate"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
-            autoCategorize: (dict["autoCategorize"] as? Bool) ?? true,
-            enabled: (dict["enabled"] as? Bool) ?? true,
-            updatedAt: (dict["updatedAt"] as? NSNumber)?.int64Value ?? 0
+            autoCategorize: parseBool(dict["autoCategorize"], fallback: true),
+            enabled: parseBool(dict["enabled"], fallback: true),
+            updatedAt: (dict["updatedAt"] as? NSNumber)?.int64Value ?? 0,
+            isPrivate: isPriv
         )
     }
 }
@@ -2084,9 +2122,11 @@ public struct CmsConfig: Codable, Hashable, Sendable {
         let effectiveOwners: [SiteOwnershipRecord]
         let availableSites: [CmsSite]
         let publicAvailableSites: [CmsSite]
+        let privateAvailableSites: [CmsSite]
         let unsupportedSites: [CmsSite]
         let allSupportedLives: [LiveSource]
         let publicSupportedLives: [LiveSource]
+        let privateSupportedLives: [LiveSource]
         let publicDepots: [CmsDepot]
         let ownerPrivateByCanonical: [String: Bool]
         let ownerPrivateByLegacy: [String: Bool]
@@ -2105,9 +2145,11 @@ public struct CmsConfig: Codable, Hashable, Sendable {
             effectiveOwners: [SiteOwnershipRecord],
             availableSites: [CmsSite],
             publicAvailableSites: [CmsSite],
+            privateAvailableSites: [CmsSite],
             unsupportedSites: [CmsSite],
             allSupportedLives: [LiveSource],
             publicSupportedLives: [LiveSource],
+            privateSupportedLives: [LiveSource],
             publicDepots: [CmsDepot],
             ownerPrivateByCanonical: [String: Bool],
             ownerPrivateByLegacy: [String: Bool],
@@ -2125,9 +2167,11 @@ public struct CmsConfig: Codable, Hashable, Sendable {
             self.effectiveOwners = effectiveOwners
             self.availableSites = availableSites
             self.publicAvailableSites = publicAvailableSites
+            self.privateAvailableSites = privateAvailableSites
             self.unsupportedSites = unsupportedSites
             self.allSupportedLives = allSupportedLives
             self.publicSupportedLives = publicSupportedLives
+            self.privateSupportedLives = privateSupportedLives
             self.publicDepots = publicDepots
             self.ownerPrivateByCanonical = ownerPrivateByCanonical
             self.ownerPrivateByLegacy = ownerPrivateByLegacy
@@ -2352,6 +2396,7 @@ public struct CmsConfig: Codable, Hashable, Sendable {
     ) -> LookupIndexBox {
         var available: [CmsSite] = []
         var publicAvailable: [CmsSite] = []
+        var privateAvailable: [CmsSite] = []
         var unsupported: [CmsSite] = []
         var synthesizedOwners: [SiteOwnershipRecord] = []
         available.reserveCapacity(sites.count)
@@ -2367,7 +2412,9 @@ public struct CmsConfig: Codable, Hashable, Sendable {
             let isSupp = (status == CmsSite.statusOk)
             if isSupp {
                 available.append(site)
-                if !isPriv {
+                if isPriv {
+                    privateAvailable.append(site)
+                } else {
                     publicAvailable.append(site)
                 }
             } else {
@@ -2399,10 +2446,13 @@ public struct CmsConfig: Codable, Hashable, Sendable {
 
         var allLives: [LiveSource] = []
         var pubLives: [LiveSource] = []
+        var privLives: [LiveSource] = []
         allLives.reserveCapacity(lives.count)
         for live in lives where live.supported {
             allLives.append(live)
-            if !live.isEffectivelyPrivate {
+            if live.isEffectivelyPrivate {
+                privLives.append(live)
+            } else {
                 pubLives.append(live)
             }
         }
@@ -2647,9 +2697,11 @@ public struct CmsConfig: Codable, Hashable, Sendable {
             effectiveOwners: effectiveOwners,
             availableSites: available,
             publicAvailableSites: publicAvailable,
+            privateAvailableSites: privateAvailable,
             unsupportedSites: unsupported,
             allSupportedLives: allLives,
             publicSupportedLives: pubLives,
+            privateSupportedLives: privLives,
             publicDepots: pubDepots,
             ownerPrivateByCanonical: ownerPrivateByCanonical,
             ownerPrivateByLegacy: ownerPrivateByLegacy,
@@ -2753,6 +2805,10 @@ public struct CmsConfig: Codable, Hashable, Sendable {
         indexBox.publicAvailableSites
     }
 
+    public var privateAvailableSites: [CmsSite] {
+        indexBox.privateAvailableSites
+    }
+
     public var unsupportedSites: [CmsSite] {
         indexBox.unsupportedSites
     }
@@ -2763,6 +2819,10 @@ public struct CmsConfig: Codable, Hashable, Sendable {
 
     public var publicSupportedLives: [LiveSource] {
         indexBox.publicSupportedLives
+    }
+
+    public var privateSupportedLives: [LiveSource] {
+        indexBox.privateSupportedLives
     }
 
     public var supportedLives: [LiveSource] {
@@ -4431,14 +4491,16 @@ public struct EmbyAccount: Codable, Hashable, Identifiable, Sendable {
     public var allowCloudSync: Bool
     public var allowInvalidCert: Bool
     public var updatedAt: Int64
+    public var isPrivate: Bool
 
     private enum CodingKeys: String, CodingKey {
         case key, label, baseUrl, rawRoot, username, userId, accessToken, deviceId
-        case allowCloudSync, allowInvalidCert, updatedAt
+        case allowCloudSync, allowInvalidCert, updatedAt, isPrivate
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
         case name, base, serverUrl, url, user, token, device
+        case legacyPrivate = "private"
     }
 
     public init(
@@ -4452,7 +4514,8 @@ public struct EmbyAccount: Codable, Hashable, Identifiable, Sendable {
         allowCloudSync: Bool = true,
         allowInvalidCert: Bool = false,
         updatedAt: Int64 = 0,
-        rawRoot: String = ""
+        rawRoot: String = "",
+        isPrivate: Bool = false
     ) {
         self.key = key
         self.label = label
@@ -4462,7 +4525,8 @@ public struct EmbyAccount: Codable, Hashable, Identifiable, Sendable {
         self.userId = userId
         self.accessToken = accessToken
         self.deviceId = deviceId
-        self.allowCloudSync = allowCloudSync
+        self.isPrivate = isPrivate
+        self.allowCloudSync = isPrivate ? false : allowCloudSync
         self.allowInvalidCert = allowInvalidCert
         self.updatedAt = max(0, updatedAt)
     }
@@ -4495,6 +4559,9 @@ public struct EmbyAccount: Codable, Hashable, Identifiable, Sendable {
             try? c.decode(String.self, forKey: .deviceId),
             try? lc.decode(String.self, forKey: .device),
         ].compactMap { $0 }.first(where: { !$0.isEmpty }) ?? ""
+        let decodedPrivate = (try c.decodeIfPresent(Bool.self, forKey: .isPrivate))
+            ?? (try? lc.decodeIfPresent(Bool.self, forKey: .legacyPrivate))
+            ?? false
         self.init(
             key: decodedKey,
             label: decodedLabel,
@@ -4503,10 +4570,11 @@ public struct EmbyAccount: Codable, Hashable, Identifiable, Sendable {
             userId: decodedUserId,
             accessToken: decodedToken,
             deviceId: decodedDevice,
-            allowCloudSync: (try? c.decode(Bool.self, forKey: .allowCloudSync)) ?? true,
+            allowCloudSync: decodedPrivate ? false : ((try? c.decode(Bool.self, forKey: .allowCloudSync)) ?? true),
             allowInvalidCert: (try? c.decode(Bool.self, forKey: .allowInvalidCert)) ?? false,
             updatedAt: (try? c.decode(Int64.self, forKey: .updatedAt)) ?? 0,
-            rawRoot: decodedRawRoot
+            rawRoot: decodedRawRoot,
+            isPrivate: decodedPrivate
         )
     }
 
@@ -4518,7 +4586,7 @@ public struct EmbyAccount: Codable, Hashable, Identifiable, Sendable {
             "username": username,
             "userId": userId,
             "deviceId": deviceId,
-            "allowCloudSync": allowCloudSync,
+            "allowCloudSync": isPrivate ? false : allowCloudSync,
             "allowInvalidCert": allowInvalidCert,
             "updatedAt": updatedAt,
         ]
@@ -4566,6 +4634,7 @@ public struct EmbyAccount: Codable, Hashable, Identifiable, Sendable {
         let username = cleanStr(dict["username"])
         let accessToken = [dict["accessToken"], dict["token"]].lazy.map(cleanStr).first(where: { !$0.isEmpty }) ?? ""
         let deviceId = [dict["deviceId"], dict["device"]].lazy.map(cleanStr).first(where: { !$0.isEmpty }) ?? ""
+        let isPriv = cleanBool(dict["isPrivate"], fallback: false) || cleanBool(dict["private"], fallback: false)
         return EmbyAccount(
             key: key,
             label: label,
@@ -4574,10 +4643,11 @@ public struct EmbyAccount: Codable, Hashable, Identifiable, Sendable {
             userId: userId,
             accessToken: accessToken,
             deviceId: deviceId,
-            allowCloudSync: cleanBool(dict["allowCloudSync"], fallback: true),
+            allowCloudSync: isPriv ? false : cleanBool(dict["allowCloudSync"], fallback: true),
             allowInvalidCert: cleanBool(dict["allowInvalidCert"], fallback: false),
             updatedAt: cleanInt64(dict["updatedAt"], fallback: 0),
-            rawRoot: rawRoot
+            rawRoot: rawRoot,
+            isPrivate: isPriv
         )
     }
 }
@@ -4627,10 +4697,11 @@ public struct MediaLibraryAccount: Codable, Hashable, Identifiable, Sendable {
     public var allowCloudSync: Bool
     public var extra: [String: String]
     public var updatedAt: Int64
+    public var isPrivate: Bool
 
     private enum CodingKeys: String, CodingKey {
         case kind, key, label, baseUrl, host, port, path, shareName
-        case username, domain, userId, deviceId, allowInvalidCert, allowCloudSync, extra, updatedAt
+        case username, domain, userId, deviceId, allowInvalidCert, allowCloudSync, extra, updatedAt, isPrivate
     }
 
     public init(
@@ -4649,7 +4720,8 @@ public struct MediaLibraryAccount: Codable, Hashable, Identifiable, Sendable {
         allowInvalidCert: Bool = false,
         allowCloudSync: Bool = false,
         extra: [String: String] = [:],
-        updatedAt: Int64 = 0
+        updatedAt: Int64 = 0,
+        isPrivate: Bool = false
     ) {
         self.kind = kind
         self.key = key
@@ -4664,7 +4736,8 @@ public struct MediaLibraryAccount: Codable, Hashable, Identifiable, Sendable {
         self.userId = userId
         self.deviceId = deviceId
         self.allowInvalidCert = allowInvalidCert
-        self.allowCloudSync = allowCloudSync
+        self.isPrivate = isPrivate
+        self.allowCloudSync = isPrivate ? false : allowCloudSync
         self.extra = extra
         self.updatedAt = max(0, updatedAt)
     }
@@ -4683,6 +4756,7 @@ public struct MediaLibraryAccount: Codable, Hashable, Identifiable, Sendable {
         }()
         let decodedKey = (try? c.decode(String.self, forKey: .key)) ?? ""
         let decodedLabel = (try? c.decode(String.self, forKey: .label)) ?? decodedKey
+        let decodedPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
         self.init(
             kind: resolvedKind,
             key: decodedKey,
@@ -4697,9 +4771,10 @@ public struct MediaLibraryAccount: Codable, Hashable, Identifiable, Sendable {
             userId: (try? c.decode(String.self, forKey: .userId)) ?? "",
             deviceId: (try? c.decode(String.self, forKey: .deviceId)) ?? "",
             allowInvalidCert: (try? c.decode(Bool.self, forKey: .allowInvalidCert)) ?? false,
-            allowCloudSync: (try? c.decode(Bool.self, forKey: .allowCloudSync)) ?? false,
+            allowCloudSync: decodedPrivate ? false : ((try? c.decode(Bool.self, forKey: .allowCloudSync)) ?? false),
             extra: (try? c.decode([String: String].self, forKey: .extra)) ?? [:],
-            updatedAt: (try? c.decode(Int64.self, forKey: .updatedAt)) ?? 0
+            updatedAt: (try? c.decode(Int64.self, forKey: .updatedAt)) ?? 0,
+            isPrivate: decodedPrivate
         )
     }
 
@@ -5595,3 +5670,44 @@ public struct LegacyMigrationReport: Codable, Hashable, Sendable {
         self.warnings = warnings
     }
 }
+
+// MARK: - Dual-Profile Privacy Space & Outer Import Models
+
+public enum StorageProfileScope: String, Sendable, Equatable {
+    case publicSpace
+    case privateSpace
+}
+
+public enum PrivacyOuterImportScope: String, Sendable, CaseIterable, Equatable {
+    case allSettingsOnly
+    case allSettingsAndCloneSources
+    case appearanceAndHomeOnly
+    case playbackDanmuAndNetdiskOnly
+    case resetPrivacyDefaults
+}
+
+public struct PrivacyOuterImportResult: Sendable, Equatable {
+    public let scope: PrivacyOuterImportScope
+    public let copiedNetdiskCount: Int
+    public let copiedTmdbKey: Bool
+    public let clonedSubscriptionCount: Int
+    public let clonedLiveCount: Int
+    public let clonedMediaLibraryCount: Int
+
+    public init(
+        scope: PrivacyOuterImportScope,
+        copiedNetdiskCount: Int = 0,
+        copiedTmdbKey: Bool = false,
+        clonedSubscriptionCount: Int = 0,
+        clonedLiveCount: Int = 0,
+        clonedMediaLibraryCount: Int = 0
+    ) {
+        self.scope = scope
+        self.copiedNetdiskCount = copiedNetdiskCount
+        self.copiedTmdbKey = copiedTmdbKey
+        self.clonedSubscriptionCount = clonedSubscriptionCount
+        self.clonedLiveCount = clonedLiveCount
+        self.clonedMediaLibraryCount = clonedMediaLibraryCount
+    }
+}
+

@@ -196,6 +196,7 @@ public final class HomeSectionsOrderViewController: UITableViewController {
     private var orderedIds: [String] = []
     private var hiddenSet: Set<String> = []
     private var showHeroBanner: Bool = true
+    private var lastHeaderLayoutWidth: CGFloat = 0
 
     public init(store: AppStateStore = .shared) {
         self.store = store
@@ -206,6 +207,10 @@ public final class HomeSectionsOrderViewController: UITableViewController {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     public static func presentSheet(from presenter: UIViewController, store: AppStateStore = .shared) {
@@ -242,11 +247,139 @@ public final class HomeSectionsOrderViewController: UITableViewController {
             action: #selector(resetToDefaultsTapped)
         )
 
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(handleSpaceOrStateChanged), name: .marcoPrivacyDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleSpaceOrStateChanged), name: .marcoStateDidChange, object: nil)
+
         loadFromPreferences()
+        updatePrivacyImportBanner(force: true)
+    }
+
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = tableView.bounds.width
+        if store.isPrivacySpaceUnlocked && w > 0 && abs(w - lastHeaderLayoutWidth) > 0.5 {
+            updatePrivacyImportBanner(force: false)
+        }
     }
 
     @objc private func closePresentedSheet() {
         dismiss(animated: true)
+    }
+
+    @objc private func handleSpaceOrStateChanged() {
+        loadFromPreferences()
+        updatePrivacyImportBanner(force: true)
+    }
+
+    @objc private func importOuterSettingsTapped(_ sender: UIButton) {
+        MarcoHaptics.selection()
+        store.presentImportOuterSettingsSheet(from: self, sourceView: sender) { [weak self] _ in
+            self?.loadFromPreferences()
+        }
+    }
+
+    private func updatePrivacyImportBanner(force: Bool) {
+        guard store.isPrivacySpaceUnlocked else {
+            if tableView.tableHeaderView != nil {
+                tableView.tableHeaderView = nil
+            }
+            lastHeaderLayoutWidth = 0
+            return
+        }
+        let targetWidth = max(tableView.bounds.width, 320)
+        if !force && tableView.tableHeaderView != nil && abs(targetWidth - lastHeaderLayoutWidth) <= 0.5 {
+            return
+        }
+        lastHeaderLayoutWidth = targetWidth
+
+        let wrapper = UIView(frame: CGRect(x: 0, y: 0, width: targetWidth, height: 96))
+        wrapper.backgroundColor = .clear
+
+        let card = UIView()
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.backgroundColor = MarcoColors.ratingGold.withAlphaComponent(0.12)
+        card.applyContinuousCorners(MarcoRadii.card)
+        card.applyHairlineBorder(color: MarcoColors.ratingGold.withAlphaComponent(0.45))
+        wrapper.addSubview(card)
+
+        let iconView = UIImageView(image: MarcoSymbols.image(
+            "lock.fill",
+            pointSize: 15,
+            weight: .semibold,
+            hierarchicalColor: MarcoColors.ratingGold
+        ))
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        iconView.setContentHuggingPriority(.required, for: .horizontal)
+
+        let titleLabel = UILabel()
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.text = "隐私空间独立首页板块"
+        titleLabel.font = MarcoTypography.cardTitle
+        titleLabel.textColor = MarcoColors.ratingGold
+
+        let subtitleLabel = UILabel()
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.text = "当前板块开关与顺序仅在隐私空间生效，也可一键读取外部设置"
+        subtitleLabel.font = MarcoTypography.caption
+        subtitleLabel.textColor = MarcoColors.secondaryText
+        subtitleLabel.numberOfLines = 0
+
+        let importBtn = UIButton(type: .system)
+        importBtn.translatesAutoresizingMaskIntoConstraints = false
+        importBtn.accessibilityIdentifier = "marco.privacy.import_outer_settings_button"
+        importBtn.setTitle(" 读取外部设置", for: .normal)
+        importBtn.setTitleColor(.black, for: .normal)
+        importBtn.tintColor = .black
+        importBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        importBtn.setImage(
+            MarcoSymbols.image("square.and.arrow.down", pointSize: 13, weight: .semibold, hierarchicalColor: .black),
+            for: .normal
+        )
+        importBtn.backgroundColor = MarcoColors.ratingGold
+        importBtn.applyContinuousCorners(10)
+        importBtn.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 12)
+        importBtn.addTarget(self, action: #selector(importOuterSettingsTapped(_:)), for: .touchUpInside)
+
+        card.addSubview(iconView)
+        card.addSubview(titleLabel)
+        card.addSubview(subtitleLabel)
+        card.addSubview(importBtn)
+
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 10),
+            card.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 16),
+            card.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -16),
+            card.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor, constant: -2),
+
+            iconView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            iconView.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            iconView.widthAnchor.constraint(equalToConstant: 18),
+            iconView.heightAnchor.constraint(equalToConstant: 18),
+
+            titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
+            titleLabel.centerYAnchor.constraint(equalTo: iconView.centerYAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -12),
+
+            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
+            subtitleLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            subtitleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+
+            importBtn.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 10),
+            importBtn.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            importBtn.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            importBtn.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+            importBtn.heightAnchor.constraint(equalToConstant: 36),
+        ])
+
+        let fitted = wrapper.systemLayoutSizeFitting(
+            CGSize(width: targetWidth, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        )
+        wrapper.frame = CGRect(x: 0, y: 0, width: targetWidth, height: ceil(fitted.height))
+        tableView.tableHeaderView = wrapper
     }
 
     private func loadFromPreferences() {

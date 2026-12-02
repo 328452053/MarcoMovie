@@ -471,6 +471,27 @@ public final class SplitMiniPlayerViewController: UIViewController,
         return max(uniqueUrls.count, renderedVisibleCells)
     }
 
+    public var noticeBannerCardForTesting: UIView {
+        noticeBannerCard
+    }
+
+    public var noticeLabelForTesting: UILabel {
+        noticeLabel
+    }
+
+    public var noticeActionButtonForTesting: UIButton {
+        noticeActionButton
+    }
+
+    public func showNoticeBannerForTesting(_ message: String, showAction: Bool = true) {
+        loadViewIfNeeded()
+        noticeLabel.text = message
+        noticeActionButton.isHidden = !showAction
+        noticeBannerCard.isHidden = false
+        noticeBannerWrapper?.isHidden = false
+        applyNoticeBannerAppearance()
+    }
+
     // MARK: - Lifecycle
 
     public override func willMove(toParent parent: UIViewController?) {
@@ -601,6 +622,13 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            applyNoticeBannerAppearance()
+            let hairlineColor = MarcoColors.hairlineBorder.resolvedColor(with: traitCollection)
+            for sub in seasonStack.arrangedSubviews where sub.layer.borderWidth > 0 {
+                sub.layer.borderColor = hairlineColor.cgColor
+            }
+        }
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
             || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
         {
@@ -1009,9 +1037,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private func setupNoticeBanner() {
-        noticeBannerCard.backgroundColor = MarcoColors.ratingGold.withAlphaComponent(0.14)
         noticeBannerCard.applyContinuousCorners(14)
-        noticeBannerCard.applyHairlineBorder(color: MarcoColors.ratingGold.withAlphaComponent(0.38))
 
         let row = UIStackView(arrangedSubviews: [noticeLabel, noticeActionButton])
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -1020,12 +1046,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
         row.alignment = .center
 
         noticeLabel.font = MarcoTypography.caption
-        noticeLabel.textColor = MarcoColors.primaryText
         noticeLabel.numberOfLines = 0
 
         noticeActionButton.setTitle("管理网盘", for: .normal)
         noticeActionButton.titleLabel?.font = MarcoTypography.caption
-        noticeActionButton.setTitleColor(MarcoColors.accentTint, for: .normal)
         noticeActionButton.setContentHuggingPriority(.required, for: .horizontal)
         noticeActionButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         noticeActionButton.addTarget(self, action: #selector(handleOpenConfigCenter), for: .touchUpInside)
@@ -1037,10 +1061,30 @@ public final class SplitMiniPlayerViewController: UIViewController,
             row.trailingAnchor.constraint(equalTo: noticeBannerCard.trailingAnchor, constant: -12),
             row.bottomAnchor.constraint(equalTo: noticeBannerCard.bottomAnchor, constant: -10),
         ])
+        applyNoticeBannerAppearance()
+
         let wrapper = wrapWithMargins(noticeBannerCard)
         wrapper.isHidden = true
         noticeBannerWrapper = wrapper
         mainStack.addArrangedSubview(wrapper)
+    }
+
+    private func applyNoticeBannerAppearance() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let resolvedGold = MarcoColors.ratingGold.resolvedColor(with: traitCollection)
+        let resolvedAccent = MarcoColors.accentTint.resolvedColor(with: traitCollection)
+
+        if isDark {
+            noticeBannerCard.backgroundColor = resolvedGold.withAlphaComponent(0.18)
+            noticeBannerCard.applyHairlineBorder(color: resolvedGold.withAlphaComponent(0.42))
+            noticeLabel.textColor = UIColor.white.withAlphaComponent(0.94)
+            noticeActionButton.setTitleColor(resolvedAccent, for: .normal)
+        } else {
+            noticeBannerCard.backgroundColor = UIColor(red: 0.96, green: 0.89, blue: 0.74, alpha: 0.55)
+            noticeBannerCard.applyHairlineBorder(color: resolvedGold.withAlphaComponent(0.45))
+            noticeLabel.textColor = MarcoColors.primaryText.resolvedColor(with: traitCollection)
+            noticeActionButton.setTitleColor(resolvedAccent, for: .normal)
+        }
     }
 
     private func setupRouteControlCardSection() {
@@ -2833,6 +2877,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
             noticeActionButton.isHidden = !needsNetdiskAction
             noticeBannerCard.isHidden = false
             noticeBannerWrapper?.isHidden = false
+            applyNoticeBannerAppearance()
         }
     }
 

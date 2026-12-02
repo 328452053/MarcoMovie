@@ -721,6 +721,10 @@ private final class StandaloneLiveManagerViewController: UITableViewController {
         fatalError("init(coder:) has not been implemented")
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         navigationItem.title = "独立直播源管理"
@@ -738,19 +742,28 @@ private final class StandaloneLiveManagerViewController: UITableViewController {
             target: self,
             action: #selector(addTapped)
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handlePrivacyDidChange),
+            name: .marcoPrivacyDidChange,
+            object: nil
+        )
+        reloadEntries()
+    }
+
+    @objc private func handlePrivacyDidChange() {
         reloadEntries()
     }
 
     private func reloadEntries() {
-        entries = store.storage.standaloneLiveSources()
+        entries = store.storage.standaloneLiveSources(isPrivate: store.isPrivacySpaceUnlocked)
         tableView.reloadData()
     }
 
-    private func persistAndNotify() {
-        store.storage.saveStandaloneLiveSources(entries)
+    private func finishMutation() {
         store.reloadConfig()
         onMutated()
-        tableView.reloadData()
+        reloadEntries()
     }
 
     @objc private func closeTapped() {
@@ -763,9 +776,13 @@ private final class StandaloneLiveManagerViewController: UITableViewController {
 
     private func promptEditor(existingIndex: Int?) {
         let existing = existingIndex.map { entries[$0] }
+        let baseMsg = "支持您自有的 M3U / M3U8 / TXT 直播频道列表地址。"
+        let alertMsg = store.isPrivacySpaceUnlocked
+            ? "当前处于隐私空间 · 新增直播源仅保存在隐私空间内，退出后自动隐藏且绝不云同步。\n\n\(baseMsg)"
+            : baseMsg
         let alert = UIAlertController(
             title: existing == nil ? "添加独立直播源" : "编辑独立直播源",
-            message: "支持您自有的 M3U / M3U8 / TXT 直播频道列表地址。",
+            message: alertMsg,
             preferredStyle: .alert
         )
         alert.addTextField {
@@ -795,27 +812,32 @@ private final class StandaloneLiveManagerViewController: UITableViewController {
             guard !url.isEmpty || !(existing?.inlineContent.isEmpty ?? true) else { return }
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             if let idx = existingIndex, idx < self.entries.count {
-                self.entries[idx].name = name.isEmpty ? "自建直播源" : name
-                self.entries[idx].url = url
-                self.entries[idx].logoTemplate = logoTpl
-                self.entries[idx].updatedAt = nowMs
+                var updated = self.entries[idx]
+                updated.name = name.isEmpty ? "自建直播源" : name
+                updated.url = url
+                updated.logoTemplate = logoTpl
+                updated.updatedAt = nowMs
+                self.store.storage.upsertStandaloneLiveSource(updated)
             } else {
-                self.entries.append(StandaloneLiveSource(
+                let created = StandaloneLiveSource(
                     id: UUID().uuidString,
                     name: name.isEmpty ? "自建直播源" : name,
                     url: url,
                     logoTemplate: logoTpl,
                     enabled: true,
-                    updatedAt: nowMs
-                ))
+                    updatedAt: nowMs,
+                    isPrivate: self.store.isPrivacySpaceUnlocked
+                )
+                self.store.storage.upsertStandaloneLiveSource(created)
             }
-            self.persistAndNotify()
+            self.finishMutation()
         })
         present(alert, animated: true)
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        "独立直播源（\(entries.count)）· 轻点编辑名称/地址/台标模板，左滑删除"
+        let spaceTag = store.isPrivacySpaceUnlocked ? "隐私独立直播源" : "独立直播源"
+        return "\(spaceTag)（\(entries.count)）· 轻点编辑名称/地址/台标模板，左滑删除"
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -851,9 +873,11 @@ private final class StandaloneLiveManagerViewController: UITableViewController {
             guard let self = self, let toggle = toggle else { return }
             MarcoHaptics.selection()
             if let idx = self.entries.firstIndex(where: { $0.id == targetId }) {
-                self.entries[idx].enabled = toggle.isOn
-                self.entries[idx].updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
-                self.persistAndNotify()
+                var updated = self.entries[idx]
+                updated.enabled = toggle.isOn
+                updated.updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
+                self.store.storage.upsertStandaloneLiveSource(updated)
+                self.finishMutation()
             }
         }, for: .valueChanged)
         cell.accessoryView = toggle
@@ -872,8 +896,9 @@ private final class StandaloneLiveManagerViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {
         guard editingStyle == .delete, indexPath.row < entries.count else { return }
-        entries.remove(at: indexPath.row)
-        persistAndNotify()
+        let removed = entries.remove(at: indexPath.row)
+        store.storage.deleteStandaloneLiveSource(id: removed.id)
+        finishMutation()
     }
 }
 
@@ -1094,6 +1119,12 @@ public final class LiveTvViewController: UIViewController,
             self,
             selector: #selector(handleStateChanged),
             name: .marcoStateDidChange,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleStateChanged),
+            name: .marcoPrivacyDidChange,
             object: nil
         )
         needsStateRefreshWhenVisible = true
@@ -1824,18 +1855,20 @@ public final class LiveTvViewController: UIViewController,
     // MARK: - Data Loading, LiveChannelOrganizer & LiveEpgService
 
     private func computeLiveSignature(for resolvedSources: [LiveSource]? = nil) -> String {
+        let isPriv = store.isPrivacySpaceUnlocked
         let liveSources = resolvedSources ?? store.visibleLiveSources()
         let autoCategorize = store.storage.preferences().liveAutoCategorize
         let sourceSummary = liveSources.map { "\($0.name)|\($0.url)|\($0.inlineContent.count)" }.joined(separator: ";")
-        let standaloneStamps = store.storage.standaloneLiveSources()
+        let standaloneStamps = store.storage.standaloneLiveSources(isPrivate: isPriv)
             .filter { $0.enabled }
             .map { "\($0.id):\($0.logoTemplate):\($0.updatedAt)" }
             .joined(separator: ",")
+        let privFlag = isPriv ? "1" : "0"
         #if DEBUG || targetEnvironment(simulator)
         let demoFlag = store.isSimulatorDemoMode ? "1" : "0"
-        return "\(demoFlag)|\(autoCategorize ? 1 : 0)|\(liveSources.count)|\(sourceSummary)|\(standaloneStamps)"
+        return "\(privFlag)|\(demoFlag)|\(autoCategorize ? 1 : 0)|\(liveSources.count)|\(sourceSummary)|\(standaloneStamps)"
         #else
-        return "\(autoCategorize ? 1 : 0)|\(liveSources.count)|\(sourceSummary)|\(standaloneStamps)"
+        return "\(privFlag)|\(autoCategorize ? 1 : 0)|\(liveSources.count)|\(sourceSummary)|\(standaloneStamps)"
         #endif
     }
 
@@ -1900,7 +1933,8 @@ public final class LiveTvViewController: UIViewController,
     private func activeStandaloneLogoTemplate(for source: LiveSource) -> String {
         guard source.subscriptionId.hasPrefix("standalone_live:") else { return "" }
         let id = String(source.subscriptionId.dropFirst("standalone_live:".count))
-        return store.storage.standaloneLiveSources().first(where: { $0.id == id })?.logoTemplate ?? ""
+        let isPriv = source.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
+        return store.storage.standaloneLiveSources(isPrivate: isPriv).first(where: { $0.id == id })?.logoTemplate ?? ""
     }
 
     private func loadChannelsForActiveSource() {
@@ -2352,7 +2386,11 @@ public final class LiveTvViewController: UIViewController,
             remarks: channel.group,
             lines: [line]
         )
-        let site = AppStateStore.makeSyntheticPlaybackSite(key: "live_tv", name: "电视直播")
+        let currentSource: LiveSource? = (selectedSourceIndex >= 0 && selectedSourceIndex < sources.count)
+            ? sources[selectedSourceIndex]
+            : nil
+        let isPriv = store.isPrivacySpaceUnlocked || (currentSource?.isEffectivelyPrivate ?? false)
+        let site = AppStateStore.makeSyntheticPlaybackSite(key: "live_tv", name: "电视直播", isPrivate: isPriv)
         let context = CinemaPlayerLaunchContext(
             video: video,
             site: site,
@@ -2361,7 +2399,7 @@ public final class LiveTvViewController: UIViewController,
             initialEpisodeIndex: safeEpIdx,
             startPositionMs: 0,
             isLive: true,
-            isPrivate: false,
+            isPrivate: isPriv,
             liveChannelName: channel.name,
             directStreamURL: nil,
             directHeaders: [:],
@@ -3132,9 +3170,13 @@ public final class LiveTvViewController: UIViewController,
     // MARK: - Standalone Live Source Management
 
     @objc private func addStandaloneLiveSourceTapped() {
+        let baseMessage = "支持您自有的 M3U / M3U8 / TXT 直播频道列表地址。"
+        let message = store.isPrivacySpaceUnlocked
+            ? "当前处于隐私空间 · 新增直播源仅保存在隐私空间内，退出后自动隐藏且绝不云同步。\n\n\(baseMessage)"
+            : baseMessage
         let alert = UIAlertController(
             title: "添加独立直播源",
-            message: "支持您自有的 M3U / M3U8 / TXT 直播频道列表地址。",
+            message: message,
             preferredStyle: .alert
         )
         alert.addTextField { $0.placeholder = "直播源名称（例如：客厅电视源）" }
@@ -3150,14 +3192,14 @@ public final class LiveTvViewController: UIViewController,
             let name = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let url = alert?.textFields?.last?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !url.isEmpty else { return }
-            var list = self.store.storage.standaloneLiveSources()
-            list.append(StandaloneLiveSource(
+            let created = StandaloneLiveSource(
                 id: UUID().uuidString,
                 name: name.isEmpty ? "自建直播源" : name,
                 url: url,
-                updatedAt: Int64(Date().timeIntervalSince1970 * 1000)
-            ))
-            self.store.storage.saveStandaloneLiveSources(list)
+                updatedAt: Int64(Date().timeIntervalSince1970 * 1000),
+                isPrivate: self.store.isPrivacySpaceUnlocked
+            )
+            self.store.storage.upsertStandaloneLiveSource(created)
             self.store.reloadConfig()
         })
         present(alert, animated: true)

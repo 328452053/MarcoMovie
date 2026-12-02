@@ -118,14 +118,26 @@ public final class CspBridge: @unchecked Sendable {
             || (isDoubanSite(site) && site.name.contains("群") && site.name.contains("搜索"))
     }
 
+    /// Identifies non-playable guide, directory, recommendation, banner notice, QR-login,
+    /// and utility entries (e.g., `csp_Douban`, `片单 | <修复夸父扫码>`, `配置中心`, `推送`)
+    /// that must not waste cross-site search slots or default Home VOD selection.
+    public static func isGuideOrDirectorySite(_ site: CmsSite) -> Bool {
+        let lowerApi = site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let name = site.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return isBannerNoticeSite(site)
+            || isPickerHiddenUtilitySite(site)
+            || isDoubanSearchUtilitySite(site)
+            || isDoubanSite(site)
+            || isMyDriveSite(site)
+            || lowerApi.hasPrefix("csp_douban")
+            || name.contains("片单")
+            || name.contains("扫码")
+    }
+
     /// True when `site` is a directly browseable & playable VOD/script/netdisk
-    /// source rather than a Douban recommendation list or utility entry.
+    /// source rather than a Douban recommendation list, guide/directory, or utility entry.
     public static func isPrimaryPlayableVodSite(_ site: CmsSite) -> Bool {
-        site.supported
-            && !isBannerNoticeSite(site)
-            && !isPickerHiddenUtilitySite(site)
-            && !isDoubanSite(site)
-            && !isMyDriveSite(site)
+        site.supported && !isGuideOrDirectorySite(site)
     }
 
     public static func isDoubanSite(_ site: CmsSite) -> Bool {

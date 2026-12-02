@@ -1643,7 +1643,7 @@ public final class SearchViewController: UIViewController,
                 self.completedSitesCount += 1
                 switch outcome {
                 case .success(let site, let videos):
-                    if !self.store.isPrivacySpaceUnlocked && site.isEffectivelyPrivate {
+                    if site.isEffectivelyPrivate != self.store.isPrivacySpaceUnlocked {
                         break
                     }
                     if !videos.isEmpty {
@@ -1654,7 +1654,7 @@ public final class SearchViewController: UIViewController,
                         self.scheduleDebouncedSearchRefresh(immediate: wasEmpty)
                     }
                 case .verificationRequired(let site, let message):
-                    if !self.store.isPrivacySpaceUnlocked && site.isEffectivelyPrivate {
+                    if site.isEffectivelyPrivate != self.store.isPrivacySpaceUnlocked {
                         break
                     }
                     self.pendingVerifications[site.key] = VerificationNotice(site: site, message: message)
@@ -1729,7 +1729,7 @@ public final class SearchViewController: UIViewController,
                 guard !Task.isCancelled else { return }
                 await MainActor.run { [weak self] in
                     guard let self = self, self.searchEpoch == expectedEpoch else { return }
-                    guard self.store.isPrivacySpaceUnlocked || !site.isEffectivelyPrivate else { return }
+                    guard site.isEffectivelyPrivate == self.store.isPrivacySpaceUnlocked else { return }
                     self.rawHits.removeAll { $0.site.key == site.key }
                     for v in found {
                         self.rawHits.append((site: site, video: v))
@@ -1742,7 +1742,7 @@ public final class SearchViewController: UIViewController,
             } catch let verifyErr as SourceVerificationError {
                 await MainActor.run { [weak self] in
                     guard let self = self, self.searchEpoch == expectedEpoch else { return }
-                    guard self.store.isPrivacySpaceUnlocked || !site.isEffectivelyPrivate else { return }
+                    guard site.isEffectivelyPrivate == self.store.isPrivacySpaceUnlocked else { return }
                     self.pendingVerifications[site.key] = VerificationNotice(
                         site: site,
                         message: verifyErr.errorDescription ?? "仍需验证"
@@ -2061,48 +2061,47 @@ public final class SearchViewController: UIViewController,
 
     @objc private func handleStateOrPrivacyChanged() {
         let isPrivacyUnlocked = store.isPrivacySpaceUnlocked
-        let privacyJustLocked = lastKnownPrivacyUnlocked && !isPrivacyUnlocked
+        let privacyToggled = (lastKnownPrivacyUnlocked != isPrivacyUnlocked)
         lastKnownPrivacyUnlocked = isPrivacyUnlocked
 
-        if !isPrivacyUnlocked {
-            let hadPrivateHits = rawHits.contains { $0.site.isEffectivelyPrivate }
-            let hadPrivatePending = pendingVerifications.values.contains { $0.site.isEffectivelyPrivate }
-            if privacyJustLocked || hadPrivateHits || hadPrivatePending {
-                syncSearchableSiteSelection(resetAll: false)
-                historyRevision &+= 1
-                for (siteKey, task) in retryTasks {
-                    if store.config.isPrivateSiteKey(siteKey) {
-                        task.cancel()
-                        retryTasks.removeValue(forKey: siteKey)
-                    }
+        let hadCrossSpaceHits = rawHits.contains { $0.site.isEffectivelyPrivate != isPrivacyUnlocked }
+        let hadCrossSpacePending = pendingVerifications.values.contains { $0.site.isEffectivelyPrivate != isPrivacyUnlocked }
+        if privacyToggled || hadCrossSpaceHits || hadCrossSpacePending {
+            syncSearchableSiteSelection(resetAll: privacyToggled)
+            historyRevision &+= 1
+            for (siteKey, task) in retryTasks {
+                let isPrivKey = store.config.isPrivateSiteKey(siteKey)
+                if privacyToggled || (isPrivKey != isPrivacyUnlocked) {
+                    task.cancel()
+                    retryTasks.removeValue(forKey: siteKey)
                 }
-                if hadPrivateHits {
-                    rawHits.removeAll { $0.site.isEffectivelyPrivate }
-                }
-                if hadPrivatePending {
-                    pendingVerifications = pendingVerifications.filter { !$0.value.site.isEffectivelyPrivate }
-                }
-                if privacyJustLocked && !aiSuggestions.isEmpty {
-                    aiSuggestions.removeAll()
-                    rebuildAiSuggestionsStrip()
-                }
-                if let activeKey = activeSiteFilterKey,
-                   !rawHits.contains(where: { $0.site.key == activeKey })
-                {
-                    activeSiteFilterKey = nil
-                }
-                if hadPrivateHits || hadPrivatePending {
-                    recomputeAggregatedGroups()
-                    updateProgressPill()
-                    rebuildSiteFilterStrip()
-                    rebuildVerificationBanner()
-                    applySnapshot()
-                } else if !hasPerformedSearch {
-                    applySnapshot()
-                }
-                needsStateRefreshWhenVisible = false
-                return
             }
+            if hadCrossSpaceHits {
+                rawHits.removeAll { $0.site.isEffectivelyPrivate != isPrivacyUnlocked }
+            }
+            if hadCrossSpacePending {
+                pendingVerifications = pendingVerifications.filter { $0.value.site.isEffectivelyPrivate == isPrivacyUnlocked }
+            }
+            if privacyToggled && !aiSuggestions.isEmpty {
+                aiSuggestions.removeAll()
+                rebuildAiSuggestionsStrip()
+            }
+            if let activeKey = activeSiteFilterKey,
+               !rawHits.contains(where: { $0.site.key == activeKey })
+            {
+                activeSiteFilterKey = nil
+            }
+            if hadCrossSpaceHits || hadCrossSpacePending {
+                recomputeAggregatedGroups()
+                updateProgressPill()
+                rebuildSiteFilterStrip()
+                rebuildVerificationBanner()
+                applySnapshot()
+            } else if !hasPerformedSearch {
+                applySnapshot()
+            }
+            needsStateRefreshWhenVisible = false
+            return
         }
 
         if viewIfLoaded?.window == nil {

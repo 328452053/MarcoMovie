@@ -45,6 +45,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     private static let officialApiBaseUrl = "https://api.themoviedb.org"
     private static let officialApiBackupHost = "api.tmdb.org"
     private static let officialImageBaseUrl = "https://image.tmdb.org"
+    private static let officialImageBackupHost = "media.themoviedb.org"
+    private static let officialWebHost = "www.themoviedb.org"
     private static let desktopUserAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
@@ -62,6 +64,51 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             options: [.caseInsensitive]
         ),
     ]
+
+    private static let webSearchLinkRegex = try! NSRegularExpression(
+        pattern: #"href\s*=\s*["']/(movie|tv)/(\d+)(?:-[^"'?#]*)?(?:[?#][^"']*)?["']"#,
+        options: [.caseInsensitive]
+    )
+    private static let webTitleHeadingRegex = try! NSRegularExpression(
+        pattern: #"<h2[^>]*>(.*?)</h2>"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let webOriginalTitleSpanRegex = try! NSRegularExpression(
+        pattern: #"<span[^>]*class\s*=\s*["'][^"']*title[^"']*["'][^>]*>\s*\(([^)]+)\)\s*</span>"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let webReleaseDateSpanRegex = try! NSRegularExpression(
+        pattern: #"<span[^>]*class\s*=\s*["'][^"']*release_date[^"']*["'][^>]*>(.*?)</span>"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let webAttrTitleRegex = try! NSRegularExpression(
+        pattern: #"\b(?:title|alt)\s*=\s*["']([^"']{1,120})["']"#,
+        options: [.caseInsensitive]
+    )
+    private static let webImageFilePathRegex = try! NSRegularExpression(
+        pattern: #"/t/p/(original|w\d+)/([A-Za-z0-9_\-]+\.(?:png|svg|jpg|jpeg|webp))"#,
+        options: [.caseInsensitive]
+    )
+    private static let webDimensionRegex = try! NSRegularExpression(
+        pattern: #"\b(\d{2,4})\s*[x×X]\s*(\d{2,4})\b"#,
+        options: []
+    )
+    private static let webSelectedOptionRegex = try! NSRegularExpression(
+        pattern: #"<option[^>]*value\s*=\s*["']([^"']*)["'][^>]*selected|<option[^>]*selected[^>]*value\s*=\s*["']([^"']*)["']"#,
+        options: [.caseInsensitive]
+    )
+    private static let webDataLangAttrRegex = try! NSRegularExpression(
+        pattern: #"data-(?:language|iso-639-1)\s*=\s*["']([^"']*)["']"#,
+        options: [.caseInsensitive]
+    )
+    private static let webHtmlTagRegex = try! NSRegularExpression(
+        pattern: #"<[^>]+>"#,
+        options: []
+    )
+    private static let webIsoWordTokenRegex = try! NSRegularExpression(
+        pattern: #"\b(zh-cn|zh-sg|zh-tw|zh-hk|zh|en-us|en-gb|en|ja|ko)\b"#,
+        options: [.caseInsensitive]
+    )
 
     private struct CachedImagesJsonEntry: Sendable {
         let data: Data
@@ -199,6 +246,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     private var imageCircuitOpenUntil: Date?
     private var _overrideApiMirror: String?
     private var _overrideImageMirror: String?
+    private var _supportsReadOnlyFallback: Bool = true
     private var imagesJsonCache: [String: CachedImagesJsonEntry] = [:]
     private var imagesJsonCacheOrder: [String] = []
     private var inFlightImagesTasks: [String: CoalescedTaskEntry<Data>] = [:]
@@ -311,6 +359,28 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         }
     }
 
+    /// Enables the built-in read-only `www.themoviedb.org` public web fallback channel when no
+    /// `tmdbApiKey` is configured (and no custom API mirror returned data). Defaults to `true`;
+    /// can be disabled for deterministic unit testing.
+    public var supportsReadOnlyFallback: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _supportsReadOnlyFallback
+        }
+        set {
+            lock.lock()
+            _supportsReadOnlyFallback = newValue
+            lock.unlock()
+        }
+    }
+
+    /// Returns `true` when `apiKey` is a TMDB v4 Read Access Token (length >= 64) that must be
+    /// sent via `Authorization: Bearer <token>` instead of a v3 `api_key=` query parameter.
+    public static func isV4BearerToken(_ apiKey: String) -> Bool {
+        apiKey.trimmingCharacters(in: .whitespacesAndNewlines).count >= 64
+    }
+
     // MARK: - Mirror & URL Resolution
 
     public func effectiveApiBaseUrl(storage: IOSStorageManager = .shared) -> String {
@@ -371,7 +441,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let imageBase = effectiveImageBaseUrl(storage: storage)
         let mirrorHost = URLComponents(string: imageBase)?.host?.lowercased() ?? ""
         let isOfficialTmdbImageHost = (host == TmdbHostKind.image.officialHost)
-            || (host == "www.themoviedb.org" && comps.path.contains("/t/p/"))
+            || (host == Self.officialImageBackupHost && comps.path.contains("/t/p/"))
+            || (host == Self.officialWebHost && comps.path.contains("/t/p/"))
         let isConfiguredMirrorHost = !mirrorHost.isEmpty
             && mirrorHost != TmdbHostKind.image.officialHost
             && host == mirrorHost
@@ -511,8 +582,25 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         session: URLSession,
         storage: IOSStorageManager = .shared
     ) async -> Data? {
+        await fetchApiData(
+            urlString: urlString,
+            bearerToken: nil,
+            session: session,
+            storage: storage
+        )
+    }
+
+    /// Fetches TMDB API JSON payload with optional v4 `Authorization: Bearer <token>` header,
+    /// custom mirror routing, 2.6s direct fetch, and DoH direct-IP + `api.tmdb.org` backup recovery.
+    public func fetchApiData(
+        urlString: String,
+        bearerToken: String?,
+        session: URLSession,
+        storage: IOSStorageManager = .shared
+    ) async -> Data? {
         if Task.isCancelled { return nil }
 
+        let trimmedBearer = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let customMirror = hasCustomApiMirror(storage: storage)
         if customMirror {
             guard let mirrorUrl = rewriteApiUrl(urlString, storage: storage) else {
@@ -526,6 +614,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             req.httpMethod = "GET"
             req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
             req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if !trimmedBearer.isEmpty {
+                req.setValue("Bearer \(trimmedBearer)", forHTTPHeaderField: "Authorization")
+            }
 
             do {
                 let (data, resp) = try await Self.performTimedRequest(
@@ -558,6 +649,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         req.httpMethod = "GET"
         req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if !trimmedBearer.isEmpty {
+            req.setValue("Bearer \(trimmedBearer)", forHTTPHeaderField: "Authorization")
+        }
 
         do {
             let (data, resp) = try await Self.performTimedRequest(
@@ -588,6 +682,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
             if eligible && (canUseDoh || backupUrl != nil) {
                 let directRequest = req
+                let bearerForBackup = trimmedBearer
                 let recoveredData: Data? = await withTaskGroup(of: Data?.self) { group in
                     if canUseDoh && !directHost.isEmpty {
                         group.addTask { [self] in
@@ -612,6 +707,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                             backupReq.httpMethod = "GET"
                             backupReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
                             backupReq.setValue("application/json", forHTTPHeaderField: "Accept")
+                            if !bearerForBackup.isEmpty {
+                                backupReq.setValue("Bearer \(bearerForBackup)", forHTTPHeaderField: "Authorization")
+                            }
 
                             do {
                                 let (backupData, backupResp) = try await Self.performTimedRequest(
@@ -664,8 +762,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     }
 
     /// Fetches a TMDB image after normalizing it to `preferredSize` and swapping to any configured
-    /// custom image mirror, applying a 2.6s direct fetch, DoH direct-IP fallback before tripping the
-    /// 2-minute `.image` circuit breaker, and 0ms short-circuit when the `.image` circuit is already open.
+    /// custom image mirror, applying a 2.6s direct fetch, racing DoH direct-IP resolution against
+    /// official backup CDN `media.themoviedb.org` before tripping the 2-minute `.image` circuit breaker,
+    /// and 0ms short-circuit when the `.image` circuit is already open.
     public func fetchImageData(
         rawUrl: String,
         preferredSize: TmdbImageSize,
@@ -745,17 +844,84 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             } catch {
                 if Task.isCancelled { return nil }
 
+                let canUseDoh = shouldAttemptDohFallback(for: session)
+                let backupImageUrl = Self.makeBackupImageUrl(from: url)
                 let eligible = Self.isFallbackEligibleError(error) || allowDohFallbackWithCustomProtocol
-                if eligible && shouldAttemptDohFallback(for: session) {
-                    if let (fallbackData, fallbackHttp) = await fetchViaDohFallback(
-                        request: req,
-                        host: TmdbHostKind.image.officialHost,
-                        connectTimeoutSeconds: Self.dohFallbackTimeoutSeconds
-                    ) {
-                        if (200...299).contains(fallbackHttp.statusCode), !fallbackData.isEmpty {
-                            recordSuccess(for: .image)
-                            return (fallbackData, fallbackHttp)
+
+                if eligible && (canUseDoh || backupImageUrl != nil) {
+                    let directRequest = req
+                    let recovered: (Data, URLResponse)? = await withTaskGroup(of: (Data, URLResponse)?.self) { group in
+                        if canUseDoh {
+                            group.addTask { [self] in
+                                guard let (fallbackData, fallbackHttp) = await self.fetchViaDohFallback(
+                                    request: directRequest,
+                                    host: TmdbHostKind.image.officialHost,
+                                    connectTimeoutSeconds: Self.dohFallbackTimeoutSeconds
+                                ),
+                                    (200...299).contains(fallbackHttp.statusCode),
+                                    !fallbackData.isEmpty
+                                else {
+                                    return nil
+                                }
+                                return (fallbackData, fallbackHttp)
+                            }
                         }
+
+                        if let backupImageUrl = backupImageUrl {
+                            group.addTask { [self] in
+                                var backupReq = URLRequest(
+                                    url: backupImageUrl,
+                                    cachePolicy: .reloadIgnoringLocalCacheData,
+                                    timeoutInterval: Self.directProbeTimeoutSeconds
+                                )
+                                backupReq.httpMethod = "GET"
+                                backupReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+                                backupReq.setValue("image/png,image/webp,image/*;q=0.8", forHTTPHeaderField: "Accept")
+
+                                do {
+                                    let (backupData, backupResp) = try await Self.performTimedRequest(
+                                        backupReq,
+                                        session: session,
+                                        timeoutSeconds: Self.directProbeTimeoutSeconds
+                                    )
+                                    if let http = backupResp as? HTTPURLResponse,
+                                       (200...299).contains(http.statusCode),
+                                       !backupData.isEmpty
+                                    {
+                                        return (backupData, backupResp)
+                                    }
+                                    return nil
+                                } catch is CancellationError {
+                                    return nil
+                                } catch {
+                                    guard !Task.isCancelled, canUseDoh else { return nil }
+                                    guard let (dohData, dohHttp) = await self.fetchViaDohFallback(
+                                        request: backupReq,
+                                        host: Self.officialImageBackupHost,
+                                        connectTimeoutSeconds: Self.dohFallbackTimeoutSeconds
+                                    ),
+                                        (200...299).contains(dohHttp.statusCode),
+                                        !dohData.isEmpty
+                                    else {
+                                        return nil
+                                    }
+                                    return (dohData, dohHttp)
+                                }
+                            }
+                        }
+
+                        while let outcome = await group.next() {
+                            if let valid = outcome {
+                                group.cancelAll()
+                                return valid
+                            }
+                        }
+                        return nil
+                    }
+
+                    if let recovered = recovered {
+                        recordSuccess(for: .image)
+                        return recovered
                     }
                 }
 
@@ -814,8 +980,13 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
     /// Fetches and caches TMDB `/3/search/multi` + `/3/{movie|tv}/{id}/images` JSON once across
     /// both ClearLogo (`logos[]`) and Clean Textless Key-Art (`posters[]` / `backdrops[]`) callers,
+    /// supporting:
+    /// - User-configured v3 `api_key` or v4 Bearer token (`length >= 64`)
+    /// - Keyless custom reverse-proxy mirrors (`tmdbApiKey.isEmpty && hasCustomApiMirror`)
+    /// - Built-in read-only `www.themoviedb.org` web fallback when `tmdbApiKey.isEmpty`
     /// with 64-entry 15-minute bounded LRU memory caching, in-flight coalescing, origin metadata
-    /// propagation (`_marco_original_language`, `_marco_origin_country`), and season-suffix fallback.
+    /// propagation (`_marco_original_language`, `_marco_origin_country`, `_marco_original_title`),
+    /// and season-suffix fallback.
     public func fetchSharedImagesJson(
         title: String,
         year: String? = nil,
@@ -833,18 +1004,21 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         )
     }
 
-    private func fetchSharedImagesJsonInternal(
+    /// Built-in read-only public `www.themoviedb.org` web fallback channel:
+    /// - Step 1: Searches `www.themoviedb.org/search?query=<title>` with `Accept-Language: zh-CN,zh;q=0.9,en;q=0.8`
+    ///   and picks the best `/movie/<id>` or `/tv/<id>` match (with DoH direct-IP recovery on direct failure).
+    /// - Step 2: Fetches `/images/logos` (and `/images/posters` when `includePosters == true`), parses official
+    ///   `/t/p/original/<file_path>` entries and language badges (`zh`, `en`, `No Language` -> `NSNull()`),
+    ///   synthesizing standard TMDB `/images` JSON (`{"logos": [...], "posters": [...]}`) into `imagesJsonCache`.
+    public func fetchReadOnlyTmdbWebImagesJson(
         title: String,
-        year: String?,
-        apiKey: String,
-        session: URLSession,
-        storage: IOSStorageManager,
-        includeImageLanguage: String
+        year: String? = nil,
+        includePosters: Bool = true,
+        session: URLSession
     ) async -> [String: Any]? {
         if Task.isCancelled { return nil }
-        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedKey.isEmpty,
-              canAttemptApi(storage: storage)
+        guard supportsReadOnlyFallback,
+              canAttemptDirect(host: .api)
         else {
             return nil
         }
@@ -857,8 +1031,94 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let normTitleRaw = CuratedDiscoveryService.normalizeMatchKey(effectiveTitle)
         let normTitle = normTitleRaw.isEmpty ? effectiveTitle.lowercased() : normTitleRaw
         let yearKey = Self.extractFourDigitYear(year).map(String.init) ?? ""
+        let cacheKey = "\(Self.officialApiBaseUrl)|web-readonly|\(normTitle)|\(yearKey)"
+
+        if let cachedData = readSharedImagesCache(forKey: cacheKey),
+           let cachedRoot = (try? JSONSerialization.jsonObject(with: cachedData)) as? [String: Any]
+        {
+            if !includePosters || !((cachedRoot["posters"] as? [[String: Any]]) ?? []).isEmpty {
+                return cachedRoot
+            }
+        }
+
+        let sharedEntry: CoalescedTaskEntry<Data>
+        let shouldStart: Bool
+        lock.lock()
+        if let existing = inFlightImagesTasks[cacheKey], existing.tryJoin() {
+            sharedEntry = existing
+            shouldStart = false
+        } else {
+            let newEntry = CoalescedTaskEntry<Data>()
+            inFlightImagesTasks[cacheKey] = newEntry
+            sharedEntry = newEntry
+            shouldStart = true
+        }
+        lock.unlock()
+
+        if shouldStart {
+            sharedEntry.start { [weak self] in
+                guard let self = self else { return nil }
+                defer { self.removeInFlightImagesTask(forKey: cacheKey, entry: sharedEntry) }
+                let resolved = await self.performWithSeasonFallback(
+                    effectiveTitle: effectiveTitle,
+                    year: year
+                ) { queryTitle, queryYear in
+                    await self.performReadOnlyWebSearchAndFetchImages(
+                        queryTitle: queryTitle,
+                        year: queryYear,
+                        includePosters: includePosters,
+                        session: session
+                    )
+                }
+                guard let dataToStore = resolved else { return nil }
+                self.writeSharedImagesCache(dataToStore, forKey: cacheKey)
+                return dataToStore
+            }
+        }
+
+        let resolvedData = await sharedEntry.wait()
+        guard !Task.isCancelled, let data = resolvedData else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    private func fetchSharedImagesJsonInternal(
+        title: String,
+        year: String?,
+        apiKey: String,
+        session: URLSession,
+        storage: IOSStorageManager,
+        includeImageLanguage: String
+    ) async -> [String: Any]? {
+        if Task.isCancelled { return nil }
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasCustomMirror = hasCustomApiMirror(storage: storage)
+        let allowReadOnly = supportsReadOnlyFallback
+
+        guard canAttemptApi(storage: storage) else {
+            return nil
+        }
+        if trimmedKey.isEmpty && !hasCustomMirror && !allowReadOnly {
+            return nil
+        }
+
+        let cleaned = EpisodeScraperService.cleanSeriesTitle(title)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTitle = cleaned.isEmpty ? title.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
+        guard !effectiveTitle.isEmpty else { return nil }
+
+        let normTitleRaw = CuratedDiscoveryService.normalizeMatchKey(effectiveTitle)
+        let normTitle = normTitleRaw.isEmpty ? effectiveTitle.lowercased() : normTitleRaw
+        let yearKey = Self.extractFourDigitYear(year).map(String.init) ?? ""
         let apiBase = effectiveApiBaseUrl(storage: storage).lowercased()
-        let cacheKey = "\(apiBase)|\(normTitle)|\(yearKey)"
+        let modeTag: String
+        if !trimmedKey.isEmpty {
+            modeTag = "api"
+        } else if hasCustomMirror {
+            modeTag = "keyless-mirror"
+        } else {
+            modeTag = "web-readonly"
+        }
+        let cacheKey = "\(apiBase)|\(modeTag)|\(normTitle)|\(yearKey)"
 
         if let cachedData = readSharedImagesCache(forKey: cacheKey) {
             return (try? JSONSerialization.jsonObject(with: cachedData)) as? [String: Any]
@@ -883,74 +1143,65 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 guard let self = self else { return nil }
                 defer { self.removeInFlightImagesTask(forKey: cacheKey, entry: sharedEntry) }
 
-                let primaryData = await self.performSearchAndFetchImages(
-                    queryTitle: effectiveTitle,
-                    year: year,
-                    apiKey: trimmedKey,
-                    session: session,
-                    storage: storage,
-                    includeImageLanguage: includeImageLanguage
-                )
-                guard !Task.isCancelled else { return nil }
-
-                let primaryRoot = primaryData.flatMap {
-                    (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any]
-                }
-                let primaryLogosEmpty = ((primaryRoot?["logos"] as? [[String: Any]]) ?? []).isEmpty
-
-                var finalData: Data? = primaryData
-
-                if (primaryData == nil || primaryLogosEmpty),
-                   let parentTitle = Self.stripSeasonSuffix(from: effectiveTitle),
-                   !Task.isCancelled
-                {
-                    if let parentData = await self.performSearchAndFetchImages(
-                        queryTitle: parentTitle,
-                        year: nil,
-                        apiKey: trimmedKey,
-                        session: session,
-                        storage: storage,
-                        includeImageLanguage: includeImageLanguage
-                    ) {
-                        if var mergedRoot = primaryRoot,
-                           let parentRoot = (try? JSONSerialization.jsonObject(with: parentData)) as? [String: Any]
-                        {
-                            let parentLogos = (parentRoot["logos"] as? [[String: Any]]) ?? []
-                            if !parentLogos.isEmpty {
-                                mergedRoot["logos"] = parentLogos
-                            }
-                            if ((mergedRoot["posters"] as? [[String: Any]]) ?? []).isEmpty,
-                               let parentPosters = parentRoot["posters"] as? [[String: Any]],
-                               !parentPosters.isEmpty
-                            {
-                                mergedRoot["posters"] = parentPosters
-                            }
-                            if ((mergedRoot["backdrops"] as? [[String: Any]]) ?? []).isEmpty,
-                               let parentBackdrops = parentRoot["backdrops"] as? [[String: Any]],
-                               !parentBackdrops.isEmpty
-                            {
-                                mergedRoot["backdrops"] = parentBackdrops
-                            }
-                            let curOrigLang = (mergedRoot["_marco_original_language"] as? String) ?? ""
-                            if curOrigLang.isEmpty,
-                               let parentOrigLang = parentRoot["_marco_original_language"] as? String,
-                               !parentOrigLang.isEmpty
-                            {
-                                mergedRoot["_marco_original_language"] = parentOrigLang
-                            }
-                            let curCountries = (mergedRoot["_marco_origin_country"] as? [String]) ?? []
-                            if curCountries.isEmpty,
-                               let parentCountries = parentRoot["_marco_origin_country"] as? [String],
-                               !parentCountries.isEmpty
-                            {
-                                mergedRoot["_marco_origin_country"] = parentCountries
-                            }
-                            if let mergedData = try? JSONSerialization.data(withJSONObject: mergedRoot) {
-                                finalData = mergedData
-                            }
-                        } else {
-                            finalData = parentData
+                var finalData: Data?
+                if !trimmedKey.isEmpty {
+                    finalData = await self.performWithSeasonFallback(
+                        effectiveTitle: effectiveTitle,
+                        year: year
+                    ) { queryTitle, queryYear in
+                        await self.performSearchAndFetchImages(
+                            queryTitle: queryTitle,
+                            year: queryYear,
+                            apiKey: trimmedKey,
+                            session: session,
+                            storage: storage,
+                            includeImageLanguage: includeImageLanguage
+                        )
+                    }
+                } else if hasCustomMirror {
+                    // Keyless reverse-proxy mirror path (server injects API key)
+                    finalData = await self.performWithSeasonFallback(
+                        effectiveTitle: effectiveTitle,
+                        year: year
+                    ) { queryTitle, queryYear in
+                        await self.performSearchAndFetchImages(
+                            queryTitle: queryTitle,
+                            year: queryYear,
+                            apiKey: "",
+                            session: session,
+                            storage: storage,
+                            includeImageLanguage: includeImageLanguage
+                        )
+                    }
+                    // If keyless custom mirror returned no data, fall back to built-in read-only web channel
+                    if finalData == nil,
+                       !Task.isCancelled,
+                       self.supportsReadOnlyFallback,
+                       self.canAttemptDirect(host: .api)
+                    {
+                        finalData = await self.performWithSeasonFallback(
+                            effectiveTitle: effectiveTitle,
+                            year: year
+                        ) { queryTitle, queryYear in
+                            await self.performReadOnlyWebSearchAndFetchImages(
+                                queryTitle: queryTitle,
+                                year: queryYear,
+                                includePosters: true,
+                                session: session
+                            )
                         }
+                    }
+                } else if self.supportsReadOnlyFallback && self.canAttemptDirect(host: .api) {
+                    finalData = await self.performWithSeasonFallback(
+                        effectiveTitle: effectiveTitle,
+                        year: year
+                    ) { queryTitle, queryYear in
+                        await self.performReadOnlyWebSearchAndFetchImages(
+                            queryTitle: queryTitle,
+                            year: queryYear,
+                            includePosters: true,
+                            session: session
+                        )
                     }
                 }
 
@@ -963,6 +1214,77 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let resolvedData = await sharedEntry.wait()
         guard !Task.isCancelled, let data = resolvedData else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    private func performWithSeasonFallback(
+        effectiveTitle: String,
+        year: String?,
+        fetcher: @Sendable (String, String?) async -> Data?
+    ) async -> Data? {
+        let primaryData = await fetcher(effectiveTitle, year)
+        guard !Task.isCancelled else { return nil }
+
+        let primaryRoot = primaryData.flatMap {
+            (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any]
+        }
+        let primaryLogosEmpty = ((primaryRoot?["logos"] as? [[String: Any]]) ?? []).isEmpty
+
+        var finalData: Data? = primaryData
+
+        if (primaryData == nil || primaryLogosEmpty),
+           let parentTitle = Self.stripSeasonSuffix(from: effectiveTitle),
+           !Task.isCancelled
+        {
+            if let parentData = await fetcher(parentTitle, nil) {
+                if var mergedRoot = primaryRoot,
+                   let parentRoot = (try? JSONSerialization.jsonObject(with: parentData)) as? [String: Any]
+                {
+                    let parentLogos = (parentRoot["logos"] as? [[String: Any]]) ?? []
+                    if !parentLogos.isEmpty {
+                        mergedRoot["logos"] = parentLogos
+                    }
+                    if ((mergedRoot["posters"] as? [[String: Any]]) ?? []).isEmpty,
+                       let parentPosters = parentRoot["posters"] as? [[String: Any]],
+                       !parentPosters.isEmpty
+                    {
+                        mergedRoot["posters"] = parentPosters
+                    }
+                    if ((mergedRoot["backdrops"] as? [[String: Any]]) ?? []).isEmpty,
+                       let parentBackdrops = parentRoot["backdrops"] as? [[String: Any]],
+                       !parentBackdrops.isEmpty
+                    {
+                        mergedRoot["backdrops"] = parentBackdrops
+                    }
+                    let curOrigLang = (mergedRoot["_marco_original_language"] as? String) ?? ""
+                    if curOrigLang.isEmpty,
+                       let parentOrigLang = parentRoot["_marco_original_language"] as? String,
+                       !parentOrigLang.isEmpty
+                    {
+                        mergedRoot["_marco_original_language"] = parentOrigLang
+                    }
+                    let curCountries = (mergedRoot["_marco_origin_country"] as? [String]) ?? []
+                    if curCountries.isEmpty,
+                       let parentCountries = parentRoot["_marco_origin_country"] as? [String],
+                       !parentCountries.isEmpty
+                    {
+                        mergedRoot["_marco_origin_country"] = parentCountries
+                    }
+                    let curOrigTitle = (mergedRoot["_marco_original_title"] as? String) ?? ""
+                    if curOrigTitle.isEmpty,
+                       let parentOrigTitle = parentRoot["_marco_original_title"] as? String,
+                       !parentOrigTitle.isEmpty
+                    {
+                        mergedRoot["_marco_original_title"] = parentOrigTitle
+                    }
+                    if let mergedData = try? JSONSerialization.data(withJSONObject: mergedRoot) {
+                        finalData = mergedData
+                    }
+                } else {
+                    finalData = parentData
+                }
+            }
+        }
+        return finalData
     }
 
     private func performSearchAndFetchImages(
@@ -978,16 +1300,25 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         else {
             return nil
         }
-        searchComps.queryItems = [
-            URLQueryItem(name: "api_key", value: apiKey),
+
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bearerToken: String? = Self.isV4BearerToken(trimmedKey) ? trimmedKey : nil
+
+        var searchQueryItems: [URLQueryItem] = []
+        if !trimmedKey.isEmpty && bearerToken == nil {
+            searchQueryItems.append(URLQueryItem(name: "api_key", value: trimmedKey))
+        }
+        searchQueryItems.append(contentsOf: [
             URLQueryItem(name: "query", value: queryTitle),
             URLQueryItem(name: "language", value: "zh-CN"),
             URLQueryItem(name: "include_adult", value: "false"),
-        ]
+        ])
+        searchComps.queryItems = searchQueryItems
         guard let searchUrlString = searchComps.url?.absoluteString else { return nil }
 
         guard let searchData = await self.fetchApiData(
             urlString: searchUrlString,
+            bearerToken: bearerToken,
             session: session,
             storage: storage
         ), !Task.isCancelled else {
@@ -1007,14 +1338,17 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         ) else {
             return nil
         }
-        imagesComps.queryItems = [
-            URLQueryItem(name: "api_key", value: apiKey),
-            URLQueryItem(name: "include_image_language", value: includeImageLanguage),
-        ]
+        var imagesQueryItems: [URLQueryItem] = []
+        if !trimmedKey.isEmpty && bearerToken == nil {
+            imagesQueryItems.append(URLQueryItem(name: "api_key", value: trimmedKey))
+        }
+        imagesQueryItems.append(URLQueryItem(name: "include_image_language", value: includeImageLanguage))
+        imagesComps.queryItems = imagesQueryItems
         guard let imagesUrlString = imagesComps.url?.absoluteString else { return nil }
 
         guard let imagesData = await self.fetchApiData(
             urlString: imagesUrlString,
+            bearerToken: bearerToken,
             session: session,
             storage: storage
         ), !Task.isCancelled else {
@@ -1026,7 +1360,552 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         }
         root["_marco_original_language"] = match.originalLanguage
         root["_marco_origin_country"] = match.originCountries
+        if !match.originalTitle.isEmpty {
+            root["_marco_original_title"] = match.originalTitle
+        }
         return (try? JSONSerialization.data(withJSONObject: root)) ?? imagesData
+    }
+
+    private func performReadOnlyWebSearchAndFetchImages(
+        queryTitle: String,
+        year: String?,
+        includePosters: Bool,
+        session: URLSession
+    ) async -> Data? {
+        guard !Task.isCancelled, canAttemptDirect(host: .api) else { return nil }
+
+        guard let searchUrl = Self.makeOfficialWebUrl(
+            path: "/search",
+            queryItems: [URLQueryItem(name: "query", value: queryTitle)]
+        ) else {
+            return nil
+        }
+
+        guard let searchHtml = await fetchReadOnlyWebHtml(url: searchUrl, session: session),
+              !Task.isCancelled
+        else {
+            return nil
+        }
+
+        guard let match = Self.parseReadOnlyTmdbSearchMatch(
+            from: searchHtml,
+            title: queryTitle,
+            year: year
+        ) else {
+            return nil
+        }
+
+        let logosUrl = Self.makeOfficialWebUrl(path: "/\(match.mediaType)/\(match.id)/images/logos")
+        let postersUrl = includePosters
+            ? Self.makeOfficialWebUrl(path: "/\(match.mediaType)/\(match.id)/images/posters")
+            : nil
+
+        let (logosHtml, postersHtml): (String?, String?) = await withTaskGroup(of: (String, String?).self) { group in
+            if let lUrl = logosUrl {
+                group.addTask { [self] in
+                    let html = await self.fetchReadOnlyWebHtml(url: lUrl, session: session)
+                    return ("logos", html)
+                }
+            }
+            if let pUrl = postersUrl {
+                group.addTask { [self] in
+                    let html = await self.fetchReadOnlyWebHtml(url: pUrl, session: session)
+                    return ("posters", html)
+                }
+            }
+            var lRes: String?
+            var pRes: String?
+            for await (kind, html) in group {
+                if kind == "logos" { lRes = html }
+                if kind == "posters" { pRes = html }
+            }
+            return (lRes, pRes)
+        }
+
+        guard !Task.isCancelled else { return nil }
+
+        let logos: [[String: Any]] = logosHtml.map { Self.parseReadOnlyTmdbImagesPage(html: $0, kind: "logos") } ?? []
+        let posters: [[String: Any]] = postersHtml.map { Self.parseReadOnlyTmdbImagesPage(html: $0, kind: "posters") } ?? []
+        guard !logos.isEmpty || !posters.isEmpty else {
+            return nil
+        }
+
+        var synthesized: [String: Any] = [
+            "id": match.id,
+            "logos": logos,
+            "posters": posters,
+            "backdrops": [[String: Any]](),
+        ]
+        if !match.originalTitle.isEmpty {
+            synthesized["_marco_original_title"] = match.originalTitle
+        }
+        return try? JSONSerialization.data(withJSONObject: synthesized)
+    }
+
+    private func fetchReadOnlyWebHtml(
+        url: URL,
+        session: URLSession
+    ) async -> String? {
+        if Task.isCancelled { return nil }
+        guard canAttemptDirect(host: .api) else { return nil }
+        ensurePathMonitorStarted()
+
+        var req = URLRequest(
+            url: url,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: Self.directProbeTimeoutSeconds
+        )
+        req.httpMethod = "GET"
+        req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        req.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+
+        do {
+            let (data, resp) = try await Self.performTimedRequest(
+                req,
+                session: session,
+                timeoutSeconds: Self.directProbeTimeoutSeconds
+            )
+            if let http = resp as? HTTPURLResponse {
+                if (200...299).contains(http.statusCode), !data.isEmpty {
+                    recordSuccess(for: .api)
+                    return String(decoding: data, as: UTF8.self)
+                }
+                return nil
+            }
+            return nil
+        } catch is CancellationError {
+            return nil
+        } catch {
+            if Task.isCancelled { return nil }
+
+            let eligible = Self.isFallbackEligibleError(error) || allowDohFallbackWithCustomProtocol
+            if eligible && shouldAttemptDohFallback(for: session) {
+                if let (fallbackData, fallbackHttp) = await fetchViaDohFallback(
+                    request: req,
+                    host: Self.officialWebHost,
+                    connectTimeoutSeconds: Self.dohFallbackTimeoutSeconds
+                ), (200...299).contains(fallbackHttp.statusCode), !fallbackData.isEmpty {
+                    recordSuccess(for: .api)
+                    return String(decoding: fallbackData, as: UTF8.self)
+                }
+            }
+
+            if !Task.isCancelled {
+                recordFailure(for: .api)
+            }
+            return nil
+        }
+    }
+
+    /// Parses a `www.themoviedb.org/search?query=...` HTML page to pick the best `/movie/<id>` or `/tv/<id>` match.
+    public static func parseReadOnlyTmdbSearchMatch(
+        from html: String,
+        title: String,
+        year: String? = nil
+    ) -> (mediaType: String, id: Int, originalTitle: String)? {
+        guard !html.isEmpty else { return nil }
+        let fullRange = NSRange(html.startIndex..., in: html)
+        let matches = webSearchLinkRegex.matches(in: html, range: fullRange)
+        guard !matches.isEmpty else { return nil }
+
+        let targetYear = extractFourDigitYear(year)
+        var cardOrder: [String] = []
+        var candidatesByKey: [String: (mediaType: String, id: Int, snippets: [String])] = [:]
+
+        for match in matches {
+            guard let typeRange = Range(match.range(at: 1), in: html),
+                  let idRange = Range(match.range(at: 2), in: html),
+                  let id = Int(html[idRange]),
+                  id > 0
+            else {
+                continue
+            }
+            let mediaType = String(html[typeRange]).lowercased()
+            let key = "\(mediaType)|\(id)"
+
+            let matchStart = Range(match.range, in: html)?.lowerBound ?? html.startIndex
+            let matchEnd = Range(match.range, in: html)?.upperBound ?? html.endIndex
+            let windowStart = html.index(matchStart, offsetBy: -220, limitedBy: html.startIndex) ?? html.startIndex
+            let windowEnd = html.index(matchEnd, offsetBy: 680, limitedBy: html.endIndex) ?? html.endIndex
+            let snippet = String(html[windowStart..<windowEnd])
+
+            if var existing = candidatesByKey[key] {
+                if existing.snippets.count < 3 {
+                    existing.snippets.append(snippet)
+                    candidatesByKey[key] = existing
+                }
+            } else {
+                cardOrder.append(key)
+                candidatesByKey[key] = (mediaType, id, [snippet])
+            }
+        }
+
+        var best: (mediaType: String, id: Int, originalTitle: String, score: Double)?
+
+        for (idx, key) in cardOrder.prefix(16).enumerated() {
+            guard let entry = candidatesByKey[key] else { continue }
+            let combinedSnippet = entry.snippets.joined(separator: "\n")
+            let snippetRange = NSRange(combinedSnippet.startIndex..., in: combinedSnippet)
+
+            var candidateTitles: [String] = []
+            var parsedOriginalTitle = ""
+
+            for h2Match in webTitleHeadingRegex.matches(in: combinedSnippet, range: snippetRange) {
+                if let innerRange = Range(h2Match.range(at: 1), in: combinedSnippet) {
+                    let rawH2 = String(combinedSnippet[innerRange])
+                    let rawH2Range = NSRange(rawH2.startIndex..., in: rawH2)
+                    if let origMatch = webOriginalTitleSpanRegex.firstMatch(in: rawH2, range: rawH2Range),
+                       let origRange = Range(origMatch.range(at: 1), in: rawH2)
+                    {
+                        let origText = decodeBasicHtmlEntities(stripWebHtmlTags(String(rawH2[origRange])))
+                        if !origText.isEmpty {
+                            candidateTitles.append(origText)
+                            if parsedOriginalTitle.isEmpty {
+                                parsedOriginalTitle = origText
+                            }
+                        }
+                    }
+                    let cleanedH2 = decodeBasicHtmlEntities(stripWebHtmlTags(rawH2))
+                    if !cleanedH2.isEmpty {
+                        candidateTitles.append(cleanedH2)
+                    }
+                }
+            }
+
+            for attrMatch in webAttrTitleRegex.matches(in: combinedSnippet, range: snippetRange) {
+                if let attrRange = Range(attrMatch.range(at: 1), in: combinedSnippet) {
+                    let val = decodeBasicHtmlEntities(String(combinedSnippet[attrRange]))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !val.isEmpty {
+                        candidateTitles.append(val)
+                    }
+                }
+            }
+
+            var titleScore = 0
+            for candTitle in candidateTitles {
+                let s = CuratedDiscoveryService.titleMatchScore(
+                    targetTitle: title,
+                    candidateTitle: candTitle
+                )
+                if s > titleScore {
+                    titleScore = s
+                }
+            }
+
+            var candYear: Int?
+            if let dateMatch = webReleaseDateSpanRegex.firstMatch(in: combinedSnippet, range: snippetRange),
+               let dateRange = Range(dateMatch.range(at: 1), in: combinedSnippet)
+            {
+                candYear = extractFourDigitYear(stripWebHtmlTags(String(combinedSnippet[dateRange])))
+            }
+
+            var yearBonus = 0.0
+            if let ty = targetYear, let cy = candYear {
+                let delta = abs(cy - ty)
+                if delta == 0 {
+                    yearBonus = 50.0
+                } else if delta == 1 {
+                    yearBonus = 15.0
+                } else if delta > 2 {
+                    if titleScore == 0 {
+                        continue
+                    }
+                    yearBonus = -25.0
+                }
+            }
+
+            let orderBonus = max(0.0, 6.0 - Double(idx) * 0.5)
+            let totalScore = Double(titleScore) + yearBonus + orderBonus
+
+            if best == nil || totalScore > best!.score {
+                best = (entry.mediaType, entry.id, parsedOriginalTitle, totalScore)
+            }
+        }
+
+        guard let winner = best else { return nil }
+        return (winner.mediaType, winner.id, winner.originalTitle)
+    }
+
+    /// Parses a `www.themoviedb.org/{movie|tv}/{id}/images/{logos|posters}` HTML page and synthesizes
+    /// standard TMDB `/images` JSON entries (`file_path`, `iso_639_1`, optional `iso_3166_1`, `width`, `height`).
+    public static func parseReadOnlyTmdbImagesPage(
+        html: String,
+        kind: String
+    ) -> [[String: Any]] {
+        guard !html.isEmpty else { return [] }
+        let isPosters = kind.lowercased() == "posters"
+
+        let fullRange = NSRange(html.startIndex..., in: html)
+        let rawMatches = webImageFilePathRegex.matches(in: html, range: fullRange)
+        guard !rawMatches.isEmpty else { return [] }
+
+        // Group occurrences by normalized file_path while preserving discovery order,
+        // preferring `/t/p/original/` over `/t/p/w.../` and merging surrounding card metadata.
+        var orderedPaths: [String] = []
+        var byPath: [String: (isOriginal: Bool, snippet: String)] = [:]
+
+        for (matchIdx, match) in rawMatches.enumerated() {
+            guard let sizeRange = Range(match.range(at: 1), in: html),
+                  let fileRange = Range(match.range(at: 2), in: html),
+                  let wholeRange = Range(match.range, in: html)
+            else {
+                continue
+            }
+            let sizeBucket = String(html[sizeRange]).lowercased()
+            let fileName = String(html[fileRange])
+            let normalizedPath = "/\(fileName)"
+            if isPosters && normalizedPath.lowercased().hasSuffix(".svg") {
+                continue
+            }
+
+            let rawPrevFloor: String.Index
+            if matchIdx > 0, let prevWhole = Range(rawMatches[matchIdx - 1].range, in: html) {
+                let prevFileSame: Bool = {
+                    guard let pfRange = Range(rawMatches[matchIdx - 1].range(at: 2), in: html) else { return false }
+                    return "/\(html[pfRange])" == normalizedPath
+                }()
+                if prevFileSame {
+                    rawPrevFloor = html.index(wholeRange.lowerBound, offsetBy: -220, limitedBy: html.startIndex) ?? html.startIndex
+                } else {
+                    rawPrevFloor = max(
+                        prevWhole.upperBound,
+                        html.index(wholeRange.lowerBound, offsetBy: -220, limitedBy: html.startIndex) ?? html.startIndex
+                    )
+                }
+            } else {
+                rawPrevFloor = html.index(wholeRange.lowerBound, offsetBy: -220, limitedBy: html.startIndex) ?? html.startIndex
+            }
+            let prefixSlice = html[rawPrevFloor..<wholeRange.lowerBound]
+            let prevBoundary: String.Index = {
+                for marker in ["<li", "<article", "class=\"card", "class='card"] {
+                    if let r = prefixSlice.range(of: marker, options: [.backwards, .caseInsensitive]) {
+                        return r.lowerBound
+                    }
+                }
+                if let closeLi = prefixSlice.range(of: "</li>", options: [.backwards, .caseInsensitive]) {
+                    return closeLi.upperBound
+                }
+                if let tagOpen = prefixSlice.range(of: "<", options: .backwards) {
+                    return tagOpen.lowerBound
+                }
+                return wholeRange.lowerBound
+            }()
+
+            let rawNextCeil: String.Index
+            if matchIdx + 1 < rawMatches.count, let nextWhole = Range(rawMatches[matchIdx + 1].range, in: html) {
+                let candidateNext = html.index(wholeRange.upperBound, offsetBy: 900, limitedBy: html.endIndex) ?? html.endIndex
+                let nextFileSame: Bool = {
+                    guard let nfRange = Range(rawMatches[matchIdx + 1].range(at: 2), in: html) else { return false }
+                    return "/\(html[nfRange])" == normalizedPath
+                }()
+                if nextFileSame {
+                    rawNextCeil = candidateNext
+                } else {
+                    let beforeNextFile = html[wholeRange.upperBound..<min(candidateNext, nextWhole.lowerBound)]
+                    if let nextTagOpen = beforeNextFile.range(of: "<", options: .backwards) {
+                        rawNextCeil = nextTagOpen.lowerBound
+                    } else {
+                        rawNextCeil = min(candidateNext, nextWhole.lowerBound)
+                    }
+                }
+            } else {
+                rawNextCeil = html.index(wholeRange.upperBound, offsetBy: 900, limitedBy: html.endIndex) ?? html.endIndex
+            }
+            let suffixSlice = html[wholeRange.upperBound..<rawNextCeil]
+            let nextBoundary: String.Index = {
+                var earliest = rawNextCeil
+                for marker in ["</li>", "</article>", "<li ", "<li>", "<article"] {
+                    if let r = suffixSlice.range(of: marker, options: .caseInsensitive), r.lowerBound < earliest {
+                        earliest = r.lowerBound
+                    }
+                }
+                return earliest
+            }()
+
+            let snippet = prevBoundary <= nextBoundary ? String(html[prevBoundary..<nextBoundary]) : ""
+            let isOriginal = (sizeBucket == "original")
+
+            if let existing = byPath[normalizedPath] {
+                let mergedSnippet = existing.snippet.count < 1600
+                    ? (existing.snippet + "\n" + snippet)
+                    : existing.snippet
+                byPath[normalizedPath] = (existing.isOriginal || isOriginal, mergedSnippet)
+            } else {
+                orderedPaths.append(normalizedPath)
+                byPath[normalizedPath] = (isOriginal, snippet)
+            }
+        }
+
+        var entries: [[String: Any]] = []
+        entries.reserveCapacity(orderedPaths.count)
+
+        for path in orderedPaths {
+            guard let info = byPath[path] else { continue }
+            let lang = extractReadOnlyImageLanguage(from: info.snippet)
+            let dims = extractReadOnlyImageDimensions(from: info.snippet)
+
+            var entry: [String: Any] = [
+                "file_path": path,
+                "iso_639_1": lang.iso639 ?? NSNull(),
+                "vote_average": 5.0,
+                "vote_count": 1,
+            ]
+            if let region = lang.iso3166, !region.isEmpty {
+                entry["iso_3166_1"] = region
+            }
+            if let (w, h) = dims {
+                entry["width"] = w
+                entry["height"] = h
+                entry["aspect_ratio"] = Double(w) / Double(h)
+            }
+            entries.append(entry)
+        }
+        return entries
+    }
+
+    private static func extractReadOnlyImageLanguage(
+        from snippet: String
+    ) -> (iso639: String?, iso3166: String?) {
+        let range = NSRange(snippet.startIndex..., in: snippet)
+
+        if let optMatch = webSelectedOptionRegex.firstMatch(in: snippet, range: range) {
+            let capRange = optMatch.range(at: 1).location != NSNotFound
+                ? optMatch.range(at: 1)
+                : optMatch.range(at: 2)
+            if let swiftRange = Range(capRange, in: snippet) {
+                return mapLanguageTag(String(snippet[swiftRange]))
+            }
+        }
+
+        if let attrMatch = webDataLangAttrRegex.firstMatch(in: snippet, range: range),
+           let swiftRange = Range(attrMatch.range(at: 1), in: snippet)
+        {
+            return mapLanguageTag(String(snippet[swiftRange]))
+        }
+
+        let plainLower = decodeBasicHtmlEntities(stripWebHtmlTags(snippet)).lowercased()
+        if plainLower.contains("no language") || plainLower.contains("无语言") {
+            return (nil, nil)
+        }
+        if plainLower.contains("zh-cn") || plainLower.contains("zh_cn") || plainLower.contains("简体中文") {
+            return ("zh", "CN")
+        }
+        if plainLower.contains("zh-sg") || plainLower.contains("zh_sg") {
+            return ("zh", "SG")
+        }
+        if plainLower.contains("zh-tw") || plainLower.contains("zh_tw") || plainLower.contains("繁体中文") {
+            return ("zh", "TW")
+        }
+        if plainLower.contains("zh-hk") || plainLower.contains("zh_hk") || plainLower.contains("cantonese") || plainLower.contains("粤语") {
+            return ("zh", "HK")
+        }
+        if plainLower.contains("chinese") || plainLower.contains("mandarin") || plainLower.contains("中文") {
+            return ("zh", nil)
+        }
+        if plainLower.contains("english") || plainLower.contains("英语") {
+            return ("en", nil)
+        }
+        if plainLower.contains("japanese") || plainLower.contains("日语") {
+            return ("ja", nil)
+        }
+        if plainLower.contains("korean") || plainLower.contains("韩语") {
+            return ("ko", nil)
+        }
+
+        let plainRange = NSRange(plainLower.startIndex..., in: plainLower)
+        if let tokenMatch = webIsoWordTokenRegex.firstMatch(in: plainLower, range: plainRange),
+           let tokenRange = Range(tokenMatch.range(at: 1), in: plainLower)
+        {
+            return mapLanguageTag(String(plainLower[tokenRange]))
+        }
+        return (nil, nil)
+    }
+
+    private static func mapLanguageTag(_ raw: String) -> (iso639: String?, iso3166: String?) {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if cleaned.isEmpty || cleaned == "xx" || cleaned == "null" || cleaned == "none"
+            || cleaned == "no language" || cleaned == "无语言"
+        {
+            return (nil, nil)
+        }
+        if cleaned == "zh-cn" || cleaned == "zh_cn" || cleaned == "cn" {
+            return ("zh", "CN")
+        }
+        if cleaned == "zh-sg" || cleaned == "zh_sg" {
+            return ("zh", "SG")
+        }
+        if cleaned == "zh-tw" || cleaned == "zh_tw" || cleaned == "tw" {
+            return ("zh", "TW")
+        }
+        if cleaned == "zh-hk" || cleaned == "zh_hk" || cleaned == "hk" || cleaned == "yue" {
+            return ("zh", "HK")
+        }
+        if cleaned == "zh" || cleaned.hasPrefix("zh-") || cleaned == "chinese" || cleaned == "mandarin" {
+            return ("zh", nil)
+        }
+        if cleaned == "en" || cleaned.hasPrefix("en-") || cleaned == "english" {
+            return ("en", nil)
+        }
+        if cleaned == "ja" || cleaned.hasPrefix("ja-") || cleaned == "japanese" {
+            return ("ja", nil)
+        }
+        if cleaned == "ko" || cleaned.hasPrefix("ko-") || cleaned == "korean" {
+            return ("ko", nil)
+        }
+        if cleaned.count == 2 && cleaned.allSatisfy({ $0.isASCII && $0.isLetter }) {
+            return (cleaned, nil)
+        }
+        return (nil, nil)
+    }
+
+    private static func extractReadOnlyImageDimensions(from snippet: String) -> (Int, Int)? {
+        let range = NSRange(snippet.startIndex..., in: snippet)
+        for match in webDimensionRegex.matches(in: snippet, range: range) {
+            if let wRange = Range(match.range(at: 1), in: snippet),
+               let hRange = Range(match.range(at: 2), in: snippet),
+               let w = Int(snippet[wRange]),
+               let h = Int(snippet[hRange]),
+               w >= 100, h >= 40, w <= 8192, h <= 8192
+            {
+                return (w, h)
+            }
+        }
+        return nil
+    }
+
+    private static func makeOfficialWebUrl(
+        path: String,
+        queryItems: [URLQueryItem]? = nil
+    ) -> URL? {
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = officialWebHost
+        comps.path = path.hasPrefix("/") ? path : "/\(path)"
+        if let queryItems = queryItems, !queryItems.isEmpty {
+            comps.queryItems = queryItems
+        }
+        return comps.url
+    }
+
+    private static func stripWebHtmlTags(_ raw: String) -> String {
+        guard !raw.isEmpty else { return "" }
+        return webHtmlTagRegex.stringByReplacingMatches(
+            in: raw,
+            range: NSRange(raw.startIndex..., in: raw),
+            withTemplate: " "
+        )
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func decodeBasicHtmlEntities(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&amp;", with: "&")
     }
 
     private func readSharedImagesCache(forKey key: String) -> Data? {
@@ -1067,13 +1946,18 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
     /// Pure, deterministic selector for clean textless TMDB key-art (`posters` & `backdrops`)
     /// with strict portrait orientation gating:
-    /// - When `preferPortrait == true`: strictly selects portrait posters (`textlessPosters` ->
-    ///   `taggedPosters` ordered by `zh`/`cn` -> `en` -> other), NEVER falling back to horizontal backdrops.
+    /// - When `preferPortrait == true && requirePureTextlessPortrait == true`: ONLY selects entries
+    ///   in `posters[]` where `iso_639_1` is `nil`/`NSNull`/empty (pure textless) AND
+    ///   `Double(height) >= Double(width) * 1.12` (never returns text-bearing posters or landscape stills).
+    /// - When `preferPortrait == true && requirePureTextlessPortrait == false`: strictly selects portrait
+    ///   posters (`textlessPosters` -> `taggedPosters` ordered by `zh`/`cn` -> `en` -> other), NEVER falling
+    ///   back to horizontal backdrops.
     /// - When `preferPortrait == false`: prefers landscape backdrops (`textlessBackdrops` ->
     ///   `taggedBackdrops`), falling back to `textlessPosters` only if no backdrops exist.
     public static func selectBestTextlessKeyArtPath(
         fromImagesJson root: [String: Any],
-        preferPortrait: Bool
+        preferPortrait: Bool,
+        requirePureTextlessPortrait: Bool = false
     ) -> String? {
         let rawPosters = (root["posters"] as? [[String: Any]]) ?? []
         let rawBackdrops = (root["backdrops"] as? [[String: Any]]) ?? []
@@ -1087,6 +1971,10 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let taggedBackdrops = backdropCandidates.filter { !$0.isTextless }
 
         if preferPortrait {
+            if requirePureTextlessPortrait {
+                let strictTextlessPosters = textlessPosters.filter { $0.isStrictPortraitAspect }
+                return pickHighestQualityCandidate(in: strictTextlessPosters)?.filePath
+            }
             if let best = pickHighestQualityCandidate(in: textlessPosters) {
                 return best.filePath
             }
@@ -1109,20 +1997,23 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     }
 
     /// Queries TMDB `/3/search/multi` + `/3/{movie|tv}/{id}/images?include_image_language=zh,cn,null,en,ja`
+    /// (or built-in read-only web fallback / keyless custom mirror when `apiKey` is empty)
     /// via the shared `/images` cache and returns a `/t/p/w1280` clean textless key-art URL
-    /// (mirror-rewritten when configured). Immediately returns `nil` in 0ms when `apiKey` is empty
-    /// or either `.api`/`.image` circuit is open.
+    /// (mirror-rewritten when configured). Immediately returns `nil` in 0ms when either `.api`/`.image`
+    /// circuit is open (and no custom mirror overrides it).
     public func fetchTmdbCleanTextlessKeyArtUrl(
         title: String,
         year: String? = nil,
         preferPortrait: Bool = true,
+        requirePureTextlessPortrait: Bool = false,
         apiKey: String,
         session: URLSession,
         storage: IOSStorageManager = .shared
     ) async -> String? {
         if Task.isCancelled { return nil }
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedKey.isEmpty,
+        let canUseKeyless = hasCustomApiMirror(storage: storage) || supportsReadOnlyFallback
+        guard (!trimmedKey.isEmpty || canUseKeyless),
               canAttemptApi(storage: storage),
               isImageLikelyReachable(storage: storage)
         else {
@@ -1141,7 +2032,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
         guard let filePath = Self.selectBestTextlessKeyArtPath(
             fromImagesJson: imagesRoot,
-            preferPortrait: preferPortrait
+            preferPortrait: preferPortrait,
+            requirePureTextlessPortrait: requirePureTextlessPortrait
         ) else {
             return nil
         }
@@ -1157,6 +2049,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let filePath: String
         let language: String?
         let isTextless: Bool
+        let isStrictPortraitAspect: Bool
         let qualityScore: Double
         let index: Int
     }
@@ -1166,6 +2059,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let id: Int
         let originalLanguage: String
         let originCountries: [String]
+        let originalTitle: String
     }
 
     private static func normalizedIso639Language(_ raw: Any?) -> String? {
@@ -1230,6 +2124,17 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 }
             }
 
+            let isStrictPortraitAspect: Bool
+            if isBackdrop {
+                isStrictPortraitAspect = false
+            } else if width > 0 && height > 0 {
+                isStrictPortraitAspect = Double(height) >= Double(width) * 1.12
+            } else if explicitAspect > 0.0 {
+                isStrictPortraitAspect = (1.0 / explicitAspect) >= 1.12
+            } else {
+                isStrictPortraitAspect = false
+            }
+
             let pixels = Double(width) * Double(height)
             let cappedPixels = min(pixels, pixelCap)
             let resolutionScore: Double = (cappedPixels / pixelCap) * 40.0
@@ -1264,6 +2169,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                     filePath: normalizedPath,
                     language: lang,
                     isTextless: isTextless,
+                    isStrictPortraitAspect: isStrictPortraitAspect,
                     qualityScore: qualityScore,
                     index: idx
                 )
@@ -1367,11 +2273,17 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 let originCountries = ((item["origin_country"] as? [String]) ?? [])
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
                     .filter { !$0.isEmpty }
+                let origTitle = (
+                    (item["original_title"] as? String)
+                        ?? (item["original_name"] as? String)
+                        ?? ""
+                ).trimmingCharacters(in: .whitespacesAndNewlines)
                 let match = MultiSearchMatch(
                     mediaType: mediaType,
                     id: id,
                     originalLanguage: origLang,
-                    originCountries: originCountries
+                    originCountries: originCountries,
+                    originalTitle: origTitle
                 )
                 best = (match, totalScore)
             }
@@ -1445,6 +2357,15 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         }
         comps.scheme = "https"
         comps.host = officialApiBackupHost
+        return comps.url
+    }
+
+    private static func makeBackupImageUrl(from originalUrl: URL) -> URL? {
+        guard var comps = URLComponents(url: originalUrl, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        comps.scheme = "https"
+        comps.host = officialImageBackupHost
         return comps.url
     }
 

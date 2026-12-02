@@ -452,7 +452,7 @@ public final class WebDavSyncService: @unchecked Sendable {
             ? Self.serializePublicSubscriptions(snapshot.subscriptions)
             : nil
         let embyPayload: [[String: Any]]? = syncSubscriptions
-            ? snapshot.embyAccounts.filter { $0.allowCloudSync }.map { $0.toCloudSyncDictionary() }
+            ? snapshot.embyAccounts.filter { $0.allowCloudSync && !$0.isPrivate }.map { $0.toCloudSyncDictionary() }
             : nil
 
         return try Self.encodeSyncPayloadObject(
@@ -653,6 +653,7 @@ public final class WebDavSyncService: @unchecked Sendable {
                 localPublicBySyncKey[sk] = s
             }
         }
+        let localPrivateOnlySubSyncKeys = localPrivateSubSyncKeys.subtracting(localPublicBySyncKey.keys)
 
         var remoteIdToLocalId: [String: String] = [:]
         var localIdToOutboundId: [String: String] = [:]
@@ -662,7 +663,10 @@ public final class WebDavSyncService: @unchecked Sendable {
         var scrubRemoteSubTombs: [String: Int64] = [:]
 
         for s in localPrivate where !s.id.isEmpty {
-            if let wirePrivId = Self.canonicalWireSubscriptionId(url: s.url, rawContent: s.rawContent, warehouseUrl: s.warehouseUrl) {
+            let sk = Self.canonicalSubscriptionSyncKey(url: s.url, rawContent: s.rawContent, warehouseUrl: s.warehouseUrl)
+            if localPublicBySyncKey[sk] == nil,
+               let wirePrivId = Self.canonicalWireSubscriptionId(url: s.url, rawContent: s.rawContent, warehouseUrl: s.warehouseUrl)
+            {
                 localIdToCanonicalWireId[s.id] = wirePrivId
                 scrubPrivateSubIds.insert(wirePrivId)
             }
@@ -684,12 +688,14 @@ public final class WebDavSyncService: @unchecked Sendable {
             if !candidate.id.isEmpty {
                 remoteIdToCanonicalWireId[candidate.id] = candidateWireId
             }
-            if localPrivateSubSyncKeys.contains(sk)
+            if localPrivateOnlySubSyncKeys.contains(sk)
                 || (!candidate.id.isEmpty && snapshot.knownPrivateSubscriptionIds.contains(candidate.id))
             {
                 if !candidate.id.isEmpty { scrubPrivateSubIds.insert(candidate.id) }
-                scrubPrivateSubIds.insert(candidateWireId)
-                scrubRemoteSubTombs["sub:\(sk)"] = max(nowMs, candidate.updatedAt + 1)
+                if localPublicBySyncKey[sk] == nil {
+                    scrubPrivateSubIds.insert(candidateWireId)
+                    scrubRemoteSubTombs["sub:\(sk)"] = max(nowMs, candidate.updatedAt + 1)
+                }
                 continue
             }
             if let localMatch = localPublicBySyncKey[sk], !candidate.id.isEmpty, candidate.id != localMatch.id {
@@ -740,11 +746,13 @@ public final class WebDavSyncService: @unchecked Sendable {
                       let parsed = try? CmsParser.parseConfig(candidate.rawContent, origin: candidate.url)
                 else { continue }
                 let sk = Self.canonicalSubscriptionSyncKey(url: candidate.url, rawContent: candidate.rawContent, warehouseUrl: candidate.warehouseUrl)
-                if localPrivateSubSyncKeys.contains(sk)
+                if localPrivateOnlySubSyncKeys.contains(sk)
                     || (!candidate.id.isEmpty && snapshot.knownPrivateSubscriptionIds.contains(candidate.id))
                 {
                     if !candidate.id.isEmpty { scrubPrivateSubIds.insert(candidate.id) }
-                    scrubRemoteSubTombs["sub:\(sk)"] = max(nowMs, candidate.updatedAt + 1)
+                    if localPublicBySyncKey[sk] == nil {
+                        scrubRemoteSubTombs["sub:\(sk)"] = max(nowMs, candidate.updatedAt + 1)
+                    }
                     continue
                 }
                 let incomingTs = max(1, candidate.updatedAt)
@@ -816,26 +824,36 @@ public final class WebDavSyncService: @unchecked Sendable {
                 outboundSubTombs[k] = ts
             }
 
-            // Merge non-secret Emby metadata (tokens remain local!)
+            // Merge non-secret public Emby metadata (tokens & private Emby accounts remain strictly local!)
+            let localPrivateEmby = localEmby.filter { $0.isPrivate }
+            let localPrivateEmbyKeys = Set(localPrivateEmby.map(\.key))
             var embyByKey: [String: EmbyAccount] = [:]
-            for acc in localEmby { embyByKey[acc.key] = acc }
+            for acc in localEmby where !acc.isPrivate {
+                embyByKey[acc.key] = acc
+            }
             for rawMap in (remoteEmbyRaw ?? []) {
-                guard let remoteAcc = EmbyAccount.fromDictionary(rawMap), remoteAcc.allowCloudSync else { continue }
+                guard let remoteAcc = EmbyAccount.fromDictionary(rawMap),
+                      !remoteAcc.isPrivate,
+                      remoteAcc.allowCloudSync,
+                      !localPrivateEmbyKeys.contains(remoteAcc.key)
+                else { continue }
                 if let localAcc = embyByKey[remoteAcc.key] {
                     if remoteAcc.updatedAt > localAcc.updatedAt {
                         var merged = remoteAcc
                         merged.accessToken = localAcc.accessToken
+                        merged.isPrivate = false
                         embyByKey[remoteAcc.key] = merged
                     }
                 } else {
                     var imported = remoteAcc
                     imported.accessToken = ""
+                    imported.isPrivate = false
                     embyByKey[remoteAcc.key] = imported
                 }
             }
-            finalEmbyAccounts = embyByKey.values.sorted { $0.key < $1.key }
+            finalEmbyAccounts = (Array(embyByKey.values) + localPrivateEmby).sorted { $0.key < $1.key }
             outboundEmbyAccounts = finalEmbyAccounts
-                .filter { $0.allowCloudSync }
+                .filter { $0.allowCloudSync && !$0.isPrivate }
                 .map { $0.toCloudSyncDictionary() }
         } else {
             outboundSubscriptions = remoteSubsRaw
@@ -843,16 +861,27 @@ public final class WebDavSyncService: @unchecked Sendable {
             outboundSubTombs = remoteSubTombsRaw
         }
 
+        var finalPublicWireIds = Set<String>()
+        for s in finalSubscriptions where !s.isEffectivelyPrivate && !s.id.isEmpty {
+            if let wireId = Self.canonicalWireSubscriptionId(url: s.url, rawContent: s.rawContent, warehouseUrl: s.warehouseUrl) {
+                finalPublicWireIds.insert(wireId)
+            }
+        }
         for s in finalSubscriptions where !s.id.isEmpty {
             guard let wireId = Self.canonicalWireSubscriptionId(url: s.url, rawContent: s.rawContent, warehouseUrl: s.warehouseUrl) else {
                 continue
             }
-            if localIdToCanonicalWireId[s.id] == nil { localIdToCanonicalWireId[s.id] = wireId }
             if s.isEffectivelyPrivate {
-                scrubPrivateSubIds.insert(wireId)
-            } else if wireId != s.id {
-                if remoteIdToLocalId[wireId] == nil { remoteIdToLocalId[wireId] = s.id }
-                if localIdToOutboundId[s.id] == nil { localIdToOutboundId[s.id] = wireId }
+                if !finalPublicWireIds.contains(wireId) {
+                    if localIdToCanonicalWireId[s.id] == nil { localIdToCanonicalWireId[s.id] = wireId }
+                    scrubPrivateSubIds.insert(wireId)
+                }
+            } else {
+                if localIdToCanonicalWireId[s.id] == nil { localIdToCanonicalWireId[s.id] = wireId }
+                if wireId != s.id {
+                    if remoteIdToLocalId[wireId] == nil { remoteIdToLocalId[wireId] = s.id }
+                    if localIdToOutboundId[s.id] == nil { localIdToOutboundId[s.id] = wireId }
+                }
             }
         }
 
@@ -1378,11 +1407,11 @@ public final class WebDavSyncService: @unchecked Sendable {
         }
 
         storage.saveDanmuSyncDocuments(current: merged.document, base: merged.document)
-        var ds = storage.danmuSettings()
+        var ds = storage.publicDanmuSettings()
         let joined = merged.document.sources.map(\.url).joined(separator: "\n")
         if ds.serverUrls != joined {
             ds.serverUrls = joined
-            storage.saveDanmuSettings(ds)
+            storage.savePublicDanmuSettings(ds)
         }
         return merged.document.sources.count
     }

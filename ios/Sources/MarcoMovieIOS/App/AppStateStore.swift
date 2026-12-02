@@ -246,7 +246,11 @@ public final class AppStateStore {
     public func reloadConfig(postNotification: Bool = true) {
         SpiderPluginRegistry.shared.setGatewayConfig(storage.spiderGatewayConfig())
         if !cachedDepotSwitchByKey.isEmpty {
-            let activeSubIds = Set(storage.subscriptions().filter(\.enabled).map(\.id))
+            let activeSubIds = Set(
+                storage.subscriptions()
+                    .filter { $0.enabled && ($0.isEffectivelyPrivate == isPrivacySpaceUnlocked) }
+                    .map(\.id)
+            )
             cachedDepotSwitchByKey = cachedDepotSwitchByKey.filter { key, _ in
                 guard let sep = key.firstIndex(of: "|") else { return false }
                 let subId = String(key[..<sep])
@@ -347,7 +351,7 @@ public final class AppStateStore {
             return SimulatorDemoFixtures.sites
         }
         #endif
-        return isPrivacySpaceUnlocked ? config.availableSites : config.publicAvailableSites
+        return isPrivacySpaceUnlocked ? config.privateAvailableSites : config.publicAvailableSites
     }
 
     public func visibleWatchHistory() -> [WatchHistoryItem] {
@@ -357,7 +361,7 @@ public final class AppStateStore {
         }
         #endif
         if isPrivacySpaceUnlocked {
-            return storage.watchHistory()
+            return storage.privateWatchHistory()
         }
         return storage.visiblePublicWatchHistory(for: config)
     }
@@ -368,8 +372,8 @@ public final class AppStateStore {
             return SimulatorDemoFixtures.liveSources
         }
         #endif
-        let mergedLives = isPrivacySpaceUnlocked ? config.allSupportedLives : config.publicSupportedLives
-        let standalone = storage.standaloneLiveSources()
+        let mergedLives = isPrivacySpaceUnlocked ? config.privateSupportedLives : config.publicSupportedLives
+        let standalone = storage.standaloneLiveSources(isPrivate: isPrivacySpaceUnlocked)
             .filter { $0.enabled }
             .map { $0.toLiveSource() }
         var seenKeys = Set<String>()
@@ -390,7 +394,7 @@ public final class AppStateStore {
 
     public func selectSite(_ site: CmsSite, postStateNotification: Bool = true) {
         activeSite = site
-        if !site.isEffectivelyPrivate && !isSimulatorDemoMode {
+        if !isSimulatorDemoMode && (isPrivacySpaceUnlocked || !site.isEffectivelyPrivate) {
             storage.updatePreferences { prefs in
                 prefs.selectedSiteKey = site.key
             }
@@ -405,7 +409,7 @@ public final class AppStateStore {
     public func multiDepotSubscriptions() -> [SubscriptionEntry] {
         storage.subscriptions().filter { sub in
             sub.enabled
-                && (isPrivacySpaceUnlocked || !sub.isEffectivelyPrivate)
+                && (sub.isEffectivelyPrivate == isPrivacySpaceUnlocked)
                 && !sub.depots.isEmpty
         }
     }
@@ -426,7 +430,7 @@ public final class AppStateStore {
     public func allVisibleDepots() -> [(subscription: SubscriptionEntry, depot: CmsDepot)] {
         var result: [(subscription: SubscriptionEntry, depot: CmsDepot)] = []
         for sub in multiDepotSubscriptions() {
-            for depot in sub.depots where isPrivacySpaceUnlocked || !depot.isPrivate {
+            for depot in sub.depots where (sub.isEffectivelyPrivate || depot.isPrivate) == isPrivacySpaceUnlocked {
                 result.append((sub, depot))
             }
         }
@@ -450,7 +454,7 @@ public final class AppStateStore {
     /// multi-depot subscriptions emit each visible `CmsDepot`; single-repo subscriptions emit themselves (`depot: nil`).
     public func allSelectableDepotOptions() -> [SelectableDepotOption] {
         let visibleSubs = storage.subscriptions().filter { sub in
-            sub.enabled && (isPrivacySpaceUnlocked || !sub.isEffectivelyPrivate)
+            sub.enabled && (sub.isEffectivelyPrivate == isPrivacySpaceUnlocked)
         }
         let resolvedActiveSubId: String = {
             if let siteSubId = activeSite?.subscriptionId, !siteSubId.isEmpty {
@@ -463,7 +467,7 @@ public final class AppStateStore {
         var seenIds = Set<String>()
 
         for sub in visibleSubs {
-            let visibleDepots = sub.depots.filter { isPrivacySpaceUnlocked || !$0.isPrivate }
+            let visibleDepots = sub.depots.filter { (sub.isEffectivelyPrivate || $0.isPrivate) == isPrivacySpaceUnlocked }
             if !visibleDepots.isEmpty {
                 let activeUrlClean = sub.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines)
                 let activeNameClean = sub.activeDepotName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -598,7 +602,7 @@ public final class AppStateStore {
 
         let cacheKey = Self.depotSwitchCacheKey(subscriptionId: option.subscriptionId, depotUrl: cleanDepotUrl)
         if let cached = cachedDepotSwitchByKey[cacheKey] {
-            return cached.sites.filter { isPrivacySpaceUnlocked || !$0.isEffectivelyPrivate }
+            return cached.sites.filter { $0.isEffectivelyPrivate == isPrivacySpaceUnlocked }
         }
         return []
     }
@@ -693,10 +697,11 @@ public final class AppStateStore {
         group: String = "默认分组",
         isPrivate: Bool = false
     ) async throws -> SubscriptionEntry {
+        let effectivePrivate = isPrivate || isPrivacySpaceUnlocked
         let resolved = try await cmsClient.resolveSubscriptionInput(
             urlInput: rawUrl,
             defaultGroup: group,
-            isPrivate: isPrivate,
+            isPrivate: effectivePrivate,
             defaultName: name,
             perRequestTimeoutSeconds: 5.0,
             concurrentUaRace: true
@@ -722,7 +727,7 @@ public final class AppStateStore {
                 url: resolved.origin,
                 rawContent: resolved.rawContent,
                 group: group,
-                isPrivate: isPrivate,
+                isPrivate: effectivePrivate,
                 warehouseUrl: resolved.warehouseUrl,
                 activeDepotUrl: resolved.activeDepotUrl,
                 activeDepotName: resolved.activeDepotName,
@@ -748,10 +753,11 @@ public final class AppStateStore {
         group: String = "默认分组",
         isPrivate: Bool = false
     ) async throws -> SubscriptionEntry {
+        let effectivePrivate = isPrivate || isPrivacySpaceUnlocked
         let resolved = try await cmsClient.resolveSubscriptionInput(
             rawTextInput: rawInput,
             defaultGroup: group,
-            isPrivate: isPrivate,
+            isPrivate: effectivePrivate,
             defaultName: name,
             perRequestTimeoutSeconds: 5.0,
             concurrentUaRace: true
@@ -773,7 +779,7 @@ public final class AppStateStore {
                 url: resolved.origin,
                 rawContent: resolved.rawContent,
                 group: group,
-                isPrivate: isPrivate,
+                isPrivate: effectivePrivate,
                 warehouseUrl: resolved.warehouseUrl,
                 activeDepotUrl: resolved.activeDepotUrl,
                 activeDepotName: resolved.activeDepotName,
@@ -797,11 +803,12 @@ public final class AppStateStore {
         group: String = "默认分组",
         isPrivate: Bool = false
     ) throws -> SubscriptionEntry {
+        let effectivePrivate = isPrivate || isPrivacySpaceUnlocked
         let parsed = try CmsParser.parseConfig(
             rawJson,
             origin: "",
             defaultGroup: group,
-            isPrivate: isPrivate,
+            isPrivate: effectivePrivate,
             defaultName: name
         )
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "本地 JSON 订阅" : name
@@ -810,7 +817,7 @@ public final class AppStateStore {
             url: "",
             rawContent: rawJson,
             group: group,
-            isPrivate: isPrivate,
+            isPrivate: effectivePrivate,
             depots: parsed.depots
         )
         finalizeSubscriptionMutation(
@@ -1418,28 +1425,179 @@ public final class AppStateStore {
     }
 
     public func unlockPrivacySpace() {
+        storage.setActiveSpace(isPrivate: true)
         isPrivacySpaceUnlocked = true
-        reloadConfig()
+        cachedDepotSwitchByKey.removeAll()
+        activeSiteHomeVideos = []
+        activeSite = nil
+        cmsClient.clearDetailCaches()
+        reloadConfig(postNotification: false)
+        applyStoredTheme(animated: true)
+        _ = syncAllNetdiskCredentials()
         NotificationCenter.default.post(name: .marcoPrivacyDidChange, object: self)
+        NotificationCenter.default.post(name: .marcoSiteDidChange, object: self)
+        NotificationCenter.default.post(
+            name: .marcoStateDidChange,
+            object: self,
+            userInfo: ["netdiskCountRefreshed": true]
+        )
+        NotificationCenter.default.post(name: .marcoThemeDidChange, object: self)
     }
 
     public func lockPrivacySpace() {
-        cachedDepotSwitchByKey.removeAll()
-        guard isPrivacySpaceUnlocked else {
-            PosterImageLoader.shared.purgePrivateMemoryCache()
-            StylizedTitleLogoService.shared.purgePrivateMemoryCache()
-            return
-        }
+        let wasUnlocked = isPrivacySpaceUnlocked
+        let storageWasPrivate = storage.isPrivateSpaceActive
+        storage.setActiveSpace(isPrivate: false)
         isPrivacySpaceUnlocked = false
-        PosterImageLoader.shared.purgePrivateMemoryCache()
-        StylizedTitleLogoService.shared.purgePrivateMemoryCache()
+        cachedDepotSwitchByKey.removeAll()
         activeSiteHomeVideos = []
-        if activeSite?.isEffectivelyPrivate == true {
+        if wasUnlocked || storageWasPrivate || activeSite?.isEffectivelyPrivate == true {
             activeSite = nil
         }
-        reloadConfig()
-        NotificationCenter.default.post(name: .marcoSiteDidChange, object: self)
+        cmsClient.clearDetailCaches()
+        PosterImageLoader.shared.purgePrivateMemoryCache()
+        StylizedTitleLogoService.shared.purgePrivateMemoryCache()
+        guard wasUnlocked || storageWasPrivate else {
+            return
+        }
+        reloadConfig(postNotification: false)
+        applyStoredTheme(animated: true)
+        _ = syncAllNetdiskCredentials()
         NotificationCenter.default.post(name: .marcoPrivacyDidChange, object: self)
+        NotificationCenter.default.post(name: .marcoSiteDidChange, object: self)
+        NotificationCenter.default.post(
+            name: .marcoStateDidChange,
+            object: self,
+            userInfo: ["netdiskCountRefreshed": true]
+        )
+        NotificationCenter.default.post(name: .marcoThemeDidChange, object: self)
+    }
+
+    // MARK: - Privacy Space One-Click Import Outer Settings
+
+    @MainActor
+    @discardableResult
+    public func importOuterSettingsIntoPrivacySpace(
+        scope: PrivacyOuterImportScope
+    ) throws -> PrivacyOuterImportResult {
+        let result = try storage.importOuterSettingsIntoPrivacySpace(scope: scope)
+        applyStoredTheme(animated: true)
+        reloadConfig(postNotification: false)
+        _ = syncAllNetdiskCredentials()
+        NotificationCenter.default.post(
+            name: .marcoStateDidChange,
+            object: self,
+            userInfo: ["netdiskCountRefreshed": true]
+        )
+        NotificationCenter.default.post(name: .marcoSiteDidChange, object: self)
+        NotificationCenter.default.post(name: .marcoThemeDidChange, object: self)
+        return result
+    }
+
+    @MainActor
+    public func presentImportOuterSettingsSheet(
+        from presenter: UIViewController,
+        sourceView: UIView? = nil,
+        onCompleted: ((PrivacyOuterImportResult) -> Void)? = nil
+    ) {
+        let host = MarcoModalPresenter.topPresenter(from: presenter)
+        let sheet = UIAlertController(
+            title: "一键读取外部空间设置",
+            message: "将外部正常空间的配置深拷贝到隐私空间，读取后在隐私空间内的任何修改均保持独立，绝不影响外部空间。",
+            preferredStyle: .actionSheet
+        )
+        if let popover = sheet.popoverPresentationController {
+            let anchor: UIView? = sourceView ?? presenter.viewIfLoaded ?? host.view
+            popover.sourceView = anchor
+            popover.sourceRect = anchor?.bounds ?? CGRect(x: host.view.bounds.midX, y: host.view.bounds.midY, width: 1, height: 1)
+            popover.permittedArrowDirections = [.up, .down]
+        }
+
+        let executeScope: (PrivacyOuterImportScope) -> Void = { [weak self, weak presenter] scope in
+            guard let self = self else { return }
+            do {
+                let result = try self.importOuterSettingsIntoPrivacySpace(scope: scope)
+                MarcoHaptics.success()
+                onCompleted?(result)
+                guard let currentPresenter = presenter else { return }
+                let doneTitle = scope == .resetPrivacyDefaults ? "已恢复隐私空间默认设置" : "已读取外部空间设置"
+                let doneMessage = self.formatOuterImportConfirmationMessage(for: result)
+                let confirm = UIAlertController(title: doneTitle, message: doneMessage, preferredStyle: .alert)
+                confirm.addAction(UIAlertAction(title: "好的", style: .default))
+                MarcoModalPresenter.topPresenter(from: currentPresenter).present(confirm, animated: true)
+            } catch {
+                MarcoHaptics.error()
+                guard let currentPresenter = presenter else { return }
+                let errAlert = UIAlertController(
+                    title: "读取外部设置失败",
+                    message: error.localizedDescription,
+                    preferredStyle: .alert
+                )
+                errAlert.addAction(UIAlertAction(title: "好的", style: .default))
+                MarcoModalPresenter.topPresenter(from: currentPresenter).present(errAlert, animated: true)
+            }
+        }
+
+        sheet.addAction(UIAlertAction(
+            title: "一键读取全部外部设置（推荐 · 不含外部片源）",
+            style: .default
+        ) { _ in
+            executeScope(.allSettingsOnly)
+        })
+        sheet.addAction(UIAlertAction(
+            title: "读取全部外部设置 + 克隆外部片源与媒体库副本",
+            style: .default
+        ) { _ in
+            executeScope(.allSettingsAndCloneSources)
+        })
+        sheet.addAction(UIAlertAction(
+            title: "仅读取外部「外观与首页板块」设置",
+            style: .default
+        ) { _ in
+            executeScope(.appearanceAndHomeOnly)
+        })
+        sheet.addAction(UIAlertAction(
+            title: "仅读取外部「播放、弹幕与网盘授权」设置",
+            style: .default
+        ) { _ in
+            executeScope(.playbackDanmuAndNetdiskOnly)
+        })
+        sheet.addAction(UIAlertAction(
+            title: "恢复隐私空间默认设置",
+            style: .destructive
+        ) { _ in
+            executeScope(.resetPrivacyDefaults)
+        })
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+
+        host.present(sheet, animated: true)
+    }
+
+    private func formatOuterImportConfirmationMessage(for result: PrivacyOuterImportResult) -> String {
+        if result.scope == .resetPrivacyDefaults {
+            return "已恢复隐私空间默认的外观、首页、播放、弹幕与独立网盘设置，外部正常空间不受任何影响。"
+        }
+        var details: [String] = []
+        if result.copiedNetdiskCount > 0 {
+            details.append("网盘授权 \(result.copiedNetdiskCount) 个")
+        }
+        if result.copiedTmdbKey {
+            details.append("TMDB 密钥")
+        }
+        if result.clonedSubscriptionCount > 0 {
+            details.append("克隆片源订阅 \(result.clonedSubscriptionCount) 条")
+        }
+        if result.clonedLiveCount > 0 {
+            details.append("克隆直播源 \(result.clonedLiveCount) 条")
+        }
+        if result.clonedMediaLibraryCount > 0 {
+            details.append("克隆媒体库 \(result.clonedMediaLibraryCount) 个")
+        }
+        let base = "已读取外部空间设置，后续在隐私空间内的修改仍完全独立。"
+        if details.isEmpty {
+            return base
+        }
+        return "\(base)\n本次同步：\(details.joined(separator: " · "))"
     }
 
     // MARK: - AI Lab Passcode Management
@@ -1741,7 +1899,7 @@ public final class AppStateStore {
         onReturnToMiniDetail: ((MarcoSharedPlaybackSession) -> Void)? = nil
     ) {
         let effectiveDemo = demoPreviewMode ?? isSimulatorDemoMode
-        let isPriv = site.isEffectivelyPrivate || isPrivacySpaceUnlocked && site.isPrivate
+        let isPriv = site.isEffectivelyPrivate || isPrivacySpaceUnlocked
         let safeLines = lines.isEmpty ? video.lines : lines
         let safeLineIdx = min(max(0, initialLineIndex), max(0, safeLines.count - 1))
         let safeEpIdx: Int = {

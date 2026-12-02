@@ -4,8 +4,39 @@
 import MarcoIOSCore
 import UIKit
 
-/// Thread-safe, non-isolated store for pre-decoded ClearLogo `UIImage` instances (public & privacy-isolated)
-/// and off-main-thread PNG decoding + optical luminance sampling.
+/// Optical color and luminance distribution metrics sampled across opaque pixels (`alpha >= 0.25`)
+/// of a decoded transparent ClearLogo.
+public struct LogoColorMetrics: Equatable, Sendable {
+    public let averageLuminance: CGFloat
+    public let p90Luminance: CGFloat
+    public let averageChroma: CGFloat
+
+    public init(
+        averageLuminance: CGFloat,
+        p90Luminance: CGFloat,
+        averageChroma: CGFloat
+    ) {
+        self.averageLuminance = averageLuminance
+        self.p90Luminance = p90Luminance
+        self.averageChroma = averageChroma
+    }
+}
+
+/// Dark-field optical treatment selected from `LogoColorMetrics` so dark monochrome and deep-colored
+/// ClearLogos remain legible over dark cinema backdrops while preserving original artwork in Light Mode.
+public enum LogoDarkBackdropTreatment: Equatable, Sendable {
+    /// Dark monochrome ink (`p90Luminance < 0.30 && averageChroma < 0.16`): render warm ivory white
+    /// (`#FAFBFD`) inverted artwork preserving exact anti-aliased alpha + deep crisp black drop shadow.
+    case monochromeDarkInvert
+    /// Deep colored logo (`averageLuminance < 0.28 && averageChroma >= 0.16`): render hue-preserving
+    /// gamma-lifted artwork (`pow(c, 0.56)`) + dual-layer soft white edge optical glow.
+    case darkColorBoostAndGlow
+    /// Standard luminous or midtone logo: render original artwork with standard cinema drop shadow.
+    case standard
+}
+
+/// Thread-safe, non-isolated store for pre-decoded ClearLogo payloads (original + dark-backdrop
+/// optical variant + color metrics, public & privacy-isolated) computed 100% off the main thread.
 private final class CinemaDecodedLogoCacheStore: @unchecked Sendable {
     struct DecodedLogoKeys: Sendable {
         let normalizedTitle: String
@@ -16,31 +47,38 @@ private final class CinemaDecodedLogoCacheStore: @unchecked Sendable {
         let yearlessTitleKey: String
     }
 
+    final class DecodedLogoPayload: @unchecked Sendable {
+        let originalImage: UIImage
+        let darkBackdropImage: UIImage
+        let metrics: LogoColorMetrics
+        let treatment: LogoDarkBackdropTreatment
+
+        init(
+            originalImage: UIImage,
+            darkBackdropImage: UIImage,
+            metrics: LogoColorMetrics,
+            treatment: LogoDarkBackdropTreatment
+        ) {
+            self.originalImage = originalImage
+            self.darkBackdropImage = darkBackdropImage
+            self.metrics = metrics
+            self.treatment = treatment
+        }
+    }
+
     static let shared = CinemaDecodedLogoCacheStore()
 
-    private let publicDecodedLogoCache: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>()
+    private let publicDecodedLogoCache: NSCache<NSString, DecodedLogoPayload> = {
+        let cache = NSCache<NSString, DecodedLogoPayload>()
         cache.countLimit = 64
-        cache.totalCostLimit = 24 * 1024 * 1024
+        cache.totalCostLimit = 32 * 1024 * 1024
         return cache
     }()
 
-    private let privateDecodedLogoCache: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>()
+    private let privateDecodedLogoCache: NSCache<NSString, DecodedLogoPayload> = {
+        let cache = NSCache<NSString, DecodedLogoPayload>()
         cache.countLimit = 32
-        cache.totalCostLimit = 12 * 1024 * 1024
-        return cache
-    }()
-
-    private let publicLogoLuminanceCache: NSCache<NSString, NSNumber> = {
-        let cache = NSCache<NSString, NSNumber>()
-        cache.countLimit = 64
-        return cache
-    }()
-
-    private let privateLogoLuminanceCache: NSCache<NSString, NSNumber> = {
-        let cache = NSCache<NSString, NSNumber>()
-        cache.countLimit = 32
+        cache.totalCostLimit = 16 * 1024 * 1024
         return cache
     }()
 
@@ -50,14 +88,11 @@ private final class CinemaDecodedLogoCacheStore: @unchecked Sendable {
 
     func purgePrivate() {
         privateDecodedLogoCache.removeAllObjects()
-        privateLogoLuminanceCache.removeAllObjects()
     }
 
     func clearAll() {
         publicDecodedLogoCache.removeAllObjects()
         privateDecodedLogoCache.removeAllObjects()
-        publicLogoLuminanceCache.removeAllObjects()
-        privateLogoLuminanceCache.removeAllObjects()
     }
 
     func extractFourDigitYear(_ raw: String) -> String {
@@ -104,7 +139,7 @@ private final class CinemaDecodedLogoCacheStore: @unchecked Sendable {
         )
     }
 
-    func cachedDecodedLogo(for keys: DecodedLogoKeys, isPrivate: Bool) -> UIImage? {
+    func cachedDecodedPayload(for keys: DecodedLogoKeys, isPrivate: Bool) -> DecodedLogoPayload? {
         guard !keys.primaryKey.isEmpty else { return nil }
         let cache = isPrivate ? privateDecodedLogoCache : publicDecodedLogoCache
         if let exact = cache.object(forKey: keys.primaryKey as NSString) {
@@ -125,30 +160,17 @@ private final class CinemaDecodedLogoCacheStore: @unchecked Sendable {
         return nil
     }
 
-    func cachedLogoLuminance(for keys: DecodedLogoKeys, isPrivate: Bool) -> CGFloat? {
-        guard !keys.primaryKey.isEmpty else { return nil }
-        let cache = isPrivate ? privateLogoLuminanceCache : publicLogoLuminanceCache
-        if let num = cache.object(forKey: keys.primaryKey as NSString) {
-            return CGFloat(num.doubleValue)
-        }
-        if keys.directLogoUrl.isEmpty, !keys.yearlessTitleKey.isEmpty,
-           let num = cache.object(forKey: keys.yearlessTitleKey as NSString)
-        {
-            return CGFloat(num.doubleValue)
-        }
-        return nil
-    }
-
-    func storeDecodedLogo(
-        _ image: UIImage,
-        luminance: CGFloat,
+    func storeDecodedPayload(
+        _ payload: DecodedLogoPayload,
         for keys: DecodedLogoKeys,
         isPrivate: Bool
     ) {
         let cache = isPrivate ? privateDecodedLogoCache : publicDecodedLogoCache
-        let lumCache = isPrivate ? privateLogoLuminanceCache : publicLogoLuminanceCache
-        let cost = imageMemoryCost(image)
-        let lumNum = NSNumber(value: Double(luminance))
+        let baseCost = imageMemoryCost(payload.originalImage)
+        let extraCost = (payload.darkBackdropImage === payload.originalImage)
+            ? 0
+            : imageMemoryCost(payload.darkBackdropImage)
+        let totalCost = baseCost + extraCost
 
         var allKeys: [String] = []
         if !keys.primaryKey.isEmpty { allKeys.append(keys.primaryKey) }
@@ -158,8 +180,7 @@ private final class CinemaDecodedLogoCacheStore: @unchecked Sendable {
         }
         var seen = Set<String>()
         for key in allKeys where seen.insert(key).inserted {
-            cache.setObject(image, forKey: key as NSString, cost: cost)
-            lumCache.setObject(lumNum, forKey: key as NSString)
+            cache.setObject(payload, forKey: key as NSString, cost: totalCost)
         }
     }
 
@@ -172,14 +193,79 @@ private final class CinemaDecodedLogoCacheStore: @unchecked Sendable {
     ) async {
         let keys = makeDecodedLogoKeys(for: video, override: override)
         guard !keys.primaryKey.isEmpty else { return }
-        if cachedDecodedLogo(for: keys, isPrivate: isPrivate) != nil {
+        if cachedDecodedPayload(for: keys, isPrivate: isPrivate) != nil {
             return
         }
-        guard let decoded = await decodeAndPrepareLogoImage(from: resolved.imageData, scale: scale) else {
+        guard let payload = await decodeAndPreparePayload(from: resolved.imageData, scale: scale) else {
             return
         }
-        let luminance = computeAverageOpaqueLuminance(of: decoded)
-        storeDecodedLogo(decoded, luminance: luminance, for: keys, isPrivate: isPrivate)
+        storeDecodedPayload(payload, for: keys, isPrivate: isPrivate)
+    }
+
+    func decodeAndPreparePayload(from data: Data, scale: CGFloat) async -> DecodedLogoPayload? {
+        guard let original = await decodeAndPrepareLogoImage(from: data, scale: scale) else {
+            return nil
+        }
+        let metrics: LogoColorMetrics
+        if let cgImage = original.cgImage {
+            metrics = CinemaDepthTitleView.analyzeLogoColorMetrics(cgImage: cgImage)
+        } else {
+            metrics = LogoColorMetrics(averageLuminance: 0.5, p90Luminance: 0.5, averageChroma: 0.0)
+        }
+        let treatment = CinemaDepthTitleView.classifyDarkBackdropTreatment(metrics: metrics)
+        let darkImage = await buildPreparedDarkBackdropImage(from: original, treatment: treatment)
+        return DecodedLogoPayload(
+            originalImage: original,
+            darkBackdropImage: darkImage,
+            metrics: metrics,
+            treatment: treatment
+        )
+    }
+
+    func makePayloadSync(from image: UIImage) -> DecodedLogoPayload {
+        let metrics: LogoColorMetrics
+        if let cgImage = image.cgImage {
+            metrics = CinemaDepthTitleView.analyzeLogoColorMetrics(cgImage: cgImage)
+        } else {
+            metrics = LogoColorMetrics(averageLuminance: 0.5, p90Luminance: 0.5, averageChroma: 0.0)
+        }
+        let treatment = CinemaDepthTitleView.classifyDarkBackdropTreatment(metrics: metrics)
+        let darkImage: UIImage
+        switch treatment {
+        case .monochromeDarkInvert:
+            darkImage = CinemaDepthTitleView.makeWarmWhiteInvertedImage(from: image) ?? image
+        case .darkColorBoostAndGlow:
+            darkImage = CinemaDepthTitleView.makeDarkGammaLiftedImage(from: image) ?? image
+        case .standard:
+            darkImage = image
+        }
+        return DecodedLogoPayload(
+            originalImage: image,
+            darkBackdropImage: darkImage,
+            metrics: metrics,
+            treatment: treatment
+        )
+    }
+
+    private func buildPreparedDarkBackdropImage(
+        from original: UIImage,
+        treatment: LogoDarkBackdropTreatment
+    ) async -> UIImage {
+        let processed: UIImage?
+        switch treatment {
+        case .monochromeDarkInvert:
+            processed = CinemaDepthTitleView.makeWarmWhiteInvertedImage(from: original)
+        case .darkColorBoostAndGlow:
+            processed = CinemaDepthTitleView.makeDarkGammaLiftedImage(from: original)
+        case .standard:
+            return original
+        }
+        guard let processed = processed else { return original }
+        if #available(iOS 15.0, *) {
+            return await processed.byPreparingForDisplay() ?? processed
+        } else {
+            return predecodeImageIOS14(processed)
+        }
     }
 
     func decodeAndPrepareLogoImage(from data: Data, scale: CGFloat) async -> UIImage? {
@@ -221,42 +307,6 @@ private final class CinemaDecodedLogoCacheStore: @unchecked Sendable {
         return UIImage(cgImage: drawn, scale: image.scale, orientation: image.imageOrientation)
     }
 
-    /// Samples average ITU-R BT.709 luminance across opaque pixels (`alpha >= 0.25`) on a compact 32x32 bitmap.
-    func computeAverageOpaqueLuminance(of image: UIImage) -> CGFloat {
-        guard let cgImage = image.cgImage else { return 0.5 }
-        let dim = 32
-        let bytesPerRow = dim * 4
-        var pixels = [UInt8](repeating: 0, count: dim * dim * 4)
-        guard let ctx = CGContext(
-            data: &pixels,
-            width: dim,
-            height: dim,
-            bitsPerComponent: 8,
-            bytesPerRow: bytesPerRow,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        ) else {
-            return 0.5
-        }
-        ctx.interpolationQuality = .low
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: dim, height: dim))
-
-        var weightedLuminance: CGFloat = 0
-        var totalAlpha: CGFloat = 0
-        for idx in stride(from: 0, to: pixels.count, by: 4) {
-            let a = CGFloat(pixels[idx + 3]) / 255.0
-            guard a >= 0.25 else { continue }
-            let r = min(CGFloat(pixels[idx]) / (255.0 * a), 1.0)
-            let g = min(CGFloat(pixels[idx + 1]) / (255.0 * a), 1.0)
-            let b = min(CGFloat(pixels[idx + 2]) / (255.0 * a), 1.0)
-            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
-            weightedLuminance += lum * a
-            totalAlpha += a
-        }
-        guard totalAlpha > 0.001 else { return 0.5 }
-        return weightedLuminance / totalAlpha
-    }
-
     private func imageMemoryCost(_ image: UIImage) -> Int {
         if let cg = image.cgImage {
             return cg.bytesPerRow * cg.height
@@ -267,11 +317,12 @@ private final class CinemaDecodedLogoCacheStore: @unchecked Sendable {
 
 /// Renders a crisp, single-layer floating cinema title above Hero and Detail artwork:
 /// - **Clearlogo**: Validated official transparent PNG clearlogo resolved via `StylizedTitleLogoService.shared`,
-///   cross-dissolving smoothly in `0.22s`.
+///   cross-dissolving smoothly in `0.22s`, with automatic dark-field optical adaptation (warm ivory white
+///   inversion for dark monochrome ink; hue-preserving gamma lift + dual-layer white glow for deep colored logos).
 /// - **Fallback**: Crisp single-layer pure white bold display typography (`28–32pt`, scaling smoothly for long titles)
-///   with zero duplicated/ghosted midground layers.
-/// - **Optical Depth**: Single soft optical drop shadow (`shadowRadius = 12`, `shadowOpacity = 0.52`, `shadowOffset = (0, 4)`)
-///   paired with subtle scroll/swipe parallax (poster at `0.86x`, title foreground at `1.0x`).
+///   with zero duplicated layers.
+/// - **Optical Depth**: Single soft optical drop shadow paired with subtle scroll/swipe parallax
+///   (poster at `0.86x`, title foreground at `1.0x`).
 public final class CinemaDepthTitleView: UIView {
     public enum TypographyArchetype: Equatable {
         case serifDrama
@@ -287,6 +338,235 @@ public final class CinemaDepthTitleView: UIView {
         "科幻", "动作", "犯罪", "悬疑", "惊悚", "冒险", "奇幻", "机甲",
         "赛博", "动画", "谍战", "灾难", "枪战",
     ]
+
+    // MARK: - Optical Color Sampling & Dark-Field Pixel Processing (Pure, Non-Isolated)
+
+    /// Samples opaque pixels (`alpha >= 0.25`) on a 48×48 RGBA buffer to measure alpha-weighted
+    /// BT.709 `averageLuminance`, 90th-percentile `p90Luminance`, and alpha-weighted `averageChroma`.
+    public nonisolated static func analyzeLogoColorMetrics(cgImage: CGImage) -> LogoColorMetrics {
+        let dim = 48
+        let bytesPerRow = dim * 4
+        var pixels = [UInt8](repeating: 0, count: dim * dim * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+
+        let rendered: Bool = pixels.withUnsafeMutableBytes { rawBuffer -> Bool in
+            guard let baseAddress = rawBuffer.baseAddress,
+                  let ctx = CGContext(
+                      data: baseAddress,
+                      width: dim,
+                      height: dim,
+                      bitsPerComponent: 8,
+                      bytesPerRow: bytesPerRow,
+                      space: colorSpace,
+                      bitmapInfo: bitmapInfo
+                  )
+            else {
+                return false
+            }
+            ctx.setBlendMode(.copy)
+            ctx.interpolationQuality = .medium
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: dim, height: dim))
+            return true
+        }
+
+        guard rendered else {
+            return LogoColorMetrics(averageLuminance: 0.5, p90Luminance: 0.5, averageChroma: 0.0)
+        }
+
+        var luminances: [CGFloat] = []
+        luminances.reserveCapacity(dim * dim / 2)
+        var weightedLuminance: CGFloat = 0
+        var weightedChroma: CGFloat = 0
+        var totalAlpha: CGFloat = 0
+
+        for idx in stride(from: 0, to: pixels.count, by: 4) {
+            let a = CGFloat(pixels[idx + 3]) / 255.0
+            guard a >= 0.25 else { continue }
+            let r = min(max(CGFloat(pixels[idx]) / (255.0 * a), 0.0), 1.0)
+            let g = min(max(CGFloat(pixels[idx + 1]) / (255.0 * a), 0.0), 1.0)
+            let b = min(max(CGFloat(pixels[idx + 2]) / (255.0 * a), 0.0), 1.0)
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            let chroma = max(r, max(g, b)) - min(r, min(g, b))
+            luminances.append(luma)
+            weightedLuminance += luma * a
+            weightedChroma += chroma * a
+            totalAlpha += a
+        }
+
+        guard !luminances.isEmpty, totalAlpha > 0.001 else {
+            return LogoColorMetrics(averageLuminance: 0.5, p90Luminance: 0.5, averageChroma: 0.0)
+        }
+
+        luminances.sort()
+        let p90Idx = min(luminances.count - 1, max(0, Int(Double(luminances.count - 1) * 0.90)))
+        return LogoColorMetrics(
+            averageLuminance: weightedLuminance / totalAlpha,
+            p90Luminance: luminances[p90Idx],
+            averageChroma: weightedChroma / totalAlpha
+        )
+    }
+
+    /// Classifies dark-backdrop optical treatment from sampled `LogoColorMetrics`:
+    /// - `.monochromeDarkInvert` when `p90Luminance < 0.30 && averageChroma < 0.16`
+    /// - `.darkColorBoostAndGlow` when `averageLuminance < 0.28 && averageChroma >= 0.16`
+    /// - `.standard` otherwise
+    public nonisolated static func classifyDarkBackdropTreatment(
+        metrics: LogoColorMetrics
+    ) -> LogoDarkBackdropTreatment {
+        if metrics.p90Luminance < 0.30 && metrics.averageChroma < 0.16 {
+            return .monochromeDarkInvert
+        }
+        if metrics.averageLuminance < 0.28 && metrics.averageChroma >= 0.16 {
+            return .darkColorBoostAndGlow
+        }
+        return .standard
+    }
+
+    /// Generates a warm ivory white (`#FAFBFD`, `R=250, G=251, B=253`) inverted transparent `UIImage`
+    /// while preserving the source image's exact anti-aliased alpha channel pixel-for-pixel.
+    public nonisolated static func makeWarmWhiteInvertedImage(from image: UIImage) -> UIImage? {
+        guard let cgImage = image.cgImage else { return nil }
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0 else { return nil }
+
+        let bytesPerRow = width * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+
+        let rendered: Bool = pixels.withUnsafeMutableBytes { rawBuffer -> Bool in
+            guard let baseAddress = rawBuffer.baseAddress,
+                  let ctx = CGContext(
+                      data: baseAddress,
+                      width: width,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bytesPerRow: bytesPerRow,
+                      space: colorSpace,
+                      bitmapInfo: bitmapInfo
+                  )
+            else {
+                return false
+            }
+            ctx.setBlendMode(.copy)
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard rendered else { return nil }
+
+        for idx in stride(from: 0, to: pixels.count, by: 4) {
+            let alphaByte = pixels[idx + 3]
+            if alphaByte == 0 {
+                pixels[idx] = 0
+                pixels[idx + 1] = 0
+                pixels[idx + 2] = 0
+            } else {
+                let a = Double(alphaByte) / 255.0
+                pixels[idx] = UInt8(min(255, max(0, Int((250.0 * a).rounded()))))
+                pixels[idx + 1] = UInt8(min(255, max(0, Int((251.0 * a).rounded()))))
+                pixels[idx + 2] = UInt8(min(255, max(0, Int((253.0 * a).rounded()))))
+                pixels[idx + 3] = alphaByte
+            }
+        }
+
+        let outData = Data(pixels)
+        guard let provider = CGDataProvider(data: outData as CFData),
+              let outCg = CGImage(
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bitsPerPixel: 32,
+                  bytesPerRow: bytesPerRow,
+                  space: colorSpace,
+                  bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
+                  provider: provider,
+                  decode: nil,
+                  shouldInterpolate: true,
+                  intent: .defaultIntent
+              )
+        else {
+            return nil
+        }
+        return UIImage(cgImage: outCg, scale: image.scale, orientation: image.imageOrientation)
+    }
+
+    /// Generates a hue-preserving dark-gamma lifted `UIImage` (`pow(c, 0.56)` in sRGB per-channel)
+    /// while preserving the source image's exact anti-aliased alpha channel pixel-for-pixel.
+    public nonisolated static func makeDarkGammaLiftedImage(from image: UIImage) -> UIImage? {
+        guard let cgImage = image.cgImage else { return nil }
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0 else { return nil }
+
+        let bytesPerRow = width * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+
+        let rendered: Bool = pixels.withUnsafeMutableBytes { rawBuffer -> Bool in
+            guard let baseAddress = rawBuffer.baseAddress,
+                  let ctx = CGContext(
+                      data: baseAddress,
+                      width: width,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bytesPerRow: bytesPerRow,
+                      space: colorSpace,
+                      bitmapInfo: bitmapInfo
+                  )
+            else {
+                return false
+            }
+            ctx.setBlendMode(.copy)
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard rendered else { return nil }
+
+        let gammaExponent = 0.56
+        for idx in stride(from: 0, to: pixels.count, by: 4) {
+            let alphaByte = pixels[idx + 3]
+            if alphaByte == 0 {
+                pixels[idx] = 0
+                pixels[idx + 1] = 0
+                pixels[idx + 2] = 0
+            } else {
+                let a = Double(alphaByte) / 255.0
+                let r = min(max(Double(pixels[idx]) / (255.0 * a), 0.0), 1.0)
+                let g = min(max(Double(pixels[idx + 1]) / (255.0 * a), 0.0), 1.0)
+                let b = min(max(Double(pixels[idx + 2]) / (255.0 * a), 0.0), 1.0)
+                let liftedR = pow(r, gammaExponent)
+                let liftedG = pow(g, gammaExponent)
+                let liftedB = pow(b, gammaExponent)
+                pixels[idx] = UInt8(min(255, max(0, Int((liftedR * 255.0 * a).rounded()))))
+                pixels[idx + 1] = UInt8(min(255, max(0, Int((liftedG * 255.0 * a).rounded()))))
+                pixels[idx + 2] = UInt8(min(255, max(0, Int((liftedB * 255.0 * a).rounded()))))
+                pixels[idx + 3] = alphaByte
+            }
+        }
+
+        let outData = Data(pixels)
+        guard let provider = CGDataProvider(data: outData as CFData),
+              let outCg = CGImage(
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bitsPerPixel: 32,
+                  bytesPerRow: bytesPerRow,
+                  space: colorSpace,
+                  bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
+                  provider: provider,
+                  decode: nil,
+                  shouldInterpolate: true,
+                  intent: .defaultIntent
+              )
+        else {
+            return nil
+        }
+        return UIImage(cgImage: outCg, scale: image.scale, orientation: image.imageOrientation)
+    }
 
     // MARK: - Pre-Decoded UIImage Memory Cache API (Non-Isolated, Thread-Safe)
 
@@ -388,7 +668,10 @@ public final class CinemaDepthTitleView: UIView {
     private var activeNormalizedTitleKey: String = ""
     private var activeDirectLogoUrl: String = ""
     private var activeIsPrivate: Bool = false
-    private var currentLogoAverageLuminance: CGFloat?
+    private var originalLogoImage: UIImage?
+    private var darkBackdropLogoImage: UIImage?
+    private var currentLogoMetrics: LogoColorMetrics?
+    private var currentLogoTreatment: LogoDarkBackdropTreatment = .standard
 
     private var resolveTask: Task<Void, Never>?
     private var activeRequestToken: UInt64 = 0
@@ -495,7 +778,8 @@ public final class CinemaDepthTitleView: UIView {
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if adaptsToInterfaceStyle,
-           previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle
+           (previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle
+               || traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection))
         {
             refreshThemeContrastAppearance()
         }
@@ -646,9 +930,8 @@ public final class CinemaDepthTitleView: UIView {
         let renderWidth = bounds.width > 40 ? min(bounds.width, configuredMaxWidth) : configuredMaxWidth
 
         // 0ms fast-path synchronous hit from pre-decoded UIImage NSCache (ZERO main-thread PNG decode!)
-        if let decodedHit = cacheStore.cachedDecodedLogo(for: keys, isPrivate: isPrivate) {
-            let cachedLum = cacheStore.cachedLogoLuminance(for: keys, isPrivate: isPrivate)
-            applyClearLogoImage(decodedHit, averageLuminance: cachedLum, animated: false)
+        if let decodedHit = cacheStore.cachedDecodedPayload(for: keys, isPrivate: isPrivate) {
+            applyClearLogoPayload(decodedHit, animated: false)
             return
         }
 
@@ -656,7 +939,10 @@ public final class CinemaDepthTitleView: UIView {
         logoImageView.layer.removeAllAnimations()
         titleLabel.layer.removeAllAnimations()
         isShowingClearLogo = false
-        currentLogoAverageLuminance = nil
+        originalLogoImage = nil
+        darkBackdropLogoImage = nil
+        currentLogoMetrics = nil
+        currentLogoTreatment = .standard
         logoImageView.image = nil
         logoImageView.isHidden = true
         logoImageView.alpha = 0.0
@@ -671,7 +957,7 @@ public final class CinemaDepthTitleView: UIView {
             isPrivate: isPrivate
         )
 
-        // Asynchronous resolution + off-main-thread PNG decode & display preparation with strict token hygiene
+        // Asynchronous resolution + off-main-thread PNG decode, color sampling & dark-field processing
         resolveTask = Task.detached(priority: .userInitiated) { [weak self] in
             let resolved: StylizedLogoResolved?
             let wasAlreadyInRawCache: Bool
@@ -697,8 +983,8 @@ public final class CinemaDepthTitleView: UIView {
                 return
             }
 
-            let decoded = await cacheStore.decodeAndPrepareLogoImage(from: resolved.imageData, scale: displayScale)
-            guard !Task.isCancelled, let clearLogo = decoded else {
+            let payload = await cacheStore.decodeAndPreparePayload(from: resolved.imageData, scale: displayScale)
+            guard !Task.isCancelled, let decodedPayload = payload else {
                 await MainActor.run { [weak self] in
                     guard let self = self, self.activeRequestToken == expectedToken else { return }
                     self.resolveTask = nil
@@ -706,8 +992,7 @@ public final class CinemaDepthTitleView: UIView {
                 return
             }
 
-            let luminance = cacheStore.computeAverageOpaqueLuminance(of: clearLogo)
-            cacheStore.storeDecodedLogo(clearLogo, luminance: luminance, for: keys, isPrivate: isPrivate)
+            cacheStore.storeDecodedPayload(decodedPayload, for: keys, isPrivate: isPrivate)
 
             await MainActor.run { [weak self] in
                 guard let self = self,
@@ -717,9 +1002,8 @@ public final class CinemaDepthTitleView: UIView {
                     return
                 }
                 self.resolveTask = nil
-                self.applyClearLogoImage(
-                    clearLogo,
-                    averageLuminance: luminance,
+                self.applyClearLogoPayload(
+                    decodedPayload,
                     animated: !wasAlreadyInRawCache
                 )
             }
@@ -734,6 +1018,53 @@ public final class CinemaDepthTitleView: UIView {
 
     public var currentShadowRadiusForTesting: CGFloat {
         foregroundContainer.layer.shadowRadius
+    }
+
+    public var currentLogoMetricsForTesting: LogoColorMetrics? {
+        currentLogoMetrics
+    }
+
+    public var currentLogoTreatmentForTesting: LogoDarkBackdropTreatment {
+        currentLogoTreatment
+    }
+
+    public var displayedLogoImageForTesting: UIImage? {
+        logoImageView.image
+    }
+
+    public var originalLogoImageForTesting: UIImage? {
+        originalLogoImage
+    }
+
+    public var darkBackdropLogoImageForTesting: UIImage? {
+        darkBackdropLogoImage
+    }
+
+    public var foregroundShadowColorForTesting: CGColor? {
+        foregroundContainer.layer.shadowColor
+    }
+
+    public var foregroundShadowOpacityForTesting: Float {
+        foregroundContainer.layer.shadowOpacity
+    }
+
+    public var logoInnerHaloShadowColorForTesting: CGColor? {
+        logoImageView.layer.shadowColor
+    }
+
+    public var logoInnerHaloShadowOpacityForTesting: Float {
+        logoImageView.layer.shadowOpacity
+    }
+
+    public var logoInnerHaloShadowRadiusForTesting: CGFloat {
+        logoImageView.layer.shadowRadius
+    }
+
+    /// Synchronously applies a ClearLogo image through full color-metric classification and
+    /// dark/light optical calibration for deterministic unit & UI testing.
+    public func applyClearLogoForTesting(_ image: UIImage) {
+        let payload = CinemaDecodedLogoCacheStore.shared.makePayloadSync(from: image)
+        applyClearLogoPayload(payload, animated: false)
     }
 
     public func applyPlane2Motion(
@@ -921,15 +1252,20 @@ public final class CinemaDepthTitleView: UIView {
         activeNormalizedTitleKey = ""
         activeDirectLogoUrl = ""
         activeIsPrivate = false
-        currentLogoAverageLuminance = nil
+        originalLogoImage = nil
+        darkBackdropLogoImage = nil
+        currentLogoMetrics = nil
+        currentLogoTreatment = .standard
         currentDisplayTitle = ""
         isShowingClearLogo = false
         currentArchetype = .geometricSciFiAction
         lastMeasuredWidth = 0
         logoImageView.image = nil
         logoImageView.isHidden = true
+        logoImageView.layer.shadowColor = nil
         logoImageView.layer.shadowOpacity = 0
         logoImageView.layer.shadowRadius = 0
+        logoImageView.layer.shadowOffset = .zero
         titleLabel.attributedText = nil
         titleLabel.text = nil
         titleLabel.isHidden = false
@@ -940,29 +1276,74 @@ public final class CinemaDepthTitleView: UIView {
 
     // MARK: - Dual Light/Dark Optical Contrast Calibration
 
+    private struct InnerHaloSpec {
+        let color: CGColor
+        let radius: CGFloat
+        let opacity: Float
+    }
+
     private struct OpticalShadowSpec {
         let color: CGColor
         let radius: CGFloat
         let opacity: Float
         let offsetY: CGFloat
-        let useTightBrightHalo: Bool
+        let innerHalo: InnerHaloSpec?
+    }
+
+    private func activeDisplayedLogoImage() -> UIImage? {
+        if isLightModeAdapted {
+            return originalLogoImage
+        }
+        return darkBackdropLogoImage ?? originalLogoImage
     }
 
     private func baselineOpticalShadowSpec() -> OpticalShadowSpec {
         guard isLightModeAdapted else {
+            if isShowingClearLogo {
+                switch currentLogoTreatment {
+                case .monochromeDarkInvert:
+                    return OpticalShadowSpec(
+                        color: UIColor.black.cgColor,
+                        radius: 12.0,
+                        opacity: 0.62,
+                        offsetY: 4.0,
+                        innerHalo: nil
+                    )
+                case .darkColorBoostAndGlow:
+                    // Dual-layer soft white edge optical glow over dark cinema backdrop
+                    return OpticalShadowSpec(
+                        color: UIColor(white: 1.0, alpha: 1.0).cgColor,
+                        radius: 11.5,
+                        opacity: 0.55,
+                        offsetY: 0.0,
+                        innerHalo: InnerHaloSpec(
+                            color: UIColor(white: 1.0, alpha: 1.0).cgColor,
+                            radius: 2.4,
+                            opacity: 0.76
+                        )
+                    )
+                case .standard:
+                    break
+                }
+            }
             return OpticalShadowSpec(
                 color: UIColor.black.cgColor,
                 radius: 12.0,
                 opacity: 0.54,
                 offsetY: 4.0,
-                useTightBrightHalo: false
+                innerHalo: nil
             )
         }
 
         if isShowingClearLogo {
-            let lum = currentLogoAverageLuminance
-                ?? logoImageView.image.map { CinemaDecodedLogoCacheStore.shared.computeAverageOpaqueLuminance(of: $0) }
-                ?? 0.5
+            let lum: CGFloat
+            if let metrics = currentLogoMetrics {
+                lum = metrics.averageLuminance
+            } else if let cg = (originalLogoImage ?? logoImageView.image)?.cgImage {
+                lum = Self.analyzeLogoColorMetrics(cgImage: cg).averageLuminance
+            } else {
+                lum = 0.5
+            }
             if lum >= 0.72 {
                 // Bright/white transparent PNG ClearLogo over Light background: soft dark optical halo
                 return OpticalShadowSpec(
@@ -970,7 +1351,11 @@ public final class CinemaDepthTitleView: UIView {
                     radius: 8.5,
                     opacity: 0.88,
                     offsetY: 2.0,
-                    useTightBrightHalo: true
+                    innerHalo: InnerHaloSpec(
+                        color: UIColor.black.cgColor,
+                        radius: 2.2,
+                        opacity: 0.74
+                    )
                 )
             }
             return OpticalShadowSpec(
@@ -978,7 +1363,7 @@ public final class CinemaDepthTitleView: UIView {
                 radius: 7.0,
                 opacity: 0.68,
                 offsetY: 2.0,
-                useTightBrightHalo: false
+                innerHalo: nil
             )
         }
 
@@ -988,7 +1373,7 @@ public final class CinemaDepthTitleView: UIView {
             radius: 4.0,
             opacity: 0.14,
             offsetY: 1.5,
-            useTightBrightHalo: false
+            innerHalo: nil
         )
     }
 
@@ -1003,10 +1388,10 @@ public final class CinemaDepthTitleView: UIView {
             width: lastTiltShadowOffset.x,
             height: spec.offsetY + lastTiltShadowOffset.y
         )
-        if spec.useTightBrightHalo {
-            logoImageView.layer.shadowColor = UIColor.black.cgColor
-            logoImageView.layer.shadowRadius = 2.2
-            logoImageView.layer.shadowOpacity = 0.74
+        if let halo = spec.innerHalo {
+            logoImageView.layer.shadowColor = halo.color
+            logoImageView.layer.shadowRadius = halo.radius
+            logoImageView.layer.shadowOpacity = halo.opacity
             logoImageView.layer.shadowOffset = .zero
         } else {
             logoImageView.layer.shadowColor = nil
@@ -1019,6 +1404,9 @@ public final class CinemaDepthTitleView: UIView {
 
     private func refreshThemeContrastAppearance() {
         if isShowingClearLogo {
+            if let swappedImage = activeDisplayedLogoImage() {
+                logoImageView.image = swappedImage
+            }
             applyOpticalShadowForCurrentTheme()
         } else if !currentDisplayTitle.isEmpty {
             let effectiveWidth = bounds.width > 40 ? min(bounds.width, configuredMaxWidth) : configuredMaxWidth
@@ -1030,16 +1418,19 @@ public final class CinemaDepthTitleView: UIView {
 
     // MARK: - Clearlogo Application
 
-    private func applyClearLogoImage(
-        _ image: UIImage,
-        averageLuminance: CGFloat? = nil,
+    private func applyClearLogoPayload(
+        _ payload: CinemaDecodedLogoCacheStore.DecodedLogoPayload,
         animated: Bool
     ) {
         isShowingClearLogo = true
-        currentLogoAverageLuminance = averageLuminance
+        originalLogoImage = payload.originalImage
+        darkBackdropLogoImage = payload.darkBackdropImage
+        currentLogoMetrics = payload.metrics
+        currentLogoTreatment = payload.treatment
         applyOpticalShadowForCurrentTheme()
 
-        let aspect = max(image.size.width / max(image.size.height, 1.0), 0.5)
+        let displayedImage = activeDisplayedLogoImage() ?? payload.originalImage
+        let aspect = max(displayedImage.size.width / max(displayedImage.size.height, 1.0), 0.5)
         let targetWidth = min(bounds.width > 40 ? bounds.width : configuredMaxWidth, configuredMaxWidth)
         let naturalHeight = targetWidth / aspect
         let nextHeight = min(configuredMaxHeight, max(44.0, ceil(naturalHeight)))
@@ -1048,7 +1439,7 @@ public final class CinemaDepthTitleView: UIView {
         let commitImages = {
             self.logoImageView.layer.removeAllAnimations()
             self.titleLabel.layer.removeAllAnimations()
-            self.logoImageView.image = image
+            self.logoImageView.image = displayedImage
             self.logoImageView.isHidden = false
             self.logoImageView.alpha = 1.0
             self.titleLabel.isHidden = true
@@ -1060,7 +1451,7 @@ public final class CinemaDepthTitleView: UIView {
         if animated && !UIAccessibility.isReduceMotionEnabled {
             logoImageView.layer.removeAllAnimations()
             titleLabel.layer.removeAllAnimations()
-            logoImageView.image = image
+            logoImageView.image = displayedImage
             logoImageView.alpha = 0.0
             logoImageView.isHidden = false
             setNeedsLayout()

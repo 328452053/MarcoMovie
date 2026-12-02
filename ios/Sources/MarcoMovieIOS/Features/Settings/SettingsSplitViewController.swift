@@ -368,6 +368,7 @@ public final class SettingsSplitViewController: UIViewController,
     private var searchQuery: String = ""
     private var filteredSearchHits: [SettingsSearchEntry] = []
     private var needsStateRefreshWhenVisible = false
+    private var lastPrivacyBannerWidth: CGFloat = 0
 
     private func visibleGroupedSections() -> [(title: String, items: [SettingsCategory])] {
         let unlocked = store.isPrivacySpaceUnlocked
@@ -420,6 +421,7 @@ public final class SettingsSplitViewController: UIViewController,
             setContentScrollView(masterTableView, for: .all)
         }
         applyLayoutMode(for: traitCollection)
+        updatePrivacyHeaderBanner(force: true)
         observeStatusUpdates()
     }
 
@@ -433,6 +435,7 @@ public final class SettingsSplitViewController: UIViewController,
                 showDetailInPlace(for: selectedCategory)
             }
         }
+        updatePrivacyHeaderBanner(force: true)
         let shouldRebuildSearch = needsStateRefreshWhenVisible && isSearching
         needsStateRefreshWhenVisible = false
         if shouldRebuildSearch {
@@ -445,14 +448,20 @@ public final class SettingsSplitViewController: UIViewController,
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         applyLayoutMode(for: traitCollection)
-        guard isRegularSplitActive == true else { return }
-        let w = view.bounds.width
-        guard w > 0 else { return }
-        let targetMaster: CGFloat = (w >= 720 && w <= 860)
-            ? 260
-            : (w > 860 ? 280 : max(240, floor(w * 0.35)))
-        if masterWidthConstraint?.constant != targetMaster {
-            masterWidthConstraint?.constant = targetMaster
+        if isRegularSplitActive == true {
+            let w = view.bounds.width
+            if w > 0 {
+                let targetMaster: CGFloat = (w >= 720 && w <= 860)
+                    ? 260
+                    : (w > 860 ? 280 : max(240, floor(w * 0.35)))
+                if masterWidthConstraint?.constant != targetMaster {
+                    masterWidthConstraint?.constant = targetMaster
+                }
+            }
+        }
+        let tableW = masterTableView.bounds.width
+        if store.isPrivacySpaceUnlocked && !isSearching && tableW > 0 && abs(tableW - lastPrivacyBannerWidth) > 0.5 {
+            updatePrivacyHeaderBanner(force: false)
         }
     }
 
@@ -497,11 +506,6 @@ public final class SettingsSplitViewController: UIViewController,
             if selectedCategory == .privacy {
                 selectedCategory = .sources
             }
-            if isViewLoaded,
-               detailNavController.viewControllers.contains(where: { $0 is PrivacySpaceSettingsViewController })
-            {
-                showDetailInPlace(for: selectedCategory)
-            }
             if let nav = navigationController,
                let privacyIdx = nav.viewControllers.firstIndex(where: { $0 is PrivacySpaceSettingsViewController })
             {
@@ -510,11 +514,149 @@ public final class SettingsSplitViewController: UIViewController,
             }
         }
         guard isViewLoaded else { return }
+        if isRegularSplitActive == true {
+            let showingPrivacyVC = detailNavController.viewControllers.contains(where: { $0 is PrivacySpaceSettingsViewController })
+            let shouldRefreshDetail: Bool = {
+                if !unlocked && showingPrivacyVC { return true }
+                guard detailNavController.viewControllers.count <= 1 else { return false }
+                switch selectedCategory {
+                case .sources, .netdisk, .mediaLibrary, .playback, .danmu, .appearance, .privacy:
+                    return true
+                case .cloudSync, .aiLab, .about:
+                    return false
+                }
+            }()
+            if shouldRefreshDetail {
+                showDetailInPlace(for: selectedCategory)
+            }
+        }
+        updatePrivacyHeaderBanner(force: true)
         if isSearching {
             applySearchQuery(searchQuery, forceReload: true)
         } else {
             masterTableView.reloadData()
         }
+    }
+
+    @objc private func importOuterSettingsTapped(_ sender: UIButton) {
+        MarcoHaptics.selection()
+        store.presentImportOuterSettingsSheet(from: self, sourceView: sender) { [weak self] _ in
+            guard let self = self else { return }
+            self.masterTableView.reloadData()
+            if self.isRegularSplitActive == true, self.detailNavController.viewControllers.count <= 1 {
+                self.showDetailInPlace(for: self.selectedCategory)
+            }
+        }
+    }
+
+    private func updatePrivacyHeaderBanner(force: Bool) {
+        guard store.isPrivacySpaceUnlocked && !isSearching else {
+            if masterTableView.tableHeaderView != nil {
+                masterTableView.tableHeaderView = nil
+            }
+            lastPrivacyBannerWidth = 0
+            return
+        }
+        let targetWidth = max(masterTableView.bounds.width, isRegularSplitActive == true ? 260 : 320)
+        if !force && masterTableView.tableHeaderView != nil && abs(targetWidth - lastPrivacyBannerWidth) <= 0.5 {
+            return
+        }
+        lastPrivacyBannerWidth = targetWidth
+
+        let sideInset: CGFloat = (isRegularSplitActive == true) ? 12 : 16
+        let wrapper = UIView(frame: CGRect(x: 0, y: 0, width: targetWidth, height: 112))
+        wrapper.backgroundColor = .clear
+
+        let card = UIView()
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.backgroundColor = MarcoColors.ratingGold.withAlphaComponent(0.12)
+        card.applyContinuousCorners(MarcoRadii.card)
+        card.applyHairlineBorder(color: MarcoColors.ratingGold.withAlphaComponent(0.45))
+        wrapper.addSubview(card)
+
+        let iconView = UIImageView(image: MarcoSymbols.image(
+            "lock.shield.fill",
+            pointSize: 16,
+            weight: .semibold,
+            hierarchicalColor: MarcoColors.ratingGold
+        ))
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        iconView.setContentHuggingPriority(.required, for: .horizontal)
+
+        let titleLabel = UILabel()
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.text = "隐私空间独立配置模式"
+        titleLabel.font = MarcoTypography.cardTitle
+        titleLabel.textColor = MarcoColors.ratingGold
+        titleLabel.numberOfLines = 1
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.82
+
+        let subtitleLabel = UILabel()
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.text = "外观、首页、播放、弹幕、网盘与片源均与外部隔离，可一键深拷贝外部配置。"
+        subtitleLabel.font = MarcoTypography.caption
+        subtitleLabel.textColor = MarcoColors.secondaryText
+        subtitleLabel.numberOfLines = 0
+
+        let importBtn = UIButton(type: .system)
+        importBtn.translatesAutoresizingMaskIntoConstraints = false
+        importBtn.accessibilityIdentifier = "marco.privacy.import_outer_settings_button"
+        importBtn.setTitle(" 一键读取外部空间设置", for: .normal)
+        importBtn.setTitleColor(.black, for: .normal)
+        importBtn.tintColor = .black
+        importBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        importBtn.titleLabel?.numberOfLines = 1
+        importBtn.titleLabel?.adjustsFontSizeToFitWidth = true
+        importBtn.titleLabel?.minimumScaleFactor = 0.80
+        importBtn.setImage(
+            MarcoSymbols.image("square.and.arrow.down", pointSize: 13, weight: .semibold, hierarchicalColor: .black),
+            for: .normal
+        )
+        importBtn.backgroundColor = MarcoColors.ratingGold
+        importBtn.applyContinuousCorners(10)
+        importBtn.contentEdgeInsets = UIEdgeInsets(top: 7, left: 10, bottom: 7, right: 10)
+        importBtn.addTarget(self, action: #selector(importOuterSettingsTapped(_:)), for: .touchUpInside)
+
+        card.addSubview(iconView)
+        card.addSubview(titleLabel)
+        card.addSubview(subtitleLabel)
+        card.addSubview(importBtn)
+
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 8),
+            card.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: sideInset),
+            card.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -sideInset),
+            card.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor, constant: -2),
+
+            iconView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            iconView.topAnchor.constraint(equalTo: card.topAnchor, constant: 11),
+            iconView.widthAnchor.constraint(equalToConstant: 18),
+            iconView.heightAnchor.constraint(equalToConstant: 18),
+
+            titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
+            titleLabel.centerYAnchor.constraint(equalTo: iconView.centerYAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -12),
+
+            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
+            subtitleLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            subtitleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+
+            importBtn.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 10),
+            importBtn.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            importBtn.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            importBtn.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -11),
+            importBtn.heightAnchor.constraint(equalToConstant: 36),
+        ])
+
+        let fitted = wrapper.systemLayoutSizeFitting(
+            CGSize(width: targetWidth, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        )
+        wrapper.frame = CGRect(x: 0, y: 0, width: targetWidth, height: ceil(fitted.height))
+        masterTableView.tableHeaderView = wrapper
     }
 
     private func setupSearchController() {
@@ -546,7 +688,7 @@ public final class SettingsSplitViewController: UIViewController,
         masterTableView.keyboardDismissMode = .onDrag
         masterTableView.rowHeight = UITableView.automaticDimension
         masterTableView.estimatedRowHeight = 52
-        masterTableView.tableHeaderView = UIView(frame: CGRect(x: 0, y: 0, width: 0, height: 6))
+        masterTableView.tableHeaderView = nil
         masterTableView.contentInset.bottom = 28
         masterTableView.verticalScrollIndicatorInsets.bottom = 28
         masterTableView.dataSource = self
@@ -654,6 +796,7 @@ public final class SettingsSplitViewController: UIViewController,
             showDetailInPlace(for: selectedCategory)
             view.setNeedsLayout()
         }
+        updatePrivacyHeaderBanner(force: true)
         masterTableView.reloadData()
     }
 
@@ -662,13 +805,15 @@ public final class SettingsSplitViewController: UIViewController,
         switch category {
         case .sources:
             let subCount = store.storage.subscriptions().filter {
-                store.isPrivacySpaceUnlocked || !$0.isEffectivelyPrivate
+                $0.isEffectivelyPrivate == store.isPrivacySpaceUnlocked
             }.count
             return "\(subCount) 个订阅"
         case .netdisk:
             return "已登录 \(store.loggedInNetdiskCount) 个"
         case .mediaLibrary:
-            let mediaCount = store.storage.embyAccounts().count + store.storage.mediaLibraryAccounts().count
+            let isPriv = store.isPrivacySpaceUnlocked
+            let mediaCount = store.storage.embyAccounts(isPrivate: isPriv).count
+                + store.storage.mediaLibraryAccounts(isPrivate: isPriv).count
             return "\(mediaCount) 个媒体库"
         case .playback:
             return prefs.iosEngineMode == .mpv ? "libmpv" : "AVPlayer"
@@ -752,6 +897,7 @@ public final class SettingsSplitViewController: UIViewController,
                 (unlocked || $0.category != .privacy) && $0.matches(q)
             }
         }
+        updatePrivacyHeaderBanner(force: true)
         masterTableView.reloadData()
     }
 

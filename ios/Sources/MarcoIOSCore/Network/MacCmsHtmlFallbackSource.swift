@@ -19,7 +19,7 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
     private static let supportedApiRegex = try! NSRegularExpression(
-        pattern: #"^csp_(?:czzy|czspp|ddys|subaibai|saohuo|zxzj|kuaikan|ikanbot|jianpian|libvio|nnyy|bdys|bt|auete|dygang|mp4us|freeok|netflix|hdmoli|novipnoad|lowend|yfsp|olevod|duboku)[a-z0-9_]*(?:guard)?$"#,
+        pattern: #"^csp_(?:czzy|czspp|ddys|subaibai|saohuo|zxzj|kuaikan|ikanbot|jianpian|libvio|nnyy|bdys|bt|auete|dygang|mp4us|freeok|netflix|hdmoli|novipnoad|lowend|yfsp|olevod|duboku|sixv|xb6v|dy6v)[a-z0-9_]*(?:guard)?$"#,
         options: [.caseInsensitive]
     )
 
@@ -62,6 +62,14 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
             let range = NSRange(candidate.startIndex..., in: candidate)
             return supportedApiRegex.firstMatch(in: candidate, range: range) != nil
         }
+    }
+
+    public static func isSixVSite(_ site: CmsSite) -> Bool {
+        let lowerApi = site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lowerApi.contains("sixv")
+            || lowerApi.hasPrefix("csp_xb6v")
+            || lowerApi.hasPrefix("csp_dy6v")
+            || lowerApi == "csp_6v"
     }
 
     // MARK: - Origin Resolution (`site.ext` + `JarDexAnalyzer`)
@@ -220,19 +228,32 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
             throw MarcoError.invalidFormat("未解析到有效的 HTML 源站域名")
         }
 
+        let isSixV = Self.isSixVSite(site)
         var lastError: Error?
-        for origin in origins.prefix(4) {
+        for origin in origins.prefix(6) {
             do {
                 let headers = Self.pageHeaders(site: site, origin: origin)
                 let html = try await fetchText(url: "\(origin)/", headers: headers)
-                let categories = Self.parseNavCategories(html)
-                let videos = Self.parseVideoCards(html, origin: origin)
+                let categories: [CmsCategory]
+                let videos: [CmsVideo]
+                if isSixV {
+                    let parsedCats = Self.parseSixVCategories(html)
+                    let parsedVids = Self.parseSixVCards(html, origin: origin)
+                    categories = parsedCats.isEmpty ? Self.parseNavCategories(html) : parsedCats
+                    videos = parsedVids.isEmpty ? Self.parseVideoCards(html, origin: origin) : parsedVids
+                } else {
+                    categories = Self.parseNavCategories(html)
+                    videos = Self.parseVideoCards(html, origin: origin)
+                }
                 if !categories.isEmpty || !videos.isEmpty {
                     cacheLock.lock()
                     activeOriginBySite[Self.siteScopeKey(site)] = origin
                     cacheLock.unlock()
+                    let defaultCats: [CmsCategory] = isSixV
+                        ? Self.defaultSixVCategories
+                        : [CmsCategory(id: "1", name: "电影"), CmsCategory(id: "2", name: "剧集")]
                     return SiteHomePayload(
-                        categories: categories.isEmpty ? [CmsCategory(id: "1", name: "电影"), CmsCategory(id: "2", name: "剧集")] : categories,
+                        categories: categories.isEmpty ? defaultCats : categories,
                         listing: CmsListing(page: 1, pageCount: videos.isEmpty ? 1 : 2, videos: videos)
                     )
                 }
@@ -257,6 +278,7 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
         }
         let safePage = max(1, page)
         let tid = categoryId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isSixV = Self.isSixVSite(site)
 
         let area = Self.queryEncode(Self.cleanFilter(filters["area"]))
         let by = Self.queryEncode(Self.cleanFilter(filters["by"] ?? filters["sort"]))
@@ -265,11 +287,21 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
         let letter = Self.queryEncode(Self.cleanFilter(filters["letter"]))
         let year = Self.queryEncode(Self.cleanFilter(filters["year"]))
 
-        for origin in origins.prefix(2) {
+        for origin in origins.prefix(6) {
             let headers = Self.pageHeaders(site: site, origin: origin)
             var candidateUrls: [String] = []
             if tid.lowercased().hasPrefix("http://") || tid.lowercased().hasPrefix("https://") {
                 candidateUrls.append(tid)
+            } else if isSixV {
+                let cleanPath = tid.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if cleanPath.isEmpty {
+                    candidateUrls.append(safePage == 1 ? "\(origin)/" : "\(origin)/index_\(safePage).html")
+                } else if safePage == 1 {
+                    candidateUrls.append("\(origin)/\(cleanPath)/")
+                    candidateUrls.append("\(origin)/\(cleanPath)/index.html")
+                } else {
+                    candidateUrls.append("\(origin)/\(cleanPath)/index_\(safePage).html")
+                }
             } else if tid.hasPrefix("/") {
                 candidateUrls.append("\(origin)\(tid)")
             } else {
@@ -285,7 +317,13 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
 
             for url in candidateUrls {
                 guard let html = try? await fetchText(url: url, headers: headers) else { continue }
-                let videos = Self.parseVideoCards(html, origin: origin)
+                let videos: [CmsVideo]
+                if isSixV {
+                    let sixV = Self.parseSixVCards(html, origin: origin)
+                    videos = sixV.isEmpty ? Self.parseVideoCards(html, origin: origin) : sixV
+                } else {
+                    videos = Self.parseVideoCards(html, origin: origin)
+                }
                 if !videos.isEmpty {
                     cacheLock.lock()
                     activeOriginBySite[Self.siteScopeKey(site)] = origin
@@ -315,9 +353,26 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
 
         let safePage = max(1, page)
         let encoded = Self.queryEncode(trimmed)
+        let isSixV = Self.isSixVSite(site)
 
-        for origin in origins.prefix(2) {
+        for origin in origins.prefix(6) {
             let headers = Self.pageHeaders(site: site, origin: origin)
+
+            if isSixV {
+                let searchEndpoint = "\(origin)/e/search/index.php"
+                let formBody = "show=title&tempid=1&tbname=article&keyboard=\(encoded)&Submit=%E6%90%9C%E7%B4%A2"
+                if let html = try? await fetchPostFormText(url: searchEndpoint, formBody: formBody, headers: headers) {
+                    let sixV = Self.parseSixVCards(html, origin: origin)
+                    let videos = sixV.isEmpty ? Self.parseVideoCards(html, origin: origin) : sixV
+                    if !videos.isEmpty {
+                        cacheLock.lock()
+                        activeOriginBySite[Self.siteScopeKey(site)] = origin
+                        cacheLock.unlock()
+                        return videos
+                    }
+                }
+                continue
+            }
 
             // 1. MacCMS v10 AJAX JSON suggest endpoint (fast & structured)
             if safePage == 1 {
@@ -325,6 +380,9 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
                 if let body = try? await fetchText(url: suggestUrl, headers: headers) {
                     let suggestVideos = Self.parseAjaxSuggestJson(body, origin: origin)
                     if !suggestVideos.isEmpty {
+                        cacheLock.lock()
+                        activeOriginBySite[Self.siteScopeKey(site)] = origin
+                        cacheLock.unlock()
                         return suggestVideos
                     }
                 }
@@ -341,6 +399,9 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
                 guard let html = try? await fetchText(url: url, headers: headers) else { continue }
                 let videos = Self.parseVideoCards(html, origin: origin)
                 if !videos.isEmpty {
+                    cacheLock.lock()
+                    activeOriginBySite[Self.siteScopeKey(site)] = origin
+                    cacheLock.unlock()
                     return videos
                 }
             }
@@ -354,27 +415,67 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
         overrideOrigins: [String] = []
     ) async throws -> CmsVideo {
         let origins = await resolveOrigins(for: site, overrideOrigins: overrideOrigins)
-        let preferredOrigin = origins.first ?? Self.originOf(fallback.id)
-        let detailUrl: String = {
-            let id = fallback.id.trimmingCharacters(in: .whitespacesAndNewlines)
-            if id.lowercased().hasPrefix("http://") || id.lowercased().hasPrefix("https://") {
-                return id
+        let rawId = fallback.id.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Build ordered candidate detail URLs across active & backup origins for automatic round-robin failover
+        var candidateUrls: [String] = []
+        var seenUrls = Set<String>()
+        func addUrl(_ candidate: String) {
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") else { return }
+            if seenUrls.insert(trimmed).inserted {
+                candidateUrls.append(trimmed)
             }
-            if id.hasPrefix("/") && !preferredOrigin.isEmpty {
-                return "\(preferredOrigin)\(id)"
+        }
+
+        if rawId.lowercased().hasPrefix("http://") || rawId.lowercased().hasPrefix("https://") {
+            addUrl(rawId)
+            if let comps = URLComponents(string: rawId) {
+                let suffixPath = comps.path + (comps.query.map { "?\($0)" } ?? "")
+                for origin in origins.prefix(6) {
+                    addUrl("\(origin)\(suffixPath)")
+                }
             }
-            if !preferredOrigin.isEmpty {
-                return "\(preferredOrigin)/voddetail/\(id).html"
+        } else if rawId.hasPrefix("/") {
+            for origin in origins.prefix(6) {
+                addUrl("\(origin)\(rawId)")
             }
-            return id
-        }()
-        guard detailUrl.lowercased().hasPrefix("http://") || detailUrl.lowercased().hasPrefix("https://") else {
+        } else {
+            for origin in origins.prefix(6) {
+                addUrl("\(origin)/voddetail/\(rawId).html")
+            }
+        }
+
+        guard !candidateUrls.isEmpty else {
             return fallback
         }
-        let origin = Self.originOf(detailUrl)
-        let headers = Self.pageHeaders(site: site, origin: origin)
-        let html = try await fetchText(url: detailUrl, headers: headers)
-        return Self.parseDetailHtml(html, origin: origin, fallback: fallback, headers: headers)
+
+        var lastError: Error?
+        var bestFallbackDetail: CmsVideo?
+        for detailUrl in candidateUrls {
+            let origin = Self.originOf(detailUrl)
+            let headers = Self.pageHeaders(site: site, origin: origin)
+            do {
+                let html = try await fetchText(url: detailUrl, headers: headers)
+                let parsed = Self.parseDetailHtml(html, origin: origin, fallback: fallback, headers: headers)
+                if !parsed.lines.isEmpty {
+                    cacheLock.lock()
+                    activeOriginBySite[Self.siteScopeKey(site)] = origin
+                    cacheLock.unlock()
+                    return parsed
+                }
+                if bestFallbackDetail == nil {
+                    bestFallbackDetail = parsed
+                }
+            } catch {
+                lastError = error
+                continue
+            }
+        }
+        if let detail = bestFallbackDetail {
+            return detail
+        }
+        throw lastError ?? MarcoError.networkFailure("HTML 详情页加载失败")
     }
 
     /// Resolves `mmhtml://play?url=...` (or a MacCMS play webpage URL) by parsing
@@ -590,7 +691,7 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
             }
         }
 
-        // 4. Also detect embedded 5-drive cloud share links on the detail page
+        // 4. Also detect embedded cloud share links on the detail page
         let shares = NetdiskSearchSource.extractCloudShares(from: html, defaultTitle: title)
         if !shares.isEmpty {
             var byDrive: [String: [CmsEpisode]] = [:]
@@ -608,6 +709,16 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
                     )
                 }
             }
+        }
+
+        // 5. Extract magnet:? and ed2k:// links (e.g. 6V / BT / Dygang / Mp4us detail pages)
+        let magnetEps = parseDirectSchemeLinks(in: html, schemePrefix: "magnet:?", defaultLabel: "磁力资源")
+        if !magnetEps.isEmpty {
+            lines.append(CmsLine(name: "磁力链接", episodes: magnetEps))
+        }
+        let ed2kEps = parseDirectSchemeLinks(in: html, schemePrefix: "ed2k://", defaultLabel: "电驴资源")
+        if !ed2kEps.isEmpty {
+            lines.append(CmsLine(name: "电驴链接", episodes: ed2kEps))
         }
 
         return CmsVideo(
@@ -853,7 +964,268 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
         return String(text[r])
     }
 
+    // MARK: - 6V HTML & Magnet/ED2K Parsers
+
+    private static let defaultSixVCategories: [CmsCategory] = [
+        CmsCategory(id: "xijupian", name: "喜剧片"),
+        CmsCategory(id: "dongzuopian", name: "动作片"),
+        CmsCategory(id: "aiqingpian", name: "爱情片"),
+        CmsCategory(id: "kehuanpian", name: "科幻片"),
+        CmsCategory(id: "kongbupian", name: "恐怖片"),
+        CmsCategory(id: "juqingpian", name: "剧情片"),
+        CmsCategory(id: "zhanzhengpian", name: "战争片"),
+        CmsCategory(id: "jilupian", name: "纪录片"),
+        CmsCategory(id: "donghuapian", name: "动画片"),
+        CmsCategory(id: "dianshiju/guoju", name: "国剧"),
+        CmsCategory(id: "dianshiju/rihanju", name: "日韩剧"),
+        CmsCategory(id: "dianshiju/oumeiju", name: "欧美剧"),
+        CmsCategory(id: "ZongYi", name: "综艺"),
+    ]
+
+    public static func parseSixVCategories(_ html: String) -> [CmsCategory] {
+        guard let re = try? NSRegularExpression(
+            pattern: #"<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</a>"#,
+            options: [.caseInsensitive]
+        ) else { return [] }
+
+        let knownSlugTokens = [
+            "xijupian", "dongzuopian", "aiqingpian", "kehuanpian", "kongbupian",
+            "juqingpian", "zhanzhengpian", "jilupian", "donghuapian", "dianshiju",
+            "guoju", "rihanju", "oumeiju", "zongyi", "dy", "tv", "3d", "4k", "guoyu",
+        ]
+
+        var cats: [CmsCategory] = []
+        var seenId = Set<String>()
+        var seenName = Set<String>()
+
+        for m in re.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+            guard let rHref = Range(m.range(at: 1), in: html),
+                  let rText = Range(m.range(at: 2), in: html)
+            else { continue }
+            let rawHref = String(html[rHref]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = CmsParser.cleanHtml(String(html[rText])).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard name.count >= 2 && name.count <= 10 else { continue }
+            if ignoredCategoryNames.contains(name.lowercased()) { continue }
+
+            let pathOnly: String = {
+                if rawHref.lowercased().hasPrefix("http://") || rawHref.lowercased().hasPrefix("https://") {
+                    return URLComponents(string: rawHref)?.path ?? ""
+                }
+                return rawHref.components(separatedBy: "?").first ?? rawHref
+            }()
+            guard pathOnly.hasPrefix("/"),
+                  pathOnly.hasSuffix("/"),
+                  !pathOnly.contains(".html"),
+                  !pathOnly.contains("/e/")
+            else { continue }
+
+            let cleanSlug = pathOnly.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !cleanSlug.isEmpty, cleanSlug.count <= 40 else { continue }
+            let lowerSlug = cleanSlug.lowercased()
+            let matchesSlug = knownSlugTokens.contains { lowerSlug.contains($0) }
+                || name.hasSuffix("片") || name.hasSuffix("剧") || name.contains("动漫") || name.contains("综艺")
+            guard matchesSlug else { continue }
+
+            if seenId.insert(lowerSlug).inserted && seenName.insert(name).inserted {
+                cats.append(CmsCategory(id: cleanSlug, name: name))
+                if cats.count >= 16 { break }
+            }
+        }
+        return cats
+    }
+
+    public static func parseSixVCards(_ html: String, origin: String) -> [CmsVideo] {
+        var videos: [CmsVideo] = []
+        var seen = Set<String>()
+
+        func appendCandidate(href: String, title rawTitle: String, fragment: String) {
+            let cleanHref = href.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lowerHref = cleanHref.lowercased()
+            guard !cleanHref.isEmpty,
+                  lowerHref.contains(".html"),
+                  !lowerHref.contains("/index"),
+                  !lowerHref.contains("/e/search"),
+                  !lowerHref.hasPrefix("javascript:")
+            else { return }
+            let fullUrl = CmsParser.resolveUrl(base: origin, relative: cleanHref)
+            guard !fullUrl.isEmpty else { return }
+
+            let title = CmsParser.cleanHtml(rawTitle).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard title.count >= 2 && title.count <= 96 else { return }
+            if ["详情", "播放", "立即播放", "查看详情", "下一页", "上一页", "尾页", "首页"].contains(title) {
+                return
+            }
+
+            let rawPic = extractImageSrc(from: fragment)
+            let poster = rawPic.isEmpty ? "" : CmsParser.cleanPosterUrl(CmsParser.resolveUrl(base: origin, relative: rawPic))
+            let remarks = extractCardRemarks(from: fragment)
+
+            if seen.insert(fullUrl).inserted {
+                videos.append(CmsVideo(id: fullUrl, title: title, poster: poster, remarks: remarks))
+            } else if !poster.isEmpty, let existingIdx = videos.firstIndex(where: { $0.id == fullUrl && $0.poster.isEmpty }) {
+                let existing = videos[existingIdx]
+                videos[existingIdx] = CmsVideo(
+                    id: existing.id,
+                    title: existing.title,
+                    poster: poster,
+                    remarks: existing.remarks.isEmpty ? remarks : existing.remarks
+                )
+            }
+        }
+
+        // 1. Parse structured 6V card blocks (`.post_hover`, `<article>`, `<li>`)
+        let blockPatterns = [
+            #"<div\b[^>]*class\s*=\s*["'][^"']*post_hover[^"']*["'][^>]*>([\s\S]*?)</div>\s*</div>"#,
+            #"<article\b[^>]*>([\s\S]*?)</article>"#,
+            #"<li\b[^>]*>([\s\S]*?)</li>"#,
+        ]
+        let linkRe = try? NSRegularExpression(
+            pattern: #"<a\b([^>]*href\s*=\s*["']([^"']+\.html)["'][^>]*)>([\s\S]*?)</a>"#,
+            options: [.caseInsensitive]
+        )
+
+        if let linkRe = linkRe {
+            for pat in blockPatterns {
+                guard let blockRe = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) else { continue }
+                for bm in blockRe.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+                    guard let rBlock = Range(bm.range(at: 1), in: html) else { continue }
+                    let block = String(html[rBlock])
+                    guard block.count <= 4096 else { continue }
+                    guard let lm = linkRe.firstMatch(in: block, range: NSRange(block.startIndex..., in: block)),
+                          let rAttrs = Range(lm.range(at: 1), in: block),
+                          let rHref = Range(lm.range(at: 2), in: block),
+                          let rInner = Range(lm.range(at: 3), in: block)
+                    else { continue }
+                    let attrs = String(block[rAttrs])
+                    let href = String(block[rHref])
+                    let inner = String(block[rInner])
+                    var title = extractAttr("title", from: attrs)
+                    if title.isEmpty { title = extractAttr("alt", from: block) }
+                    if title.isEmpty, let h = firstGroup(in: block, pattern: #"<h[234]\b[^>]*>([\s\S]*?)</h[234]>"#) {
+                        title = CmsParser.cleanHtml(h).trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    if title.isEmpty { title = CmsParser.cleanHtml(inner).trimmingCharacters(in: .whitespacesAndNewlines) }
+                    appendCandidate(href: href, title: title, fragment: block)
+                    if videos.count >= 60 { break }
+                }
+                if !videos.isEmpty { break }
+            }
+        }
+
+        // 2. Fallback sweep for `/<category>/<digits>.html` anchors
+        if videos.isEmpty,
+           let directRe = try? NSRegularExpression(
+               pattern: #"<a\b([^>]*href\s*=\s*["']([^"']*/[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)?/\d+\.html)["'][^>]*)>([\s\S]*?)</a>"#,
+               options: [.caseInsensitive]
+           )
+        {
+            for m in directRe.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+                guard let rAttrs = Range(m.range(at: 1), in: html),
+                      let rHref = Range(m.range(at: 2), in: html),
+                      let rInner = Range(m.range(at: 3), in: html)
+                else { continue }
+                let attrs = String(html[rAttrs])
+                let href = String(html[rHref])
+                let inner = String(html[rInner])
+                var title = extractAttr("title", from: attrs)
+                if title.isEmpty { title = extractAttr("alt", from: inner) }
+                if title.isEmpty { title = CmsParser.cleanHtml(inner).trimmingCharacters(in: .whitespacesAndNewlines) }
+                appendCandidate(href: href, title: title, fragment: attrs + inner)
+                if videos.count >= 60 { break }
+            }
+        }
+
+        return videos
+    }
+
+    private static func parseDirectSchemeLinks(
+        in html: String,
+        schemePrefix: String,
+        defaultLabel: String
+    ) -> [CmsEpisode] {
+        let escaped = NSRegularExpression.escapedPattern(for: schemePrefix)
+        var eps: [CmsEpisode] = []
+        var seen = Set<String>()
+
+        // Prefer anchor tags so we capture human-readable file/episode titles
+        if let anchorRe = try? NSRegularExpression(
+            pattern: #"<a\b[^>]*href\s*=\s*["']("# + escaped + #"[^"'\s<>]+)["'][^>]*>([\s\S]*?)</a>"#,
+            options: [.caseInsensitive]
+        ) {
+            for m in anchorRe.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+                guard let rUrl = Range(m.range(at: 1), in: html),
+                      let rText = Range(m.range(at: 2), in: html)
+                else { continue }
+                let rawUrl = String(html[rUrl])
+                    .replacingOccurrences(of: "&amp;", with: "&")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !rawUrl.isEmpty, seen.insert(rawUrl).inserted else { continue }
+                let label = CmsParser.cleanHtml(String(html[rText])).trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = (label.isEmpty || label.lowercased().hasPrefix(schemePrefix))
+                    ? "\(defaultLabel) \(eps.count + 1)"
+                    : String(label.prefix(64))
+                eps.append(CmsEpisode(name: title, url: rawUrl))
+                if eps.count >= 100 { break }
+            }
+        }
+
+        // Sweep bare magnet/ed2k text occurrences
+        if eps.isEmpty,
+           let bareRe = try? NSRegularExpression(
+               pattern: #"("# + escaped + #"[^\s"'<>\\]+)"#,
+               options: [.caseInsensitive]
+           )
+        {
+            for m in bareRe.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+                guard let rUrl = Range(m.range(at: 1), in: html) else { continue }
+                let rawUrl = String(html[rUrl])
+                    .replacingOccurrences(of: "&amp;", with: "&")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !rawUrl.isEmpty, seen.insert(rawUrl).inserted else { continue }
+                eps.append(CmsEpisode(name: "\(defaultLabel) \(eps.count + 1)", url: rawUrl))
+                if eps.count >= 100 { break }
+            }
+        }
+        return eps
+    }
+
     // MARK: - HTTP Transport (strictly via `session.marcoData`)
+
+    private func fetchPostFormText(
+        url urlString: String,
+        formBody: String,
+        headers: [String: String]
+    ) async throws -> String {
+        if let customTextFetcher = customTextFetcher {
+            let sep = urlString.contains("?") ? "&" : "?"
+            return try await customTextFetcher("\(urlString)\(sep)\(formBody)", headers)
+        }
+        guard let url = URL(string: CmsParser.normalizeUrl(urlString)),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https"
+        else {
+            throw MarcoError.invalidFormat("无效的网页请求地址：\(urlString)")
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.httpMethod = "POST"
+        request.httpBody = Data(formBody.utf8)
+        for (k, v) in headers {
+            request.setValue(v, forHTTPHeaderField: k)
+        }
+        if request.value(forHTTPHeaderField: "User-Agent") == nil {
+            request.setValue(Self.mobileSafariUa, forHTTPHeaderField: "User-Agent")
+        }
+        request.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        let (data, http, _) = try await httpClient.send(
+            request,
+            retryUaFallback: true
+        )
+        if !(200...299).contains(http.statusCode) {
+            throw MarcoError.networkFailure("HTTP \(http.statusCode)")
+        }
+        let contentType = http.value(forHTTPHeaderField: "Content-Type")
+        return ConfigDecoder.decodeText(ConfigDecoder.gunzipIfNeeded(data), contentType: contentType)
+    }
 
     private func fetchText(url urlString: String, headers: [String: String]) async throws -> String {
         if let customTextFetcher = customTextFetcher {

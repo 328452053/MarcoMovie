@@ -112,8 +112,15 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
         super.init(pageTitle: "订阅与片源管理", store: store)
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     public override func viewDidLoad() {
         super.viewDidLoad()
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(handlePrivacyOrStateChanged), name: .marcoPrivacyDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handlePrivacyOrStateChanged), name: .marcoStateDidChange, object: nil)
         reloadList()
     }
 
@@ -122,9 +129,13 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
         reloadList()
     }
 
+    @objc private func handlePrivacyOrStateChanged() {
+        reloadList()
+    }
+
     private func reloadList() {
         subscriptions = store.storage.subscriptions().filter {
-            store.isPrivacySpaceUnlocked || !$0.isEffectivelyPrivate
+            $0.isEffectivelyPrivate == store.isPrivacySpaceUnlocked
         }
         tableView.reloadData()
     }
@@ -306,9 +317,13 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
     }
 
     private func promptAddUrlSubscription() {
+        let baseMessage = "输入您的自有合规订阅 URL（支持单仓、多仓 /dc 与 Base64/隐写配置）。"
+        let message = store.isPrivacySpaceUnlocked
+            ? "当前处于隐私空间 · 新增片源仅保存在隐私空间内，退出后自动隐藏且绝不云同步。\n\n\(baseMessage)"
+            : baseMessage
         let alert = UIAlertController(
             title: "添加远程订阅源",
-            message: "输入您的自有合规订阅 URL（支持单仓、多仓 /dc 与 Base64/隐写配置）。",
+            message: message,
             preferredStyle: .alert
         )
         alert.addTextField { $0.placeholder = "名称（选填）" }
@@ -348,7 +363,11 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
     }
 
     private func promptAddJsonSubscription() {
-        let alert = UIAlertController(title: "导入本地 JSON 配置", message: "粘贴完整单仓或多仓 JSON 文本内容。", preferredStyle: .alert)
+        let baseMessage = "粘贴完整单仓或多仓 JSON 文本内容。"
+        let message = store.isPrivacySpaceUnlocked
+            ? "当前处于隐私空间 · 新增片源仅保存在隐私空间内，退出后自动隐藏且绝不云同步。\n\n\(baseMessage)"
+            : baseMessage
+        let alert = UIAlertController(title: "导入本地 JSON 配置", message: message, preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "订阅名称" }
         alert.addTextField { $0.placeholder = "粘贴 JSON 文本" }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
@@ -625,8 +644,15 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
         super.init(pageTitle: "媒体库与局域网", store: store)
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     public override func viewDidLoad() {
         super.viewDidLoad()
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(handlePrivacyOrStateChanged), name: .marcoPrivacyDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handlePrivacyOrStateChanged), name: .marcoStateDidChange, object: nil)
         reloadAccounts()
     }
 
@@ -635,9 +661,14 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
         reloadAccounts()
     }
 
+    @objc private func handlePrivacyOrStateChanged() {
+        reloadAccounts()
+    }
+
     private func reloadAccounts() {
-        embyAccounts = store.storage.embyAccounts()
-        otherAccounts = store.storage.mediaLibraryAccounts()
+        let isPriv = store.isPrivacySpaceUnlocked
+        embyAccounts = store.storage.embyAccounts(isPrivate: isPriv)
+        otherAccounts = store.storage.mediaLibraryAccounts(isPrivate: isPriv)
         tableView.reloadData()
     }
 
@@ -696,7 +727,13 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
             AddResourceLibraryViewController.presentSheet(from: self, store: store)
         } else if indexPath.section == 1, indexPath.row < embyAccounts.count {
             let acc = embyAccounts[indexPath.row]
-            testConnection(site: CmsSite(key: "emby_\(acc.key)", name: acc.label, type: 3, api: "\(ExternalMediaLibraryDispatcher.embyPrefix)\(acc.key)"))
+            testConnection(site: CmsSite(
+                key: "emby_\(acc.key)",
+                name: acc.label,
+                type: 3,
+                api: "\(ExternalMediaLibraryDispatcher.embyPrefix)\(acc.key)",
+                isPrivate: acc.isPrivate
+            ))
         } else if indexPath.section == 2, indexPath.row < otherAccounts.count {
             let acc = otherAccounts[indexPath.row]
             let prefix: String
@@ -710,7 +747,13 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
             case .local: prefix = ExternalMediaLibraryDispatcher.localPrefix
             case .personalCloud: prefix = ExternalMediaLibraryDispatcher.cloudPrefix
             }
-            testConnection(site: CmsSite(key: "\(acc.kind.rawValue)_\(acc.key)", name: acc.label, type: 3, api: "\(prefix)\(acc.key)"))
+            testConnection(site: CmsSite(
+                key: "\(acc.kind.rawValue)_\(acc.key)",
+                name: acc.label,
+                type: 3,
+                api: "\(prefix)\(acc.key)",
+                isPrivate: acc.isPrivate
+            ))
         }
     }
 
@@ -722,12 +765,10 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
         guard editingStyle == .delete else { return }
         if indexPath.section == 1 && indexPath.row < embyAccounts.count {
             let removed = embyAccounts.remove(at: indexPath.row)
-            store.storage.setEmbyAccessToken("", forAccountId: removed.id)
-            store.storage.saveEmbyAccounts(embyAccounts)
+            store.storage.deleteEmbyAccount(key: removed.key)
         } else if indexPath.section == 2 && indexPath.row < otherAccounts.count {
             let removed = otherAccounts.remove(at: indexPath.row)
-            try? store.storage.setMediaLibrarySecret("", for: removed)
-            store.storage.saveMediaLibraryAccounts(otherAccounts)
+            store.storage.deleteMediaLibraryAccount(kind: removed.kind, key: removed.key)
         }
         store.reloadConfig()
         NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
@@ -1419,14 +1460,16 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
                 var next = self.store.storage.danmuSettings()
                 next.serverUrls = raw
                 self.store.storage.saveDanmuSettings(next)
-                let origins = DanmuService.parseConfiguredOrigins(raw).map { DanmuSourceEntry(url: $0) }
-                let doc = DanmuSourceSyncDocument(
-                    updatedAt: Int64(Date().timeIntervalSince1970 * 1000),
-                    revision: self.store.storage.danmuSyncDocument().revision + 1,
-                    initialized: true,
-                    sources: origins
-                )
-                self.store.storage.saveDanmuSyncDocuments(current: doc)
+                if !self.store.isPrivacySpaceUnlocked {
+                    let origins = DanmuService.parseConfiguredOrigins(raw).map { DanmuSourceEntry(url: $0) }
+                    let doc = DanmuSourceSyncDocument(
+                        updatedAt: Int64(Date().timeIntervalSince1970 * 1000),
+                        revision: self.store.storage.danmuSyncDocument().revision + 1,
+                        initialized: true,
+                        sources: origins
+                    )
+                    self.store.storage.saveDanmuSyncDocuments(current: doc)
+                }
                 self.tableView.reloadData()
             })
             present(alert, animated: true)
@@ -2564,6 +2607,21 @@ public final class PrivacySpaceSettingsViewController: MarcoBaseSettingsTableCon
         super.init(pageTitle: "隐私空间", store: store)
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(handleSpaceOrStateChanged), name: .marcoPrivacyDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleSpaceOrStateChanged), name: .marcoStateDidChange, object: nil)
+    }
+
+    @objc private func handleSpaceOrStateChanged() {
+        tableView.reloadData()
+    }
+
     private var selectedAutoLockSeconds: Int {
         get {
             if store.storage.defaults.object(forKey: Self.autoLockSecondsKey) == nil { return 0 }
@@ -2589,21 +2647,51 @@ public final class PrivacySpaceSettingsViewController: MarcoBaseSettingsTableCon
         }
     }
 
-    public override func numberOfSections(in tableView: UITableView) -> Int { 1 }
+    public override func numberOfSections(in tableView: UITableView) -> Int { 2 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        "身份锁、自动锁定与生物识别"
+        switch section {
+        case 0: return "独立空间配置同步"
+        default: return "身份锁、自动锁定与生物识别"
+        }
     }
 
     public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        "五连击品牌 Logo 隐蔽切换：在首页左上角连续点击 5 次 Marco Movie 标志（1.8 秒内）即可唤起隐私空间验证；锁定后立即清空内存海报缓存并自动与 WebDAV 云端隔离。"
+        switch section {
+        case 0:
+            return "隐私空间拥有独立的外观主题、首页板块、播放解码、弹幕、网盘授权与片源列表；一键读取外部设置后，隐私空间内的后续修改仍完全独立，绝不影响外部空间。"
+        default:
+            return "五连击品牌 Logo 隐蔽切换：在首页左上角连续点击 5 次 Marco Movie 标志（1.8 秒内）即可唤起隐私空间验证；锁定后立即清空内存海报缓存并自动与 WebDAV 云端隔离。"
+        }
     }
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        5
+        switch section {
+        case 0: return 1
+        default: return 5
+        }
     }
 
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        if indexPath.section == 0 {
+            let cell = makeSubtitleCell(
+                title: "一键读取外部空间设置",
+                subtitle: "读取外部外观、首页板块、播放、弹幕、网盘授权与 TMDB，或克隆片源副本",
+                accessory: .disclosureIndicator
+            )
+            cell.accessibilityIdentifier = "marco.privacy.import_outer_settings_button"
+            cell.textLabel?.font = MarcoTypography.bodySemibold
+            cell.textLabel?.textColor = MarcoColors.ratingGold
+            cell.imageView?.image = MarcoSymbols.image(
+                "square.and.arrow.down",
+                pointSize: 18,
+                weight: .semibold,
+                hierarchicalColor: MarcoColors.ratingGold
+            )
+            cell.imageView?.tintColor = MarcoColors.ratingGold
+            return cell
+        }
+
         switch indexPath.row {
         case 0:
             let title = store.isPrivacySpaceUnlocked ? "立即锁定隐私空间" : "解锁进入隐私空间"
@@ -2637,8 +2725,17 @@ public final class PrivacySpaceSettingsViewController: MarcoBaseSettingsTableCon
 
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard indexPath.section == 0 else { return }
         let tappedCell = tableView.cellForRow(at: indexPath)
+
+        if indexPath.section == 0 {
+            MarcoHaptics.selection()
+            store.presentImportOuterSettingsSheet(from: self, sourceView: tappedCell) { [weak self] _ in
+                self?.tableView.reloadData()
+            }
+            return
+        }
+
+        guard indexPath.section == 1 else { return }
 
         switch indexPath.row {
         case 0:

@@ -3908,5 +3908,586 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         popAllNavigationStacks(under: coordinator)
         await settle(seconds: 0.20)
     }
+
+    // MARK: - Sim Test 13: V10 Orientation Normalization, ClearLogo Optical Inversion, Guide Removal, Abnormal SitePicker & Privacy Dual-Profile
+
+    func testSim13_V10OrientationClearLogoAbnormalPickerAndPrivacyDualProfile() async throws {
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+
+        let storage = AppStateStore.shared.storage
+        let prevDemoMode = AppStateStore.shared.isSimulatorDemoMode
+        let prevThemeMode = MarcoThemeManager.shared.mode
+        let prevPrivacyUnlocked = AppStateStore.shared.isPrivacySpaceUnlocked
+        let prevStoragePrivate = storage.isPrivateSpaceActive
+        let prevPublicPrefs = storage.publicPreferences()
+        let prevPrivatePrefs = storage.privatePreferences()
+        let prevOverrides = storage.siteOverrides()
+        let prevRemoved = storage.pickerRemovedSites()
+        let prevOrder = storage.pickerSiteOrder()
+        let prevSiteHealth = storage.siteHealthResults()
+        let prevRoot = window.rootViewController
+        let prevFrame = window.frame
+        let prevWindowStyle = window.overrideUserInterfaceStyle
+
+        defer {
+            if let presented = window.rootViewController?.presentedViewController {
+                presented.dismiss(animated: false)
+            }
+            AppStateStore.shared.lockPrivacySpace()
+            storage.setActiveSpace(isPrivate: false)
+            storage.updatePublicPreferences { $0 = prevPublicPrefs }
+            storage.updatePrivatePreferences { $0 = prevPrivatePrefs }
+            storage.saveSiteOverrides(prevOverrides)
+            storage.savePickerRemovedSites(prevRemoved)
+            storage.savePickerSiteOrder(prevOrder)
+            storage.saveSiteHealthResults(prevSiteHealth)
+            if prevPrivacyUnlocked || prevStoragePrivate {
+                AppStateStore.shared.unlockPrivacySpace()
+                storage.setActiveSpace(isPrivate: prevStoragePrivate)
+            } else {
+                storage.setActiveSpace(isPrivate: false)
+            }
+            AppStateStore.shared.isSimulatorDemoMode = prevDemoMode
+            MarcoThemeManager.shared.apply(prevThemeMode, animated: false, persist: false)
+            AppStateStore.shared.reloadConfig()
+            window.overrideUserInterfaceStyle = prevWindowStyle
+            window.rootViewController = prevRoot
+            window.frame = prevFrame
+            window.bounds = CGRect(origin: .zero, size: prevFrame.size)
+        }
+
+        func makeTransparentLogoImage(inkColor: UIColor, size: CGSize = CGSize(width: 320, height: 96)) throws -> UIImage {
+            let fmt = UIGraphicsImageRendererFormat.default()
+            fmt.scale = 1.0
+            fmt.opaque = false
+            let rendered = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                inkColor.setFill()
+                ctx.fill(CGRect(x: 48, y: 24, width: size.width - 96, height: size.height - 48))
+            }
+            let png = try XCTUnwrap(rendered.pngData(), "Failed to encode synthetic transparent ClearLogo PNG")
+            return try XCTUnwrap(UIImage(data: png, scale: 1.0), "Failed to decode synthetic transparent ClearLogo PNG")
+        }
+
+        func samplePixelRgba(_ image: UIImage, x: Int, y: Int) -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)? {
+            guard let cg = image.cgImage,
+                  x >= 0, x < cg.width,
+                  y >= 0, y < cg.height
+            else {
+                return nil
+            }
+            let width = cg.width
+            let height = cg.height
+            let bytesPerRow = width * 4
+            var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
+            let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            guard let ctx = CGContext(
+                data: &pixels,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: bitmapInfo
+            ) else {
+                return nil
+            }
+            ctx.setBlendMode(.copy)
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            let offset = (y * width + x) * 4
+            let a = CGFloat(pixels[offset + 3]) / 255.0
+            guard a > 0.001 else {
+                return (0.0, 0.0, 0.0, 0.0)
+            }
+            let r = min(max(CGFloat(pixels[offset]) / (255.0 * a), 0.0), 1.0)
+            let g = min(max(CGFloat(pixels[offset + 1]) / (255.0 * a), 0.0), 1.0)
+            let b = min(max(CGFloat(pixels[offset + 2]) / (255.0 * a), 0.0), 1.0)
+            return (r, g, b, a)
+        }
+
+        AppStateStore.shared.lockPrivacySpace()
+        storage.setActiveSpace(isPrivate: false)
+        AppStateStore.shared.isSimulatorDemoMode = true
+
+        // 1. Track 1 (PosterImageLoader): Schema v2 Key, Douban Rexxar index==0 Portrait Strict Gate & Orientation .up Normalization
+        XCTAssertEqual(
+            PosterImageLoader.keyArtCacheSchemaV2UserDefaultsKey,
+            "marco.poster.keyart_cache_schema_v2",
+            "Key-art cache schema v2 UserDefaults key must match contract"
+        )
+        let sampleKey = PosterImageLoader.textlessKeyArtCacheKeyForTesting(
+            title: "星际穿越",
+            year: "2014",
+            preferPortrait: true
+        )
+        let diskKey = PosterImageLoader.textlessDiskCacheKeyForTesting(sampleKey)
+        XCTAssertTrue(
+            diskKey.hasPrefix("textless_v2|"),
+            "Textless disk cache key must use textless_v2| namespace (got \(diskKey))"
+        )
+
+        let rexxarPortraitJson: [String: Any] = [
+            "photos": [
+                [
+                    "image": [
+                        "large": [
+                            "url": "https://cdn.marco.test/douban_official_main_portrait.jpg",
+                            "width": 1000,
+                            "height": 1500,
+                        ],
+                    ],
+                ],
+                [
+                    "image": [
+                        "large": [
+                            "url": "https://cdn.marco.test/douban_huge_secondary_portrait.jpg",
+                            "width": 2400,
+                            "height": 3600,
+                        ],
+                    ],
+                ],
+            ],
+        ]
+        let portraitUrls = PosterImageLoader.extractDoubanRexxarPhotoUrlsForTesting(
+            from: rexxarPortraitJson,
+            preferPortrait: true
+        )
+        XCTAssertEqual(
+            portraitUrls,
+            ["https://cdn.marco.test/douban_official_main_portrait.jpg"],
+            "Douban Rexxar portrait extraction must return ONLY index==0 official portrait poster even when index==1 has larger pixel area"
+        )
+
+        let rexxarLandscapeFirstJson: [String: Any] = [
+            "photos": [
+                [
+                    "image": [
+                        "large": [
+                            "url": "https://cdn.marco.test/douban_landscape_first.jpg",
+                            "width": 1920,
+                            "height": 1080,
+                        ],
+                    ],
+                ],
+                [
+                    "image": [
+                        "large": [
+                            "url": "https://cdn.marco.test/douban_portrait_second.jpg",
+                            "width": 1200,
+                            "height": 1800,
+                        ],
+                    ],
+                ],
+            ],
+        ]
+        let landscapeFirstUrls = PosterImageLoader.extractDoubanRexxarPhotoUrlsForTesting(
+            from: rexxarLandscapeFirstJson,
+            preferPortrait: true
+        )
+        XCTAssertTrue(
+            landscapeFirstUrls.isEmpty,
+            "Douban Rexxar portrait extraction must return [] when index==0 is landscape"
+        )
+
+        let posterFmt = UIGraphicsImageRendererFormat.default()
+        posterFmt.scale = 1.0
+        posterFmt.opaque = true
+        let syntheticPoster = UIGraphicsImageRenderer(size: CGSize(width: 240, height: 360), format: posterFmt).image { ctx in
+            UIColor(red: 0.14, green: 0.24, blue: 0.42, alpha: 1.0).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 240, height: 360))
+        }
+        let syntheticJpegData = try XCTUnwrap(syntheticPoster.jpegData(compressionQuality: 0.90))
+        let decodedJpeg = try XCTUnwrap(
+            PosterImageLoader.decodeDownsampledImageForTesting(
+                from: syntheticJpegData,
+                maxPixelDimension: 512,
+                scale: 2.0
+            ),
+            "decodeDownsampledImageForTesting must decode valid synthetic JPEG"
+        )
+        XCTAssertEqual(
+            decodedJpeg.imageOrientation,
+            .up,
+            "Decoded JPEG imageOrientation must be normalized to .up"
+        )
+        let syntheticPngData = try XCTUnwrap(syntheticPoster.pngData())
+        let decodedPng = try XCTUnwrap(
+            PosterImageLoader.decodeDownsampledImageForTesting(
+                from: syntheticPngData,
+                maxPixelDimension: 512,
+                scale: 2.0
+            ),
+            "decodeDownsampledImageForTesting must decode valid synthetic PNG"
+        )
+        XCTAssertEqual(
+            decodedPng.imageOrientation,
+            .up,
+            "Decoded PNG imageOrientation must be normalized to .up"
+        )
+
+        // 2. Track 2 (CinemaDepthTitleView + VideoDetailViewController + SplitMiniPlayerViewController)
+        let blackInkLogo = try makeTransparentLogoImage(
+            inkColor: UIColor(red: 8.0 / 255.0, green: 8.0 / 255.0, blue: 8.0 / 255.0, alpha: 1.0)
+        )
+        let blackCg = try XCTUnwrap(blackInkLogo.cgImage)
+        let blackMetrics = CinemaDepthTitleView.analyzeLogoColorMetrics(cgImage: blackCg)
+        XCTAssertLessThan(blackMetrics.p90Luminance, 0.30, "Pure black #080808 logo must have p90Luminance < 0.30")
+        XCTAssertLessThan(blackMetrics.averageChroma, 0.16, "Pure black #080808 logo must have averageChroma < 0.16")
+        XCTAssertEqual(
+            CinemaDepthTitleView.classifyDarkBackdropTreatment(metrics: blackMetrics),
+            .monochromeDarkInvert,
+            "Pure black monochrome logo must classify as .monochromeDarkInvert"
+        )
+
+        let titleHostVC = UIViewController()
+        titleHostVC.overrideUserInterfaceStyle = .dark
+        let titleView = CinemaDepthTitleView(frame: CGRect(x: 0, y: 0, width: 320, height: 96))
+        titleView.adaptsToInterfaceStyle = false
+        titleHostVC.view.addSubview(titleView)
+        _ = await mountInWindow(
+            titleHostVC,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+        titleView.frame = CGRect(x: 24, y: 120, width: 320, height: 96)
+        titleView.applyClearLogoForTesting(blackInkLogo)
+        window.layoutIfNeeded()
+
+        let displayedDarkLogo = try XCTUnwrap(titleView.displayedLogoImageForTesting)
+        let originalBlackLogo = try XCTUnwrap(titleView.originalLogoImageForTesting)
+        XCTAssertTrue(
+            displayedDarkLogo !== originalBlackLogo,
+            "Monochrome black ClearLogo on dark Hero (adaptsToInterfaceStyle=false) must swap to warm-white inverted image"
+        )
+        let centerPixel = try XCTUnwrap(samplePixelRgba(displayedDarkLogo, x: 160, y: 48))
+        let centerLuminance = 0.2126 * centerPixel.r + 0.7152 * centerPixel.g + 0.0722 * centerPixel.b
+        XCTAssertGreaterThan(centerPixel.a, 0.90, "Opaque center pixel must preserve alpha")
+        XCTAssertGreaterThan(
+            centerLuminance,
+            0.90,
+            "Warm-white inverted ClearLogo center pixel luminance must exceed 0.90 (got \(centerLuminance))"
+        )
+        let cornerPixel = try XCTUnwrap(samplePixelRgba(displayedDarkLogo, x: 2, y: 2))
+        XCTAssertEqual(cornerPixel.a, 0.0, accuracy: 0.01, "Transparent corner pixel must remain alpha 0")
+
+        titleHostVC.overrideUserInterfaceStyle = .light
+        titleView.overrideUserInterfaceStyle = .light
+        window.layoutIfNeeded()
+        titleView.adaptsToInterfaceStyle = true
+        await settle(seconds: 0.05)
+        let displayedLightLogo = try XCTUnwrap(titleView.displayedLogoImageForTesting)
+        XCTAssertTrue(
+            displayedLightLogo === originalBlackLogo,
+            "Light trait with adaptsToInterfaceStyle=true must revert to original black ink ClearLogo"
+        )
+
+        let navyInkLogo = try makeTransparentLogoImage(
+            inkColor: UIColor(red: 13.0 / 255.0, green: 27.0 / 255.0, blue: 76.0 / 255.0, alpha: 1.0)
+        )
+        let navyCg = try XCTUnwrap(navyInkLogo.cgImage)
+        let navyMetrics = CinemaDepthTitleView.analyzeLogoColorMetrics(cgImage: navyCg)
+        XCTAssertEqual(
+            CinemaDepthTitleView.classifyDarkBackdropTreatment(metrics: navyMetrics),
+            .darkColorBoostAndGlow,
+            "Deep navy #0D1B4C colored logo must classify as .darkColorBoostAndGlow"
+        )
+        titleHostVC.overrideUserInterfaceStyle = .dark
+        titleView.overrideUserInterfaceStyle = .dark
+        titleView.adaptsToInterfaceStyle = false
+        window.layoutIfNeeded()
+        titleView.applyClearLogoForTesting(navyInkLogo)
+        XCTAssertEqual(titleView.currentLogoTreatmentForTesting, .darkColorBoostAndGlow)
+        XCTAssertGreaterThan(
+            titleView.logoInnerHaloShadowOpacityForTesting,
+            0.5,
+            "Deep colored logo on dark backdrop must activate dual-layer soft white edge glow (inner halo opacity > 0.5)"
+        )
+
+        // Mount VideoDetailViewController in Light Mode and verify atmosphere banner override styles
+        MarcoThemeManager.shared.apply(.light, animated: false, persist: false)
+        window.overrideUserInterfaceStyle = .light
+        let lightDetailVC = VideoDetailViewController(
+            store: AppStateStore.shared,
+            site: SimulatorDemoFixtures.demoSite,
+            video: SimulatorDemoFixtures.featuredVideo
+        )
+        lightDetailVC.overrideUserInterfaceStyle = .light
+        let lightDetailNav = UINavigationController(rootViewController: lightDetailVC)
+        lightDetailNav.overrideUserInterfaceStyle = .light
+        _ = await mountInWindow(
+            lightDetailNav,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+        await settle(seconds: 0.25)
+        window.layoutIfNeeded()
+
+        lightDetailVC.showStatusBannerForTesting("正在拉取聚合片源…", showActions: true)
+        lightDetailVC.showNoticeBannerForTesting("当前为主站直连线路", showAction: true)
+        lightDetailVC.updateAtmosphereInkForTesting(0.0)
+        XCTAssertEqual(
+            lightDetailVC.statusBannerOverrideStyleForTesting,
+            .dark,
+            "Over dark cinema backdrop (fadeProgress=0.0), status banner must enforce .dark override in Light Mode"
+        )
+        XCTAssertEqual(
+            lightDetailVC.noticeBannerOverrideStyleForTesting,
+            .dark,
+            "Over dark cinema backdrop (fadeProgress=0.0), notice banner must enforce .dark override in Light Mode"
+        )
+
+        lightDetailVC.updateAtmosphereInkForTesting(1.0)
+        XCTAssertEqual(
+            lightDetailVC.statusBannerOverrideStyleForTesting,
+            .unspecified,
+            "Scrolled onto light canvas (fadeProgress=1.0), status banner must clear override to .unspecified"
+        )
+        XCTAssertEqual(
+            lightDetailVC.noticeBannerOverrideStyleForTesting,
+            .unspecified,
+            "Scrolled onto light canvas (fadeProgress=1.0), notice banner must clear override to .unspecified"
+        )
+
+        // Verify SplitMiniPlayerViewController Light Mode notice banner renders legible dark ink
+        let lightStage2VC = SplitMiniPlayerViewController(
+            store: AppStateStore.shared,
+            site: SimulatorDemoFixtures.demoSite,
+            video: SimulatorDemoFixtures.featuredVideo
+        )
+        lightStage2VC.overrideUserInterfaceStyle = .light
+        let lightStage2Nav = UINavigationController(rootViewController: lightStage2VC)
+        lightStage2Nav.overrideUserInterfaceStyle = .light
+        _ = await mountInWindow(
+            lightStage2Nav,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+        await settle(seconds: 0.20)
+        lightStage2VC.showNoticeBannerForTesting("浅色小窗提示横幅可读性验证", showAction: true)
+        XCTAssertFalse(lightStage2VC.noticeBannerCardForTesting.isHidden)
+        XCTAssertEqual(lightStage2VC.noticeLabelForTesting.text, "浅色小窗提示横幅可读性验证")
+        var nr: CGFloat = 1.0
+        var ng: CGFloat = 1.0
+        var nb: CGFloat = 1.0
+        var na: CGFloat = 1.0
+        lightStage2VC.noticeLabelForTesting.textColor
+            .resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+            .getRed(&nr, green: &ng, blue: &nb, alpha: &na)
+        let noticeInkLuma = 0.2126 * nr + 0.7152 * ng + 0.0722 * nb
+        XCTAssertLessThan(
+            noticeInkLuma,
+            0.35,
+            "SplitMiniPlayerViewController Light Mode notice banner text must use dark readable ink (luma=\(noticeInkLuma))"
+        )
+
+        // 3. Track 3 (VideoDetailViewController Guide Source Removal)
+        let guideSite = CmsSite(
+            key: "guide_qr",
+            name: "片单 | <修复夸父扫码>",
+            type: 3,
+            api: "csp_Douban"
+        )
+        XCTAssertTrue(guideSite.isGuideOrDirectorySite, "guide_qr must be classified as guide/directory site")
+        let guideDetailVC = VideoDetailViewController(
+            store: AppStateStore.shared,
+            site: guideSite,
+            video: SimulatorDemoFixtures.featuredVideo
+        )
+        XCTAssertFalse(
+            guideDetailVC.aggregatedSourcesForTesting.contains(where: { $0.site.key == "guide_qr" }),
+            "Guide/directory placeholder site guide_qr must NOT appear in VideoDetailViewController aggregatedSources"
+        )
+
+        // 4. Track 4 (SitePickerViewController): Leading Circle Multi-Select, Abnormal Filter & Only Available
+        storage.saveSiteOverrides([:])
+        storage.savePickerRemovedSites([])
+        storage.savePickerSiteOrder([])
+        storage.saveSiteHealthResults([:])
+        AppStateStore.shared.isSimulatorDemoMode = true
+        MarcoThemeManager.shared.apply(.dark, animated: false, persist: false)
+        window.overrideUserInterfaceStyle = .dark
+
+        var didInvokeSiteSelection = false
+        let sitePicker = SitePickerViewController(store: AppStateStore.shared) { _ in
+            didInvokeSiteSelection = true
+        }
+        let sitePickerNav = UINavigationController(rootViewController: sitePicker)
+        _ = await mountInWindow(
+            sitePickerNav,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+        await settle(seconds: 0.25)
+        window.layoutIfNeeded()
+
+        let demoSites = SimulatorDemoFixtures.sites
+        XCTAssertEqual(demoSites.count, 2, "Expected 2 simulator demo sites")
+        let firstKey = demoSites[0].key
+        let secondKey = demoSites[1].key
+
+        await sitePicker.startProbeForTesting { site in
+            if site.key == firstKey {
+                return .unreachable(reason: "HTTP 502")
+            }
+            return .healthy(latencyMs: 120, count: 15)
+        }
+        await settle(seconds: 0.20)
+        window.layoutIfNeeded()
+
+        XCTAssertNotNil(
+            findView(accessibilityIdentifier: "marco.sitepicker.filter_abnormal_button", in: sitePicker.view),
+            "SitePickerViewController must mount marco.sitepicker.filter_abnormal_button"
+        )
+
+        XCTAssertFalse(sitePicker.isMultiSelectModeForTesting)
+        sitePicker.tapLeadingSelectButtonForTesting(section: 0, row: 0)
+        await settle(seconds: 0.15)
+        XCTAssertTrue(
+            sitePicker.isMultiSelectModeForTesting,
+            "Tapping leading circle in normal mode must activate multi-select mode"
+        )
+        XCTAssertEqual(
+            sitePicker.selectedBatchCountForTesting,
+            1,
+            "Tapping leading circle on row 0 must select 1 site"
+        )
+        XCTAssertFalse(
+            didInvokeSiteSelection,
+            "Tapping leading circle must NOT select/switch site"
+        )
+        XCTAssertTrue(
+            sitePicker.view.window === window && sitePickerNav.topViewController === sitePicker,
+            "Tapping leading circle must NOT dismiss SitePickerViewController"
+        )
+
+        sitePicker.setMultiSelectModeForTesting(false)
+        await settle(seconds: 0.10)
+        XCTAssertFalse(sitePicker.isMultiSelectModeForTesting)
+
+        _ = sitePicker.toggleAbnormalFilterForTesting()
+        XCTAssertTrue(sitePicker.isOnlyAbnormalFilterActiveForTesting)
+        XCTAssertEqual(
+            sitePicker.visibleEnabledSiteKeysForTesting,
+            [firstKey],
+            "Abnormal filter must isolate ONLY the probed unreachable site"
+        )
+
+        _ = sitePicker.toggleAbnormalFilterForTesting()
+        XCTAssertFalse(sitePicker.isOnlyAbnormalFilterActiveForTesting)
+        XCTAssertEqual(
+            sitePicker.visibleEnabledSiteKeysForTesting.count,
+            2,
+            "Disabling abnormal filter must restore both demo sites"
+        )
+
+        sitePicker.setOnlyAvailableForTesting(true)
+        XCTAssertEqual(
+            sitePicker.visibleEnabledSiteKeysForTesting,
+            [secondKey],
+            "仅看可用 filter must hide probed unreachable site and retain healthy site"
+        )
+        sitePicker.setOnlyAvailableForTesting(false)
+        XCTAssertEqual(sitePicker.visibleEnabledSiteKeysForTesting.count, 2)
+
+        // 5. Track 5 (Privacy Dual-Profile + Settings Banner + One-Click Import Outer Settings)
+        AppStateStore.shared.lockPrivacySpace()
+        storage.setActiveSpace(isPrivate: false)
+        AppStateStore.shared.applyThemeMode(.light, animated: false)
+        storage.updatePublicPreferences { prefs in
+            prefs.homeSectionHidden = ["disc_weekly"]
+            prefs.appThemeMode = .light
+        }
+        storage.updatePrivatePreferences { prefs in
+            prefs.homeSectionHidden = []
+            prefs.appThemeMode = .dark
+        }
+
+        AppStateStore.shared.unlockPrivacySpace()
+        await settle(seconds: 0.15)
+        XCTAssertTrue(AppStateStore.shared.isPrivacySpaceUnlocked)
+        XCTAssertTrue(
+            storage.isPrivateSpaceActive,
+            "Unlocking Privacy Space must switch storage into active private space"
+        )
+        XCTAssertEqual(
+            storage.preferences().homeSectionHidden,
+            [],
+            "Private space preferences must start isolated from outer homeSectionHidden"
+        )
+
+        let settingsVC = SettingsSplitViewController(store: AppStateStore.shared)
+        let settingsNav = UINavigationController(rootViewController: settingsVC)
+        _ = await mountInWindow(
+            settingsNav,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+        await settle(seconds: 0.25)
+        window.layoutIfNeeded()
+        settingsVC.view.layoutIfNeeded()
+
+        XCTAssertEqual(
+            settingsVC.settingsGroupCountForTesting,
+            5,
+            "SettingsSplitViewController must keep exactly 5 grouped sections when Privacy header banner is mounted"
+        )
+        XCTAssertNotNil(
+            findView(accessibilityIdentifier: "marco.privacy.import_outer_settings_button", in: settingsVC.view),
+            "SettingsSplitViewController must mount marco.privacy.import_outer_settings_button in header when Privacy Space is unlocked"
+        )
+
+        let importResult = try AppStateStore.shared.importOuterSettingsIntoPrivacySpace(scope: .allSettingsOnly)
+        XCTAssertEqual(importResult.scope, .allSettingsOnly)
+        XCTAssertEqual(
+            storage.privatePreferences().homeSectionHidden,
+            ["disc_weekly"],
+            "One-click import (.allSettingsOnly) must copy outer homeSectionHidden into Privacy Space"
+        )
+        XCTAssertEqual(
+            storage.privatePreferences().appThemeMode,
+            .light,
+            "One-click import (.allSettingsOnly) must copy outer light theme into Privacy Space"
+        )
+
+        storage.updatePreferences { prefs in
+            prefs.homeSectionHidden = ["hero", "continue"]
+        }
+        XCTAssertEqual(storage.privatePreferences().homeSectionHidden, ["hero", "continue"])
+
+        AppStateStore.shared.lockPrivacySpace()
+        await settle(seconds: 0.15)
+        window.layoutIfNeeded()
+
+        XCTAssertFalse(AppStateStore.shared.isPrivacySpaceUnlocked)
+        XCTAssertFalse(
+            storage.isPrivateSpaceActive,
+            "Locking Privacy Space must restore storage to outer public space"
+        )
+        XCTAssertEqual(
+            storage.preferences().homeSectionHidden,
+            ["disc_weekly"],
+            "Mutating private homeSectionHidden must NOT alter outer space homeSectionHidden"
+        )
+        XCTAssertEqual(
+            storage.publicPreferences().homeSectionHidden,
+            ["disc_weekly"],
+            "Outer publicPreferences.homeSectionHidden must remain intact after Privacy Space mutations"
+        )
+        XCTAssertNil(
+            findView(accessibilityIdentifier: "marco.privacy.import_outer_settings_button", in: settingsVC.view),
+            "Locking Privacy Space must remove marco.privacy.import_outer_settings_button from Settings header"
+        )
+    }
 }
 #endif

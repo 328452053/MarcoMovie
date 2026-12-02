@@ -375,6 +375,14 @@ public final class SourceHealthProbeService: @unchecked Sendable {
 
         let workerCount = min(max(maxConcurrency, 1), 12)
         let clampedTimeout = max(0.2, perSiteTimeoutSeconds)
+
+        // Prewarm deduplicated plugin JAR archives BEFORE per-site timeout timers begin so
+        // cold 15-40MB JAR downloads never cause false timeouts on Guard/DEX-backed sites.
+        // Skip prewarm when a custom mock handler is supplied so unit tests stay deterministic and 0ms.
+        if customHandler == nil && !Task.isCancelled {
+            await prewarmPluginJars(for: uniqueSites)
+        }
+
         let coordinator = SiteProbeCoordinator(sites: uniqueSites)
 
         await withTaskGroup(of: Void.self) { group in
@@ -420,6 +428,70 @@ public final class SourceHealthProbeService: @unchecked Sendable {
             storage.saveSiteHealthResults(merged)
         }
         return finalResults
+    }
+
+    private struct JarPrewarmTarget: Sendable {
+        let normalizedUrl: String
+        let reference: String
+        let headers: [String: String]
+        let isPrivate: Bool
+    }
+
+    private func prewarmPluginJars(for sites: [CmsSite]) async {
+        var targets: [JarPrewarmTarget] = []
+        var seenUrls = Set<String>()
+        for site in sites where site.supported {
+            let ref = site.pluginReference.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !ref.isEmpty,
+                  let parsed = GuardPluginExtractor.parsePluginReference(ref)
+            else { continue }
+            if seenUrls.insert(parsed.url).inserted {
+                targets.append(JarPrewarmTarget(
+                    normalizedUrl: parsed.url,
+                    reference: ref,
+                    headers: site.headers,
+                    isPrivate: site.isEffectivelyPrivate
+                ))
+            }
+        }
+        guard !targets.isEmpty else { return }
+
+        let clientRef = cmsClient
+        let storageRef = storage ?? .shared
+        let prewarmConcurrency = min(4, targets.count)
+        let queue = JarPrewarmCoordinator(targets: targets)
+
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<prewarmConcurrency {
+                group.addTask {
+                    while !Task.isCancelled {
+                        guard let target = await queue.next() else { return }
+                        if Task.isCancelled { return }
+                        let _: Bool? = try? await Self.withTimeout(
+                            seconds: 8.0,
+                            timeoutMessage: "插件包预热超时"
+                        ) {
+                            _ = try await JarDexAnalyzer.fetchJarBytes(
+                                reference: target.reference,
+                                headers: target.headers,
+                                fetcher: { urlStr, headers in
+                                    let (data, _) = try await clientRef.fetchRawData(
+                                        from: urlStr,
+                                        headers: headers,
+                                        maxBytes: JarDexAnalyzer.maxJarBytes,
+                                        isPrivate: target.isPrivate,
+                                        timeoutOverride: 8.0,
+                                        storage: storageRef
+                                    )
+                                    return data
+                                }
+                            )
+                            return true
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Concurrently probes the given multi-depot `depots` with bounded worker concurrency,
@@ -495,6 +567,9 @@ public final class SourceHealthProbeService: @unchecked Sendable {
             switch marcoErr {
             case .invalidFormat(let detail):
                 let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+                if looksLikeVerificationText(trimmed) {
+                    return .unreachable(reason: "需要网页验证码验证")
+                }
                 return .parseFailed(reason: trimmed.isEmpty ? "返回格式解析异常" : trimmed)
             case .emptyConfiguration:
                 return .parseFailed(reason: "响应配置为空")
@@ -503,12 +578,18 @@ public final class SourceHealthProbeService: @unchecked Sendable {
                 return .unsupported(reason: trimmed.isEmpty ? "当前端暂不支持" : trimmed)
             case .scriptExecutionFailed(let detail):
                 let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+                if looksLikeVerificationText(trimmed) {
+                    return .unreachable(reason: "需要网页验证码验证")
+                }
                 if looksLikeParseFailureText(trimmed) {
                     return .parseFailed(reason: trimmed.isEmpty ? "脚本解析异常" : trimmed)
                 }
                 return .unreachable(reason: trimmed.isEmpty ? "脚本执行失败" : trimmed)
             case .networkFailure(let detail):
                 let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+                if looksLikeVerificationText(trimmed) {
+                    return .unreachable(reason: "需要网页验证码验证")
+                }
                 return .unreachable(reason: trimmed.isEmpty ? "网络请求失败" : trimmed)
             case .storageError(let detail), .webdavError(let detail):
                 let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -523,10 +604,27 @@ public final class SourceHealthProbeService: @unchecked Sendable {
         }
 
         let desc = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        if looksLikeVerificationText(desc) {
+            return .unreachable(reason: "需要网页验证码验证")
+        }
         if looksLikeParseFailureText(desc) {
             return .parseFailed(reason: desc.isEmpty ? "数据解析异常" : desc)
         }
         return .unreachable(reason: desc.isEmpty ? "无法连接片源或请求超时" : desc)
+    }
+
+    private static func looksLikeVerificationText(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let tokens = [
+            "drpy_verification_required",
+            "安全验证",
+            "验证码",
+            "人机验证",
+            "captcha",
+            "safelinechallenge",
+            "checking your browser",
+        ]
+        return tokens.contains { lower.contains($0) }
     }
 
     private static func looksLikeParseFailureText(_ text: String) -> Bool {
@@ -573,13 +671,14 @@ public final class SourceHealthProbeService: @unchecked Sendable {
             }
 
             if !home.categories.isEmpty || site.searchable {
+                var secondaryError: Error?
                 let elapsedSec = Double(elapsedMs) / 1000.0
-                let secondaryBudget = min(3.0, max(0.8, timeoutSeconds - elapsedSec))
+                let searchBudget = min(3.0, max(0.8, timeoutSeconds - elapsedSec))
 
                 if site.searchable {
                     do {
                         let searchResults = try await Self.withTimeout(
-                            seconds: secondaryBudget,
+                            seconds: searchBudget,
                             timeoutMessage: "搜索校验超时"
                         ) {
                             try await clientRef.search(site: site, keyword: "电影", page: 1, storage: storageRef)
@@ -590,19 +689,19 @@ public final class SourceHealthProbeService: @unchecked Sendable {
                                 ? .slow(latencyMs: totalMs, count: searchResults.count)
                                 : .healthy(latencyMs: totalMs, count: searchResults.count)
                         }
-                        return .empty(latencyMs: totalMs)
                     } catch is CancellationError {
                         return .unreachable(reason: "已取消")
                     } catch {
-                        let totalMs = max(1, Int((DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000))
-                        return .empty(latencyMs: totalMs)
+                        secondaryError = error
                     }
                 }
 
                 if let firstCategory = home.categories.first {
+                    let afterSearchSec = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000_000.0
+                    let categoryBudget = min(3.0, max(0.8, timeoutSeconds - afterSearchSec))
                     do {
                         let catListing = try await Self.withTimeout(
-                            seconds: secondaryBudget,
+                            seconds: categoryBudget,
                             timeoutMessage: "分类校验超时"
                         ) {
                             try await clientRef.fetchCategory(
@@ -618,14 +717,20 @@ public final class SourceHealthProbeService: @unchecked Sendable {
                                 ? .slow(latencyMs: totalMs, count: catListing.videos.count)
                                 : .healthy(latencyMs: totalMs, count: catListing.videos.count)
                         }
-                        return .empty(latencyMs: totalMs)
                     } catch is CancellationError {
                         return .unreachable(reason: "已取消")
                     } catch {
-                        let totalMs = max(1, Int((DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000))
-                        return .empty(latencyMs: totalMs)
+                        if secondaryError == nil || Self.looksLikeVerificationText(error.localizedDescription) {
+                            secondaryError = error
+                        }
                     }
                 }
+
+                if let err = secondaryError {
+                    return Self.classifySiteError(err)
+                }
+                let finalMs = max(1, Int((DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000))
+                return .empty(latencyMs: finalMs)
             }
 
             return .empty(latencyMs: elapsedMs)
@@ -680,6 +785,22 @@ public final class SourceHealthProbeService: @unchecked Sendable {
                 throw MarcoError.networkFailure(timeoutMessage)
             }
             return first
+        }
+    }
+
+    private actor JarPrewarmCoordinator {
+        private let targets: [JarPrewarmTarget]
+        private var nextIndex: Int = 0
+
+        init(targets: [JarPrewarmTarget]) {
+            self.targets = targets
+        }
+
+        func next() -> JarPrewarmTarget? {
+            guard nextIndex < targets.count else { return nil }
+            let target = targets[nextIndex]
+            nextIndex += 1
+            return target
         }
     }
 }

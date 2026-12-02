@@ -932,6 +932,7 @@ public final class VideoDetailViewController: UIViewController,
     private let statusSpinner = UIActivityIndicatorView(style: .medium)
     private let statusLabel = UILabel()
     private let statusActionStack = UIStackView()
+    private let statusImportSubButton = UIButton(type: .system)
 
     private var noticeBannerWrapper: UIView?
     private let noticeBannerCard = UIView()
@@ -983,11 +984,13 @@ public final class VideoDetailViewController: UIViewController,
 
         let currentIdentity = WorkAggregationService.extractIdentity(from: video)
         let currentRef = WorkSourceRef(site: site, video: video, identity: currentIdentity)
-        var mergedSources = initialSources
-        if !CuratedDiscoveryService.isCuratedSite(site) && site.key != "curated" && !site.isDoubanSearchUtilitySite {
+        var mergedSources = initialSources.filter { !Self.isGuidePlaceholderSite($0.site) }
+        if !Self.isCuratedOrDoubanPlaceholder(site, video: video) {
             if !mergedSources.contains(where: { $0.id == currentRef.id }) {
                 mergedSources.insert(currentRef, at: 0)
             }
+        } else {
+            mergedSources.removeAll { $0.id == currentRef.id }
         }
         self.aggregatedSources = mergedSources
         self.activeSourceId = currentRef.id
@@ -1234,6 +1237,72 @@ public final class VideoDetailViewController: UIViewController,
         )
     }
 
+    public var statusBannerCardForTesting: UIView {
+        statusBannerCard
+    }
+
+    public var statusLabelForTesting: UILabel {
+        statusLabel
+    }
+
+    public var statusImportSubButtonForTesting: UIButton {
+        statusImportSubButton
+    }
+
+    public var noticeBannerCardForTesting: UIView {
+        noticeBannerCard
+    }
+
+    public var noticeLabelForTesting: UILabel {
+        noticeLabel
+    }
+
+    public var noticeActionButtonForTesting: UIButton {
+        noticeActionButton
+    }
+
+    public var statusBannerOverrideStyleForTesting: UIUserInterfaceStyle {
+        statusBannerCard.overrideUserInterfaceStyle
+    }
+
+    public var noticeBannerOverrideStyleForTesting: UIUserInterfaceStyle {
+        noticeBannerCard.overrideUserInterfaceStyle
+    }
+
+    public func updateAtmosphereInkForTesting(_ fadeProgress: CGFloat) {
+        loadViewIfNeeded()
+        updateAtmosphereInkForFadeProgress(fadeProgress, forceUpdate: true)
+    }
+
+    public func showStatusBannerForTesting(_ message: String, showActions: Bool = true) {
+        loadViewIfNeeded()
+        statusLabel.text = message
+        statusActionStack.isHidden = !showActions
+        statusBannerCard.isHidden = false
+        statusBannerWrapper?.isHidden = false
+        applyBannerAtmosphereStyle(overCinemaBackdrop: isHeroOverCinemaBackdrop)
+    }
+
+    public func showNoticeBannerForTesting(_ message: String, showAction: Bool = true) {
+        loadViewIfNeeded()
+        noticeLabel.text = message
+        noticeActionButton.isHidden = !showAction
+        noticeBannerCard.isHidden = false
+        noticeBannerWrapper?.isHidden = false
+        applyBannerAtmosphereStyle(overCinemaBackdrop: isHeroOverCinemaBackdrop)
+    }
+
+    public var aggregatedSourcesForTesting: [WorkSourceRef] {
+        aggregatedSources
+    }
+
+    public func removeGuidePlaceholderSourcesForTesting() {
+        removeGuidePlaceholderSources()
+        if isViewLoaded {
+            refreshRouteControlCard()
+        }
+    }
+
     // MARK: - Stage 1 -> Stage 2 Navigation Trigger
 
     /// Pushes Stage 2 (`SplitMiniPlayerViewController`) onto `navigationController` using the
@@ -1458,6 +1527,7 @@ public final class VideoDetailViewController: UIViewController,
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
             || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
             || previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle
+            || traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection)
         {
             syncHeroHeightForCurrentBounds()
             updateScrollInsetsForCurrentTraits()
@@ -1704,6 +1774,49 @@ public final class VideoDetailViewController: UIViewController,
             castSectionView.overrideUserInterfaceStyle = overCinemaBackdrop ? .dark : .unspecified
             routeControlCard.setOverDarkBackdrop(overCinemaBackdrop)
             episodesSection.overrideUserInterfaceStyle = overCinemaBackdrop ? .dark : .unspecified
+            statusBannerCard.overrideUserInterfaceStyle = overCinemaBackdrop ? .dark : .unspecified
+            noticeBannerCard.overrideUserInterfaceStyle = overCinemaBackdrop ? .dark : .unspecified
+            applyBannerAtmosphereStyle(overCinemaBackdrop: overCinemaBackdrop)
+        }
+    }
+
+    private func applyBannerAtmosphereStyle(overCinemaBackdrop: Bool) {
+        if overCinemaBackdrop {
+            let darkTraits = UITraitCollection(userInterfaceStyle: .dark)
+            let darkGold = MarcoColors.ratingGold.resolvedColor(with: darkTraits)
+            let darkAccent = MarcoColors.accentTint.resolvedColor(with: darkTraits)
+
+            statusBannerCard.backgroundColor = UIColor(white: 0.10, alpha: 0.68)
+            statusBannerCard.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.22))
+            statusLabel.textColor = UIColor.white.withAlphaComponent(0.94)
+            statusSpinner.color = UIColor.white.withAlphaComponent(0.90)
+            statusImportSubButton.backgroundColor = UIColor.white.withAlphaComponent(0.16)
+            statusImportSubButton.setTitleColor(UIColor.white.withAlphaComponent(0.95), for: .normal)
+
+            noticeBannerCard.backgroundColor = UIColor(red: 0.24, green: 0.17, blue: 0.05, alpha: 0.78)
+            noticeBannerCard.applyHairlineBorder(color: darkGold.withAlphaComponent(0.50))
+            noticeLabel.textColor = UIColor.white.withAlphaComponent(0.95)
+            noticeActionButton.setTitleColor(darkAccent, for: .normal)
+        } else {
+            let isDarkSurface = traitCollection.userInterfaceStyle == .dark
+            let resolvedHairline = MarcoColors.hairlineBorder.resolvedColor(with: traitCollection)
+            let resolvedGold = MarcoColors.ratingGold.resolvedColor(with: traitCollection)
+            let resolvedPrimary = MarcoColors.primaryText.resolvedColor(with: traitCollection)
+            let resolvedAccent = MarcoColors.accentTint.resolvedColor(with: traitCollection)
+
+            statusBannerCard.backgroundColor = MarcoColors.cardSurface
+            statusBannerCard.applyHairlineBorder(color: resolvedHairline)
+            statusLabel.textColor = resolvedPrimary
+            statusSpinner.color = nil
+            statusImportSubButton.backgroundColor = MarcoColors.subtleFill
+            statusImportSubButton.setTitleColor(resolvedPrimary, for: .normal)
+
+            noticeBannerCard.backgroundColor = isDarkSurface
+                ? resolvedGold.withAlphaComponent(0.18)
+                : UIColor(red: 0.96, green: 0.89, blue: 0.74, alpha: 0.55)
+            noticeBannerCard.applyHairlineBorder(color: resolvedGold.withAlphaComponent(0.45))
+            noticeLabel.textColor = resolvedPrimary
+            noticeActionButton.setTitleColor(resolvedAccent, for: .normal)
         }
     }
 
@@ -2032,20 +2145,19 @@ public final class VideoDetailViewController: UIViewController,
         searchBtn.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 12)
         searchBtn.addTarget(self, action: #selector(handleJumpToSearchForTitle), for: .touchUpInside)
 
-        let importSubBtn = UIButton(type: .system)
-        importSubBtn.setTitle("导入订阅", for: .normal)
-        importSubBtn.titleLabel?.font = MarcoTypography.caption
-        importSubBtn.backgroundColor = MarcoColors.subtleFill
-        importSubBtn.setTitleColor(MarcoColors.primaryText, for: .normal)
-        importSubBtn.applyContinuousCorners(10)
-        importSubBtn.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 12)
-        importSubBtn.addTarget(self, action: #selector(handleOpenSubscriptionImport), for: .touchUpInside)
+        statusImportSubButton.setTitle("导入订阅", for: .normal)
+        statusImportSubButton.titleLabel?.font = MarcoTypography.caption
+        statusImportSubButton.backgroundColor = MarcoColors.subtleFill
+        statusImportSubButton.setTitleColor(MarcoColors.primaryText, for: .normal)
+        statusImportSubButton.applyContinuousCorners(10)
+        statusImportSubButton.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 12)
+        statusImportSubButton.addTarget(self, action: #selector(handleOpenSubscriptionImport), for: .touchUpInside)
 
         let statusSpacer = UIView()
         statusSpacer.translatesAutoresizingMaskIntoConstraints = false
         statusSpacer.heightAnchor.constraint(equalToConstant: 1).isActive = true
         statusActionStack.addArrangedSubview(searchBtn)
-        statusActionStack.addArrangedSubview(importSubBtn)
+        statusActionStack.addArrangedSubview(statusImportSubButton)
         statusActionStack.addArrangedSubview(statusSpacer)
 
         vStack.addArrangedSubview(topRow)
@@ -2340,12 +2452,36 @@ public final class VideoDetailViewController: UIViewController,
         }
     }
 
-    private func isCuratedOrDoubanPlaceholder(_ site: CmsSite, video: CmsVideo) -> Bool {
+    private static func isGuidePlaceholderSite(_ site: CmsSite) -> Bool {
+        site.isGuideOrDirectorySite
+            || CuratedDiscoveryService.isCuratedSite(site)
+            || site.key == "curated"
+    }
+
+    private static func isCuratedOrDoubanPlaceholder(_ site: CmsSite, video: CmsVideo) -> Bool {
         CuratedDiscoveryService.isCuratedSite(site)
             || site.key == "curated"
+            || CspBridge.isGuideOrDirectorySite(site)
             || site.isDoubanSearchUtilitySite
             || CspBridge.isDoubanSite(site)
             || (video.lines.isEmpty && CmsClient.isGenericPlaceholderVodId(video.id))
+    }
+
+    private func isCuratedOrDoubanPlaceholder(_ site: CmsSite, video: CmsVideo) -> Bool {
+        Self.isCuratedOrDoubanPlaceholder(site, video: video)
+    }
+
+    private func removeGuidePlaceholderSources() {
+        aggregatedSources.removeAll { Self.isGuidePlaceholderSite($0.site) }
+        for key in Array(depotSourcePools.keys) {
+            guard var pool = depotSourcePools[key] else { continue }
+            pool.removeAll { Self.isGuidePlaceholderSite($0.site) }
+            if pool.isEmpty {
+                depotSourcePools.removeValue(forKey: key)
+            } else {
+                depotSourcePools[key] = pool
+            }
+        }
     }
 
     private func startFirstPaintWatchdog() {
@@ -2407,7 +2543,9 @@ public final class VideoDetailViewController: UIViewController,
         startFirstPaintWatchdog()
 
         let targetVideo = video
-        let sitesPool = store.visibleAvailableSites()
+        let sitesPool = store.visibleAvailableSites().filter {
+            $0.isEffectivelyPrivate == store.isPrivacySpaceUnlocked
+        }
         let cmsClient = store.cmsClient
         let storage = store.storage
 
@@ -2441,6 +2579,7 @@ public final class VideoDetailViewController: UIViewController,
                         if let resolvedOpt = self.store.activeDepotOption(for: hitSite) {
                             self.selectedDepotOptionId = resolvedOpt.id
                         }
+                        self.removeGuidePlaceholderSources()
                         self.recordSourceIntoDepotPools(ref, insertAtFront: true)
                         self.loadScrapeOverrides()
                         self.applyLineSortingAndScrape()
@@ -2454,6 +2593,9 @@ public final class VideoDetailViewController: UIViewController,
                 onAdditionalSource: { [weak self] extraRef in
                     Task { @MainActor [weak self] in
                         guard let self = self else { return }
+                        guard !Self.isGuidePlaceholderSite(extraRef.site),
+                              extraRef.site.isEffectivelyPrivate == self.store.isPrivacySpaceUnlocked
+                        else { return }
                         if self.recordSourceIntoDepotPools(extraRef, insertAtFront: false) {
                             self.refreshRouteControlCard()
                         }
@@ -2487,6 +2629,7 @@ public final class VideoDetailViewController: UIViewController,
                 selectedDepotOptionId = resolvedOpt.id
             }
         }
+        removeGuidePlaceholderSources()
         _ = recordSourceIntoDepotPools(ref, insertAtFront: true)
 
         // Hydrate any richer metadata from matchedCard without discarding curated poster/synopsis
@@ -2711,8 +2854,9 @@ public final class VideoDetailViewController: UIViewController,
                 && !site.isBannerNoticeSite
                 && !site.isPickerHiddenUtilitySite
                 && !site.isDoubanSearchUtilitySite
+                && !CspBridge.isGuideOrDirectorySite(site)
                 && !CuratedDiscoveryService.isCuratedSite(site)
-                && (store.isPrivacySpaceUnlocked || !site.isEffectivelyPrivate)
+                && site.isEffectivelyPrivate == store.isPrivacySpaceUnlocked
                 && site.key != currentSiteKey
                 && !existingKeys.contains("\(site.subscriptionId):\(site.key)")
         }
@@ -2770,8 +2914,27 @@ public final class VideoDetailViewController: UIViewController,
                         await MainActor.run { [weak self] in
                             guard let self = self else { return }
                             var changedSources = false
+                            let wasGuideSite = Self.isGuidePlaceholderSite(self.activeSite)
+                            var firstPlayableRef: WorkSourceRef?
                             for ref in batch.sameWork {
+                                guard !Self.isGuidePlaceholderSite(ref.site),
+                                      ref.site.isEffectivelyPrivate == self.store.isPrivacySpaceUnlocked
+                                else { continue }
+                                if firstPlayableRef == nil {
+                                    firstPlayableRef = ref
+                                }
                                 if self.recordSourceIntoDepotPools(ref, preferredDepotOptionId: targetDepotId, insertAtFront: false) {
+                                    changedSources = true
+                                }
+                            }
+                            if let firstPlayable = firstPlayableRef {
+                                if wasGuideSite {
+                                    self.removeGuidePlaceholderSources()
+                                    self.activeSite = firstPlayable.site
+                                    self.activeSourceId = firstPlayable.id
+                                    changedSources = true
+                                } else if self.aggregatedSources.contains(where: { Self.isGuidePlaceholderSite($0.site) }) {
+                                    self.removeGuidePlaceholderSources()
                                     changedSources = true
                                 }
                             }
@@ -3233,6 +3396,8 @@ public final class VideoDetailViewController: UIViewController,
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .first { !$0.isEmpty && $0 != posterUrl }
 
+            let hasOriginalPoster = !video.poster.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !posterUrl.isEmpty
             let token = PosterImageLoader.shared.loadTextlessKeyArt(
                 title: lookupTitle,
                 year: lookupYear,
@@ -3240,7 +3405,8 @@ public final class VideoDetailViewController: UIViewController,
                 tmdbApiKey: tmdbApiKey,
                 maxPixelDimension: 2400,
                 videoId: displayVideo.id,
-                videoBackdropUrl: genuineBackdropUrl
+                videoBackdropUrl: genuineBackdropUrl,
+                hasOriginalPoster: hasOriginalPoster
             ) { @MainActor [weak self] cleanImage in
                 guard let self = self,
                       self.textlessKeyArtGeneration == expectedTextlessGen,
@@ -3399,7 +3565,12 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private func renderFloatingActions() {
-        let isFav = store.storage.isFavorite(site: activeSite.key, id: video.id)
+        let isPrivateContext = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
+        let isFav = store.storage.isFavorite(
+            site: activeSite.key,
+            id: video.id,
+            isPrivateSpace: isPrivateContext
+        )
         floatingFavoriteGlass.setContent(
             title: isFav ? "已收藏" : "收藏",
             symbolName: isFav ? "heart.fill" : "heart",
@@ -3414,12 +3585,14 @@ public final class VideoDetailViewController: UIViewController,
             statusSpinner.startAnimating()
             statusLabel.text = "正在跨站检索《\(video.title)》的可播放片源…"
             statusActionStack.isHidden = true
+            applyBannerAtmosphereStyle(overCinemaBackdrop: isHeroOverCinemaBackdrop)
         } else if curatedResolutionFailed {
             statusBannerWrapper?.isHidden = false
             statusBannerCard.isHidden = false
             statusSpinner.stopAnimating()
             statusLabel.text = "当前已启用片源中暂未直接匹配到《\(video.title)》，可前往搜索页手动检索或检查订阅源。"
             statusActionStack.isHidden = false
+            applyBannerAtmosphereStyle(overCinemaBackdrop: isHeroOverCinemaBackdrop)
         } else {
             statusSpinner.stopAnimating()
             statusBannerCard.isHidden = true
@@ -3448,6 +3621,7 @@ public final class VideoDetailViewController: UIViewController,
             noticeActionButton.isHidden = !needsNetdiskAction
             noticeBannerCard.isHidden = false
             noticeBannerWrapper?.isHidden = false
+            applyBannerAtmosphereStyle(overCinemaBackdrop: isHeroOverCinemaBackdrop)
         }
     }
 
@@ -3464,7 +3638,10 @@ public final class VideoDetailViewController: UIViewController,
 
     private func refreshRouteControlCard() {
         let activeSub = store.activeMultiDepotSubscription()
-        let visibleDepots = activeSub?.depots.filter { store.isPrivacySpaceUnlocked || !$0.isPrivate } ?? []
+        let activeSubPrivate = activeSub?.isEffectivelyPrivate ?? false
+        let visibleDepots = activeSub?.depots.filter {
+            ($0.isPrivate || activeSubPrivate) == store.isPrivacySpaceUnlocked
+        } ?? []
         let depotOptions = store.allSelectableDepotOptions()
         let selectedOption = resolvedSelectedDepotOption()
         let sourcesToRender = sourcesBelongingToSelectedDepot()
@@ -3686,10 +3863,17 @@ public final class VideoDetailViewController: UIViewController,
     private func sourcesBelongingToSelectedDepot() -> [WorkSourceRef] {
         guard let option = resolvedSelectedDepotOption() else {
             if aggregatedSources.isEmpty {
+                if isCuratedOrDoubanPlaceholder(activeSite, video: video)
+                    || activeSite.isEffectivelyPrivate != store.isPrivacySpaceUnlocked
+                {
+                    return []
+                }
                 let identity = WorkAggregationService.extractIdentity(from: video)
                 return [WorkSourceRef(site: activeSite, video: video, identity: identity)]
             }
-            return aggregatedSources
+            return aggregatedSources.filter {
+                $0.site.isEffectivelyPrivate == store.isPrivacySpaceUnlocked
+            }
         }
 
         let depotSites = store.sitesInDepotOption(option)
@@ -3708,6 +3892,7 @@ public final class VideoDetailViewController: UIViewController,
         }
 
         return combined.filter { ref in
+            guard ref.site.isEffectivelyPrivate == store.isPrivacySpaceUnlocked else { return false }
             if !depotSiteKeys.isEmpty {
                 if depotSiteKeys.contains(ref.site.key) { return true }
                 if ref.site.subscriptionId == option.subscriptionId && depotRawKeys.contains(ref.site.rawKey) {
@@ -3852,8 +4037,9 @@ public final class VideoDetailViewController: UIViewController,
                 && !site.isBannerNoticeSite
                 && !site.isPickerHiddenUtilitySite
                 && !site.isDoubanSearchUtilitySite
+                && !CspBridge.isGuideOrDirectorySite(site)
                 && !CuratedDiscoveryService.isCuratedSite(site)
-                && (store.isPrivacySpaceUnlocked || !site.isEffectivelyPrivate)
+                && site.isEffectivelyPrivate == store.isPrivacySpaceUnlocked
                 && !existingKeysInDepot.contains("\(site.subscriptionId):\(site.key)")
         }
 
@@ -3919,11 +4105,17 @@ public final class VideoDetailViewController: UIViewController,
                             guard let self = self, self.selectedDepotOptionId == targetDepotId else { return false }
                             var firstNewHit: WorkSourceRef?
                             for ref in batch.sameWork {
+                                guard !Self.isGuidePlaceholderSite(ref.site),
+                                      ref.site.isEffectivelyPrivate == self.store.isPrivacySpaceUnlocked
+                                else { continue }
                                 if self.recordSourceIntoDepotPools(ref, preferredDepotOptionId: targetDepotId, insertAtFront: false),
                                    firstNewHit == nil
                                 {
                                     firstNewHit = ref
                                 }
+                            }
+                            if firstNewHit != nil {
+                                self.removeGuidePlaceholderSources()
                             }
                             var changedSeasons = false
                             for s in batch.seasons where !self.siblingSeasons.contains(where: { $0.seasonNumber == s.seasonNumber }) {
@@ -4122,12 +4314,13 @@ public final class VideoDetailViewController: UIViewController,
     private func handleToggleFavorite() {
         MarcoHaptics.light()
         MarcoSymbols.bounce(floatingFavoriteGlass.iconView)
+        let isPrivateContext = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
         let nowFav = store.storage.toggleFavorite(
             site: activeSite.key,
             video: effectiveVideoForDisplay,
-            isPrivateSpace: activeSite.isEffectivelyPrivate
+            isPrivateSpace: isPrivateContext
         )
-        if activeSite.isEffectivelyPrivate {
+        if isPrivateContext {
             NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
         } else {
             store.notifyMutatedPublicData()
@@ -4175,7 +4368,7 @@ public final class VideoDetailViewController: UIViewController,
 
     private func handleOpenDownloadPicker() {
         MarcoHaptics.selection()
-        if activeSite.isEffectivelyPrivate {
+        if activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked {
             showAlert(title: "隐私保护", message: DownloadManager.privacyBlockedMessage)
             return
         }
@@ -4204,6 +4397,7 @@ public final class VideoDetailViewController: UIViewController,
 
         let targetVideo = effectiveVideoForDisplay
         let targetSite = activeSite
+        let isPrivateTask = targetSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
         let tasks: [DownloadTask] = validIndices.map { epIdx in
             let ep = line.episodes[epIdx]
             return DownloadTask(
@@ -4221,7 +4415,7 @@ public final class VideoDetailViewController: UIViewController,
                 sourceUrl: ep.url,
                 headers: ep.headers,
                 sourceSite: targetSite,
-                isPrivate: targetSite.isEffectivelyPrivate,
+                isPrivate: isPrivateTask,
                 subscriptionId: targetSite.subscriptionId
             )
         }

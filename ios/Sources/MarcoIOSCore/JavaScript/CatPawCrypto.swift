@@ -68,7 +68,7 @@ public enum CatPawCrypto {
         input: Data,
         maxOutputLength: Int = maxZlibOutputBytes
     ) throws -> Data {
-        guard maxOutputLength > 0 && maxOutputLength <= 16 * 1024 * 1024 else {
+        guard maxOutputLength > 0 && maxOutputLength <= 48 * 1024 * 1024 else {
             throw CryptoError.invalidInput("drpy_crypto_invalid")
         }
         let rawDeflate: Data

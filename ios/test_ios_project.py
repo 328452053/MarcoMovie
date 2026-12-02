@@ -1311,6 +1311,47 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
                         f"{sf.relative_to(IOS_DIR)}:{idx}: banned iOS 15+ / invalid SF Symbol {sym}",
                     )
 
+        # V10 guardrails: upright portrait verifier, v2 key-art cache schema, ClearLogo OCR & monochrome dark invert,
+        # SitePicker leading circle & abnormal filter, Privacy dual-profile & Settings one-click outer import
+        upright_verifier_path = IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "PortraitUprightVerifier.swift"
+        self.assertTrue(upright_verifier_path.is_file(), "Missing required V10 source file: PortraitUprightVerifier.swift")
+        upright_verifier_src = upright_verifier_path.read_text(encoding="utf-8")
+        self.assertIsNone(
+            re.search(r"(?m)^\s*import\s+UIKit\b", upright_verifier_src),
+            "PortraitUprightVerifier.swift must remain strictly UIKit-free",
+        )
+
+        self.assertIn("marco.poster.keyart_cache_schema_v2", poster_loader_src, "PosterImageLoader must define key-art cache schema v2 key")
+        self.assertIn("PortraitUprightVerifier", poster_loader_src, "PosterImageLoader must integrate PortraitUprightVerifier")
+
+        self.assertIn("LogoTitleContentVerifier", title_logo_src, "StylizedTitleLogoService must define LogoTitleContentVerifier")
+        self.assertIn("marco.clearlogo.cache_schema_version", title_logo_src, "StylizedTitleLogoService must define cache_schema_version key")
+        self.assertNotIn("resolveFromSo360", title_logo_src, "StylizedTitleLogoService must not retain removed resolveFromSo360")
+        self.assertNotIn("resolveFromBaidu", title_logo_src, "StylizedTitleLogoService must not retain removed resolveFromBaidu")
+
+        self.assertIn("monochromeDarkInvert", depth_title_src, "CinemaDepthTitleView must define monochromeDarkInvert optical treatment")
+        self.assertIn("analyzeLogoColorMetrics", depth_title_src, "CinemaDepthTitleView must define analyzeLogoColorMetrics")
+        self.assertNotIn("midgroundShadowContainer", depth_title_src, "CinemaDepthTitleView must keep zero midgroundShadowContainer")
+        self.assertNotIn("shadowImageView", depth_title_src, "CinemaDepthTitleView must keep zero shadowImageView")
+
+        self.assertIn("marco.sitepicker.row_leading_select_button", site_picker_src, "SitePickerViewController must expose row_leading_select_button")
+        self.assertIn("marco.sitepicker.filter_abnormal_button", site_picker_src, "SitePickerViewController must expose filter_abnormal_button")
+
+        storage_mgr_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Storage" / "IOSStorageManager.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("importOuterSettingsIntoPrivacySpace", storage_mgr_src, "IOSStorageManager must expose importOuterSettingsIntoPrivacySpace")
+        self.assertIn("private_preferences.json", storage_mgr_src, "IOSStorageManager must isolate private preferences in private_preferences.json")
+
+        settings_split_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsSplitViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "marco.privacy.import_outer_settings_button",
+            settings_split_src,
+            "SettingsSplitViewController must mount marco.privacy.import_outer_settings_button",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

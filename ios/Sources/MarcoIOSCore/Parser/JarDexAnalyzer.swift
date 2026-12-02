@@ -58,11 +58,119 @@ public enum JarDexAnalyzer {
 
     private static let maxMemoryAnalysisEntries = 64
     private static let maxMemoryArchiveEntries = 2
+    private static let jarBytesFreshTTLSeconds: TimeInterval = 6 * 3600
+    private static let maxMemoryJarBytesEntries = 4
+    private static let maxMemoryJarTotalBytes = 64 * 1024 * 1024
+    private static let maxDiskJarArchiveFiles = 16
     private static let cacheLock = NSLock()
     private static var analysisCache: [String: JarSpiderAnalysis] = [:]
     private static var analysisOrder: [String] = []
     private static var archiveCache: [String: ParsedJarArchive] = [:]
     private static var archiveOrder: [String] = []
+
+    private static let ftyKnownNativeMasks: [String: UInt8] = [
+        "d5d8adee01e1bdc4c18b445e19ce7c94fb296ca6dce6f18a08786504fc961f01": 0x15,
+        "fac9e3937d9928e437ebff79bc5164df418a6adb212494ef21c273579b045dcb": 0xB7,
+    ]
+
+    private static let standardNonVaryingJarHeaders: Set<String> = [
+        "user-agent",
+        "accept",
+        "accept-language",
+        "accept-encoding",
+        "referer",
+        "origin",
+        "cache-control",
+        "pragma",
+        "connection",
+    ]
+
+    private struct JarBytesCacheEntry: Sendable {
+        let data: Data
+        let md5Hex: String
+        let fetchedAt: Date
+        let verifiedFreshInSession: Bool
+    }
+
+    private struct JarDiskMeta: Codable, Sendable {
+        let fetchedAt: Double
+        let md5: String
+        let url: String
+    }
+
+    private final class JarBytesCacheStore: @unchecked Sendable {
+        let lock = NSLock()
+        var jarBytesCache: [String: JarBytesCacheEntry] = [:]
+        var jarBytesOrder: [String] = []
+        var jarBytesTotalSize: Int = 0
+        var verifiedFreshUrls: Set<String> = []
+        var inFlightJarDownloads: [String: (token: UUID, task: Task<JarBytesCacheEntry, Error>)] = [:]
+
+        func clear() {
+            lock.lock()
+            let pendingTasks = inFlightJarDownloads.values.map(\.task)
+            jarBytesCache.removeAll()
+            jarBytesOrder.removeAll()
+            jarBytesTotalSize = 0
+            verifiedFreshUrls.removeAll()
+            inFlightJarDownloads.removeAll()
+            lock.unlock()
+            for task in pendingTasks {
+                task.cancel()
+            }
+        }
+
+        func peekFreshMemory(cacheKey: String, ttl: TimeInterval) -> JarBytesCacheEntry? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let entry = jarBytesCache[cacheKey] else { return nil }
+            if Date().timeIntervalSince(entry.fetchedAt) > ttl {
+                if let removed = jarBytesCache.removeValue(forKey: cacheKey) {
+                    jarBytesTotalSize = max(0, jarBytesTotalSize - removed.data.count)
+                }
+                jarBytesOrder.removeAll { $0 == cacheKey }
+                return nil
+            }
+            if let idx = jarBytesOrder.firstIndex(of: cacheKey) {
+                jarBytesOrder.remove(at: idx)
+                jarBytesOrder.append(cacheKey)
+            }
+            return entry
+        }
+
+        func storeMemory(_ entry: JarBytesCacheEntry, forKey key: String, markVerifiedFresh: Bool) {
+            lock.lock()
+            defer { lock.unlock() }
+            if markVerifiedFresh {
+                verifiedFreshUrls.insert(key)
+            }
+            guard entry.data.count <= JarDexAnalyzer.maxMemoryJarTotalBytes else { return }
+            if let existing = jarBytesCache.removeValue(forKey: key) {
+                jarBytesTotalSize = max(0, jarBytesTotalSize - existing.data.count)
+                jarBytesOrder.removeAll { $0 == key }
+            }
+            while !jarBytesOrder.isEmpty
+                && (jarBytesOrder.count >= JarDexAnalyzer.maxMemoryJarBytesEntries
+                    || jarBytesTotalSize + entry.data.count > JarDexAnalyzer.maxMemoryJarTotalBytes)
+            {
+                let evictedKey = jarBytesOrder.removeFirst()
+                if let evicted = jarBytesCache.removeValue(forKey: evictedKey) {
+                    jarBytesTotalSize = max(0, jarBytesTotalSize - evicted.data.count)
+                }
+            }
+            jarBytesCache[key] = entry
+            jarBytesOrder.append(key)
+            jarBytesTotalSize += entry.data.count
+        }
+
+        func isVerifiedFreshInSession(_ key: String) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return verifiedFreshUrls.contains(key)
+        }
+    }
+
+    private static let jarBytesStore = JarBytesCacheStore()
 
     private static let pureP2PApis: Set<String> = [
         "csp_thunder",
@@ -168,12 +276,124 @@ public enum JarDexAnalyzer {
         if let dir = diskCacheDirectory() {
             try? FileManager.default.removeItem(at: dir)
         }
+        clearJarBytesCacheForTesting()
+    }
+
+    public static func clearJarBytesCacheForTesting() {
+        jarBytesStore.clear()
+        if let dir = jarArchiveDiskCacheDirectory() {
+            try? FileManager.default.removeItem(at: dir)
+        }
     }
 
     private static func diskCacheDirectory() -> URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
             .first?
             .appendingPathComponent("MarcoJarAnalysis", isDirectory: true)
+    }
+
+    private static func jarArchiveDiskCacheDirectory() -> URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("MarcoJarArchives", isDirectory: true)
+    }
+
+    private static func jarDownloadCacheKey(normalizedUrl: String, headers: [String: String]) -> String {
+        let customPairs = headers.compactMap { rawKey, rawValue -> String? in
+            let k = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let v = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !k.isEmpty, !v.isEmpty, !standardNonVaryingJarHeaders.contains(k) else {
+                return nil
+            }
+            return "\(k)=\(v)"
+        }.sorted()
+        guard !customPairs.isEmpty else {
+            return normalizedUrl
+        }
+        return "\(normalizedUrl)|\(customPairs.joined(separator: "&"))"
+    }
+
+    private static func loadDiskJarBytes(cacheKey: String, ttl: TimeInterval) -> JarBytesCacheEntry? {
+        guard let dir = jarArchiveDiskCacheDirectory() else { return nil }
+        let digest = sha256Hex(Data(cacheKey.utf8))
+        let jarFile = dir.appendingPathComponent("\(digest).jar")
+        let metaFile = dir.appendingPathComponent("\(digest).meta")
+        guard let data = try? Data(contentsOf: jarFile),
+              !data.isEmpty,
+              data.count <= maxJarBytes
+        else {
+            return nil
+        }
+
+        let fetchedAt: Date
+        let cachedMd5: String
+        if let metaData = try? Data(contentsOf: metaFile),
+           let meta = try? JSONDecoder().decode(JarDiskMeta.self, from: metaData),
+           meta.fetchedAt > 0
+        {
+            fetchedAt = Date(timeIntervalSince1970: meta.fetchedAt)
+            cachedMd5 = meta.md5.isEmpty ? md5Hex(data) : meta.md5
+        } else if let attrs = try? FileManager.default.attributesOfItem(atPath: jarFile.path),
+                  let modDate = attrs[.modificationDate] as? Date
+        {
+            fetchedAt = modDate
+            cachedMd5 = md5Hex(data)
+        } else {
+            return nil
+        }
+
+        guard Date().timeIntervalSince(fetchedAt) <= ttl else {
+            return nil
+        }
+        return JarBytesCacheEntry(
+            data: data,
+            md5Hex: cachedMd5,
+            fetchedAt: fetchedAt,
+            verifiedFreshInSession: jarBytesStore.isVerifiedFreshInSession(cacheKey)
+        )
+    }
+
+    private static func saveDiskJarBytes(
+        _ entry: JarBytesCacheEntry,
+        cacheKey: String,
+        normalizedUrl: String
+    ) {
+        guard let dir = jarArchiveDiskCacheDirectory() else { return }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let digest = sha256Hex(Data(cacheKey.utf8))
+        let jarFile = dir.appendingPathComponent("\(digest).jar")
+        let metaFile = dir.appendingPathComponent("\(digest).meta")
+        let meta = JarDiskMeta(
+            fetchedAt: entry.fetchedAt.timeIntervalSince1970,
+            md5: entry.md5Hex,
+            url: normalizedUrl
+        )
+        try? entry.data.write(to: jarFile, options: [.atomic])
+        if let metaData = try? JSONEncoder().encode(meta) {
+            try? metaData.write(to: metaFile, options: [.atomic])
+        }
+
+        // Bound disk archive count to keep Caches/MarcoJarArchives compact
+        if let files = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            let jarFiles = files.filter { $0.pathExtension == "jar" }
+            if jarFiles.count > maxDiskJarArchiveFiles {
+                let sorted = jarFiles.sorted { lhs, rhs in
+                    let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    return lDate < rDate
+                }
+                for oldJar in sorted.prefix(jarFiles.count - maxDiskJarArchiveFiles) {
+                    try? fm.removeItem(at: oldJar)
+                    let oldMeta = oldJar.deletingPathExtension().appendingPathExtension("meta")
+                    try? fm.removeItem(at: oldMeta)
+                }
+            }
+        }
     }
 
     private static func loadDiskAnalysis(cacheKey: String) -> JarSpiderAnalysis? {
@@ -206,52 +426,172 @@ public enum JarDexAnalyzer {
         return pureP2PApis.contains(stripped)
     }
 
-    // MARK: - Resilient `;md5;` JAR Fetcher
+    // MARK: - Resilient Single-Flight `;md5;` JAR Fetcher + LRU & Disk Cache
 
-    /// Parses a TVBox `jar` / `spider` reference (`url;md5;<32hex>`), fetches the archive bytes,
-    /// retries once with a cache-busting query + `Cache-Control: no-cache` if MD5 drifts, and
-    /// proceeds with a warning rather than failing hard when the upstream JAR was updated in place.
+    /// Synchronously returns fresh memory- or disk-cached JAR bytes for `reference`, or `nil` on cache miss.
+    public static func cachedJarBytesIfFresh(
+        reference: String,
+        headers: [String: String] = [:]
+    ) -> Data? {
+        guard let parsed = parseJarReference(reference) else { return nil }
+        let cacheKey = jarDownloadCacheKey(normalizedUrl: parsed.url, headers: headers)
+        if let memHit = jarBytesStore.peekFreshMemory(cacheKey: cacheKey, ttl: jarBytesFreshTTLSeconds) {
+            return memHit.data
+        }
+        if let diskHit = loadDiskJarBytes(cacheKey: cacheKey, ttl: jarBytesFreshTTLSeconds) {
+            jarBytesStore.storeMemory(diskHit, forKey: cacheKey, markVerifiedFresh: false)
+            return diskHit.data
+        }
+        return nil
+    }
+
+    private static func formatJarFetchResult(
+        entry: JarBytesCacheEntry,
+        expectedMd5: String?
+    ) -> (data: Data, md5Matched: Bool, warning: String?) {
+        guard let expected = expectedMd5, !expected.isEmpty else {
+            return (entry.data, true, nil)
+        }
+        if entry.md5Hex == expected {
+            return (entry.data, true, nil)
+        }
+        return (entry.data, false, "JAR MD5 与配置声明不一致，已按最新版本放行解析")
+    }
+
+    private static func executeNetworkJarDownload(
+        normalizedUrl: String,
+        expectedMd5: String?,
+        headers: [String: String],
+        cacheKey: String,
+        allowMd5RefreshRetry: Bool,
+        fetcher: @escaping @Sendable (String, [String: String]) async throws -> Data
+    ) async throws -> JarBytesCacheEntry {
+        let initialData = try await fetcher(normalizedUrl, headers)
+        guard !initialData.isEmpty, initialData.count <= maxJarBytes else {
+            throw MarcoError.invalidFormat("插件包大小超出限制或内容为空")
+        }
+
+        let initialMd5 = md5Hex(initialData)
+        var finalData = initialData
+        var finalMd5 = initialMd5
+
+        if allowMd5RefreshRetry,
+           let expected = expectedMd5,
+           !expected.isEmpty,
+           initialMd5 != expected,
+           !jarBytesStore.isVerifiedFreshInSession(cacheKey)
+        {
+            // Perform ONE cache-busted refresh retry before proceeding with a warning.
+            var retryHeaders = headers
+            retryHeaders["Cache-Control"] = "no-cache"
+            retryHeaders["Pragma"] = "no-cache"
+            let ts = Int(Date().timeIntervalSince1970)
+            let separator = normalizedUrl.contains("?") ? "&" : "?"
+            let retryUrl = "\(normalizedUrl)\(separator)_r=\(ts)"
+
+            if let refreshed = try? await fetcher(retryUrl, retryHeaders),
+               !refreshed.isEmpty,
+               refreshed.count <= maxJarBytes
+            {
+                finalData = refreshed
+                finalMd5 = md5Hex(refreshed)
+            }
+        }
+
+        return JarBytesCacheEntry(
+            data: finalData,
+            md5Hex: finalMd5,
+            fetchedAt: Date(),
+            verifiedFreshInSession: true
+        )
+    }
+
+    /// Parses a TVBox `jar` / `spider` reference (`url;md5;<32hex>`), deduplicates concurrent
+    /// downloads via single-flight coalescing, caches bytes in a bounded memory LRU (up to 4 JARs /
+    /// 64 MB) plus 6-hour disk cache (`Caches/MarcoJarArchives/`), and retries once with `_r=` when
+    /// `;md5;` drifts on a cold fetch before marking the URL verified-fresh for the remainder of the session.
     public static func fetchJarBytes(
         reference: String,
         headers: [String: String] = [:],
+        bypassCache: Bool = false,
         fetcher: @escaping @Sendable (String, [String: String]) async throws -> Data
     ) async throws -> (data: Data, md5Matched: Bool, warning: String?) {
         guard let parsed = parseJarReference(reference) else {
             throw MarcoError.invalidFormat("无效的插件包地址：\(reference)")
         }
+        let cacheKey = jarDownloadCacheKey(normalizedUrl: parsed.url, headers: headers)
 
-        let initialData = try await fetcher(parsed.url, headers)
-        guard !initialData.isEmpty, initialData.count <= maxJarBytes else {
-            throw MarcoError.invalidFormat("插件包大小超出限制或内容为空")
+        if bypassCache {
+            let entry = try await executeNetworkJarDownload(
+                normalizedUrl: parsed.url,
+                expectedMd5: parsed.expectedMd5,
+                headers: headers,
+                cacheKey: cacheKey,
+                allowMd5RefreshRetry: true,
+                fetcher: fetcher
+            )
+            return formatJarFetchResult(entry: entry, expectedMd5: parsed.expectedMd5)
         }
 
-        guard let expectedMd5 = parsed.expectedMd5, !expectedMd5.isEmpty else {
-            return (initialData, true, nil)
+        // 1. Fast memory LRU hit
+        if let memHit = jarBytesStore.peekFreshMemory(cacheKey: cacheKey, ttl: jarBytesFreshTTLSeconds) {
+            return formatJarFetchResult(entry: memHit, expectedMd5: parsed.expectedMd5)
         }
 
-        if md5Hex(initialData) == expectedMd5 {
-            return (initialData, true, nil)
+        // 2. Warm disk archive cache hit (`Caches/MarcoJarArchives/`)
+        if let diskHit = loadDiskJarBytes(cacheKey: cacheKey, ttl: jarBytesFreshTTLSeconds) {
+            jarBytesStore.storeMemory(diskHit, forKey: cacheKey, markVerifiedFresh: false)
+            return formatJarFetchResult(entry: diskHit, expectedMd5: parsed.expectedMd5)
         }
 
-        // Perform ONE cache-busted refresh retry before proceeding with a warning.
-        var retryHeaders = headers
-        retryHeaders["Cache-Control"] = "no-cache"
-        retryHeaders["Pragma"] = "no-cache"
-        let ts = Int(Date().timeIntervalSince1970)
-        let separator = parsed.url.contains("?") ? "&" : "?"
-        let retryUrl = "\(parsed.url)\(separator)_r=\(ts)"
-
-        if let refreshed = try? await fetcher(retryUrl, retryHeaders),
-           !refreshed.isEmpty,
-           refreshed.count <= maxJarBytes
+        // 3. Global single-flight coalescing for concurrent downloads of the same JAR URL
+        let store = jarBytesStore
+        let sharedTask: Task<JarBytesCacheEntry, Error>
+        store.lock.lock()
+        if let memHit = store.jarBytesCache[cacheKey],
+           Date().timeIntervalSince(memHit.fetchedAt) <= jarBytesFreshTTLSeconds
         {
-            if md5Hex(refreshed) == expectedMd5 {
-                return (refreshed, true, nil)
+            if let idx = store.jarBytesOrder.firstIndex(of: cacheKey) {
+                store.jarBytesOrder.remove(at: idx)
+                store.jarBytesOrder.append(cacheKey)
             }
-            return (refreshed, false, "JAR MD5 与配置声明不一致，已按最新版本放行解析")
+            store.lock.unlock()
+            return formatJarFetchResult(entry: memHit, expectedMd5: parsed.expectedMd5)
+        }
+        if let existing = store.inFlightJarDownloads[cacheKey] {
+            sharedTask = existing.task
+            store.lock.unlock()
+        } else {
+            let token = UUID()
+            let normalizedUrl = parsed.url
+            let expectedMd5 = parsed.expectedMd5
+            let task = Task<JarBytesCacheEntry, Error> {
+                defer {
+                    store.lock.lock()
+                    if store.inFlightJarDownloads[cacheKey]?.token == token {
+                        store.inFlightJarDownloads.removeValue(forKey: cacheKey)
+                    }
+                    store.lock.unlock()
+                }
+                let entry = try await executeNetworkJarDownload(
+                    normalizedUrl: normalizedUrl,
+                    expectedMd5: expectedMd5,
+                    headers: headers,
+                    cacheKey: cacheKey,
+                    allowMd5RefreshRetry: true,
+                    fetcher: fetcher
+                )
+                store.storeMemory(entry, forKey: cacheKey, markVerifiedFresh: true)
+                saveDiskJarBytes(entry, cacheKey: cacheKey, normalizedUrl: normalizedUrl)
+                return entry
+            }
+            store.inFlightJarDownloads[cacheKey] = (token: token, task: task)
+            sharedTask = task
+            store.lock.unlock()
         }
 
-        return (initialData, false, "JAR MD5 与配置声明不一致，已按最新版本放行解析")
+        let downloaded = try await sharedTask.value
+        return formatJarFetchResult(entry: downloaded, expectedMd5: parsed.expectedMd5)
     }
 
     public static func parseJarReference(_ raw: String) -> (url: String, expectedMd5: String?)? {
@@ -270,6 +610,270 @@ public enum JarDexAnalyzer {
             }
         }
         return (CmsParser.normalizeUrl(first), expectedMd5)
+    }
+
+    // MARK: - Swift-Native FTY `fty_0_0_` Extension Decryption & ELF Mask Derivation
+
+    private static func readFtyElfRegion(from nativeBytes: Data, vaddr: Int, length: Int) -> [UInt8]? {
+        guard length > 0, nativeBytes.count >= vaddr + length || nativeBytes.count >= 64 else {
+            return nil
+        }
+        let raw = [UInt8](nativeBytes)
+
+        func u16(_ off: Int) -> Int {
+            Int(raw[off]) | (Int(raw[off + 1]) << 8)
+        }
+        func u32(_ off: Int) -> UInt32 {
+            UInt32(raw[off])
+                | (UInt32(raw[off + 1]) << 8)
+                | (UInt32(raw[off + 2]) << 16)
+                | (UInt32(raw[off + 3]) << 24)
+        }
+        func u64(_ off: Int) -> UInt64 {
+            let lo = UInt64(u32(off))
+            let hi = UInt64(u32(off + 4))
+            return lo | (hi << 32)
+        }
+
+        // Exact ELF64 AArch64 PT_LOAD virtual-address mapping (matching `drpy-t4-extractor.cjs`)
+        if raw.count >= 64,
+           raw[0] == 0x7F, raw[1] == 0x45, raw[2] == 0x4C, raw[3] == 0x46,
+           raw[4] == 2, raw[5] == 1, raw[6] == 1,
+           u16(18) == 183, u16(52) == 64
+        {
+            let phoff = Int(clamping: u64(32))
+            let stride = u16(54)
+            let count = u16(56)
+            if stride == 56, count > 0, count <= 64, phoff >= 0, phoff + stride * count <= raw.count {
+                var matchedOffset: Int?
+                for i in 0..<count {
+                    let p = phoff + i * stride
+                    if u32(p) != 1 { continue } // PT_LOAD
+                    let fileOff = Int(clamping: u64(p + 8))
+                    let va = Int(clamping: u64(p + 16))
+                    let fileSize = Int(clamping: u64(p + 32))
+                    let memSize = Int(clamping: u64(p + 40))
+                    guard fileOff >= 0, fileSize >= 0, fileOff + fileSize <= raw.count, memSize >= fileSize else {
+                        continue
+                    }
+                    if va <= vaddr && vaddr + length <= va + fileSize {
+                        let resolved = fileOff + (vaddr - va)
+                        if matchedOffset != nil {
+                            matchedOffset = nil
+                            break
+                        }
+                        matchedOffset = resolved
+                    }
+                }
+                if let off = matchedOffset, off >= 0, off + length <= raw.count {
+                    return Array(raw[off..<(off + length)])
+                }
+            }
+        }
+
+        // Direct file-offset fallback for raw/synthetic buffers
+        guard vaddr >= 0, vaddr + length <= raw.count else { return nil }
+        return Array(raw[vaddr..<(vaddr + length)])
+    }
+
+    /// Derives the 1-byte XOR mask for `assets/ftyguard_v8.so` (fast SHA-256 table lookup first,
+    /// followed by dynamic 0...255 printable-ASCII scoring against the 13-byte shifted key at `0x19198`).
+    public static func deriveFtyNativeXorMask(from nativeBytes: Data) -> UInt8? {
+        guard !nativeBytes.isEmpty else { return nil }
+        let digest = sha256Hex(nativeBytes)
+        if let known = ftyKnownNativeMasks[digest] {
+            return known
+        }
+        guard let rawRegion = readFtyElfRegion(from: nativeBytes, vaddr: 0x19198, length: 13) else {
+            return nil
+        }
+
+        var bestMask: UInt8?
+        var bestScore = -1
+        for cand in 0...255 {
+            let mask = UInt8(cand)
+            var score = 0
+            var valid = true
+            for byte in rawRegion {
+                let x = byte ^ mask
+                guard x >= 0x20 && x <= 0x7E else {
+                    valid = false
+                    break
+                }
+                if (x >= 0x30 && x <= 0x39) || (x >= 0x41 && x <= 0x5A) || (x >= 0x61 && x <= 0x7A) {
+                    score += 4
+                } else if x == 0x2B || x == 0x2D || x == 0x2E || x == 0x2F || x == 0x3D || x == 0x5F {
+                    score += 2
+                } else if x == 0x20 {
+                    score += 0
+                } else {
+                    score += 1
+                }
+            }
+            if valid && score > bestScore {
+                bestScore = score
+                bestMask = mask
+            }
+        }
+        return bestMask
+    }
+
+    /// Extracts the 13-byte FTY RC4 key from `assets/ftyguard_v8.so` inside `jarData`.
+    public static func extractFtyShiftKey(from jarData: Data) -> Data? {
+        guard let nativeBytes = extractAssetFile(
+            from: jarData,
+            matchingCandidates: ["assets/ftyguard_v8.so", "ftyguard_v8.so"]
+        ),
+              let rawRegion = readFtyElfRegion(from: nativeBytes, vaddr: 0x19198, length: 13),
+              let mask = deriveFtyNativeXorMask(from: nativeBytes)
+        else {
+            return nil
+        }
+        return Data(rawRegion.map { $0 ^ mask })
+    }
+
+    private static func rc4Crypt(_ input: Data, key: Data) -> Data {
+        guard !input.isEmpty, !key.isEmpty else { return Data() }
+        var state = [UInt8](0...255)
+        let keyBytes = [UInt8](key)
+        var j = 0
+        for i in 0..<256 {
+            j = (j + Int(state[i]) + Int(keyBytes[i % keyBytes.count])) & 0xFF
+            state.swapAt(i, j)
+        }
+        let bytes = [UInt8](input)
+        var out = [UInt8](repeating: 0, count: bytes.count)
+        var i = 0
+        j = 0
+        for p in 0..<bytes.count {
+            i = (i + 1) & 0xFF
+            j = (j + Int(state[i])) & 0xFF
+            state.swapAt(i, j)
+            let k = state[(Int(state[i]) + Int(state[j])) & 0xFF]
+            out[p] = bytes[p] ^ k
+        }
+        return Data(out)
+    }
+
+    private static func decodeFtyShiftedPayload(_ base64Text: String, key: Data) -> String? {
+        guard let rawBytes = decodeLooseBase64(base64Text), !rawBytes.isEmpty else { return nil }
+        let decrypted = rc4Crypt(rawBytes, key: key)
+        guard let shiftedUtf8 = String(data: decrypted, encoding: .utf8), !shiftedUtf8.isEmpty else {
+            return nil
+        }
+        // Exact JNI parity: subtract 2 from each UTF-16 code unit
+        let plainUnits = shiftedUtf8.utf16.map { ($0 &- 2) & 0xFFFF }
+        return String(utf16CodeUnits: plainUnits, count: plainUnits.count)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func decodeLooseBase64(_ input: String) -> Data? {
+        var cleaned = input
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        guard !cleaned.isEmpty else { return nil }
+        let rem = cleaned.count % 4
+        if rem != 0 {
+            cleaned.append(String(repeating: "=", count: 4 - rem))
+        }
+        return Data(base64Encoded: cleaned)
+    }
+
+    private static func isReadableGuardDecodedExt(_ candidate: String) -> Bool {
+        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 65_536 else { return false }
+        for scalar in trimmed.unicodeScalars {
+            let v = scalar.value
+            if v < 0x20 && v != 0x09 && v != 0x0A && v != 0x0D {
+                return false
+            }
+            if v == 0x7F { return false }
+        }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            return true
+        }
+        if (trimmed.hasPrefix("{") && trimmed.hasSuffix("}"))
+            || (trimmed.hasPrefix("[") && trimmed.hasSuffix("]"))
+        {
+            if let data = ConfigDecoder.stripJsonComments(trimmed).data(using: .utf8),
+               (try? JSONSerialization.jsonObject(with: data)) != nil
+            {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Swift-native decoder for TVBox Guard extensions (`fty_0_0_<shifted-rc4-b64>`,
+    /// plain shifted Base64 using `assets/ftyguard_v8.so`, or standard Base64 JSON/URL).
+    /// Returns `ext` unchanged if already plaintext or if decryption does not produce readable JSON/URL.
+    public static func decodeGuardExtension(_ ext: String, jarData: Data?) -> String {
+        let trimmed = ext.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 32 * 1024 else { return ext }
+        let lower = trimmed.lowercased()
+        if trimmed.hasPrefix("{")
+            || trimmed.hasPrefix("[")
+            || lower.hasPrefix("http://")
+            || lower.hasPrefix("https://")
+        {
+            return ext
+        }
+
+        if trimmed.hasPrefix("fty_0_0_") {
+            let payload = String(trimmed.dropFirst("fty_0_0_".count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let jar = jarData,
+               let key = extractFtyShiftKey(from: jar),
+               let decoded = decodeFtyShiftedPayload(payload, key: key),
+               isReadableGuardDecodedExt(decoded)
+            {
+                return decoded
+            }
+            if let raw = decodeLooseBase64(payload),
+               let utf8 = String(data: raw, encoding: .utf8)
+            {
+                let cleanUtf8 = utf8.trimmingCharacters(in: .whitespacesAndNewlines)
+                if isReadableGuardDecodedExt(cleanUtf8) {
+                    return cleanUtf8
+                }
+                let shiftedUnits = cleanUtf8.utf16.map { ($0 &- 2) & 0xFFFF }
+                let unshifted = String(utf16CodeUnits: shiftedUnits, count: shiftedUnits.count)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if isReadableGuardDecodedExt(unshifted) {
+                    return unshifted
+                }
+            }
+            return ext
+        }
+
+        var b64Candidate = trimmed
+        if lower.hasPrefix("base64://") {
+            b64Candidate = String(trimmed.dropFirst("base64://".count))
+        }
+        guard b64Candidate.count >= 4,
+              b64Candidate.allSatisfy({ ch in
+                  ch.isASCII && (ch.isLetter || ch.isNumber || ch == "+" || ch == "/" || ch == "=" || ch == "-" || ch == "_")
+              })
+        else {
+            return ext
+        }
+
+        if let raw = decodeLooseBase64(b64Candidate),
+           let plain = String(data: raw, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           isReadableGuardDecodedExt(plain)
+        {
+            return plain
+        }
+        if let jar = jarData,
+           let key = extractFtyShiftKey(from: jar),
+           let shifted = decodeFtyShiftedPayload(b64Candidate, key: key),
+           isReadableGuardDecodedExt(shifted)
+        {
+            return shifted
+        }
+        return ext
     }
 
     // MARK: - Public Asset Extraction APIs
@@ -569,7 +1173,12 @@ public enum JarDexAnalyzer {
                   !rawGuard.isEmpty
             else { continue }
 
-            let candidatePayloads: [Data] = [unwrapGuardXor(rawGuard), rawGuard]
+            let candidatePayloads: [Data]
+            if gEntry.normalizedPath.contains("wex") {
+                candidatePayloads = [unwrapWexGuard(rawGuard), unwrapGuardXor(rawGuard), rawGuard]
+            } else {
+                candidatePayloads = [unwrapGuardXor(rawGuard), unwrapWexGuard(rawGuard), rawGuard]
+            }
             for payload in candidatePayloads {
                 if looksLikeDexMagic(payload), payload.count <= maxDexBytes {
                     guardDexList.append((0, gEntry.normalizedPath, payload))
@@ -645,6 +1254,37 @@ public enum JarDexAnalyzer {
             }
         }
         return Data(bytes)
+    }
+
+    private static let wexGuardLookupTable: [UInt8] = {
+        var table = [UInt8](repeating: 0, count: 256)
+        for b in 0..<256 {
+            let s: UInt8
+            switch b {
+            case 2: s = 9
+            case 9: s = 2
+            case 4: s = 8
+            case 8: s = 4
+            default: s = UInt8(b)
+            }
+            let x = s ^ 0x5F
+            table[b] = (x >> 1) | ((x & 1) << 7)
+        }
+        return table
+    }()
+
+    /// Unwraps WEX `.guard` blobs (e.g. `assets/wexshinidie.guard`): swap bytes `2↔9, 4↔8`, XOR `0x5F`, ROR 1.
+    public static func unwrapWexGuard(_ raw: Data) -> Data {
+        guard !raw.isEmpty else { return Data() }
+        let table = wexGuardLookupTable
+        var out = [UInt8](repeating: 0, count: raw.count)
+        raw.withUnsafeBytes { rawBuf in
+            guard let ptr = rawBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            for i in 0..<raw.count {
+                out[i] = table[Int(ptr[i])]
+            }
+        }
+        return Data(out)
     }
 
     private static func looksLikeZipMagic(_ data: Data) -> Bool {
@@ -882,6 +1522,28 @@ public enum JarDexAnalyzer {
             }
         }
 
+        // Pre-index all `Lcom/github/catvod/spider/merge/*` `<clinit>` short[] tables across every DEX
+        // so cross-class XOR decoders (`([S,I,I,I)` / `(I,I,I)`) decode cleanly even across multi-DEX archives.
+        var globalMergeShortTables: [String: [UInt16]] = [:]
+        var globalMergeShortTablesByField: [String: [UInt16]] = [:]
+        if matchedClass != nil {
+            for reader in readers {
+                let indexed = reader.indexMergeShortTables()
+                for (clsDesc, table) in indexed.byClass {
+                    if let existing = globalMergeShortTables[clsDesc], existing.count >= table.count {
+                        continue
+                    }
+                    globalMergeShortTables[clsDesc] = table
+                }
+                for (fieldKey, table) in indexed.byField {
+                    if let existing = globalMergeShortTablesByField[fieldKey], existing.count >= table.count {
+                        continue
+                    }
+                    globalMergeShortTablesByField[fieldKey] = table
+                }
+            }
+        }
+
         var collectedStrings: [String] = []
         var cryptoMethodStrings: [String] = []
         var matchedDesc = ""
@@ -913,7 +1575,12 @@ public enum JarDexAnalyzer {
 
                 for reader in readers {
                     guard let cls = reader.findClass(exactDescriptor: desc) else { continue }
-                    let extraction = reader.extractClassConstants(classIndex: cls.index)
+                    let extraction = reader.extractClassConstants(
+                        classIndex: cls.index,
+                        currentDescriptor: cls.descriptor,
+                        globalMergeShortTables: globalMergeShortTables,
+                        globalMergeShortTablesByField: globalMergeShortTablesByField
+                    )
                     collectedStrings.append(contentsOf: extraction.strings)
                     cryptoMethodStrings.append(contentsOf: extraction.cryptoContextStrings)
 
@@ -982,22 +1649,51 @@ public enum JarDexAnalyzer {
                 out.append(cleaned)
             }
         }
+        let variantStripped = stripCspPrefix(CmsSite.stripCspVariantSuffixes(api))
         add(baseSpiderName)
         add(rawSpiderName)
-        if !baseSpiderName.isEmpty {
-            if !baseSpiderName.lowercased().hasPrefix("wex") {
-                add("Wex\(baseSpiderName)")
-                add("WexAi\(baseSpiderName)")
-                add("AiNew\(baseSpiderName)")
+        add(variantStripped)
+
+        for stem in [baseSpiderName, variantStripped] where !stem.isEmpty {
+            let lowerStem = stem.lowercased()
+            if !lowerStem.hasPrefix("wex") {
+                add("Wex\(stem)")
+                add("WexAi\(stem)")
+                add("AiNew\(stem)")
+                add("Ai\(stem)")
+                add("New\(stem)")
+                add("Music\(stem)")
+                add("MusicAi\(stem)")
+            } else {
+                let unprefixed = String(stem.dropFirst(3))
+                add(unprefixed)
+                if unprefixed.lowercased().hasPrefix("ai") && unprefixed.count > 2 {
+                    add(String(unprefixed.dropFirst(2)))
+                }
             }
-            if baseSpiderName.lowercased().hasPrefix("wex") {
-                add(String(baseSpiderName.dropFirst(3)))
+            if lowerStem.hasPrefix("sixv") || lowerStem == "6v" {
+                add("SixV")
+                add("SixVNew")
+                add("Xb6v")
+                add("Dy6v")
+            }
+            if lowerStem.contains("hanquan") || lowerStem.contains("hxq") {
+                add("Hanxiaoquan")
+                add("Wexhanxiaoquan")
+                add("Hanquan")
+            }
+            if lowerStem.contains("aidj") || lowerStem == "dj" {
+                add("AiDj")
+                add("Dj")
+                add("MusicDj")
             }
         }
+
         let keyNoCsp = stripGuardSuffix(stripCspPrefix(siteKey))
         if !keyNoCsp.isEmpty && keyNoCsp.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) {
             add(keyNoCsp)
             add("Wex\(keyNoCsp)")
+            add("Ai\(keyNoCsp)")
         }
         return out
     }
@@ -1487,6 +2183,19 @@ public enum JarDexAnalyzer {
             return readType(clsIdx)
         }
 
+        private func readFieldInfo(_ fieldIdx: Int) -> (owner: String, type: String, name: String)? {
+            guard fieldIdx >= 0, fieldIdx < fieldIdsCount else { return nil }
+            let fOff = fieldIdsOff + fieldIdx * 8
+            guard let clsIdx = u16(fOff),
+                  let typeIdx = u16(fOff + 2),
+                  let nameIdx = u32(fOff + 4),
+                  let owner = readType(clsIdx),
+                  let type = readType(typeIdx),
+                  let name = readString(nameIdx)
+            else { return nil }
+            return (owner, type, name)
+        }
+
         private func readMethodInfo(_ methodIdx: Int) -> (owner: String, protoIdx: Int, name: String)? {
             guard methodIdx >= 0, methodIdx < methodIdsCount else { return nil }
             let mOff = methodIdsOff + methodIdx * 8
@@ -1540,7 +2249,123 @@ public enum JarDexAnalyzer {
             return nil
         }
 
-        func extractClassConstants(classIndex: Int) -> ClassExtraction {
+        private func decodeFillArrayShortPayload(codeStart: Int, insnsSize: Int, unit: Int) -> [UInt16]? {
+            guard let rel = s32(codeStart + unit * 2 + 2) else { return nil }
+            let payloadUnit = unit + rel
+            guard payloadUnit >= 0, payloadUnit + 4 <= insnsSize else { return nil }
+            let pOff = codeStart + payloadUnit * 2
+            guard u16(pOff) == 0x0300,
+                  let elemWidth = u16(pOff + 2),
+                  elemWidth == 2,
+                  let elemCount = u32(pOff + 4),
+                  elemCount > 0, elemCount <= 16_384,
+                  pOff + 8 + elemCount * 2 <= bytes.count
+            else { return nil }
+            var shorts: [UInt16] = []
+            shorts.reserveCapacity(elemCount)
+            for i in 0..<elemCount {
+                if let sv = u16(pOff + 8 + i * 2) {
+                    shorts.append(UInt16(sv))
+                }
+            }
+            return shorts
+        }
+
+        private func decodeFillArrayBytePayload(codeStart: Int, insnsSize: Int, unit: Int) -> [UInt8]? {
+            guard let rel = s32(codeStart + unit * 2 + 2) else { return nil }
+            let payloadUnit = unit + rel
+            guard payloadUnit >= 0, payloadUnit + 4 <= insnsSize else { return nil }
+            let pOff = codeStart + payloadUnit * 2
+            guard u16(pOff) == 0x0300,
+                  let elemWidth = u16(pOff + 2),
+                  elemWidth == 1,
+                  let elemCount = u32(pOff + 4),
+                  elemCount > 0, elemCount <= 16_384,
+                  pOff + 8 + elemCount <= bytes.count
+            else { return nil }
+            return Array(bytes[(pOff + 8)..<(pOff + 8 + elemCount)])
+        }
+
+        /// Pre-indexes all `<clinit>` `short[]` XOR tables inside `Lcom/github/catvod/spider/merge/*`
+        /// classes so cross-class `([S,I,I,I)` and `(I,I,I)` decoders resolve seamlessly.
+        func indexMergeShortTables() -> (byClass: [String: [UInt16]], byField: [String: [UInt16]]) {
+            var byClass: [String: [UInt16]] = [:]
+            var byField: [String: [UInt16]] = [:]
+
+            for item in spiderClasses where item.lowerDesc.hasPrefix("lcom/github/catvod/spider/merge/") {
+                let cOff = classDefsOff + item.index * 32
+                guard let classDataOff = u32(cOff + 24), classDataOff > 0 else { continue }
+                var p = classDataOff
+                var counts: [Int] = []
+                var valid = true
+                for _ in 0..<4 {
+                    guard let r = uleb128(p), r.value <= 65_536 else { valid = false; break }
+                    counts.append(r.value)
+                    p = r.next
+                }
+                guard valid else { continue }
+                for _ in 0..<(counts[0] + counts[1]) {
+                    guard let a = uleb128(p), let b = uleb128(a.next) else { valid = false; break }
+                    p = b.next
+                }
+                guard valid else { continue }
+
+                // Direct methods contain `<clinit>`
+                var methodIdx = 0
+                for _ in 0..<counts[2] {
+                    guard let delta = uleb128(p),
+                          let access = uleb128(delta.next),
+                          let code = uleb128(access.next)
+                    else { break }
+                    p = code.next
+                    methodIdx += delta.value
+                    guard code.value != 0,
+                          let info = readMethodInfo(methodIdx),
+                          info.name == "<clinit>",
+                          let insnsSize = u32(code.value + 12),
+                          insnsSize > 0, insnsSize <= 65_536,
+                          code.value + 16 + insnsSize * 2 <= bytes.count
+                    else { continue }
+
+                    let codeStart = code.value + 16
+                    var regShorts: [Int: [UInt16]] = [:]
+                    var bestTable: [UInt16]?
+                    var u = 0
+                    while u < insnsSize {
+                        guard let width = insnWidth(codeOff: code.value, unit: u, size: insnsSize),
+                              let w0 = u16(codeStart + u * 2)
+                        else { break }
+                        if w0 != 0x0100 && w0 != 0x0200 && w0 != 0x0300 {
+                            let op = w0 & 0xFF
+                            if op == 0x26, let shorts = decodeFillArrayShortPayload(codeStart: codeStart, insnsSize: insnsSize, unit: u) {
+                                let dstReg = (w0 >> 8) & 0xFF
+                                regShorts[dstReg] = shorts
+                                if bestTable == nil || shorts.count > (bestTable?.count ?? 0) {
+                                    bestTable = shorts
+                                }
+                            } else if op == 0x69, let fIdx = u16(codeStart + u * 2 + 2) {
+                                let srcReg = (w0 >> 8) & 0xFF
+                                if let shorts = regShorts[srcReg], let fInfo = readFieldInfo(fIdx), fInfo.type == "[S" {
+                                    byField["\(fInfo.owner)->\(fInfo.name)"] = shorts
+                                }
+                            }
+                        }
+                        u += width
+                    }
+                    if let table = bestTable {
+                        byClass[item.descriptor] = table
+                    }
+                }
+            }
+            return (byClass, byField)
+        }
+
+        func extractClassConstants(
+            classIndex: Int,
+            currentDescriptor: String = "",
+            globalMergeShortTables: [String: [UInt16]] = [:],
+            globalMergeShortTablesByField: [String: [UInt16]] = [:]
+        ) -> ClassExtraction {
             var out = ClassExtraction()
             let cOff = classDefsOff + classIndex * 32
 
@@ -1600,46 +2425,47 @@ public enum JarDexAnalyzer {
                 }
             }
 
-            // First pass: capture any `<clinit>` short[] table for Dex2C/FTY XOR decoding,
-            // plus collect all byte[] / short[] payloads per method
+            // First pass: capture ALL `<clinit>` short[] / byte[] tables (largest primary + per-field map)
+            // for Dex2C/FTY XOR & StringFog decoding, plus collect all byte[] / short[] payloads per method.
             var classShortTable: [UInt16]?
+            var localShortTablesByField: [String: [UInt16]] = [:]
+            var localByteArraysByField: [String: [UInt8]] = [:]
             var allByteArrays: [[UInt8]] = []
 
             for m in methods {
                 let codeStart = m.codeOff + 16
+                var initShortRegs: [Int: [UInt16]] = [:]
+                var initByteRegs: [Int: [UInt8]] = [:]
                 var u = 0
                 while u < m.insnsSize {
                     guard let width = insnWidth(codeOff: m.codeOff, unit: u, size: m.insnsSize),
                           let w0 = u16(codeStart + u * 2)
                     else { break }
                     let op = w0 & 0xFF
-                    if w0 != 0x0100 && w0 != 0x0200 && w0 != 0x0300 && op == 0x26 {
-                        if let rel = s32(codeStart + u * 2 + 2) {
-                            let payloadUnit = u + rel
-                            if payloadUnit >= 0 && payloadUnit + 4 <= m.insnsSize {
-                                let pOff = codeStart + payloadUnit * 2
-                                if u16(pOff) == 0x0300,
-                                   let elemWidth = u16(pOff + 2),
-                                   let elemCount = u32(pOff + 4),
-                                   elemCount > 0
-                                {
-                                    if elemWidth == 2 && elemCount <= 8192 && pOff + 8 + elemCount * 2 <= bytes.count {
-                                        var shorts: [UInt16] = []
-                                        shorts.reserveCapacity(elemCount)
-                                        for i in 0..<elemCount {
-                                            if let sv = u16(pOff + 8 + i * 2) {
-                                                shorts.append(UInt16(sv))
-                                            }
-                                        }
-                                        if m.name == "<clinit>" && classShortTable == nil {
-                                            classShortTable = shorts
-                                        }
-                                        extractStringsFromShortArray(shorts, into: &out.strings)
-                                    } else if elemWidth == 1 && elemCount <= 16_384 && pOff + 8 + elemCount <= bytes.count {
-                                        let arr = Array(bytes[(pOff + 8)..<(pOff + 8 + elemCount)])
-                                        allByteArrays.append(arr)
-                                        extractStringsFromByteArray(arr, into: &out.strings)
+                    if w0 != 0x0100 && w0 != 0x0200 && w0 != 0x0300 {
+                        if op == 0x26 {
+                            let dstReg = (w0 >> 8) & 0xFF
+                            if let shorts = decodeFillArrayShortPayload(codeStart: codeStart, insnsSize: m.insnsSize, unit: u) {
+                                initShortRegs[dstReg] = shorts
+                                if m.name == "<clinit>" {
+                                    if classShortTable == nil || shorts.count > (classShortTable?.count ?? 0) {
+                                        classShortTable = shorts
                                     }
+                                }
+                                extractStringsFromShortArray(shorts, into: &out.strings)
+                            } else if let arr = decodeFillArrayBytePayload(codeStart: codeStart, insnsSize: m.insnsSize, unit: u) {
+                                initByteRegs[dstReg] = arr
+                                allByteArrays.append(arr)
+                                extractStringsFromByteArray(arr, into: &out.strings)
+                            }
+                        } else if m.name == "<clinit>" && op == 0x69, let fIdx = u16(codeStart + u * 2 + 2) {
+                            let srcReg = (w0 >> 8) & 0xFF
+                            if let fInfo = readFieldInfo(fIdx) {
+                                let fieldKey = "\(fInfo.owner)->\(fInfo.name)"
+                                if fInfo.type == "[S", let shorts = initShortRegs[srcReg] {
+                                    localShortTablesByField[fieldKey] = shorts
+                                } else if fInfo.type == "[B", let arr = initByteRegs[srcReg] {
+                                    localByteArraysByField[fieldKey] = arr
                                 }
                             }
                         }
@@ -1665,15 +2491,34 @@ public enum JarDexAnalyzer {
             }
 
             // Second pass: walk every method for const-string, referenced helper classes,
-            // Dex2C short[] XOR calls, and crypto-context tracking
+            // cross-class Dex2C short[] XOR calls (`([S,I,I,I)` / `(I,I,I)`), StringFog calls,
+            // and crypto-context tracking.
             var classHasCryptoCue = false
             for m in methods {
                 let codeStart = m.codeOff + 16
                 var methodStrings: [String] = []
                 var hasCryptoCue = false
                 var regs: [Int: Int] = [:]
+                var shortArrayRegs: [Int: [UInt16]] = [:]
+                var byteArrayRegs: [Int: [UInt8]] = [:]
+                var stringRegs: [Int: String] = [:]
                 var headerRegs: [Int: Int]?
                 var u = 0
+
+                func clearAllRegs(_ r: Int) {
+                    regs.removeValue(forKey: r)
+                    shortArrayRegs.removeValue(forKey: r)
+                    byteArrayRegs.removeValue(forKey: r)
+                    stringRegs.removeValue(forKey: r)
+                }
+
+                func recordDecodedString(_ decoded: String) {
+                    methodStrings.append(decoded)
+                    let lower = decoded.lowercased()
+                    if JarDexAnalyzer.cryptoCueTokens.contains(where: { lower.contains($0) }) {
+                        hasCryptoCue = true
+                    }
+                }
 
                 while u < m.insnsSize {
                     guard let width = insnWidth(codeOff: m.codeOff, unit: u, size: m.insnsSize),
@@ -1685,63 +2530,95 @@ public enum JarDexAnalyzer {
                     if w0 != 0x0100 && w0 != 0x0200 && w0 != 0x0300 {
                         switch op {
                         case 0x1A: // const-string vAA, string@BBBB
+                            let dst = (w0 >> 8) & 0xFF
+                            clearAllRegs(dst)
                             if let strIdx = u16(ins + 2), let s = readString(strIdx) {
-                                methodStrings.append(s)
-                                let lower = s.lowercased()
-                                if JarDexAnalyzer.cryptoCueTokens.contains(where: { lower.contains($0) }) {
-                                    hasCryptoCue = true
-                                }
+                                stringRegs[dst] = s
+                                recordDecodedString(s)
                             }
-                            regs.removeValue(forKey: w0 >> 8)
 
                         case 0x1B: // const-string/jumbo vAA, string@BBBBBBBB
+                            let dst = (w0 >> 8) & 0xFF
+                            clearAllRegs(dst)
                             if let strIdx = u32(ins + 2), let s = readString(strIdx) {
-                                methodStrings.append(s)
-                                let lower = s.lowercased()
-                                if JarDexAnalyzer.cryptoCueTokens.contains(where: { lower.contains($0) }) {
-                                    hasCryptoCue = true
-                                }
+                                stringRegs[dst] = s
+                                recordDecodedString(s)
                             }
-                            regs.removeValue(forKey: w0 >> 8)
 
                         case 0x12: // const/4
+                            let dst = (w0 >> 8) & 0xF
+                            clearAllRegs(dst)
                             var v = (w0 >> 12) & 0xF
                             if v >= 8 { v -= 16 }
-                            regs[(w0 >> 8) & 0xF] = v
+                            regs[dst] = v
 
                         case 0x13: // const/16
+                            let dst = (w0 >> 8) & 0xFF
+                            clearAllRegs(dst)
                             if let raw = u16(ins + 2) {
-                                regs[w0 >> 8] = raw >= 0x8000 ? raw - 0x10000 : raw
+                                regs[dst] = raw >= 0x8000 ? raw - 0x10000 : raw
                             }
 
                         case 0x14: // const
+                            let dst = (w0 >> 8) & 0xFF
+                            clearAllRegs(dst)
                             if let v = s32(ins + 2) {
-                                regs[w0 >> 8] = v
+                                regs[dst] = v
                             }
 
                         case 0x15: // const/high16
+                            let dst = (w0 >> 8) & 0xFF
+                            clearAllRegs(dst)
                             if let raw = u16(ins + 2) {
-                                regs[w0 >> 8] = Int(Int32(bitPattern: UInt32(raw) << 16))
+                                regs[dst] = Int(Int32(bitPattern: UInt32(raw) << 16))
                             }
 
                         case 0x01: // move
                             let dst = (w0 >> 8) & 0xF
                             let src = (w0 >> 12) & 0xF
-                            if let v = regs[src] { regs[dst] = v } else { regs.removeValue(forKey: dst) }
+                            clearAllRegs(dst)
+                            if let v = regs[src] { regs[dst] = v }
 
                         case 0x02: // move/from16
                             if let src = u16(ins + 2) {
-                                let dst = w0 >> 8
-                                if let v = regs[src] { regs[dst] = v } else { regs.removeValue(forKey: dst) }
+                                let dst = (w0 >> 8) & 0xFF
+                                clearAllRegs(dst)
+                                if let v = regs[src] { regs[dst] = v }
                             }
 
                         case 0x03: // move/16
                             if let dst = u16(ins + 2), let src = u16(ins + 4) {
-                                if let v = regs[src] { regs[dst] = v } else { regs.removeValue(forKey: dst) }
+                                clearAllRegs(dst)
+                                if let v = regs[src] { regs[dst] = v }
                             }
 
-                        case 0x0A, 0x0C:
-                            regs.removeValue(forKey: w0 >> 8)
+                        case 0x07: // move-object
+                            let dst = (w0 >> 8) & 0xF
+                            let src = (w0 >> 12) & 0xF
+                            clearAllRegs(dst)
+                            if let v = shortArrayRegs[src] { shortArrayRegs[dst] = v }
+                            if let v = byteArrayRegs[src] { byteArrayRegs[dst] = v }
+                            if let v = stringRegs[src] { stringRegs[dst] = v }
+
+                        case 0x08: // move-object/from16
+                            if let src = u16(ins + 2) {
+                                let dst = (w0 >> 8) & 0xFF
+                                clearAllRegs(dst)
+                                if let v = shortArrayRegs[src] { shortArrayRegs[dst] = v }
+                                if let v = byteArrayRegs[src] { byteArrayRegs[dst] = v }
+                                if let v = stringRegs[src] { stringRegs[dst] = v }
+                            }
+
+                        case 0x09: // move-object/16
+                            if let dst = u16(ins + 2), let src = u16(ins + 4) {
+                                clearAllRegs(dst)
+                                if let v = shortArrayRegs[src] { shortArrayRegs[dst] = v }
+                                if let v = byteArrayRegs[src] { byteArrayRegs[dst] = v }
+                                if let v = stringRegs[src] { stringRegs[dst] = v }
+                            }
+
+                        case 0x0A, 0x0C: // move-result / move-result-object
+                            clearAllRegs((w0 >> 8) & 0xFF)
 
                         case 0x1C, 0x22: // const-class / new-instance
                             if let typeIdx = u16(ins + 2), let desc = readType(typeIdx) {
@@ -1750,11 +2627,45 @@ public enum JarDexAnalyzer {
                                     hasCryptoCue = true
                                 }
                             }
-                            regs.removeValue(forKey: w0 >> 8)
+                            clearAllRegs((w0 >> 8) & 0xFF)
 
-                        case 0x52...0x6D: // field ops
+                        case 0x26: // fill-array-data vAA, +BBBBBBBB
+                            let dst = (w0 >> 8) & 0xFF
+                            if let shorts = decodeFillArrayShortPayload(codeStart: codeStart, insnsSize: m.insnsSize, unit: u) {
+                                shortArrayRegs[dst] = shorts
+                            } else if let arr = decodeFillArrayBytePayload(codeStart: codeStart, insnsSize: m.insnsSize, unit: u) {
+                                byteArrayRegs[dst] = arr
+                            }
+
+                        case 0x62: // sget-object vAA, field@BBBB
+                            let dst = (w0 >> 8) & 0xFF
+                            clearAllRegs(dst)
+                            if let fIdx = u16(ins + 2), let fInfo = readFieldInfo(fIdx) {
+                                out.referencedDescriptors.insert(fInfo.owner)
+                                let fieldKey = "\(fInfo.owner)->\(fInfo.name)"
+                                if fInfo.type == "[S" {
+                                    if let shorts = localShortTablesByField[fieldKey]
+                                        ?? globalMergeShortTablesByField[fieldKey]
+                                        ?? globalMergeShortTables[fInfo.owner]
+                                        ?? (fInfo.owner == currentDescriptor ? classShortTable : nil)
+                                    {
+                                        shortArrayRegs[dst] = shorts
+                                    }
+                                } else if fInfo.type == "[B" {
+                                    if let arr = localByteArraysByField[fieldKey] {
+                                        byteArrayRegs[dst] = arr
+                                    }
+                                }
+                            }
+
+                        case 0x52...0x61, 0x63...0x6D: // other field ops
                             if let fIdx = u16(ins + 2), let owner = readFieldOwner(fIdx) {
                                 out.referencedDescriptors.insert(owner)
+                            }
+                            if op >= 0x52 && op <= 0x58 {
+                                clearAllRegs((w0 >> 8) & 0xF)
+                            } else if op >= 0x60 && op <= 0x66 {
+                                clearAllRegs((w0 >> 8) & 0xFF)
                             }
 
                         case 0x2B, 0x2C:
@@ -1774,33 +2685,94 @@ public enum JarDexAnalyzer {
                                     hasCryptoCue = true
                                 }
 
-                                // Decode Dex2C/FTY `short[]` XOR string slices: `Ljava/lang/String;([S,I,I,I)`
-                                if let table = classShortTable, (op == 0x71 || op == 0x77), u + 2 < m.insnsSize,
-                                   readProtoSignature(mInfo.protoIdx) == "Ljava/lang/String;([S,I,I,I)"
+                                if (op == 0x71 || op == 0x77), u + 2 < m.insnsSize,
+                                   let sig = readProtoSignature(mInfo.protoIdx)
                                 {
-                                    var rS: Int?
-                                    var rL: Int?
-                                    var rM: Int?
-                                    if op == 0x71 && ((w0 >> 12) & 0xF) == 4, let w2 = u16(ins + 4) {
-                                        rS = (w2 >> 4) & 0xF
-                                        rL = (w2 >> 8) & 0xF
-                                        rM = (w2 >> 12) & 0xF
-                                    } else if op == 0x77 && (w0 >> 8) == 4, let baseReg = u16(ins + 4) {
-                                        rS = baseReg + 1
-                                        rL = baseReg + 2
-                                        rM = baseReg + 3
+                                    var argRegs: [Int] = []
+                                    if op == 0x71, let w2 = u16(ins + 4) {
+                                        let count = (w0 >> 12) & 0xF
+                                        let all5 = [
+                                            w2 & 0xF,
+                                            (w2 >> 4) & 0xF,
+                                            (w2 >> 8) & 0xF,
+                                            (w2 >> 12) & 0xF,
+                                            (w0 >> 8) & 0xF,
+                                        ]
+                                        if count <= 5 {
+                                            argRegs = Array(all5.prefix(count))
+                                        }
+                                    } else if op == 0x77, let baseReg = u16(ins + 4) {
+                                        let count = (w0 >> 8) & 0xFF
+                                        if count <= 8 {
+                                            argRegs = (0..<count).map { baseReg + $0 }
+                                        }
                                     }
-                                    if let rS = rS, let rL = rL, let rM = rM,
-                                       let st = regs[rS], let ln = regs[rL], let rawMk = regs[rM],
-                                       st >= 0, ln > 0, st + ln <= table.count
-                                    {
-                                        let mk = UInt16(rawMk & 0xFFFF)
-                                        let chars = (st..<(st + ln)).map { table[$0] ^ mk }
-                                        let decoded = String(utf16CodeUnits: chars, count: chars.count)
-                                        methodStrings.append(decoded)
-                                        let lower = decoded.lowercased()
-                                        if JarDexAnalyzer.cryptoCueTokens.contains(where: { lower.contains($0) }) {
-                                            hasCryptoCue = true
+
+                                    // 1. 4-arg Dex2C/FTY/cross-class `short[]` XOR decoder: `Ljava/lang/String;([S,I,I,I)`
+                                    if sig == "Ljava/lang/String;([S,I,I,I)", argRegs.count == 4 {
+                                        let table = shortArrayRegs[argRegs[0]]
+                                            ?? globalMergeShortTables[mInfo.owner]
+                                            ?? classShortTable
+                                        if let table = table,
+                                           let st = regs[argRegs[1]], let ln = regs[argRegs[2]], let rawMk = regs[argRegs[3]],
+                                           st >= 0, ln > 0, st + ln <= table.count
+                                        {
+                                            let mk = UInt16(rawMk & 0xFFFF)
+                                            let chars = (st..<(st + ln)).map { table[$0] ^ mk }
+                                            let decoded = String(utf16CodeUnits: chars, count: chars.count)
+                                            recordDecodedString(decoded)
+                                        }
+                                    }
+                                    // 2. 3-arg cross-class merge helper `short[]` XOR decoder: `Ljava/lang/String;(I,I,I)`
+                                    else if sig == "Ljava/lang/String;(I,I,I)", argRegs.count == 3 {
+                                        let table = globalMergeShortTables[mInfo.owner]
+                                            ?? (mInfo.owner == currentDescriptor ? classShortTable : nil)
+                                        if let table = table,
+                                           let st = regs[argRegs[0]], let ln = regs[argRegs[1]], let rawMk = regs[argRegs[2]],
+                                           st >= 0, ln > 0, st + ln <= table.count
+                                        {
+                                            let mk = UInt16(rawMk & 0xFFFF)
+                                            let chars = (st..<(st + ln)).map { table[$0] ^ mk }
+                                            let decoded = String(utf16CodeUnits: chars, count: chars.count)
+                                            recordDecodedString(decoded)
+                                        }
+                                    }
+                                    // 3. StringFog static decryptors: `([B,[B)`, `([B,Ljava/lang/String;)`, `(Ljava/lang/String;,Ljava/lang/String;)`
+                                    else if sig == "Ljava/lang/String;([B,[B)", argRegs.count == 2 {
+                                        if let payload = byteArrayRegs[argRegs[0]],
+                                           let key = byteArrayRegs[argRegs[1]],
+                                           let decoded = decodeStringFogXor(payload: payload, key: key)
+                                        {
+                                            recordDecodedString(decoded)
+                                        }
+                                    } else if sig == "Ljava/lang/String;([B,Ljava/lang/String;)", argRegs.count == 2 {
+                                        if let payload = byteArrayRegs[argRegs[0]],
+                                           let keyStr = stringRegs[argRegs[1]], !keyStr.isEmpty
+                                        {
+                                            if let decoded = decodeStringFogXor(payload: payload, key: Array(keyStr.utf8)) {
+                                                recordDecodedString(decoded)
+                                            } else if let b64Key = Data(base64Encoded: keyStr), !b64Key.isEmpty,
+                                                      let decoded = decodeStringFogXor(payload: payload, key: Array(b64Key))
+                                            {
+                                                recordDecodedString(decoded)
+                                            }
+                                        }
+                                    } else if sig == "Ljava/lang/String;(Ljava/lang/String;,Ljava/lang/String;)", argRegs.count == 2 {
+                                        if let payloadStr = stringRegs[argRegs[0]], !payloadStr.isEmpty,
+                                           let keyStr = stringRegs[argRegs[1]], !keyStr.isEmpty,
+                                           payloadStr.count <= 4096, keyStr.count <= 256
+                                        {
+                                            var decodedHit: String?
+                                            if let b64Payload = Data(base64Encoded: payloadStr), !b64Payload.isEmpty {
+                                                let pBytes = Array(b64Payload)
+                                                decodedHit = decodeStringFogXor(payload: pBytes, key: Array(keyStr.utf8))
+                                                if decodedHit == nil, let b64Key = Data(base64Encoded: keyStr), !b64Key.isEmpty {
+                                                    decodedHit = decodeStringFogXor(payload: pBytes, key: Array(b64Key))
+                                                }
+                                            }
+                                            if let hit = decodedHit {
+                                                recordDecodedString(hit)
+                                            }
                                         }
                                     }
                                 }
@@ -1825,6 +2797,22 @@ public enum JarDexAnalyzer {
             }
 
             return out
+        }
+
+        private func decodeStringFogXor(payload: [UInt8], key: [UInt8]) -> String? {
+            guard !payload.isEmpty, payload.count <= 4096, !key.isEmpty else { return nil }
+            var out = [UInt8](repeating: 0, count: payload.count)
+            for i in 0..<payload.count {
+                out[i] = payload[i] ^ key[i % key.count]
+            }
+            guard let text = String(bytes: out, encoding: .utf8), !text.isEmpty else { return nil }
+            for scalar in text.unicodeScalars {
+                let v = scalar.value
+                if v == 0xFFFD || v == 0x7F || (v < 0x20 && v != 0x09 && v != 0x0A && v != 0x0D) {
+                    return nil
+                }
+            }
+            return text
         }
 
         private func parseEncodedArrayStrings(at offset: Int) -> [String] {

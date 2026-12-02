@@ -1617,6 +1617,1278 @@ def _patch_ios_catpaw_fty_pan_adapter(fty_pan_path: Path) -> None:
     fty_pan_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
 
 
+def _patch_ios_catpaw_guard_extractor(guard_path: Path) -> None:
+    if not guard_path.is_file():
+        return
+    text = guard_path.read_text(encoding="utf-8")
+    if _IOS_CATPAW_PATCH_MARKER in text:
+        return
+
+    # 1. Raise archive & ZIP entry/byte ceilings for 48MB aggregated community JARs
+    text = _patch_replace_once(
+        text,
+        "const MAX = 16 * 1024 * 1024;",
+        "const MAX = 48 * 1024 * 1024;",
+        "drpy-guard-extractor MAX",
+    )
+    text = _patch_replace_once(
+        text,
+        "  if (count !== bytes.readUInt16LE(end + 8) || !count || count > 2048 || central + centralSize !== end) fail();\n"
+        "  if ((budget.entries += count) > 2048) fail();",
+        "  if (count !== bytes.readUInt16LE(end + 8) || !count || count > 65535 || central + centralSize > end) fail();\n"
+        "  if ((budget.entries += count) > 65535) fail();",
+        "drpy-guard-extractor zip count ceiling",
+    )
+    text = _patch_replace_once(
+        text,
+        "    if ((budget.bytes += size) > 64 * 1024 * 1024) fail();",
+        "    if ((budget.bytes += size) > 128 * 1024 * 1024) fail();",
+        "drpy-guard-extractor zip bytes ceiling",
+    )
+    text = _patch_replace_once(
+        text,
+        "  if (p !== end || !chosen) fail();",
+        "  if (p !== central + centralSize || !chosen) fail();",
+        "drpy-guard-extractor zip end check",
+    )
+
+    # 2. Dynamic 1-byte XOR mask derivation for assets/ftyguard_v8.so + flexible assets/*.guard / classes.dex fallback
+    read_fty_anchor = """function readFtyGuardArtifact(bytes, needDex = true) {
+  const artifactSha = Buffer.isBuffer(bytes) && bytes.length <= MAX ? sha(bytes) : '';
+  if (artifactSha && needDex) {
+    const cached = ftyArtifactCache.get(artifactSha);
+    if (cached && cached.reader) return cached;
+  }
+  const budget = { bytes: 0, entries: 0 };
+  let native;
+  try {
+    native = zipMember(bytes, 'assets/ftyguard_v8.so', budget);
+  } catch (_) {
+    throw Error('guard_artifact_unsupported');
+  }
+  const nativeSha = sha(native);
+  if (native.length !== 102440 || !Object.hasOwn(FTY_NATIVE_MASKS, nativeSha)) {
+    throw Error('guard_artifact_unsupported');
+  }
+  const result = { native, nativeSha, mask: FTY_NATIVE_MASKS[nativeSha] };
+  if (!needDex) return result;
+  const payload = zipMember(bytes, 'assets/ftyshinidie.guard', budget);
+  const dex = zipMember(unwrapGuard(payload), 'classes.dex', budget);
+  const full = { ...result, reader: new Dex(dex) };
+  if (artifactSha) {
+    if (ftyArtifactCache.size >= 2) ftyArtifactCache.delete(ftyArtifactCache.keys().next().value);
+    ftyArtifactCache.set(artifactSha, full);
+  }
+  return full;
+}"""
+    read_fty_replacement = """function unwrapWexGuardFallback(bytes) {
+  const table = new Uint8Array(256);
+  const swap = { 2: 9, 9: 2, 4: 8, 8: 4 };
+  for (let b = 0; b < 256; b++) {
+    const s = swap[b] !== undefined ? swap[b] : b;
+    const x = s ^ 0x5f;
+    table[b] = ((x >>> 1) | ((x & 1) << 7)) & 0xff;
+  }
+  const out = Buffer.allocUnsafe(bytes.length);
+  for (let i = 0; i < bytes.length; i++) out[i] = table[bytes[i]];
+  return out;
+}
+function readElfSliceSafe(elf, vaddr, len) {
+  if (!Buffer.isBuffer(elf) || elf.length < len) return null;
+  if (elf.length >= 64 && elf[0] === 0x7f && elf[1] === 0x45 && elf[2] === 0x4c && elf[3] === 0x46 && elf[4] === 2 && elf[5] === 1) {
+    const phoff = Number(elf.readBigUInt64LE(32));
+    const phentsize = elf.readUInt16LE(54);
+    const phnum = elf.readUInt16LE(56);
+    if (phentsize >= 56 && phnum > 0 && phnum <= 64 && phoff + phentsize * phnum <= elf.length) {
+      for (let i = 0; i < phnum; i++) {
+        const off = phoff + i * phentsize;
+        if (elf.readUInt32LE(off) !== 1) continue;
+        const pOff = Number(elf.readBigUInt64LE(off + 8));
+        const pVaddr = Number(elf.readBigUInt64LE(off + 16));
+        const pFilesz = Number(elf.readBigUInt64LE(off + 32));
+        if (vaddr >= pVaddr && vaddr + len <= pVaddr + pFilesz) {
+          const fOff = pOff + (vaddr - pVaddr);
+          if (fOff >= 0 && fOff + len <= elf.length) return elf.subarray(fOff, fOff + len);
+        }
+      }
+    }
+  }
+  if (vaddr >= 0 && vaddr + len <= elf.length) return elf.subarray(vaddr, vaddr + len);
+  return null;
+}
+function deriveFtyNativeMask(native) {
+  if (!Buffer.isBuffer(native) || !native.length) return null;
+  const nativeSha = sha(native);
+  if (Object.hasOwn(FTY_NATIVE_MASKS, nativeSha)) return FTY_NATIVE_MASKS[nativeSha];
+  const raw = readElfSliceSafe(native, 0x19198, 13);
+  if (!raw || raw.length !== 13) return null;
+  let bestMask = null;
+  let bestScore = -1;
+  for (let cand = 0; cand < 256; cand++) {
+    let score = 0;
+    let ok = true;
+    for (let i = 0; i < 13; i++) {
+      const b = raw[i] ^ cand;
+      if (b < 0x20 || b > 0x7e) { ok = false; break; }
+      const isAlnum = (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a);
+      if (isAlnum) score += 4;
+      else if (b === 0x2b || b === 0x2f || b === 0x3d || b === 0x5f || b === 0x2d) score += 2;
+      else score += 1;
+    }
+    if (ok && score > bestScore) { bestScore = score; bestMask = cand; }
+  }
+  return bestMask;
+}
+function listGuardAssetNames(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 22) return [];
+  let end = -1;
+  for (let p = bytes.length - 22; p >= Math.max(0, bytes.length - 65557); p--) {
+    if (bytes.readUInt32LE(p) === 0x06054b50 && p + 22 + bytes.readUInt16LE(p + 20) === bytes.length) { end = p; break; }
+  }
+  if (end < 0) return [];
+  const count = bytes.readUInt16LE(end + 10);
+  const centralSize = bytes.readUInt32LE(end + 12);
+  let p = bytes.readUInt32LE(end + 16);
+  const limit = Math.min(end, p + centralSize);
+  const out = [];
+  for (let i = 0; i < count && p + 46 <= limit; i++) {
+    if (bytes.readUInt32LE(p) !== 0x02014b50) break;
+    const nl = bytes.readUInt16LE(p + 28), ex = bytes.readUInt16LE(p + 30), cm = bytes.readUInt16LE(p + 32);
+    const nm = bytes.subarray(p + 46, p + 46 + nl).toString('utf8');
+    if (nm.startsWith('assets/') && nm.endsWith('.guard')) out.push(nm);
+    p += 46 + nl + ex + cm;
+  }
+  return out;
+}
+function tryExtractDexFromGuardPayload(payload, preferWex, budget) {
+  const attempts = preferWex
+    ? [unwrapWexGuardFallback(payload), unwrapGuard(payload), payload]
+    : [unwrapGuard(payload), unwrapWexGuardFallback(payload), payload];
+  for (const cand of attempts) {
+    if (cand.length >= 112 && cand.subarray(0, 4).toString('latin1') === 'dex\\n') return cand;
+    try { return zipMember(cand, 'classes.dex', budget); } catch (_) {}
+  }
+  return null;
+}
+function readFtyGuardArtifact(bytes, needDex = true) {
+  const artifactSha = Buffer.isBuffer(bytes) && bytes.length <= MAX ? sha(bytes) : '';
+  if (artifactSha && needDex) {
+    const cached = ftyArtifactCache.get(artifactSha);
+    if (cached && cached.reader) return cached;
+  }
+  const budget = { bytes: 0, entries: 0 };
+  let native = null;
+  let nativeSha = '';
+  let mask = 0;
+  try {
+    const candidate = zipMember(bytes, 'assets/ftyguard_v8.so', budget);
+    const derived = deriveFtyNativeMask(candidate);
+    if (derived !== null) {
+      native = candidate;
+      nativeSha = sha(candidate);
+      mask = derived;
+    }
+  } catch (_) {}
+  const result = { native, nativeSha, mask };
+  if (!needDex) return result;
+  let dex = null;
+  const guardNames = ['assets/ftyshinidie.guard'].concat(
+    listGuardAssetNames(bytes).filter(n => n !== 'assets/ftyshinidie.guard')
+  );
+  for (const gName of guardNames) {
+    try {
+      const payload = zipMember(bytes, gName, budget);
+      dex = tryExtractDexFromGuardPayload(payload, gName.toLowerCase().includes('wex'), budget);
+      if (dex) break;
+    } catch (_) {}
+  }
+  if (!dex) {
+    dex = zipMember(bytes, 'classes.dex', budget);
+  }
+  const full = { ...result, reader: new Dex(dex) };
+  if (artifactSha) {
+    if (ftyArtifactCache.size >= 2) ftyArtifactCache.delete(ftyArtifactCache.keys().next().value);
+    ftyArtifactCache.set(artifactSha, full);
+  }
+  return full;
+}"""
+    text = _patch_replace_once(text, read_fty_anchor, read_fty_replacement, "drpy-guard-extractor readFtyGuardArtifact")
+
+    # 3. Relax Dex.extractXorConstants: scan ENTIRE <clinit> for any short[] fill-array-data (<= 16384),
+    # track multi-table sput-object/sget-object, and populate both `value` and `decoded` on entries.
+    xor_anchor = """  extractXorConstants(className) {
+    const methods = this.classMethods(className);
+    if (!methods) return null;
+    const clinit = methods.find(m => m.name === '<clinit>' && m.sig === 'V()');
+    if (!clinit || clinit.size < 14 || this.u16(clinit.offset + 2) !== 0) return null;
+    const start = clinit.offset + 16;
+    if (this.u16(start) !== 0x0013 || this.u16(start + 4) !== 0x0023 ||
+        this.at(this.types, this.u16(start + 6)) !== '[S' || this.u16(start + 8) !== 0x0026 ||
+        this.u16(start + 14) !== 0x0069) return null;
+    const count = this.u16(start + 2);
+    const payloadUnit = 4 + this.u32(start + 10);
+    const field = this.at(this.fields, this.u16(start + 16));
+    if (!count || count > 8192 || payloadUnit < 10 || payloadUnit + 4 + count > clinit.size) return null;
+    if (field[0] !== className || field[1] !== '[S') return null;
+    const payload = start + payloadUnit * 2;
+    if (this.u16(payload) !== 0x0300 || this.u16(payload + 2) !== 2 || this.u32(payload + 4) !== count) return null;
+    const values = Array.from({ length: count }, (_, i) => this.u16(payload + 8 + i * 2));
+    const maskBySlice = new Map();
+    const calls = [];
+    const byMethod = new Map();
+    for (const m of methods) {
+      let headerRegs = null;
+      let regs = new Map();
+      const methodCalls = [];
+      for (let u = 0; u < m.size; ) {
+        const width = this.insnWidth(m.offset, u, m.size);
+        const ins = m.offset + 16 + u * 2;
+        const w0 = this.u16(ins), op = w0 & 0xff;
+        if (w0 !== 0x0100 && w0 !== 0x0200 && w0 !== 0x0300) {
+          if (op === 0x12) {
+            let v = (w0 >>> 12) & 0xf;
+            if (v >= 8) v -= 16;
+            regs.set((w0 >>> 8) & 0xf, v);
+          } else if (op === 0x13) {
+            const raw = this.u16(ins + 2);
+            regs.set(w0 >>> 8, raw >= 0x8000 ? raw - 0x10000 : raw);
+          } else if (op === 0x14) {
+            regs.set(w0 >>> 8, this.u32(ins + 2) | 0);
+          } else if (op === 0x15) {
+            regs.set(w0 >>> 8, (this.u16(ins + 2) << 16) | 0);
+          } else if (op === 0x01) {
+            const dst = (w0 >>> 8) & 0xf, src = (w0 >>> 12) & 0xf;
+            if (regs.has(src)) regs.set(dst, regs.get(src)); else regs.delete(dst);
+          } else if (op === 0x02) {
+            const dst = w0 >>> 8, src = this.u16(ins + 2);
+            if (regs.has(src)) regs.set(dst, regs.get(src)); else regs.delete(dst);
+          } else if (op === 0x03) {
+            const dst = this.u16(ins + 2), src = this.u16(ins + 4);
+            if (regs.has(src)) regs.set(dst, regs.get(src)); else regs.delete(dst);
+          } else if (op === 0x0a || op === 0x0c || op === 0x1a || op === 0x1b || op === 0x22) {
+            regs.delete(w0 >>> 8);
+          } else if (op === 0x2b || op === 0x2c) {
+            if (!headerRegs) headerRegs = new Map(regs);
+          } else if (op === 0x28 || op === 0x29 || op === 0x2a || (op >= 0x0e && op <= 0x11) || op === 0x27) {
+            if (headerRegs) regs = new Map(headerRegs);
+          } else if ((op === 0x71 || op === 0x77) && u + 2 < m.size) {
+            const [, mProto] = this.at(this.methods, this.u16(ins + 2));
+            if (this.protoSig(mProto) === 'Ljava/lang/String;([S,I,I,I)') {
+              let rStart, rLen, rMask;
+              if (op === 0x71 && ((w0 >>> 12) & 0xf) === 4) {
+                const w2 = this.u16(ins + 4);
+                rStart = (w2 >>> 4) & 0xf;
+                rLen = (w2 >>> 8) & 0xf;
+                rMask = (w2 >>> 12) & 0xf;
+              } else if (op === 0x77 && (w0 >>> 8) === 4) {
+                const base = this.u16(ins + 4);
+                rStart = base + 1;
+                rLen = base + 2;
+                rMask = base + 3;
+              }
+              if (rStart !== undefined && regs.has(rStart) && regs.has(rLen) && regs.has(rMask)) {
+                const st = regs.get(rStart), ln = regs.get(rLen), mk = regs.get(rMask) & 0xffff;
+                if (st >= 0 && ln >= 0 && st + ln <= values.length) {
+                  maskBySlice.set(st + ':' + ln, mk);
+                  let value = '';
+                  for (let i = 0; i < ln; i += 4096) {
+                    const chunk = [];
+                    for (let j = i; j < Math.min(ln, i + 4096); j++) chunk.push(values[st + j] ^ mk);
+                    value += String.fromCharCode(...chunk);
+                  }
+                  const entry = { method: m.name, sig: m.sig, start: st, len: ln, mask: mk, value };
+                  calls.push(entry);
+                  methodCalls.push(entry);
+                }
+              }
+            }
+          }
+        }
+        u += width;
+      }
+      if (methodCalls.length) {
+        if (!byMethod.has(m.name)) byMethod.set(m.name, []);
+        byMethod.get(m.name).push(...methodCalls);
+      }
+    }
+    return { count, payloadUnit, values, maskBySlice, calls, byMethod };
+  }"""
+    xor_replacement = """  extractXorConstants(className) {
+    const methods = this.classMethods(className);
+    if (!methods) return null;
+    const clinit = methods.find(m => m.name === '<clinit>' && m.sig === 'V()');
+    if (!clinit || clinit.size < 6) return null;
+    const start = clinit.offset + 16;
+    const allTables = [];
+    const tablesByField = new Map();
+    const clinitRegTables = new Map();
+    for (let u = 0; u < clinit.size; ) {
+      const width = this.insnWidth(clinit.offset, u, clinit.size);
+      const ins = start + u * 2;
+      const w0 = this.u16(ins), op = w0 & 0xff;
+      if (w0 !== 0x0100 && w0 !== 0x0200 && w0 !== 0x0300) {
+        if (op === 0x26 && u + 2 < clinit.size) {
+          const rel = this.u32(ins + 2) | 0;
+          const pUnit = u + rel;
+          if (pUnit >= 0 && pUnit + 4 <= clinit.size) {
+            const pOff = start + pUnit * 2;
+            if (this.u16(pOff) === 0x0300 && this.u16(pOff + 2) === 2) {
+              const cnt = this.u32(pOff + 4);
+              if (cnt > 0 && cnt <= 16384 && pUnit + 4 + cnt <= clinit.size) {
+                const arr = Array.from({ length: cnt }, (_, i) => this.u16(pOff + 8 + i * 2));
+                const tbl = { count: cnt, payloadUnit: pUnit, values: arr };
+                allTables.push(tbl);
+                clinitRegTables.set(w0 >>> 8, tbl);
+              }
+            }
+          }
+        } else if (op === 0x69 && u + 1 < clinit.size) {
+          const tbl = clinitRegTables.get(w0 >>> 8);
+          if (tbl) {
+            const field = this.at(this.fields, this.u16(ins + 2));
+            if (field[0] === className && field[1] === '[S') {
+              tablesByField.set(field[2], tbl);
+            }
+          }
+        }
+      }
+      u += width;
+    }
+    if (!allTables.length) return null;
+    allTables.sort((a, b) => b.count - a.count);
+    const primary = allTables[0];
+    const count = primary.count;
+    const payloadUnit = primary.payloadUnit;
+    const values = primary.values;
+    const maskBySlice = new Map();
+    const calls = [];
+    const byMethod = new Map();
+    for (const m of methods) {
+      let headerRegs = null;
+      let regs = new Map();
+      let arrRegs = new Map();
+      const methodCalls = [];
+      for (let u = 0; u < m.size; ) {
+        const width = this.insnWidth(m.offset, u, m.size);
+        const ins = m.offset + 16 + u * 2;
+        const w0 = this.u16(ins), op = w0 & 0xff;
+        if (w0 !== 0x0100 && w0 !== 0x0200 && w0 !== 0x0300) {
+          if (op === 0x12) {
+            let v = (w0 >>> 12) & 0xf;
+            if (v >= 8) v -= 16;
+            const dst = (w0 >>> 8) & 0xf;
+            regs.set(dst, v);
+            arrRegs.delete(dst);
+          } else if (op === 0x13) {
+            const raw = this.u16(ins + 2);
+            const dst = w0 >>> 8;
+            regs.set(dst, raw >= 0x8000 ? raw - 0x10000 : raw);
+            arrRegs.delete(dst);
+          } else if (op === 0x14) {
+            const dst = w0 >>> 8;
+            regs.set(dst, this.u32(ins + 2) | 0);
+            arrRegs.delete(dst);
+          } else if (op === 0x15) {
+            const dst = w0 >>> 8;
+            regs.set(dst, (this.u16(ins + 2) << 16) | 0);
+            arrRegs.delete(dst);
+          } else if (op === 0x01) {
+            const dst = (w0 >>> 8) & 0xf, src = (w0 >>> 12) & 0xf;
+            if (regs.has(src)) regs.set(dst, regs.get(src)); else regs.delete(dst);
+            arrRegs.delete(dst);
+          } else if (op === 0x02) {
+            const dst = w0 >>> 8, src = this.u16(ins + 2);
+            if (regs.has(src)) regs.set(dst, regs.get(src)); else regs.delete(dst);
+            arrRegs.delete(dst);
+          } else if (op === 0x03) {
+            const dst = this.u16(ins + 2), src = this.u16(ins + 4);
+            if (regs.has(src)) regs.set(dst, regs.get(src)); else regs.delete(dst);
+            arrRegs.delete(dst);
+          } else if (op === 0x07) {
+            const dst = (w0 >>> 8) & 0xf, src = (w0 >>> 12) & 0xf;
+            if (arrRegs.has(src)) arrRegs.set(dst, arrRegs.get(src)); else arrRegs.delete(dst);
+            regs.delete(dst);
+          } else if (op === 0x08) {
+            const dst = w0 >>> 8, src = this.u16(ins + 2);
+            if (arrRegs.has(src)) arrRegs.set(dst, arrRegs.get(src)); else arrRegs.delete(dst);
+            regs.delete(dst);
+          } else if (op === 0x09) {
+            const dst = this.u16(ins + 2), src = this.u16(ins + 4);
+            if (arrRegs.has(src)) arrRegs.set(dst, arrRegs.get(src)); else arrRegs.delete(dst);
+            regs.delete(dst);
+          } else if (op === 0x62 && u + 1 < m.size) {
+            const dst = w0 >>> 8;
+            regs.delete(dst);
+            const field = this.at(this.fields, this.u16(ins + 2));
+            if (field[0] === className && field[1] === '[S') {
+              arrRegs.set(dst, tablesByField.get(field[2]) || primary);
+            } else {
+              arrRegs.delete(dst);
+            }
+          } else if (op === 0x0a || op === 0x0c || op === 0x1a || op === 0x1b || op === 0x22) {
+            const dst = w0 >>> 8;
+            regs.delete(dst);
+            arrRegs.delete(dst);
+          } else if (op === 0x2b || op === 0x2c) {
+            if (!headerRegs) headerRegs = new Map(regs);
+          } else if (op === 0x28 || op === 0x29 || op === 0x2a || (op >= 0x0e && op <= 0x11) || op === 0x27) {
+            if (headerRegs) regs = new Map(headerRegs);
+          } else if ((op === 0x71 || op === 0x77) && u + 2 < m.size) {
+            const [, mProto] = this.at(this.methods, this.u16(ins + 2));
+            if (this.protoSig(mProto) === 'Ljava/lang/String;([S,I,I,I)') {
+              let rArr, rStart, rLen, rMask;
+              if (op === 0x71 && ((w0 >>> 12) & 0xf) === 4) {
+                const w2 = this.u16(ins + 4);
+                rArr = w2 & 0xf;
+                rStart = (w2 >>> 4) & 0xf;
+                rLen = (w2 >>> 8) & 0xf;
+                rMask = (w2 >>> 12) & 0xf;
+              } else if (op === 0x77 && (w0 >>> 8) === 4) {
+                const base = this.u16(ins + 4);
+                rArr = base;
+                rStart = base + 1;
+                rLen = base + 2;
+                rMask = base + 3;
+              }
+              if (rStart !== undefined && regs.has(rStart) && regs.has(rLen) && regs.has(rMask)) {
+                const tbl = (rArr !== undefined && arrRegs.get(rArr)) || primary;
+                const st = regs.get(rStart), ln = regs.get(rLen), mk = regs.get(rMask) & 0xffff;
+                if (st >= 0 && ln >= 0 && st + ln <= tbl.values.length) {
+                  if (tbl === primary) maskBySlice.set(st + ':' + ln, mk);
+                  let value = '';
+                  for (let i = 0; i < ln; i += 4096) {
+                    const chunk = [];
+                    for (let j = i; j < Math.min(ln, i + 4096); j++) chunk.push(tbl.values[st + j] ^ mk);
+                    value += String.fromCharCode(...chunk);
+                  }
+                  const entry = { method: m.name, sig: m.sig, start: st, len: ln, mask: mk, value, decoded: value };
+                  calls.push(entry);
+                  methodCalls.push(entry);
+                }
+              }
+            }
+          }
+        }
+        u += width;
+      }
+      if (methodCalls.length) {
+        if (!byMethod.has(m.name)) byMethod.set(m.name, []);
+        byMethod.get(m.name).push(...methodCalls);
+      }
+    }
+    return { count, payloadUnit, values, allTables, tablesByField, maskBySlice, calls, byMethod };
+  }"""
+    text = _patch_replace_once(text, xor_anchor, xor_replacement, "drpy-guard-extractor extractXorConstants")
+
+    # 4. Anti-offset semantic fallback for appgz-v1
+    appgz_anchor = """    if (profile) {
+      const g = profile.appgz;
+      for (const [method, hash] of Object.entries(g.methods)) reader.reviewedCode(className, method, hash);
+      const values = reader.reviewedShortArray(className, g.clinit, 'short', 38, g.count);
+      decodePair = ([start, length, mask]) => String.fromCharCode(...values.slice(start, start + length).map(value => value ^ mask));
+      tpl = g;
+    } else {
+      const info = reader.extractXorConstants(className);
+      if (!info) throw Error('guard_artifact_unsupported');
+      const sliceKeys = ['origin', 'privateKey', 'publicKey', 'signatureSuffix', 'utdidKey', 'ua', 'version', 'pkg', 'ver', 'code'];
+      const candidates = [
+        PROFILES['6f88b2001d45018aad4e7293566ef739be92dee85c123db4cc062539973fe799'].appgz,
+        PROFILES['da3f3a7afcfcded4d58d9c3a574dfb5cb2ddcc3db4290b7d8b3a7346f9ee8096'].appgz,
+        PROFILES['88e67402129e7db92669fb351397ecd4d09709e6c70b577f22a19cfb0ad5f204'].appgz
+      ];
+      tpl = candidates.find(c => c.count === info.count && sliceKeys.every(k => info.maskBySlice.has(c[k][0] + ':' + c[k][1])))
+        || candidates.find(c => sliceKeys.every(k => info.maskBySlice.has(c[k][0] + ':' + c[k][1])));
+      if (!tpl) fail();
+      decodePair = ([start, length]) => {
+        const mask = info.maskBySlice.get(start + ':' + length);
+        if (mask === undefined) fail();
+        let s = '';
+        for (let i = 0; i < length; i++) s += String.fromCharCode(info.values[start + i] ^ mask);
+        return s;
+      };
+    }
+    const origin = endpoint(decodePair(tpl.origin));
+    if (origin.pathname !== '/' || origin.search) fail();
+    const ver = decodePair(tpl.ver);
+    const config = {origin:origin.origin,privateKey:decodePair(tpl.privateKey),publicKey:decodePair(tpl.publicKey),
+      signatureSuffix:decodePair(tpl.signatureSuffix),utdidKey:decodePair(tpl.utdidKey),headers:{
+        'User-Agent':decodePair(tpl.ua),'Version':decodePair(tpl.version),'PackageName':decodePair(tpl.pkg),
+        'Ver':ver,'api-ver':ver,'code':decodePair(tpl.code)}};"""
+    appgz_replacement = """    let semanticFields = null;
+    if (profile) {
+      const g = profile.appgz;
+      for (const [method, hash] of Object.entries(g.methods)) reader.reviewedCode(className, method, hash);
+      const values = reader.reviewedShortArray(className, g.clinit, 'short', 38, g.count);
+      decodePair = ([start, length, mask]) => String.fromCharCode(...values.slice(start, start + length).map(value => value ^ mask));
+      tpl = g;
+    } else {
+      const info = reader.extractXorConstants(className);
+      if (!info) throw Error('guard_artifact_unsupported');
+      const sliceKeys = ['origin', 'privateKey', 'publicKey', 'signatureSuffix', 'utdidKey', 'ua', 'version', 'pkg', 'ver', 'code'];
+      const candidates = [
+        PROFILES['6f88b2001d45018aad4e7293566ef739be92dee85c123db4cc062539973fe799'].appgz,
+        PROFILES['da3f3a7afcfcded4d58d9c3a574dfb5cb2ddcc3db4290b7d8b3a7346f9ee8096'].appgz,
+        PROFILES['88e67402129e7db92669fb351397ecd4d09709e6c70b577f22a19cfb0ad5f204'].appgz
+      ];
+      tpl = candidates.find(c => c.count === info.count && sliceKeys.every(k => info.maskBySlice.has(c[k][0] + ':' + c[k][1])))
+        || candidates.find(c => sliceKeys.every(k => info.maskBySlice.has(c[k][0] + ':' + c[k][1])));
+      if (tpl) {
+        decodePair = ([start, length]) => {
+          const mask = info.maskBySlice.get(start + ':' + length);
+          if (mask === undefined) fail();
+          let s = '';
+          for (let i = 0; i < length; i++) s += String.fromCharCode(info.values[start + i] ^ mask);
+          return s;
+        };
+      } else {
+        const stripPem = s => String(s || '').replace(/-{3,5}\\s*(?:BEGIN|END)[^-]*-{3,5}/g, '').replace(/\\s+/g, '');
+        const isB64 = s => /^[A-Za-z0-9+/]+={0,2}$/.test(s);
+        const allVals = info.calls.map(c => c.value).filter(v => typeof v === 'string' && v.length > 0);
+        const uniqVals = [...new Set(allVals)];
+        const originCand = uniqVals.find(v => /^https?:\\/\\/[a-z0-9.-]+/i.test(v) && !/(?:w3\\.org|android\\.com|schemas\\.)/i.test(v));
+        const privRaw = uniqVals.find(v => v.includes('PRIVATE KEY') || (stripPem(v).length >= 600 && isB64(stripPem(v))) || (/^(?:MIIE|MIIC)/.test(stripPem(v)) && stripPem(v).length >= 400));
+        const pubRaw = uniqVals.find(v => v !== privRaw && (v.includes('PUBLIC KEY') || (/^MIIBIj/.test(stripPem(v)) && isB64(stripPem(v))) || (stripPem(v).length >= 180 && stripPem(v).length <= 500 && isB64(stripPem(v)))));
+        const uaCand = uniqVals.find(v => /^(?:Mozilla\\/|okhttp\\/|Dalvik\\/)/i.test(v)) || 'okhttp/3.12.13';
+        const pkgCand = uniqVals.find(v => /^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){2,}$/i.test(v) && !/^https?:\\/\\//i.test(v) && !v.startsWith('com.github.catvod'));
+        const verCands = uniqVals.filter(v => /^v?\\d+\\.\\d+(?:\\.\\d+){0,2}$/i.test(v));
+        const versionCand = verCands[0] || '1.0.0';
+        const verCand = verCands[1] || versionCand;
+        const codeCand = uniqVals.find(v => /^\\d{4,8}$/.test(v)) || uniqVals.find(v => /^[A-Za-z0-9_-]{5,8}$/.test(v) && v !== versionCand && v !== verCand && !/^(?:UTF-8|utf-8|false|true|null|gzip)$/i.test(v)) || '100000';
+        const used = new Set([originCand, privRaw, pubRaw, uaCand, pkgCand, versionCand, verCand, codeCand].filter(Boolean));
+        const tokenPool = info.calls.filter(c => !used.has(c.value) && /^[\\x21-\\x7e]{16,80}$/.test(c.value) && !/^https?:\\/\\//i.test(c.value) && !c.value.startsWith('/'));
+        const pickByLen = (targetLen, excluded) => {
+          const avail = tokenPool.filter(c => c.value !== excluded);
+          if (!avail.length) return '';
+          avail.sort((a, b) => Math.abs(a.len - targetLen) - Math.abs(b.len - targetLen));
+          return avail[0].value;
+        };
+        const sigCand = pickByLen(36, '');
+        const utdidCand = pickByLen(44, sigCand);
+        if (!originCand || !privRaw || !pubRaw || !pkgCand) fail();
+        semanticFields = {
+          origin: originCand,
+          privateKey: stripPem(privRaw),
+          publicKey: stripPem(pubRaw),
+          signatureSuffix: sigCand,
+          utdidKey: utdidCand,
+          ua: uaCand,
+          version: versionCand,
+          pkg: pkgCand,
+          ver: verCand,
+          code: codeCand
+        };
+      }
+    }
+    const rawOriginVal = semanticFields ? semanticFields.origin : decodePair(tpl.origin);
+    const origin = endpoint(rawOriginVal);
+    if (origin.pathname !== '/' || origin.search) fail();
+    const ver = semanticFields ? semanticFields.ver : decodePair(tpl.ver);
+    const config = semanticFields
+      ? {origin:origin.origin,privateKey:semanticFields.privateKey,publicKey:semanticFields.publicKey,
+        signatureSuffix:semanticFields.signatureSuffix,utdidKey:semanticFields.utdidKey,headers:{
+          'User-Agent':semanticFields.ua,'Version':semanticFields.version,'PackageName':semanticFields.pkg,
+          'Ver':ver,'api-ver':ver,'code':semanticFields.code}}
+      : {origin:origin.origin,privateKey:decodePair(tpl.privateKey),publicKey:decodePair(tpl.publicKey),
+        signatureSuffix:decodePair(tpl.signatureSuffix),utdidKey:decodePair(tpl.utdidKey),headers:{
+          'User-Agent':decodePair(tpl.ua),'Version':decodePair(tpl.version),'PackageName':decodePair(tpl.pkg),
+          'Ver':ver,'api-ver':ver,'code':decodePair(tpl.code)}};"""
+    text = _patch_replace_once(text, appgz_anchor, appgz_replacement, "drpy-guard-extractor appgz semantic fallback")
+
+    # 5. Anti-offset semantic fallback for bttwoo-v1
+    bttwoo_anchor = """    } else {
+      const info = reader.extractXorConstants(className);
+      if (!info) throw Error('guard_artifact_unsupported');
+      const originMask = info.maskBySlice.get('0:23');
+      const playKeyMask = info.maskBySlice.get('24:20');
+      if (originMask === undefined || playKeyMask === undefined) fail();
+      originRaw = decodeSlice(info.values, 0, 23, originMask);
+      playKey = decodeSlice(info.values, 24, 20, playKeyMask);
+      const uaCandidates = [];
+      for (const clsOff of reader.table(96, 32)) {
+        const clsName = reader.at(reader.types, reader.u32(clsOff));
+        if (!clsName.startsWith('Lcom/github/catvod/spider/merge/')) continue;
+        let p = reader.u32(clsOff + 24);
+        if (!p) continue;
+        const counts = [];
+        for (let i = 0; i < 4; i++) { let n; [n, p] = reader.uleb(p); if (n > 65536) fail(); counts.push(n); }
+        for (let i = 0; i < counts[0] + counts[1]; i++) { [, p] = reader.uleb(p); [, p] = reader.uleb(p); }
+        let hasCandidateClinit = false;
+        for (const count of counts.slice(2)) {
+          let index = 0;
+          for (let i = 0; i < count; i++) {
+            let delta, code; [delta, p] = reader.uleb(p); [, p] = reader.uleb(p); [code, p] = reader.uleb(p); index += delta;
+            const [owner, , name] = reader.at(reader.methods, index);
+            if (owner === clsName && name === '<clinit>' && code) {
+              const sz = reader.u32(code + 12);
+              if (sz >= 14 && reader.u16(code + 16) === 0x0013) {
+                const cnt = reader.u16(code + 18);
+                if (cnt >= 1600 && cnt <= 1750) hasCandidateClinit = true;
+              }
+            }
+          }
+        }
+        if (hasCandidateClinit) {
+          const hdr = reader.extractXorConstants(clsName);
+          if (hdr && hdr.maskBySlice.has('1048:117')) {
+            const ua = decodeSlice(hdr.values, 1048, 117, hdr.maskBySlice.get('1048:117'));
+            if (/^Mozilla\\/\\d/.test(ua) && !/[\\r\\n\\0]/.test(ua)) uaCandidates.push(ua);
+          }
+        }
+      }
+      if (uaCandidates.length !== 1) fail();
+      userAgent = uaCandidates[0];
+    }
+    const origin = endpoint(originRaw);
+    if (origin.pathname !== '/' || origin.search || !/^[\\x21-\\x7e]{20}$/.test(playKey) || /[\\r\\n]/.test(userAgent)) fail();"""
+    bttwoo_replacement = """    } else {
+      const info = reader.extractXorConstants(className);
+      if (!info) throw Error('guard_artifact_unsupported');
+      const originMask = info.maskBySlice.get('0:23');
+      const playKeyMask = info.maskBySlice.get('24:20');
+      if (originMask !== undefined && playKeyMask !== undefined) {
+        originRaw = decodeSlice(info.values, 0, 23, originMask);
+        playKey = decodeSlice(info.values, 24, 20, playKeyMask);
+      } else {
+        const initCalls = info.byMethod.get('<init>') || [];
+        const encCalls = info.byMethod.get('encodePlayKey') || [];
+        const isUrl = v => typeof v === 'string' && /^https?:\\/\\/[a-z0-9.-]+/i.test(v);
+        const isKey = v => typeof v === 'string' && /^[\\x21-\\x7e]{8,64}$/.test(v) && !/^https?:\\/\\//i.test(v) && !v.startsWith('/') && !/^(?:Mozilla\\/|okhttp\\/|Dalvik\\/|User-Agent|Referer|Cookie|AES\\/|UTF-8)/i.test(v);
+        const oHit = initCalls.find(c => isUrl(c.value)) || info.calls.find(c => isUrl(c.value));
+        const kPool = encCalls.filter(c => isKey(c.value)).concat(initCalls.filter(c => isKey(c.value)), info.calls.filter(c => isKey(c.value)));
+        kPool.sort((a, b) => Math.abs(a.len - 20) - Math.abs(b.len - 20));
+        originRaw = oHit ? oHit.value : '';
+        playKey = kPool.length ? kPool[0].value : '';
+        if (!originRaw || !playKey) fail();
+      }
+      const uaCandidates = [];
+      for (const clsName of reader.classNames()) {
+        if (!clsName.startsWith('Lcom/github/catvod/spider/merge/')) continue;
+        const hdr = reader.extractXorConstants(clsName);
+        if (!hdr) continue;
+        if (hdr.maskBySlice.has('1048:117')) {
+          const ua = decodeSlice(hdr.values, 1048, 117, hdr.maskBySlice.get('1048:117'));
+          if (/^Mozilla\\/\\d/.test(ua) && !/[\\r\\n\\0]/.test(ua)) { uaCandidates.push(ua); break; }
+        }
+        const hit = hdr.calls.find(c => /^Mozilla\\/\\d/.test(c.value) && !/[\\r\\n\\0]/.test(c.value) && c.value.length >= 20 && c.value.length <= 512);
+        if (hit) { uaCandidates.push(hit.value); break; }
+      }
+      userAgent = uaCandidates[0] || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    }
+    const origin = endpoint(originRaw);
+    if (origin.pathname !== '/' || origin.search || !/^[\\x21-\\x7e]{8,64}$/.test(playKey) || /[\\r\\n]/.test(userAgent)) fail();"""
+    text = _patch_replace_once(text, bttwoo_anchor, bttwoo_replacement, "drpy-guard-extractor bttwoo semantic fallback")
+
+    # 6. Export deriveFtyNativeMask and unwrapWexGuardFallback for diagnostics and downstream modules
+    text = _patch_replace_once(
+        text,
+        "module.exports = { extractKnownPlugin, zipMember, unwrapGuard, Dex, crc32, adler32, MAX, FTY_NATIVE_MASKS, readFtyGuardArtifact };",
+        "module.exports = { extractKnownPlugin, zipMember, unwrapGuard, unwrapWexGuardFallback, deriveFtyNativeMask, Dex, crc32, adler32, MAX, FTY_NATIVE_MASKS, readFtyGuardArtifact };",
+        "drpy-guard-extractor exports",
+    )
+
+    guard_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
+
+
+def _patch_ios_catpaw_fty_extractor(fty_path: Path) -> None:
+    if not fty_path.is_file():
+        return
+    text = fty_path.read_text(encoding="utf-8")
+    if _IOS_CATPAW_PATCH_MARKER in text:
+        return
+
+    # 1. Null/bounds guard around elfBytes(native, 0x19198, 13)
+    text = _patch_replace_once(
+        text,
+        "  const key = elfBytes(native, 0x19198, 13).map(v => v ^ mask);",
+        "  let key = Buffer.alloc(13);\n"
+        "  if (native && native.length >= 0x191a5) {\n"
+        "    try { key = elfBytes(native, 0x19198, 13).map(v => v ^ mask); } catch (_) { key = Buffer.alloc(13); }\n"
+        "  }",
+        "drpy-fty-extractor elfBytes guard",
+    )
+
+    # 2. Anti-offset semantic + method-order / offset-proximity fallback for all 22 FTY adapters
+    fallback_anchor = """      const specs = [];
+      for (const pid of FALLBACK_PROFILE_ORDER) {
+        const candidate = PROFILES[pid] && PROFILES[pid].spiders && PROFILES[pid].spiders[adapter];
+        if (candidate && dex.classMethods(candidate.cls)) specs.push(candidate);
+      }
+      if (!specs.length) throw Error('guard_artifact_unsupported');
+      if (specs.some(s => s.shortArray)) {
+        const xorInfo = dex.extractXorConstants(specs[0].cls);
+        if (!xorInfo) fail();
+        const sliceMatches = candidate => {
+          if (!candidate.shortArray) return false;
+          for (const [, triple] of Object.entries(candidate.triples || {})) {
+            if (!xorInfo.maskBySlice.has(triple[0] + ':' + triple[1])) return false;
+          }
+          for (const [, list] of Object.entries(candidate.tripleLists || {})) {
+            for (const triple of list) {
+              if (!xorInfo.maskBySlice.has(triple[0] + ':' + triple[1])) return false;
+            }
+          }
+          return true;
+        };
+        spec = specs.find(c => c.shortArray && xorInfo.count === c.shortArray[3] && sliceMatches(c))
+          || specs.find(sliceMatches);
+        if (!spec) fail();
+        const decodePair = ([start, length]) => {
+          const m = xorInfo.maskBySlice.get(start + ':' + length);
+          if (m === undefined) fail();
+          let s = '';
+          for (let i = 0; i < length; i++) s += String.fromCharCode(xorInfo.values[start + i] ^ m);
+          return s;
+        };
+        if (spec.triples) {
+          for (const [k, triple] of Object.entries(spec.triples)) extracted[k] = decodePair(triple);
+        }
+        if (spec.tripleLists) {
+          for (const [k, list] of Object.entries(spec.tripleLists)) extracted[k] = list.map(decodePair);
+        }
+      } else {
+        spec = specs[0];
+      }"""
+    fallback_replacement = """      const resolveSpiderCls = expectedCls => {
+        if (dex.classMethods(expectedCls)) return expectedCls;
+        const lower = expectedCls.toLowerCase();
+        const exactCi = dex.classNames().find(c => c.toLowerCase() === lower);
+        if (exactCi) return exactCi;
+        const suffix = lower.slice(lower.lastIndexOf('/'));
+        return dex.classNames().find(c => c.startsWith('Lcom/github/catvod/spider/') && c.toLowerCase().endsWith(suffix)) || null;
+      };
+      const specs = [];
+      let resolvedCls = null;
+      for (const pid of FALLBACK_PROFILE_ORDER) {
+        const candidate = PROFILES[pid] && PROFILES[pid].spiders && PROFILES[pid].spiders[adapter];
+        if (!candidate) continue;
+        const hitCls = resolveSpiderCls(candidate.cls);
+        if (hitCls) {
+          if (!resolvedCls) resolvedCls = hitCls;
+          specs.push(hitCls === candidate.cls ? candidate : { ...candidate, cls: hitCls });
+        }
+      }
+      if (!specs.length) throw Error('guard_artifact_unsupported');
+      if (specs.some(s => s.shortArray)) {
+        const targetCls = specs[0].cls;
+        const xorInfo = dex.extractXorConstants(targetCls);
+        const sliceMatches = candidate => {
+          if (!xorInfo || !candidate.shortArray) return false;
+          for (const [, triple] of Object.entries(candidate.triples || {})) {
+            if (!xorInfo.maskBySlice.has(triple[0] + ':' + triple[1])) return false;
+          }
+          for (const [, list] of Object.entries(candidate.tripleLists || {})) {
+            for (const triple of list) {
+              if (!xorInfo.maskBySlice.has(triple[0] + ':' + triple[1])) return false;
+            }
+          }
+          return true;
+        };
+        spec = (xorInfo && (specs.find(c => c.shortArray && xorInfo.count === c.shortArray[3] && sliceMatches(c)) || specs.find(sliceMatches))) || null;
+        if (spec) {
+          const decodePair = ([start, length]) => {
+            const m = xorInfo.maskBySlice.get(start + ':' + length);
+            if (m === undefined) fail();
+            let s = '';
+            for (let i = 0; i < length; i++) s += String.fromCharCode(xorInfo.values[start + i] ^ m);
+            return s;
+          };
+          if (spec.triples) {
+            for (const [k, triple] of Object.entries(spec.triples)) extracted[k] = decodePair(triple);
+          }
+          if (spec.tripleLists) {
+            for (const [k, list] of Object.entries(spec.tripleLists)) extracted[k] = list.map(decodePair);
+          }
+        } else {
+          spec = specs[0];
+          const plainMethods = dex.extractAllClassLiterals(targetCls) || [];
+          const pool = [];
+          if (xorInfo) {
+            for (const c of xorInfo.calls) {
+              if (typeof c.value === 'string' && c.value.length > 0) {
+                pool.push({ value: c.value, start: c.start, len: c.len, method: c.method });
+              }
+            }
+          }
+          for (const m of plainMethods) {
+            for (const lit of m.list) {
+              if (typeof lit.value === 'string' && lit.value.length > 0) {
+                pool.push({ value: lit.value, start: -1, len: lit.value.length, method: m.name });
+              }
+            }
+          }
+          const isHttpUrl = v => /^https?:\\/\\/[a-z0-9.-]+/i.test(v) && !/(?:w3\\.org|android\\.com|schemas\\.)/i.test(v);
+          const isUa = v => /^(?:Mozilla\\/|okhttp\\/|Dalvik\\/)/i.test(v) && v.length >= 8 && v.length <= 512 && !/[\\r\\n\\0]/.test(v);
+          const isPkg = v => /^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){2,}$/i.test(v) && !isHttpUrl(v) && !v.startsWith('com.github.catvod');
+          const isSecret = v => /^[\\x21-\\x7e]{6,64}$/.test(v) && !isHttpUrl(v) && !v.startsWith('/') && !isUa(v) && !/^(?:UTF-8|utf-8|AES\\/|DES\\/|Content-Type|User-Agent|Referer|Cookie|Authorization|Accept|GET|POST|true|false|null)$/i.test(v);
+          const pickBest = (cands, tStart, tLen, usedVals) => {
+            if (!cands.length) return undefined;
+            const fresh = usedVals ? cands.filter(c => !usedVals.has(c.value)) : cands;
+            const list = fresh.length ? fresh : cands;
+            const ranked = list.slice().sort((a, b) => {
+              const distA = Math.abs(a.len - tLen) * 8 + (a.start >= 0 ? Math.abs(a.start - tStart) : 5000);
+              const distB = Math.abs(b.len - tLen) * 8 + (b.start >= 0 ? Math.abs(b.start - tStart) : 5000);
+              return distA - distB;
+            });
+            return ranked[0].value;
+          };
+          const usedUrls = new Set();
+          const usedKeys = new Set();
+          const defaultUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+          if (spec.triples) {
+            for (const [k, triple] of Object.entries(spec.triples)) {
+              const [tStart, tLen] = triple;
+              if (xorInfo && xorInfo.maskBySlice.has(tStart + ':' + tLen)) {
+                const mk = xorInfo.maskBySlice.get(tStart + ':' + tLen);
+                let s = '';
+                for (let i = 0; i < tLen; i++) s += String.fromCharCode(xorInfo.values[tStart + i] ^ mk);
+                extracted[k] = s;
+                if (isHttpUrl(s)) usedUrls.add(s);
+                continue;
+              }
+              let val;
+              if (k === 'scheme' || k === 'playScheme') {
+                val = pickBest(pool.filter(c => /^https?:\\/\\/$/i.test(c.value)), tStart, tLen) || ('https' + '://');
+              } else if (k === 'apiPort') {
+                val = pickBest(pool.filter(c => /^:\\d{2,5}$/.test(c.value)), tStart, tLen) || '';
+              } else if (k === 'userAgent' || k === 'playUa' || k === 'apiUa' || k === 'browserUa' || k.startsWith('uaOk')) {
+                const uaCands = k.startsWith('uaOk') ? pool.filter(c => /^okhttp\\//i.test(c.value)) : pool.filter(c => isUa(c.value));
+                val = pickBest(uaCands.length ? uaCands : pool.filter(c => isUa(c.value)), tStart, tLen) || (k.startsWith('uaOk') ? 'okhttp/4.12.0' : defaultUa);
+              } else if (k === 'filtersJson') {
+                val = pickBest(pool.filter(c => c.value.startsWith('{') && c.value.includes('"key"') && c.value.includes('"value"')), tStart, tLen) || '{}';
+              } else if (k === 'headersBlock') {
+                val = pickBest(pool.filter(c => c.value.includes('User-Agent') || c.value.includes('Referer')), tStart, tLen) || '';
+              } else if (k === 'packageName' || k === 'v2Pkg') {
+                val = pickBest(pool.filter(c => isPkg(c.value)), tStart, tLen, usedKeys) || '';
+                if (val) usedKeys.add(val);
+              } else if (k === 'clientVersion' || k === 'defaultVerStr') {
+                val = pickBest(pool.filter(c => /^\\d+\\.\\d+(?:\\.\\d+)*$/.test(c.value)), tStart, tLen) || '1.0.0';
+              } else if (k === 'defaultHost' || k === 'altHost' || k === 'defaultInitUrl' || k === 'v2InitUrl' || k === 'alidnsUrl' || k === 'searchApi' || k === 'czFunHost' || k === 'nowwonHost' || k === 'pyHost' || k === 'scheduleUrl' || k === 'playbackUrl' || k === 'huyaLoginUrl' || k === 'huyaBase' || k === 'configUrl' || k.endsWith('Url') || k.endsWith('Host')) {
+                let urlCands = pool.filter(c => isHttpUrl(c.value));
+                if (k === 'alidnsUrl') {
+                  const dns = urlCands.filter(c => /dns/i.test(c.value));
+                  if (dns.length) urlCands = dns;
+                } else if (k.startsWith('huya')) {
+                  const hy = urlCands.filter(c => /huya/i.test(c.value));
+                  if (hy.length) urlCands = hy;
+                }
+                val = pickBest(urlCands, tStart, tLen, usedUrls);
+                if (val) usedUrls.add(val);
+              } else if (k.includes('Key') || k.includes('Iv') || k === 'signSuffix' || k === 'rc4Key' || k === 'xxteaKey') {
+                const keyCands = pool.filter(c => isSecret(c.value) && Math.abs(c.len - tLen) <= Math.max(8, tLen));
+                val = pickBest(keyCands, tStart, tLen, usedKeys) || pickBest(pool.filter(c => isSecret(c.value)), tStart, tLen, usedKeys) || '';
+                if (val) usedKeys.add(val);
+              } else if (k.endsWith('Path') || k === 'apiPrefix' || k === 'playPortPath' || k === 'fanPrefix') {
+                let pathCands = pool.filter(c => (c.value.startsWith('/') || (k === 'playPortPath' && /^:\\d+\\//.test(c.value))) && !/\\s/.test(c.value) && c.len <= 128);
+                if (k === 'detailPath') { const h = pathCands.filter(c => /detail|info|vod/i.test(c.value)); if (h.length) pathCands = h; }
+                else if (k === 'searchPath' || k === 'searchApiPath') { const h = pathCands.filter(c => /search/i.test(c.value)); if (h.length) pathCands = h; }
+                else if (k === 'loginPath') { const h = pathCands.filter(c => /login|auth/i.test(c.value)); if (h.length) pathCands = h; }
+                else if (k === 'qijiPath') { const h = pathCands.filter(c => /qiji|appapi/i.test(c.value)); if (h.length) pathCands = h; }
+                else if (k === 'vodPath') { const h = pathCands.filter(c => /vod|api\\.php/i.test(c.value)); if (h.length) pathCands = h; }
+                val = pickBest(pathCands, tStart, tLen) || pickBest(pool.filter(c => !isHttpUrl(c.value) && Math.abs(c.len - tLen) <= 6), tStart, tLen) || '';
+              } else {
+                val = pickBest(pool.filter(c => !isHttpUrl(c.value) && Math.abs(c.len - tLen) <= Math.max(4, Math.floor(tLen * 0.5))), tStart, tLen) || '';
+              }
+              extracted[k] = val !== undefined ? val : '';
+            }
+          }
+          if (spec.tripleLists) {
+            for (const [k, list] of Object.entries(spec.tripleLists)) {
+              if (xorInfo && list.every(t => xorInfo.maskBySlice.has(t[0] + ':' + t[1]))) {
+                extracted[k] = list.map(([st, ln]) => {
+                  const mk = xorInfo.maskBySlice.get(st + ':' + ln);
+                  let s = '';
+                  for (let i = 0; i < ln; i++) s += String.fromCharCode(xorInfo.values[st + i] ^ mk);
+                  return s;
+                });
+              } else if (k === 'sites') {
+                extracted[k] = [...new Set(pool.map(c => c.value).filter(isHttpUrl))];
+              } else if (k === 'apiHosts' || k === 'playHosts') {
+                extracted[k] = [...new Set(pool.map(c => c.value).filter(v => /^[a-z0-9-]+(?:\\.[a-z0-9-]+)+$/i.test(v) && !isPkg(v)))];
+              } else {
+                extracted[k] = [];
+              }
+            }
+          }
+        }
+      } else {
+        spec = specs[0];
+      }"""
+    text = _patch_replace_once(text, fallback_anchor, fallback_replacement, "drpy-fty-extractor semantic fallback")
+
+    # 3. Upgrade extraLiterals to scan merge/* and spider/* (plain + XOR) when exact className misses
+    extra_anchor = """      if (spec.extraLiterals) {
+        for (const [k, [clsName, methodName, , unit]] of Object.entries(spec.extraLiterals)) {
+          if (!dex.classMethods(clsName)) fail();
+          extracted[k] = resolveMethodLiteral(clsName, k, methodName, unit);
+        }
+      }"""
+    extra_replacement = """      if (spec.extraLiterals) {
+        const scanHelperLiteral = keyName => {
+          const scanClasses = dex.classNames().filter(c =>
+            c.startsWith('Lcom/github/catvod/spider/merge/') || c.startsWith('Lcom/github/catvod/spider/')
+          );
+          const matchVal = v => {
+            if (typeof v !== 'string' || !v.length) return false;
+            if (keyName === 'keyHex') return /^[0-9a-f]{32,128}$/i.test(v);
+            if (keyName === 'apiUa' || keyName === 'browserUa') return /^(?:Mozilla\\/|okhttp\\/|Dalvik\\/)/i.test(v);
+            if (keyName.endsWith('Url') || keyName === 'origin' || keyName === 'referer' || keyName === 'jsonBase') return /^https?:\\/\\//i.test(v);
+            if (keyName.includes('Key') || keyName.includes('Iv')) return /^[\\x21-\\x7e]{16,32}$/.test(v) && !/^https?:\\/\\//i.test(v);
+            return false;
+          };
+          for (const cName of scanClasses) {
+            const methods = dex.extractAllClassLiterals(cName) || [];
+            for (const m of methods) {
+              for (const lit of m.list) {
+                if (matchVal(lit.value)) return lit.value;
+              }
+            }
+            const xInfo = dex.extractXorConstants(cName);
+            if (xInfo) {
+              for (const c of xInfo.calls) {
+                if (matchVal(c.value)) return c.value;
+              }
+            }
+          }
+          return undefined;
+        };
+        for (const [k, [clsName, methodName, , unit]] of Object.entries(spec.extraLiterals)) {
+          let hit;
+          if (dex.classMethods(clsName)) {
+            try { hit = resolveMethodLiteral(clsName, k, methodName, unit); } catch (_) {}
+          }
+          if (hit === undefined) {
+            hit = scanHelperLiteral(k);
+          }
+          if (hit === undefined) fail();
+          extracted[k] = hit;
+        }
+      }"""
+    text = _patch_replace_once(text, extra_anchor, extra_replacement, "drpy-fty-extractor extraLiterals scan")
+
+    fty_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
+
+
+def _patch_ios_catpaw_t4_extractor(t4_path: Path) -> None:
+    if not t4_path.is_file():
+        return
+    text = t4_path.read_text(encoding="utf-8")
+    if _IOS_CATPAW_PATCH_MARKER in text:
+        return
+    text = _patch_replace_once(
+        text,
+        "  const key = elfBytes(native, 0x19198, 13).map(value => value ^ mask);",
+        "  let key = Buffer.alloc(13);\n"
+        "  if (native && native.length >= 0x191a5) {\n"
+        "    try { key = elfBytes(native, 0x19198, 13).map(value => value ^ mask); } catch (_) { key = Buffer.alloc(13); }\n"
+        "  }",
+        "drpy-t4-extractor elfBytes guard",
+    )
+    t4_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
+
+
+def _patch_ios_catpaw_wex_extractor(wex_path: Path) -> None:
+    if not wex_path.is_file():
+        return
+    text = wex_path.read_text(encoding="utf-8")
+    if _IOS_CATPAW_PATCH_MARKER in text:
+        return
+
+    # 1. Import unwrapGuard alongside zipMember, Dex, MAX
+    text = _patch_replace_once(
+        text,
+        "const { zipMember, Dex, MAX } = require('./drpy-guard-extractor.cjs');",
+        "const { zipMember, unwrapGuard, Dex, MAX } = require('./drpy-guard-extractor.cjs');",
+        "drpy-wex-extractor import unwrapGuard",
+    )
+
+    # 2. Relax readWexDexCached: support wexshinidie.guard, ftyshinidie.guard, any assets/*.guard, classes.dex
+    # and remove hard 48680-byte / SHA whitelist lock on newer wexguard_v8.so builds.
+    read_wex_anchor = """function readWexDexCached(bytes, profile) {
+  const artifactSha = sha(bytes);
+  const cached = wexDexCache.get(artifactSha);
+  if (cached) return cached;
+  const budget = { bytes: 0, entries: 0 };
+  if (profile) {
+    const native = zipMember(bytes, 'assets/wexguard_v8.so');
+    if (native.length !== profile.nativeSize || sha(native) !== profile.nativeSha) {
+      throw Error('guard_artifact_integrity');
+    }
+    const dex = new Dex(zipMember(unwrapWexGuard(zipMember(bytes, 'assets/wexshinidie.guard', budget)), 'classes.dex', budget));
+    if (wexDexCache.size >= 2) wexDexCache.delete(wexDexCache.keys().next().value);
+    wexDexCache.set(artifactSha, dex);
+    return dex;
+  }
+  let dex = null;
+  let hasGuardPayload = false;
+  let guardPayload = null;
+  try {
+    guardPayload = zipMember(bytes, 'assets/wexshinidie.guard', budget);
+    hasGuardPayload = true;
+  } catch (_) {}
+  if (hasGuardPayload) {
+    let knownNative = false;
+    try {
+      const native = zipMember(bytes, 'assets/wexguard_v8.so', budget);
+      knownNative = native.length === 48680 && WEX_NATIVE_SHAS.has(sha(native));
+    } catch (_) {}
+    try {
+      dex = new Dex(zipMember(unwrapWexGuard(guardPayload), 'classes.dex', budget));
+    } catch (error) {
+      if (!knownNative) throw Error('guard_artifact_unsupported');
+      throw error;
+    }
+  } else {
+    try {
+      dex = new Dex(zipMember(bytes, 'classes.dex', budget));
+    } catch (_) {
+      throw Error('guard_artifact_unsupported');
+    }
+  }
+  if (wexDexCache.size >= 2) wexDexCache.delete(wexDexCache.keys().next().value);
+  wexDexCache.set(artifactSha, dex);
+  return dex;
+}"""
+    read_wex_replacement = """function listWexGuardMembers(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 22) return [];
+  let end = -1;
+  for (let p = bytes.length - 22; p >= Math.max(0, bytes.length - 65557); p--) {
+    if (bytes.readUInt32LE(p) === 0x06054b50 && p + 22 + bytes.readUInt16LE(p + 20) === bytes.length) { end = p; break; }
+  }
+  if (end < 0) return [];
+  const count = bytes.readUInt16LE(end + 10);
+  const centralSize = bytes.readUInt32LE(end + 12);
+  let p = bytes.readUInt32LE(end + 16);
+  const limit = Math.min(end, p + centralSize);
+  const out = [];
+  for (let i = 0; i < count && p + 46 <= limit; i++) {
+    if (bytes.readUInt32LE(p) !== 0x02014b50) break;
+    const nl = bytes.readUInt16LE(p + 28), ex = bytes.readUInt16LE(p + 30), cm = bytes.readUInt16LE(p + 32);
+    const nm = bytes.subarray(p + 46, p + 46 + nl).toString('utf8');
+    if (nm.startsWith('assets/') && nm.endsWith('.guard')) out.push(nm);
+    p += 46 + nl + ex + cm;
+  }
+  return out;
+}
+function tryOpenWexGuardDex(payload, preferFty, budget) {
+  const attempts = preferFty
+    ? [unwrapGuard(payload), unwrapWexGuard(payload), payload]
+    : [unwrapWexGuard(payload), unwrapGuard(payload), payload];
+  for (const cand of attempts) {
+    try {
+      if (cand.length >= 112 && cand.subarray(0, 4).toString('latin1') === 'dex\\n') return new Dex(cand);
+      return new Dex(zipMember(cand, 'classes.dex', budget));
+    } catch (_) {}
+  }
+  return null;
+}
+function readWexDexCached(bytes, profile) {
+  const artifactSha = sha(bytes);
+  const cached = wexDexCache.get(artifactSha);
+  if (cached) return cached;
+  const budget = { bytes: 0, entries: 0 };
+  if (profile) {
+    const native = zipMember(bytes, 'assets/wexguard_v8.so');
+    if (native.length !== profile.nativeSize || sha(native) !== profile.nativeSha) {
+      throw Error('guard_artifact_integrity');
+    }
+    const dex = new Dex(zipMember(unwrapWexGuard(zipMember(bytes, 'assets/wexshinidie.guard', budget)), 'classes.dex', budget));
+    if (wexDexCache.size >= 2) wexDexCache.delete(wexDexCache.keys().next().value);
+    wexDexCache.set(artifactSha, dex);
+    return dex;
+  }
+  let dex = null;
+  const preferredOrder = ['assets/wexshinidie.guard', 'assets/ftyshinidie.guard'];
+  const discovered = listWexGuardMembers(bytes);
+  const guardMembers = preferredOrder.concat(discovered.filter(n => !preferredOrder.includes(n)));
+  for (const gName of guardMembers) {
+    try {
+      const payload = zipMember(bytes, gName, budget);
+      dex = tryOpenWexGuardDex(payload, gName.toLowerCase().includes('fty'), budget);
+      if (dex) break;
+    } catch (_) {}
+  }
+  if (!dex) {
+    try {
+      dex = new Dex(zipMember(bytes, 'classes.dex', budget));
+    } catch (_) {
+      throw Error('guard_artifact_unsupported');
+    }
+  }
+  if (wexDexCache.size >= 2) wexDexCache.delete(wexDexCache.keys().next().value);
+  wexDexCache.set(artifactSha, dex);
+  return dex;
+}"""
+    text = _patch_replace_once(text, read_wex_anchor, read_wex_replacement, "drpy-wex-extractor readWexDexCached")
+
+    # 3. Enhance resolveWexLiteralFallback with XOR-table fallback and fuzzy class resolution
+    wex_lit_anchor = """  // 3. Semantic match across all methods of the class (handles ProGuard renaming 1-2 char methods
+  //    or moving constants between <init>/<clinit>/helper).
+  const classHit = pickBySemantics(allMethods, false);
+  if (classHit !== undefined) return classHit;
+
+  // 4. Safe defaults for optional UA fields so renamed helper methods don't break playback."""
+    wex_lit_replacement = """  // 3. Semantic match across all methods of the class (handles ProGuard renaming 1-2 char methods
+  //    or moving constants between <init>/<clinit>/helper).
+  const classHit = pickBySemantics(allMethods, false);
+  if (classHit !== undefined) return classHit;
+
+  // 3b. Fallback to Dex2C/FTY short[] XOR constants when newer Wex JARs encrypt class literals.
+  const xorInfo = dex.extractXorConstants(clsName);
+  if (xorInfo && xorInfo.calls && xorInfo.calls.length) {
+    const xorMethods = [{ name: '<xor>', list: xorInfo.calls.map(c => ({ unit: c.start, value: c.value })) }];
+    const xorHit = pickBySemantics(xorMethods, false);
+    if (xorHit !== undefined) return xorHit;
+  }
+
+  // 4. Safe defaults for optional UA fields so renamed helper methods don't break playback."""
+    text = _patch_replace_once(text, wex_lit_anchor, wex_lit_replacement, "drpy-wex-extractor XOR literal fallback")
+
+    wex_cls_anchor = """      const dex = readWexDexCached(bytes, null);
+      if (!dex.classMethods(spec.cls)) throw Error('guard_artifact_unsupported');
+      const allMethodsCache = new Map();
+      if (spec.literals) {
+        for (const [k, [methodName, , unit]] of Object.entries(spec.literals)) {
+          const val = resolveWexLiteralFallback(dex, spec.cls, k, methodName, unit, allMethodsCache);"""
+    wex_cls_replacement = """      const dex = readWexDexCached(bytes, null);
+      let targetCls = spec.cls;
+      if (!dex.classMethods(targetCls)) {
+        const lowerCls = targetCls.toLowerCase();
+        const suffix = lowerCls.slice(lowerCls.lastIndexOf('/'));
+        targetCls = dex.classNames().find(c => c.toLowerCase() === lowerCls)
+          || dex.classNames().find(c => c.startsWith('Lcom/github/catvod/spider/') && c.toLowerCase().endsWith(suffix))
+          || null;
+      }
+      if (!targetCls || !dex.classMethods(targetCls)) throw Error('guard_artifact_unsupported');
+      const allMethodsCache = new Map();
+      if (spec.literals) {
+        for (const [k, [methodName, , unit]] of Object.entries(spec.literals)) {
+          const val = resolveWexLiteralFallback(dex, targetCls, k, methodName, unit, allMethodsCache);"""
+    text = _patch_replace_once(text, wex_cls_anchor, wex_cls_replacement, "drpy-wex-extractor fuzzy spider class lookup")
+
+    wex_extra_anchor = """          if (val === undefined) {
+            val = resolveWexLiteralFallback(dex, spec.cls, k, methodName, unit, allMethodsCache);
+          }"""
+    wex_extra_replacement = """          if (val === undefined) {
+            val = resolveWexLiteralFallback(dex, targetCls, k, methodName, unit, allMethodsCache);
+          }"""
+    text = _patch_replace_once(text, wex_extra_anchor, wex_extra_replacement, "drpy-wex-extractor extraLiterals targetCls")
+
+    wex_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
+
+
+def _patch_ios_catpaw_fy_adapter(fy_path: Path) -> None:
+    if not fy_path.is_file():
+        return
+    text = fy_path.read_text(encoding="utf-8")
+    if _IOS_CATPAW_PATCH_MARKER in text:
+        return
+
+    # 1. Relax redirect handling in send(): allow up to 3 hops for GET 301/302/303/307/308,
+    # permitting http->https upgrades and apex <-> www on the same registrable domain without leaking cookies.
+    send_anchor = """    var requestOptions = Object.assign({}, opts, {headers:headers, timeout:8000, redirect:0});
+    delete requestOptions.redirected;
+    try { response = req(target.value, requestOptions); }
+    catch (_) { fail(); }
+    if (!response || typeof response.content !== 'string') fail();
+    receiveCookies(target, response.headers);
+    // Follow only a bounded, explicitly scoped redirect; never carry a Cookie
+    // header through a cross-origin redirect or turn POST into another method.
+    if ([301, 302, 303, 307, 308].includes(response.code)) {
+      if (opts.redirected || opts.method === 'POST') fail();
+      var location = header(response.headers, 'location'), next = url(location, target.value);
+      if (next.origin !== target.origin) fail();
+      return send(next.value, Object.assign({}, opts, {redirected:true}));
+    }"""
+    send_replacement = """    var requestOptions = Object.assign({}, opts, {headers:headers, timeout:8000, redirect:0});
+    delete requestOptions.redirected;
+    delete requestOptions.redirectCount;
+    try { response = req(target.value, requestOptions); }
+    catch (_) { fail(); }
+    if (!response || typeof response.content !== 'string') fail();
+    receiveCookies(target, response.headers);
+    // Follow up to 3 bounded redirects for GET; allow http->https upgrade and apex<->www
+    // on the same registrable domain. Cookies stay strictly origin-scoped inside send().
+    if ([301, 302, 303, 307, 308].includes(response.code)) {
+      var hops = opts.redirectCount || 0;
+      if (hops >= 3 || opts.method === 'POST') fail();
+      var location = header(response.headers, 'location'), next = url(location, target.value);
+      var sameOrigin = next.origin === target.origin;
+      var stripWww = function (h) { return String(h || '').replace(/^www\\./i, '').toLowerCase(); };
+      var rootDomain = function (h) { var p = stripWww(h).split('.').filter(Boolean); return p.length >= 2 ? p.slice(-2).join('.') : stripWww(h); };
+      var sameHostOrWww = stripWww(next.host) === stripWww(target.host) || (rootDomain(next.host) === rootDomain(target.host) && rootDomain(next.host).indexOf('.') > 0);
+      var safeScheme = next.secure || !target.secure;
+      if (!sameOrigin && !(sameHostOrWww && safeScheme)) fail();
+      return send(next.value, Object.assign({}, opts, {redirected:true, redirectCount:hops + 1}));
+    }"""
+    text = _patch_replace_once(text, send_anchor, send_replacement, "drpy-fy-adapter send redirects")
+
+    # 2. Expand verification() normal-page catalogue marker check
+    text = _patch_replace_once(
+        text,
+        "    if (/(?:public-list-exp|search-box|slide-info-title|player_aaaa\\s*=)/.test(html)) return false;",
+        "    if (/(?:public-list-exp|public-list-box|search-box|module-item|module-card-item|vodlist_item|myui-vodlist__box|stui-vodlist__box|slide-info-title|player_aaaa\\s*=|\\/(?:voddetail|detail)\\/\\d+)/.test(html)) return false;",
+        "drpy-fy-adapter verification markers",
+    )
+
+    # 3. Expand catalogue() selectors, /voddetail/ & /detail/ ID matching, and lazy image fallbacks
+    cat_anchor = """  function catalogue(html, search) {
+    var $ = soup(html), seen = Object.create(null), result = [];
+    var rows = search ? $('.search-box') : $('a.public-list-exp');
+    if (search && !rows.length) rows = $('.public-list-box');
+    rows.each(function (_, node) {
+      var row = $(node), a = search ? row.find('.thumb-txt a').first() : row;
+      if (search && !a.length) a = row.find('a').first();
+      var match = /\\/detail\\/(\\d+)\\.html/.exec(a.attr('href') || '');
+      if (!match || seen[match[1]]) return;
+      seen[match[1]] = true;
+      var image = search ? row.find('.left img').first() : row.find('img').first();
+      if (!image.length) image = row.find('img').first();
+      var title = a.attr('title') || (search ? a.text().trim() : image.attr('alt')) || '';
+      var remark = row.find(search ? '.public-list-prb' : '.ft2').first();
+      if (!remark.length) remark = row.find(search ? '.ft2' : '.public-list-prb').first();
+      var video = {vod_id:match[1], vod_name:title.trim() || '未知影片',
+        vod_pic:picture(image.attr('data-src') || (search ? image.attr('src') : '') || ''), vod_remarks:remark.text().trim()};
+      if (!search) video.vod_year = row.find('.public-prt').eq(1).text().trim();
+      result.push(video);
+    });
+    return result;
+  }"""
+    cat_replacement = """  function catalogue(html, search) {
+    var $ = soup(html), seen = Object.create(null), result = [];
+    var selectors = search
+      ? ['.search-box', '.public-list-box', '.module-card-item', '.module-item', '.vodlist_item', '.myui-vodlist__box', '.stui-vodlist__box', 'a.public-list-exp', 'a[href*="/voddetail/"], a[href*="/detail/"]']
+      : ['a.public-list-exp', '.public-list-box', '.search-box', '.module-item', '.module-card-item', '.vodlist_item', '.myui-vodlist__box', '.stui-vodlist__box', 'a[href*="/voddetail/"], a[href*="/detail/"]'];
+    var rows = $([]);
+    for (var si = 0; si < selectors.length && !rows.length; si++) {
+      rows = $(selectors[si]);
+    }
+    rows.each(function (_, node) {
+      var row = $(node);
+      var isAnchor = node && node.name && String(node.name).toLowerCase() === 'a';
+      var a = isAnchor ? row : (search ? row.find('.thumb-txt a, a[href*="/detail/"], a[href*="/voddetail/"]').first() : row.find('a[href*="/detail/"], a[href*="/voddetail/"], a').first());
+      if (!a.length) a = row.find('a').first();
+      var href = (a.attr('href') || row.attr('href') || '');
+      var match = /\\/(?:voddetail|detail)\\/(\\d+)(?:\\.html|\\/|\\?|$)/.exec(href);
+      if (!match || seen[match[1]]) return;
+      seen[match[1]] = true;
+      var image = search ? row.find('.left img').first() : row.find('img').first();
+      if (!image.length) image = row.find('img').first();
+      var title = a.attr('title') || image.attr('alt') || row.find('.title, .module-poster-item-title, .public-list-subtitle, h4, h3').first().text().trim() || a.text().trim() || '';
+      var remark = row.find(search ? '.public-list-prb' : '.ft2').first();
+      if (!remark.length) remark = row.find('.public-list-prb, .ft2, .module-item-note, .pic-text, .pic_text').first();
+      var picRaw = image.attr('data-src') || image.attr('data-original') || image.attr('data-lazy-src') || image.attr('src') || '';
+      var video = {vod_id:match[1], vod_name:title.trim() || '未知影片',
+        vod_pic:picture(picRaw), vod_remarks:remark.text().trim()};
+      if (!search) video.vod_year = row.find('.public-prt').eq(1).text().trim();
+      result.push(video);
+    });
+    return result;
+  }"""
+    text = _patch_replace_once(text, cat_anchor, cat_replacement, "drpy-fy-adapter catalogue selectors")
+
+    fy_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
+
+
 def apply_ios_catpaw_patches(dst_dir: Path) -> None:
     """Apply iOS-scoped runtime patches to staged CatPaw assets without modifying shared/."""
     _patch_ios_catpaw_host(dst_dir / "host.cjs")
@@ -1624,6 +2896,11 @@ def apply_ios_catpaw_patches(dst_dir: Path) -> None:
     _patch_ios_catpaw_fetch(dst_dir / "fetch.cjs")
     _patch_ios_catpaw_wex_pan_adapter(dst_dir / "drpy-wex-pan-adapter.cjs")
     _patch_ios_catpaw_fty_pan_adapter(dst_dir / "drpy-fty-pan-adapter.cjs")
+    _patch_ios_catpaw_guard_extractor(dst_dir / "drpy-guard-extractor.cjs")
+    _patch_ios_catpaw_fty_extractor(dst_dir / "drpy-fty-extractor.cjs")
+    _patch_ios_catpaw_t4_extractor(dst_dir / "drpy-t4-extractor.cjs")
+    _patch_ios_catpaw_wex_extractor(dst_dir / "drpy-wex-extractor.cjs")
+    _patch_ios_catpaw_fy_adapter(dst_dir / "drpy-fy-adapter.cjs")
 
 
 def sync_catpaw_assets(

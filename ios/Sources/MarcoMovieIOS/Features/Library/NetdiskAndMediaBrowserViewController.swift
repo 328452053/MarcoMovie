@@ -109,7 +109,7 @@ private final class MediaBrowserListCell: UICollectionViewCell {
         iconView.isHidden = false
     }
 
-    func configure(title: String, subtitle: String, symbol: String, isFolder: Bool, thumbUrl: String?) {
+    func configure(title: String, subtitle: String, symbol: String, isFolder: Bool, thumbUrl: String?, isPrivate: Bool = false) {
         titleLabel.text = title
         subtitleLabel.text = subtitle
         chevronView.isHidden = !isFolder
@@ -126,7 +126,7 @@ private final class MediaBrowserListCell: UICollectionViewCell {
         iconView.isHidden = false
 
         if let url = thumbUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty {
-            imageToken = PosterImageLoader.shared.loadImage(urlString: url) { [weak self] img in
+            imageToken = PosterImageLoader.shared.loadImage(urlString: url, isPrivate: isPrivate) { [weak self] img in
                 guard let self = self, let img = img else { return }
                 self.thumbImageView.image = img
                 self.iconView.isHidden = true
@@ -229,7 +229,7 @@ private final class MediaBrowserGridCell: UICollectionViewCell, UIPointerInterac
         iconView.isHidden = false
     }
 
-    func configure(title: String, subtitle: String, symbol: String, isFolder: Bool, thumbUrl: String?) {
+    func configure(title: String, subtitle: String, symbol: String, isFolder: Bool, thumbUrl: String?, isPrivate: Bool = false) {
         titleLabel.text = title
         subtitleLabel.text = subtitle
         iconView.image = MarcoSymbols.image(
@@ -245,7 +245,7 @@ private final class MediaBrowserGridCell: UICollectionViewCell, UIPointerInterac
         iconView.isHidden = false
 
         if let url = thumbUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty {
-            imageToken = PosterImageLoader.shared.loadImage(urlString: url) { [weak self] img in
+            imageToken = PosterImageLoader.shared.loadImage(urlString: url, isPrivate: isPrivate) { [weak self] img in
                 guard let self = self, let img = img else { return }
                 self.thumbImageView.image = img
                 self.iconView.isHidden = true
@@ -1041,6 +1041,7 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
                 guard let score = vid.doubanScore, score > 0 else { return nil }
                 return String(format: "%.1f", score)
             }()
+            let isPriv = (mediaLibrarySite?.isEffectivelyPrivate ?? false) || AppStateStore.shared.isPrivacySpaceUnlocked
             cell.configure(with: PosterCardModel(
                 id: vid.id,
                 title: vid.title,
@@ -1049,7 +1050,7 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
                 rating: ratingText,
                 posterURL: vid.poster,
                 headers: mediaLibrarySite?.headers ?? [:],
-                isPrivate: false,
+                isPrivate: isPriv,
                 year: vid.year.isEmpty ? nil : vid.year
             ))
             return cell
@@ -1060,6 +1061,7 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
         let symbol: String
         let isFolder: Bool
         let thumbUrl: String?
+        let isPriv = (mediaLibrarySite?.isEffectivelyPrivate ?? false) || AppStateStore.shared.isPrivacySpaceUnlocked
 
         switch entry {
         case .cloudFile(let file):
@@ -1088,14 +1090,14 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
                 withReuseIdentifier: MediaBrowserGridCell.reuseIdentifier,
                 for: indexPath
             ) as! MediaBrowserGridCell
-            cell.configure(title: title, subtitle: subtitle, symbol: symbol, isFolder: isFolder, thumbUrl: thumbUrl)
+            cell.configure(title: title, subtitle: subtitle, symbol: symbol, isFolder: isFolder, thumbUrl: thumbUrl, isPrivate: isPriv)
             return cell
         } else {
             let cell = collectionView.dequeueReusableCell(
                 withReuseIdentifier: MediaBrowserListCell.reuseIdentifier,
                 for: indexPath
             ) as! MediaBrowserListCell
-            cell.configure(title: title, subtitle: subtitle, symbol: symbol, isFolder: isFolder, thumbUrl: thumbUrl)
+            cell.configure(title: title, subtitle: subtitle, symbol: symbol, isFolder: isFolder, thumbUrl: thumbUrl, isPrivate: isPriv)
             return cell
         }
     }
@@ -1139,7 +1141,11 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
                             poster: file.thumbnail,
                             lines: [line]
                         )
-                        let site = AppStateStore.makeSyntheticPlaybackSite(key: "cloud_\(provider.rawValue)", name: provider.displayName)
+                        let site = AppStateStore.makeSyntheticPlaybackSite(
+                            key: "cloud_\(provider.rawValue)",
+                            name: provider.displayName,
+                            isPrivate: store.isPrivacySpaceUnlocked
+                        )
                         store.presentPlayer(from: self, video: video, site: site, lines: [line])
                     } catch {
                         let alert = UIAlertController(title: "解析失败", message: error.localizedDescription, preferredStyle: .alert)

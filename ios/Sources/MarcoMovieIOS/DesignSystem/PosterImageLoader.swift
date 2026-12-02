@@ -264,6 +264,9 @@ public final class PosterImageLoader: @unchecked Sendable {
 
     public static let shared = PosterImageLoader()
 
+    /// UserDefaults marker tracking one-time migration to poster enhancement cache schema v2 (`textless_v2|`).
+    public static let keyArtCacheSchemaV2UserDefaultsKey = "marco.poster.keyart_cache_schema_v2"
+
     private static let diskDirectoryName = "marco_ios_poster_cache"
     private static let maxDiskCacheBytes: Int64 = 160 * 1024 * 1024
     private static let maxDiskAgeSeconds: TimeInterval = 14 * 24 * 3600
@@ -513,6 +516,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             self.diskCacheURL = nil
         }
 
+        migrateKeyArtCacheSchemaIfNeeded(userDefaults: .standard)
+
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleMemoryWarning),
@@ -533,6 +538,39 @@ public final class PosterImageLoader: @unchecked Sendable {
         diskQueue.asyncAfter(deadline: .now() + 8.0) { [weak self] in
             self?.pruneDiskCacheIfNeeded()
         }
+    }
+
+    /// One-time upgrade migration to poster enhancement cache schema v2 (`textless_v2|`).
+    /// Eagerly clears in-memory textless key-art caches, purges legacy disk files under `marco_ios_poster_cache`,
+    /// resets the disk filename index, and clears `URLCache` so previously cached sideways posters are invalidated.
+    @discardableResult
+    public func migrateKeyArtCacheSchemaIfNeeded(userDefaults: UserDefaults = .standard) -> Bool {
+        guard !userDefaults.bool(forKey: Self.keyArtCacheSchemaV2UserDefaultsKey) else {
+            return false
+        }
+
+        textlessKeyArtCache.removeAllObjects()
+        textlessLock.lock()
+        textlessKeyArtUrlCache.removeAll()
+        textlessKeyArtMissUntil.removeAll()
+        textlessLock.unlock()
+
+        if let dir = diskCacheURL {
+            let fm = FileManager.default
+            if let contents = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                for file in contents {
+                    try? fm.removeItem(at: file)
+                }
+            }
+        }
+
+        diskIndexLock.lock()
+        diskFilenameIndex = Set<String>()
+        diskIndexLock.unlock()
+
+        standardUrlCache.removeAllCachedResponses()
+        userDefaults.set(true, forKey: Self.keyArtCacheSchemaV2UserDefaultsKey)
+        return true
     }
 
     private static func readMainThreadScreenScale() -> CGFloat {
@@ -1008,7 +1046,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             videoId: video.id,
             videoBackdropUrl: backdropCandidate,
             videoArea: video.area,
-            videoTag: video.tag
+            videoTag: video.tag,
+            hasOriginalPoster: !posterUrl.isEmpty
         )
 
         let displayScale = currentDisplayScale()
@@ -1114,6 +1153,51 @@ public final class PosterImageLoader: @unchecked Sendable {
         textlessKeyArtCacheKey(title: title, year: year, preferPortrait: preferPortrait) ?? ""
     }
 
+    /// Exposes the v2 disk cache key (`textless_v2|...`) for unit and simulator regression tests.
+    public static func textlessDiskCacheKeyForTesting(_ cacheKey: String) -> String {
+        textlessDiskCacheKey(cacheKey)
+    }
+
+    /// Exposes Douban Rexxar photo URL extraction for unit and simulator regression tests.
+    public static func extractDoubanRexxarPhotoUrlsForTesting(
+        from jsonObject: Any,
+        preferPortrait: Bool
+    ) -> [String] {
+        extractDoubanRexxarPhotoUrls(from: jsonObject, preferPortrait: preferPortrait)
+    }
+
+    /// Exposes pure textless TMDB portrait selector (`iso_639_1 == null` && `height >= width * 1.12`) for tests.
+    public static func selectPureTextlessTmdbPortraitPathForTesting(
+        fromImagesJson root: [String: Any]
+    ) -> String? {
+        selectPureTextlessTmdbPortraitPath(fromImagesJson: root)
+    }
+
+    /// Exposes EXIF-normalizing downsampled image decoder for unit and simulator regression tests.
+    public static func decodeDownsampledImageForTesting(
+        from data: Data,
+        maxPixelDimension: CGFloat = 1280,
+        scale: CGFloat = 2.0
+    ) -> UIImage? {
+        decodeDownsampledImage(from: data, maxPixelDimension: maxPixelDimension, scale: scale)
+    }
+
+    /// Exposes sideways portrait auto-rotation helper for unit and simulator regression tests.
+    public static func autoCorrectSidewaysPortraitForTesting(
+        _ image: UIImage,
+        maxPixelDimension: CGFloat = 1280
+    ) -> UIImage {
+        autoCorrectSidewaysPortraitIfNeeded(image, maxPixelDimension: maxPixelDimension).image
+    }
+
+    /// Exposes combined key-art dimension + portrait uprightness gate for unit and simulator regression tests.
+    public static func isAcceptableAndUprightKeyArtForTesting(
+        _ image: UIImage,
+        preferPortrait: Bool
+    ) -> Bool {
+        isAcceptableAndUprightKeyArt(image, preferPortrait: preferPortrait)
+    }
+
     /// Extracts a numeric Douban subjectId directly from `curated:douban:<id>` or `curated:<module>:<numericId>`
     /// (e.g. `curated:weekly_trending:3552028`), avoiding an unnecessary `subject_suggest` round-trip.
     public static func extractDoubanSubjectId(fromVideoId videoId: String?) -> String? {
@@ -1185,8 +1269,13 @@ public final class PosterImageLoader: @unchecked Sendable {
         return nil
     }
 
-    /// Loads clean textless key-art using parallel dual-channel racing (Domestic Zero-VPN Douban mobile
-    /// Rexxar orientation-gated pool vs TMDB Mirror `iso_639_1 == null` w1280 key-art).
+    /// Loads clean textless key-art using orientation-guarded resolution:
+    /// - Portrait with existing upright original poster (`preferPortrait && hasOriginalPoster`): ONLY allows
+    ///   TMDB official pure textless portrait posters (`iso_639_1 == null`, `height >= width * 1.12`) verified upright;
+    ///   NEVER overwrites with Douban `photos?type=R`.
+    /// - Portrait without original poster (`preferPortrait && !hasOriginalPoster`): safely completes via official main
+    ///   poster (`subject_suggest` / `photos?type=R` index 0 only) or TMDB portrait, verified upright.
+    /// - Landscape (`!preferPortrait`): parallel dual-channel racing (Douban `W`/`S` stills vs TMDB w1280 key-art).
     /// Returns `nil` immediately and calls `completion(cached)` synchronously when already in RAM cache.
     @discardableResult
     public func loadTextlessKeyArt(
@@ -1197,6 +1286,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         maxPixelDimension: CGFloat = 2400,
         videoId: String? = nil,
         videoBackdropUrl: String? = nil,
+        hasOriginalPoster: Bool = true,
         completion: @escaping @MainActor (UIImage?) -> Void
     ) -> UUID? {
         startTextlessKeyArtLoad(
@@ -1207,6 +1297,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             maxPixelDimension: maxPixelDimension,
             videoId: videoId,
             videoBackdropUrl: videoBackdropUrl,
+            hasOriginalPoster: hasOriginalPoster,
             priority: .userInitiated,
             completion: completion
         )
@@ -1241,7 +1332,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         videoId: String? = nil,
         videoBackdropUrl: String? = nil,
         videoArea: String = "",
-        videoTag: String = ""
+        videoTag: String = "",
+        hasOriginalPoster: Bool = true
     ) {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty else { return }
@@ -1287,6 +1379,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                     maxPixelDimension: 2400,
                     videoId: videoId,
                     videoBackdropUrl: videoBackdropUrl,
+                    hasOriginalPoster: hasOriginalPoster,
                     priority: .utility
                 ) { _ in }
             }
@@ -1319,6 +1412,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         maxPixelDimension: CGFloat,
         videoId: String? = nil,
         videoBackdropUrl: String? = nil,
+        hasOriginalPoster: Bool = true,
         priority: TaskPriority,
         completion: @escaping @MainActor (UIImage?) -> Void
     ) -> UUID? {
@@ -1342,7 +1436,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
 
         let trimmedTmdbKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let missKey = "\(cacheKey)|tmdb:\(trimmedTmdbKey.isEmpty ? "0" : "1")"
+        let missKey = "\(cacheKey)|tmdb:\(trimmedTmdbKey.isEmpty ? "0" : "1")|orig:\(hasOriginalPoster ? "1" : "0")"
         let now = Date()
 
         textlessLock.lock()
@@ -1386,7 +1480,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                     maxPixelDimension: boundedMaxPx,
                     displayScale: displayScale,
                     videoId: videoId,
-                    videoBackdropUrl: videoBackdropUrl
+                    videoBackdropUrl: videoBackdropUrl,
+                    hasOriginalPoster: hasOriginalPoster
                 )
                 guard !Task.isCancelled else { return }
 
@@ -1503,7 +1598,7 @@ public final class PosterImageLoader: @unchecked Sendable {
     }
 
     private static func textlessDiskCacheKey(_ cacheKey: String) -> String {
-        "disk|textless|\(cacheKey)"
+        "textless_v2|\(cacheKey)"
     }
 
     private static func doubanSubjectCacheKey(title: String, year: String?) -> String? {
@@ -2045,12 +2140,16 @@ public final class PosterImageLoader: @unchecked Sendable {
         let lowerRaw = rawUrlString.lowercased()
         if lowerRaw.hasPrefix("data:image/") {
             if let data = Self.decodeBase64DataUrl(rawUrlString),
-               let image = Self.decodeDownsampledImage(
+               let decoded = Self.decodeDownsampledImage(
                    from: data,
                    maxPixelDimension: maxPixelDimension,
                    scale: displayScale
                )
             {
+                let image = Self.autoCorrectSidewaysPortraitIfNeeded(
+                    decoded,
+                    maxPixelDimension: maxPixelDimension
+                ).image
                 storeInMemory(image, keys: [primaryKey], isPrivate: isPrivate)
                 return PipelineOutcome(image: image, uhdUpgradePlan: nil)
             }
@@ -2066,12 +2165,16 @@ public final class PosterImageLoader: @unchecked Sendable {
                let data = try? Data(contentsOf: fileURL),
                !data.isEmpty,
                data.count <= Self.maxImageBytes,
-               let image = Self.decodeDownsampledImage(
+               let decoded = Self.decodeDownsampledImage(
                    from: data,
                    maxPixelDimension: maxPixelDimension,
                    scale: displayScale
                )
             {
+                let image = Self.autoCorrectSidewaysPortraitIfNeeded(
+                    decoded,
+                    maxPixelDimension: maxPixelDimension
+                ).image
                 storeInMemory(image, keys: [primaryKey], isPrivate: isPrivate)
                 return PipelineOutcome(image: image, uhdUpgradePlan: nil)
             }
@@ -2088,12 +2191,16 @@ public final class PosterImageLoader: @unchecked Sendable {
         // Uses 0ms in-memory filename Set index + high-priority `.userInitiated` `diskReadQueue`.
         if !isPrivate {
             if let dKey = directDiskKey,
-               let diskImg = await readDiskImage(
+               let rawDiskImg = await readDiskImage(
                    cacheKey: dKey,
                    maxPixelDimension: maxPixelDimension,
                    displayScale: displayScale
                )
             {
+                let diskImg = Self.autoCorrectSidewaysPortraitIfNeeded(
+                    rawDiskImg,
+                    maxPixelDimension: maxPixelDimension
+                ).image
                 if canAutoUpgradeUhd && Self.decodedPixelWidth(of: diskImg) < Self.minUhdPixelWidth {
                     let cardKey = Self.cacheKey(
                         urlString: rawUrlString,
@@ -2121,16 +2228,22 @@ public final class PosterImageLoader: @unchecked Sendable {
             }
             if rawUrlString.isEmpty,
                let bDiskKey = backfillDiskKey,
-               let diskImg = await readDiskImage(
+               let rawDiskImg = await readDiskImage(
                    cacheKey: bDiskKey,
                    maxPixelDimension: maxPixelDimension,
                    displayScale: displayScale
                )
             {
-                var memKeys = [primaryKey]
-                if let bKey = backfillKey { memKeys.append(bKey) }
-                storeInMemory(diskImg, keys: memKeys, isPrivate: false)
-                return PipelineOutcome(image: diskImg, uhdUpgradePlan: nil)
+                let diskImg = Self.autoCorrectSidewaysPortraitIfNeeded(
+                    rawDiskImg,
+                    maxPixelDimension: maxPixelDimension
+                ).image
+                if Self.isStrictPortraitReplacementSize(diskImg) {
+                    var memKeys = [primaryKey]
+                    if let bKey = backfillKey { memKeys.append(bKey) }
+                    storeInMemory(diskImg, keys: memKeys, isPrivate: false)
+                    return PipelineOutcome(image: diskImg, uhdUpgradePlan: nil)
+                }
             }
         }
 
@@ -2150,7 +2263,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                     isPrivate: isPrivate,
                     policy: policy,
                     maxPixelDimension: maxPixelDimension,
-                    displayScale: displayScale
+                    displayScale: displayScale,
+                    autoCorrectSidewaysPortrait: maxPixelDimension >= 600
                 ) {
                     let pixelWidth = Self.decodedPixelWidth(of: fetched.image)
                     if canAutoUpgradeUhd && pixelWidth < Self.minUhdPixelWidth {
@@ -2209,14 +2323,20 @@ public final class PosterImageLoader: @unchecked Sendable {
             // Check disk cache for matching HD-tier backfill key first
             if !rawUrlString.isEmpty,
                let bDiskKey = backfillDiskKey,
-               let diskBackfill = await readDiskImage(
+               let rawDiskBackfill = await readDiskImage(
                    cacheKey: bDiskKey,
                    maxPixelDimension: maxPixelDimension,
                    displayScale: displayScale
                )
             {
-                storeInMemory(diskBackfill, keys: [primaryKey, bKey], isPrivate: false)
-                return PipelineOutcome(image: diskBackfill, uhdUpgradePlan: nil)
+                let diskBackfill = Self.autoCorrectSidewaysPortraitIfNeeded(
+                    rawDiskBackfill,
+                    maxPixelDimension: maxPixelDimension
+                ).image
+                if Self.isStrictPortraitReplacementSize(diskBackfill) {
+                    storeInMemory(diskBackfill, keys: [primaryKey, bKey], isPrivate: false)
+                    return PipelineOutcome(image: diskBackfill, uhdUpgradePlan: nil)
+                }
             }
 
             let isDemo = await MainActor.run { AppStateStore.shared.isSimulatorDemoMode }
@@ -2269,7 +2389,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         isPrivate: Bool,
         policy: MediaServerPolicy?,
         maxPixelDimension: CGFloat,
-        displayScale: CGFloat
+        displayScale: CGFloat,
+        autoCorrectSidewaysPortrait: Bool = false
     ) async -> (image: UIImage, data: Data)? {
         let allowInvalidCert = policy?.allowInvalidCert ?? false
         let scopedHeaders = policy?.scopedHeaders ?? [:]
@@ -2305,6 +2426,16 @@ public final class PosterImageLoader: @unchecked Sendable {
                         maxPixelDimension: maxPixelDimension,
                         scale: displayScale
                     ) {
+                        if autoCorrectSidewaysPortrait {
+                            let corrected = Self.autoCorrectSidewaysPortraitIfNeeded(
+                                image,
+                                maxPixelDimension: maxPixelDimension
+                            )
+                            if corrected.wasRotated {
+                                let uprightData = corrected.image.jpegData(compressionQuality: 0.92) ?? data
+                                return (corrected.image, uprightData)
+                            }
+                        }
                         return (image, data)
                     }
                 }
@@ -2335,6 +2466,16 @@ public final class PosterImageLoader: @unchecked Sendable {
                     scale: displayScale
                 ) else {
                     continue
+                }
+                if autoCorrectSidewaysPortrait {
+                    let corrected = Self.autoCorrectSidewaysPortraitIfNeeded(
+                        image,
+                        maxPixelDimension: maxPixelDimension
+                    )
+                    if corrected.wasRotated {
+                        let uprightData = corrected.image.jpegData(compressionQuality: 0.92) ?? data
+                        return (corrected.image, uprightData)
+                    }
                 }
                 return (image, data)
             } catch is CancellationError {
@@ -2437,8 +2578,12 @@ public final class PosterImageLoader: @unchecked Sendable {
             isPrivate: false,
             policy: nil,
             maxPixelDimension: plan.maxPixelDimension,
-            displayScale: plan.displayScale
-        ), Self.decodedPixelWidth(of: fetched.image) >= Self.minUhdPixelWidth else {
+            displayScale: plan.displayScale,
+            autoCorrectSidewaysPortrait: false
+        ),
+        Self.decodedPixelWidth(of: fetched.image) >= Self.minUhdPixelWidth,
+        Self.isStrictPortraitReplacementSize(fetched.image),
+        Self.isPortraitUprightVerified(fetched.image) else {
             return false
         }
 
@@ -2588,7 +2733,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         maxPixelDimension: CGFloat,
         displayScale: CGFloat,
         videoId: String? = nil,
-        videoBackdropUrl: String? = nil
+        videoBackdropUrl: String? = nil,
+        hasOriginalPoster: Bool = true
     ) async -> TextlessKeyArtResult? {
         let isDemo = await MainActor.run { AppStateStore.shared.isSimulatorDemoMode }
         guard !isDemo, !Task.isCancelled else { return nil }
@@ -2599,13 +2745,14 @@ public final class PosterImageLoader: @unchecked Sendable {
             preferPortrait: preferPortrait
         )
 
-        // 1. Indexed disk cache hit (already downloaded clean key-art bytes, re-validated against strict orientation/UHD gate)
+        // 1. Indexed disk cache hit (already downloaded clean key-art bytes, re-validated against strict
+        //    orientation/UHD gate AND Vision portrait uprightness verifier).
         let diskKey = Self.textlessDiskCacheKey(cacheKey)
         if let diskImage = await readDiskImage(
             cacheKey: diskKey,
             maxPixelDimension: maxPixelDimension,
             displayScale: displayScale
-        ), Self.isAcceptableKeyArtDimensions(diskImage, preferPortrait: preferPortrait) {
+        ), Self.isAcceptableAndUprightKeyArt(diskImage, preferPortrait: preferPortrait) {
             return TextlessKeyArtResult(image: diskImage, data: nil, resolvedUrl: nil)
         }
         if let yKey = yearlessKey, yKey != cacheKey {
@@ -2614,34 +2761,46 @@ public final class PosterImageLoader: @unchecked Sendable {
                 cacheKey: yearlessDiskKey,
                 maxPixelDimension: maxPixelDimension,
                 displayScale: displayScale
-            ), Self.isAcceptableKeyArtDimensions(diskImage, preferPortrait: preferPortrait) {
+            ), Self.isAcceptableAndUprightKeyArt(diskImage, preferPortrait: preferPortrait) {
                 return TextlessKeyArtResult(image: diskImage, data: nil, resolvedUrl: nil)
             }
         }
 
         guard !Task.isCancelled else { return nil }
 
-        // 2. Session-cached verified URL fast-path (e.g. after memory warning eviction)
+        // 2. Session-cached verified URL fast-path (e.g. after memory warning eviction).
+        // When preserving an upright original portrait poster (`preferPortrait && hasOriginalPoster`),
+        // only allow session-cached TMDB pure textless portrait URLs — never Douban `photos?type=R`.
         if let knownUrl = readCachedTextlessUrlSync(cacheKey: cacheKey, yearlessKey: yearlessKey) {
-            if let redownloaded = await downloadKnownTextlessUrl(
-                knownUrl,
-                preferPortrait: preferPortrait,
-                maxPixelDimension: maxPixelDimension,
-                displayScale: displayScale
-            ) {
-                return redownloaded
+            let allowKnownUrl: Bool
+            if preferPortrait && hasOriginalPoster {
+                allowKnownUrl = Self.makeSafeURL(from: knownUrl).map(Self.isTmdbImageURL) ?? false
+            } else {
+                allowKnownUrl = true
             }
-            clearCachedTextlessUrlIfMatchesSync(
-                cacheKey: cacheKey,
-                yearlessKey: yearlessKey,
-                expectedUrl: knownUrl
-            )
+            if allowKnownUrl {
+                if let redownloaded = await downloadKnownTextlessUrl(
+                    knownUrl,
+                    preferPortrait: preferPortrait,
+                    maxPixelDimension: maxPixelDimension,
+                    displayScale: displayScale
+                ) {
+                    return redownloaded
+                }
+                clearCachedTextlessUrlIfMatchesSync(
+                    cacheKey: cacheKey,
+                    yearlessKey: yearlessKey,
+                    expectedUrl: knownUrl
+                )
+            }
         }
 
         guard !Task.isCancelled else { return nil }
 
-        // 2b. Curated/explicit backdrop fast-path — strictly orientation & UHD gated AFTER decoding.
+        // 2b. Curated/explicit backdrop fast-path — strictly orientation, UHD & Vision uprightness gated AFTER decoding.
         // Never auto-inject horizontal `CuratedDiscoveryService.backdropFor(...)` when `preferPortrait == true`.
+        // When `preferPortrait == true`, any explicit `videoBackdropUrl` is skipped unless decoded pixels pass
+        // strict portrait ratio (`height >= width * 1.12`), UHD portrait gate, AND `PortraitUprightVerifier`.
         var candidateBackdrop = (videoBackdropUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !preferPortrait,
            candidateBackdrop.isEmpty,
@@ -2665,10 +2824,33 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         guard !Task.isCancelled else { return nil }
 
-        // 3. Parallel Dual-Channel Race: Domestic Zero-VPN Douban Mobile Rexxar pool vs TMDB Mirror/Circuit-Breaker
-        let canUseTmdb = !tmdbApiKey.isEmpty
+        // 3. Orientation-guarded channel resolution:
+        //    - Portrait with upright original poster (`preferPortrait && hasOriginalPoster`):
+        //      ONLY allow TMDB official pure textless portrait posters (`iso_639_1 == null`, `height >= width * 1.12`).
+        //      NEVER call `fetchDoubanCleanStillKeyArt` (`photos?type=R`) to overwrite an upright original poster.
+        //    - Portrait missing original poster (`preferPortrait && !hasOriginalPoster`):
+        //      Complete safely via official main poster (`subject_suggest` / `photos?type=R` index 0 only) vs TMDB.
+        //    - Landscape (`!preferPortrait`): parallel dual-channel race (Douban `W`/`S` stills vs TMDB w1280).
+        let canUseTmdb = (
+            !tmdbApiKey.isEmpty
+                || TmdbNetworkCoordinator.shared.hasCustomApiMirror()
+                || TmdbNetworkCoordinator.shared.supportsReadOnlyFallback
+        )
             && TmdbNetworkCoordinator.shared.canAttemptApi()
             && TmdbNetworkCoordinator.shared.isImageLikelyReachable()
+
+        if preferPortrait && hasOriginalPoster {
+            guard canUseTmdb else { return nil }
+            return await fetchTmdbCleanTextlessKeyArt(
+                title: title,
+                year: year,
+                preferPortrait: true,
+                apiKey: tmdbApiKey,
+                maxPixelDimension: maxPixelDimension,
+                displayScale: displayScale,
+                requirePureTextlessPortrait: true
+            )
+        }
 
         return await withTaskGroup(of: TextlessKeyArtResult?.self) { group in
             group.addTask { [weak self] in
@@ -2692,7 +2874,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                         preferPortrait: preferPortrait,
                         apiKey: tmdbApiKey,
                         maxPixelDimension: maxPixelDimension,
-                        displayScale: displayScale
+                        displayScale: displayScale,
+                        requirePureTextlessPortrait: false
                     )
                 }
             }
@@ -2732,7 +2915,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                       maxPixelDimension: maxPixelDimension,
                       scale: displayScale
                   ),
-                  Self.isAcceptableKeyArtDimensions(image, preferPortrait: preferPortrait)
+                  Self.isAcceptableAndUprightKeyArt(image, preferPortrait: preferPortrait)
             else {
                 return nil
             }
@@ -2750,9 +2933,10 @@ public final class PosterImageLoader: @unchecked Sendable {
                   isPrivate: false,
                   policy: nil,
                   maxPixelDimension: maxPixelDimension,
-                  displayScale: displayScale
+                  displayScale: displayScale,
+                  autoCorrectSidewaysPortrait: false
               ),
-              Self.isAcceptableKeyArtDimensions(fetched.image, preferPortrait: preferPortrait)
+              Self.isAcceptableAndUprightKeyArt(fetched.image, preferPortrait: preferPortrait)
         else {
             return nil
         }
@@ -2784,14 +2968,13 @@ public final class PosterImageLoader: @unchecked Sendable {
         preferPortrait: Bool
     ) -> [String] {
         guard let dict = jsonObject as? [String: Any],
-              let photos = dict["photos"] as? [[String: Any]]
+              let photos = dict["photos"] as? [[String: Any]],
+              !photos.isEmpty
         else {
             return []
         }
-        var seen = Set<String>()
-        var scored: [(url: String, area: Int, index: Int)] = []
 
-        for (idx, photo) in photos.enumerated() {
+        func extractTierCandidates(from photo: [String: Any]) -> [(url: String, w: Int, h: Int)] {
             var tierCandidates: [(url: String, w: Int, h: Int)] = []
             if let imgObj = photo["image"] as? [String: Any] {
                 for key in ["large", "raw", "normal"] {
@@ -2803,6 +2986,9 @@ public final class PosterImageLoader: @unchecked Sendable {
                         tierCandidates.append((u, w, h))
                     }
                 }
+                if !tierCandidates.isEmpty {
+                    return tierCandidates
+                }
             }
             if let directImg = photo["image"] as? String {
                 tierCandidates.append((directImg, 0, 0))
@@ -2810,14 +2996,32 @@ public final class PosterImageLoader: @unchecked Sendable {
             if let directUrl = photo["url"] as? String {
                 tierCandidates.append((directUrl, 0, 0))
             }
+            return tierCandidates
+        }
 
+        // Portrait mode: NEVER sort subsequent photos by pixel area `w * h` descending.
+        // Inspect ONLY `photos[0]` (official main poster first entry) if it satisfies portrait aspect ratio.
+        if preferPortrait {
+            let firstPhoto = photos[0]
+            for cand in extractTierCandidates(from: firstPhoto) {
+                if cand.w > 0 && cand.h > 0 {
+                    guard cand.h >= Int(Double(cand.w) * 1.15) else { continue }
+                }
+                if let normalized = normalizeDoubanRexxarStillUrl(cand.url) {
+                    return [normalized]
+                }
+            }
+            return []
+        }
+
+        var seen = Set<String>()
+        var scored: [(url: String, area: Int, index: Int)] = []
+
+        for (idx, photo) in photos.enumerated() {
+            let tierCandidates = extractTierCandidates(from: photo)
             for cand in tierCandidates {
                 if cand.w > 0 && cand.h > 0 {
-                    if preferPortrait {
-                        guard cand.h >= Int(Double(cand.w) * 1.15) else { continue }
-                    } else {
-                        guard cand.w >= Int(Double(cand.h) * 1.18) else { continue }
-                    }
+                    guard cand.w >= Int(Double(cand.h) * 1.18) else { continue }
                 }
                 guard let normalized = normalizeDoubanRexxarStillUrl(cand.url),
                       seen.insert(normalized).inserted
@@ -2848,6 +3052,24 @@ public final class PosterImageLoader: @unchecked Sendable {
     ) async -> TextlessKeyArtResult? {
         guard !Task.isCancelled else { return nil }
 
+        var candidateUrls: [String] = []
+        var seenUrls = Set<String>()
+
+        // Portrait completion (only reached when `hasOriginalPoster == false`):
+        // Prefer the official main poster from `subject_suggest` / Rexxar search (`pic.large`/`img`) first.
+        if preferPortrait {
+            if let officialMainPoster = await queryDoubanSuggestPoster(
+                title: title,
+                year: year,
+                preferHighRes: true
+            ),
+               let normalized = Self.normalizeDoubanRexxarStillUrl(officialMainPoster),
+               seenUrls.insert(normalized).inserted
+            {
+                candidateUrls.append(normalized)
+            }
+        }
+
         // 1. Direct numeric subjectId extraction from `curated:douban:<id>` or `curated:<module>:<numericId>`
         let subjectId: String?
         if let directId = Self.extractDoubanSubjectId(fromVideoId: videoId) {
@@ -2855,60 +3077,56 @@ public final class PosterImageLoader: @unchecked Sendable {
         } else {
             subjectId = await resolveDoubanSubjectId(title: title, year: year)
         }
-        guard let sid = subjectId, !sid.isEmpty, !Task.isCancelled else {
-            return nil
-        }
 
         // 2. Query mobile Rexxar JSON API with strict orientation pool selection:
-        //    - Portrait (`preferPortrait == true`): strictly `type=R` (official posters), NEVER `type=S` stills!
+        //    - Portrait (`preferPortrait == true`): `type=R` index 0 ONLY (official main poster, never area-ranked).
         //    - Landscape (`preferPortrait == false`): `type=W` (official wallpapers) + `type=S` (stills).
-        let photoTypes: [String] = preferPortrait ? ["R"] : ["W", "S"]
-        var candidateUrls: [String] = []
-        var seenUrls = Set<String>()
-
-        for mediaKind in ["movie", "tv"] {
-            if Task.isCancelled { return nil }
-            var matchedThisKind = false
-            for photoType in photoTypes {
+        if let sid = subjectId, !sid.isEmpty, !Task.isCancelled {
+            let photoTypes: [String] = preferPortrait ? ["R"] : ["W", "S"]
+            for mediaKind in ["movie", "tv"] {
                 if Task.isCancelled { return nil }
-                guard let apiUrl = URL(
-                    string: "https://m.douban.com/rexxar/api/v2/\(mediaKind)/\(sid)/photos?type=\(photoType)&count=12"
-                ) else {
-                    continue
-                }
-                var req = URLRequest(url: apiUrl, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 4.0)
-                req.httpMethod = "GET"
-                req.setValue(Self.mobileSafariUA, forHTTPHeaderField: "User-Agent")
-                req.setValue("https://m.douban.com/movie/subject/\(sid)/", forHTTPHeaderField: "Referer")
-                req.setValue("https://m.douban.com", forHTTPHeaderField: "Origin")
-                req.setValue("application/json", forHTTPHeaderField: "Accept")
+                var matchedThisKind = false
+                for photoType in photoTypes {
+                    if Task.isCancelled { return nil }
+                    guard let apiUrl = URL(
+                        string: "https://m.douban.com/rexxar/api/v2/\(mediaKind)/\(sid)/photos?type=\(photoType)&count=12"
+                    ) else {
+                        continue
+                    }
+                    var req = URLRequest(url: apiUrl, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 4.0)
+                    req.httpMethod = "GET"
+                    req.setValue(Self.mobileSafariUA, forHTTPHeaderField: "User-Agent")
+                    req.setValue("https://m.douban.com/movie/subject/\(sid)/", forHTTPHeaderField: "Referer")
+                    req.setValue("https://m.douban.com", forHTTPHeaderField: "Origin")
+                    req.setValue("application/json", forHTTPHeaderField: "Accept")
 
-                guard let (data, response) = try? await standardSession.marcoData(for: req),
-                      !Task.isCancelled,
-                      let http = response as? HTTPURLResponse,
-                      (200...299).contains(http.statusCode),
-                      !data.isEmpty,
-                      let jsonObj = try? JSONSerialization.jsonObject(with: data)
-                else {
-                    continue
-                }
-                let extracted = Self.extractDoubanRexxarPhotoUrls(from: jsonObj, preferPortrait: preferPortrait)
-                if !extracted.isEmpty {
-                    matchedThisKind = true
-                    for u in extracted where seenUrls.insert(u).inserted {
-                        candidateUrls.append(u)
+                    guard let (data, response) = try? await standardSession.marcoData(for: req),
+                          !Task.isCancelled,
+                          let http = response as? HTTPURLResponse,
+                          (200...299).contains(http.statusCode),
+                          !data.isEmpty,
+                          let jsonObj = try? JSONSerialization.jsonObject(with: data)
+                    else {
+                        continue
+                    }
+                    let extracted = Self.extractDoubanRexxarPhotoUrls(from: jsonObj, preferPortrait: preferPortrait)
+                    if !extracted.isEmpty {
+                        matchedThisKind = true
+                        for u in extracted where seenUrls.insert(u).inserted {
+                            candidateUrls.append(u)
+                        }
                     }
                 }
-            }
-            if matchedThisKind && !candidateUrls.isEmpty {
-                break
+                if matchedThisKind && !candidateUrls.isEmpty {
+                    break
+                }
             }
         }
 
-        let topCandidates = Array(candidateUrls.prefix(6))
+        let topCandidates = Array(candidateUrls.prefix(preferPortrait ? 2 : 6))
         guard !topCandidates.isEmpty, !Task.isCancelled else { return nil }
 
-        // 3. Parallel-race top orientation-filtered candidates with strict decoded UHD pixel validation
+        // 3. Parallel-race top orientation-filtered candidates with strict decoded UHD + uprightness validation
         return await withTaskGroup(of: StillRaceOutcome.self) { group in
             for urlString in topCandidates {
                 group.addTask { [weak self] in
@@ -2935,7 +3153,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                               maxPixelDimension: maxPixelDimension,
                               scale: displayScale
                           ),
-                          Self.isAcceptableKeyArtDimensions(image, preferPortrait: preferPortrait)
+                          Self.isAcceptableAndUprightKeyArt(image, preferPortrait: preferPortrait)
                     else {
                         return .failed
                     }
@@ -2969,19 +3187,34 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
     }
 
+    private static func selectPureTextlessTmdbPortraitPath(
+        fromImagesJson root: [String: Any]
+    ) -> String? {
+        TmdbNetworkCoordinator.selectBestTextlessKeyArtPath(
+            fromImagesJson: root,
+            preferPortrait: true,
+            requirePureTextlessPortrait: true
+        )
+    }
+
     private func fetchTmdbCleanTextlessKeyArt(
         title: String,
         year: String?,
         preferPortrait: Bool,
         apiKey: String,
         maxPixelDimension: CGFloat,
-        displayScale: CGFloat
+        displayScale: CGFloat,
+        requirePureTextlessPortrait: Bool = false
     ) async -> TextlessKeyArtResult? {
-        guard !Task.isCancelled, !apiKey.isEmpty else { return nil }
+        let canUseKeyless = TmdbNetworkCoordinator.shared.hasCustomApiMirror()
+            || TmdbNetworkCoordinator.shared.supportsReadOnlyFallback
+        guard !Task.isCancelled, (!apiKey.isEmpty || canUseKeyless) else { return nil }
+
         guard let keyArtUrl = await TmdbNetworkCoordinator.shared.fetchTmdbCleanTextlessKeyArtUrl(
             title: title,
             year: year,
             preferPortrait: preferPortrait,
+            requirePureTextlessPortrait: preferPortrait && requirePureTextlessPortrait,
             apiKey: apiKey,
             session: standardSession
         ), !keyArtUrl.isEmpty, !Task.isCancelled else {
@@ -3006,7 +3239,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                   maxPixelDimension: maxPixelDimension,
                   scale: displayScale
               ),
-              Self.isAcceptableKeyArtDimensions(image, preferPortrait: preferPortrait)
+              Self.isAcceptableAndUprightKeyArt(image, preferPortrait: preferPortrait)
         else {
             return nil
         }
@@ -3036,6 +3269,69 @@ public final class PosterImageLoader: @unchecked Sendable {
                 && width >= 1200
                 && height >= 650
         }
+    }
+
+    /// Verifies that a decoded replacement/backfill/UHD portrait candidate has vertical portrait proportions
+    /// (`image.size.height >= image.size.width * 1.05`) using normalized `.up` orientation `image.size`.
+    public static func isStrictPortraitReplacementSize(_ image: UIImage) -> Bool {
+        let normalized = image.imageOrientation == .up ? image : normalizeImageOrientationToUp(image)
+        guard normalized.size.width > 0, normalized.size.height > 0 else { return false }
+        return normalized.size.height >= normalized.size.width * 1.05
+    }
+
+    private static func isPortraitUprightVerified(_ image: UIImage) -> Bool {
+        let normalized = image.imageOrientation == .up ? image : normalizeImageOrientationToUp(image)
+        guard let cg = normalized.cgImage else { return true }
+        return !PortraitUprightVerifier.verify(cgImage: cg).isSideways
+    }
+
+    private static func isAcceptableAndUprightKeyArt(
+        _ image: UIImage,
+        preferPortrait: Bool
+    ) -> Bool {
+        let normalized = image.imageOrientation == .up ? image : normalizeImageOrientationToUp(image)
+        guard isAcceptableKeyArtDimensions(normalized, preferPortrait: preferPortrait) else {
+            return false
+        }
+        guard preferPortrait else { return true }
+        guard isStrictPortraitReplacementSize(normalized),
+              normalized.size.height >= normalized.size.width * 1.12,
+              isPortraitUprightVerified(normalized)
+        else {
+            return false
+        }
+        return true
+    }
+
+    /// Detects and auto-rotates sideways main poster images (e.g. EXIF-stripped CMS/Douban assets)
+    /// off the main thread when `maxPixelDimension >= 600` and aspect ratio falls within poster bounds (`0.65...1.85`).
+    private static func autoCorrectSidewaysPortraitIfNeeded(
+        _ image: UIImage,
+        maxPixelDimension: CGFloat
+    ) -> (image: UIImage, wasRotated: Bool) {
+        guard maxPixelDimension >= 600 else {
+            return (image, false)
+        }
+        let normalized = image.imageOrientation == .up ? image : normalizeImageOrientationToUp(image)
+        guard normalized.size.width > 0,
+              normalized.size.height > 0,
+              normalized.size.height >= normalized.size.width * 0.65,
+              normalized.size.height <= normalized.size.width * 1.85,
+              let cg = normalized.cgImage
+        else {
+            return (normalized, false)
+        }
+        let verification = PortraitUprightVerifier.verify(cgImage: cg)
+        guard case .sideways(let degreesCW, _, _) = verification.decision,
+              let rotatedCG = PortraitUprightVerifier.rotateCGImage(cg, clockwiseDegrees: degreesCW)
+        else {
+            return (normalized, false)
+        }
+        var corrected = UIImage(cgImage: rotatedCG, scale: normalized.scale, orientation: .up)
+        if #available(iOS 15.0, *), let prepared = corrected.preparingForDisplay() {
+            corrected = prepared
+        }
+        return (corrected, true)
     }
 
     private static func isAcceptableKeyArtDimensions(
@@ -3379,9 +3675,40 @@ public final class PosterImageLoader: @unchecked Sendable {
             isPrivate: false,
             policy: nil,
             maxPixelDimension: maxPixelDimension,
-            displayScale: displayScale
+            displayScale: displayScale,
+            autoCorrectSidewaysPortrait: false
         ) {
-            return (fetched.image, fetched.data, targetUrlString)
+            var candidateImage = fetched.image
+            var candidateData = fetched.data
+            if let cg = candidateImage.cgImage {
+                let verification = PortraitUprightVerifier.verify(cgImage: cg)
+                if case .sideways(let degreesCW, _, _) = verification.decision {
+                    if maxPixelDimension >= 600,
+                       let rotatedCG = PortraitUprightVerifier.rotateCGImage(cg, clockwiseDegrees: degreesCW)
+                    {
+                        var rotatedImage = UIImage(
+                            cgImage: rotatedCG,
+                            scale: candidateImage.scale,
+                            orientation: .up
+                        )
+                        if #available(iOS 15.0, *), let prepared = rotatedImage.preparingForDisplay() {
+                            rotatedImage = prepared
+                        }
+                        candidateImage = rotatedImage
+                        if let reencoded = rotatedImage.jpegData(compressionQuality: 0.92), !reencoded.isEmpty {
+                            candidateData = reencoded
+                        }
+                    } else {
+                        stateQueue.async { [weak self] in
+                            self?.backfillFailedAt[backfillKey] = Date()
+                        }
+                        return nil
+                    }
+                }
+            }
+            if Self.isStrictPortraitReplacementSize(candidateImage) {
+                return (candidateImage, candidateData, targetUrlString)
+            }
         }
 
         stateQueue.async { [weak self] in
@@ -4340,6 +4667,41 @@ public final class PosterImageLoader: @unchecked Sendable {
         return false
     }
 
+    /// Flattens any non-`.up` `UIImage` orientation onto a freshly rendered upright `.up` `CGImage`
+    /// so both `image.size` and `image.cgImage` pixel dimensions always reflect true EXIF-corrected orientation.
+    public static func normalizeImageOrientationToUp(_ image: UIImage) -> UIImage {
+        guard image.imageOrientation != .up,
+              image.size.width > 0,
+              image.size.height > 0
+        else {
+            return image
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(image.scale, 1.0)
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: image.size, format: format)
+        let normalized = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: image.size))
+        }
+        if let cg = normalized.cgImage {
+            return UIImage(cgImage: cg, scale: format.scale, orientation: .up)
+        }
+        return normalized
+    }
+
+    private static func uiImageOrientation(from cgOrientation: CGImagePropertyOrientation) -> UIImage.Orientation {
+        switch cgOrientation {
+        case .up: return .up
+        case .upMirrored: return .upMirrored
+        case .down: return .down
+        case .downMirrored: return .downMirrored
+        case .leftMirrored: return .leftMirrored
+        case .right: return .right
+        case .rightMirrored: return .rightMirrored
+        case .left: return .left
+        }
+    }
+
     private static func decodeDownsampledImage(
         from data: Data,
         maxPixelDimension: CGFloat,
@@ -4347,17 +4709,34 @@ public final class PosterImageLoader: @unchecked Sendable {
     ) -> UIImage? {
         guard looksLikeImage(data) else { return nil }
         let resolvedScale = max(scale, 1.0)
+        let clampedMaxPx = max(64, maxPixelDimension)
         let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
         var decoded: UIImage?
+        var usedThumbnailTransform = false
+
         if let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) {
             let downsampleOptions: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceShouldCacheImmediately: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: max(64, maxPixelDimension),
+                kCGImageSourceThumbnailMaxPixelSize: clampedMaxPx,
             ]
             if let cgThumb = CGImageSourceCreateThumbnailAtIndex(source, 0, downsampleOptions as CFDictionary) {
                 decoded = UIImage(cgImage: cgThumb, scale: resolvedScale, orientation: .up)
+                usedThumbnailTransform = true
+            } else if let cgFull = CGImageSourceCreateImageAtIndex(
+                source,
+                0,
+                [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+            ) {
+                var uiOrientation: UIImage.Orientation = .up
+                if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                   let rawOrient = (props[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value,
+                   let cgOrient = CGImagePropertyOrientation(rawValue: rawOrient)
+                {
+                    uiOrientation = uiImageOrientation(from: cgOrient)
+                }
+                decoded = UIImage(cgImage: cgFull, scale: resolvedScale, orientation: uiOrientation)
             }
         }
         if decoded == nil {
@@ -4365,6 +4744,32 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
         guard var image = decoded, image.size.width > 0, image.size.height > 0 else {
             return nil
+        }
+        if !usedThumbnailTransform {
+            let maxActualPx = max(image.size.width, image.size.height) * image.scale
+            if maxActualPx > clampedMaxPx {
+                let ratio = clampedMaxPx / maxActualPx
+                let targetSize = CGSize(
+                    width: max(1, floor(image.size.width * ratio)),
+                    height: max(1, floor(image.size.height * ratio))
+                )
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = max(image.scale, 1.0)
+                format.opaque = false
+                let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+                let downscaled = renderer.image { _ in
+                    image.draw(in: CGRect(origin: .zero, size: targetSize))
+                }
+                if let cg = downscaled.cgImage {
+                    image = UIImage(cgImage: cg, scale: format.scale, orientation: .up)
+                } else {
+                    image = downscaled
+                }
+            } else if image.imageOrientation != .up {
+                image = normalizeImageOrientationToUp(image)
+            }
+        } else if image.imageOrientation != .up {
+            image = normalizeImageOrientationToUp(image)
         }
         if #available(iOS 15.0, *), let prepared = image.preparingForDisplay() {
             image = prepared

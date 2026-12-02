@@ -764,6 +764,10 @@ public final class ConfigCenterViewController: UIViewController {
     /// Exposed for layout verification tests to assert full-width non-shrunk card stacking.
     public var mainContentStackForTesting: UIStackView { contentStack }
 
+    // Privacy Space One-Click Outer Settings Import Banner (shown only when unlocked)
+    private let privacyImportBanner = UIView()
+    private let privacyImportButton = UIButton(type: .system)
+
     // Top Summary Card
     private let summaryGlass = MarcoGlassSurfaceView(style: .chrome, cornerRadius: MarcoRadii.card)
     private let summaryTitleLabel = UILabel()
@@ -869,6 +873,12 @@ public final class ConfigCenterViewController: UIViewController {
         )
         nc.addObserver(
             self,
+            selector: #selector(handlePrivacyDidChange),
+            name: .marcoPrivacyDidChange,
+            object: nil
+        )
+        nc.addObserver(
+            self,
             selector: #selector(handleAppReturnedToForeground),
             name: UIApplication.didBecomeActiveNotification,
             object: nil
@@ -906,6 +916,7 @@ public final class ConfigCenterViewController: UIViewController {
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
             updateFilterPillStyles()
             syncReceiptBanner.applyHairlineBorder(color: MarcoColors.success.withAlphaComponent(0.36))
+            privacyImportBanner.applyHairlineBorder(color: MarcoColors.ratingGold.withAlphaComponent(0.45))
         }
     }
 
@@ -927,6 +938,19 @@ public final class ConfigCenterViewController: UIViewController {
 
     @objc private func handleStateChanged() {
         refreshAllUI()
+    }
+
+    @objc private func handlePrivacyDidChange() {
+        cancelActiveQr()
+        feedbackByProvider.removeAll()
+        refreshAllUI()
+    }
+
+    @objc private func importOuterSettingsTapped(_ sender: UIButton) {
+        MarcoHaptics.selection()
+        store.presentImportOuterSettingsSheet(from: self, sourceView: sender) { [weak self] _ in
+            self?.refreshAllUI()
+        }
     }
 
     @objc private func handleAppReturnedToForeground() {
@@ -1007,6 +1031,74 @@ public final class ConfigCenterViewController: UIViewController {
     }
 
     private func buildSummaryCard() {
+        privacyImportBanner.translatesAutoresizingMaskIntoConstraints = false
+        privacyImportBanner.backgroundColor = MarcoColors.ratingGold.withAlphaComponent(0.12)
+        privacyImportBanner.applyContinuousCorners(MarcoRadii.card)
+        privacyImportBanner.applyHairlineBorder(color: MarcoColors.ratingGold.withAlphaComponent(0.45))
+        privacyImportBanner.isHidden = !store.isPrivacySpaceUnlocked
+
+        let privStack = UIStackView()
+        privStack.translatesAutoresizingMaskIntoConstraints = false
+        privStack.axis = .vertical
+        privStack.spacing = 8
+        privacyImportBanner.addSubview(privStack)
+
+        let privHeaderRow = UIStackView()
+        privHeaderRow.axis = .horizontal
+        privHeaderRow.alignment = .center
+        privHeaderRow.spacing = 6
+
+        let privIcon = UIImageView(image: MarcoSymbols.image(
+            "lock.shield.fill",
+            pointSize: 16,
+            weight: .semibold,
+            hierarchicalColor: MarcoColors.ratingGold
+        ))
+        privIcon.contentMode = .scaleAspectFit
+        privIcon.setContentHuggingPriority(.required, for: .horizontal)
+
+        let privTitle = UILabel()
+        privTitle.text = "隐私空间独立网盘配置"
+        privTitle.font = MarcoTypography.cardTitle
+        privTitle.textColor = MarcoColors.ratingGold
+
+        privHeaderRow.addArrangedSubview(privIcon)
+        privHeaderRow.addArrangedSubview(privTitle)
+
+        let privSub = UILabel()
+        privSub.text = "当前网盘登录态与排序仅保存在隐私空间内，也可一键深拷贝外部空间的网盘授权与配置。"
+        privSub.font = MarcoTypography.caption
+        privSub.textColor = MarcoColors.secondaryText
+        privSub.numberOfLines = 0
+
+        privacyImportButton.translatesAutoresizingMaskIntoConstraints = false
+        privacyImportButton.accessibilityIdentifier = "marco.privacy.import_outer_settings_button"
+        privacyImportButton.setTitle(" 一键读取外部空间设置", for: .normal)
+        privacyImportButton.setTitleColor(.black, for: .normal)
+        privacyImportButton.tintColor = .black
+        privacyImportButton.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        privacyImportButton.setImage(
+            MarcoSymbols.image("square.and.arrow.down", pointSize: 13.5, weight: .semibold, hierarchicalColor: .black),
+            for: .normal
+        )
+        privacyImportButton.backgroundColor = MarcoColors.ratingGold
+        privacyImportButton.applyContinuousCorners(10)
+        privacyImportButton.contentEdgeInsets = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        privacyImportButton.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        privacyImportButton.addTarget(self, action: #selector(importOuterSettingsTapped(_:)), for: .touchUpInside)
+
+        privStack.addArrangedSubview(privHeaderRow)
+        privStack.addArrangedSubview(privSub)
+        privStack.addArrangedSubview(privacyImportButton)
+
+        NSLayoutConstraint.activate([
+            privStack.topAnchor.constraint(equalTo: privacyImportBanner.topAnchor, constant: 12),
+            privStack.leadingAnchor.constraint(equalTo: privacyImportBanner.leadingAnchor, constant: 14),
+            privStack.trailingAnchor.constraint(equalTo: privacyImportBanner.trailingAnchor, constant: -14),
+            privStack.bottomAnchor.constraint(equalTo: privacyImportBanner.bottomAnchor, constant: -12),
+        ])
+        contentStack.addArrangedSubview(privacyImportBanner)
+
         summaryGlass.translatesAutoresizingMaskIntoConstraints = false
         contentStack.addArrangedSubview(summaryGlass)
 
@@ -1306,13 +1398,16 @@ public final class ConfigCenterViewController: UIViewController {
     // MARK: - Refresh UI
 
     private func refreshAllUI() {
+        privacyImportBanner.isHidden = !store.isPrivacySpaceUnlocked
         let providers = Self.displayProviders
         let snapshots = snapshotDriveCredentials(for: providers)
         lastDriveSnapshots = snapshots
 
+        let isPriv = store.isPrivacySpaceUnlocked
         let loggedCount = snapshots.values.filter(\.isLoggedIn).count
-        let visibleSubs = store.storage.subscriptions().filter { store.isPrivacySpaceUnlocked || !$0.isEffectivelyPrivate }
-        let mediaCount = store.storage.embyAccounts().count + store.storage.mediaLibraryAccounts().count
+        let visibleSubs = store.storage.subscriptions().filter { $0.isEffectivelyPrivate == isPriv }
+        let mediaCount = store.storage.embyAccounts(isPrivate: isPriv).count
+            + store.storage.mediaLibraryAccounts(isPrivate: isPriv).count
 
         summaryTitleLabel.text = "多源网盘与配置中心（\(loggedCount)/\(providers.count)）"
         summaryStatsLabel.text = "已配置 \(visibleSubs.count) 条片源订阅 · \(mediaCount) 个媒体库 · 一次登录全片源通用（Apple Keychain 加密）"

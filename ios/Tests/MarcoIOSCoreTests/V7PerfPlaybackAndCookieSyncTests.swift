@@ -14,6 +14,12 @@ import CoreGraphics
 #if canImport(ImageIO)
 import ImageIO
 #endif
+#if canImport(CoreText)
+import CoreText
+#endif
+#if canImport(Vision)
+import Vision
+#endif
 @testable import MarcoIOSCore
 
 // MARK: - Isolated Offline Helpers & Mocks for V7 Tests
@@ -2026,7 +2032,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
             "V9 CDN rewrite must rasterize TMDB .svg logo paths to .png"
         )
 
-        // 8D. StylizedTitleLogoService parallel domestic racing + breaker fast-return + shared RAM cache
+        // 8D. V10 Authoritative Stage A -> Stage B ClearLogo pipeline + Vision OCR gate + shared RAM cache
         #if canImport(CoreGraphics) && canImport(ImageIO)
         let validLogoPng = try makeSyntheticTransparentLogoPng(
             width: 400,
@@ -2043,26 +2049,61 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         let logoService = StylizedTitleLogoService(cacheDirectory: logoCacheDir)
         defer { logoService.clearAllCaches() }
 
-        // 8D-1. Parallel racing: domestic cn.bing.com (10ms) beats hanging TMDB (2.0s) in < 1.0s
+        // 8D-1. Authoritative Stage A (TMDB explicit zh, ~120ms) wins over fast Bing mock (10ms);
+        // Bing is never allowed to race or cancel official TMDB.
         TmdbNetworkCoordinator.shared.resetCircuitBreakers()
         TmdbNetworkCoordinator.shared.setMirrorOverrides(apiMirror: "", imageMirror: "")
 
-        let raceBingPngUrl = "https://cdn.marco.test/logos/v7_race_bing.png"
-        let raceBingHtml = """
-        <a m="{&quot;murl&quot;:&quot;\(raceBingPngUrl)&quot;,&quot;t&quot;:&quot;星际远航 电影 透明 clearlogo&quot;,&quot;desc&quot;:&quot;科幻电影片名透明PNG&quot;}"></a>
+        let stageATmdbLogoUrl = "https://image.tmdb.org/t/p/w500/v7_stage_a_zh.png"
+        let fastBingPngUrl = "https://cdn.marco.test/logos/v7_race_bing.png"
+        let fastBingHtml = """
+        <a m="{&quot;murl&quot;:&quot;\(fastBingPngUrl)&quot;,&quot;t&quot;:&quot;星际远航 电影 透明 clearlogo&quot;,&quot;desc&quot;:&quot;科幻电影片名透明PNG&quot;}"></a>
         """
+        let stageABingHits = V7LockedBox<Int>(0)
         V7MockURLProtocol.setHandler { request in
             guard let url = request.url, let host = url.host?.lowercased() else {
                 return V7MockHttpReply.text("Not Found", statusCode: 404)
             }
             if host == "api.themoviedb.org" {
-                let emptyResults: [[String: Any]] = []
-                let slowRoot: [String: Any] = ["results": emptyResults]
-                return V7MockHttpReply.json(slowRoot, delaySeconds: 2.0)
+                if url.path.contains("/3/search/multi") {
+                    let movieEntry: [String: Any] = [
+                        "id": 7701,
+                        "media_type": "movie",
+                        "title": "星际远航",
+                        "original_title": "星际远航",
+                        "original_language": "zh",
+                        "origin_country": ["CN"],
+                        "release_date": "2025-02-01",
+                        "popularity": 88.0,
+                    ]
+                    let root: [String: Any] = ["results": [movieEntry]]
+                    return V7MockHttpReply.json(root, delaySeconds: 0.06)
+                }
+                if url.path.contains("/3/movie/7701/images") {
+                    let zhEntry: [String: Any] = [
+                        "file_path": "/v7_stage_a_zh.png",
+                        "iso_639_1": "zh",
+                        "iso_3166_1": "CN",
+                        "width": 500,
+                        "height": 150,
+                        "vote_average": 9.2,
+                    ]
+                    let root: [String: Any] = ["logos": [zhEntry]]
+                    return V7MockHttpReply.json(root, delaySeconds: 0.06)
+                }
+            }
+            if host == "image.tmdb.org", url.path.hasSuffix("/v7_stage_a_zh.png") {
+                return V7MockHttpReply(
+                    statusCode: 200,
+                    headers: ["Content-Type": "image/png"],
+                    body: validLogoPng,
+                    delaySeconds: 0.0
+                )
             }
             if host == "cn.bing.com" {
+                stageABingHits.withLock { $0 += 1 }
                 return V7MockHttpReply.text(
-                    raceBingHtml,
+                    fastBingHtml,
                     statusCode: 200,
                     contentType: "text/html; charset=utf-8",
                     delaySeconds: 0.01
@@ -2087,27 +2128,21 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
             title: "星际远航",
             year: "2025"
         )
-        let raceStart = Date()
         let raceResolvedOpt = await logoService.resolveLogo(
             for: raceVideo,
             tmdbApiKey: "v7_race_tmdb_key",
             isPrivate: false,
             session: raceSession
         )
-        let raceElapsed = Date().timeIntervalSince(raceStart)
         raceSession.invalidateAndCancel()
 
         let raceResolved = try XCTUnwrap(
             raceResolvedOpt,
-            "Parallel clearlogo race should resolve via domestic cn.bing.com"
+            "Authoritative Stage A TMDB explicit zh logo must resolve cleanly"
         )
-        XCTAssertLessThan(
-            raceElapsed,
-            1.0,
-            "Domestic Bing parallel race must finish in < 1.0s even when TMDB hangs 2.0s (actual: \(raceElapsed)s)"
-        )
-        XCTAssertEqual(raceResolved.tier, 3)
-        XCTAssertEqual(raceResolved.sourceUrl, raceBingPngUrl)
+        XCTAssertEqual(raceResolved.tier, 2, "Stage A TMDB must win with tier == 2 over fast Bing mock")
+        XCTAssertEqual(raceResolved.sourceUrl, stageATmdbLogoUrl)
+        XCTAssertEqual(stageABingHits.value, 0, "Stage B Bing must never race or cancel authoritative Stage A TMDB")
         XCTAssertEqual(Array(raceResolved.imageData.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
         XCTAssertEqual(raceResolved.pixelWidth, 304)
         XCTAssertEqual(raceResolved.pixelHeight, 84)
@@ -2122,13 +2157,123 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
             "Public RAM logo cache must stay isolated from private space"
         )
 
-        // 8D-2. Open .api circuit breaker: 0ms TMDB skip + instant domestic Bing resolution
+        // 8D-2. Open .api circuit breaker (0 TMDB hits): Stage B Bing rejects textless blank graphic
+        // and accepts OCR-verified synthetic CoreText "STARFALL" PNG in < 2.5s.
         TmdbNetworkCoordinator.shared.recordFailure(for: .api)
-        let breakerBingPngUrl = "https://cdn.marco.test/logos/v7_breaker_bing.png"
-        let breakerBingHtml = """
-        <a m="{&quot;murl&quot;:&quot;\(breakerBingPngUrl)&quot;,&quot;t&quot;:&quot;星渊传说 电影 透明 clearlogo&quot;,&quot;desc&quot;:&quot;奇幻电影片名透明PNG&quot;}"></a>
+        let breakerBlankBingUrl = "https://cdn.marco.test/logos/v7_breaker_blank.png"
+        let breakerBlankBingHtml = """
+        <a m="{&quot;murl&quot;:&quot;\(breakerBlankBingUrl)&quot;,&quot;t&quot;:&quot;STARFALL movie transparent clearlogo&quot;,&quot;desc&quot;:&quot;STARFALL title logo PNG&quot;}"></a>
         """
         let breakerTmdbHits = V7LockedBox<Int>(0)
+        V7MockURLProtocol.setHandler { request in
+            guard let url = request.url, let host = url.host?.lowercased() else {
+                return V7MockHttpReply.text("Not Found", statusCode: 404)
+            }
+            if host == "api.themoviedb.org" {
+                breakerTmdbHits.withLock { $0 += 1 }
+                let emptyResults: [[String: Any]] = []
+                let slowRoot: [String: Any] = ["results": emptyResults]
+                return V7MockHttpReply.json(slowRoot, delaySeconds: 2.0)
+            }
+            if host == "cn.bing.com" {
+                return V7MockHttpReply.text(
+                    breakerBlankBingHtml,
+                    statusCode: 200,
+                    contentType: "text/html; charset=utf-8",
+                    delaySeconds: 0.01
+                )
+            }
+            if host == "cdn.marco.test", url.path == "/logos/v7_breaker_blank.png" {
+                return V7MockHttpReply(
+                    statusCode: 200,
+                    headers: ["Content-Type": "image/png"],
+                    body: validLogoPng,
+                    delaySeconds: 0.01
+                )
+            }
+            return V7MockHttpReply.text("Not Found", statusCode: 404)
+        }
+
+        let blankBreakerSession = makeMockSession()
+        defer { blankBreakerSession.invalidateAndCancel() }
+
+        let blankRejected = await logoService.resolveLogo(
+            for: CmsVideo(id: "v7_breaker_blank", title: "STARFALL", year: "2024"),
+            tmdbApiKey: "v7_race_tmdb_key",
+            isPrivate: false,
+            session: blankBreakerSession
+        )
+        blankBreakerSession.invalidateAndCancel()
+        XCTAssertNil(
+            blankRejected,
+            "Stage B Bing must reject textless blank rectangle PNG via LogoTitleContentVerifier"
+        )
+        XCTAssertEqual(breakerTmdbHits.value, 0, "Open TMDB .api breaker must skip TMDB channel completely")
+
+        // Clear miss-cache entry recorded by the intentionally rejected blank candidate
+        logoService.clearAllCaches()
+
+        #if canImport(CoreText) && canImport(Vision)
+        let starfallWidth = 400
+        let starfallHeight = 120
+        let starfallColorSpace = CGColorSpaceCreateDeviceRGB()
+        let starfallBitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        let starfallCtx = try XCTUnwrap(
+            CGContext(
+                data: nil,
+                width: starfallWidth,
+                height: starfallHeight,
+                bitsPerComponent: 8,
+                bytesPerRow: starfallWidth * 4,
+                space: starfallColorSpace,
+                bitmapInfo: starfallBitmapInfo
+            )
+        )
+        starfallCtx.clear(CGRect(x: 0, y: 0, width: starfallWidth, height: starfallHeight))
+        let starfallFont = CTFontCreateWithName("Helvetica-Bold" as CFString, 58.0, nil)
+        let whiteComponents: [CGFloat] = [1.0, 1.0, 1.0, 1.0]
+        let starfallFgColor = try XCTUnwrap(CGColor(colorSpace: starfallColorSpace, components: whiteComponents))
+        let starfallAttrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(rawValue: kCTFontAttributeName as String): starfallFont,
+            NSAttributedString.Key(rawValue: kCTForegroundColorAttributeName as String): starfallFgColor,
+            NSAttributedString.Key(rawValue: kCTStrokeColorAttributeName as String): starfallFgColor,
+            NSAttributedString.Key(rawValue: kCTStrokeWidthAttributeName as String): NSNumber(value: -3.0),
+        ]
+        let starfallAttrStr = NSAttributedString(string: "STARFALL", attributes: starfallAttrs)
+        let starfallLine = CTLineCreateWithAttributedString(starfallAttrStr as CFAttributedString)
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let lineWidth = CGFloat(CTLineGetTypographicBounds(starfallLine, &ascent, &descent, &leading))
+        let yScale: CGFloat = 1.45
+        let drawX = (CGFloat(starfallWidth) - lineWidth) / 2.0
+        let drawY = ((CGFloat(starfallHeight) / yScale) - (ascent + descent)) / 2.0 + descent
+        starfallCtx.saveGState()
+        starfallCtx.scaleBy(x: 1.0, y: yScale)
+        starfallCtx.textMatrix = .identity
+        starfallCtx.textPosition = CGPoint(x: drawX, y: drawY)
+        CTLineDraw(starfallLine, starfallCtx)
+        starfallCtx.restoreGState()
+
+        let starfallCg = try XCTUnwrap(starfallCtx.makeImage())
+        let starfallMutableData = NSMutableData()
+        let starfallDest = try XCTUnwrap(
+            CGImageDestinationCreateWithData(starfallMutableData as CFMutableData, "public.png" as CFString, 1, nil)
+        )
+        CGImageDestinationAddImage(starfallDest, starfallCg, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(starfallDest))
+        let starfallLogoPng = starfallMutableData as Data
+
+        let starfallGeomCheck = TransparentLogoValidator.validate(imageData: starfallLogoPng, strict: true)
+        XCTAssertTrue(
+            starfallGeomCheck.isValid,
+            "Synthetic CoreText STARFALL logo PNG must pass strict TransparentLogoValidator (reason: \(starfallGeomCheck.reason), ratio: \(starfallGeomCheck.transparentRatio), aspect: \(starfallGeomCheck.trimmedAspectRatio), width: \(starfallGeomCheck.trimmedWidth))"
+        )
+
+        let breakerBingPngUrl = "https://cdn.marco.test/logos/v7_breaker_starfall.png"
+        let breakerBingHtml = """
+        <a m="{&quot;murl&quot;:&quot;\(breakerBingPngUrl)&quot;,&quot;t&quot;:&quot;STARFALL movie transparent clearlogo&quot;,&quot;desc&quot;:&quot;STARFALL title logo PNG&quot;}"></a>
+        """
         V7MockURLProtocol.setHandler { request in
             guard let url = request.url, let host = url.host?.lowercased() else {
                 return V7MockHttpReply.text("Not Found", statusCode: 404)
@@ -2147,11 +2292,11 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
                     delaySeconds: 0.01
                 )
             }
-            if host == "cdn.marco.test", url.path == "/logos/v7_breaker_bing.png" {
+            if host == "cdn.marco.test", url.path == "/logos/v7_breaker_starfall.png" {
                 return V7MockHttpReply(
                     statusCode: 200,
                     headers: ["Content-Type": "image/png"],
-                    body: validLogoPng,
+                    body: starfallLogoPng,
                     delaySeconds: 0.01
                 )
             }
@@ -2163,7 +2308,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
 
         let breakerVideo = CmsVideo(
             id: "v7_race_002",
-            title: "星渊传说",
+            title: "STARFALL",
             year: "2024"
         )
         let breakerLogoStart = Date()
@@ -2177,12 +2322,12 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
 
         let breakerResolved = try XCTUnwrap(
             breakerResolvedOpt,
-            "Domestic Bing clearlogo must resolve immediately when TMDB .api breaker is open"
+            "Stage B Bing must resolve OCR-verified STARFALL PNG immediately when TMDB .api breaker is open"
         )
         XCTAssertLessThan(
             breakerLogoElapsed,
-            1.0,
-            "Domestic Bing resolution with open TMDB breaker must finish in < 1.0s (actual: \(breakerLogoElapsed)s)"
+            2.5,
+            "Stage B Bing + Vision OCR resolution with open TMDB breaker must finish in < 2.5s (actual: \(breakerLogoElapsed)s)"
         )
         XCTAssertEqual(breakerResolved.tier, 3)
         XCTAssertEqual(breakerResolved.sourceUrl, breakerBingPngUrl)
@@ -2192,10 +2337,11 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
             "Open TMDB .api breaker must issue zero TMDB API requests"
         )
         XCTAssertEqual(
-            logoService.cachedLogo(title: "星渊传说", year: "2024", isPrivate: false),
+            logoService.cachedLogo(title: "STARFALL", year: "2024", isPrivate: false),
             breakerResolved,
-            "cachedLogo(title:year:isPrivate:false) must hit RAM immediately after breaker fast-return"
+            "cachedLogo(title:year:isPrivate:false) must hit RAM immediately after Stage B OCR resolution"
         )
+        #endif
         #endif
     }
 }

@@ -495,10 +495,13 @@ public enum NetdiskCredentialSyncBridge {
         isPrivate: Bool = false,
         storage: IOSStorageManager = .shared
     ) -> Data {
-        guard !isPrivate, isRemoteNetdiskConfigUrl(urlString) else {
+        if isPrivate && !storage.isPrivateSpaceActive {
             return data
         }
-        let creds = activeCredentialMap(storage: storage)
+        guard isRemoteNetdiskConfigUrl(urlString) else {
+            return data
+        }
+        let creds = activeCredentialMap(isPrivate: isPrivate, storage: storage)
         guard !creds.isEmpty else {
             return data
         }
@@ -509,8 +512,14 @@ public enum NetdiskCredentialSyncBridge {
         else {
             return data
         }
-        var (merged, _) = injectIntoJsonObject(jsonObj, creds: creds, storage: storage)
-        _ = overlayAllLoggedInDriveFields(into: &merged, creds: creds, storage: storage, includeGenericFallbacks: true)
+        var (merged, _) = injectIntoJsonObject(jsonObj, creds: creds, isPrivate: isPrivate, storage: storage)
+        _ = overlayAllLoggedInDriveFields(
+            into: &merged,
+            creds: creds,
+            isPrivate: isPrivate,
+            storage: storage,
+            includeGenericFallbacks: true
+        )
         guard JSONSerialization.isValidJSONObject(merged),
               let serialized = try? JSONSerialization.data(withJSONObject: merged, options: [.sortedKeys])
         else {
@@ -519,10 +528,13 @@ public enum NetdiskCredentialSyncBridge {
         return serialized
     }
 
-    public static func activeCredentialMap(storage: IOSStorageManager = .shared) -> [String: String] {
+    public static func activeCredentialMap(
+        isPrivate: Bool,
+        storage: IOSStorageManager = .shared
+    ) -> [String: String] {
         var out: [String: String] = [:]
         for provider in NetdiskProvider.defaultOrder {
-            let raw = storage.netdiskCredential(for: provider.rawValue)
+            let raw = storage.netdiskCredential(for: provider.rawValue, isPrivate: isPrivate)
             guard !raw.isEmpty else { continue }
             let clean = NetdiskSessionValidator.extractCleanCredential(driveKey: provider.rawValue, credential: raw)
             if !clean.isEmpty {
@@ -532,8 +544,19 @@ public enum NetdiskCredentialSyncBridge {
         return out
     }
 
+    public static func activeCredentialMap(storage: IOSStorageManager = .shared) -> [String: String] {
+        activeCredentialMap(isPrivate: storage.isPrivateSpaceActive, storage: storage)
+    }
+
     public static func buildCombinedConfigObject(storage: IOSStorageManager = .shared) -> [String: Any] {
-        let creds = activeCredentialMap(storage: storage)
+        buildCombinedConfigObject(isPrivate: storage.isPrivateSpaceActive, storage: storage)
+    }
+
+    public static func buildCombinedConfigObject(
+        isPrivate: Bool,
+        storage: IOSStorageManager = .shared
+    ) -> [String: Any] {
+        let creds = activeCredentialMap(isPrivate: isPrivate, storage: storage)
         let ali = creds["ali"] ?? ""
         let quark = creds["quark"] ?? ""
         let uc = creds["uc"] ?? ""
@@ -546,7 +569,7 @@ public enum NetdiskCredentialSyncBridge {
         let pan123 = creds["pan123"] ?? ""
         let pikpak = creds["pikpak"] ?? ""
 
-        let order = normalizedDriveOrder(storage: storage)
+        let order = normalizedDriveOrder(isPrivate: isPrivate, storage: storage)
 
         var panDict: [String: [String: String]] = [:]
         for provider in NetdiskProvider.defaultOrder {
@@ -675,8 +698,9 @@ public enum NetdiskCredentialSyncBridge {
             .lowercased()
         guard !fileName.isEmpty else { return nil }
 
+        let isPrivActive = storage.isPrivateSpaceActive
         if combinedJsonFileNames.contains(fileName) {
-            let obj = buildCombinedConfigObject(storage: storage)
+            let obj = buildCombinedConfigObject(isPrivate: isPrivActive, storage: storage)
             guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) else {
                 return nil
             }
@@ -688,7 +712,7 @@ public enum NetdiskCredentialSyncBridge {
         }
 
         if orderTextFileNames.contains(fileName) {
-            let orderStr = normalizedDriveOrder(storage: storage).joined(separator: ",")
+            let orderStr = normalizedDriveOrder(isPrivate: isPrivActive, storage: storage).joined(separator: ",")
             return VirtualLocalConfigPayload(
                 data: Data(orderStr.utf8),
                 contentType: "text/plain; charset=utf-8",
@@ -697,7 +721,7 @@ public enum NetdiskCredentialSyncBridge {
         }
 
         if let driveKey = singleDriveFileMap[fileName] {
-            let creds = activeCredentialMap(storage: storage)
+            let creds = activeCredentialMap(isPrivate: isPrivActive, storage: storage)
             let value = creds[driveKey] ?? ""
             return VirtualLocalConfigPayload(
                 data: Data(value.utf8),
@@ -715,10 +739,13 @@ public enum NetdiskCredentialSyncBridge {
         into site: CmsSite,
         storage: IOSStorageManager = .shared
     ) -> CmsSite {
-        guard !site.isEffectivelyPrivate else { return site }
-        let injectedExt = injectNetdiskCredentials(intoRawExt: site.ext, isPrivate: false, storage: storage)
+        let targetIsPrivate = site.isEffectivelyPrivate
+        if targetIsPrivate && !storage.isPrivateSpaceActive {
+            return site
+        }
+        let injectedExt = injectNetdiskCredentials(intoRawExt: site.ext, isPrivate: targetIsPrivate, storage: storage)
         let injectedRawExt = site.rawExtension.map {
-            injectNetdiskCredentials(intoRawExt: $0, isPrivate: false, storage: storage)
+            injectNetdiskCredentials(intoRawExt: $0, isPrivate: targetIsPrivate, storage: storage)
         }
         if injectedExt == site.ext && injectedRawExt == site.rawExtension {
             return site
@@ -735,8 +762,10 @@ public enum NetdiskCredentialSyncBridge {
         isPrivate: Bool = false,
         storage: IOSStorageManager = .shared
     ) -> String {
-        guard !isPrivate else { return rawExt }
-        let creds = activeCredentialMap(storage: storage)
+        if isPrivate && !storage.isPrivateSpaceActive {
+            return rawExt
+        }
+        let creds = activeCredentialMap(isPrivate: isPrivate, storage: storage)
         guard !creds.isEmpty else { return rawExt }
 
         let trimmed = rawExt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -747,7 +776,7 @@ public enum NetdiskCredentialSyncBridge {
            let data = ConfigDecoder.stripJsonComments(trimmed).data(using: .utf8),
            let jsonObj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         {
-            let (updated, changed) = injectIntoJsonObject(jsonObj, creds: creds, storage: storage)
+            let (updated, changed) = injectIntoJsonObject(jsonObj, creds: creds, isPrivate: isPrivate, storage: storage)
             guard changed,
                   let serialized = try? JSONSerialization.data(withJSONObject: updated, options: [.sortedKeys]),
                   let output = String(data: serialized, encoding: .utf8)
@@ -758,7 +787,7 @@ public enum NetdiskCredentialSyncBridge {
         }
 
         // 2. `base64://...` or raw Base64-encoded JSON object
-        if let base64Injected = tryInjectBase64Json(trimmed, creds: creds, storage: storage) {
+        if let base64Injected = tryInjectBase64Json(trimmed, creds: creds, isPrivate: isPrivate, storage: storage) {
             return base64Injected
         }
 
@@ -769,7 +798,12 @@ public enum NetdiskCredentialSyncBridge {
             let parts = working.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
             var mutated = false
             let nextParts = parts.map { segment -> String in
-                if let replaced = resolveSingleSegmentVirtualUrl(segment, creds: creds, storage: storage) {
+                if let replaced = resolveSingleSegmentVirtualUrl(
+                    segment,
+                    creds: creds,
+                    isPrivate: isPrivate,
+                    storage: storage
+                ) {
                     mutated = true
                     return replaced
                 }
@@ -778,7 +812,12 @@ public enum NetdiskCredentialSyncBridge {
             if mutated {
                 working = nextParts.joined(separator: "|")
             }
-        } else if let replaced = resolveSingleSegmentVirtualUrl(working, creds: creds, storage: storage) {
+        } else if let replaced = resolveSingleSegmentVirtualUrl(
+            working,
+            creds: creds,
+            isPrivate: isPrivate,
+            storage: storage
+        ) {
             working = replaced
         }
 
@@ -804,14 +843,14 @@ public enum NetdiskCredentialSyncBridge {
         var imported = 0
         for provider in NetdiskProvider.defaultOrder {
             let drive = provider.rawValue
-            guard !storage.isNetdiskLoggedIn(drive) else { continue }
+            guard !storage.isNetdiskLoggedIn(drive, isPrivate: false) else { continue }
             guard let candidate = explicitCandidates[drive] ?? genericCandidates[drive],
                   !candidate.isEmpty,
                   NetdiskSessionValidator.isUsable(driveKey: drive, credential: candidate)
             else {
                 continue
             }
-            if (try? storage.setNetdiskCredential(candidate, for: drive)) != nil {
+            if (try? storage.setPublicNetdiskCredential(candidate, for: drive)) != nil {
                 imported += 1
             }
         }
@@ -855,9 +894,9 @@ public enum NetdiskCredentialSyncBridge {
         in sites: [CmsSite],
         storage: IOSStorageManager = .shared
     ) -> Int {
-        _ = storage
+        let wantPrivate = storage.isPrivateSpaceActive
         var count = 0
-        for site in sites where !site.isEffectivelyPrivate {
+        for site in sites where site.isEffectivelyPrivate == wantPrivate {
             if isNetdiskRelevantSite(site) {
                 count += 1
             }
@@ -1095,8 +1134,11 @@ public enum NetdiskCredentialSyncBridge {
         }
     }
 
-    private static func normalizedDriveOrder(storage: IOSStorageManager) -> [String] {
-        let saved = storage.preferences().netdiskDriveOrder
+    private static func normalizedDriveOrder(
+        isPrivate: Bool,
+        storage: IOSStorageManager
+    ) -> [String] {
+        let saved = (isPrivate ? storage.privatePreferences() : storage.publicPreferences()).netdiskDriveOrder
         var ordered: [String] = []
         var seen = Set<String>()
         for raw in saved {
@@ -1169,6 +1211,7 @@ public enum NetdiskCredentialSyncBridge {
     private static func resolveSingleSegmentVirtualUrl(
         _ segment: String,
         creds: [String: String],
+        isPrivate: Bool,
         storage: IOSStorageManager
     ) -> String? {
         let trimmed = segment.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1179,7 +1222,7 @@ public enum NetdiskCredentialSyncBridge {
             return value
         }
         if isOrderVirtualUrl(trimmed) {
-            return normalizedDriveOrder(storage: storage).joined(separator: ",")
+            return normalizedDriveOrder(isPrivate: isPrivate, storage: storage).joined(separator: ",")
         }
         return nil
     }
@@ -1208,6 +1251,7 @@ public enum NetdiskCredentialSyncBridge {
     private static func tryInjectBase64Json(
         _ trimmed: String,
         creds: [String: String],
+        isPrivate: Bool,
         storage: IOSStorageManager
     ) -> String? {
         let lower = trimmed.lowercased()
@@ -1247,7 +1291,7 @@ public enum NetdiskCredentialSyncBridge {
             return nil
         }
 
-        let (updated, changed) = injectIntoJsonObject(jsonObj, creds: creds, storage: storage)
+        let (updated, changed) = injectIntoJsonObject(jsonObj, creds: creds, isPrivate: isPrivate, storage: storage)
         guard changed,
               let serialized = try? JSONSerialization.data(withJSONObject: updated, options: [.sortedKeys])
         else {
@@ -1281,6 +1325,7 @@ public enum NetdiskCredentialSyncBridge {
     private static func overlayAllLoggedInDriveFields(
         into result: inout [String: Any],
         creds: [String: String],
+        isPrivate: Bool,
         storage: IOSStorageManager,
         includeGenericFallbacks: Bool
     ) -> Bool {
@@ -1400,7 +1445,7 @@ public enum NetdiskCredentialSyncBridge {
         }
 
         if result["panOrder"] == nil {
-            result["panOrder"] = normalizedDriveOrder(storage: storage).joined(separator: ",")
+            result["panOrder"] = normalizedDriveOrder(isPrivate: isPrivate, storage: storage).joined(separator: ",")
             changed = true
         }
 
@@ -1410,6 +1455,7 @@ public enum NetdiskCredentialSyncBridge {
     private static func injectIntoJsonObject(
         _ dict: [String: Any],
         creds: [String: String],
+        isPrivate: Bool,
         storage: IOSStorageManager
     ) -> ([String: Any], Bool) {
         var result = dict
@@ -1475,7 +1521,12 @@ public enum NetdiskCredentialSyncBridge {
 
             // Recurse into nested configuration containers without clobbering unrelated fields
             if let nestedDict = rawVal as? [String: Any] {
-                let (updatedNested, nestedChanged) = injectIntoJsonObject(nestedDict, creds: creds, storage: storage)
+                let (updatedNested, nestedChanged) = injectIntoJsonObject(
+                    nestedDict,
+                    creds: creds,
+                    isPrivate: isPrivate,
+                    storage: storage
+                )
                 if nestedChanged {
                     result[rawKey] = updatedNested
                     changed = true
@@ -1509,7 +1560,7 @@ public enum NetdiskCredentialSyncBridge {
 
             // 2) `pan_order.txt` virtual URL
             if isOrderVirtualUrl(trimmedVal) {
-                let orderStr = normalizedDriveOrder(storage: storage).joined(separator: ",")
+                let orderStr = normalizedDriveOrder(isPrivate: isPrivate, storage: storage).joined(separator: ",")
                 if strVal != orderStr {
                     result[rawKey] = orderStr
                     changed = true
@@ -1567,13 +1618,19 @@ public enum NetdiskCredentialSyncBridge {
 
             // 7) Order keys
             if (lk == "panorder" || lk == "pan_order"), trimmedVal.isEmpty {
-                result[rawKey] = normalizedDriveOrder(storage: storage).joined(separator: ",")
+                result[rawKey] = normalizedDriveOrder(isPrivate: isPrivate, storage: storage).joined(separator: ",")
                 changed = true
             }
         }
 
         if sawCompoundConfigRef {
-            if overlayAllLoggedInDriveFields(into: &result, creds: creds, storage: storage, includeGenericFallbacks: false) {
+            if overlayAllLoggedInDriveFields(
+                into: &result,
+                creds: creds,
+                isPrivate: isPrivate,
+                storage: storage,
+                includeGenericFallbacks: false
+            ) {
                 changed = true
             }
         }
