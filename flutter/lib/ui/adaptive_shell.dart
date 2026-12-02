@@ -79,6 +79,7 @@ import 'onboarding/onboarding_screen.dart';
 import 'player/ios_player_toolbar_sheet.dart';
 import 'player_screen.dart';
 import 'poster_expand_route.dart';
+import 'ohos_library_panes.dart';
 import 'ohos_hero_artwork.dart';
 import 'ohos_mobile_controls.dart';
 import 'poster_image.dart';
@@ -890,6 +891,12 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   bool _liveHideUnreachable = false;
   // Favorites / History segmented index
   int _librarySegment = 0;
+  (CmsSite, CmsVideo)? _ohosLibrarySelection;
+
+  void _dismissLibraryDetail() {
+    if (_ohosLibrarySelection == null) return;
+    setState(() => _ohosLibrarySelection = null);
+  }
   bool _dockCollapsed = false;
   bool _dockStableCollapsed = false;
   bool _homeUserDragging = false;
@@ -1659,6 +1666,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         : 0.0;
     _dockStableCollapsed = clamped == 0 && targetProgress >= 0.5;
     setState(() {
+      if (_tabIndex == 2 && clamped != 2) _ohosLibrarySelection = null;
       _tabIndex = clamped;
       _dockCollapsed = targetProgress >= 0.5;
     });
@@ -2646,6 +2654,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   }
   void _openSyncedMediaEntry({
     WatchHistoryEntry? history,
+    bool fromLibrary = false,
     required String siteKey,
     required String videoId,
     required String title,
@@ -2679,14 +2688,17 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         _showAppleNotice(matched.name, matched.unsupportedReason);
         return;
       }
+      final video = CmsVideo(id: videoId, title: title, poster: poster, remarks: remarks);
+      if (fromLibrary && OhosRuntime.isOhos && _tabIndex == 2 &&
+          (MediaQuery.sizeOf(context).width >= 840 || OhosRuntime.deviceProfile.isTabletOr2In1) &&
+          !videoId.startsWith('mmfolder://') && !videoId.startsWith('netdisk_qr:')) {
+        final site = matched;
+        setState(() => _ohosLibrarySelection = (site, video));
+        return;
+      }
       _openVideoDetail(
         matched,
-        CmsVideo(
-          id: videoId,
-          title: title,
-          poster: poster,
-          remarks: remarks,
-        ),
+        video,
         sourceContext: sourceContext,
         sourceRadius: sourceRadius,
         sourceCardId: sourceCardId,
@@ -4380,7 +4392,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     }
     final ohos = OhosRuntime.isOhos && !OhosRuntime.isSmartScreenHardware;
     if (ohos && _ohosOpenDetail != null) return;
-    BuildContext? anchor = sourceContext == context ? null : sourceContext;
+    BuildContext? anchor = ohos && sourceContext == context ? null : sourceContext;
     if (ohos && anchor == null) {
       final featuredContext = _ohosFeaturedAnchor.currentContext;
       final featured = featuredContext?.widget;
@@ -4441,7 +4453,15 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         solidFade: !ohosInteractiveMaterials(context) || initialRect == null,
         builder: detailBuilder,
         initialSourceRect: initialRect ?? Rect.zero,
-        sourceRectResolver: () => PosterExpandRoute.captureRect(source),
+        sourceRectResolver: () {
+          final rect = PosterExpandRoute.captureRect(source);
+          if (rect == null || source == null) return null;
+          final card = source.widget;
+          if (card is OhosFeaturedHero && (card.site.historySourceId != site.historySourceId ||
+              card.video.id != video.id)) return null;
+          final owner = source.findAncestorWidgetOfExactType<PosterExpandSourceCard>();
+          return owner != null && sourceCardId != null && owner.cardId != sourceCardId ? null : rect;
+        },
         sourceCardId: sourceCardId,
         sourceBorderRadius: isFullBleedHero ? 0 : sourceRadius,
         paintedPoster: painted,
@@ -5064,8 +5084,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     _reloadFilteredListing(page: 1);
   }
 
-  bool _dockOhosPlay(Size window) =>
-      OhosRuntime.isOhos && window.width < 600 && window.height >= 460;
+  (String, String)? _ohosFeaturedSelection;
+  double _ohosFeaturedDrag = 0;
 
   WatchHistoryEntry? _ohosBookmark(CmsSite site, CmsVideo video) {
     if (_privateSessionUnlocked || site.isEffectivelyPrivate) return null;
@@ -5114,8 +5134,22 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     const dockItems = _iosDockFallbackItems;
     final nativeDockItems = _buildIosNativeDockItems();
     final safeTabIndex = _tabIndex.clamp(0, dockItems.length - 1);
+    final selection = _ohosLibrarySelection;
+    final detailVisible = safeTabIndex == 2 && OhosRuntime.isOhos && selection != null &&
+        selection.$1.isEffectivelyPrivate == _privateSessionUnlocked;
     final Widget activePage = switch (safeTabIndex) {
       1 => _buildLiveTab(context, useSidebar: useSidebar),
+      2 when OhosRuntime.isOhos => OhosLibraryPanes(
+          wide: useSidebar,
+          browser: (pane) => _buildFavoritesHistoryTab(pane, useSidebar: useSidebar),
+          detail: detailVisible ? DetailScreen(
+            key: ValueKey((selection.$1.historySourceId, selection.$2.id)),
+            site: selection.$1, initialVideo: selection.$2,
+            client: widget.client, storage: widget.storage,
+            onCloseDetail: _dismissLibraryDetail,
+          ) : null,
+          onCloseDetail: _dismissLibraryDetail,
+        ),
       2 => _buildFavoritesHistoryTab(context, useSidebar: useSidebar),
       3 => _buildSettingsTab(context, useSidebar: useSidebar),
       _ => _buildHomeTab(context, useSidebar: useSidebar),
@@ -5180,25 +5214,6 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         scrollProgress: safeTabIndex == 0 ? _dockScrollProgress : null,
       ),
     );
-    final site = _activeSite;
-    final featured = _homeVideos.firstOrNull;
-    final showCompactHomeAction = _dockOhosPlay(size) && safeTabIndex == 0 &&
-        !_privacyPortalAnimating && widget.storage.showHeroBanner &&
-        _primaryTab == 'recommend' && !_currentFilter.hasSubFilter && _currentPage == 1;
-    final Widget? compactHomeAction = showCompactHomeAction && site != null &&
-            !CspBridge.isMyDriveSite(site) && featured != null &&
-            !featured.id.startsWith('netdisk_qr:') && featured.tag != 'media-folder'
-        ? Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            child: OhosPlayButton(
-              key: const ValueKey('ohos-home-play'),
-              label: ohosPlayLabel(_ohosBookmark(site, featured)),
-              title: featured.title,
-              expand: true,
-              onPressed: () => _openVideoDetail(site, featured, playOnOpen: true),
-            ),
-          )
-        : null;
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
         const SingleActivator(LogicalKeyboardKey.keyF, control: true):
@@ -5211,14 +5226,10 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         child: Scaffold(
       backgroundColor: ApplePalette.of(context).background,
       extendBody: true,
-      bottomNavigationBar: (useSidebar || _useRootNativeTabChrome)
+      bottomNavigationBar: (_useRootNativeTabChrome || (detailVisible && !useSidebar) ||
+              (useSidebar && !OhosRuntime.isOhos))
           ? null
-          : compactHomeAction == null
-              ? dock
-              : Column(mainAxisSize: MainAxisSize.min, children: [
-                  compactHomeAction,
-                  dock,
-                ]),
+          : dock,
       body: Stack(
         fit: StackFit.expand,
         children: [
@@ -5260,7 +5271,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           Padding(
             padding: EdgeInsets.only(
               top: (useSidebar && _useRootNativeTabChrome) ? 62.0 : 0.0,
-              right: (useSidebar && !_useRootNativeTabChrome)
+              right: (useSidebar && !_useRootNativeTabChrome && !OhosRuntime.isOhos)
                   ? AppleLiquidGlassDock.landscapeFootprint(context)
                   : 0,
             ),
@@ -5269,7 +5280,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           // iPhone / iPad style Dock:
           // - Portrait: bottom floating rounded-rectangle dock
           // - Landscape: right-side vertical dock
-          if (useSidebar && !_useRootNativeTabChrome)
+          if (useSidebar && !_useRootNativeTabChrome && !OhosRuntime.isOhos)
             Positioned(
               top: 0,
               bottom: 0,
@@ -5321,7 +5332,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     return SafeArea(
       top: false,
       bottom: false,
-      right: !useSidebar,
+      left: !OhosRuntime.isOhos,
+      right: !useSidebar && !OhosRuntime.isOhos,
       child: LayoutBuilder(
         builder: (context, constraints) {
           final maxH =
@@ -5341,6 +5353,15 @@ class _AdaptiveShellState extends State<AdaptiveShell>
               .where((v) => !v.id.startsWith('netdisk_qr:'))
               .take(6)
               .toList(growable: false);
+          final homeSite = _activeSite;
+          final ohosCandidates = OhosRuntime.isOhos && homeSite != null &&
+                  widget.storage.showHeroBanner && !CspBridge.isMyDriveSite(homeSite) &&
+                  _primaryTab == 'recommend' && !_currentFilter.hasSubFilter && _currentPage == 1
+              ? _homeVideos.where((v) => v.tag != 'media-folder' &&
+                  !v.id.startsWith('mmfolder://') && !v.id.startsWith('netdisk_qr:'))
+                  .take(8).toList(growable: false)
+              : const <CmsVideo>[];
+          final showOhosHero = ohosCandidates.isNotEmpty;
           final showIosImmersiveHero =
               isIosMobileHome &&
               _activeSite != null &&
@@ -5464,6 +5485,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
               ],
               Flexible(
                 child: IosNativeGlassButton(
+                  key: OhosRuntime.isOhos ? const ValueKey('ohos-home-source') : null,
                   style: 'capsule',
                   symbol: _privateSessionUnlocked
                       ? 'lock.shield.fill'
@@ -5502,7 +5524,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             constraints: constraints,
             compactHeader: compactHeader,
             sourceControls: sourceControls,
-            overImmersiveHero: showIosImmersiveHero,
+            overImmersiveHero: showIosImmersiveHero || showOhosHero,
           );
           final iosHeroHeight = viewport.iosHomeHeroHeight(maxH);
           final heroHeightChanged =
@@ -6004,7 +6026,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                   ...buildIosConfigurableBodySlivers(),
                 ] else ...[
                   SliverPadding(
-                    padding: EdgeInsets.only(top: topSafePad),
+                    padding: EdgeInsets.only(top: showOhosHero ? 0 : topSafePad),
                     sliver: CupertinoSliverRefreshControl(
                       onRefresh: _refreshCurrentHomeView,
                     ),
@@ -6012,7 +6034,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                   SliverPadding(
                     padding: EdgeInsets.fromLTRB(
                       0,
-                      _isMacOS ? 38 : 12,
+                      showOhosHero ? 0 : (_isMacOS ? 38 : 12),
                       0,
                       12,
                     ),
@@ -6020,7 +6042,18 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Padding(
+                          if (showOhosHero && homeSite != null)
+                            Stack(children: [
+                              _buildOhosHomeHero(homeSite, ohosCandidates),
+                              Positioned(
+                                top: 0, left: 0, right: 0,
+                                child: SafeArea(bottom: false,
+                                  child: Padding(padding: EdgeInsets.symmetric(
+                                    horizontal: horizontalPad, vertical: 8),
+                                    child: topHeaderRow)),
+                              ),
+                            ])
+                          else Padding(
                             padding: EdgeInsets.symmetric(
                               horizontal: horizontalPad,
                             ),
@@ -6070,11 +6103,10 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                 horizontalPad: horizontalPad,
                                 topSpacing: 20,
                               ),
-                            if (widget.storage.showHeroBanner &&
+                            if (!OhosRuntime.isOhos && widget.storage.showHeroBanner &&
                                 !CspBridge.isMyDriveSite(_activeSite!) &&
                                 _homeVideos.isNotEmpty &&
                                 !_homeVideos.first.id.startsWith('netdisk_qr:') &&
-                                (!OhosRuntime.isOhos || _homeVideos.first.tag != 'media-folder') &&
                                 _primaryTab == 'recommend' &&
                                 !_currentFilter.hasSubFilter &&
                                 _currentPage == 1) ...[
@@ -6162,7 +6194,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                     ],
                     ...buildSourceCatalogSlivers(),
                     SliverToBoxAdapter(
-                      child: SizedBox(height: useSidebar ? 12 : (_dockOhosPlay(MediaQuery.sizeOf(context)) ? 146 : 96)),
+                      child: SizedBox(height: useSidebar && !OhosRuntime.isOhos ? 12 : 96),
                     ),
                   ] else if (!_privateSessionUnlocked &&
                       widget.storage.showCuratedDiscovery) ...[
@@ -6418,7 +6450,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                     ),
                   ),
                 ),
-              maskedScroll,
+              if (showOhosHero) autoPagingScrollView else maskedScroll,
               if (showIosImmersiveHero)
                 Positioned(
                   top: 0,
@@ -6455,6 +6487,18 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                 ),
             ],
           );
+          if (showOhosHero) {
+            return ValueListenableBuilder<bool>(
+              valueListenable: _iosHomeStatusBarDark,
+              child: homeStack,
+              builder: (context, pastHero, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+                value: (pastHero && !ApplePalette.isDarkOf(context)
+                        ? SystemUiOverlayStyle.dark : SystemUiOverlayStyle.light)
+                    .copyWith(statusBarColor: Colors.transparent),
+                child: child!,
+              ),
+            );
+          }
           if (!showIosImmersiveHero) {
             return homeStack;
           }
@@ -8608,19 +8652,46 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     );
   }
 
+  Widget _buildOhosHomeHero(CmsSite site, List<CmsVideo> candidates) {
+    final source = site.historySourceId;
+    String identity(CmsVideo video) => video.id.isEmpty ? video.title : video.id;
+    final selected = _ohosFeaturedSelection;
+    final index = selected?.$1 == source
+        ? math.max(0, candidates.indexWhere((video) => identity(video) == selected!.$2))
+        : 0;
+    final featured = candidates[index];
+    return GestureDetector(
+      key: const ValueKey('ohos-featured-swipe'),
+      behavior: HitTestBehavior.opaque,
+      onHorizontalDragStart: candidates.length < 2 ? null : (_) => _ohosFeaturedDrag = 0,
+      onHorizontalDragUpdate: candidates.length < 2 ? null : (event) {
+        _ohosFeaturedDrag += event.primaryDelta ?? 0;
+      },
+      onHorizontalDragEnd: candidates.length < 2 ? null : (event) {
+        final velocity = event.primaryVelocity ?? 0;
+        if (_ohosFeaturedDrag.abs() < 44 && velocity.abs() < 350) return;
+        final direction = _ohosFeaturedDrag.abs() >= 44 ? _ohosFeaturedDrag : velocity;
+        final next = (index + (direction < 0 ? 1 : -1)) % candidates.length;
+        setState(() => _ohosFeaturedSelection = (source, identity(candidates[next])));
+      },
+      child: OhosFeaturedHero(
+        key: _ohosFeaturedAnchor,
+        site: site,
+        video: featured,
+        scrollOffset: _rexBackdropScrollOffset,
+        playLabel: ohosPlayLabel(_ohosBookmark(site, featured)),
+        onChangeSource: _showSitePickerDialog,
+        onOpen: () => _openVideoDetail(site, featured),
+        onPlay: () => _openVideoDetail(site, featured, playOnOpen: true),
+      ),
+    );
+  }
+
   Widget _buildHeroShowcaseCard(
     CmsSite site,
     CmsVideo featured, {
     required bool wide,
   }) {
-    if (OhosRuntime.isOhos) {
-      return OhosFeaturedHero(key: _ohosFeaturedAnchor, site: site, video: featured,
-        playLabel: ohosPlayLabel(_ohosBookmark(site, featured)),
-        scrollOffset: _rexBackdropScrollOffset,
-        showPlay: !_dockOhosPlay(MediaQuery.sizeOf(context)),
-        onOpen: () => _openVideoDetail(site, featured),
-        onPlay: () => _openVideoDetail(site, featured, playOnOpen: true));
-    }
     final palette = ApplePalette.of(context);
     final isDark = palette.isDark;
     final tagChips = <String>[
@@ -12556,6 +12627,21 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     BuildContext context, {
     required bool useSidebar,
   }) {
+    final selection = OhosRuntime.isOhos && useSidebar ? _ohosLibrarySelection : null;
+    Widget highlight(Widget item, bool selected) {
+      if (!selected) return item;
+      return Semantics(
+        selected: true,
+        child: DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: BoxDecoration(
+            border: Border.all(color: AppleColors.systemBlue, width: 2),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: item,
+        ),
+      );
+    }
     final favorites =
         widget.storage.getFavorites(forPrivate: _privateSessionUnlocked);
     final history = _privateSessionUnlocked
@@ -12848,6 +12934,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                               cardIdPrefix: 'fav_$i',
                               onTapWithSource: (posterCtx, radius, cardId) =>
                                   _openSyncedMediaEntry(
+                                fromLibrary: true,
                                 siteKey: fav.site,
                                 videoId: fav.id,
                                 title: fav.title,
@@ -12860,7 +12947,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                             );
                             return (matched != null && !matched.supported)
                                 ? Opacity(opacity: 0.55, child: card)
-                                : card;
+                                : highlight(card, selection != null && selection.$1.key == fav.site &&
+                                    selection.$2.id == fav.id);
                           },
                         ))
                   : (_privateSessionUnlocked
@@ -12916,6 +13004,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                               placeholderBuilder: _buildPosterPlaceholder,
                               onOpen: (h, posterCtx, radius, cardId) =>
                                   _openSyncedMediaEntry(
+                                fromLibrary: true,
                                 history: h,
                                 siteKey: h.site,
                                 videoId: h.id,
@@ -12962,12 +13051,13 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                 final resolvedPoster = _resolveHistoryPoster(h);
                                 final histCardId =
                                     'lib_hist_${h.site}_${h.id}_$idx';
-                                return _SwipeToDeleteHistoryTile(
+                                final tile = _SwipeToDeleteHistoryTile(
                                   key: ValueKey('lib_hist_${h.site}_${h.id}'),
                                   entry: h,
                                   posterUrl: resolvedPoster,
                                   sourceCardId: histCardId,
                                   onTap: () => _openSyncedMediaEntry(
+                                    fromLibrary: true,
                                     history: h,
                                     siteKey: h.site,
                                     videoId: h.id,
@@ -12976,6 +13066,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                   ),
                                   onTapWithSource: (posterCtx, radius, cardId) =>
                                       _openSyncedMediaEntry(
+                                    fromLibrary: true,
                                     history: h,
                                     siteKey: h.site,
                                     videoId: h.id,
@@ -12996,6 +13087,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                     }
                                   },
                                 );
+                                return highlight(tile, selection != null && selection.$2.id == h.id &&
+                                    widget.storage.matchesHistorySite(h, selection.$1));
                               },
                             )))),
             ),

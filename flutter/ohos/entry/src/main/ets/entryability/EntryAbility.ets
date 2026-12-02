@@ -16,9 +16,11 @@ export default class EntryAbility extends FlutterAbility {
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
     super.onWindowStageCreate(windowStage);
-    windowStage.getMainWindow().then((mainWin: window.Window) => {
+    windowStage.getMainWindow().then(async (mainWin: window.Window) => {
       try {
         mainWin.setWindowBackgroundColor('#0E1015');
+        await mainWin.setWindowLayoutFullScreen(true);
+        await mainWin.setWindowSystemBarProperties({ statusBarColor: '#00000000' });
       } catch (_err) {
         // Non-fatal on headless/test window stages.
       }

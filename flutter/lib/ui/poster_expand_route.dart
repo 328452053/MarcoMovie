@@ -539,7 +539,7 @@ class PosterExpandRoute<T> extends PageRoute<T> {
           .toDouble();
       return (
         rect: Rect.fromLTWH(clampedLeft, clampedTop, clampedW, clampedH),
-        hasLiveAnchor: true,
+        hasLiveAnchor: !harmony,
       );
     }
     final w = screen.width * 0.28;
@@ -614,6 +614,10 @@ class PosterExpandRoute<T> extends PageRoute<T> {
         );
 
         final target = _resolveLiveTargetRect(screen);
+        if (harmony && !target.hasLiveAnchor &&
+            (isGesture || animation.status == AnimationStatus.reverse)) {
+          return Opacity(opacity: p, child: ColoredBox(color: ambientColor, child: pageChild));
+        }
         final sourceRect = target.rect;
         final effectiveFullBleedHero = isFullBleedHero ||
             (sourceBorderRadius <= 0.5 &&

@@ -1,5 +1,15 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:marco_movie/core/cms_client.dart';
+import 'package:marco_movie/core/storage_service.dart';
+import 'package:marco_movie/main.dart';
+import 'package:marco_movie/ui/onboarding/onboarding_prefs.dart';
+
+import 'test_storage_helper.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marco_movie/core/models.dart';
@@ -173,5 +183,101 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       scroll.dispose();
     }
+  });
+  testWidgets(
+      'phone can select a source at narrow width and keeps its tab indicator when the play action disappears',
+      (tester) async {
+    await profile(26);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final storage = await initTestStorage(initialPrefs: {
+      StorageService.keyShowCuratedDiscovery: false,
+      OnboardingPrefs.doneVersionKey: OnboardingPrefs.currentVersion,
+      OnboardingPrefs.officialChannelNoticeVersionKey:
+          OnboardingPrefs.currentOfficialChannelNoticeVersion,
+    });
+    final config = await storage.saveConfig(jsonEncode({
+      'sites': [
+        {'key': 'a', 'name': '甲站', 'type': 1, 'api': 'https://a.fixture/vod'},
+        {'key': 'b', 'name': '乙站', 'type': 1, 'api': 'https://b.fixture/vod'},
+      ],
+    }));
+    final a = config.sites.first;
+    await storage.upsertWatchHistory(WatchHistoryEntry(
+        site: a.key,
+        sourceId: a.historySourceId,
+        id: '1',
+        title: '甲片',
+        line: '原线',
+        episode: '第05集',
+        position: 4500,
+        duration: 200000));
+    final client = CmsClient(
+        client: MockClient((request) async => http.Response(
+                jsonEncode({
+                  'list': [
+                    {
+                      'vod_id': '1',
+                      'vod_name': request.url.host == 'a.fixture' ? '甲片' : '乙片',
+                      'vod_play_from': '原线',
+                      'vod_play_url': '第05集\$https://media.fixture/x.mp4'
+                    }
+                  ],
+                  'page': 1,
+                  'pagecount': 1,
+                }),
+                200,
+                headers: const {
+                  'content-type': 'application/json; charset=utf-8'
+                })));
+    await tester.pumpWidget(MarcoMovieApp(storage: storage, client: client));
+    for (int i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final play = find.byKey(const ValueKey('ohos-home-play'));
+    expect(find.descendant(of: play, matching: find.text('继续观看 · 第5集')),
+        findsOneWidget);
+    final source = find.byKey(const ValueKey('ohos-home-source')).hitTestable();
+    expect(source, findsOneWidget);
+    await tester.tap(source);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(find.textContaining('切换片源 (可用'), findsOneWidget);
+    final next = find.text('乙站').hitTestable();
+    expect(next, findsOneWidget);
+    await tester.tap(next);
+    for (int i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 150));
+    }
+    expect(
+        find.descendant(of: play, matching: find.text('播放')), findsOneWidget);
+    expect(find.text('乙片'), findsWidgets);
+    expect(find.byKey(const ValueKey('ohos-home-search')).hitTestable(),
+        findsOneWidget);
+
+    final indicator = find.byKey(const ValueKey('ohos-nav-indicator'));
+    final left = tester.getCenter(indicator).dx;
+    final target = find.byKey(const ValueKey('ohos-nav-2'));
+    final right = tester.getCenter(target).dx;
+    await tester.tap(target);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 70));
+    expect(tester.getCenter(indicator).dx,
+        allOf(greaterThan(left), lessThan(right)));
+    await tester.pump(const Duration(milliseconds: 270));
+    expect(tester.getCenter(indicator).dx, closeTo(right, 1));
+    expect(play, findsNothing);
+    await tester.tap(find.byKey(const ValueKey('ohos-nav-0')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 70));
+    expect(tester.getCenter(indicator).dx,
+        allOf(greaterThan(left), lessThan(right)));
+    await tester.pump(const Duration(milliseconds: 270));
+    expect(play.hitTestable(), findsOneWidget);
+    expect(tester.getCenter(indicator).dx, closeTo(left, 1));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 2));
   });
 }

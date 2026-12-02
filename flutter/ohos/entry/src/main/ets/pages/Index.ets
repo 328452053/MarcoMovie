@@ -48,6 +48,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP])
     .backgroundColor('#0E1015')
     .focusable(true)
     .defaultFocus(true)

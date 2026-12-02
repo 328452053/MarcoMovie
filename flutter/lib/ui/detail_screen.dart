@@ -43,6 +43,8 @@ import 'netdisk_sheet.dart';
 import 'player_screen.dart';
 import 'ohos_hero_artwork.dart';
 import 'poster_image.dart';
+import 'poster_expand_route.dart';
+import 'player/ohos_playback_sheet.dart';
 import 'series_scrape_sheet.dart';
 import 'source_verification_dialog.dart';
 import 'windows_appearance.dart';
@@ -59,6 +61,7 @@ part 'windows_detail.dart';
 ///   360 Baike `tvplot`, Bilibili PGC, and Bangumi, with honest non-repetitive display
 class DetailScreen extends StatefulWidget {
   final bool playOnOpen;
+  final VoidCallback? onCloseDetail;
   final ImageProvider? initialPoster;
   final CmsSite site;
   final CmsVideo initialVideo;
@@ -102,6 +105,7 @@ class DetailScreen extends StatefulWidget {
     required this.storage,
     this.initialSources = const [],
     this.playOnOpen = false,
+    this.onCloseDetail,
     this.initialPoster,
     this.debugPlayerBuilder,
     this.debugPlayerWithConfirmationBuilder,
@@ -220,14 +224,24 @@ typedef _LineIdentitySnapshot = ({
 });
 
 class _DetailScreenState extends State<DetailScreen> {
-  Widget _ohosCover(CmsSite site, CmsVideo video) => OhosHeroArtwork.backdrop(
-    site: site,
-    video: video,
-    fallbackImage: site.historySourceId == widget.site.historySourceId &&
-            video.id == widget.initialVideo.id
-        ? widget.initialPoster
-        : null,
-  );
+  final _ohosBackdropKey = GlobalKey();
+
+  bool get _useOhosPhoneSheet => OhosRuntime.isOhos &&
+      !OhosRuntime.isSmartScreenHardware &&
+      (!OhosRuntime.deviceProfile.isTabletOr2In1 || MediaQuery.sizeOf(context).width < 600);
+
+  Widget _ohosCover(CmsSite site, CmsVideo video, {bool forPlayer = false}) {
+    final anchor = _ohosBackdropKey.currentContext;
+    final current = anchor?.widget;
+    final visible = forPlayer && current is OhosHeroArtwork &&
+            current.site.historySourceId == site.historySourceId && current.video.id == video.id
+        ? PosterExpandRoute.paintedCoverOf(anchor)
+        : null;
+    final initial = site.historySourceId == widget.site.historySourceId && video.id == widget.initialVideo.id
+        ? widget.initialPoster : null;
+    return OhosHeroArtwork.backdrop(key: forPlayer ? null : _ohosBackdropKey,
+      site: site, video: video, fallbackImage: visible ?? initial);
+  }
 
   static const double _kPullRefreshArmThreshold = 72.0;
   static const double _kPullRefreshDisarmThreshold = 48.0;
@@ -543,6 +557,7 @@ class _DetailScreenState extends State<DetailScreen> {
         title: video.title,
         poster: video.poster,
         backdrop: video.backdrop,
+        backdropFocus: video.backdropFocus,
         clearLogo: video.clearLogo,
         remarks: video.remarks,
         year: video.year,
@@ -3383,7 +3398,7 @@ class _DetailScreenState extends State<DetailScreen> {
         );
       }
       return PlayerScreen(
-        initialCover: OhosRuntime.isOhos ? _ohosCover(targetSite, targetVideo) : null,
+        initialCover: OhosRuntime.isOhos ? _ohosCover(targetSite, targetVideo, forPlayer: true) : null,
         site: targetSite,
         video: targetVideo,
         initialLineIndex: safeLine,
@@ -3879,7 +3894,7 @@ class _DetailScreenState extends State<DetailScreen> {
     );
   }
 
-  void _showSourcePickerSheet() {
+  void _showSourcePickerSheet({bool managePreferences = false}) async {
     final otherSources = _aggregatedSources
         .where((s) =>
             s.siteIdentityKey !=
@@ -3897,6 +3912,43 @@ class _DetailScreenState extends State<DetailScreen> {
         ? 0
         : _selectedLine.clamp(0, capturedLines.length - 1);
 
+    void selectLine(int index) {
+      final identity = _captureLineIdentity(capturedLines, index,
+        siteKey: capturedSiteKey, videoId: capturedVideoId);
+      final resolved = _matchLineIndexByIdentity(_video.lines, identity);
+      if (resolved == null) {
+        _toast('播放线路已变更或下架，请重新选择');
+        return;
+      }
+      setState(() => _selectLineManually(resolved));
+    }
+    if (_useOhosPhoneSheet && !managePreferences) {
+      final picked = await showOhosPlaybackSheet(context, title: '换源',
+        selectedIndex: () => capturedLines.isEmpty ? -1 : safeLineIdx,
+        choices: [
+          for (final line in capturedLines) OhosPlaybackChoice(line.name,
+              detail: _lineUnavailableReason(line) ?? '$capturedSiteName · ${line.episodes.length} 集',
+              enabled: _lineUnavailableReason(line) == null),
+          for (final ref in otherSources) OhosPlaybackChoice(ref.sourceLabel, detail: '切换站点'),
+        ],
+        footer: Builder(builder: (ctx) => Wrap(children: [
+          TextButton(onPressed: () => Navigator.pop(ctx, -1), child: const Text('搜索其他来源')),
+          if (!_activeSite.isEffectivelyPrivate)
+            TextButton(onPressed: () => Navigator.pop(ctx, -2), child: const Text('线路偏好')),
+        ])),
+      );
+      if (!mounted || picked == null) return;
+      if (picked == -1) {
+        await _searchOtherSources();
+      } else if (picked == -2) {
+        _showSourcePickerSheet(managePreferences: true);
+      } else if (picked < capturedLines.length) {
+        selectLine(picked);
+      } else {
+        _switchToAggregatedSource(otherSources[picked - capturedLines.length]);
+      }
+      return;
+    }
     showIos27LiquidSheet<void>(
       context: context,
       title: otherSources.isNotEmpty
@@ -4066,21 +4118,7 @@ class _DetailScreenState extends State<DetailScreen> {
                         onTap: () {
                           Navigator.of(ctx).pop();
                           if (!mounted) return;
-                          final snapshotLineIdentity = _captureLineIdentity(
-                            capturedLines,
-                            i,
-                            siteKey: capturedSiteKey,
-                            videoId: capturedVideoId,
-                          );
-                          final resolvedIdx = _matchLineIndexByIdentity(
-                            _video.lines,
-                            snapshotLineIdentity,
-                          );
-                          if (resolvedIdx == null) {
-                            _toast('播放线路已变更或下架，请重新选择');
-                            return;
-                          }
-                          setState(() => _selectLineManually(resolvedIdx));
+                          selectLine(i);
                         },
                       ),
                     );
@@ -4197,7 +4235,7 @@ class _DetailScreenState extends State<DetailScreen> {
     ));
   }
 
-  void _showAllEpisodesGridSheet(WatchHistoryEntry? bookmark) {
+  void _showAllEpisodesGridSheet(WatchHistoryEntry? bookmark, {bool findEpisode = false}) async {
     final unifiedSlots = _unifiedEpisodeSlots();
     if (isWindowsDesktopUi &&
         _hasAggregatedMultiOfferDetails &&
@@ -4357,7 +4395,7 @@ class _DetailScreenState extends State<DetailScreen> {
     final ordered =
         _descending ? activeIndices.reversed.toList() : activeIndices;
     final total = ordered.length;
-    final playedEpIdx = _isIosDetail
+    final playedEpIdx = _isIosDetail || _useOhosPhoneSheet
         ? _resolvePlayedEpisodeIndexForLine(
             line,
             safeLineIdx,
@@ -4366,6 +4404,38 @@ class _DetailScreenState extends State<DetailScreen> {
           )
         : null;
     final isMovieVersions = _isMultiVersionMovieLine(line);
+    void playEpisode(CmsEpisode episode) {
+      final target = _resolveEpisodeTargetByIdentity(
+        snapshotLineIdentity: snapshotLineIdentity, snapshotEpisode: episode);
+      if (target == null) {
+        _toast('剧集列表已更新或目标已下架，请重新选择');
+        return;
+      }
+      final (lineIndex, episodeIndex) = target;
+      if (_selectedLine != lineIndex) setState(() => _selectedLine = lineIndex);
+      _openPlayer(lineIndex, episodeIndex);
+    }
+    if (_useOhosPhoneSheet && !findEpisode) {
+      final picked = await showOhosPlaybackSheet(context,
+        title: isMovieVersions ? '选择版本' : '选集',
+        selectedIndex: () => playedEpIdx == null ? -1 : ordered.indexOf(playedEpIdx),
+        choices: [
+          for (final i in ordered) OhosPlaybackChoice(line.episodes[i].name,
+              detail: _episodeUnavailableReason(line.episodes[i]) ?? line.name,
+              enabled: _episodeUnavailableReason(line.episodes[i]) == null),
+        ],
+        footer: total < 12 ? null : Builder(builder: (ctx) => TextButton.icon(
+          onPressed: () => Navigator.pop(ctx, -1),
+          icon: const Icon(Icons.search), label: const Text('查找剧集'))),
+      );
+      if (!mounted || picked == null) return;
+      if (picked == -1) {
+        _showAllEpisodesGridSheet(bookmark, findEpisode: true);
+      } else {
+        playEpisode(line.episodes[ordered[picked]]);
+      }
+      return;
+    }
     String filterQuery = '';
     showIos27LiquidSheet<void>(
       context: context,
@@ -4459,19 +4529,7 @@ class _DetailScreenState extends State<DetailScreen> {
                         }
                         Navigator.of(ctx).pop();
                         if (!mounted) return;
-                        final target = _resolveEpisodeTargetByIdentity(
-                          snapshotLineIdentity: snapshotLineIdentity,
-                          snapshotEpisode: ep,
-                        );
-                        if (target == null) {
-                          _toast('剧集列表已更新或目标已下架，请重新选择');
-                          return;
-                        }
-                        final (resolvedLineIdx, resolvedEpIdx) = target;
-                        if (_selectedLine != resolvedLineIdx) {
-                          setState(() => _selectedLine = resolvedLineIdx);
-                        }
-                        _openPlayer(resolvedLineIdx, resolvedEpIdx);
+                        playEpisode(ep);
                       },
                       child: Builder(
                         builder: (cellCtx) {
@@ -5240,7 +5298,7 @@ class _DetailScreenState extends State<DetailScreen> {
                     children: [
                       _buildFloatingGlassCircleButton(
                         icon: CupertinoIcons.chevron_back,
-                        onTap: () => Navigator.of(context).maybePop(),
+                        onTap: widget.onCloseDetail ?? () => Navigator.of(context).maybePop(),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
@@ -7712,7 +7770,7 @@ class _DetailScreenState extends State<DetailScreen> {
                     children: [
                       _buildFloatingGlassCircleButton(
                         icon: CupertinoIcons.chevron_back,
-                        onTap: () => Navigator.of(context).maybePop(),
+                        onTap: widget.onCloseDetail ?? () => Navigator.of(context).maybePop(),
                       ),
                       const Spacer(),
                       _buildFloatingSourceButton(),
