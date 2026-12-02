@@ -165,7 +165,14 @@ jobs:
           export LIBQUICKJSC_TEST_PATH="$RUNNER_TEMP/marco-quickjs/libquickjs_c_bridge_plugin.so"
           export MARCO_UI_CAPTURE_DIR="$RUNNER_TEMP/harmony-ui"
           export MARCO_UI_CAPTURE_FONT="$(fc-match -f '%{file}' ':lang=zh-cn')"
-          flutter test --no-pub test/harmony_gateway_source_test.dart test/harmony_playback_identity_test.dart test/ohos_brand_gateway_ui_test.dart test/ohos_hero_artwork_test.dart test/harmonyos_screenshots_test.dart test/spider_extensions_test.dart test/detail_loading_test.dart test/emby_test.dart
+          flutter test --no-pub test/harmony_gateway_source_test.dart test/harmony_playback_identity_test.dart \
+            test/ohos_brand_gateway_ui_test.dart test/ohos_hero_artwork_test.dart test/harmonyos_screenshots_test.dart \
+            test/spider_extensions_test.dart test/detail_loading_test.dart test/emby_test.dart
+          flutter test --no-pub test/ohos_material_capability_test.dart test/ohos_mobile_controls_test.dart \
+            test/ohos_player_first_frame_test.dart test/ohos_poster_navigation_test.dart \
+            test/ohos_playback_sheet_test.dart test/ohos_detail_playback_sheet_test.dart \
+            test/ohos_library_panes_test.dart test/ohos_featured_resize_test.dart test/ohos_tv_focus_backdrop_test.dart \
+            test/ohos_immersive_hero_test.dart
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && inputs.target == 'harmonyos'
         with:
@@ -872,6 +879,41 @@ jobs:
           path: |
             flutter/dist/*.ipa
             flutter/dist/*.sha256
+
+  harmony-ui-evidence:
+    name: Record HarmonyOS Flutter interaction and artwork evidence
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'harmonyos'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 6dd83b707cd20b105cca9189bdec30e2a5b51718
+          path: baseline-ui
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.38.9"
+      - uses: ErBWs/setup-ohos@v2
+        with:
+          version: "26.0.0.821"
+          cache: true
+      - name: Prepare both revisions and render identical device profiles
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+          for project in flutter baseline-ui/flutter; do
+            (cd "$project" && python3 prepare_platform.py && flutter pub get)
+          done
+          python3 scripts/record_harmony_ui.py --baseline-worktree baseline-ui \
+            --sdk-fonts "$HOS_SDK_HOME/default/hms/previewer/resources/fonts" \
+            --cjk-font /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MarcoMovie-HarmonyOS-UI-Evidence
+          path: dist/harmony7-ui/
+          if-no-files-found: error
 
   build-harmonyos:
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'harmonyos'

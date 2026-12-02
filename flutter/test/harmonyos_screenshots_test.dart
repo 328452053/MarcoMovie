@@ -54,6 +54,8 @@ Future<void> _loadCaptureFonts(String path) async {
   final data = ByteData.sublistView(await File(path).readAsBytes());
   for (final family in [
     'Roboto',
+    'HarmonyOS Sans',
+    'HarmonyOS Sans SC',
     'Microsoft YaHei UI',
     'CupertinoSystemText',
     'CupertinoSystemDisplay'
@@ -187,6 +189,15 @@ void main() {
       if (device == 'phone') {
         final primary = find.byKey(const ValueKey('ohos-home-play'));
         expect(primary.hitTestable(), findsOneWidget);
+        final changeSource = find.byKey(const ValueKey('ohos-featured-change-source'));
+        expect(changeSource.hitTestable(), findsOneWidget);
+        await tester.tap(changeSource);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.textContaining('切换片源'), findsWidgets);
+        Navigator.of(tester.element(find.textContaining('切换片源').last)).pop();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
         expect(tester.getCenter(primary).dy, greaterThan(size.height * .65));
       }
       final open = find.descendant(of: hero, matching: find.text('详情'));
