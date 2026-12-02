@@ -14,7 +14,7 @@ from urllib.request import Request, urlopen
 from PIL import Image, ImageDraw, ImageOps
 
 PRESS = "https://mango.blender.org/events/"
-COPYRIGHT = "https://download.blender.org/demo/movies/ToS/copyright.txt"
+LICENSE = "https://mango.blender.org/sharing/"
 DEST = Path(sys.argv[1])
 DEST.mkdir(parents=True, exist_ok=True)
 
@@ -73,12 +73,9 @@ def collect():
     archive_url = archives[0]
     print("Official archive", archive_url, flush=True)
     evidence = {"film": "Tears of Steel", "credit": "Blender Foundation | mango.blender.org",
-                "press": PRESS, "copyright": COPYRIGHT, "archive": archive_url, "images": []}
-    try:
-        with fetch(COPYRIGHT) as notice:
-            (DEST / "copyright.txt").write_bytes(notice.read())
-    except OSError as error:
-        print("Copyright text unavailable", error)
+                "press": PRESS, "license": LICENSE, "archive": archive_url, "images": []}
+    originals = DEST / "originals"
+    originals.mkdir(exist_ok=True)
     with tempfile.TemporaryFile() as stream:
         with fetch(archive_url) as response:
             shutil.copyfileobj(response, stream)
@@ -88,6 +85,9 @@ def collect():
             (DEST / "archive-list.txt").write_text("\n".join(archive.namelist()))
             for item in archive.infolist():
                 name = Path(item.filename)
+                if item.filename in {"ToS-premiere-presskit/4k_renders/07_3f.jpg",
+                                     "ToS-premiere-presskit/TOSlogo.svg"}:
+                    (originals / name.name).write_bytes(archive.read(item))
                 if (item.is_dir() or name.name.startswith(".") or "__MACOSX" in name.parts
                         or item.file_size > 250_000_000 or
                         name.suffix.lower() not in {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".tga", ".psd", ".svg"}):

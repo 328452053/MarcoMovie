@@ -23,3 +23,9 @@ jobs:
           path: ${{ runner.temp }}/film-art
           if-no-files-found: error
           retention-days: 5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tears-of-steel-selected-originals
+          path: ${{ runner.temp }}/film-art/originals
+          if-no-files-found: error
+          retention-days: 5
