@@ -235,7 +235,7 @@ def native_motion(video, timestamps, start, end):
     # System VFR can stop emitting frames on a static poster. Count *changing*
     # native frames at native PTS during the actual down-to-shelf transition.
     raw = subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", "-i", str(video),
-                                   "-vf", "scale=64:36:flags=area,format=rgb24", "-fps_mode", "passthrough",
+                                   "-vf", "scale=64:36:flags=area,format=rgb24", "-enc_time_base", "1:60000", "-fps_mode", "passthrough",
                                    "-f", "rawvideo", "-an", "-"])
     stride = 64 * 36 * 3
     if len(raw) // stride != len(timestamps):
@@ -303,6 +303,19 @@ def navigation_segment(video, shots):
     # Give the viewer the first film, then keep the real switch/focus motion up to the shelf.
     start = max(first_match, second_match - 2.0)
     return start, row_match + 1.1, observed
+
+
+def trim_native_video(source, output, start, end, native_pts):
+    # A static native frame can remain on the display for several seconds.
+    # Include the frame already visible at the cut, then retain each ensuing
+    # presentation time exactly relative to that cut.
+    preceding = max((ts for ts in native_pts if ts <= start), default=native_pts[0])
+    filters = (f"trim=start={max(0, preceding-0.00002):.6f}:end={end:.6f},"
+               f"setpts=max(0\\,PTS-{start:.6f}/TB),scale=1920:1080:flags=lanczos")
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(source), "-an", "-vf", filters,
+                    "-fps_mode", "passthrough", "-enc_time_base", "1:60000", "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "18", "-maxrate", "6M", "-bufsize", "10M",
+                    "-movflags", "+faststart", str(output)], check=True)
 
 
 def validate_recording(video, shots):
@@ -399,12 +412,11 @@ def record(out, mode):
                     source_cadence = cadence(stamps, native_vfr=is_system_movie)
                     motion = native_motion(source, native_pts, max(start, end - 4.3), end)
                     source_cadence["nativeMotionFrameTimesNearFirstRow"] = motion
-                    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", str(start),
-                                    "-i", str(source), "-t", str(end - start), "-an",
-                                    "-vf", "scale=1920:1080:flags=lanczos", "-fps_mode", "vfr", "-c:v", "libx264",
-                                    "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "18",
-                                    "-maxrate", "6M", "-bufsize", "10M", "-movflags", "+faststart", str(video)], check=True)
+                    trim_native_video(source, video, start, end, native_pts)
                     proof = validate_recording(video, out)
+                    final_pts = frame_timestamps(video)
+                    proof["encodedFrameCount"] = len(final_pts)
+                    proof["focusedShelfMotionFrameTimes"] = native_motion(video, final_pts, max(0, (end-start)-4.3), end-start)
                     proof.update(source_cadence)
                     proof["sourceTrimSeconds"] = [start, end]
                     break
