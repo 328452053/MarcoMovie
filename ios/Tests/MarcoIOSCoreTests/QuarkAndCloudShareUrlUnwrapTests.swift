@@ -605,7 +605,8 @@ final class QuarkAndCloudShareUrlUnwrapTests: XCTestCase {
             _ = try await resolver.resolvePlayback(
                 rawUrl: "https://pan.quark.cn/s/abc123def456",
                 lineName: "夸克4K",
-                storage: storage
+                storage: storage,
+                rangeProxy: nil
             )
             XCTFail("Expected NetdiskShareResolver to throw netdiskAuthRequired when Quark cookie is missing")
         } catch let err as MarcoError {
