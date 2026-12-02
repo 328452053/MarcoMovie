@@ -536,6 +536,10 @@ final class MarcoLibmpvEngine {
     renderLayer?.isVsyncPaced ?? false
   }
 
+  private static let baseLavfOptions =
+    "seg_max_retry=5,strict=experimental,allowed_extensions=ALL," +
+    "protocol_whitelist=[udp,rtp,tcp,tls,data,file,http,https,crypto]"
+
   private func configurePreInitOptions(_ mpv: OpaquePointer) {
     // Zero-copy VideoToolbox hardware decoding + libmpv OpenGL render API + CoreAudio
     library.setOptionString(mpv, name: "vo", value: "libmpv")
@@ -564,7 +568,7 @@ final class MarcoLibmpvEngine {
     library.setOptionString(mpv, name: "sub-pos", value: "100")
     library.setOptionString(mpv, name: "blend-subtitles", value: "no")
 
-    // Zero-stutter cache, HTTP keep-alive & demuxer resilience (4K remux / HLS / local proxy)
+    // Zero-stutter cache & demuxer resilience (4K remux / encrypted or disguised HLS / local proxy)
     library.setOptionString(mpv, name: "cache", value: "yes")
     library.setOptionString(mpv, name: "cache-pause-initial", value: "no")
     library.setOptionString(mpv, name: "demuxer-max-bytes", value: "128MiB")
@@ -573,15 +577,15 @@ final class MarcoLibmpvEngine {
     library.setOptionString(
       mpv,
       name: "stream-lavf-o",
-      value: "reconnect=1,reconnect_streamed=1,reconnect_delay_max=4,multiple_requests=1"
+      value: "tls_verify=0,reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4"
     )
     library.setOptionString(
       mpv,
       name: "demuxer-lavf-o",
-      value: "protocol_whitelist=[file,http,https,tcp,tls,crypto,data],reconnect=1,reconnect_streamed=1,reconnect_delay_max=4,multiple_requests=1"
+      value: "\(Self.baseLavfOptions),tls_verify=0,reconnect=1,reconnect_delay_max=4"
     )
     library.setOptionString(mpv, name: "tls-verify", value: "no")
-    library.setOptionString(mpv, name: "network-timeout", value: "8")
+    library.setOptionString(mpv, name: "network-timeout", value: "20")
 
     // Desktop player lifecycle defaults
     library.setOptionString(mpv, name: "keep-open", value: "yes")
@@ -685,14 +689,18 @@ final class MarcoLibmpvEngine {
     renderLayer?.notifyPlaybackActivity()
   }
 
-  /// Fast-start demuxer tuning for direct `.m3u8`/`.flv`/`.ts` streams and live channels
-  /// so playback starts decoding immediately while preserving full probe depth for `.mp4`/`.mkv`/Blu-ray.
+  /// Fast-start demuxer tuning for direct `.m3u8`/`.flv`/`.ts` streams, RTSP, and live channels
+  /// while ensuring FFmpeg HLS `allowed_extensions=ALL` and safe probe depth for `.mp4`/`.mkv`/remux.
   private func applyDirectPlaybackTuning(url: String, isLive: Bool) {
+    let lowerUrl = url.lowercased()
+    let isRtsp = lowerUrl.hasPrefix("rtsp://")
+      || lowerUrl.hasPrefix("rtsps://")
+      || lowerUrl.hasPrefix("rtspt://")
     let lowerPath: String
     if let parsed = URL(string: url) {
       lowerPath = parsed.path.lowercased()
     } else {
-      lowerPath = url.split(separator: "?").first.map(String.init)?.lowercased() ?? url.lowercased()
+      lowerPath = url.split(separator: "?").first.map(String.init)?.lowercased() ?? lowerUrl
     }
     let isFastStreamingContainer = lowerPath.hasSuffix(".m3u8")
       || lowerPath.hasSuffix(".flv")
@@ -701,19 +709,61 @@ final class MarcoLibmpvEngine {
     _ = withActiveHandle { mpv in
       library.setPropertyString(mpv, name: "hwdec", value: "videotoolbox")
       library.setPropertyString(mpv, name: "cache-pause-initial", value: "no")
-      if isLive {
+      library.setPropertyString(mpv, name: "tls-verify", value: "no")
+      if isRtsp {
+        library.setPropertyString(mpv, name: "rtsp-transport", value: "tcp")
+        library.setPropertyString(mpv, name: "network-timeout", value: "12")
+        library.setPropertyString(mpv, name: "stream-lavf-o", value: "")
+        library.setPropertyString(mpv, name: "demuxer-lavf-o", value: "rtsp_transport=tcp,stimeout=10000000")
+        library.setPropertyString(mpv, name: "demuxer-readahead-secs", value: "8")
+        library.setPropertyString(mpv, name: "demuxer-lavf-probesize", value: "1048576")
+        library.setPropertyString(mpv, name: "demuxer-lavf-analyzeduration", value: "1.5")
+      } else if isLive {
+        library.setPropertyString(mpv, name: "network-timeout", value: "10")
+        library.setPropertyString(
+          mpv,
+          name: "stream-lavf-o",
+          value: "tls_verify=0,reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2"
+        )
+        library.setPropertyString(
+          mpv,
+          name: "demuxer-lavf-o",
+          value: "\(Self.baseLavfOptions),tls_verify=0,reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2,analyzeduration=1000000,probesize=1000000"
+        )
         library.setPropertyString(mpv, name: "demuxer-readahead-secs", value: "8")
         library.setPropertyString(mpv, name: "demuxer-lavf-probesize", value: "1048576")
         library.setPropertyString(mpv, name: "demuxer-lavf-analyzeduration", value: "1.5")
       } else if isFastStreamingContainer {
+        library.setPropertyString(mpv, name: "network-timeout", value: "20")
+        library.setPropertyString(
+          mpv,
+          name: "stream-lavf-o",
+          value: "tls_verify=0,reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4"
+        )
+        library.setPropertyString(
+          mpv,
+          name: "demuxer-lavf-o",
+          value: "\(Self.baseLavfOptions),tls_verify=0,reconnect=1,reconnect_delay_max=4"
+        )
         library.setPropertyString(mpv, name: "demuxer-readahead-secs", value: "20")
         library.setPropertyString(mpv, name: "demuxer-lavf-probesize", value: "2097152")
         library.setPropertyString(mpv, name: "demuxer-lavf-analyzeduration", value: "2.0")
       } else {
-        // Keep full demuxer analysis for MP4/MKV/remux so embedded PGS/ASS & Atmos tracks are always discovered.
+        // Keep full demuxer analysis for MP4/MKV/remux & extensionless streams so embedded PGS/ASS & Atmos tracks are discovered.
+        library.setPropertyString(mpv, name: "network-timeout", value: "20")
+        library.setPropertyString(
+          mpv,
+          name: "stream-lavf-o",
+          value: "tls_verify=0,reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4"
+        )
+        library.setPropertyString(
+          mpv,
+          name: "demuxer-lavf-o",
+          value: "\(Self.baseLavfOptions),tls_verify=0,reconnect=1,reconnect_delay_max=4"
+        )
         library.setPropertyString(mpv, name: "demuxer-readahead-secs", value: "20")
-        library.setPropertyString(mpv, name: "demuxer-lavf-probesize", value: "0")
-        library.setPropertyString(mpv, name: "demuxer-lavf-analyzeduration", value: "0")
+        library.setPropertyString(mpv, name: "demuxer-lavf-probesize", value: "5000000")
+        library.setPropertyString(mpv, name: "demuxer-lavf-analyzeduration", value: "5.0")
       }
     }
   }
@@ -746,9 +796,11 @@ final class MarcoLibmpvEngine {
       }
     }
 
+    // mpv `http-header-fields` is an OPT_STRINGLIST separated by commas `,`, not colons `:`.
+    // Each item uses `%<utf8-byte-length>%` fixed-length quoting so commas/colons inside header values stay intact.
     let formattedHeaderFields = extraHeaderLines.isEmpty
       ? ""
-      : extraHeaderLines.map { "%\($0.utf8.count)%\($0)" }.joined(separator: ":")
+      : extraHeaderLines.map { "%\($0.utf8.count)%\($0)" }.joined(separator: ",")
 
     _ = withActiveHandle { mpv in
       library.setPropertyString(mpv, name: "user-agent", value: userAgent)
@@ -2008,6 +2060,8 @@ final class MarcoPlayerController: ObservableObject {
   private var currentVideoTitleForDetection: String = ""
   private var hasAttemptedMdkHandoffForCurrentLoad: Bool = false
   private var hasAttemptedMdkFallbackToMpvForCurrentLoad: Bool = false
+  private var hasAttemptedDirectFallbackForCurrentLoad: Bool = false
+  private var hasAttemptedMpvFallbackToMdkForCurrentLoad: Bool = false
   private var userForcedBackendKind: MarcoPlayerBackendKind? = nil
 
   private var currentDisplayInfo = MarcoDisplayRefreshInfo(
@@ -2229,6 +2283,59 @@ final class MarcoPlayerController: ObservableObject {
             self.flashStatusHint("MDK Metal 打开失败，已自动切回 libmpv 播放", durationSeconds: 2.8)
             return
           }
+          if !self.hasFirstFrame,
+             !self.hasAttemptedDirectFallbackForCurrentLoad,
+             let resolution = self.currentResolution,
+             let settings = self.currentSettingsSnapshot,
+             !resolution.isOffline,
+             !resolution.isNetdisk {
+            let directUrl = resolution.directPlayUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            let activeUrl = resolution.playUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !directUrl.isEmpty && directUrl != activeUrl {
+              self.hasAttemptedDirectFallbackForCurrentLoad = true
+              let directAudio = resolution.directAudioFileUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+              let directResolution = Self.copyResolution(
+                resolution,
+                playUrl: directUrl,
+                audioFileUrl: directAudio.isEmpty ? resolution.audioFileUrl : directAudio,
+                headers: resolution.directHeaders,
+                directPlayUrl: "",
+                directHeaders: [:],
+                directAudioFileUrl: "",
+                resumePositionMs: resolution.resumePositionMs
+              )
+              self.currentResolution = directResolution
+              self.loadOnActiveBackend(
+                resolution: directResolution,
+                settings: settings,
+                displayInfo: self.currentDisplayInfo,
+                shaderPaths: self.currentShaderPathsSnapshot
+              )
+              self.flashStatusHint("代理通道异常，已自动切换直连播放", durationSeconds: 2.6)
+              return
+            }
+          }
+          if sourceBackend == .libmpv,
+             !self.hasFirstFrame,
+             !self.hasAttemptedMpvFallbackToMdkForCurrentLoad,
+             self.userForcedBackendKind != .libmpv,
+             self.isMdkMetalAvailable,
+             let resolution = self.currentResolution,
+             let settings = self.currentSettingsSnapshot,
+             self.ensureMdkEngineReady() != nil {
+            self.hasAttemptedMpvFallbackToMdkForCurrentLoad = true
+            self.hasAttemptedMdkFallbackToMpvForCurrentLoad = true
+            self.libmpvEngine?.stop()
+            self.backendKind = .mdkMetal
+            self.loadOnActiveBackend(
+              resolution: resolution,
+              settings: settings,
+              displayInfo: self.currentDisplayInfo,
+              shaderPaths: self.currentShaderPathsSnapshot
+            )
+            self.flashStatusHint("libmpv 打开失败，已自动切换 MDK 引擎重试", durationSeconds: 2.8)
+            return
+          }
           self.isLoading = false
           self.isBuffering = false
           self.isPlaying = false
@@ -2280,6 +2387,8 @@ final class MarcoPlayerController: ObservableObject {
 
     hasAttemptedMdkHandoffForCurrentLoad = false
     hasAttemptedMdkFallbackToMpvForCurrentLoad = false
+    hasAttemptedDirectFallbackForCurrentLoad = false
+    hasAttemptedMpvFallbackToMdkForCurrentLoad = false
 
     let looksDolbyVision = !resolution.isLive && MarcoDolbyVisionDetector.isLikelyDolbyVision(
       url: resolution.playUrl,
@@ -2481,6 +2590,7 @@ final class MarcoPlayerController: ObservableObject {
     userForcedBackendKind = target
     hasAttemptedMdkHandoffForCurrentLoad = true
     hasAttemptedMdkFallbackToMpvForCurrentLoad = false
+    hasAttemptedMpvFallbackToMdkForCurrentLoad = false
 
     let liveSec = max(0.0, playbackClock.interpolatedPosition())
     let resumeMs = (!resolution.isLive && liveSec > 1.5)
@@ -2504,13 +2614,22 @@ final class MarcoPlayerController: ObservableObject {
 
   private static func copyResolution(
     _ source: MarcoPlaybackResolution,
+    playUrl: String? = nil,
+    audioFileUrl: String? = nil,
+    headers: [String: String]? = nil,
+    directPlayUrl: String? = nil,
+    directHeaders: [String: String]? = nil,
+    directAudioFileUrl: String? = nil,
     resumePositionMs: Int
   ) -> MarcoPlaybackResolution {
     MarcoPlaybackResolution(
       sessionId: source.sessionId,
-      playUrl: source.playUrl,
-      audioFileUrl: source.audioFileUrl,
-      headers: source.headers,
+      playUrl: playUrl ?? source.playUrl,
+      audioFileUrl: audioFileUrl ?? source.audioFileUrl,
+      headers: headers ?? source.headers,
+      directPlayUrl: directPlayUrl ?? source.directPlayUrl,
+      directHeaders: directHeaders ?? source.directHeaders,
+      directAudioFileUrl: directAudioFileUrl ?? source.directAudioFileUrl,
       isLive: source.isLive,
       isNetdisk: source.isNetdisk,
       isOffline: source.isOffline,

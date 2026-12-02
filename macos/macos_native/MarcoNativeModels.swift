@@ -1148,6 +1148,9 @@ struct MarcoPlaybackResolution: Codable {
   let playUrl: String
   let audioFileUrl: String
   let headers: [String: String]
+  let directPlayUrl: String
+  let directHeaders: [String: String]
+  let directAudioFileUrl: String
   let isLive: Bool
   let isNetdisk: Bool
   let isOffline: Bool
@@ -1166,6 +1169,9 @@ struct MarcoPlaybackResolution: Codable {
     playUrl: String = "",
     audioFileUrl: String = "",
     headers: [String: String] = [:],
+    directPlayUrl: String = "",
+    directHeaders: [String: String] = [:],
+    directAudioFileUrl: String = "",
     isLive: Bool = false,
     isNetdisk: Bool = false,
     isOffline: Bool = false,
@@ -1183,6 +1189,9 @@ struct MarcoPlaybackResolution: Codable {
     self.playUrl = playUrl
     self.audioFileUrl = audioFileUrl
     self.headers = headers
+    self.directPlayUrl = directPlayUrl
+    self.directHeaders = directHeaders
+    self.directAudioFileUrl = directAudioFileUrl
     self.isLive = isLive
     self.isNetdisk = isNetdisk
     self.isOffline = isOffline
@@ -1203,6 +1212,9 @@ struct MarcoPlaybackResolution: Codable {
     self.playUrl = c.decodeString(.playUrl)
     self.audioFileUrl = c.decodeString(.audioFileUrl)
     self.headers = (try? c.decodeIfPresent([String: String].self, forKey: .headers)) ?? [:]
+    self.directPlayUrl = c.decodeString(.directPlayUrl)
+    self.directHeaders = (try? c.decodeIfPresent([String: String].self, forKey: .directHeaders)) ?? [:]
+    self.directAudioFileUrl = c.decodeString(.directAudioFileUrl)
     self.isLive = c.decodeBool(.isLive)
     self.isNetdisk = c.decodeBool(.isNetdisk)
     self.isOffline = c.decodeBool(.isOffline)

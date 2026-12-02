@@ -3368,5 +3368,37 @@ http://127.0.0.1:18080/dead.m3u8
       )['payload'] as Map<String, dynamic>;
       expect(refreshDone['elapsedMs'], isA<int>());
     });
+
+    test(
+        '[P-11] resolvePlayback returns directPlayUrl and directHeaders when non-netdisk stream uses LocalMediaLease',
+        () async {
+      final bridge = await createBridge();
+      final res = await rpcOk(bridge, 'resolvePlayback', {
+        'sessionId': 'sess_direct_fb_1',
+        'siteKey': 'direct_m3u8',
+        'videoId': 'vid_100',
+        'title': '测试非网盘片源',
+        'lineName': '非凡资源',
+        'episodeIndex': 0,
+        'isLive': false,
+        'episode': {
+          'name': '第01集',
+          'url': 'https://vod-cdn.test/2026/ep01/index.m3u8',
+          'headers': {
+            'Referer': 'https://player.test/',
+            'Origin': 'https://player.test',
+          },
+        },
+      }) as Map<String, dynamic>;
+
+      expect(res['playUrl'], startsWith('http://127.0.0.1:'));
+      expect(res['directPlayUrl'], 'https://vod-cdn.test/2026/ep01/index.m3u8');
+      final directHeaders = Map<String, dynamic>.from(res['directHeaders'] as Map);
+      expect(directHeaders['Referer'], 'https://player.test/');
+      expect(directHeaders['Origin'], 'https://player.test');
+      expect(res['headers'], isEmpty);
+
+      await rpcOk(bridge, 'releasePlaybackLease', {'sessionId': 'sess_direct_fb_1'});
+    });
   });
 }

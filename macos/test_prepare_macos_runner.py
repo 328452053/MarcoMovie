@@ -1049,6 +1049,65 @@ public class VideoOutput: NSObject {
             ):
                 self.assertIn(token, vo_first)
 
+    def test_non_netdisk_playback_resilience_contracts(self):
+        native_dir = prepare_platform.MACOS_NATIVE_DIR
+        engine_swift = (native_dir / "MarcoNativePlayerEngine.swift").read_text(encoding="utf-8")
+        models_swift = (native_dir / "MarcoNativeModels.swift").read_text(encoding="utf-8")
+        mdk_swift = (native_dir / "MarcoMdkBridge.swift").read_text(encoding="utf-8")
+        sniffer_swift = (native_dir / "MarcoWebAuthAndSniffer.swift").read_text(encoding="utf-8")
+        proxy_dart = (prepare_platform.ROOT / "lib" / "core" / "local_media_proxy.dart").read_text(encoding="utf-8")
+        core_dart = (prepare_platform.ROOT / "lib" / "core" / "macos_headless_core.dart").read_text(encoding="utf-8")
+
+        # 1. libmpv demuxer-lavf-o must allow all HLS extensions (AES-128 .key / disguised segments) and avoid multiple_requests=1
+        for token in (
+            "allowed_extensions=ALL",
+            "strict=experimental",
+            "seg_max_retry=5",
+            "protocol_whitelist=[udp,rtp,tcp,tls,data,file,http,https,crypto]",
+            "tls_verify=0",
+            'name: "network-timeout", value: "20"',
+            'extraHeaderLines.map { "%\\($0.utf8.count)%\\($0)" }.joined(separator: ",")',
+            "hasAttemptedDirectFallbackForCurrentLoad",
+            "hasAttemptedMpvFallbackToMdkForCurrentLoad",
+            "代理通道异常，已自动切换直连播放",
+            "libmpv 打开失败，已自动切换 MDK 引擎重试",
+        ):
+            self.assertIn(token, engine_swift)
+        self.assertNotIn("multiple_requests=1", engine_swift)
+        self.assertNotIn('extraHeaderLines.map { "%\\($0.utf8.count)%\\($0)" }.joined(separator: ":")', engine_swift)
+        self.assertNotIn('name: "demuxer-lavf-probesize", value: "0"', engine_swift)
+
+        # 2. MarcoPlaybackResolution & headless core carry direct fallback metadata for non-netdisk local proxy streams
+        for token in ("directPlayUrl", "directHeaders", "directAudioFileUrl"):
+            self.assertIn(token, models_swift)
+            self.assertIn(token, core_dart)
+
+        # 3. MDK Metal sets matching HLS/TLS properties
+        for token in (
+            "avformat.allowed_extensions",
+            "avformat.strict",
+            "avformat.protocol_whitelist",
+            "avio.tls_verify",
+        ):
+            self.assertIn(token, mdk_swift)
+
+        # 4. Headless web sniffer allows muted autoplay, rules/ads/clickScript, and self-signed HTTPS trust
+        for token in (
+            "config.mediaTypesRequiringUserActionForPlayback = []",
+            "NSURLAuthenticationMethodServerTrust",
+            "SniffRuleRawPayload: Sendable",
+            'args["clickScript"]',
+        ):
+            self.assertIn(token, sniffer_swift)
+
+        # 5. LocalMediaLease uses CmsDohResolver DoH and TLS handshake resilience
+        for token in (
+            "CmsDohResolver.shared.connect",
+            "_tlsTolerantClient",
+            "_isTlsHandshakeError",
+        ):
+            self.assertIn(token, proxy_dart)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -986,6 +986,17 @@ final class MarcoMdkEngine: @unchecked Sendable {
         "avio.headers",
         value: headerLines.isEmpty ? "" : (headerLines.joined(separator: "\r\n") + "\r\n")
       )
+      handle.setProperty("avio.tls_verify", value: "0")
+      handle.setProperty("avio.reconnect", value: "1")
+      handle.setProperty("avio.reconnect_streamed", value: "1")
+      handle.setProperty("avio.reconnect_on_network_error", value: "1")
+      handle.setProperty("avio.reconnect_delay_max", value: isLive ? "2" : "4")
+      handle.setProperty("avformat.allowed_extensions", value: "ALL")
+      handle.setProperty("avformat.strict", value: "experimental")
+      handle.setProperty(
+        "avformat.protocol_whitelist",
+        value: "udp,rtp,tcp,tls,data,file,http,https,crypto"
+      )
       handle.setProperty("subtitle", value: "1")
       handle.setProperty("cc", value: "1")
 

@@ -4350,11 +4350,22 @@ class MacosHeadlessCoreBridge {
         ],
       ).map((b) => b.label).toList(growable: false);
 
+      final canDirectFallback = !isOffline &&
+          !isNetdisk &&
+          hasLocalGateway &&
+          rawPlayUrl.isNotEmpty &&
+          rawPlayUrl != effectivePlayUrl;
+
       return <String, dynamic>{
         'sessionId': sessionId,
         'playUrl': effectivePlayUrl,
         'audioFileUrl': audioFileUrl,
         'headers': effectiveHeaders,
+        'directPlayUrl': canDirectFallback ? rawPlayUrl : '',
+        'directHeaders':
+            canDirectFallback ? headers : const <String, String>{},
+        'directAudioFileUrl':
+            canDirectFallback ? resolved.externalAudioUrl.trim() : '',
         'isLive': isLive,
         'isNetdisk': isNetdisk,
         'isOffline': isOffline,
