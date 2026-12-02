@@ -2,6 +2,14 @@ name: Apple TV (tvOS 16.0+) Clean-Checkout Verify & Candidate Build
 
 on:
   workflow_dispatch:
+    inputs:
+      simulator_runner:
+        description: macOS image for Apple TV simulator jobs
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
   push:
     branches:
       - 'feat/appletv-*'
@@ -15,7 +23,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.simulator_runner || 'macos-15-intel' }}
   cancel-in-progress: true
 
 jobs:
@@ -113,7 +121,7 @@ jobs:
 
   verify-appletv-simulator:
     name: Apple TV Simulator (tvOS) Runtime Tests, Cold-Start & Screenshots
-    runs-on: macos-15
+    runs-on: ${{ inputs.simulator_runner || 'macos-15-intel' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -154,7 +162,7 @@ jobs:
 
   discover-showcase:
     name: Full-HD Apple TV Discover screenshots and remote recording
-    runs-on: macos-15
+    runs-on: ${{ inputs.simulator_runner || 'macos-15-intel' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
