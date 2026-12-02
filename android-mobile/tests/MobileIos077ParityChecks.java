@@ -50,8 +50,10 @@ public final class MobileIos077ParityChecks {
                         : new File(System.getProperty("java.io.tmpdir"), "ios077-parity-work");
         if (!workDir.exists()) workDir.mkdirs();
 
+        testExtendedProviderQr();
         testBiliCollectionLogin();
         testMobilePersonalLibraryChanges();
+        testWoggAccountHandoff();
         test1NetdiskAuthConfigCenterAndWebServer(workDir);
         test2PersonalNetdiskLibraryAndAccountIsolation();
         test3EmbyAndAlistConnectors();
@@ -140,6 +142,149 @@ public final class MobileIos077ParityChecks {
         ep.url = "https://pan.quark.cn/s/fixture";
         line.episodes.add(ep);
         check(!BiliPlayback.matches(site, line, ep), "explicit cloud-drive asset takes precedence");
+        passedCount++;
+    }
+
+    private static void testWoggAccountHandoff() throws Exception {
+        Cms.Config config = new Cms.Config();
+        config.origin = "https://fixture.example/sub";
+        Cms.Site site = new Cms.Site();
+        site.key = "Wogg";
+        site.name = "玩偶哥哥｜4K弹幕";
+        site.api = "csp_Wogg";
+        String scope = NetdiskCookieSync.siteScope(config, site);
+        config.sites.add(site);
+        java.util.Set<String> subscribed = Collections.singleton(config.origin);
+        java.util.Set<String> allowed = new java.util.HashSet<>();
+        java.util.Set<String> grants = NetdiskCookieSync.depotGrantRecords(subscribed,
+                Collections.singletonMap(config.origin, config), Collections.emptySet(), false, allowed);
+        check(allowed.equals(Collections.singleton(scope)), "available depot shares its current site");
+        allowed.clear();
+        NetdiskCookieSync.depotGrantRecords(subscribed, Collections.emptyMap(), grants, true, allowed);
+        check(allowed.equals(Collections.singleton(scope)), "same account keeps grant during offline sync");
+        allowed.clear();
+        NetdiskCookieSync.depotGrantRecords(subscribed, Collections.emptyMap(), grants, false, allowed);
+        NetdiskCookieSync.depotGrantRecords(Collections.emptySet(), Collections.emptyMap(), grants, true, allowed);
+        NetdiskCookieSync.depotGrantRecords(subscribed, Collections.singletonMap(config.origin, new Cms.Config()),
+                grants, true, allowed);
+        check(allowed.isEmpty(), "account change, removed depot and removed site discard old grants");
+        String cookie = "__pus=fixture_quark; __puus=fixture_session";
+        Map<String, String> vault = Collections.singletonMap("quark", cookie);
+        Map<String, String> uc = Collections.singletonMap("uc", "__pus=uc_fixture");
+        JSONObject ucOnly = (JSONObject) NetdiskCookieSync.rewriteSiteExtForRuntime(
+                null, "玩偶哥哥", "csp_WoGGGuard", uc, 9981, scope);
+        check(ucOnly.getString("Cloud-drive").contains("/" + scope + "/cloud-drive.json")
+                        && "__pus=uc_fixture".equals(new JSONObject(
+                                NetdiskCookieSync.scopedAccountPayload("cloud-drive.json", uc)).getString("ucCookie")),
+                "UC provides its own scoped account file without a Quark login");
+        check(!PlaybackController.netdiskLoginRequired(new JSONObject().put("url", ""))
+                        && PlaybackController.netdiskLoginRequired(new JSONObject().put("code", 401))
+                        && PlaybackController.netdiskLoginRequired(new JSONObject().put("msg", "请重新扫码授权")),
+                "empty media address and explicit provider authentication challenge are distinct");
+        check(PlaybackController.netdiskSourceFailure(new JSONObject().put("msg", "").put("tip", "分享已取消"), "uc")
+                        .contains("分享已取消")
+                        && !PlaybackController.netdiskSourceFailure(new JSONObject().put("msg", "请求失败 https://private.example/a"), "uc")
+                                .contains("private.example"), "preserve the source reason without exposing a private URL");
+        for (String pointer :
+                Arrays.asList(
+                        "http://127.0.0.1:9978/file/TVBox/quark.txt",
+                        "file://TV/quark_cookie.txt",
+                        "http://localhost:9978/file/TV/quark.txt")) {
+            JSONObject ext =
+                    new JSONObject()
+                            .put("cookie", pointer)
+                            .put("uc_cookie", "file://TV/uc.txt")
+                            .put("site", "https://fixture.example")
+                            .put("danmu", true);
+            site.ext = ext;
+            JSONObject runtime =
+                    (JSONObject)
+                            NetdiskCookieSync.rewriteSiteExtForRuntime(
+                                    ext, site.name, site.api, vault, 9981, scope);
+            java.net.URI link = java.net.URI.create(runtime.getString("cookie"));
+            check(
+                    link.getPort() == 9981
+                            && link.getPath().equals("/file/account/" + scope + "/quark")
+                            && NetdiskCookieSync.hasFileGrant(
+                                    link.getPath(), link.getQuery().substring(6))
+                            && cookie.equals(
+                                    NetdiskCookieSync.scopedAccountPayload("quark", vault)),
+                    "WoGG receives the synchronized Quark cookie through its own declared file slot");
+            check(
+                    !NetdiskCookieSync.hasFileGrant(
+                                    link.getPath() + "other", link.getQuery().substring(6))
+                            && "file://TV/uc.txt".equals(runtime.getString("uc_cookie"))
+                            && runtime.getBoolean("danmu")
+                            && pointer.equals(ext.getString("cookie")),
+                    "only the authorized drive and runtime copy change");
+        }
+        JSONObject guardExt =
+                new JSONObject().put("Cloud-drive", "tvfan/Cloud-drive.txt").put("from", "4k|auto");
+        check(FtyBaiduStream.matches("嘟嘟无限2", "http://127.0.0.1:6678/proxy/play/%E5%98%9F%E5%98%9F%E7%9B%98/a.mkv")
+                        && !FtyBaiduStream.matches("夸父原2", "http://127.0.0.1:6678/proxy/play/嘟嘟盘/a.mkv")
+                        && !FtyBaiduStream.matches("嘟嘟无限2", "http://example.invalid:6678/proxy/play/嘟嘟盘/a.mkv"),
+                "Baidu stream recovery is restricted to the selected local drive");
+        JSONObject oldBaidu = new JSONObject().put("bduss", "fixtureA").put("stoken", "stA")
+                .put("ptoken", "ptA").put("devuid", "deviceA");
+        JSONObject refreshed = FtyBaiduSession.account("BDUSS=fixtureA; STOKEN=stB", oldBaidu);
+        JSONObject switched = FtyBaiduSession.account("bduss=fixtureB; ptoken=a=b", oldBaidu);
+        check("stB".equals(refreshed.getString("stoken"))
+                        && "ptA".equals(refreshed.getString("ptoken"))
+                        && "deviceA".equals(refreshed.getString("devuid"))
+                        && switched.getString("stoken").isEmpty()
+                        && switched.getString("devuid").isEmpty()
+                        && "a=b".equals(switched.getString("ptoken"))
+                        && FtyBaiduSession.account("PTOKEN=only", oldBaidu) == null,
+                "FTY Baidu refresh retains only matching-account session fields");
+        check(
+                FtyQuarkSession.dexLoaderPaths("dalvik.system.DexClassLoader[DexPathList[[dex file \"/data/user/0/app/code_cache/delegate.dex\"],nativeLibraryDirectories=[/system/lib64]]]")
+                        .equals(Collections.singletonList("/data/user/0/app/code_cache/delegate.dex"))
+                && FtyQuarkSession.dexLoaderPaths("InMemoryDexClassLoader[DexPathList[[dex file \"InMemoryDexFile\"],nativeLibraryDirectories=[]]]")
+                        .equals(Collections.singletonList("InMemoryDexFile"))
+                && FtyQuarkSession.dexLoaderPaths("DexPathList[nativeLibraryDirectories=[/system/lib64]]").isEmpty(),
+                "FTY delegate lookup uses the class loader's DEX paths, not its native library paths");
+        JSONObject guard =
+                (JSONObject)
+                        NetdiskCookieSync.rewriteSiteExtForRuntime(
+                                guardExt, site.name, "csp_WoGGGuard", vault, 9981, scope);
+        check(
+                guard.getString("Cloud-drive").contains("/" + scope + "/cloud-drive.json?grant=")
+                        && "4k|auto".equals(guard.getString("from"))
+                        && cookie.equals(
+                                new JSONObject(
+                                                NetdiskCookieSync.scopedAccountPayload(
+                                                        "cloud-drive.json", vault))
+                                        .getString("quarkCookie"))
+                        && NetdiskCookieSync.scopedAccountPayload("quark", Collections.emptyMap())
+                                == null,
+                "FTY Guard reads Cloud-drive JSON, and signed-out sessions supply no credential");
+        JSONObject missingAccountField = new JSONObject().put("from", "4k|auto");
+        JSONObject guardDefault =
+                (JSONObject) NetdiskCookieSync.rewriteSiteExtForRuntime(
+                        missingAccountField, site.name, "csp_WoGGGuard", vault, 9981, scope);
+        check(
+                guard.getString("Cloud-drive").equals(guardDefault.getString("Cloud-drive"))
+                        && "4k|auto".equals(guardDefault.getString("from"))
+                        && !missingAccountField.has("Cloud-drive")
+                        && !((JSONObject) NetdiskCookieSync.rewriteSiteExtForRuntime(
+                                missingAccountField, site.name, "csp_Other", vault, 9981, scope))
+                                .has("Cloud-drive")
+                        && !((JSONObject) NetdiskCookieSync.rewriteSiteExtForRuntime(
+                                missingAccountField, site.name, "csp_WoGGGuard", vault, 9981, ""))
+                                .has("Cloud-drive"),
+                "WoGGGuard without an account field receives only its authorized runtime account endpoint");
+        for (String label : Arrays.asList("夸父原1", "夸父智1", "夸父原2", "夸父智2", "夸父原3")) {
+            check(
+                    "quark"
+                            .equals(
+                                    NetdiskStore.detectLineDriveKey(
+                                            mkLineWithUrl(label, "opaque-id"))),
+                    "WoGG opaque episode resolves to the Quark account on " + label);
+        }
+        site.api = "csp_AiNewWoggGuard";
+        check(
+                NetdiskCookieSync.usesWexPreferences(site),
+                "Wex WoGG uses its private plugin preferences");
         passedCount++;
     }
 
@@ -258,6 +403,159 @@ public final class MobileIos077ParityChecks {
     // -------------------------------------------------------------------------
     // Item 1 (原 2B, 4, 5): Netdisk QR auth, Config Center sync, 4 paths, no storage perm
     // -------------------------------------------------------------------------
+    private static void testExtendedProviderQr() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicInteger step = new AtomicInteger();
+        AtomicReference<String> uuid = new AtomicReference<>();
+        server.createContext(
+                "/",
+                ex -> {
+                    String path = ex.getRequestURI().getPath();
+                    String json;
+                    if (path.endsWith("/token/")) {
+                        json =
+                                "{\"state\":1,\"data\":{\"qrcode\":\"https://115.com/scan/fixture\",\"uid\":\"token115\",\"time\":123,\"sign\":\"signature\"}}";
+                    } else if (path.equals("/get/status/")) {
+                        if (!ex.getRequestURI()
+                                .getQuery()
+                                .equals("uid=token115&time=123&sign=signature")) {
+                            sendJson(ex, 400, "{}");
+                            return;
+                        }
+                        json = step.get() == 99
+                                ? "{\"state\":1,\"code\":0,\"message\":\"\",\"data\":{}}"
+                                : "{\"state\":true,\"data\":{\"status\":" + step.get() + "}}";
+                    } else if (path.endsWith("/login/qrcode/")) {
+                        boolean exchanged =
+                                "POST".equals(ex.getRequestMethod())
+                                        && "account=token115"
+                                                .equals(
+                                                        new String(
+                                                                readAll(ex.getRequestBody()),
+                                                                StandardCharsets.UTF_8));
+                        json =
+                                exchanged
+                                        ? "{\"state\":true,\"data\":{\"cookie\":{\"UID\":\"u\",\"CID\":\"c\",\"SEID\":\"s\"}}}"
+                                        : "{}";
+                    } else if (path.endsWith("/qr-code/generate")) {
+                        uuid.set(ex.getRequestHeaders().getFirst("loginuuid"));
+                        json =
+                                "{\"code\":0,\"data\":{\"uniID\":\"a+b\",\"url\":\"https://yun.123pan.cn/wx-app-login.html\"}}";
+                    } else if (path.endsWith("/qr-code/result")) {
+                        if (!uuid.get().equals(ex.getRequestHeaders().getFirst("loginuuid"))
+                                || !"uniID=a%2Bb".equals(ex.getRequestURI().getRawQuery())) {
+                            sendJson(ex, 400, "{}");
+                            return;
+                        }
+                        json =
+                                step.get() == 3
+                                        ? "{\"code\":200,\"data\":{\"token\":\"fixture-token123\"}}"
+                                        : "{\"code\":0,\"data\":{\"loginStatus\":"
+                                                + step.get()
+                                                + "}}";
+                    } else if (path.endsWith("/qrcode/generate")) {
+                        json =
+                                "{\"code\":0,\"data\":{\"qrcode_key\":\"biliKey\",\"url\":\"https://account.bilibili.com/h5/account-h5/auth/scan-web?key=biliKey\"}}";
+                    } else if (path.endsWith("/qrcode/poll")) {
+                        int state = step.get();
+                        if (state == 0)
+                            ex.getResponseHeaders()
+                                    .add(
+                                            "Set-Cookie",
+                                            "SESSDATA=fixture-session; Path=/; Secure; HttpOnly");
+                        json = "{\"code\":0,\"data\":{\"code\":" + Math.max(0, state) + "}}";
+                    } else {
+                        sendJson(ex, 404, "{}");
+                        return;
+                    }
+                    sendJson(ex, 200, json);
+                });
+        server.start();
+        try {
+            NetdiskAuthService.Endpoints ep = new NetdiskAuthService.Endpoints();
+            ep.biliBase =
+                    ep.pan115Base =
+                            ep.pan123Base = "http://127.0.0.1:" + server.getAddress().getPort();
+            NetdiskAuthService auth = new NetdiskAuthService(ep);
+            NetdiskAuthService.QrSession session = auth.startQrSession("115");
+            check("waiting".equals(auth.pollQrSession(session).state), "115 waits until scanned");
+            step.set(99);
+            check("waiting".equals(auth.pollQrSession(session).state), "115 idle heartbeat keeps the same QR active");
+            step.set(1);
+            check(
+                    "scanned".equals(auth.pollQrSession(session).state),
+                    "115 waits for confirmation");
+            step.set(-2);
+            check(
+                    "expired".equals(auth.pollQrSession(session).state),
+                    "115 cancellation cannot save credentials");
+            step.set(2);
+            check(
+                    auth.pollQrSession(session).credential.contains("SEID=s"),
+                    "115 uses signed poll and final cookie exchange");
+            session = auth.startQrSession("123");
+            check(
+                    uuid.get() != null && session.qrUrl.contains("uniID=a%2Bb"),
+                    "123 binds UUID to the encoded QR session");
+            step.set(2);
+            check(
+                    "expired".equals(auth.pollQrSession(session).state),
+                    "123 rejection ends the session");
+            step.set(3);
+            check(
+                    "fixture-token123".equals(auth.pollQrSession(session).credential),
+                    "123 confirmation supplies the same session's token");
+            session = auth.startQrSession("bili");
+            step.set(86090);
+            check(
+                    "scanned".equals(auth.pollQrSession(session).state),
+                    "Bili scanned is not logged in");
+            step.set(86038);
+            check(
+                    "expired".equals(auth.pollQrSession(session).state),
+                    "Bili expiry cannot save credentials");
+            step.set(-1);
+            check(!auth.pollQrSession(session).isConfirmed(), "Bili requires SESSDATA on success");
+            step.set(0);
+            check(auth.pollQrSession(session).isConfirmed(), "Bili accepts the confirmed account");
+            check(
+                    ExtendedQrLogin.appLinks("bili", session.qrUrl).get(0).startsWith("bilibili://")
+                            && ExtendedQrLogin.appLinks("115", session.qrUrl).isEmpty()
+                            && ExtendedQrLogin.appLinks(
+                                            "bili", "https://account.bilibili.com.evil.invalid/")
+                                    .isEmpty()
+                            && ExtendedQrLogin.appLinks(
+                                            "123", "https://evil.invalid@yun.123pan.cn/login")
+                                    .isEmpty(),
+                    "App handoff binds the current QR to the selected provider");
+            Map<String, String> candidates = new LinkedHashMap<>();
+            candidates.put("pikpak", "legacy-copy");
+            candidates.put("guangya", "legacy-copy");
+            NetdiskCookieSync.discardAmbiguousAccounts(candidates, "");
+            check(
+                    candidates.isEmpty(),
+                    "Legacy duplicated credentials are not assigned to either provider");
+            candidates.put("pikpak", "legacy-copy");
+            candidates.put("guangya", "new-value");
+            NetdiskCookieSync.discardAmbiguousAccounts(
+                    candidates, NetdiskCookieSync.sha256("legacy-copy"));
+            check(
+                    !candidates.containsKey("pikpak") && candidates.containsKey("guangya"),
+                    "User-confirmed distinct accounts survive migration");
+            Cms.Site pikpak = new Cms.Site();
+            pikpak.key = "pikpak";
+            check(
+                    NetdiskCookieSync.matchesExtendedJsAccount(pikpak, "pikpak")
+                            && !NetdiskCookieSync.matchesExtendedJsAccount(pikpak, "guangya")
+                            && !NetdiskCookieSync.matchesExtendedJsAccount(pikpak, "bili"),
+                    "A provider script only receives its own extended login");
+            pass(
+                    "115, 123 and Bili QR sessions, explicit application links and independent account migration");
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static void test1NetdiskAuthConfigCenterAndWebServer(File workDir) throws Exception {
         final AtomicInteger quarkPollStep = new AtomicInteger(0);
         HttpServer mockAuth = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -298,6 +596,18 @@ public final class MobileIos077ParityChecks {
                                     "{\"success\":true,\"data\":{\"member_id\":\"10001\",\"nickname\":\"QuarkUser\"}}");
                             return;
                         }
+                        if (path.endsWith("/account/mobileinfo")) {
+                            String query = ex.getRequestURI().getRawQuery();
+                            boolean scanned = query != null && query.contains("st=st_quark_999");
+                            String cookie = ex.getRequestHeaders().getFirst("Cookie");
+                            if (scanned && cookie != null && cookie.contains("__pus=quark_pus_alpha")
+                                    && query.contains("fr=pc")) {
+                                sendJson(ex, 200, "{\"success\":true,\"data\":{\"serviceTicket\":\"fixture-mobile+ticket/01=\"}}");
+                            } else {
+                                sendJson(ex, 200, "{\"success\":false,\"data\":{}}");
+                            }
+                            return;
+                        }
                         if (path.contains("file/sort")) {
                             ex.getResponseHeaders().add("Set-Cookie", "b-user-id=10001; Path=/");
                             sendJson(ex, 200, "{\"status\":200,\"data\":{\"list\":[]}}");
@@ -329,6 +639,13 @@ public final class MobileIos077ParityChecks {
             NetdiskAuthService.PollResult p2 = auth.pollQrSession(sess);
             check(p2.isConfirmed(), "Second poll confirms Quark login: " + p2.message);
             check(p2.credential.contains("__pus=quark_pus_alpha"), "Quark cookie captured");
+            String mobileTicket = "fixture-mobile+ticket/01=";
+            check(mobileTicket.equals(p2.quarkServiceTicket), "Quark saves the mobile ticket from the same scan after an H5 fallback");
+            String wrapped = NetdiskStore.sha256Hex(p2.credential) + "\n" + mobileTicket;
+            check(mobileTicket.equals(NetdiskStore.boundQuarkServiceTicket(wrapped, p2.credential, p2.credential))
+                            && NetdiskStore.boundQuarkServiceTicket(wrapped, p2.credential, "__pus=other-account").isEmpty()
+                            && NetdiskStore.boundQuarkServiceTicket(wrapped, "__pus=other-account", "__pus=other-account").isEmpty(),
+                    "A mobile ticket cannot survive a sign-out or be paired with another account");
 
             // Ali GBK bizExt decoding with Chinese nickname
             String gbkJson =
@@ -548,7 +865,36 @@ public final class MobileIos077ParityChecks {
                                     "{\"status\":200,\"data\":{\"list\":[{\"fid\":\"dir_movies\",\"file_name\":\"电影\",\"dir\":true,\"size\":0}]},\"metadata\":{\"_total\":55,\"_count\":1}}");
                             return;
                         }
+                        if (path.endsWith("/share/sharepage/token")) {
+                            sendJson(ex, 200, "{\"data\":{\"stoken\":\"renewed\"}}");
+                            return;
+                        }
+                        if (path.endsWith("/share/sharepage/detail")) {
+                            sendJson(ex, 200, query.contains("pdir_fid=folder1") && query.contains("stoken=renewed")
+                                    ? "{\"data\":{\"list\":[{\"fid\":\"other\",\"share_fid_token\":\"wrong\"},{\"fid\":\"placeholder\",\"size\":12345,\"share_fid_token\":\"renewed-file\"}]}}"
+                                    : "{\"data\":{\"list\":[]}}");
+                            return;
+                        }
                         if (path.contains("/1/clouddrive/file/download")) {
+                            if (query.contains("entry=ft")) {
+                                String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                                if (body.contains("\"fids\":[\"placeholder\"]") && body.contains("\"stoken\":\"renewed\"")
+                                        && body.contains("\"fids_token\":[\"renewed-file\"]") && cookie.contains("__pus=uc1")) {
+                                    sendJson(ex, 200, "{\"data\":[{\"fid\":\"placeholder\",\"size\":12345,\"download_url\":\"https://media.fixture.invalid/renewed.mkv\"}]}");
+                                    return;
+                                }
+                                boolean selected = body.contains("\"pwd_id\":\"share-1\"")
+                                        && body.contains("\"stoken\":\"grant-1\"")
+                                        && body.contains("\"fids_token\":[\"file-token\"]")
+                                        && cookie.contains("__pus=uc1");
+                                if (selected && body.contains("\"fids\":[\"placeholder\"]")) {
+                                    sendJson(ex, 200, "{\"code\":0,\"data\":[{\"md5\":\"ffc6341c056de41cf4ab95343d9c22fe\"}]}");
+                                    return;
+                                }
+                                sendJson(ex, selected ? 200 : 403, "{\"code\":0,\"data\":[{\"fid\":\"selected\","
+                                        + "\"size\":12345,\"download_url\":\"http://media.fixture.invalid/example.mkv\"}]}");
+                                return;
+                            }
                             String mediaUrl =
                                     "http://127.0.0.1:"
                                             + mockCloud.getAddress().getPort()
@@ -732,6 +1078,47 @@ public final class MobileIos077ParityChecks {
                     lib.listFolder(NetdiskStore.DRIVE_UC, "dir_movies", 1, "");
             check(ucSub.items.size() == 1, "UC subfolder list");
             check(!lib.resolveFile(ucSub.items.get(0)).playUrl.isEmpty(), "UC resolveFile");
+            JSONObject selected = new JSONObject().put("fid", "selected").put("sId", "share-1")
+                    .put("sToken", "grant-1").put("share_fid_token", "file-token").put("size", 12345);
+            Cms.Line ucAlternate = mkLineWithUrl("优汐智1", selected.toString());
+            Cms.Site shareSite = new Cms.Site();
+            shareSite.api = "csp_WoGGGuard";
+            check("https://drive.uc.cn/s/share-1".equals(PlaybackController.ucSharePage(
+                            shareSite, ucAlternate, ucAlternate.episodes.get(0))),
+                    "Official UC share handoff contains only the share identifier");
+            Cms.Line invalidShare = mkLineWithUrl("优汐智1", "{\"sId\":\"share-1?key=secret\"}");
+            check(PlaybackController.ucSharePage(shareSite, invalidShare, invalidShare.episodes.get(0)).isEmpty(),
+                    "Malformed share identifiers cannot add credentials or change the official destination");
+            check(PlaybackController.matchUcShareFile(ucAlternate, selected) == ucAlternate.episodes.get(0)
+                            && PlaybackController.matchUcShareFile(mkLineWithUrl("夸父原2", selected.toString()), selected) == null
+                            && PlaybackController.matchUcShareFile(ucAlternate, new JSONObject().put("fid", "other").put("sId", "share-1")) == null
+                            && PlaybackController.matchUcShareFile(ucAlternate, new JSONObject().put("fid", "selected").put("sId", "other")) == null,
+                    "UC placeholder fallback matches provider, share and file, even for identically named episodes");
+            String grant = NetdiskStore.getCredential(store, "uc");
+            java.util.concurrent.atomic.AtomicBoolean allowed = new java.util.concurrent.atomic.AtomicBoolean(true);
+            CloudMediaProxy.Lease shareLease = lib.openUcShare(selected, grant, allowed::get);
+            check(shareLease != null && shareLease.isAuthorized(), "UC selected share opens a scoped media lease");
+            check(shareLease.upstreamUrl.equals("https://media.fixture.invalid/example.mkv"),
+                    "UC media returned over HTTP is requested over TLS");
+            allowed.set(false);
+            check(!shareLease.isAuthorized() && lib.openUcShare(selected, grant, allowed::get) == null,
+                    "UC share closes when the source grant is revoked");
+            CloudMediaProxy.shared().releaseLease(shareLease);
+            check(lib.openUcShare(selected.put("fid", "other"), grant, () -> true) == null
+                            && lib.openUcShare(selected.put("fid", "selected").put("size", 222), grant, () -> true) == null,
+                    "UC rejects wrong file or wrong size from download response");
+            boolean placeholder = false;
+            try {
+                lib.openUcShare(selected.put("fid", "placeholder"), grant, () -> true);
+            } catch (PersonalNetdiskLibrary.PersonalCloudException ex) {
+                placeholder = "uc_share_placeholder".equals(ex.code) && !ex.requiresReauth;
+            }
+            check(placeholder, "UC placeholder in a successful response is a media failure independent of login");
+            CloudMediaProxy.Lease renewed = lib.openUcShare(selected.put("size", 12345).put("pdir_fid", "folder1"),
+                    grant, () -> true);
+            check(renewed != null && renewed.upstreamUrl.endsWith("/renewed.mkv"),
+                    "UC retries placeholder with current share and exact file credentials in the selected folder");
+            CloudMediaProxy.shared().releaseLease(renewed);
 
             NetdiskStore.setCredential(
                     store,

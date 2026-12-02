@@ -84,9 +84,12 @@ final class MobileInlinePlayer {
     private final VideoOutput surfaceView;
     private final TextView titleLabel;
     private final LinearLayout loadingCard;
-    private final BrandLogoLoaderView loadingSpinner;
     private final TextView statusLabel;
     private final LinearLayout retryBtn;
+    private final TextView retryLbl;
+    private String ucSharePage = "";
+    private boolean renewedDriveStream;
+    private boolean startPaused;
     private final FrameLayout centerPlayBtn;
     private final FrameLayout playPauseBtn;
     private final MobileIcons.IconView playPauseIcon;
@@ -97,7 +100,7 @@ final class MobileInlinePlayer {
     private final SeekBar seekBar;
 
     private boolean centerPlayShown;
-    private boolean loadingCardShown = true;
+    private boolean loadingCardShown;
     private boolean nextEpShown;
 
     private Cms.Site site;
@@ -308,7 +311,7 @@ final class MobileInlinePlayer {
 
         videoArea.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
-        // Center frosted loading/retry card with vector BrandLogoLoaderView
+        // Show a card only when the user can act on a playback failure.
         loadingCard = activity.vertical();
         loadingCard.setGravity(Gravity.CENTER_HORIZONTAL);
         loadingCard.setPadding(activity.dp(14), activity.dp(9), activity.dp(16), activity.dp(9));
@@ -319,15 +322,7 @@ final class MobileInlinePlayer {
 
         LinearLayout statusRow = activity.row();
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
-        loadingSpinner = new BrandLogoLoaderView(activity);
-        loadingSpinner.setReducedMotion(MobileMotion.isReduced(activity));
-        loadingSpinner.setActive(true);
-        LinearLayout.LayoutParams spinLp =
-                new LinearLayout.LayoutParams(activity.dp(20), activity.dp(20));
-        spinLp.rightMargin = activity.dp(8);
-        statusRow.addView(loadingSpinner, spinLp);
-
-        statusLabel = activity.text("正在解析播放地址…", 12f, 0xFFF3F5F9);
+        statusLabel = activity.text("", 12f, 0xFFF3F5F9);
         statusLabel.setSingleLine(false);
         statusLabel.setMaxLines(2);
         statusLabel.setEllipsize(TextUtils.TruncateAt.END);
@@ -347,7 +342,7 @@ final class MobileInlinePlayer {
                 new LinearLayout.LayoutParams(activity.dp(13), activity.dp(13));
         ricLp.rightMargin = activity.dp(5);
         retryBtn.addView(retryIc, ricLp);
-        TextView retryLbl = activity.text("点击重试", 11.5f, palette.accentOnFill);
+        retryLbl = activity.text("点击重试", 11.5f, palette.accentOnFill);
         retryLbl.setTypeface(null, Typeface.BOLD);
         retryLbl.setIncludeFontPadding(false);
         retryBtn.addView(retryLbl, new LinearLayout.LayoutParams(-2, -2));
@@ -358,6 +353,7 @@ final class MobileInlinePlayer {
         rLp.topMargin = activity.dp(8);
         loadingCard.addView(retryBtn, rLp);
 
+        loadingCard.setVisibility(View.GONE);
         videoArea.addView(loadingCard, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 
         // Center frosted Play button (shown when prepared & paused)
@@ -711,12 +707,38 @@ final class MobileInlinePlayer {
 
     private void retryInlineLoad() {
         if (closed) return;
+        if (!ucSharePage.isEmpty()) {
+            PlaybackController.openUcSharePage(a, ucSharePage);
+            return;
+        }
+        if (resolvedEpisode != null && !streamDrive().isEmpty()) {
+            if (site != null && video != null && activeLine != null && rawEpisode != null) {
+                startEpisode(site, video, activeLine, rawEpisode, tmdbId, isTv, seasonNum, epNum);
+                return;
+            }
+        }
         if (resolvedEpisode != null) {
             startResolvedStream();
         } else if (site != null && video != null && activeLine != null && rawEpisode != null) {
-            showInlineStatus("正在重新解析播放地址…", true);
+            hideInlineStatus();
             a.resolvePlayer(site, video, activeLine, rawEpisode);
         }
+    }
+
+    private boolean isBaiduDriveStream(Cms.Episode ep) {
+        return ep != null && ep.url != null && activeLine != null && site != null
+                && "csp_WoGGGuard".equalsIgnoreCase(site.api)
+                && (FtyBaiduStream.matches(activeLine.name, ep.url)
+                    || ep.url.startsWith("http://127.0.0.1:") && ep.url.contains("do=" + FtyBaiduStream.ACTION + "&"));
+    }
+
+    private String streamDrive() {
+        return activeLine == null ? "" : NetdiskStore.detectDriveKeyFromLineName(activeLine.rawName());
+    }
+
+    void offerUcSharePage(String page) {
+        ucSharePage = page;
+        retryLbl.setText("查看 UC 官方分享");
     }
 
     private void syncPlayPauseVisual(boolean playing) {
@@ -727,29 +749,24 @@ final class MobileInlinePlayer {
         setCenterPlayVisible(showCenter);
     }
 
-    private void showInlineStatus(String message, boolean spinning) {
+    private void showInlineFailure(String message) {
+        ucSharePage = "";
+        retryLbl.setText("点击重试");
         if (statusLabel != null) {
             statusLabel.setText(message);
         }
-        if (loadingSpinner != null) {
-            loadingSpinner.setReducedMotion(MobileMotion.isReduced(a));
-            loadingSpinner.setVisibility(spinning ? View.VISIBLE : View.GONE);
-            loadingSpinner.setActive(spinning);
-        }
         if (retryBtn != null) {
-            retryBtn.setVisibility(spinning ? View.GONE : View.VISIBLE);
+            retryBtn.setVisibility(View.VISIBLE);
         }
         if (loadingCard != null) {
-            loadingCard.setClickable(!spinning);
+            loadingCard.setClickable(true);
         }
         setLoadingCardVisible(true);
         setCenterPlayVisible(false);
     }
 
     private void hideInlineStatus() {
-        if (loadingSpinner != null) {
-            loadingSpinner.setActive(false);
-        }
+        ucSharePage = "";
         if (retryBtn != null) {
             retryBtn.setVisibility(View.GONE);
         }
@@ -887,6 +904,12 @@ final class MobileInlinePlayer {
             boolean isTv,
             int seasonNum,
             int epNum) {
+        startEpisode(s, v, line, ep, tmdbId, isTv, seasonNum, epNum, null, false);
+    }
+
+    void startEpisode(
+            Cms.Site s, Cms.Video v, Cms.Line line, Cms.Episode ep, int tmdbId,
+            boolean isTv, int seasonNum, int epNum, Cms.Episode resolved, boolean paused) {
         // Persist the outgoing episode's latest position before tearing down its player.
         flushHistoryProgress();
         // Cancel any in-flight parse from a previously tapped episode so switches feel instant.
@@ -905,6 +928,8 @@ final class MobileInlinePlayer {
         this.activeLine = line;
         this.rawEpisode = ep;
         this.resolvedEpisode = null;
+        renewedDriveStream = false;
+        startPaused = paused;
         this.tmdbId = tmdbId;
         this.isTv = isTv;
         this.seasonNum = Math.max(1, seasonNum);
@@ -930,7 +955,7 @@ final class MobileInlinePlayer {
         titleLabel.setText(v.title + " · " + cleaned.shortLabel);
         setNextEpVisible(hasNextEpisode());
         updateInlineTimeLabels(0, 0);
-        showInlineStatus("正在解析 " + cleaned.shortLabel + " …", true);
+        hideInlineStatus();
 
         boolean offlineOrLive = s == null || "live".equals(s.key) || "download".equals(s.key);
         if (!offlineOrLive
@@ -950,7 +975,8 @@ final class MobileInlinePlayer {
                     });
         }
 
-        a.resolvePlayer(s, v, line, ep);
+        if (resolved == null) a.resolvePlayer(s, v, line, ep);
+        else playResolved(s, v, resolved);
     }
 
     boolean acceptsResolved(Cms.Site s, Cms.Video v) {
@@ -970,14 +996,14 @@ final class MobileInlinePlayer {
     }
 
     void showAccountWaiting() {
-        if (!closed) showInlineStatus("等待哔哩哔哩账号授权，可点击重试", false);
+        if (!closed) showInlineFailure("等待哔哩哔哩账号授权，可点击重试");
     }
 
     void showResolveFailure(String message) {
         if (closed || statusLabel == null) return;
         String text = message == null || message.trim().isEmpty() ? "解析失败，请切换线路或片源" : message;
         if (!text.startsWith("解析失败")) text = "解析失败：" + text;
-        showInlineStatus(text, false);
+        showInlineFailure(text);
     }
 
     private void startResolvedStream() {
@@ -990,9 +1016,7 @@ final class MobileInlinePlayer {
         final int serial = ++loadSerial;
         final int ticket = a.generation;
         final int engPref = a.prefs.getInt(Prefs.PLAYER_ENGINE, 0);
-        final PlaybackController.EnginePlan planned =
-                PlaybackController.planEngine(engPref, ep.media, MpvPlayer.isAvailable());
-        showInlineStatus("正在缓冲画面（" + planned.engineLabel + "）…", true);
+        hideInlineStatus();
 
         a.worker.execute(
                 () -> {
@@ -1059,10 +1083,6 @@ final class MobileInlinePlayer {
                                                         + actualPlan.engineLabel
                                                         + "): "
                                                         + actualPlan.fallbackReason);
-                                        a.toast(actualPlan.fallbackReason);
-                                        showInlineStatus(
-                                                "已切换至 " + actualPlan.engineLabel + " 内核，正在加载…",
-                                                true);
                                     }
                                     mp.setSurface(renderSurface);
                                     if (surfaceWidth > 0 && surfaceHeight > 0) {
@@ -1084,8 +1104,10 @@ final class MobileInlinePlayer {
                                                     p.seekTo(a.resumeAt);
                                                     a.resumeAt = 0;
                                                 }
-                                                if (allowBackgroundAudio()
-                                                        && !pausedForBackground) {
+                                                boolean play = !startPaused && allowBackgroundAudio()
+                                                        && !pausedForBackground;
+                                                startPaused = false;
+                                                if (play) {
                                                     p.start();
                                                     syncPlayPauseVisual(true);
                                                     a.ui.removeCallbacks(ticker);
@@ -1118,10 +1140,31 @@ final class MobileInlinePlayer {
                                                                 + " extra="
                                                                 + extra
                                                                 + " engine="
-                                                                + actualPlan.engineLabel
-                                                                + " url="
-                                                                + effective,
+                                                                + actualPlan.engineLabel,
                                                         null);
+                                                if (isBaiduDriveStream(ep) && what >= 2000 && what < 3000) {
+                                                    releaseInternalPlayer();
+                                                    showInlineFailure("百度线路未返回可播放的数据，点击重试或切换线路");
+                                                    return true;
+                                                }
+                                                if (!streamDrive().isEmpty() && what >= 2000 && what < 3000) {
+                                                    int position = captureResumePosition();
+                                                    if (position > 0) a.resumeAt = position;
+                                                    releaseInternalPlayer();
+                                                    if (!renewedDriveStream) {
+                                                        renewedDriveStream = true;
+                                                        hideInlineStatus();
+                                                        a.resolvePlayer(site, video, activeLine, rawEpisode);
+                                                    } else if (actualPlan.engine == PlaybackController.ENGINE_MEDIA3
+                                                            && a.mobilePrefs().getBoolean(Prefs.AUTO_SWITCH_KERNEL, true)) {
+                                                        try { ep.media.put("_systemFallback", true); }
+                                                        catch (org.json.JSONException ignored) { }
+                                                        startResolvedStream();
+                                                    } else {
+                                                        showInlineFailure("网盘读取中断，点击重试或切换线路");
+                                                    }
+                                                    return true;
+                                                }
                                                 boolean autoSwitch =
                                                         a.mobilePrefs()
                                                                 .getBoolean(
@@ -1142,7 +1185,6 @@ final class MobileInlinePlayer {
                                                     if (resumePos > 0) {
                                                         a.resumeAt = resumePos;
                                                     }
-                                                    a.toast(reason);
                                                     startResolvedStream();
                                                     return true;
                                                 }
@@ -1202,26 +1244,33 @@ final class MobileInlinePlayer {
                                                     }
                                                 }
                                                 flushHistoryProgress();
-                                                showInlineStatus(
+                                                showInlineFailure(
                                                         autoSwitch
                                                                 ? ("播放失败（"
                                                                         + actualPlan.engineLabel
                                                                         + "），可点右上角外部播放或右下角全屏重试")
                                                                 : ("播放失败（"
                                                                         + actualPlan.engineLabel
-                                                                        + "，已关闭自动切核），请手动切换内核或线路"),
-                                                        false);
+                                                                        + "，已关闭自动切核），请手动切换内核或线路"));
                                                 return true;
                                             });
                                     mp.prepareAsync();
+                                    if (!streamDrive().isEmpty()) {
+                                        boolean baiduReader = isBaiduDriveStream(ep);
+                                        a.ui.postDelayed(() -> {
+                                            if (closed || prepared || serial != loadSerial || player != mp) return;
+                                            releaseInternalPlayer();
+                                            showInlineFailure("网盘线路加载超时，点击重试或切换线路");
+                                        }, baiduReader ? 30_000L : 90_000L);
+                                    }
                                     return mp;
                                 },
-                                e -> showInlineStatus("播放失败：" + a.message(e), false));
+                                e -> showInlineFailure("播放失败：" + a.message(e)));
                     } catch (Throwable e) {
                         a.ui.post(
                                 () -> {
                                     if (closed || serial != loadSerial) return;
-                                    showInlineStatus("播放失败：" + a.message(e), false);
+                                    showInlineFailure("播放失败：" + a.message(e));
                                 });
                     }
                 });
@@ -1397,9 +1446,6 @@ final class MobileInlinePlayer {
         prepared = false;
         activeEnginePlan = null;
         checkpointPolicy.reset();
-        if (loadingSpinner != null) {
-            loadingSpinner.setActive(false);
-        }
         if (player != null) {
             try {
                 player.release();

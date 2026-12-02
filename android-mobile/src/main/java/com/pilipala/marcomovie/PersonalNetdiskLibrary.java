@@ -692,6 +692,13 @@ final class PersonalNetdiskLibrary {
         ucSession.warmed = true;
     }
 
+    String refreshedUcCookie(String granted) throws IOException {
+        if (granted == null || !granted.equals(requireCredential(NetdiskStore.DRIVE_UC))) return "";
+        prepareUcSession(granted);
+        if (!granted.equals(requireCredential(NetdiskStore.DRIVE_UC))) return "";
+        return NetdiskAuthService.formatCookieMap(ucSession.cookies);
+    }
+
     private Map<String, String> ucHeaders() {
         Map<String, String> h = new LinkedHashMap<>();
         h.put("Cookie", NetdiskAuthService.formatCookieMap(ucSession.cookies));
@@ -700,6 +707,111 @@ final class PersonalNetdiskLibrary {
         h.put("Origin", endpoints.ucOrigin);
         h.put("Accept", "application/json");
         return h;
+    }
+
+    /** Resolve the exact file selected by the source using the user's existing UC share access. */
+    CloudMediaProxy.Lease openUcShare(JSONObject item, String granted, CloudMediaProxy.AccessGuard guard)
+            throws IOException, org.json.JSONException {
+        String fid = item.optString("fid"), share = item.optString("sId");
+        String shareToken = item.optString("sToken"), fileToken = item.optString("share_fid_token");
+        if (fid.isEmpty() || share.isEmpty() || !guard.isCurrent() || refreshedUcCookie(granted).isEmpty()) return null;
+        PersonalCloudException originalFailure = null;
+        if (!shareToken.isEmpty() && !fileToken.isEmpty()) {
+            try {
+                return downloadUcShare(fid, share, shareToken, fileToken, item.optLong("size"), guard);
+            } catch (PersonalCloudException failure) {
+                if (!"uc_share_placeholder".equals(failure.code)) throw failure;
+                originalFailure = failure;
+            }
+        }
+        if (!guard.isCurrent()) return null;
+        String base = endpoints.ucApiBase + "/1/clouddrive/share/sharepage/";
+        String query = "?pr=UCBrowser&fr=pc";
+        Map<String, String> headers = ucHeaders();
+        headers.put("Content-Type", "application/json");
+        JSONObject body = new JSONObject().put("pwd_id", share).put("passcode", item.optString("passcode"));
+        JSONObject tokenData = ucShareData(httpRequest("POST", base + "token" + query, headers,
+                body.toString(), ucSession.cookies));
+        String renewed = tokenData == null ? "" : tokenData.optString("stoken");
+        String parent = item.optString("pdir_fid", "0");
+        // Stay in the selected episode's folder. Never substitute a same-named file.
+        for (int page = 1; !renewed.isEmpty() && page <= 3 && guard.isCurrent(); page++) {
+            String url = base + "detail" + query + "&pwd_id=" + urlEncode(share) + "&stoken=" + urlEncode(renewed)
+                    + "&pdir_fid=" + urlEncode(parent.isEmpty() ? "0" : parent) + "&_size=100&_page=" + page;
+            JSONObject folder = ucShareData(httpRequest("GET", url, ucHeaders(), null, ucSession.cookies));
+            JSONArray files = folder == null ? null : folder.optJSONArray("list");
+            if (files == null) break;
+            for (int i = 0; i < files.length(); i++) {
+                JSONObject file = files.optJSONObject(i);
+                if (file == null || !fid.equals(file.optString("fid"))) continue;
+                long expected = item.optLong("size"), actual = file.optLong("size");
+                String nextToken = file.optString("share_fid_token");
+                if (nextToken.isEmpty() || (expected > 0 && actual > 0 && expected != actual)
+                        || (renewed.equals(shareToken) && nextToken.equals(fileToken))) {
+                    if (originalFailure != null) throw originalFailure;
+                    return null;
+                }
+                AppLog.i("CloudPlayback", "UC refreshed selected share file");
+                return downloadUcShare(fid, share, renewed, nextToken, expected, guard);
+            }
+            if (files.length() < 100) break;
+        }
+        if (originalFailure != null) throw originalFailure;
+        return null;
+    }
+
+    private static JSONObject ucShareData(HttpRes response) {
+        JSONObject json = parseJsonSafe(response.body);
+        return response.code == 200 && json != null && json.optInt("status", 200) == 200
+                && json.optInt("code", 0) == 0 ? json.optJSONObject("data") : null;
+    }
+
+    private CloudMediaProxy.Lease downloadUcShare(String fid, String share, String shareToken, String fileToken,
+            long expected, CloudMediaProxy.AccessGuard guard) throws IOException, org.json.JSONException {
+        JSONObject body = new JSONObject().put("fids", new JSONArray().put(fid))
+                .put("pwd_id", share).put("stoken", shareToken)
+                .put("fids_token", new JSONArray().put(fileToken));
+        Map<String, String> headers = ucHeaders();
+        headers.put("Content-Type", "application/json");
+        if (!guard.isCurrent()) return null;
+        HttpRes response = httpRequest("POST", endpoints.ucApiBase
+                + "/1/clouddrive/file/download?entry=ft&fr=pc&pr=UCBrowser",
+                headers, body.toString(), ucSession.cookies);
+        JSONObject result = parseJsonSafe(response.body);
+        int code = result == null ? -1 : result.optInt("code", 0);
+        AppLog.i("CloudPlayback", "UC share response HTTP " + response.code + " code " + code);
+        if (response.code != 200 || code != 0 || result == null || result.optInt("status", 200) != 200)
+            return rejectUcShare("provider status");
+        JSONArray rows = result.optJSONArray("data");
+        JSONObject row = rows == null || rows.length() != 1 ? null : rows.optJSONObject(0);
+        if (row == null) return rejectUcShare("no unique file");
+        if ("ffc6341c056de41cf4ab95343d9c22fe".equalsIgnoreCase(row.optString("md5")))
+            throw new PersonalCloudException("uc_share_placeholder",
+                    "UC 网盘为此线路返回了占位文件，未提供所选视频。", false);
+        String returnedFid = row.isNull("fid") ? "" : row.optString("fid");
+        if (!returnedFid.isEmpty() && !fid.equals(returnedFid)) return rejectUcShare("different file");
+        long actual = row.optLong("size");
+        if (actual > 0 && expected > 0 && actual != expected) return rejectUcShare("different size");
+        if (returnedFid.isEmpty() && !(actual > 0 && actual == expected)) return rejectUcShare("unidentified file");
+        String address = row.optString("download_url");
+        java.net.URI uri = java.net.URI.create(address);
+        if (uri.getHost() == null || uri.getUserInfo() != null || (uri.getPort() != -1 && uri.getPort() != 443))
+            return rejectUcShare("invalid media address");
+        if ("http".equalsIgnoreCase(uri.getScheme())) {
+            address = "https" + address.substring(address.indexOf(':'));
+        } else if (!"https".equalsIgnoreCase(uri.getScheme())) {
+            return rejectUcShare("unsupported media scheme");
+        }
+        if (!guard.isCurrent()) return null;
+        Map<String, String> media = ucHeaders();
+        String host = uri.getHost().toLowerCase(Locale.ROOT);
+        if (!host.endsWith(".uc.cn")) media.remove("Cookie");
+        return CloudMediaProxy.shared().createLease(address, media, guard);
+    }
+
+    private static CloudMediaProxy.Lease rejectUcShare(String reason) {
+        AppLog.i("CloudPlayback", "UC share rejected: " + reason);
+        return null;
     }
 
     private void checkUcAuthError(int httpCode, JSONObject json) throws PersonalCloudException {

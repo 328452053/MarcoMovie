@@ -124,6 +124,8 @@ final class PluginDialogStyler {
         if (raw.contains("移动") || raw.contains("139")) return "139";
         if (raw.contains("123")) return "123";
         if (raw.contains("迅雷")) return "thunder";
+        if (raw.contains("光鸭") || upper.contains("GUANGYA")) return "guangya";
+        if (upper.contains("PIKPAK")) return "pikpak";
         return null;
     }
 
@@ -1676,6 +1678,7 @@ final class PluginDialogStyler {
                                                         - iv.getDrawable().getIntrinsicHeight())
                                         <= 36);
         if (likelyQr) {
+            DriveAppHandoff.bindPluginQr(a, iv);
             boolean tv = a.isTvDevice();
             int maxQr = resolveMaxQrSizePx(winH, a.dp(tv ? 132 : 148), a.dp(tv ? 168 : 196), tv);
             if (lp != null) {

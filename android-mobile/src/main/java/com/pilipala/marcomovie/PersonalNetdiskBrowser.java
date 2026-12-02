@@ -122,14 +122,22 @@ final class PersonalNetdiskBrowser {
 
     static void showQrLoginSheet(
             final MainActivity a, final String driveKey, final Runnable onSuccess) {
+        showQrLoginSheet(a, driveKey, false, onSuccess);
+    }
+
+    static void showQrLoginSheet(
+            final MainActivity a, final String driveKey, boolean shareWithSources,
+            final Runnable onSuccess) {
         if (a == null || a.isFinishing()) return;
-        final String provider = NetdiskStore.normalizeDriveKey(driveKey);
+        final boolean extended = ExtendedQrLogin.supports(driveKey);
+        final boolean syncAfterLogin = (extended || shareWithSources) && !a.privateMode;
+        final String provider = extended ? driveKey : NetdiskStore.normalizeDriveKey(driveKey);
         if (provider.isEmpty()) return;
+        final String name = NetdiskCookieSync.displayNameForDrive(provider);
 
         final MobileTheme.Palette p = MobileTheme.of(a);
         final NetdiskAuthService authService = new NetdiskAuthService();
         final AtomicBoolean closed = new AtomicBoolean(false);
-        final AtomicBoolean polling = new AtomicBoolean(false);
         final AtomicBoolean resumedRetry = new AtomicBoolean(false);
         final AtomicInteger attemptSeq = new AtomicInteger(0);
         final AtomicReference<NetdiskAuthService.QrSession> sessionRef = new AtomicReference<>();
@@ -138,11 +146,7 @@ final class PersonalNetdiskBrowser {
         content.setGravity(Gravity.CENTER_HORIZONTAL);
         content.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(8));
 
-        final TextView statusTv =
-                a.text(
-                        "正在生成 " + NetdiskStore.displayName(provider) + " 登录二维码…",
-                        13.5f,
-                        p.textSecondary);
+        final TextView statusTv = a.text("正在生成 " + name + " 登录二维码…", 13.5f, p.textSecondary);
         statusTv.setGravity(Gravity.CENTER);
         content.addView(statusTv, new LinearLayout.LayoutParams(-1, -2));
         a.gap(content, 12);
@@ -155,7 +159,10 @@ final class PersonalNetdiskBrowser {
         a.gap(content, 12);
 
         TextView tipTv =
-                a.text("扫码一次后将自动保存至「我的云盘」并同步给已识别订阅配置中心；切回应用后将自动继续检测登录状态。", 12f, p.textSecondary);
+                a.text(syncAfterLogin
+                                ? "扫码后将保存账号，并将凭据同步给已导入的订阅源。返回本应用后会继续检测登录状态。"
+                                : "扫码后将保存账号。返回本应用后会继续检测登录状态。",
+                        12f, p.textSecondary);
         tipTv.setGravity(Gravity.CENTER);
         tipTv.setLineSpacing(a.dp(2), 1f);
         content.addView(tipTv, new LinearLayout.LayoutParams(-1, -2));
@@ -191,30 +198,45 @@ final class PersonalNetdiskBrowser {
                         final NetdiskAuthService.QrSession sess = sessionRef.get();
                         final int seq = attemptSeq.get();
                         if (sess == null) return;
-                        if (!polling.compareAndSet(false, true)) return;
+                        if (!sess.polling.compareAndSet(false, true)) return;
                         a.worker.execute(
                                 () -> {
                                     NetdiskAuthService.PollResult res =
                                             authService.pollQrSession(sess);
-                                    polling.set(false);
+                                    sess.polling.set(false);
                                     if (closed.get()
                                             || a.isFinishing()
                                             || seq != attemptSeq.get()) {
                                         return;
                                     }
                                     if (res.isConfirmed()) {
-                                        NetdiskStore.setCredential(
-                                                a, provider, res.credential, res.ownerId);
                                         a.ui.post(
                                                 () -> {
-                                                    if (closed.getAndSet(true)) return;
-                                                    activeQrResumeHook = null;
+                                                    if (a.isFinishing()
+                                                            || closed.get()
+                                                            || seq != attemptSeq.get()) return;
+                                                    boolean saved = extended
+                                                            ? syncAfterLogin && NetdiskCookieSync.saveDirectExtendedCredential(
+                                                                    a, provider, res.credential,
+                                                                    report -> AccountPanel.accountSyncFinished(a, name, report, onSuccess))
+                                                            : NetdiskStore.setQrCredential(a, provider, res);
+                                                    if (!saved) {
+                                                        statusTv.setText("授权结果未能保存，请刷新二维码重试");
+                                                        return;
+                                                    }
+                                                    closed.set(true);
                                                     if (handleBox[0] != null)
                                                         handleBox[0].dismiss();
                                                     a.toast(
-                                                            NetdiskStore.displayName(provider)
-                                                                    + "登录成功，可在云盘中心同步至片源");
-                                                    if (onSuccess != null) onSuccess.run();
+                                                            syncAfterLogin
+                                                                    ? name + "登录成功，正在同步至片源"
+                                                                    : name + "登录成功，可在云盘中心同步至片源");
+                                                    if (!extended && syncAfterLogin) {
+                                                        NetdiskCookieSync.syncAllSourcesAsync(a, true,
+                                                                report -> AccountPanel.accountSyncFinished(a, name, report, onSuccess));
+                                                    } else if (!extended && onSuccess != null) {
+                                                        onSuccess.run();
+                                                    }
                                                 });
                                         return;
                                     }
@@ -223,6 +245,9 @@ final class PersonalNetdiskBrowser {
                                                 if (closed.get() || seq != attemptSeq.get()) return;
                                                 if (NetdiskAuthService.STATE_EXPIRED.equals(
                                                         res.state)) {
+                                                    sessionRef.compareAndSet(sess, null);
+                                                    qrImg.setImageDrawable(null);
+                                                    openAppBtn.setEnabled(false);
                                                     statusTv.setText(res.message);
                                                     return;
                                                 }
@@ -240,7 +265,8 @@ final class PersonalNetdiskBrowser {
         final Runnable triggerImmediateResumePoll =
                 () -> {
                     if (closed.get() || a.isFinishing() || sessionRef.get() == null) return;
-                    if (polling.get()) {
+                    NetdiskAuthService.QrSession current = sessionRef.get();
+                    if (current != null && current.polling.get()) {
                         resumedRetry.set(true);
                         if (NetdiskStore.DRIVE_BAIDU.equals(provider)) {
                             authService.abortBaiduLongPoll();
@@ -257,6 +283,9 @@ final class PersonalNetdiskBrowser {
                 () -> {
                     final int seq = attemptSeq.incrementAndGet();
                     sessionRef.set(null);
+                    a.ui.removeCallbacks(pollTask[0]);
+                    qrImg.setImageDrawable(null);
+                    openAppBtn.setEnabled(false);
                     resumedRetry.set(false);
                     statusTv.setText("正在获取最新二维码…");
                     a.worker.execute(
@@ -265,15 +294,15 @@ final class PersonalNetdiskBrowser {
                                     NetdiskAuthService.QrSession sess =
                                             authService.startQrSession(provider);
                                     Bitmap bmp = renderLocalQr(sess.qrUrl, qrSize);
+                                    if (bmp == null) throw new java.io.IOException("无法生成二维码图像");
                                     a.ui.post(
                                             () -> {
                                                 if (closed.get() || seq != attemptSeq.get()) return;
                                                 sessionRef.set(sess);
-                                                if (bmp != null) qrImg.setImageBitmap(bmp);
+                                                openAppBtn.setEnabled(true);
+                                                qrImg.setImageBitmap(bmp);
                                                 statusTv.setText(
-                                                        "请使用"
-                                                                + NetdiskStore.displayName(provider)
-                                                                + " App 扫码或点击下方按钮跳转授权");
+                                                        "请使用" + name + " App 扫码或点击下方按钮跳转授权");
                                                 a.ui.removeCallbacks(pollTask[0]);
                                                 a.ui.postDelayed(pollTask[0], 1500L);
                                             });
@@ -291,6 +320,10 @@ final class PersonalNetdiskBrowser {
                 v -> {
                     NetdiskAuthService.QrSession sess = sessionRef.get();
                     if (sess == null) return;
+                    if (extended) {
+                        DriveAppHandoff.open(a, provider, sess.qrUrl);
+                        return;
+                    }
                     boolean opened = false;
                     for (String deepLink :
                             NetdiskAuthService.buildSameDeviceDeepLinks(provider, sess.qrUrl)) {
@@ -322,7 +355,7 @@ final class PersonalNetdiskBrowser {
         handleBox[0] =
                 MobileBottomSheet.showCustom(
                         a,
-                        NetdiskStore.displayName(provider) + " · 扫码登录",
+                        name + " · 扫码登录",
                         content,
                         () -> {
                             closed.set(true);
