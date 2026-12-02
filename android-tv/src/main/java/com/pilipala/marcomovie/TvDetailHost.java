@@ -3,13 +3,16 @@ package com.pilipala.marcomovie;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 
-/** TV-only bridge to detail loading, curated source resolution, favorites, and bookmark playback. */
+/**
+ * TV-only bridge to detail loading, curated source resolution, favorites, and bookmark playback.
+ */
 final class TvDetailHost {
     static final int CURATED_MAX_SOURCES = 4;
     static final int CURATED_MAX_CONCURRENCY = 1;
@@ -40,12 +43,9 @@ final class TvDetailHost {
         if (video == null || video.lines == null || video.lines.isEmpty()) {
             return new int[] {0, 0};
         }
-        for (int i = 0; i < video.lines.size(); i++) {
-            Cms.Line cand = video.lines.get(i);
-            if (cand != null && cand.name != null && cand.name.equals(preferred)) {
-                line = i;
-                break;
-            }
+        int matchedPref = SourcePreferences.matchPreferredLineIndex(video.lines, preferred);
+        if (matchedPref >= 0) {
+            line = matchedPref;
         }
         if (bookmark != null) {
             for (int i = 0; i < video.lines.size(); i++) {
@@ -619,8 +619,14 @@ final class TvDetailHost {
                                         if (resolved.title != null
                                                 && !resolved.title.trim().isEmpty()) {
                                             ui.setSourceSwitchAction(
-                                                    "🔍 换其他源",
-                                                    () -> a.openSearch(resolved.title.trim()));
+                                                    "⇄ 自动匹配其他源",
+                                                    () ->
+                                                            openCurated(
+                                                                    a,
+                                                                    MainActivity
+                                                                            .toCuratedDetailVideo(
+                                                                                    resolved),
+                                                                    false));
                                         }
                                     });
                             return;
@@ -633,10 +639,21 @@ final class TvDetailHost {
                                     a, fallbackBm, site.key, "原片源暂无可播放线路", true);
                             return;
                         }
+                        if (resolved.title != null
+                                && !resolved.title.trim().isEmpty()
+                                && hasOtherSearchableSources(a, site != null ? site.key : "")) {
+                            openCurated(a, MainActivity.toCuratedDetailVideo(resolved), false);
+                            return;
+                        }
                         ui.setLoadingStatus("该来源没有返回可播放线路");
                         if (resolved.title != null && !resolved.title.trim().isEmpty()) {
                             ui.setSourceSwitchAction(
-                                    "🔍 换其他源", () -> a.openSearch(resolved.title.trim()));
+                                    "⇄ 自动匹配其他源",
+                                    () ->
+                                            openCurated(
+                                                    a,
+                                                    MainActivity.toCuratedDetailVideo(resolved),
+                                                    false));
                         }
                     } else {
                         ui.setLoadingStatus("");
@@ -695,8 +712,14 @@ final class TvDetailHost {
                                                     : "";
                                     if (!fallbackTitle.isEmpty()) {
                                         ui.setSourceSwitchAction(
-                                                "🔍 全站搜其他源", () -> a.openSearch(fallbackTitle));
-                                        ui.switchSourceBtn.requestFocus();
+                                                "⇄ 自动匹配其他源",
+                                                () ->
+                                                        openCurated(
+                                                                a,
+                                                                MainActivity.toCuratedDetailVideo(
+                                                                        initialVideo),
+                                                                false));
+                                        ui.favorite.requestFocus();
                                     }
                                 });
                         return;
@@ -713,8 +736,14 @@ final class TvDetailHost {
                     String fallbackTitle =
                             initialVideo.title != null ? initialVideo.title.trim() : "";
                     if (!fallbackTitle.isEmpty()) {
-                        ui.setSourceSwitchAction("🔍 全站搜其他源", () -> a.openSearch(fallbackTitle));
-                        ui.switchSourceBtn.requestFocus();
+                        ui.setSourceSwitchAction(
+                                "⇄ 自动匹配其他源",
+                                () ->
+                                        openCurated(
+                                                a,
+                                                MainActivity.toCuratedDetailVideo(initialVideo),
+                                                false));
+                        ui.favorite.requestFocus();
                     }
                 };
 
@@ -863,29 +892,29 @@ final class TvDetailHost {
     /**
      * Opens a source-independent curated Home recommendation: shows the detail page immediately
      * using metadata + official HD landscape poster while resolving playable lines exclusively from
-     * the user's already-added sources.
+     * the user's already-added sources. Never jumps into {@link GlobalSearchScreen}.
      */
     static void openCurated(MainActivity a, Cms.Video curated) {
+        openCurated(a, curated, true);
+    }
+
+    static void openCurated(MainActivity a, Cms.Video curated, boolean pushHistory) {
         if (a == null
                 || curated == null
                 || curated.title == null
                 || curated.title.trim().isEmpty()) {
             return;
         }
-        List<Cms.Site> sources = collectUserSearchableSites(a);
-        if (sources.isEmpty()) {
-            new AppDialog.Builder(a)
-                    .setTitle("请先添加片源")
-                    .setMessage(
-                            "首页热门推荐仅展示近期热剧与热门电影信息，不内置播放资源。\n\n添加您自己的片源后，点击《"
-                                    + curated.title.trim()
-                                    + "》即可自动从已添加片源中匹配播放。")
-                    .setPositiveButton("添加片源", (d, w) -> a.importDialog())
-                    .setNegativeButton("取消", null)
-                    .show();
-            return;
+        a.open(new MainActivity.Screen(() -> showCurated(a, curated)), pushHistory);
+    }
+
+    private static boolean hasOtherSearchableSources(MainActivity a, String excludeSiteKey) {
+        for (Cms.Site s : collectUserSearchableSites(a)) {
+            if (s != null && !Objects.equals(s.key, excludeSiteKey)) {
+                return true;
+            }
         }
-        a.open(new MainActivity.Screen(() -> showCurated(a, curated)), true);
+        return false;
     }
 
     private static boolean isHeavyRuntimeSite(Cms.Site site) {
@@ -960,8 +989,10 @@ final class TvDetailHost {
                 sources,
                 (x, y) ->
                         Boolean.compare(
-                                !Objects.equals(x.key, selected),
-                                !Objects.equals(y.key, selected)));
+                                !(SourcePreferences.isPreferred(a, x)
+                                        || Objects.equals(x.key, selected)),
+                                !(SourcePreferences.isPreferred(a, y)
+                                        || Objects.equals(y.key, selected))));
         return sources;
     }
 
@@ -980,8 +1011,12 @@ final class TvDetailHost {
 
         final List<Cms.Site> allSources = collectUserSearchableSites(a);
         final String selectedKey = a.prefs.getString(Prefs.SELECTED_SITE, "");
+        final String primaryKey =
+                !allSources.isEmpty() && SourcePreferences.isPreferred(a, allSources.get(0))
+                        ? allSources.get(0).key
+                        : selectedKey;
         final List<Cms.Site> targetSources =
-                selectCuratedSearchSources(allSources, selectedKey, CURATED_MAX_SOURCES);
+                selectCuratedSearchSources(allSources, primaryKey, CURATED_MAX_SOURCES);
 
         final Cms.Site[] activeSite = {TvCuratedHome.curatedSite()};
         final Cms.Video[] activeVideo = {curated};
@@ -1002,8 +1037,28 @@ final class TvDetailHost {
                 targetSources.size() > 1
                         ? new ArrayList<>(targetSources.subList(1, targetSources.size()))
                         : Collections.emptyList();
+        final List<Cms.Site> extendedSources = new ArrayList<>();
+        for (Cms.Site candidate : allSources) {
+            if (candidate == null
+                    || candidate.key == null
+                    || SearchCoordinator.isSiteWedged(candidate.key)) {
+                continue;
+            }
+            boolean alreadyIncluded = false;
+            for (Cms.Site pickedSite : targetSources) {
+                if (Objects.equals(pickedSite.key, candidate.key)) {
+                    alreadyIncluded = true;
+                    break;
+                }
+            }
+            if (!alreadyIncluded) {
+                extendedSources.add(candidate);
+            }
+        }
         final boolean[] fallbackStarted = {false};
+        final boolean[] extendedStarted = {false};
         final Runnable[] startFallbackSearchRef = new Runnable[1];
+        final Runnable[] startExtendedSearchRef = new Runnable[1];
 
         final TvV17DetailScreen[] holder = new TvV17DetailScreen[1];
         final Runnable[] openSourcePickerRef = new Runnable[1];
@@ -1136,19 +1191,18 @@ final class TvDetailHost {
                             });
                 });
         ui.setLoadingStatus(
-                primarySource != null ? ("正在从「" + primarySource.name + "」匹配资源…") : "正在匹配片源…");
+                primarySource != null ? ("正在从「" + primarySource.name + "」匹配资源…") : "尚未配置可用片源");
         ui.setSourceSwitchAction(
-                "🔍 全站搜索",
+                "⇄ 换源",
                 () -> {
-                    closeCoordinator.run();
-                    a.openSearch(query);
+                    if (openSourcePickerRef[0] != null) openSourcePickerRef[0].run();
                 });
 
         a.root.removeView(a.scroll);
         a.root.addView(ui.view, new FrameLayout.LayoutParams(-1, -1));
         a.scroll = ui.scroll;
         a.body = ui.content;
-        screen.focus = "detail-switch-source";
+        screen.focus = "detail-favorite";
         a.restore(screen);
 
         final MainActivity.Done<MatchedSource> loadMatched =
@@ -1165,8 +1219,6 @@ final class TvDetailHost {
                                     mergeListingFallback(loaded, picked.listing);
                                     mergeListingFallback(loaded, curated);
                                     if (!hasPlayableLines(loaded)) {
-                                        // Find next matched source safely without mutating during
-                                        // loop
                                         MatchedSource nextAlt = null;
                                         for (MatchedSource alt : matches) {
                                             if (alt != picked
@@ -1187,7 +1239,12 @@ final class TvDetailHost {
                                                 startFallbackSearchRef[0].run();
                                                 return;
                                             }
-                                            ui.setLoadingStatus("已匹配片源暂无可播放线路，可点击「全站搜索」查找更多来源");
+                                            if (!extendedStarted[0]
+                                                    && startExtendedSearchRef[0] != null) {
+                                                startExtendedSearchRef[0].run();
+                                                return;
+                                            }
+                                            ui.setLoadingStatus("已添加的片源中暂未找到《" + query + "》的可播放线路");
                                         }
                                         return;
                                     }
@@ -1223,18 +1280,17 @@ final class TvDetailHost {
                                             fileCap,
                                             histCap);
                                     ui.setLoadingStatus("");
-                                    if (matches.size() > 1 && openSourcePickerRef[0] != null) {
-                                        ui.setSourceSwitchAction(
-                                                "⇄ 切换来源 (" + matches.size() + ")",
-                                                openSourcePickerRef[0]);
-                                    } else {
-                                        ui.setSourceSwitchAction(
-                                                "🔍 更多来源",
-                                                () -> {
-                                                    closeCoordinator.run();
-                                                    a.openSearch(query);
-                                                });
-                                    }
+                                    String switchLabel =
+                                            matches.size() > 1
+                                                    ? ("⇄ 切换来源 (" + matches.size() + ")")
+                                                    : ("⇄ 换源 · " + picked.site.name);
+                                    ui.setSourceSwitchAction(
+                                            switchLabel,
+                                            () -> {
+                                                if (openSourcePickerRef[0] != null) {
+                                                    openSourcePickerRef[0].run();
+                                                }
+                                            });
                                     bindSeasonPopupDiscovery(a, picked.site, loaded, ui);
                                     screen.focus = "detail-play";
                                     ui.play.requestFocus();
@@ -1264,10 +1320,30 @@ final class TvDetailHost {
         openSourcePickerRef[0] =
                 () -> {
                     closeCoordinator.run();
-                    if (!valid.get() || matches.isEmpty()) {
-                        a.openSearch(query);
+                    if (!valid.get()) return;
+                    if (allSources.isEmpty()) {
+                        new AppDialog.Builder(a)
+                                .setTitle("尚未配置可用片源")
+                                .setMessage("请先在设置中导入订阅或启用片源，即可直接在详情页匹配并播放《" + query + "》。")
+                                .setPositiveButton(
+                                        "前往片源设置",
+                                        (d, w) ->
+                                                a.open(new MainActivity.Screen(a::settings), true))
+                                .setNegativeButton("取消", null)
+                                .show();
                         return;
                     }
+                    if (matches.isEmpty()) {
+                        if (!extendedStarted[0]
+                                && !extendedSources.isEmpty()
+                                && startExtendedSearchRef[0] != null) {
+                            startExtendedSearchRef[0].run();
+                        } else {
+                            openCurated(a, curated, false);
+                        }
+                        return;
+                    }
+                    final boolean canScanMore = !extendedSources.isEmpty() && !extendedStarted[0];
                     String[] labels = new String[matches.size() + 1];
                     for (int i = 0; i < matches.size(); i++) {
                         MatchedSource m = matches.get(i);
@@ -1279,7 +1355,7 @@ final class TvDetailHost {
                                         : "";
                         labels[i] = m.site.name + activeMark + remark;
                     }
-                    labels[matches.size()] = "🔍 前往全站搜索查看更多来源";
+                    labels[matches.size()] = canScanMore ? "⇄ 从其余片源继续扫描" : "↻ 重新匹配全部片源";
                     new AppDialog.Builder(a)
                             .setTitle("选择已添加片源")
                             .setItems(
@@ -1288,8 +1364,12 @@ final class TvDetailHost {
                                         if (which >= 0 && which < matches.size()) {
                                             pendingPick[0] = matches.get(which);
                                             triggerLoadMatched[0].run();
+                                        } else if (canScanMore
+                                                && startExtendedSearchRef[0] != null) {
+                                            detailBound[0] = false;
+                                            startExtendedSearchRef[0].run();
                                         } else {
-                                            a.openSearch(query);
+                                            openCurated(a, curated, false);
                                         }
                                     })
                             .setNegativeButton("取消", null)
@@ -1297,10 +1377,10 @@ final class TvDetailHost {
                 };
 
         if (primarySource == null) {
-            ui.play.setText("暂未匹配片源");
-            ui.setLoadingStatus("当前可用片源繁忙，可点击「全站搜索」手动查找");
-            ui.setSourceSwitchAction("🔍 全站搜索", () -> a.openSearch(query));
-            ui.switchSourceBtn.requestFocus();
+            ui.play.setText("暂无片源");
+            ui.setLoadingStatus("尚未配置可用片源，可在设置中导入订阅源");
+            ui.setSourceSwitchAction(
+                    "⚙ 片源设置", () -> a.open(new MainActivity.Screen(a::settings), true));
             return;
         }
         ui.view.addOnAttachStateChangeListener(
@@ -1314,19 +1394,124 @@ final class TvDetailHost {
                     }
                 });
 
+        startExtendedSearchRef[0] =
+                () -> {
+                    if (!valid.get() || extendedStarted[0]) return;
+                    extendedStarted[0] = true;
+                    if (extendedSources.isEmpty()) {
+                        if (!detailBound[0]) {
+                            ui.play.setText("暂未匹配片源");
+                            ui.setLoadingStatus("已添加的片源中暂未找到《" + query + "》");
+                            ui.setSourceSwitchAction(
+                                    "↻ 重新匹配", () -> openCurated(a, curated, false));
+                        }
+                        return;
+                    }
+                    final int[] extDone = {0};
+                    ui.setLoadingStatus("正在从其余 " + extendedSources.size() + " 个片源继续匹配…");
+                    SearchCoordinator.configureThreads(a.prefs.getInt(Prefs.SEARCH_THREADS, 6));
+                    final SearchCoordinator extCoordinator =
+                            new SearchCoordinator(
+                                    (site, q) -> {
+                                        SourceEngine eng =
+                                                SourceController.engine(a, site, context);
+                                        return Cms.listing(eng.search(q, 1)).videos;
+                                    },
+                                    (site, videos, outcome) ->
+                                            a.ui.post(
+                                                    () -> {
+                                                        if (!valid.get()) return;
+                                                        extDone[0]++;
+                                                        if (videos != null && !videos.isEmpty()) {
+                                                            Cms.Video bestCand = null;
+                                                            int bestScore = 39;
+                                                            for (Cms.Video cand : videos) {
+                                                                int sc =
+                                                                        TvCuratedHome
+                                                                                .scoreSourceMatch(
+                                                                                        curated,
+                                                                                        cand);
+                                                                if (sc > bestScore) {
+                                                                    bestScore = sc;
+                                                                    bestCand = cand;
+                                                                }
+                                                            }
+                                                            if (bestCand != null) {
+                                                                matches.add(
+                                                                        new MatchedSource(
+                                                                                site, bestCand,
+                                                                                bestScore));
+                                                                Collections.sort(
+                                                                        matches,
+                                                                        (x, y) ->
+                                                                                Integer.compare(
+                                                                                        y.score,
+                                                                                        x.score));
+                                                                if (!detailBound[0]
+                                                                        && !detailLoading[0]) {
+                                                                    pendingPick[0] = matches.get(0);
+                                                                    triggerLoadMatched[0].run();
+                                                                    return;
+                                                                }
+                                                            }
+                                                        }
+                                                        if (!detailBound[0]
+                                                                && !detailLoading[0]
+                                                                && extDone[0]
+                                                                        >= extendedSources.size()) {
+                                                            if (!matches.isEmpty()) {
+                                                                pendingPick[0] = matches.get(0);
+                                                                triggerLoadMatched[0].run();
+                                                            } else {
+                                                                ui.play.setText("暂未匹配片源");
+                                                                ui.setLoadingStatus(
+                                                                        "已添加的片源中暂未找到《"
+                                                                                + query
+                                                                                + "》");
+                                                                ui.setSourceSwitchAction(
+                                                                        "↻ 重新匹配",
+                                                                        () ->
+                                                                                openCurated(
+                                                                                        a, curated,
+                                                                                        false));
+                                                            }
+                                                        }
+                                                    }),
+                                    4500,
+                                    10500,
+                                    8,
+                                    CURATED_MAX_CONCURRENCY);
+                    coordinatorRef[0] = extCoordinator;
+                    extCoordinator.start(extendedSources, query);
+                };
+
         startFallbackSearchRef[0] =
                 () -> {
                     if (!valid.get() || detailBound[0] || fallbackStarted[0]) return;
                     fallbackStarted[0] = true;
                     if (fallbackSources.isEmpty()) {
+                        if (!extendedSources.isEmpty() && startExtendedSearchRef[0] != null) {
+                            startExtendedSearchRef[0].run();
+                            return;
+                        }
                         ui.play.setText("暂未匹配片源");
-                        ui.setLoadingStatus("已添加的片源中暂未找到《" + query + "》，可点击「全站搜索」手动查找");
-                        ui.setSourceSwitchAction("🔍 全站搜索", () -> a.openSearch(query));
-                        ui.switchSourceBtn.requestFocus();
+                        ui.setLoadingStatus("已添加的片源中暂未找到《" + query + "》");
+                        ui.setSourceSwitchAction("↻ 重新匹配", () -> openCurated(a, curated, false));
                         return;
                     }
                     ui.setLoadingStatus("正在从其余 " + fallbackSources.size() + " 个常用片源依次匹配…");
                     SearchCoordinator.configureThreads(a.prefs.getInt(Prefs.SEARCH_THREADS, 6));
+                    boolean allLightFallback = !fallbackSources.isEmpty();
+                    for (Cms.Site fs : fallbackSources) {
+                        if (!isLightweightSite(fs)) {
+                            allLightFallback = false;
+                            break;
+                        }
+                    }
+                    int fallbackConcurrency =
+                            allLightFallback
+                                    ? Math.min(3, fallbackSources.size())
+                                    : CURATED_MAX_CONCURRENCY;
                     final SearchCoordinator coordinator =
                             new SearchCoordinator(
                                     (site, q) -> {
@@ -1379,23 +1564,29 @@ final class TvDetailHost {
                                                             if (!matches.isEmpty()) {
                                                                 pendingPick[0] = matches.get(0);
                                                                 triggerLoadMatched[0].run();
+                                                            } else if (!extendedSources.isEmpty()
+                                                                    && startExtendedSearchRef[0]
+                                                                            != null) {
+                                                                startExtendedSearchRef[0].run();
                                                             } else {
                                                                 ui.play.setText("暂未匹配片源");
                                                                 ui.setLoadingStatus(
                                                                         "已添加的片源中暂未找到《"
                                                                                 + query
-                                                                                + "》，可点击「全站搜索」手动查找");
+                                                                                + "》");
                                                                 ui.setSourceSwitchAction(
-                                                                        "🔍 全站搜索",
-                                                                        () -> a.openSearch(query));
-                                                                ui.switchSourceBtn.requestFocus();
+                                                                        "↻ 重新匹配",
+                                                                        () ->
+                                                                                openCurated(
+                                                                                        a, curated,
+                                                                                        false));
                                                             }
                                                         }
                                                     }),
-                                    6000,
-                                    14000,
+                                    4500,
+                                    10500,
                                     8,
-                                    CURATED_MAX_CONCURRENCY);
+                                    fallbackConcurrency);
                     coordinatorRef[0] = coordinator;
                     coordinator.start(fallbackSources, query);
                 };

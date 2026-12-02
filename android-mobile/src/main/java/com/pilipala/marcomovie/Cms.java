@@ -257,6 +257,7 @@ public final class Cms {
         public boolean searchable = true;
         public Object ext;
         public boolean extTooLarge;
+        public transient Config ownerConfig;
 
         public String siteId() {
             return originalKey != null && !originalKey.isEmpty() ? originalKey : key;

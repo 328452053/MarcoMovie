@@ -27,12 +27,62 @@ import android.widget.TextView;
  * </ul>
  */
 final class SourcePickerLayout {
+    interface MoreAnchorAction {
+        void onMore(View anchorView);
+    }
+
     static final float QUICK_SWITCH_MIN_CARD_DP = 152f;
     static final float FULL_PICKER_MIN_CARD_DP = 156f;
     static final float DEFAULT_GAP_DP = 10f;
     static final float LARGE_FONT_SINGLE_COL_THRESHOLD = 1.35f;
 
     private SourcePickerLayout() {}
+
+    /**
+     * Pure-JVM anchored popover bubble placement calculator. Keeps the bubble inside the safe area
+     * while preferring right-alignment with the trigger button and downward expansion, flipping
+     * upward when near the bottom of the screen.
+     *
+     * @return {@code {leftPx, topPx, pivotXPx, pivotYPx}}
+     */
+    static int[] computeAnchoredBubblePosition(
+            int winW,
+            int winH,
+            int safeLeft,
+            int safeTop,
+            int safeRight,
+            int safeBottom,
+            int anchorX,
+            int anchorY,
+            int anchorW,
+            int anchorH,
+            int bubbleW,
+            int bubbleH,
+            int marginPx) {
+        int safeW = Math.max(1, winW);
+        int safeH = Math.max(1, winH);
+        int m = Math.max(0, marginPx);
+        int minX = Math.max(0, safeLeft) + m;
+        int maxX = Math.max(minX, safeW - Math.max(0, safeRight) - m - bubbleW);
+        int desiredLeft = anchorX + anchorW - bubbleW;
+        int leftPx = Math.max(minX, Math.min(maxX, desiredLeft));
+
+        int minY = Math.max(0, safeTop) + m;
+        int maxY = Math.max(minY, safeH - Math.max(0, safeBottom) - m - bubbleH);
+        int gap = Math.max(4, m / 2);
+        int belowY = anchorY + anchorH + gap;
+        int aboveY = anchorY - bubbleH - gap;
+        int spaceBelow = (safeH - Math.max(0, safeBottom) - m) - (anchorY + anchorH + gap);
+        int spaceAbove = anchorY - gap - minY;
+        boolean openAbove = belowY > maxY && spaceAbove >= spaceBelow;
+        int rawTop = openAbove ? aboveY : belowY;
+        int topPx = Math.max(minY, Math.min(maxY, rawTop));
+
+        int anchorCenterX = anchorX + anchorW / 2;
+        int pivotX = Math.max(12, Math.min(Math.max(12, bubbleW - 12), anchorCenterX - leftPx));
+        int pivotY = openAbove ? Math.max(0, bubbleH) : 0;
+        return new int[] {leftPx, topPx, pivotX, pivotY};
+    }
 
     /**
      * Pure-JVM column calculation using actual panel width and system font scale.
@@ -133,6 +183,26 @@ final class SourcePickerLayout {
             final Runnable onSelect,
             final Runnable onTogglePreferred,
             final Runnable onManage) {
+        return buildMobileSourceCard(
+                a,
+                site,
+                isCurrent,
+                isPreferred,
+                isAvailable,
+                onSelect,
+                onTogglePreferred,
+                onManage == null ? null : (MoreAnchorAction) anchorView -> onManage.run());
+    }
+
+    static LinearLayout buildMobileSourceCard(
+            final MainActivity a,
+            final Cms.Site site,
+            final boolean isCurrent,
+            final boolean isPreferred,
+            final boolean isAvailable,
+            final Runnable onSelect,
+            final Runnable onTogglePreferred,
+            final MoreAnchorAction onMoreAnchor) {
         final MobileTheme.Palette p = MobileTheme.of(a);
         LinearLayout card = a.vertical();
         card.setTag("source-card:" + (site != null ? site.key : ""));
@@ -189,8 +259,10 @@ final class SourcePickerLayout {
             headerRow.addView(starBtn, new LinearLayout.LayoutParams(a.dp(32), a.dp(32)));
         }
 
-        if (onManage != null) {
+        final View[] moreBtnRef = new View[1];
+        if (onMoreAnchor != null) {
             FrameLayout moreBtn = new FrameLayout(a);
+            moreBtnRef[0] = moreBtn;
             moreBtn.setTag("source-card-more:" + (site != null ? site.key : ""));
             moreBtn.setContentDescription("管理该片源");
             moreBtn.setMinimumWidth(a.dp(32));
@@ -200,7 +272,7 @@ final class SourcePickerLayout {
             moreBtn.addView(
                     moreIcon, new FrameLayout.LayoutParams(a.dp(15), a.dp(15), Gravity.CENTER));
             MobileMotion.bindPress(moreBtn, 0.88f);
-            moreBtn.setOnClickListener(v -> onManage.run());
+            moreBtn.setOnClickListener(v -> onMoreAnchor.onMore(v));
             headerRow.addView(moreBtn, new LinearLayout.LayoutParams(a.dp(32), a.dp(32)));
         }
 
@@ -223,8 +295,8 @@ final class SourcePickerLayout {
                 });
         card.setOnLongClickListener(
                 v -> {
-                    if (onManage != null) {
-                        onManage.run();
+                    if (onMoreAnchor != null) {
+                        onMoreAnchor.onMore(moreBtnRef[0] != null ? moreBtnRef[0] : v);
                         return true;
                     }
                     return false;

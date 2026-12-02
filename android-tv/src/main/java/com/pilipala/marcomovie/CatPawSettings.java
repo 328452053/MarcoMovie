@@ -44,7 +44,7 @@ final class CatPawSettings {
                         a.ui.post(
                                 () -> {
                                     if (a.isFinishing() || a.isDestroyed()) return;
-                                    Dialog dialog = new Dialog(a);
+                                    Dialog dialog = new TvRemoteDialog(a);
                                     if (dialog.getWindow() != null) {
                                         dialog.getWindow().getDecorView().setTag("app-dialog");
                                     }

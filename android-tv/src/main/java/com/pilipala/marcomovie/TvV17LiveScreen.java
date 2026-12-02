@@ -19,11 +19,8 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -48,7 +45,7 @@ final class TvV17LiveScreen {
     // Pinned split-view UI slots
     private TextView headerStatusBadge;
     private TextView searchPillLabel;
-    private TextView sourcePillLabel;
+    private LinearLayout sourceRail;
     private LinearLayout groupRail;
     private TvScrollView channelScroll;
     private LinearLayout channelPane;
@@ -95,6 +92,7 @@ final class TvV17LiveScreen {
 
         String lastUrl = a.prefs != null ? a.prefs.getString(Prefs.LIVE_LAST_SOURCE_URL, "") : "";
         activeSourceIdx = LivePreferences.resolveInitialSourceIndex(sources, lastUrl);
+        buildSourceRail(shell);
         buildSplitBody(shell);
         loadActiveSource(false);
     }
@@ -123,13 +121,6 @@ final class TvV17LiveScreen {
         header.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
 
         if (!sources.isEmpty()) {
-            if (sources.size() > 1) {
-                LinearLayout srcBtn =
-                        headerActionPill(
-                                "切换源 ▾", "v17-live-switch-source", this::showSourcePickerDialog);
-                sourcePillLabel = (TextView) srcBtn.getChildAt(0);
-                addHeaderPill(header, srcBtn);
-            }
             LinearLayout searchBtn =
                     headerActionPill("搜索频道", "v17-live-search", this::onSearchActionClicked);
             searchPillLabel = (TextView) searchBtn.getChildAt(0);
@@ -150,8 +141,7 @@ final class TvV17LiveScreen {
                         "v17-live-import",
                         () -> SourceController.showLiveImportDialog(a)));
 
-        String clockText = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
-        TextView clock = a.text(clockText, 15.5f, 0xb8ebebf5);
+        TextView clock = TvPageSurface.clock(a);
         clock.setTypeface(null, Typeface.BOLD);
         LinearLayout.LayoutParams clkLp = new LinearLayout.LayoutParams(-2, -2);
         clkLp.leftMargin = a.dp(14);
@@ -175,7 +165,7 @@ final class TvV17LiveScreen {
         pill.setClickable(true);
         UiCompat.setDefaultFocusHighlightEnabled(pill, false);
         pill.setPadding(a.dp(14), 0, a.dp(14), 0);
-        pill.setBackground(TvV17Surface.rounded(0x24ffffff, a.dp(999), 0x2cffffff, a.dp(1)));
+        pill.setBackground(TvPageSurface.controls(a, 999, false));
 
         TextView tv = a.text(label, 12.5f, 0xebffffff);
         tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
@@ -188,12 +178,6 @@ final class TvV17LiveScreen {
         pill.setOnFocusChangeListener(
                 (v, focused) -> {
                     FocusMotion.unclipAncestors(pill);
-                    pill.setBackground(
-                            TvV17Surface.rounded(
-                                    focused ? 0xf8ffffff : 0x24ffffff,
-                                    a.dp(999),
-                                    focused ? 0xffffffff : 0x2cffffff,
-                                    a.dp(1)));
                     tv.setTextColor(focused ? 0xff0b0e14 : 0xebffffff);
                     UiCompat.setElevation(pill, focused ? a.dp(8) : 0);
                     pill.animate()
@@ -210,7 +194,7 @@ final class TvV17LiveScreen {
         LinearLayout card = a.vertical();
         card.setGravity(Gravity.CENTER_HORIZONTAL);
         card.setPadding(a.dp(40), a.dp(36), a.dp(40), a.dp(34));
-        card.setBackground(glassSurface(0x66141925, 22, 0x2cffffff));
+        card.setBackground(TvPageSurface.panel(a));
         UiCompat.setElevation(card, a.dp(12));
 
         BroadcastGlyph emblem = new BroadcastGlyph(a, 0xff7cb8ff);
@@ -293,7 +277,7 @@ final class TvV17LiveScreen {
         LinearLayout card = a.vertical();
         card.setTag("v17-live-inspector");
         card.setPadding(a.dp(20), a.dp(20), a.dp(20), a.dp(18));
-        card.setBackground(glassSurface(0x6b141925, 20, 0x2cffffff));
+        card.setBackground(TvPageSurface.panel(a));
         UiCompat.setElevation(card, a.dp(10));
 
         LinearLayout topRow = a.row();
@@ -403,10 +387,12 @@ final class TvV17LiveScreen {
         activeSourceIdx = Math.max(0, Math.min(activeSourceIdx, sources.size() - 1));
         final LiveCatalog.Source source = sources.get(activeSourceIdx);
         if (a.prefs != null && source.url != null) {
-            a.prefs.edit().putString(Prefs.LIVE_LAST_SOURCE_URL, source.url).apply();
+            a.prefs.edit().putString(Prefs.LIVE_LAST_SOURCE_URL, source.selectionKey()).apply();
         }
-        if (sourcePillLabel != null) {
-            sourcePillLabel.setText(truncateLabel(source.name, 10) + " ▾");
+        final int serial = ++loadSerial;
+        for (int i = 0; i < sourceRail.getChildCount(); i++) {
+            View chip = sourceRail.getChildAt(i);
+            chip.setSelected(source.owner.contentEquals(chip.getContentDescription()));
         }
         headerStatusBadge.setText(
                 forceRefresh ? "正在刷新 " + source.name + "…" : "正在加载 " + source.name + "…");
@@ -430,7 +416,6 @@ final class TvV17LiveScreen {
         loadingMsg.setPadding(a.dp(12), a.dp(24), a.dp(12), a.dp(12));
         channelPane.addView(loadingMsg);
 
-        final int serial = ++loadSerial;
         final int ticket = a.generation;
         a.submitPage(
                 () -> {
@@ -1103,25 +1088,52 @@ final class TvV17LiveScreen {
                 .show();
     }
 
-    private void showSourcePickerDialog() {
-        if (sources.size() <= 1) return;
-        String[] names = new String[sources.size()];
+    private void buildSourceRail(LinearLayout shell) {
+        android.widget.HorizontalScrollView strip = new android.widget.HorizontalScrollView(a);
+        strip.setHorizontalScrollBarEnabled(false);
+        strip.setFocusable(false);
+        strip.setTag("v17-live-source-rail");
+        sourceRail = a.row();
+        sourceRail.setGravity(Gravity.CENTER_VERTICAL);
+        strip.addView(sourceRail);
+        java.util.LinkedHashMap<String,List<Integer>> owners = new java.util.LinkedHashMap<>();
         for (int i = 0; i < sources.size(); i++) {
-            names[i] = (i == activeSourceIdx ? "✓  " : "     ") + sources.get(i).name;
+            String owner = sources.get(i).owner;
+            List<Integer> ids = owners.get(owner);
+            if (ids == null) { ids = new ArrayList<>(); owners.put(owner, ids); }
+            ids.add(i);
         }
-        new AppDialog.Builder(a)
-                .setTitle("切换直播源")
-                .setItems(
-                        names,
-                        (d, which) -> {
-                            if (which != activeSourceIdx) {
-                                activeSourceIdx = which;
-                                searchQuery = "";
-                                loadActiveSource(false);
-                            }
-                        })
-                .setNegativeButton("取消", null)
-                .show();
+        for (java.util.Map.Entry<String,List<Integer>> entry : owners.entrySet()) {
+            final List<Integer> ids = entry.getValue();
+            final String name = entry.getKey();
+            LinearLayout pill = headerActionPill(truncateLabel(name, 14) +
+                    (ids.size() > 1 ? " · " + ids.size() + " ▾" : ""), "v17-live-owner",
+                    () -> {
+                        if (ids.size() == 1) { selectFeed(ids.get(0)); return; }
+                        String[] labels = new String[ids.size()];
+                        for (int i = 0; i < labels.length; i++)
+                            labels[i] = sources.get(ids.get(i)).name;
+                        new AppDialog.Builder(a).setTitle(name + " · 直播源")
+                                .setSingleChoiceItems(labels, ids.indexOf(activeSourceIdx),
+                                        (d, i) -> selectFeed(ids.get(i)))
+                                .setNegativeButton("返回", null).show();
+                    });
+            pill.setContentDescription(name);
+            ((TextView)pill.getChildAt(0)).setEllipsize(TextUtils.TruncateAt.END);
+            ((TextView)pill.getChildAt(0)).setMaxWidth(a.dp(180));
+            addHeaderPill(sourceRail, pill);
+        }
+        shell.addView(strip, new LinearLayout.LayoutParams(-1, a.dp(44)));
+        a.gap(shell, 6);
+    }
+
+    private void selectFeed(int index) {
+        if (index == activeSourceIdx) return;
+        activeSourceIdx = index;
+        searchQuery = "";
+        rawCatalog = null;
+        updateInspector(null);
+        loadActiveSource(false);
     }
 
     private void onSearchActionClicked() {

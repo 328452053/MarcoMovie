@@ -1107,13 +1107,20 @@ public class MoviePlayer {
                     boolean explicitHls = uriType == C.CONTENT_TYPE_HLS;
                     boolean explicitDash = uriType == C.CONTENT_TYPE_DASH;
                     boolean disguised = MediaContentProbe.disguisedPath(address.getPath());
+                    boolean hintedHls =
+                            !disguised
+                                    && (explicitHls
+                                            || fullLower.contains(".m3u8")
+                                            || fullLower.contains("type=m3u8")
+                                            || fullLower.contains("format=m3u8")
+                                            || fullLower.contains("/hls/"));
                     boolean knownContainer =
-                            !explicitHls
+                            !hintedHls
                                     && !explicitDash
                                     && !detectKnownContainer(epName, address).isEmpty();
                     boolean cloudOrLocalProxy =
                             !isLive
-                                    && !explicitHls
+                                    && !hintedHls
                                     && !explicitDash
                                     && isCloudDriveOrLocalProxyContainer(address, fullLower);
                     boolean isLocalScheme =
@@ -1123,14 +1130,14 @@ public class MoviePlayer {
                             || (!disguised
                                     && (isLive
                                             || declared != null
-                                            || explicitHls
+                                            || hintedHls
                                             || explicitDash
                                             || knownContainer
                                             || cloudOrLocalProxy))) {
                         String fastMime =
                                 declared != null
                                         ? declared
-                                        : explicitHls
+                                        : hintedHls
                                                 ? MimeTypes.APPLICATION_M3U8
                                                 : explicitDash ? MimeTypes.APPLICATION_MPD : null;
                         startExoPrepare(address, requestHeaders, scope, fastMime, ticket);
@@ -1718,7 +1725,7 @@ public class MoviePlayer {
                         String am = af.sampleMimeType.toLowerCase(Locale.ROOT);
                         int ch = af.channelCount;
                         String chTag =
-                                ch >= 8
+                                ch == 8
                                         ? " 7.1"
                                         : ch == 6
                                                 ? " 5.1"
@@ -1854,6 +1861,31 @@ public class MoviePlayer {
         return firstFrameMs;
     }
 
+    static boolean isSystemPlayerUnsupportedContainer(
+            String url, String episodeName, String declaredMime) {
+        String mime = declaredMime == null ? "" : declaredMime.trim().toLowerCase(Locale.ROOT);
+        if ("application/x-iso9660-image".equals(mime)
+                || mime.contains("iso9660")
+                || mime.contains("bdmv")) {
+            return true;
+        }
+        String path = url == null ? "" : url.trim().toLowerCase(Locale.ROOT);
+        int q = path.indexOf('?');
+        if (q >= 0) path = path.substring(0, q);
+        int h = path.indexOf('#');
+        if (h >= 0) path = path.substring(0, h);
+        String epLower = episodeName == null ? "" : episodeName.trim().toLowerCase(Locale.ROOT);
+        return path.endsWith(".iso")
+                || path.endsWith(".bdmv")
+                || path.endsWith(".m2ts")
+                || path.endsWith(".mpls")
+                || path.contains("/bdmv/")
+                || path.endsWith("/index.bdmv")
+                || epLower.endsWith(".iso")
+                || epLower.endsWith(".m2ts")
+                || epLower.contains("index.bdmv");
+    }
+
     public void setCuesListener(CueListener listener) {
         onMain(
                 () -> {
@@ -1923,9 +1955,9 @@ public class MoviePlayer {
         if (options.optBoolean("live", false)) {
             item.setLiveConfiguration(
                     new MediaItem.LiveConfiguration.Builder()
-                            .setTargetOffsetMs(3500)
+                            .setTargetOffsetMs(8000)
                             .setMinPlaybackSpeed(0.97f)
-                            .setMaxPlaybackSpeed(1.04f)
+                            .setMaxPlaybackSpeed(1.0f)
                             .build());
         }
         java.util.List<MediaItem.SubtitleConfiguration> tracks = new java.util.ArrayList<>();
@@ -2005,10 +2037,31 @@ public class MoviePlayer {
     }
 
     public void setSpeed(float speed) {
+        final float clamped = Math.max(0.25f, Math.min(4.0f, speed));
         onMain(
                 () -> {
                     check();
-                    exo.setPlaybackSpeed(speed);
+                    if (Math.abs(clamped - 1.0f) > 0.01f) {
+                        androidx.media3.common.TrackSelectionParameters curParams =
+                                exo.getTrackSelectionParameters();
+                        if (curParams
+                                        instanceof
+                                        androidx.media3.exoplayer.trackselection
+                                                .DefaultTrackSelector.Parameters
+                                && ((androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+                                                        .Parameters)
+                                                curParams)
+                                        .tunnelingEnabled) {
+                            exo.setTrackSelectionParameters(
+                                    ((androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+                                                            .Parameters)
+                                                    curParams)
+                                            .buildUpon()
+                                            .setTunnelingEnabled(false)
+                                            .build());
+                        }
+                    }
+                    exo.setPlaybackSpeed(clamped);
                     return null;
                 });
     }
@@ -2215,8 +2268,8 @@ public class MoviePlayer {
     static LoadControlProfile resolveLoadControlProfile(
             int memoryClassMb, boolean lowRamDevice, int userBufferSeconds, boolean ijkMode) {
         int userBufferMs = Math.max(15, Math.min(50, userBufferSeconds)) * 1000;
-        int startBufferMs = ijkMode ? 400 : 500;
-        int rebufferMs = ijkMode ? 1000 : 1400;
+        int startBufferMs = ijkMode ? 250 : 300;
+        int rebufferMs = ijkMode ? 800 : 1000;
         if (lowRamDevice || (memoryClassMb > 0 && memoryClassMb <= 128)) {
             int maxBuf = Math.max(10000, Math.min(userBufferMs, 16000));
             return new LoadControlProfile(

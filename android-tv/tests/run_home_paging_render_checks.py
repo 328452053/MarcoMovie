@@ -10,7 +10,7 @@ def method(text, name):
     while depth:
         depth+=(text[end]=='{')-(text[end]=='}');end+=1
     return text[start:end]
-old=subprocess.check_output(['git','show','daffd3eb58a7dcef917a2a97de6d20d59bebdf04:'+HOME],cwd=ROOT).decode('utf8')
+old=subprocess.check_output(['git','show','daffd3eb58a7dcef917a2a97de6d20d59bebdf04:'+HOME.replace('android-tv/', 'android/', 1)],cwd=ROOT).decode('utf8')
 fixed=(ROOT/HOME).read_text(encoding='utf8')
 with tempfile.TemporaryDirectory(prefix='home-render-gate-') as folder:
     work=Path(folder)

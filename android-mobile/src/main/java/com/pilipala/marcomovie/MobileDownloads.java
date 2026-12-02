@@ -19,7 +19,7 @@ import java.util.Map;
 /**
  * Phone and tablet offline download UI (Day/Night {@link MobileTheme} + {@link MobileIcons} +
  * {@link MobileBottomSheet} + {@link MobileMotion}):
- * - Live offline download list under {@code 片库 → 离线}
+ * - Live offline download list under {@code 我的 → 下载管理}
  * - Batch episode download sheet opened from {@link MobileDetailScreen} with dynamic header reset
  *   (hidden when 0 episodes selected) and destructive deletion confirmation.
  */
@@ -712,6 +712,6 @@ final class MobileDownloads {
             return;
         }
         String extra = skipped > 0 ? "（" + skipped + " 集已存在）" : "";
-        a.toast("已加入离线缓存 " + added + " 集" + extra + "，可在「片库 → 离线」查看");
+        a.toast("已加入离线缓存 " + added + " 集" + extra + "，可在「我的 → 下载管理」查看");
     }
 }

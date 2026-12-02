@@ -834,10 +834,36 @@ final class UpdateScreen {
             a.toast("请先下载并校验新版");
             return;
         }
-        String deviceName = a.isTvDevice() ? "电视" : "手机";
+        boolean tv = a.isTvDevice();
+        String deviceName = tv ? "电视" : "手机";
         if (!canRequestPackageInstallsCompat(a)) {
             boolean hasPerAppSettings =
                     hasUnknownSourcesSettingsActivity(a.getPackageManager(), a.getPackageName());
+            if (!tv) {
+                if (hasPerAppSettings) {
+                    MobileBottomSheet.showConfirm(
+                            a,
+                            "允许安装更新",
+                            "手机需要允许 Marco Movie 安装应用。打开系统授权后返回本页再次点击安装。",
+                            "打开授权页面",
+                            false,
+                            () -> {
+                                if (!openUnknownSourcesSettings()) {
+                                    a.notice(
+                                            "当前设备未提供授权页面，请前往系统设置开启允许安装未知来源应用，或保存到「下载 (Download)」目录点击安装。");
+                                }
+                            });
+                } else {
+                    MobileBottomSheet.showConfirm(
+                            a,
+                            "安装 " + updates.available.version,
+                            "系统未提供应用内授权页，可先尝试直接安装或将安装包保存到本机「下载 (Download)」目录安装。",
+                            "直接尝试安装",
+                            false,
+                            this::prepareInstall);
+                }
+                return;
+            }
             if (hasPerAppSettings) {
                 new AppDialog.Builder(a)
                         .setTitle("允许安装更新")
@@ -870,6 +896,16 @@ final class UpdateScreen {
                         .setNegativeButton("保存到本机下载", (d, n) -> exportVerifiedApkToDownloads())
                         .show();
             }
+            return;
+        }
+        if (!tv) {
+            MobileBottomSheet.showConfirm(
+                    a,
+                    "安装 " + updates.available.version + "？",
+                    "将打开系统安装确认页面。覆盖升级保留配置、收藏与观看记录。",
+                    "继续安装",
+                    false,
+                    this::prepareInstall);
             return;
         }
         new AppDialog.Builder(a)
@@ -922,6 +958,16 @@ final class UpdateScreen {
     }
 
     private void showInstallBlockedDialog() {
+        if (!a.isTvDevice()) {
+            MobileBottomSheet.showConfirm(
+                    a,
+                    "系统限制了应用内直接安装",
+                    "请确认已在系统设置开启「允许安装未知来源应用」，或将已校验的安装包保存到「下载 (Download)」目录后点击安装包升级（配置与观看记录全部保留）。",
+                    "保存到本机下载",
+                    false,
+                    this::exportVerifiedApkToDownloads);
+            return;
+        }
         new AppDialog.Builder(a)
                 .setTitle("电视系统限制了应用内直接安装")
                 .setMessage(
@@ -959,14 +1005,21 @@ final class UpdateScreen {
                                     updates.message = "安装包已保存到 " + savedPath;
                                     refresh();
                                     if (!a.isFinishing() && epoch == a.generation) {
-                                        new AppDialog.Builder(a)
-                                                .setTitle("已保存到本机下载目录")
-                                                .setMessage(
-                                                        "保存位置："
-                                                                + savedPath
-                                                                + "\n\n请打开电视自带的「媒体中心 / 高清播放器 / 文件管理 / 电视管家」，在「下载 (Download)」文件夹中点击该安装包即可覆盖升级（无需 U 盘或电脑，配置与观看记录全部保留）。")
-                                                .setPositiveButton("知道了", null)
-                                                .show();
+                                        if (!a.isTvDevice()) {
+                                            a.notice(
+                                                    "安装包已保存至："
+                                                            + savedPath
+                                                            + "\n\n请在手机系统「文件管理」的「下载 (Download)」目录中找到该安装包点击覆盖升级，配置与观看记录全部保留。");
+                                        } else {
+                                            new AppDialog.Builder(a)
+                                                    .setTitle("已保存到本机下载目录")
+                                                    .setMessage(
+                                                            "保存位置："
+                                                                    + savedPath
+                                                                    + "\n\n请打开电视自带的「媒体中心 / 高清播放器 / 文件管理 / 电视管家」，在「下载 (Download)」文件夹中点击该安装包即可覆盖升级（无需 U 盘或电脑，配置与观看记录全部保留）。")
+                                                    .setPositiveButton("知道了", null)
+                                                    .show();
+                                        }
                                     }
                                 });
                     } catch (final Exception error) {

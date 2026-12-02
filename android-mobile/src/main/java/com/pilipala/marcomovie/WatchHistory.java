@@ -289,24 +289,34 @@ final class WatchHistory {
     /** Recognizes one of the 4 core netdisk keys from a line title (with ASCII boundary guards). */
     static String detectDriveKeyFromLineName(String raw) {
         if (raw == null || raw.trim().isEmpty()) return "";
-        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        String lower =
+                java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC)
+                        .trim()
+                        .toLowerCase(Locale.ROOT);
         if (lower.contains("夸克")
                 || lower.contains("夸父")
                 || lower.contains("kuake")
                 || lower.contains("quark")
                 || lower.contains("pan.quark.cn")
+                || containsAsciiWord(lower, "qk")
+                || lower.contains("qkpan")
                 || lower.contains("qk原画")
                 || lower.contains("qk4k")
                 || lower.contains("qk智")) {
             return "quark";
         }
         if (lower.contains("优汐")
+                || lower.contains("优视")
+                || lower.contains("優視")
+                || lower.contains("ucpan")
                 || lower.contains("drive.uc.cn")
                 || lower.contains("fast.uc.cn")
                 || containsAsciiWord(lower, "uc")) {
             return "uc";
         }
         if (lower.contains("百度")
+                || lower.contains("百盘")
+                || lower.contains("bdpan")
                 || lower.contains("摆渡")
                 || lower.contains("嘟嘟")
                 || lower.contains("baidu")
@@ -317,6 +327,8 @@ final class WatchHistory {
             return "baidu";
         }
         if (lower.contains("阿里")
+                || lower.contains("阿雲")
+                || lower.contains("阿盤")
                 || lower.contains("阿狸")
                 || lower.contains("alipan")
                 || lower.contains("aliyundrive")

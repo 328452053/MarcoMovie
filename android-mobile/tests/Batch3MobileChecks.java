@@ -1111,6 +1111,22 @@ public final class Batch3MobileChecks {
                             "P5: expired/corrupt complete temp file is discarded and re-downloaded from source[0]");
                 });
 
+        runUpdateScenario(
+                new File(workDir, "u-mirror-fallback"),
+                release,
+                fullPayload,
+                0,
+                fullSha,
+                fullPayload.length + UpdatePolicy.SPACE_RESERVE_BYTES,
+                "offline-mirror",
+                false,
+                (ok, err, mgr, offsets) ->
+                        check(
+                                ok
+                                        && offsets.equals(Arrays.asList(0L, 0L, 0L))
+                                        && mgr.apk().isFile()
+                                        && fullSha.equals(UpdateManager.sha(mgr.apk())),
+                                "P5: mobile mirror retries fall back to the same verified GitHub release"));
         // 3g. Bad signature -> rejected, temp deleted, release.apk NOT created!
         runUpdateScenario(
                 new File(workDir, "u-bad-signer"),
@@ -1198,6 +1214,12 @@ public final class Batch3MobileChecks {
         UpdateManager.Connector mockConn =
                 (address, offset) -> {
                     seenOffsets.add(offset);
+                    if ("offline-mirror".equals(mode)) {
+                        if (address.equals(release.downloads[0]))
+                            throw new IOException("mirror offline");
+                        if (!address.equals(release.downloads[1]) || seenOffsets.size() != 3)
+                            throw new AssertionError("Unexpected mobile fallback " + address);
+                    }
                     if ("416-then-200".equals(mode) && offset > 0) {
                         return mockHttpConnection(416, null, -1, new byte[0]);
                     }

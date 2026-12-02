@@ -1,3 +1,44 @@
+## 2026-11-30 Android 手机 / 平板 0.7.10
+
+- 设置首页新增 TMDB 个人 API 入口。Dock 可隐藏一个主入口，搜索可独立显示或并入四键导航栏。[完整更新说明](docs/releases/android-mobile-v0.7.10.md)
+
+## 2026-11-30 Android 手机 / 平板 0.7.9
+
+- 更新「我的」与追剧日历、小窗详情面板、哔哩哔哩合集登录、网盘账号同步和播放手势。[完整更新说明](docs/releases/android-mobile-v0.7.9.md)
+
+## 2026-11-29 Android 电视 / 盒子 0.6.8 大屏聚焦动效重塑、10 大网盘配置中心与全源同步、首页「未完待续」直达续播及沉浸式海报抗噪平滑升级（Android 电视 / 盒子 0.6.8）
+
+- [Android 电视 / 盒子 0.6.8](docs/releases/android-tv-v0.6.8.md)
+- **全界面统一弹簧平移聚焦动效与精炼大屏交互体系**：引入全局一致的物理弹簧平滑移动焦点框（`TvFocusFrame` / `FocusMotion`）覆盖首页、导航栏、设置页与搜索键盘等全屏交互区域，取消搜索输入框异常抖动并提升移动丝滑感与聚焦层级反馈；新增可开关焦距微音效（`TvFocusSound`）与精简启动/首播引导体验。
+- **10 大网盘一级卡片配置中心、跨全源 Cookie 自动同步与紧凑正方形扫码弹窗**：`AccountPanel` 升级为统一展示夸克、UC、百度、阿里、115、光鸭（PikPak）、迅雷、天翼、移动、123 共 10 大网盘的一级卡片矩阵，清理冗余二级弹窗（旧「更多网盘」及嵌套已登录页）与重复配置卡片；新增 `NetdiskCookieSync` 在扫码授权后自动将有效网盘凭据同步至全部已订阅蜘蛛源；重构 `NetdiskQrBubble` 与 `PluginDialogStyler` 扫码弹窗为紧凑均衡的 1:1 正方形极简外框，修复「光鸭/PikPak」识别误归类。
+- **消除浅色海报背景菱形纹与沉浸式封面平滑交叉切换**：将 `ImmersivePoster` 解码配置由 `RGB_565` 全面升级为 32 位 `Bitmap.Config.ARGB_8888`、移除离屏合成 `Paint.DITHER_FLAG`、设置窗口 `PixelFormat.RGBA_8888` 并对高明度浅色海报自动施加柔光压暗与 `HomeAmbient`（`320×180`）明度收敛；重构 `HeroCoverImageView` 与 `PorterDuff.Mode.ADD` 280ms 线性交叉溶解动画并移除竖图直接填入宽框的残影，实现左右切换丝滑零闪暗与零拉宽残影。
+- **首页「未完待续」双卡直达续播专题、全专题/片库直达详情页与搜索联想优化**：在「近期热剧」左侧新增 **「未完待续」** 并排专题（展示最近最多 2 条观看记录、集数角标与进度条），点击后通过 `CatalogScreen.resumeHistoryPlaybackDirect` 跳过详情页直接拉起全屏续播并保护首页返回栈；拦截电视端 `msearch:` 与豆瓣纯元数据卡片并将首页专题栏、片库剧集点击与 3 阶段跨源自动匹配统一留驻 `TvV17DetailScreen` 剧集详情页，绝不跳转搜索页；修复全局搜索联想词上方留白及线路卡片遮挡输入卡片问题。
+
+## 2026-11-29 Android 手机 / 平板 0.7.8 专项升级与稳定性修复：10 项触控交互重构与 Android 16 底层崩溃修复（Android 手机 / 平板 0.7.8）
+
+- [Android 手机 / 平板 0.7.8](docs/releases/android-mobile-v0.7.8.md)
+- **修复 Android 16（384 MB 堆上限机型）多源/多仓并发下的底层 `SIGABRT` 与 Tombstone 诊断截断**：CPython 改为共享 4 线程有界池并默认注入 `socket`/`requests` 超时与连接池复用，移除 `nativeInit` `setenv()` 竞争并补齐 JNI 异常边界，`lib-dynload/*.so` 只读硬化并剔除冗余 `lib*_chaquopy.so` 桩库，跨仓搜索隔离异构外置 `spider.jar` 并对脚本引擎实施 LRU 回收，`CrashReportStore` 支持 AOSP `tombstone.proto` 完整崩溃线程/消息解码与按帧指纹去重。
+- **播放页字幕卡片、全屏角标拖拽与线性弹幕滑轨**：重构字幕调整为紧凑居中卡片，支持左上角 HUD 浮窗全屏贴边自由移动，弹幕设置固定标题栏并全面启用行数（`1–14`）、字号（`10sp–30sp`）、速度（`0.50x–2.00x`）与不透明度（`0%–100%`）线性滑轨。
+- **多仓同步/一键全搜、双栏搜索网格与交互收纳优化**：搜索页支持勾选多仓并发/全搜及默认左右双栏 `2–4` 列海报网格；首页限宽截断超长源名称并支持专题胶囊长按拖拽排序；多仓管理改用双列紧凑小卡片；片源线路 `...` 改用不覆盖母弹窗的锚定气泡菜单并清理液态玻璃旧弹窗回退路径；二级设置增加可折叠进阶分组缓解文字密集。
+
+## 2026-11-28 Android 电视 / 盒子 0.6.7 稳定性、倍速拉流、局域网扫码配置与搜索体验全面修复（Android 电视 / 盒子 0.6.7）
+
+- [Android 电视 / 盒子 0.6.7](docs/releases/android-tv-v0.6.7.md)
+- **修复 Android 6.0 (API 23) 等老机型进详情页/首页偶发 `libRScpp.so` 崩溃**：新增 `UiCompat.setShadowLayer`，在 API 23 及以下自动禁用 `TextView` RenderScript 阴影模糊并将高版本模糊半径钳制在 `25px` 以内。
+- **修复电视播放倍速卡顿与本地代理拉流限速 ~1 MB/s**：升级 `DecoderRenderersFactory` `getCodecOperatingRateV23` 倍速工况率声明、倍速期间自动退出硬解隧道模式与 `MpvPlayer` `framedrop=vo` 音调保护；同步改造 `MediaDiskCache` / `HlsStreamProxy` 为 `OkHttp` 连接池 64 KiB 连续流式直传与异步落盘，`LocalProxy` 启用 `TCP_NODELAY` 与 256 KiB 发送缓冲，消除倍速与大文件代理卡顿。
+- **修复海信 9655 等电视播放 4K/蓝光原盘 `SystemPlayer` `-38` 崩溃与无法回退**：`SystemPlayer` 全链路保护 `MediaPlayer.getTrackInfo` / `getSelectedTrack` / `setPlaybackParams` 等原生异常，蓝光原盘容器（`.iso` / `.bdmv` / `.m2ts`）与系统播放器异常自动无缝回退内置 Media3 解码内核。
+- **修复电视端坚果云 WebDAV 同步报 `HTTP 409 读取失败` 与非 ASCII 路径问题**：支持初始 `GET` 返回 `409` 时先递归创建父目录并重试/视为空库完成首次同步，并统一进行 URL ASCII 百分号归一化编码。
+- **修复蜘蛛「网页配置」手机扫码被拒绝、电视误自开网页与横向 Cookie 输入框无法扫码**：新增仅限时限网盘/配置 `/proxy` 白名单路由的局域网桥接 `TvLanConfigBridge`（保持 `LocalProxy` 严格仅限本机回环），拦截电视自身 `ACTION_VIEW` 与结构化网页配置动作转为本机局域网二维码供手机浏览器打开；补齐横向布局 `EditText`（如 Cookie/授权弹窗）右侧扫码输入按钮。
+- **修复全局搜索焦点乱跳/丢失、低内存电视卡顿无响应与新增按分组搜索**：搜索流式返回期间不再抢夺用户移至顶部来源筛选栏的焦点，优化 `DPAD_UP/DOWN` 焦点归位、`scheduleRender` 防抖、全部计数排序缓存与 `PluginDialogStyler` 预绘制节流；右上角新增「全部分组 / 指定分组」搜索过滤。
+- **优化软件更新下载回退速度与详情页默认偏好源/默认线路**：放大更新下载读写缓冲（128 KiB）与加快首源无进展快速切源；支持按名称变体与网盘家族匹配默认播放线路并支持弹窗切换后即时重绘定位，优选偏好站源在精选直达时排首位。
+
+## 2026-11-28 Android 手机 / 平板 0.7.7 专项修复：平板去沉浸顶栏遮挡与滚动跳位修复、代理流式拉流提速与剧集高清海报升级（Android 手机 / 平板 0.7.7）
+
+- [Android 手机 / 平板 0.7.7](docs/releases/android-mobile-v0.7.7.md)
+- **修复平板/手机关闭首页沉浸式海报后顶栏悬空遮挡与滚动跳位**：`MobileHomePage` 在关闭沉浸式巨幅海报时使 `floatingTopBar` 随滚动 `1:1` 平滑上移收起并离屏隐藏，同步修复首组精选顶距、焦点拦截与异步刷新后滚动位置恢复。
+- **修复本地代理直链与 HLS 拉流限速 ~1 MB/s**：`MediaDiskCache` 与 `HlsStreamProxy` 改造为复用 `OkHttp` 连接池的单连接 64 KiB 连续流式直传、异步有界缓存落盘、`RequestScope` 即时取消及 `LocalProxy` `TCP_NODELAY` / 256 KiB 发送缓冲，显著提升大体积视频吞吐。
+- **修复剧集详情页部分海报模糊问题**：`MobileDetailScreen` 新增海报分辨率单调门控防止低清缩略图覆盖高清图，`ImageLoader` 扩展腾讯/爱奇艺/芒果 CDN 原图升格与 `.webp` / 豆瓣镜像回退，`SeasonParser` 与 `ImmersivePoster` 增加季名/版本后缀剥离回退及百科竖图兜底。
+
 ## 2026-11-28 全端联合修复与功能升级：Android 手机 0.7.6、Android 电视 0.6.6、iOS 0.7.13、Windows 0.7.6、macOS 0.6.3、Apple TV 0.1.4、HarmonyOS NEXT 0.1.4（多仓搜索无遗漏、折叠屏半折悬停分屏播放、电视端单一确认退出与选集卡规格对齐、「聚剧|四盘」历史直连与背景防菱形纹）
 
 - **Android 手机与电视端修复多仓全局搜索大量线路显示「未完成」问题**：升级手机端 `MobileSearchPage` 与两端 `SearchCoordinator` 双通道阻塞治理调度，HTTP / Emby / Alist 与原生蜘蛛通道隔离运行，原生通道上限提升并按实际可用空闲线程精确派发（不向阻塞队列超额堆积），同时根据 `400+` 多仓来源数自适应拓展搜索全局超时预算（最高 `360s`），彻底解决搜索未完即大批挂为「未完成」的问题。

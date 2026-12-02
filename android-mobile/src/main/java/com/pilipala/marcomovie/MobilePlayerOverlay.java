@@ -43,10 +43,10 @@ final class MobilePlayerOverlay {
     static final int ANCHOR_BOTTOM_RIGHT = 3;
     static final int ANCHOR_BOTTOM_LEFT = 4;
 
-    static final int MIN_OFFSET_X_DP = -400;
-    static final int MAX_OFFSET_X_DP = 400;
-    static final int MIN_OFFSET_Y_DP = -300;
-    static final int MAX_OFFSET_Y_DP = 300;
+    static final int MIN_OFFSET_X_DP = -1000;
+    static final int MAX_OFFSET_X_DP = 1000;
+    static final int MIN_OFFSET_Y_DP = -1000;
+    static final int MAX_OFFSET_Y_DP = 1000;
 
     static final class CornerPlacement {
         final int leftPx;
@@ -201,10 +201,10 @@ final class MobilePlayerOverlay {
         int sRight = Math.max(0, safeRight);
         int sBottom = Math.max(0, safeBottom);
 
-        int minLeft = Math.min(Math.max(4, sLeft + basePadHPx / 2), Math.max(4, cW - capW - 4));
-        int maxLeft = Math.max(minLeft, cW - Math.max(4, sRight + basePadHPx / 2) - capW);
-        int minTop = Math.min(Math.max(4, sTop + basePadVPx / 2), Math.max(4, cH - capH - 4));
-        int maxTop = Math.max(minTop, cH - Math.max(4, sBottom + basePadVPx / 2) - capH);
+        int minLeft = 0;
+        int maxLeft = Math.max(0, cW - capW);
+        int minTop = 0;
+        int maxTop = Math.max(0, cH - capH);
 
         int baseLeft;
         int baseTop;
@@ -261,10 +261,10 @@ final class MobilePlayerOverlay {
         int sTop = Math.max(0, safeTop);
         int sRight = Math.max(0, safeRight);
         int sBottom = Math.max(0, safeBottom);
-        int minLeft = Math.min(Math.max(4, sLeft + basePadHPx / 2), Math.max(4, cW - capW - 4));
-        int maxLeft = Math.max(minLeft, cW - Math.max(4, sRight + basePadHPx / 2) - capW);
-        int minTop = Math.min(Math.max(4, sTop + basePadVPx / 2), Math.max(4, cH - capH - 4));
-        int maxTop = Math.max(minTop, cH - Math.max(4, sBottom + basePadVPx / 2) - capH);
+        int minLeft = 0;
+        int maxLeft = Math.max(0, cW - capW);
+        int minTop = 0;
+        int maxTop = Math.max(0, cH - capH);
         int clampedLeft = Math.max(minLeft, Math.min(maxLeft, desiredLeftPx));
         int clampedTop = Math.max(minTop, Math.min(maxTop, desiredTopPx));
 

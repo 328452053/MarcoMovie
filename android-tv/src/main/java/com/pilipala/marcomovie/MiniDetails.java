@@ -68,8 +68,8 @@ final class MiniDetails {
 
         final TvScrollView list = new TvScrollView(a);
         list.setFillViewport(true);
-        list.setClipChildren(false);
-        list.setClipToPadding(false);
+        list.setClipChildren(true);
+        list.setClipToPadding(true);
         list.setVerticalScrollBarEnabled(false);
         list.getViewTreeObserver()
                 .addOnScrollChangedListener(() -> scrim.setScrollOffset(list.getScrollY()));
@@ -85,7 +85,8 @@ final class MiniDetails {
         topBar.setClipChildren(false);
         topBar.setClipToPadding(false);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(a.dp(38), a.dp(20), a.dp(38), a.dp(8));
+        int side = TvV17DetailScreen.heroSidePaddingDp(a.windowWidth() / a.getResources().getDisplayMetrics().density);
+        topBar.setPadding(a.dp(side), a.dp(26), a.dp(side), a.dp(8));
 
         Button back =
                 DetailScreen.glassNavButton(a, "‹ 退出播放", "mini-back", false, a::onBackPressed);
@@ -105,12 +106,15 @@ final class MiniDetails {
         favorite.setNextFocusLeftId(back.getId());
         DetailScreen.bindFavoriteAction(a, site, video, favorite);
         topBar.addView(favorite, new LinearLayout.LayoutParams(-2, a.dp(38)));
-        content.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
+        FrameLayout.LayoutParams listBounds = (FrameLayout.LayoutParams) list.getLayoutParams();
+        listBounds.topMargin = a.dp(72);
+        list.setLayoutParams(listBounds);
+        page.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
         // 2. Generous Upper Live Video Showcase Window (clicking it returns to full-screen
         // playback)
         float screenHeightDp = a.windowHeight() / a.getResources().getDisplayMetrics().density;
-        int videoShowcaseDp = Math.max(132, Math.min(220, Math.round(screenHeightDp * 0.30f)));
+        int videoShowcaseDp = TvV17DetailScreen.heroBreathingDp(screenHeightDp) - 8;
         View videoTouchZone = new View(a);
         videoTouchZone.setFocusable(false);
         videoTouchZone.setOnClickListener(v -> a.expandPlayback());
@@ -121,7 +125,7 @@ final class MiniDetails {
         hero.setGravity(Gravity.LEFT);
         hero.setClipChildren(false);
         hero.setClipToPadding(false);
-        hero.setPadding(a.dp(48), a.dp(4), a.dp(48), a.dp(36));
+        hero.setPadding(a.dp(side), a.dp(4), a.dp(side), a.dp(28));
         content.addView(hero, new LinearLayout.LayoutParams(-1, -2));
 
         // Live playing episode badge pill
@@ -154,7 +158,7 @@ final class MiniDetails {
         title.setGravity(Gravity.LEFT);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
-        title.setShadowLayer(a.dp(12), 0, a.dp(3), 0xcc000000);
+        UiCompat.setShadowLayer(title, a.dp(12), 0, a.dp(3), 0xcc000000);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(-2, -2);
         titleLp.gravity = Gravity.LEFT;
         hero.addView(title, titleLp);
@@ -191,7 +195,7 @@ final class MiniDetails {
             synopsis.setMaxLines(2);
             synopsis.setEllipsize(TextUtils.TruncateAt.END);
             synopsis.setMaxWidth(a.dp(760));
-            synopsis.setShadowLayer(a.dp(6), 0, a.dp(1), 0x88000000);
+            UiCompat.setShadowLayer(synopsis, a.dp(6), 0, a.dp(1), 0x88000000);
             synopsisRow.addView(synopsis, new LinearLayout.LayoutParams(-2, -2));
 
             Button moreBtn =
@@ -316,7 +320,7 @@ final class MiniDetails {
             TextView captionView = a.text("当前播放：" + routeCaption, 12.5f, 0xb8ebebf5);
             captionView.setSingleLine(true);
             captionView.setEllipsize(TextUtils.TruncateAt.END);
-            captionView.setShadowLayer(a.dp(6), 0, a.dp(1), 0x80000000);
+            UiCompat.setShadowLayer(captionView, a.dp(6), 0, a.dp(1), 0x80000000);
             LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(-1, -2);
             capLp.topMargin = a.dp(10);
             hero.addView(captionView, capLp);
@@ -359,6 +363,7 @@ final class MiniDetails {
                     if (a.miniMode) {
                         controls.resize(controls.videoWidth, controls.videoHeight);
                         hit.requestFocus();
+                        list.scrollTo(0, 0);
                     }
                 });
     }

@@ -727,6 +727,14 @@ final class TouchPlayerGesture implements View.OnTouchListener {
         PlayerGestureStateMachine.Config cfg = fsm.config();
         cfg.doubleTapCenter = PlayerHudPrefs.getDoubleTapCenter(a);
         cfg.doubleTapSides = PlayerHudPrefs.getDoubleTapSides(a);
+        android.content.SharedPreferences prefs = a.mobilePrefs();
+        cfg.doubleTapLeft = prefs.getString("gesture_tap_left", null);
+        cfg.doubleTapCenter = prefs.getString("gesture_tap_center", cfg.doubleTapCenter);
+        cfg.doubleTapRight = prefs.getString("gesture_tap_right", null);
+        cfg.holdSpeed = prefs.getFloat(Prefs.LONG_PRESS_SPEED, 2f);
+        cfg.holdLeft = prefs.getString("gesture_hold_left", "speed");
+        cfg.holdCenter = prefs.getString("gesture_hold_center", "speed");
+        cfg.holdRight = prefs.getString("gesture_hold_right", "speed");
         cfg.longPressRestoreMode = PlayerHudPrefs.getLongPressRestoreMode(a);
         boolean reducedTransparency =
                 a.prefs != null && a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
@@ -908,7 +916,9 @@ final class TouchPlayerGesture implements View.OnTouchListener {
         return isTouchInsideView(a.playerChrome.dock, localX, localY, rootLeft, rootTop)
                 || isTouchInsideView(a.playerChrome.heading, localX, localY, rootLeft, rootTop)
                 || isTouchInsideView(a.playerChrome.progress, localX, localY, rootLeft, rootTop)
-                || isTouchInsideView(a.playerChrome.lockBtn, localX, localY, rootLeft, rootTop);
+                || isTouchInsideView(a.playerChrome.lockBtn, localX, localY, rootLeft, rootTop)
+                || isTouchInsideView(
+                        a.playerChrome.portraitSideRail, localX, localY, rootLeft, rootTop);
     }
 
     @SuppressWarnings("deprecation")

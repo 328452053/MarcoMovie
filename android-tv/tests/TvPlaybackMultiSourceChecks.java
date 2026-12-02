@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * 4) Classic two-tier player toolbar (grouped VOD/Single/Local/Live + legacy custom preservation)
  * 5) Multi-source subscription cards & order-independent stable site identity (conflict, toggle,
  *    reorder, zero-enabled cold restart, per-site disable, legacy single/merged upgrade, refresh
- *    failure preservation, stale revision guard, fair 500-site cap)
+ *    failure preservation, stale revision guard, complete large subscription pool)
  */
 public final class TvPlaybackMultiSourceChecks {
     private static int passed = 0;
@@ -648,25 +648,27 @@ public final class TvPlaybackMultiSourceChecks {
         }
         check(!foundStale, "Stale refresh payload was never committed over newer state");
 
-        // ---- Scenario 6: Fair 500-Site Cap Across Subscriptions ----
-        File s6Dir = new File(rootDir, "scenario6_cap");
+        // ---- Scenario 6: All sites from both enabled subscriptions reach the search pool ----
+        File s6Dir = new File(rootDir, "scenario6_all_sites");
         ConfigLibrary lib6 = new ConfigLibrary(s6Dir);
         TvMultiSourceStore store6 = new TvMultiSourceStore(s6Dir);
         store6.registerSubscription(
-                lib6, makeLargeSubJson("bigA", 300), "http://biga.test/c.json", "大源A", true, 1L);
+                lib6, makeLargeSubJson("bigA", 1500), "http://biga.test/c.json", "大源A", true, 1L);
         store6.registerSubscription(
-                lib6, makeLargeSubJson("bigB", 300), "http://bigb.test/c.json", "大源B", true, 2L);
-        TvMultiSourceStore.EffectiveBuild capped =
+                lib6, makeLargeSubJson("bigB", 1500), "http://bigb.test/c.json", "大源B", true, 2L);
+        TvMultiSourceStore.EffectiveBuild large =
                 store6.buildEffectiveConfig(lib6, "", (cfg, s) -> true);
         int countA = 0;
         int countB = 0;
-        for (Cms.Site s : capped.config.sites) {
+        for (Cms.Site s : large.config.sites) {
             if (s.api.contains("bigA.test")) countA++;
             if (s.api.contains("bigB.test")) countB++;
         }
         check(
-                capped.config.sites.size() == 500 && countA == 250 && countB == 250,
-                "500-site cap fairly balances 300+300 as 250+250 (got "
+                large.config.sites.size() == 3000
+                        && countA == 1500
+                        && countB == 1500,
+                "Complete effective search pool contains 1500+1500 sites (got "
                         + countA
                         + "+"
                         + countB

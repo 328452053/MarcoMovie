@@ -187,7 +187,7 @@ final class LivePreferences {
             String wanted = lastSourceUrl.trim();
             for (int i = 0; i < sources.size(); i++) {
                 LiveCatalog.Source s = sources.get(i);
-                if (s != null && wanted.equals(s.url)) return i;
+                if (s != null && (wanted.equals(s.selectionKey()) || wanted.equals(s.url))) return i;
             }
         }
         return 0;

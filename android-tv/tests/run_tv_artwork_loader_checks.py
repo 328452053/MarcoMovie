@@ -41,6 +41,14 @@ final class TvArtworkLoaderChecks {
 
     static class ImageView {
         Object tag;
+        float alpha = 1f;
+        float getAlpha() { return alpha; }
+        void setAlpha(float value) { alpha = value; }
+        ImageView animate() { return this; }
+        ImageView alpha(float value) { setAlpha(value); return this; }
+        ImageView setDuration(long millis) { return this; }
+        void start() {}
+        void cancel() {}
         void setImageBitmap(Bitmap b) {}
         void setImageDrawable(Object d) {}
         Object getTag() { return tag; }
@@ -110,6 +118,7 @@ final class TvArtworkLoaderChecks {
     }
 
     static class MainActivity {
+        boolean reduced;
         int generation = 1;
         HeldExecutor artwork = new HeldExecutor();
         List<Future<?>> artworkRequests = new ArrayList<>();
@@ -120,6 +129,8 @@ final class TvArtworkLoaderChecks {
 
     interface BitmapCallback { void onBitmap(Bitmap bitmap); }
 
+    static HeldExecutor DISK_DECODE_POOL = new HeldExecutor();
+    static boolean hasFreshDiskCachedPoster(MainActivity a, String address, boolean small) { return false; }
     static String normalizeArtworkAddress(String s) { return s; }
     static boolean isLocalArtworkAddress(String s) { return false; }
     static Bitmap cachedPosterBitmap(MainActivity a, String s, int w, int h) { return null; }

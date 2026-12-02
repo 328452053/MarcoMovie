@@ -26,6 +26,7 @@ TEST_AUTHORITIES = {
     'android-tv/tests/DrpyChecks.java': {'new:login@127.0.0.1:', 'user:p%2Bss@', 'user:pass@', 'user:p%2Bss@source.test', 'user:pass@source.test'},
     'android-tv/tests/GuardChecks.java': {'user:pass@media.test'},
     'android-mobile/tests/DrpyChecks.java': {'new:login@127.0.0.1:', 'user:p%2Bss@', 'user:pass@', 'user:p%2Bss@source.test', 'user:pass@source.test'},
+    'android-mobile/tests/MobileUiRedesignChecks.java': {'puui.qpic.cn', 'pic1.iqiyipic.com', '1img.hitv.com'},
     'android-mobile/tests/GuardChecks.java': {'user:pass@media.test'},
     'flutter/test/drpy_cancellation_test.dart': {'user:pass@fixture.invalid'},
     'flutter/test/drpy_host_test.dart': {'user:secret@fixture.invalid'},
@@ -152,6 +153,8 @@ EXPERIMENT_HOSTS = {
 # and account. Keep review scoped to the adapter rather than permitting these
 # hosts in arbitrary public files. Synthetic media URLs stay test-scoped above.
 CLOUD_SHARE_HOSTS = {
+    # Public Bilibili login, watch and short links selected in the mobile player.
+    'android-mobile/src/main/java/com/pilipala/marcomovie/BiliPlayback.java': {'b23.tv', 'passport.bilibili.com', 'player.bilibili.com'},
     'android-tv/src/main/java/com/github/catvod/crawler/Spider.java': {'223.5.5.5', '1.12.12.12'},
     'android-tv/src/main/java/com/pilipala/marcomovie/Cms.java': {'223.5.5.5', '1.12.12.12'},
     'android-mobile/src/main/java/com/github/catvod/crawler/Spider.java': {'223.5.5.5', '1.12.12.12'},
@@ -256,6 +259,9 @@ for p in files:
             host=escaped.group(1).replace('\\.','.').lower() if escaped else authority.split(':')[0].lower().rstrip('.,;')
         else:
             host=authority.split(':')[0].lower().rstrip('.,;')
+        # TMDB TV failover uses only the fixed HTTPS endpoint in the artwork client.
+        if (relative.as_posix() == 'android-tv/src/main/java/com/pilipala/marcomovie/TmdbArtwork.java'
+                and authority == 'api.tmdb.org' and match.group(0).startswith('https://')):continue
         if host in EXPERIMENT_HOSTS.get(relative.as_posix(), set()):continue
         if host in CLOUD_SHARE_HOSTS.get(relative.as_posix(), set()):continue
         if relative.as_posix() in {'flutter/pubspec.lock', 'macos/pubspec.lock'} and host in {'pub.dev','dart.dev'}:continue

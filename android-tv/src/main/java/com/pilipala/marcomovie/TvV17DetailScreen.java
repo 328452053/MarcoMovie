@@ -97,6 +97,7 @@ final class TvV17DetailScreen {
         this.site = site;
         this.video = video;
 
+        boolean showArtwork = a.prefs.getBoolean(Prefs.TV_DETAIL_ARTWORK, true);
         int initialAmbient = MobileDetailScreen.defaultAmbientForTitle(video.title);
         view = new FrameLayout(a);
         view.setTag("tv-v17-detail");
@@ -114,6 +115,10 @@ final class TvV17DetailScreen {
                 cover,
                 new FrameLayout.LayoutParams(a.dp(260), a.dp(390), Gravity.TOP | Gravity.START));
 
+        if (!showArtwork) {
+            cover.setVisibility(View.GONE);
+            cover.backdrop.setVisibility(View.GONE);
+        }
         scroll = new TvScrollView(a);
         scroll.setTag("detail-scroll");
         scroll.readingMode = true;
@@ -129,8 +134,7 @@ final class TvV17DetailScreen {
         float density = Math.max(1f, a.getResources().getDisplayMetrics().density);
         float screenHeightDp = a.windowHeight() / density;
         float screenWidthDp = a.windowWidth() / density;
-        int sidePadDp =
-                screenWidthDp < 640f ? Math.max(20, Math.round(screenWidthDp * 0.048f)) : 56;
+        int sidePadDp = heroSidePaddingDp(screenWidthDp);
         content = a.vertical();
         content.setPadding(a.dp(sidePadDp), a.dp(26), a.dp(sidePadDp), a.dp(64));
         content.setClipChildren(false);
@@ -144,10 +148,9 @@ final class TvV17DetailScreen {
 
         // Balanced upper artwork breathing window (~38-42% viewport) so title, nameplate badges,
         // synopsis, play/episodes buttons and last-played caption all sit cleanly above the fold.
-        int targetTitleTopDp = Math.round(screenHeightDp * 0.36f);
-        int breathingDp = Math.max(72, Math.min(220, targetTitleTopDp - 58));
+        int breathingDp = heroBreathingDp(screenHeightDp);
         View breathingRoom = new View(a);
-        content.addView(breathingRoom, new LinearLayout.LayoutParams(1, a.dp(breathingDp)));
+        content.addView(breathingRoom, new LinearLayout.LayoutParams(1, a.dp(showArtwork ? breathingDp : 12)));
 
         int maxHeroWidthDp = Math.max(220, Math.round(screenWidthDp) - sidePadDp * 2);
         int desiredHeroDp =
@@ -174,7 +177,7 @@ final class TvV17DetailScreen {
         title.setEllipsize(TextUtils.TruncateAt.END);
         title.setMaxWidth(heroWidthPx - a.dp(54));
         title.setLineSpacing(a.dp(2), 1.05f);
-        title.setShadowLayer(a.dp(14), 0, a.dp(3), 0xb8000000);
+        UiCompat.setShadowLayer(title, a.dp(14), 0, a.dp(3), 0xb8000000);
         titleRow.addView(title, new LinearLayout.LayoutParams(-2, -2));
 
         favorite = a.button("", "detail-favorite", actions::favorite);
@@ -210,7 +213,7 @@ final class TvV17DetailScreen {
         synopsisView.setMaxLines(3);
         synopsisView.setEllipsize(TextUtils.TruncateAt.END);
         synopsisView.setLineSpacing(a.dp(3), 1.18f);
-        synopsisView.setShadowLayer(a.dp(6), 0, a.dp(1), 0x80000000);
+        UiCompat.setShadowLayer(synopsisView, a.dp(6), 0, a.dp(1), 0x80000000);
         synopsisView.setVisibility(initialSynopsis.isEmpty() ? View.GONE : View.VISIBLE);
         LinearLayout.LayoutParams synopsisLp = new LinearLayout.LayoutParams(-1, -2);
         synopsisLp.topMargin = a.dp(14);
@@ -331,7 +334,7 @@ final class TvV17DetailScreen {
         episodeFileView.setMaxLines(2);
         episodeFileView.setEllipsize(TextUtils.TruncateAt.END);
         episodeFileView.setLineSpacing(a.dp(2), 1.12f);
-        episodeFileView.setShadowLayer(a.dp(6), 0, a.dp(1), 0x80000000);
+        UiCompat.setShadowLayer(episodeFileView, a.dp(6), 0, a.dp(1), 0x80000000);
         episodeFileView.setVisibility(
                 episodeFileView.getText().length() > 0 ? View.VISIBLE : View.GONE);
         LinearLayout.LayoutParams fileLp = new LinearLayout.LayoutParams(-1, -2);
@@ -400,13 +403,12 @@ final class TvV17DetailScreen {
         populateCast(ImmersivePoster.parseCastNamesFallback(video.director, video.actor));
 
         // Kick off verified official HD landscape artwork, ratings, and Douban metadata/cast
-        boolean likelyTv =
-                hasMultipleEpisodes(video) || (video.tag != null && video.tag.contains("剧"));
+        boolean likelyTv = ImmersivePoster.likelySeries(video);
         String artwork =
                 verifiedBackdrop != null && !verifiedBackdrop.trim().isEmpty()
                         ? verifiedBackdrop.trim()
                         : video.poster;
-        cover.load(artwork, video.title, video.year, video.actor, video.director, true, likelyTv);
+        if (showArtwork) cover.load(artwork, video.title, video.year, video.actor, video.director, true, likelyTv);
 
         ImmersivePoster.resolveMediaRatings(
                 a,
@@ -438,7 +440,8 @@ final class TvV17DetailScreen {
                         populateCast(details.cast);
                     }
                     if (!details.posterUrl.isEmpty()
-                            && cover.backdrop.wideBitmap == null
+                            && cover.getVisibility() == View.VISIBLE
+                && cover.backdrop.wideBitmap == null
                             && (cover.backdrop.rawBitmap == null
                                     || cover.backdrop.rawBitmap.isRecycled())) {
                         a.poster(details.posterUrl, cover.image, true);
@@ -588,6 +591,7 @@ final class TvV17DetailScreen {
                     ImmersivePoster.parseCastNamesFallback(this.video.director, this.video.actor));
         }
         if (this.video != null
+                && cover.getVisibility() == View.VISIBLE
                 && cover.backdrop.wideBitmap == null
                 && this.video.poster != null
                 && !this.video.poster.trim().isEmpty()) {
@@ -598,7 +602,7 @@ final class TvV17DetailScreen {
                     this.video.actor,
                     this.video.director,
                     true,
-                    hasMultipleEpisodes(this.video));
+                    ImmersivePoster.likelySeries(this.video));
         }
         rebuildNameplateBadges();
         wireHeroFocus();
@@ -845,12 +849,12 @@ final class TvV17DetailScreen {
         nameplateRow.setVisibility(nameplateRow.getChildCount() > 0 ? View.VISIBLE : View.GONE);
     }
 
-    private static boolean hasMultipleEpisodes(Cms.Video video) {
-        if (video == null || video.lines == null) return false;
-        for (Cms.Line line : video.lines) {
-            if (line != null && line.episodes != null && line.episodes.size() > 1) return true;
-        }
-        return false;
+    static int heroSidePaddingDp(float screenWidthDp) {
+        return screenWidthDp < 640f ? Math.max(20, Math.round(screenWidthDp * 0.048f)) : 56;
+    }
+
+    static int heroBreathingDp(float screenHeightDp) {
+        return Math.max(72, Math.min(220, Math.round(screenHeightDp * 0.36f) - 58));
     }
 
     private void applyRatings(double dbScore, int rtPercent) {

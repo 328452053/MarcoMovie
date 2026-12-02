@@ -619,7 +619,12 @@ final class PlaybackControls {
         subtitle.setUserDefaultStyle();
         subtitle.setPadding(a.dp(40), 0, a.dp(40), a.dp(12));
         FrameLayout.LayoutParams caption = new FrameLayout.LayoutParams(-1, -1, Gravity.BOTTOM);
-        caption.bottomMargin = a.dp(168);
+        caption.bottomMargin =
+                a.dp(
+                        a.isTvDevice()
+                                ? 168
+                                : Prefs.clampSubtitleBottom(
+                                        a.prefs.getInt(Prefs.SUBTITLE_BOTTOM, 24)));
         mountMediaOverlaysInZOrder(
                 a.playbackLayer, danmaku, new FrameLayout.LayoutParams(-1, -1), subtitle, caption);
         DanmuSettingsPanel.DanmuConfig initialDanmuCfg =
@@ -789,6 +794,15 @@ final class PlaybackControls {
             } else {
                 progress.addView(timeline, new LinearLayout.LayoutParams(-1, a.dp(30)));
             }
+        }
+        if (!a.isTvDevice()) {
+            a.playbackLayer
+                    .getViewTreeObserver()
+                    .addOnGlobalLayoutListener(
+                            () -> {
+                                if (a.playbackControls == this && a.controlsVisible)
+                                    alignMobileCaptions(true);
+                            });
         }
         timeline.setOnSeekBarChangeListener(
                 new SeekBar.OnSeekBarChangeListener() {
@@ -1742,19 +1756,21 @@ final class PlaybackControls {
         pill.setGravity(Gravity.CENTER_VERTICAL);
         pill.setClickable(true);
         pill.setFocusable(false);
-        pill.setPadding(a.dp(10), 0, a.dp(10), 0);
+        float padH = currentMobileLandscape ? 10f : 7.5f;
+        pill.setPadding(a.dp(padH), 0, a.dp(padH), 0);
         GradientDrawable bg = a.bg(0x26FFFFFF, 999);
         bg.setStroke(MobileTheme.hairlinePx(a), 0x24FFFFFF);
         pill.setBackground(bg);
 
         if (icon > 0) {
-            MobileIcons.IconView iv = MobileIcons.create(a, icon, 14f, 0xEBF3F5F9);
+            float icDp = currentMobileLandscape ? 14f : 13f;
+            MobileIcons.IconView iv = MobileIcons.create(a, icon, icDp, 0xEBF3F5F9);
             iv.setStrokeWidthUnits(1.9f);
-            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
-            ilp.rightMargin = a.dp(4);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(a.dp(icDp), a.dp(icDp));
+            ilp.rightMargin = a.dp(currentMobileLandscape ? 4 : 3);
             pill.addView(iv, ilp);
         }
-        TextView tv = a.text(text, 12f, 0xFFF3F5F9);
+        TextView tv = a.text(text, currentMobileLandscape ? 12f : 11.5f, 0xFFF3F5F9);
         tv.setTypeface(
                 android.graphics.Typeface.create(
                         "sans-serif-medium", android.graphics.Typeface.NORMAL));
@@ -1899,7 +1915,11 @@ final class PlaybackControls {
             mobileDanmuIcon.setTint(on ? 0xFFFFFFFF : 0xB8E5E7EB);
         }
         if (mobileDanmuLabel != null) {
-            mobileDanmuLabel.setText(on ? "弹幕 开" : "弹幕 关");
+            if (currentMobileLandscape) {
+                mobileDanmuLabel.setText(on ? "弹幕 开" : "弹幕 关");
+            } else {
+                mobileDanmuLabel.setText("弹幕");
+            }
             mobileDanmuLabel.setTextColor(on ? 0xFFFFFFFF : 0xB8E5E7EB);
             mobileDanmuLabel.setTypeface(
                     android.graphics.Typeface.create(
@@ -1977,8 +1997,8 @@ final class PlaybackControls {
         if (mobileLandscape != currentMobileLandscape || dockOverlay.getChildCount() == 0) {
             currentMobileLandscape = mobileLandscape;
             rebuildToolDock(mobileLandscape);
-            updateLabels();
         }
+        updateLabels();
         Button fsTool = buttons.get("fullscreen-tool");
         if (fsTool != null) {
             fsTool.setText(mobileLandscape ? "竖屏" : "全屏");
@@ -2016,12 +2036,17 @@ final class PlaybackControls {
                                     .getInt(
                                             Prefs.MOBILE_HUD_TOGGLES,
                                             MobilePlayerHudButtons.TOGGLE_ALL));
+            boolean portraitRailActive =
+                    !mobileLandscape
+                            && a.playerChrome != null
+                            && a.playerChrome.isPortraitRailShown();
             boolean showSteppers =
-                    shouldShowEpisodeSteppers(live, epCount)
+                    !portraitRailActive
+                            && shouldShowEpisodeSteppers(live, epCount)
                             && MobilePlayerHudButtons.isToggleEnabled(
                                     hudToggles, MobilePlayerHudButtons.TOGGLE_LEFT_STEPPERS);
 
-            // Left cluster: [IC_PREV_EP] [IC_NEXT_EP] + Dual-segment Danmaku capsule [弹幕 开/关 | 设置]
+            // Left cluster: [IC_PREV_EP] [IC_NEXT_EP] + Dual-segment Danmaku capsule
             FrameLayout prevBtn =
                     buildMobileDeckIconBtn(
                             MobileIcons.IC_PREV_EP,
@@ -2047,7 +2072,7 @@ final class PlaybackControls {
             nextBtn.setVisibility(showSteppers ? View.VISIBLE : View.GONE);
             mobileNextBtn = nextBtn;
             LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(pillH, pillH);
-            nextLp.rightMargin = a.dp(8);
+            nextLp.rightMargin = a.dp(mobileLandscape ? 8 : 6);
             deckRow.addView(nextBtn, nextLp);
 
             boolean showDanmu =
@@ -2064,15 +2089,24 @@ final class PlaybackControls {
                 dmToggleHalf.setGravity(Gravity.CENTER_VERTICAL);
                 dmToggleHalf.setClickable(true);
                 dmToggleHalf.setFocusable(false);
-                dmToggleHalf.setPadding(a.dp(9), 0, a.dp(8), 0);
+                dmToggleHalf.setPadding(
+                        a.dp(mobileLandscape ? 9 : 7), 0, a.dp(mobileLandscape ? 8 : 6), 0);
                 mobileDanmuIcon =
-                        MobileIcons.create(a, MobileIcons.IC_DANMAKU, 14.5f, MainActivity.WHITE);
+                        MobileIcons.create(
+                                a,
+                                MobileIcons.IC_DANMAKU,
+                                mobileLandscape ? 14.5f : 13.5f,
+                                MainActivity.WHITE);
                 mobileDanmuIcon.setStrokeWidthUnits(1.9f);
-                LinearLayout.LayoutParams dmIconLp =
-                        new LinearLayout.LayoutParams(a.dp(15), a.dp(15));
-                dmIconLp.rightMargin = a.dp(4);
+                int dmIcPx = a.dp(mobileLandscape ? 15 : 13.5f);
+                LinearLayout.LayoutParams dmIconLp = new LinearLayout.LayoutParams(dmIcPx, dmIcPx);
+                dmIconLp.rightMargin = a.dp(mobileLandscape ? 4 : 3);
                 dmToggleHalf.addView(mobileDanmuIcon, dmIconLp);
-                mobileDanmuLabel = a.text("弹幕 关", 12f, MainActivity.WHITE);
+                mobileDanmuLabel =
+                        a.text(
+                                mobileLandscape ? "弹幕 关" : "弹幕",
+                                mobileLandscape ? 12f : 11.5f,
+                                MainActivity.WHITE);
                 mobileDanmuLabel.setTypeface(
                         android.graphics.Typeface.create(
                                 "sans-serif-medium", android.graphics.Typeface.NORMAL));
@@ -2089,14 +2123,15 @@ final class PlaybackControls {
                         divider,
                         new LinearLayout.LayoutParams(MobileTheme.hairlinePx(a), a.dp(14)));
 
-                TextView dmSettingsHalf = a.text("设置", 11.5f, 0xE6E5E7EB);
+                TextView dmSettingsHalf = a.text(mobileLandscape ? "设置" : "设", 11.5f, 0xE6E5E7EB);
                 dmSettingsHalf.setTag("mobile-danmaku-settings");
                 dmSettingsHalf.setGravity(Gravity.CENTER);
                 dmSettingsHalf.setIncludeFontPadding(false);
                 dmSettingsHalf.setSingleLine(true);
                 dmSettingsHalf.setClickable(true);
                 dmSettingsHalf.setFocusable(false);
-                dmSettingsHalf.setPadding(a.dp(8), 0, a.dp(10), 0);
+                dmSettingsHalf.setPadding(
+                        a.dp(mobileLandscape ? 8 : 6.5f), 0, a.dp(mobileLandscape ? 10 : 7.5f), 0);
                 MobileMotion.bindPress(dmSettingsHalf, 0.92f);
                 dmSettingsHalf.setOnClickListener(
                         v -> {
@@ -2108,7 +2143,7 @@ final class PlaybackControls {
                 mobileDanmuCapsule.addView(dmSettingsHalf, new LinearLayout.LayoutParams(-2, -1));
 
                 LinearLayout.LayoutParams dmCapLp = new LinearLayout.LayoutParams(-2, pillH);
-                dmCapLp.rightMargin = a.dp(8);
+                dmCapLp.rightMargin = a.dp(mobileLandscape ? 8 : 4);
                 deckRow.addView(mobileDanmuCapsule, dmCapLp);
                 syncMobileDanmakuCapsule();
             } else {
@@ -2120,7 +2155,7 @@ final class PlaybackControls {
             // Flexible spacer spreads left & right clusters in landscape while staying compact on
             // narrow portrait
             View flexSpacer = new View(a);
-            flexSpacer.setMinimumWidth(a.dp(6));
+            flexSpacer.setMinimumWidth(a.dp(mobileLandscape ? 6 : 4));
             deckRow.addView(flexSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
             // Right cluster: customizable bottom HUD pills (add/remove + reorder)
@@ -2141,7 +2176,7 @@ final class PlaybackControls {
                 if (pill == null) continue;
                 LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, pillH);
                 if (i + 1 < keys.size()) {
-                    plp.rightMargin = a.dp(6);
+                    plp.rightMargin = a.dp(mobileLandscape ? 6 : 4);
                 }
                 deckRow.addView(pill, plp);
             }
@@ -2768,7 +2803,7 @@ final class PlaybackControls {
         final int[] activeTab = {0};
 
         final LinearLayout tabBody = a.vertical();
-        tabBody.setMinimumHeight(a.dp(150));
+        tabBody.setMinimumHeight(a.dp(88));
 
         final Runnable[] renderTab = new Runnable[1];
         renderTab[0] =
@@ -3701,7 +3736,7 @@ final class PlaybackControls {
                         : new VideoTrackOption.SelectionState(true, -1, -1, "");
         final String activeRes = vtState.decodedResolution;
 
-        if (qCount == 0 && videoTracks.isEmpty()) {
+        if (qCount == 0 && videoTracks.size() < 2) {
             message(
                     activeRes.isEmpty()
                             ? "当前流未提供可切换的画质或视频轨道。"
@@ -3717,7 +3752,7 @@ final class PlaybackControls {
             items.add("片源画质 · " + qName + (q == currentQualityIdx ? "（当前）" : ""));
         }
         final int vTrackStart = items.size();
-        if (!videoTracks.isEmpty()) {
+        if (videoTracks.size() > 1) {
             items.add(vtState.formatAutoOptionLabel(videoTracks));
             for (int t = 0; t < videoTracks.size(); t++) {
                 VideoTrackOption opt = videoTracks.get(t);
@@ -3725,11 +3760,11 @@ final class PlaybackControls {
             }
         }
         int selected =
-                !videoTracks.isEmpty()
+                videoTracks.size() > 1
                         ? (vTrackStart + vtState.menuSelectedOffset())
                         : (qCount > 0 ? qStart + currentQualityIdx : -1);
         String title =
-                !videoTracks.isEmpty()
+                videoTracks.size() > 1
                         ? ("画质与视频轨 · " + vtState.policySummary(videoTracks))
                         : (activeRes.isEmpty() ? "画质与视频轨" : ("画质与视频轨 · 当前解码 " + activeRes));
         choose(
@@ -3779,7 +3814,7 @@ final class PlaybackControls {
                         return;
                     }
                     int vtChoice = idx - vTrackStart;
-                    if (!videoTracks.isEmpty()
+                    if (videoTracks.size() > 1
                             && vtChoice >= 0
                             && vtChoice <= videoTracks.size()
                             && a.player != null
@@ -3795,7 +3830,7 @@ final class PlaybackControls {
                         a.toast(
                                 chosen == null
                                         ? "已切换为自动优选视频轨"
-                                        : ("已切换视频轨：" + chosen.formatLabel()));
+                                        : ("已请求视频轨：" + chosen.formatLabel()));
                         if (a.playerChrome != null) a.playerChrome.update();
                         a.ui.postDelayed(
                                 () -> {
@@ -3990,6 +4025,18 @@ final class PlaybackControls {
 
         // Group 2: Playback utilities
         List<View> playRows = new ArrayList<>();
+        if (!live) {
+            boolean inShortDrama = PlaybackController.isShortDramaMode(a) || a.isPortrait();
+            playRows.add(
+                    buildMobileMoreToolRow(
+                            inShortDrama ? MobileIcons.IC_FULLSCREEN : MobileIcons.IC_SHORT_DRAMA,
+                            inShortDrama ? "切换横屏影院模式" : "短剧竖屏模式",
+                            inShortDrama ? "当前竖屏" : "竖屏单手播放",
+                            () -> {
+                                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                                a.togglePlayerOrientation();
+                            }));
+        }
         if (!a.privateMode && !a.isCast()) {
             playRows.add(
                     buildMobileMoreToolRow(
@@ -4358,7 +4405,7 @@ final class PlaybackControls {
                             a.toast(
                                     chosen == null
                                             ? "已切换为自动优选画质"
-                                            : ("已切换视频轨：" + chosen.formatLabel()));
+                                            : ("已请求视频轨：" + chosen.formatLabel()));
                             if (a.playerChrome != null) a.playerChrome.update();
                             a.ui.postDelayed(
                                     () -> {
@@ -4864,8 +4911,7 @@ final class PlaybackControls {
         hideButtonTooltip(true);
         if (a.hideControls != null) a.ui.removeCallbacks(a.hideControls);
         final Dialog[] holder = new Dialog[1];
-        android.app.AlertDialog dlg =
-                DanmuSettingsPanel.showDialog(a, a.isTvDevice(), this::onDanmuConfigUpdated);
+        Dialog dlg = DanmuSettingsPanel.showDialog(a, a.isTvDevice(), this::onDanmuConfigUpdated);
         holder[0] = dlg;
         dlg.setOnDismissListener(
                 d -> {
@@ -4917,7 +4963,7 @@ final class PlaybackControls {
         }
         int areaIdx = a.mobilePrefs().getInt(Prefs.DANMAKU_AREA, 1);
         float[] areas = {0.25f, 0.50f, 0.75f, 0.95f};
-        int opPct = Math.max(20, Math.min(100, a.mobilePrefs().getInt(Prefs.DANMAKU_OPACITY, 85)));
+        int opPct = Math.max(0, Math.min(100, a.mobilePrefs().getInt(Prefs.DANMAKU_OPACITY, 85)));
         int spd = a.mobilePrefs().getInt(Prefs.DANMAKU_SPEED, 1);
         danmaku.setMobileStyle(areas[Math.max(0, Math.min(3, areaIdx))], opPct, spd);
     }
@@ -5286,16 +5332,32 @@ final class PlaybackControls {
         if (initialFocus != null) initialFocus.requestFocus();
     }
 
+    static int computeSubtitleAdjusterCardWidthPx(
+            int windowWidthPx, int safeHorizontalInsetPx, int marginPx, int maxCardWidthPx) {
+        int avail =
+                Math.max(
+                        220,
+                        windowWidthPx
+                                - Math.max(0, safeHorizontalInsetPx)
+                                - Math.max(0, marginPx) * 2);
+        return Math.min(Math.max(220, maxCardWidthPx), avail);
+    }
+
     static void showSubtitleAdjuster(
             MainActivity a, SubtitleOverlayView liveSub, Runnable onChanged) {
         final Dialog dlg = new Dialog(a);
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
         if (dlg.getWindow() != null) {
-            dlg.getWindow().getDecorView().setTag("app-dialog");
+            dlg.getWindow()
+                    .getDecorView()
+                    .setTag(a.isTvDevice() ? "app-dialog" : MobileBottomSheet.DRAWER_TAG);
             dlg.getWindow()
                     .setBackgroundDrawable(
                             new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
             dlg.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            if (!a.isTvDevice()) {
+                dlg.getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            }
             dlg.getWindow()
                     .setLayout(
                             WindowManager.LayoutParams.MATCH_PARENT,
@@ -5324,6 +5386,7 @@ final class PlaybackControls {
         final TextView[] weightValRef = new TextView[1];
         final TextView[] posValRef = new TextView[1];
         final TextView[] styleBtnTextRef = new TextView[1];
+        final Runnable[] syncStyleChipsRef = new Runnable[1];
         final View[] initialTvFocusRef = new View[1];
         final boolean[] internalSync = {false};
         final int savedScrollY = a.scroll != null ? a.scroll.getScrollY() : 0;
@@ -5372,6 +5435,9 @@ final class PlaybackControls {
                         styleBtnTextRef[0].setText(
                                 "字幕颜色与样式  ·  " + SubtitleOverlayView.STYLE_LABELS[st] + "  ▸");
                         styleBtnTextRef[0].setTextColor(SubtitleOverlayView.STYLE_COLORS[st]);
+                    }
+                    if (syncStyleChipsRef[0] != null) {
+                        syncStyleChipsRef[0].run();
                     }
                     if (liveSub != null && onChanged != null) onChanged.run();
                 };
@@ -5488,109 +5554,158 @@ final class PlaybackControls {
                     });
 
             final MobileTheme.Palette p = MobileTheme.of(a);
-            // Top floating HUD bar
+            final int maxConsoleH = Math.max(a.dp(170), Math.round(a.windowHeight() * 0.56f));
+            final int cardWidth =
+                    computeSubtitleAdjusterCardWidthPx(
+                            a.windowWidth(), a.dp(24), a.dp(12), a.dp(380));
+
+            ScrollView hudScroll =
+                    new ScrollView(a) {
+                        @Override
+                        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                            int capped =
+                                    View.MeasureSpec.makeMeasureSpec(
+                                            maxConsoleH, View.MeasureSpec.AT_MOST);
+                            super.onMeasure(widthMeasureSpec, capped);
+                        }
+                    };
+            hudScroll.setTag("mobile-subtitle-adjuster-card");
+            hudScroll.setVerticalScrollBarEnabled(false);
+            hudScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            android.graphics.drawable.GradientDrawable cardBg = a.bg(0xEA121620, 18);
+            cardBg.setStroke(MobileTheme.hairlinePx(a), 0x2CFFFFFF);
+            hudScroll.setBackground(cardBg);
+
+            LinearLayout ctrlCard = a.vertical();
+            ctrlCard.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(12));
+
+            // Compact header bar (Title + Position + Reset + Done)
             LinearLayout topBar = a.row();
             topBar.setGravity(Gravity.CENTER_VERTICAL);
-            topBar.setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10));
-            android.graphics.drawable.GradientDrawable topBg = a.bg(0xE0141720, 18);
-            topBg.setStroke(MobileTheme.hairlinePx(a), 0x28FFFFFF);
-            topBar.setBackground(topBg);
-
             LinearLayout titleCol = a.vertical();
-            TextView t1 = a.text("全屏字幕触控调试", 14.5f, MainActivity.WHITE);
+            TextView t1 = a.text("字幕调校", 14.5f, MainActivity.WHITE);
             t1.setTypeface(null, android.graphics.Typeface.BOLD);
             titleCol.addView(t1);
-            TextView t2 = a.text("单指按住拖拽位置（中轴线自动吸附） · 双指捏合缩放字号", 11.5f, 0xFF949BA8);
-            titleCol.addView(t2);
+            TextView posInline = a.text("", 10.5f, 0xFF94A3B8);
+            posInline.setSingleLine(true);
+            posInline.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            posValRef[0] = posInline;
+            titleCol.addView(posInline);
             topBar.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
-            TextView resetBtn = a.text("重置居中", 12, 0xFFE5E7EB);
+            TextView resetBtn = a.text("重置", 11.5f, 0xFFE5E7EB);
             resetBtn.setGravity(Gravity.CENTER);
-            resetBtn.setPadding(a.dp(12), a.dp(7), a.dp(12), a.dp(7));
-            resetBtn.setBackground(a.bg(0x24FFFFFF, 999));
+            resetBtn.setPadding(a.dp(10), a.dp(5), a.dp(10), a.dp(5));
+            resetBtn.setBackground(a.bg(0x22FFFFFF, 999));
             UiWidgets.bindTouchFeedback(resetBtn);
             resetBtn.setOnClickListener(v -> resetDefaults.run());
             LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(-2, -2);
-            resetLp.rightMargin = a.dp(8);
+            resetLp.rightMargin = a.dp(6);
             topBar.addView(resetBtn, resetLp);
 
-            TextView doneBtn = a.text("完成", 12.5f, p.accentOnFill);
+            TextView doneBtn = a.text("完成", 11.5f, p.accentOnFill);
             doneBtn.setTypeface(null, android.graphics.Typeface.BOLD);
             doneBtn.setGravity(Gravity.CENTER);
-            doneBtn.setPadding(a.dp(15), a.dp(7), a.dp(15), a.dp(7));
+            doneBtn.setPadding(a.dp(13), a.dp(5), a.dp(13), a.dp(5));
             doneBtn.setBackground(a.bg(p.accent, 999));
             UiWidgets.bindTouchFeedback(doneBtn);
             doneBtn.setOnClickListener(v -> dlg.dismiss());
             topBar.addView(doneBtn, new LinearLayout.LayoutParams(-2, -2));
+            ctrlCard.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
 
-            FrameLayout.LayoutParams topLp =
-                    new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-            int topInset = a.statusBarHeight() + a.dp(8);
-            topLp.setMargins(a.dp(14), topInset, a.dp(14), 0);
-            fullRoot.addView(topBar, topLp);
-
-            // Compact floating control card at top-below-HUD (so bottom subtitle area stays clear)
-            LinearLayout ctrlCard = a.vertical();
-            ctrlCard.setPadding(a.dp(16), a.dp(12), a.dp(16), a.dp(12));
-            android.graphics.drawable.GradientDrawable ctrlBg = a.bg(0xE0141720, 18);
-            ctrlBg.setStroke(MobileTheme.hairlinePx(a), 0x26FFFFFF);
-            ctrlCard.setBackground(ctrlBg);
+            TextView hintTv = a.text("单指拖拽位置(中轴吸附) · 双指捏合字号", 10.5f, 0xFF949BA8);
+            hintTv.setSingleLine(true);
+            hintTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            hintTv.setPadding(0, a.dp(3), 0, a.dp(8));
+            ctrlCard.addView(hintTv, new LinearLayout.LayoutParams(-1, -2));
 
             // Size slider row
             LinearLayout szRow = a.row();
             szRow.setGravity(Gravity.CENTER_VERTICAL);
-            szRow.addView(a.text("字幕大小", 12.5f, MainActivity.WHITE));
+            TextView szLbl = a.text("字号", 12f, MainActivity.WHITE);
+            szRow.addView(szLbl, new LinearLayout.LayoutParams(a.dp(34), -2));
             SeekBar szBar = new SeekBar(a);
             szBar.setMax(40);
             UiCompat.tintSeekBar(szBar, p.accent, Color.WHITE);
             sizeBarRef[0] = szBar;
             szRow.addView(szBar, new LinearLayout.LayoutParams(0, -2, 1f));
-            TextView szVal = a.text("45", 12.5f, p.accent);
+            TextView szVal = a.text("45", 12f, p.accent);
             szVal.setGravity(Gravity.RIGHT);
             sizeValRef[0] = szVal;
-            szRow.addView(szVal, new LinearLayout.LayoutParams(a.dp(32), -2));
+            szRow.addView(szVal, new LinearLayout.LayoutParams(a.dp(30), -2));
             ctrlCard.addView(szRow, new LinearLayout.LayoutParams(-1, -2));
 
-            a.gap(ctrlCard, 6);
+            a.gap(ctrlCard, 5);
 
             // Weight slider row
             LinearLayout wtRow = a.row();
             wtRow.setGravity(Gravity.CENTER_VERTICAL);
-            wtRow.addView(a.text("字体粗细", 12.5f, MainActivity.WHITE));
+            TextView wtLbl = a.text("粗细", 12f, MainActivity.WHITE);
+            wtRow.addView(wtLbl, new LinearLayout.LayoutParams(a.dp(34), -2));
             SeekBar wtBar = new SeekBar(a);
             wtBar.setMax(100);
             UiCompat.tintSeekBar(wtBar, 0xff5ac8fa, Color.WHITE);
             weightBarRef[0] = wtBar;
             wtRow.addView(wtBar, new LinearLayout.LayoutParams(0, -2, 1f));
-            TextView wtVal = a.text("50", 12.5f, 0xff5ac8fa);
+            TextView wtVal = a.text("50", 12f, 0xff5ac8fa);
             wtVal.setGravity(Gravity.RIGHT);
             weightValRef[0] = wtVal;
-            wtRow.addView(wtVal, new LinearLayout.LayoutParams(a.dp(32), -2));
+            wtRow.addView(wtVal, new LinearLayout.LayoutParams(a.dp(30), -2));
             ctrlCard.addView(wtRow, new LinearLayout.LayoutParams(-1, -2));
 
             a.gap(ctrlCard, 8);
 
-            // Drawer button for Subtitle Color & Style
-            TextView styleDrawerBtn = a.text("", 13, Color.WHITE);
-            styleDrawerBtn.setTypeface(null, android.graphics.Typeface.BOLD);
-            styleDrawerBtn.setGravity(Gravity.CENTER);
-            styleDrawerBtn.setPadding(a.dp(14), a.dp(9), a.dp(14), a.dp(9));
-            styleDrawerBtn.setBackground(a.bg(0x24ffffff, 14));
-            MobileDetailScreen.bindTouchFeedback(styleDrawerBtn);
-            styleBtnTextRef[0] = styleDrawerBtn;
-            styleDrawerBtn.setOnClickListener(
-                    v -> {
-                        int curSt =
+            // Inline horizontal style preset chips (replaces overflowing second popup sheet)
+            HorizontalScrollView styleScroll = new HorizontalScrollView(a);
+            styleScroll.setHorizontalScrollBarEnabled(false);
+            LinearLayout styleRow = a.row();
+            styleRow.setGravity(Gravity.CENTER_VERTICAL);
+            final TextView[] styleChips = new TextView[SubtitleOverlayView.STYLE_LABELS.length];
+            for (int i = 0; i < SubtitleOverlayView.STYLE_LABELS.length; i++) {
+                final int stIdx = i;
+                final TextView chip =
+                        a.text(
+                                SubtitleOverlayView.STYLE_LABELS[i],
+                                11f,
+                                SubtitleOverlayView.STYLE_COLORS[i]);
+                chip.setSingleLine(true);
+                chip.setPadding(a.dp(10), a.dp(5), a.dp(10), a.dp(5));
+                UiWidgets.bindTouchFeedback(chip);
+                chip.setOnClickListener(
+                        v -> {
+                            a.prefs.edit().putInt(Prefs.SUBTITLE_STYLE, stIdx).apply();
+                            syncState.run();
+                        });
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
+                if (i + 1 < SubtitleOverlayView.STYLE_LABELS.length) clp.rightMargin = a.dp(6);
+                styleChips[i] = chip;
+                styleRow.addView(chip, clp);
+            }
+            syncStyleChipsRef[0] =
+                    () -> {
+                        int activeSt =
                                 Prefs.clampSubtitleStyle(a.prefs.getInt(Prefs.SUBTITLE_STYLE, 0));
-                        showSubtitleStyleDrawer(
-                                a,
-                                curSt,
-                                idx -> {
-                                    a.prefs.edit().putInt(Prefs.SUBTITLE_STYLE, idx).apply();
-                                    syncState.run();
-                                });
-                    });
-            ctrlCard.addView(styleDrawerBtn, new LinearLayout.LayoutParams(-1, -2));
+                        for (int i = 0; i < styleChips.length; i++) {
+                            boolean act = i == activeSt;
+                            android.graphics.drawable.GradientDrawable cBg =
+                                    a.bg(
+                                            act
+                                                    ? MobileTheme.withAlpha(p.accent, 0x3D)
+                                                    : 0x1EFFFFFF,
+                                            999);
+                            if (act) {
+                                cBg.setStroke(a.dp(1), p.accent);
+                            }
+                            styleChips[i].setBackground(cBg);
+                            styleChips[i].setTypeface(
+                                    null,
+                                    act
+                                            ? android.graphics.Typeface.BOLD
+                                            : android.graphics.Typeface.NORMAL);
+                        }
+                    };
+            styleScroll.addView(styleRow);
+            ctrlCard.addView(styleScroll, new LinearLayout.LayoutParams(-1, -2));
 
             szBar.setOnSeekBarChangeListener(
                     new SeekBar.OnSeekBarChangeListener() {
@@ -5623,10 +5738,14 @@ final class PlaybackControls {
                         public void onStopTrackingTouch(SeekBar b) {}
                     });
 
+            hudScroll.addView(ctrlCard, new FrameLayout.LayoutParams(-1, -2));
             FrameLayout.LayoutParams ctrlLp =
-                    new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-            ctrlLp.setMargins(a.dp(14), topInset + a.dp(62), a.dp(14), 0);
-            fullRoot.addView(ctrlCard, ctrlLp);
+                    new FrameLayout.LayoutParams(
+                            cardWidth, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            int topInset =
+                    Math.max(a.dp(8), a.isPortrait() ? a.statusBarHeight() + a.dp(6) : a.dp(8));
+            ctrlLp.setMargins(a.dp(12), topInset, a.dp(12), 0);
+            fullRoot.addView(hudScroll, ctrlLp);
         } else {
             // =================================================================
             // TV FULL-SCREEN SUBTITLE PREVIEW & ADJUSTER
@@ -7243,8 +7362,13 @@ final class PlaybackControls {
                                     .getInt(
                                             Prefs.MOBILE_HUD_TOGGLES,
                                             MobilePlayerHudButtons.TOGGLE_ALL));
+            boolean portraitRailActive =
+                    !currentMobileLandscape
+                            && a.playerChrome != null
+                            && a.playerChrome.isPortraitRailShown();
             boolean showSteppers =
-                    shouldShowEpisodeSteppers(isLive, epCount)
+                    !portraitRailActive
+                            && shouldShowEpisodeSteppers(isLive, epCount)
                             && MobilePlayerHudButtons.isToggleEnabled(
                                     hudToggles, MobilePlayerHudButtons.TOGGLE_LEFT_STEPPERS);
             int stepVis = showSteppers ? View.VISIBLE : View.GONE;
@@ -7905,6 +8029,10 @@ final class PlaybackControls {
             subtitle.setTranslationY(0f);
             return;
         }
+        if (!a.isTvDevice()) {
+            alignMobileCaptions(visible);
+            return;
+        }
         int targetPx =
                 visible
                         ? a.dp(
@@ -7923,5 +8051,28 @@ final class PlaybackControls {
                     .setInterpolator(MotionTokens.createStandardInterpolator())
                     .start();
         }
+    }
+
+    private void alignMobileCaptions(boolean visible) {
+        if (subtitle.isPreviewActive()) return;
+        float shift = 0;
+        if (visible
+                && timeline != null
+                && timeline.getHeight() > 0
+                && timeline.isShown()
+                && a.playbackLayer != null
+                && subtitle.getHeight() > 0) {
+            int[] bar = new int[2], layer = new int[2];
+            timeline.getLocationInWindow(bar);
+            a.playbackLayer.getLocationInWindow(layer);
+            int trackY = bar[1] - layer[1] + timeline.getHeight() / 2;
+            int textArea = subtitle.getHeight() - subtitle.delegate.getPaddingBottom();
+            float naturalBottom =
+                    subtitle.getTop()
+                            + textArea
+                            - textArea * (0.02f + subtitle.getSubtitleBottomDp() / 650f);
+            shift = Math.min(0f, trackY - a.dp(8) - naturalBottom);
+        }
+        if (Math.abs(subtitle.getTranslationY() - shift) > 0.5f) subtitle.setTranslationY(shift);
     }
 }

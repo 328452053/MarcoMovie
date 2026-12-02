@@ -1223,7 +1223,7 @@ public final class TvStabilityBehaviorChecks {
                 "GlobalSearchScreen enforces unified TvSearchBudget on initial, pagination, and"
                         + " retry with evicted card pruning",
                 searchSrc.contains("TvSearchBudget.initialPerSourceCap(")
-                        && searchSrc.contains("TvSearchBudget.enforceGlobalResultsCap(")
+                        && searchSrc.contains("enforceGlobalResultsCapByItems(")
                         && searchSrc.contains("pruneEvictedCards()"));
         check(
                 "DoubanScoreRepository validates per-waiter activityGeneration without global"
@@ -1783,7 +1783,7 @@ public final class TvStabilityBehaviorChecks {
         String onErrorSection =
                 onErrorIdx >= 0
                         ? detailHostSrc.substring(
-                                onErrorIdx, Math.min(detailHostSrc.length(), onErrorIdx + 1800))
+                                onErrorIdx, detailHostSrc.indexOf("if (ready != null)", onErrorIdx))
                         : "";
         check(
                 "TvDetailHost !playable branch validates ownership via"
@@ -1791,14 +1791,16 @@ public final class TvStabilityBehaviorChecks {
                 noPlayableSection.contains("PlaybackController.matchesHistoryFallbackBookmark(")
                         && noPlayableSection.contains("resolveHistoryFallbackBookmark(bm,")
                         && noPlayableSection.contains("a.historyFallbackBookmark = null;")
-                        && noPlayableSection.contains("a.openSearch(resolved.title.trim())"));
+                        && noPlayableSection.contains("CatalogScreen.resumeHistoryFromAlternativeSources(")
+                        && noPlayableSection.contains("MainActivity.toCuratedDetailVideo(resolved)"));
         check(
                 "TvDetailHost onDetailError branch validates ownership via"
                         + " matchesHistoryFallbackBookmark and searches only initialVideo.title",
                 onErrorSection.contains("PlaybackController.matchesHistoryFallbackBookmark(")
                         && onErrorSection.contains("resolveHistoryFallbackBookmark(")
                         && onErrorSection.contains("a.historyFallbackBookmark = null;")
-                        && onErrorSection.contains("a.openSearch(fallbackTitle)"));
+                        && onErrorSection.contains("CatalogScreen.resumeHistoryFromAlternativeSources(")
+                        && onErrorSection.contains("MainActivity.toCuratedDetailVideo(initialVideo)"));
     }
 
     /**

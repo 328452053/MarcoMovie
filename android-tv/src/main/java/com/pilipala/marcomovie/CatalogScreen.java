@@ -24,8 +24,10 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
+
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
@@ -445,6 +447,59 @@ final class CatalogScreen {
             return;
         }
         openHistoryOnSite(a, e, site);
+    }
+
+    private static Cms.Site resolvePreferredHistorySite(MainActivity a, WatchHistory.Entry e) {
+        if (a == null || e == null || a.config == null) return null;
+        if (a.isTvDevice()
+                && a.multiSourceStore != null
+                && a.configStore != null
+                && !a.privateMode) {
+            try {
+                TvMultiSourceStore.State msState = a.multiSourceStore.readState();
+                if (msState.initialized) {
+                    ConfigLibrary lib = new ConfigLibrary(a.configStore.directory);
+                    TvMultiSourceStore.SiteResolution res =
+                            a.multiSourceStore.resolveStoredSiteKey(e.site, a.config, lib);
+                    if (res.status == TvMultiSourceStore.SiteResolution.STATUS_ENABLED
+                            && res.activeSite != null
+                            && a.available(res.activeSite)) {
+                        return res.activeSite;
+                    }
+                    if (res.status == TvMultiSourceStore.SiteResolution.STATUS_DISABLED_SUBSCRIPTION
+                            || res.status == TvMultiSourceStore.SiteResolution.STATUS_DISABLED_SITE
+                            || res.status == TvMultiSourceStore.SiteResolution.STATUS_AMBIGUOUS) {
+                        return null;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        Cms.Site direct = findSiteByKey(a.config, e.site);
+        return (direct != null && a.available(direct)) ? direct : null;
+    }
+
+    static void prefetchHistoryEntry(MainActivity a, WatchHistory.Entry e) {
+        if (a == null || e == null || a.privateMode || "live".equals(e.site)) return;
+        Cms.Site site = resolvePreferredHistorySite(a, e);
+        if (site == null) return;
+        String id =
+                (e.id == null
+                                        || e.id.trim().isEmpty()
+                                        || "0".equals(e.id.trim())
+                                        || "1".equals(e.id.trim()))
+                                && e.shareUrl != null
+                                && !e.shareUrl.trim().isEmpty()
+                        ? e.shareUrl.trim()
+                        : e.id;
+        if (id == null || id.trim().isEmpty() || "0".equals(id.trim()) || "1".equals(id.trim())) {
+            return;
+        }
+        Cms.Video v = new Cms.Video();
+        v.id = id;
+        v.title = e.title == null ? "" : e.title;
+        v.poster = e.poster == null ? "" : e.poster;
+        SourceController.prefetchDetail(a, site, v);
     }
 
     private static Cms.Site findSiteByKey(Cms.Config cfg, String key) {
@@ -967,7 +1022,10 @@ final class CatalogScreen {
 
     private static final Object THEME_LOCK = new Object();
 
-    /** Single lightweight leaf view for TV History header (replaces 3 TextViews + 2-pass LinearLayout). */
+    /**
+     * Single lightweight leaf view for TV History header (replaces 3 TextViews + 2-pass
+     * LinearLayout).
+     */
     private static final class TvHistoryHeaderView extends View {
         private final TvHistoryCardTheme t;
         private String summaryText = "";
@@ -1123,12 +1181,18 @@ final class CatalogScreen {
 
     /**
      * Pre-computes {@link TvHistoryCardTheme} paints/atlases, top-12 card text measurements, and
-     * RecyclerView ART class verification on a dedicated daemon thread (never queued behind
-     * startup config/Home I/O on {@code a.worker}), then warms ONLY an empty zero-child
-     * {@link TvHistoryPageHost} shell after Home's first frame while {@code startupIntro} is on
-     * screen so immediate cold entry into Watch History stays well below 50 ms on all frames with
-     * {@code grid_children == 0} and zero Home startup delay.
+     * RecyclerView ART class verification on a dedicated daemon thread (never queued behind startup
+     * config/Home I/O on {@code a.worker}), then warms ONLY an empty zero-child {@link
+     * TvHistoryPageHost} shell after Home's first frame while {@code startupIntro} is on screen so
+     * immediate cold entry into Watch History stays well below 50 ms on all frames with {@code
+     * grid_children == 0} and zero Home startup delay.
      */
+    private static int historyColumns(MainActivity a) {
+        int available = Math.max(1, a.windowWidth() - a.dp(92));
+        int preferred = a.prefs.getInt(Prefs.HOME_COLUMNS, 5);
+        return Math.max(1, Math.min(Math.min(8, Math.max(4, preferred)), available / Math.max(1, a.dp(132))));
+    }
+
     static void prewarmTvHistoryThemeAsync(final MainActivity a) {
         if (a == null || !a.isTvDevice() || a.privateMode) return;
         try {
@@ -1146,13 +1210,9 @@ final class CatalogScreen {
                                     Class.forName(TvHistoryGridAdapter.class.getName());
                                     Class.forName(TvFocusFrame.class.getName());
                                     final int columns =
-                                            Math.max(
-                                                    4,
-                                                    Math.min(
-                                                            6,
-                                                            a.prefs.getInt(Prefs.HOME_COLUMNS, 6)));
+                                            historyColumns(a);
                                     final int availPx =
-                                            Math.max(a.dp(720), a.windowWidth() - a.dp(92));
+                                            Math.max(1, a.windowWidth() - a.dp(92));
                                     final int cellPx = Math.max(a.dp(116), availPx / columns);
                                     final int sideMargin = a.dp(4);
                                     final int padH = a.dp(5);
@@ -1346,7 +1406,7 @@ final class CatalogScreen {
         FrameLayout hostRoot = new FrameLayout(a);
         hostRoot.setClipChildren(false);
         hostRoot.setClipToPadding(false);
-        hostRoot.setBackgroundColor(0xff0d0f14);
+        TvPageSurface.applyBackdrop(a, hostRoot, HomeAmbient.effectiveBgMode(a));
 
         LinearLayout hostBody = a.vertical();
         hostBody.setClipChildren(false);
@@ -1577,8 +1637,8 @@ final class CatalogScreen {
                         }
                         try {
                             final int columns =
-                                    Math.max(4, Math.min(6, a.prefs.getInt(Prefs.HOME_COLUMNS, 6)));
-                            final int availPx = Math.max(a.dp(720), a.windowWidth() - a.dp(92));
+                                    historyColumns(a);
+                            final int availPx = Math.max(1, a.windowWidth() - a.dp(92));
                             final int cellPx = Math.max(a.dp(116), availPx / columns);
                             final int sideMargin = a.dp(4);
                             final int padH = a.dp(5);
@@ -1661,7 +1721,8 @@ final class CatalogScreen {
                                                                             == 0) {
                                                                 String summaryText =
                                                                         curEntries.size()
-                                                                                + " 部观看记录 · 确认继续观看，长按确认或按菜单键管理";
+                                                                                + " 部观看记录 ·"
+                                                                                + " 确认继续观看，长按确认或按菜单键管理";
                                                                 host.setSummaryText(summaryText);
                                                                 host.lastFingerprint = fp;
                                                                 host.adapter
@@ -1751,8 +1812,8 @@ final class CatalogScreen {
             return;
         }
         if (a.isTvDevice()) {
-            final int columns = Math.max(4, Math.min(6, a.prefs.getInt(Prefs.HOME_COLUMNS, 6)));
-            final int availPx = Math.max(a.dp(720), a.windowWidth() - a.dp(92));
+            final int columns = historyColumns(a);
+            final int availPx = Math.max(1, a.windowWidth() - a.dp(92));
             final int cellPx = Math.max(a.dp(116), availPx / columns);
             final int sideMargin = a.dp(4);
             final int padH = a.dp(5);
@@ -2069,15 +2130,21 @@ final class CatalogScreen {
         final TextPaint progTextPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         final TextPaint titlePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         final TextPaint subPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        final Paint posterIdleStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint posterFocusStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final float titleTextSize;
         final float subTextSize;
         final float progTextSize;
         final float badgeTextSize;
+        final float liftZPx;
+        final boolean reducedMotion;
 
         TvHistoryCardTheme(MainActivity a, int cardW, int artW, int artH) {
             this.cardW = cardW;
             this.artW = artW;
             this.artH = artH;
+            this.liftZPx = a.dp(4);
+            this.reducedMotion = FocusMotion.isReducedMotion(a);
             this.padH = a.dp(5);
             this.padTop = a.dp(5);
             this.padBottom = a.dp(8);
@@ -2152,13 +2219,21 @@ final class CatalogScreen {
             focusBgPaint.setStyle(Paint.Style.FILL);
             focusBgPaint.setColor(0xff29292f);
 
-            this.focusStrokePx = Math.max(2f, a.dp(2));
+            this.focusStrokePx = Math.max(2f, a.dp(1.9f));
             focusRingFillPaint.setStyle(Paint.Style.FILL);
             focusRingFillPaint.setColor(0xf4ffffff);
 
             focusRingPaint.setStyle(Paint.Style.STROKE);
             focusRingPaint.setColor(0xf4ffffff);
             focusRingPaint.setStrokeWidth(this.focusStrokePx);
+
+            posterIdleStrokePaint.setStyle(Paint.Style.STROKE);
+            posterIdleStrokePaint.setStrokeWidth(Math.max(1f, a.dp(0.8f)));
+            posterIdleStrokePaint.setColor(0x1cffffff);
+
+            posterFocusStrokePaint.setStyle(Paint.Style.STROKE);
+            posterFocusStrokePaint.setStrokeWidth(this.focusStrokePx);
+            posterFocusStrokePaint.setColor(0xfff5f5f7);
 
             placeholderBgPaint.setStyle(Paint.Style.FILL);
             placeholderBgPaint.setColor(0xff202530);
@@ -2575,12 +2650,15 @@ final class CatalogScreen {
      * fragment shaders and cold GLSL compilation stalls.
      */
     private static final class TvHistoryCardView extends View {
+        static final float HISTORY_FOCUS_SCALE = 1.060f;
         final TvHistoryCardTheme t;
         final Paint posterPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
         final Rect posterSrcRect = new Rect();
         final RectF cardRect = new RectF();
         final RectF ringRect = new RectF();
         final RectF artRect = new RectF();
+        final RectF artIdleStrokeRect = new RectF();
+        final RectF artStrokeRect = new RectF();
         final RectF scrimRect = new RectF();
         final RectF badgeRect = new RectF();
         final RectF trackRect = new RectF();
@@ -2593,6 +2671,9 @@ final class CatalogScreen {
         final RectF cardCornerDstTr = new RectF();
         final RectF cardCornerDstBl = new RectF();
         final RectF cardCornerDstBr = new RectF();
+        final MotionSpring focusProgress = new MotionSpring(0f, 17.5f, 0.002f);
+        MotionLoop.Step focusStep;
+        float currentFocusP;
 
         Bitmap posterBitmap;
         boolean hasPosterSrcRect;
@@ -2619,12 +2700,28 @@ final class CatalogScreen {
             setFocusableInTouchMode(true);
             setClickable(true);
             UiCompat.setDefaultFocusHighlightEnabled(this, false);
-            TvFocusFrame.attachCard(this, "history-grid");
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                setOutlineProvider(null);
+            }
 
             float halfStroke = t.focusRingPaint.getStrokeWidth() * 0.5f;
             cardRect.set(0f, 0f, t.cardW, t.cardH);
             ringRect.set(halfStroke, halfStroke, t.cardW - halfStroke, t.cardH - halfStroke);
             artRect.set(t.padH, t.padTop, t.padH + t.artW, t.padTop + t.artH);
+            float hIdle = t.posterIdleStrokePaint.getStrokeWidth() * 0.5f;
+            artIdleStrokeRect.set(
+                    artRect.left + hIdle,
+                    artRect.top + hIdle,
+                    artRect.right - hIdle,
+                    artRect.bottom - hIdle);
+            float hFocus = t.focusStrokePx * 0.5f;
+            artStrokeRect.set(
+                    artRect.left + hFocus,
+                    artRect.top + hFocus,
+                    artRect.right - hFocus,
+                    artRect.bottom - hFocus);
+            setPivotX(artRect.centerX());
+            setPivotY(artRect.centerY());
             float cs = t.cornerSizePx;
             cornerDstTl.set(artRect.left, artRect.top, artRect.left + cs, artRect.top + cs);
             cornerDstTr.set(artRect.right - cs, artRect.top, artRect.right, artRect.top + cs);
@@ -2693,6 +2790,11 @@ final class CatalogScreen {
             if (profile != null) {
                 profile.shaderApplyTotalNs += (SystemClock.elapsedRealtimeNanos() - sh0);
             }
+            stopFocusSpring();
+            cardFocused = hasFocus();
+            float initialP = (cardFocused && !t.reducedMotion) ? 1f : 0f;
+            focusProgress.snap(initialP);
+            applyFocusProgress(initialP, false);
             invalidate();
         }
 
@@ -2736,13 +2838,40 @@ final class CatalogScreen {
             setMeasuredDimension(t.cardW, t.cardH);
         }
 
+        private void stopFocusSpring() {
+            if (focusStep != null) {
+                MotionLoop.remove(focusStep);
+                focusStep = null;
+            }
+        }
+
+        private void applyFocusProgress(float p, boolean redraw) {
+            currentFocusP = Math.max(0f, Math.min(1f, p));
+            float s = 1f + (HISTORY_FOCUS_SCALE - 1f) * currentFocusP;
+            setScaleX(s);
+            setScaleY(s);
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                float wantZ = t.liftZPx * currentFocusP;
+                if (Math.abs(getTranslationZ() - wantZ) > 0.05f) {
+                    setTranslationZ(wantZ);
+                }
+            }
+            if (redraw && hasDrawnOnce) {
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            stopFocusSpring();
+            super.onDetachedFromWindow();
+        }
+
         @Override
         protected void onFocusChanged(
                 boolean gainFocus, int direction, android.graphics.Rect previouslyFocusedRect) {
             super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
             cardFocused = gainFocus;
-            setScaleX(gainFocus ? 1.025f : 1f);
-            setScaleY(gainFocus ? 1.025f : 1f);
             if (gainFocus
                     && adapterPosition == 0
                     && openProfile != null
@@ -2761,44 +2890,38 @@ final class CatalogScreen {
                 } catch (Throwable ignored) {
                 }
             }
-            if (hasDrawnOnce) {
-                invalidate();
+            float targetP = (!t.reducedMotion && gainFocus) ? 1f : 0f;
+            if (!hasDrawnOnce || !isAttachedToWindow() || t.reducedMotion) {
+                stopFocusSpring();
+                focusProgress.snap(targetP);
+                applyFocusProgress(targetP, hasDrawnOnce);
+                return;
+            }
+            focusProgress.target(targetP);
+            if (!focusProgress.step(0f)) {
+                stopFocusSpring();
+                applyFocusProgress(focusProgress.value, true);
+                return;
+            }
+            applyFocusProgress(focusProgress.value, true);
+            if (focusStep == null) {
+                focusStep =
+                        dt -> {
+                            if (!isAttachedToWindow()) {
+                                focusStep = null;
+                                return false;
+                            }
+                            boolean moving = focusProgress.step(dt);
+                            applyFocusProgress(focusProgress.value, true);
+                            if (!moving) focusStep = null;
+                            return moving;
+                        };
+                MotionLoop.add(focusStep);
             }
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
-            if (cardFocused) {
-                float ccs = t.cardCornerSizePx;
-                float sw = t.focusStrokePx;
-                // On the very first cold switch frame (!hasDrawnOnce), draw pure solid GPU quads
-                // with ZERO bitmap texture upload so Mali-450 SwapBuffers stays well under 50 ms;
-                // rounded focus corner atlas renders on subsequent frames once settled.
-                Bitmap focusCorners = hasDrawnOnce ? t.peekFocusCardCornerAtlas() : null;
-                if (focusCorners != null) {
-                    // 9-slice solid quads + 4 pre-baked rounded-ring corner blits eliminate cold
-                    // Mali-450 GLSL drawRoundRect SDF shader compilation on Frame 1!
-                    canvas.drawRect(ccs, 0f, t.cardW - ccs, t.cardH, t.focusBgPaint);
-                    canvas.drawRect(0f, ccs, ccs, t.cardH - ccs, t.focusBgPaint);
-                    canvas.drawRect(t.cardW - ccs, ccs, t.cardW, t.cardH - ccs, t.focusBgPaint);
-                    canvas.drawBitmap(focusCorners, t.cardCornerSrcTl, cardCornerDstTl, null);
-                    canvas.drawBitmap(focusCorners, t.cardCornerSrcTr, cardCornerDstTr, null);
-                    canvas.drawBitmap(focusCorners, t.cardCornerSrcBl, cardCornerDstBl, null);
-                    canvas.drawBitmap(focusCorners, t.cardCornerSrcBr, cardCornerDstBr, null);
-                    canvas.drawRect(ccs, 0f, t.cardW - ccs, sw, t.focusRingFillPaint);
-                    canvas.drawRect(
-                            ccs, t.cardH - sw, t.cardW - ccs, t.cardH, t.focusRingFillPaint);
-                    canvas.drawRect(0f, ccs, sw, t.cardH - ccs, t.focusRingFillPaint);
-                    canvas.drawRect(
-                            t.cardW - sw, ccs, t.cardW, t.cardH - ccs, t.focusRingFillPaint);
-                } else {
-                    canvas.drawRect(cardRect, t.focusBgPaint);
-                    canvas.drawRect(0f, 0f, t.cardW, sw, t.focusRingFillPaint);
-                    canvas.drawRect(0f, t.cardH - sw, t.cardW, t.cardH, t.focusRingFillPaint);
-                    canvas.drawRect(0f, 0f, sw, t.cardH, t.focusRingFillPaint);
-                    canvas.drawRect(t.cardW - sw, 0f, t.cardW, t.cardH, t.focusRingFillPaint);
-                }
-            }
             boolean drewPoster = false;
             if (posterBitmap != null && !posterBitmap.isRecycled() && hasPosterSrcRect) {
                 canvas.drawBitmap(posterBitmap, posterSrcRect, artRect, posterPaint);
@@ -2826,7 +2949,7 @@ final class CatalogScreen {
                 if (scrim != null) {
                     canvas.drawBitmap(scrim, null, scrimRect, null);
                 }
-                Bitmap cornerAtlas = t.peekCornerAtlas(cardFocused);
+                Bitmap cornerAtlas = t.peekCornerAtlas(false);
                 if (cornerAtlas != null) {
                     canvas.drawBitmap(cornerAtlas, t.cornerSrcTl, cornerDstTl, null);
                     canvas.drawBitmap(cornerAtlas, t.cornerSrcTr, cornerDstTr, null);
@@ -2848,9 +2971,60 @@ final class CatalogScreen {
             if (fillWidthPx > 0) {
                 canvas.drawRect(fillRect, t.fillPaint);
             }
+            float effectiveP = t.reducedMotion ? (cardFocused ? 1f : 0f) : currentFocusP;
+            if (hasDrawnOnce) {
+                float maxR = Math.min(artStrokeRect.width(), artStrokeRect.height()) * 0.5f;
+                if (effectiveP < 0.995f) {
+                    float idleR =
+                            Math.max(
+                                    0f,
+                                    Math.min(
+                                            t.artRadius
+                                                    - t.posterIdleStrokePaint.getStrokeWidth()
+                                                            * 0.5f,
+                                            maxR));
+                    t.posterIdleStrokePaint.setAlpha(Math.round(0x1c * (1f - effectiveP * 0.7f)));
+                    canvas.drawRoundRect(artIdleStrokeRect, idleR, idleR, t.posterIdleStrokePaint);
+                }
+                if (effectiveP > 0.005f) {
+                    float focusR =
+                            Math.max(0f, Math.min(t.artRadius - t.focusStrokePx * 0.5f, maxR));
+                    t.posterFocusStrokePaint.setAlpha(Math.round(246f * effectiveP));
+                    canvas.drawRoundRect(artStrokeRect, focusR, focusR, t.posterFocusStrokePaint);
+                }
+            } else if (cardFocused) {
+                float sw = t.focusStrokePx;
+                canvas.drawRect(
+                        artRect.left,
+                        artRect.top,
+                        artRect.right,
+                        artRect.top + sw,
+                        t.focusRingFillPaint);
+                canvas.drawRect(
+                        artRect.left,
+                        artRect.bottom - sw,
+                        artRect.right,
+                        artRect.bottom,
+                        t.focusRingFillPaint);
+                canvas.drawRect(
+                        artRect.left,
+                        artRect.top,
+                        artRect.left + sw,
+                        artRect.bottom,
+                        t.focusRingFillPaint);
+                canvas.drawRect(
+                        artRect.right - sw,
+                        artRect.top,
+                        artRect.right,
+                        artRect.bottom,
+                        t.focusRingFillPaint);
+            }
+            int prevTitleColor = t.titlePaint.getColor();
+            t.titlePaint.setColor(FocusMotion.lerpColor(0xff9aa4b4, 0xfff5f5f7, effectiveP));
             float titleTop = artRect.bottom + t.titleTopGap;
             canvas.drawText(
                     titleText, artRect.left + 2f, titleTop + t.titleBaselineOffset, t.titlePaint);
+            t.titlePaint.setColor(prevTitleColor);
             float subTop = titleTop + t.titleLineH + t.subTopGap;
             canvas.drawText(subText, artRect.left + 2f, subTop + t.subBaselineOffset, t.subPaint);
             hasDrawnOnce = true;
@@ -3296,6 +3470,7 @@ final class CatalogScreen {
         public void onViewRecycled(TvHistoryCardHolder h) {
             h.bindSeq++;
             h.bound = null;
+            h.card.stopFocusSpring();
             h.card.setPosterBitmap(null);
             h.card.openProfile = null;
             h.card.hasDrawnOnce = false;

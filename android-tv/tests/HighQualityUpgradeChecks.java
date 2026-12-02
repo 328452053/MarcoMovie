@@ -400,10 +400,112 @@ public final class HighQualityUpgradeChecks {
             check(raw3.length - bodyOffset3 == 5001, "416 fallback returns exact slice length");
             check(raw3[bodyOffset3] == payload[530000], "416 fallback byte matches upstream");
 
+            final long virtualSize = 81L * 1024 * 1024 * 1024;
+            final long nearEnd = virtualSize - 96L * 1024 * 1024;
+            final java.util.concurrent.atomic.AtomicLong maxRequested = new java.util.concurrent.atomic.AtomicLong();
+            upstream.createContext("/sparse.mp4", ex -> {
+                try {
+                    long[] slice = MediaDiskCache.parseRangeHeader(ex.getRequestHeaders().getFirst("Range"), virtualSize);
+                    long from = slice[0], to = slice[1], length = to - from + 1;
+                    maxRequested.accumulateAndGet(length, Math::max);
+                    ex.getResponseHeaders().add("Accept-Ranges", "bytes");
+                    ex.getResponseHeaders().add("Content-Range", "bytes " + from + "-" + to + "/" + virtualSize);
+                    ex.getResponseHeaders().add("Content-Type", "video/mp4");
+                    ex.sendResponseHeaders(206, length);
+                    byte[] block = new byte[16384];
+                    for (long left = length; left > 0; left -= block.length)
+                        ex.getResponseBody().write(block, 0, (int) Math.min(block.length, left));
+                } finally { ex.close(); }
+            });
+            long wanted = 17L * 1024 * 1024;
+            ByteArrayOutputStream sparseSlice = new ByteArrayOutputStream();
+            cache.serveSession(new MediaDiskCache.Session("large", "http://127.0.0.1:" + upPort
+                    + "/sparse.mp4", Collections.emptyMap(), "sparse-file"), "GET",
+                    "bytes=" + nearEnd + "-" + (nearEnd + wanted - 1), sparseSlice);
+            byte[] sparseResponse = sparseSlice.toByteArray();
+            check(sparseResponse.length - findHttpBodyOffset(sparseResponse) == wanted,
+                    "81 GiB virtual source returns complete 17 MiB slice above 32-bit offsets");
+            check(maxRequested.get() <= 64L * MediaDiskCache.BLOCK_SIZE,
+                    "large-file miss probes and transfers remain bounded to 16 MiB");
+
             // LRU trim test
             cache.setMaxBytes(1024L);
             cache.trimIfNeeded();
             check(cache.totalCachedBytes() <= 1024L, "LRU trim enforces cache size cap");
+
+            // Continuous multi-block streaming regression for TV speed playback: a 4 MiB uncached
+            // read must NOT serialize 16 separate 256 KiB requests (probe + <=1 continuous stream).
+            int largeLen = 4 * 1024 * 1024;
+            byte[] largePayload = new byte[largeLen];
+            for (int i = 0; i < largeLen; i++) largePayload[i] = (byte) ((i * 17 + 3) & 0xFF);
+            AtomicInteger largeUpstreamHits = new AtomicInteger(0);
+            HttpServer largeUpstream =
+                    HttpServer.create(
+                            new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+            int largePort = largeUpstream.getAddress().getPort();
+            largeUpstream.createContext(
+                    "/big.mp4",
+                    ex -> {
+                        largeUpstreamHits.incrementAndGet();
+                        String range = ex.getRequestHeaders().getFirst("Range");
+                        if (range != null && range.startsWith("bytes=")) {
+                            long[] r = MediaDiskCache.parseRangeHeader(range, largeLen);
+                            int s = (int) r[0];
+                            int e = (int) r[1];
+                            int len = e - s + 1;
+                            ex.getResponseHeaders().add("Content-Type", "video/mp4");
+                            ex.getResponseHeaders().add("Accept-Ranges", "bytes");
+                            ex.getResponseHeaders()
+                                    .add("Content-Range", "bytes " + s + "-" + e + "/" + largeLen);
+                            ex.sendResponseHeaders(206, len);
+                            try (OutputStream os = ex.getResponseBody()) {
+                                os.write(largePayload, s, len);
+                            }
+                        } else {
+                            ex.getResponseHeaders().add("Content-Type", "video/mp4");
+                            ex.sendResponseHeaders(200, largeLen);
+                            try (OutputStream os = ex.getResponseBody()) {
+                                os.write(largePayload);
+                            }
+                        }
+                    });
+            largeUpstream.start();
+            File largeRoot = Files.createTempDirectory("mm-tv-cache-4mb-test").toFile();
+            try {
+                MediaDiskCache streamCache = new MediaDiskCache(largeRoot, 16L * 1024 * 1024);
+                MediaDiskCache.Session bigSession =
+                        new MediaDiskCache.Session(
+                                "s4m",
+                                "http://127.0.0.1:" + largePort + "/big.mp4",
+                                Collections.emptyMap(),
+                                "entry4m");
+                ByteArrayOutputStream bigResp = new ByteArrayOutputStream(largeLen + 512);
+                streamCache.serveSession(bigSession, "GET", "bytes=0-", bigResp);
+                byte[] bigRaw = bigResp.toByteArray();
+                int bigBodyOff = findHttpBodyOffset(bigRaw);
+                check(
+                        bigRaw.length - bigBodyOff == largeLen,
+                        "TV 4 MiB continuous MediaDiskCache stream returns exact payload length");
+                for (int i = 0; i < largeLen; i += 4093) {
+                    if (bigRaw[bigBodyOff + i] != largePayload[i]) {
+                        throw new AssertionError("TV 4 MiB stream byte mismatch at " + i);
+                    }
+                }
+                check(
+                        largeUpstreamHits.get() <= 2,
+                        "TV 4 MiB uncached read uses continuous upstream streaming (hits="
+                                + largeUpstreamHits.get()
+                                + " <= 2)");
+                int hitsAfterStream = largeUpstreamHits.get();
+                ByteArrayOutputStream bigCachedResp = new ByteArrayOutputStream();
+                streamCache.serveSession(bigSession, "GET", "bytes=524288-1048575", bigCachedResp);
+                check(
+                        largeUpstreamHits.get() == hitsAfterStream,
+                        "TV immediate re-read inside streamed 4 MiB range hits memory/disk cache (0 upstream requests)");
+            } finally {
+                largeUpstream.stop(0);
+                deleteRecursive(largeRoot);
+            }
         } finally {
             upstream.stop(0);
             deleteRecursive(tempRoot);

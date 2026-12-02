@@ -12,10 +12,12 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import com.pilipala.marcomovie.hud.EpisodeHoldSwitchOverlay;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -44,8 +46,23 @@ final class PlaybackController {
                     });
     static final ExecutorService STORAGE_EXECUTOR = WatchHistory.STORAGE_EXECUTOR;
     private static final long DISK_SAVE_INTERVAL_MS = 15000L;
+    private static final Map<MainActivity, Boolean> SHORT_DRAMA_SESSIONS =
+            Collections.synchronizedMap(new WeakHashMap<MainActivity, Boolean>());
 
     private PlaybackController() {}
+
+    static void setShortDramaMode(MainActivity a, boolean enabled) {
+        if (a == null) return;
+        if (enabled) {
+            SHORT_DRAMA_SESSIONS.put(a, Boolean.TRUE);
+        } else {
+            SHORT_DRAMA_SESSIONS.remove(a);
+        }
+    }
+
+    static boolean isShortDramaMode(MainActivity a) {
+        return a != null && Boolean.TRUE.equals(SHORT_DRAMA_SESSIONS.get(a));
+    }
 
     static WatchHistory.Entry cloneBookmark(WatchHistory.Entry src) {
         return WatchHistory.cloneEntry(src);
@@ -110,6 +127,10 @@ final class PlaybackController {
         }
     }
 
+    private static Cms.Config playbackConfig(MainActivity a, Cms.Site site) {
+        return site != null && site.ownerConfig != null ? site.ownerConfig : a.config;
+    }
+
     static void resolveWebPage(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep, String prefix) {
         String address = ExternalParserResolver.buildWebParserUrl(prefix, ep.url);
@@ -122,10 +143,10 @@ final class PlaybackController {
         final int ticket = a.generation;
         final int serial = a.playbackResolveSerial;
         try {
+            Cms.Config cfg = playbackConfig(a, s);
             List<Cms.SniffRule> sniffRules =
-                    a.config != null ? a.config.rules : java.util.Collections.emptyList();
-            List<String> adHosts =
-                    a.config != null ? a.config.ads : java.util.Collections.emptyList();
+                    cfg != null ? cfg.rules : java.util.Collections.emptyList();
+            List<String> adHosts = cfg != null ? cfg.ads : java.util.Collections.emptyList();
             String clickJs = ep.media != null ? ep.media.optString("click", "") : "";
             a.webResolver =
                     new WebResolver(
@@ -245,29 +266,8 @@ final class PlaybackController {
     }
 
     private static boolean looksLikeNetdiskLine(Cms.Site s, Cms.Line line, String url) {
-        String combined =
-                ((s != null && s.name != null ? s.name : "")
-                                + " "
-                                + (line != null && line.name != null ? line.name : "")
-                                + " "
-                                + (url != null ? url : ""))
-                        .toLowerCase(Locale.ROOT);
-        return combined.contains("原画")
-                || combined.contains("原畫")
-                || combined.contains("网盘")
-                || combined.contains("百度")
-                || combined.contains("摆渡")
-                || combined.contains("夸克")
-                || combined.contains("夸父")
-                || combined.contains("阿里")
-                || combined.contains("天翼")
-                || combined.contains("移动")
-                || combined.contains("115")
-                || combined.contains("123")
-                || combined.contains("uc")
-                || combined.contains("pan")
-                || combined.contains("quark")
-                || combined.contains("baidu");
+        return !detectNetdiskDriveFromLine(s, line, url).isEmpty()
+                || NetdiskStore.isExtendedNetdiskLine(line);
     }
 
     static Cms.Episode findMatchingEpisode(Cms.Line targetLine, Cms.Line fromLine, Cms.Episode ep) {
@@ -289,6 +289,78 @@ final class PlaybackController {
     static void resolvePlayer(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Line line, Cms.Episode ep) {
         if (!s.supported() && a.playbackLoading != null) return;
+        final int choice = ++a.biliAuthRequest;
+        if (BiliPlayback.matches(s, line, ep)
+                && !(a.biliGuestGeneration == a.generation && a.biliGuestLine.get() == line)) {
+            a.activeLine = line;
+            a.activeEpisode = ep;
+            final int page = a.generation;
+            final MobileInlinePlayer inline = a.inlinePlayer;
+            a.worker.execute(
+                    () -> {
+                        boolean configured = AccountPanel.isDriveLoggedIn(a, "bili");
+                        a.ui.post(
+                                () -> {
+                                    if (a.isFinishing()
+                                            || a.generation != page
+                                            || choice != a.biliAuthRequest
+                                            || a.activeLine != line
+                                            || a.activeEpisode != ep
+                                            || a.inlinePlayer != inline) return;
+                                    if (configured) resolveSelectedEpisode(a, s, v, line, ep);
+                                    else offerBiliPlayback(a, s, v, line, ep, false);
+                                });
+                    });
+            return;
+        }
+        resolveSelectedEpisode(a, s, v, line, ep);
+    }
+
+    private static void offerBiliPlayback(
+            MainActivity a,
+            Cms.Site site,
+            Cms.Video video,
+            Cms.Line line,
+            Cms.Episode ep,
+            boolean denied) {
+        final int page = a.generation;
+        final MobileInlinePlayer inline = a.inlinePlayer;
+        final int choice = a.biliAuthRequest;
+        if (inline != null) inline.showAccountWaiting();
+        Runnable resume =
+                () -> {
+                    if (a.isFinishing()
+                            || a.generation != page
+                            || choice != a.biliAuthRequest
+                            || a.activeLine != line
+                            || a.activeEpisode != ep
+                            || a.inlinePlayer != inline) return;
+                    resolveSelectedEpisode(a, site, video, line, ep);
+                };
+        Runnable guest =
+                () -> {
+                    a.biliGuestGeneration = page;
+                    a.biliGuestLine = new java.lang.ref.WeakReference<>(line);
+                    resume.run();
+                };
+        BiliPlayback.offer(
+                a,
+                site,
+                ep,
+                denied,
+                resume,
+                guest,
+                () -> {
+                    if (a.generation == page
+                            && a.activeLine == line
+                            && a.activeEpisode == ep
+                            && inline != null
+                            && a.inlinePlayer == inline) inline.showResolveFailure("可以重试本集或选择其他线路");
+                });
+    }
+
+    private static void resolveSelectedEpisode(
+            MainActivity a, Cms.Site s, Cms.Video v, Cms.Line line, Cms.Episode ep) {
         if (a.miniMode) {
             a.changingMiniEpisode = true;
             showEpisodeDetails(a, s, v);
@@ -307,17 +379,25 @@ final class PlaybackController {
                     rewrittenEpUrl == null
                             ? ""
                             : rewrittenEpUrl.split("[?#]", 2)[0].toLowerCase(Locale.ROOT);
+            boolean declaredParser =
+                    ExternalParserResolver.declaredParserLine(
+                            playbackConfig(a, s), line != null ? line.rawName() : "");
             boolean looksLikeWebPage =
                     cleanPath.endsWith(".html")
                             || cleanPath.endsWith(".htm")
                             || cleanPath.endsWith(".shtml")
-                            || cleanPath.contains("/share/");
+                            || cleanPath.contains("/share/")
+                            || ExternalParserResolver.isKnownVipPageUrl(rewrittenEpUrl)
+                            || declaredParser;
             if (Cms.isDirectStreamUrl(rewrittenEpUrl)
                     || (!s.requiresParser && Cms.isMedia(rewrittenEpUrl) && !looksLikeWebPage)) {
                 openPlayer(a, s, v, ep);
                 return;
             }
-            if (v != null && v.lines != null) {
+            if (!declaredParser
+                    && !BiliPlayback.matches(s, line, ep)
+                    && v != null
+                    && v.lines != null) {
                 for (Cms.Line sibling : v.lines) {
                     if (sibling == line) continue;
                     Cms.Episode match = findMatchingEpisode(sibling, line, ep);
@@ -432,6 +512,14 @@ final class PlaybackController {
                                         && v != null
                                         && v.lines != null
                                         && v.lines.size() > 1
+                                        && !BiliPlayback.authError(
+                                                s, line, ep, pluginMessage(result))
+                                        && !(result != null
+                                                && result.optInt("code", 0) == -101
+                                                && BiliPlayback.matches(s, line, ep))
+                                        && !(primaryError != null
+                                                && BiliPlayback.authError(
+                                                        s, line, ep, primaryError.getMessage()))
                                         && !looksLikeNetdiskLine(s, line, targetId)) {
                                     for (Cms.Line altLine : v.lines) {
                                         if (altLine == null
@@ -515,6 +603,18 @@ final class PlaybackController {
                                                         resolved.url == null
                                                                 ? ""
                                                                 : resolved.url.trim();
+                                                String authMessage = pluginMessage(finalResult);
+                                                if (BiliPlayback.authError(
+                                                                s, finalLine, finalEp, authMessage)
+                                                        || (finalResult.optInt("code", 0) == -101
+                                                                && BiliPlayback.matches(
+                                                                        s, finalLine, finalEp))) {
+                                                    clearPlaybackLoading(a);
+                                                    a.changingMiniEpisode = false;
+                                                    offerBiliPlayback(
+                                                            a, s, v, finalLine, finalEp, true);
+                                                    return;
+                                                }
                                                 if (url.isEmpty() && finalEp.url != null) {
                                                     String fallbackEpUrl =
                                                             LocalProxy.rewrite(finalEp.url.trim());
@@ -527,6 +627,16 @@ final class PlaybackController {
                                                 }
                                                 int parseFlag = finalResult.optInt("parse", 0);
                                                 int jxFlag = finalResult.optInt("jx", 0);
+                                                Cms.Config sourceConfig = playbackConfig(a, s);
+                                                if (ExternalParserResolver.inferMissingParserFlag(
+                                                        finalResult,
+                                                        url,
+                                                        sourceConfig,
+                                                        finalLine != null
+                                                                ? finalLine.rawName()
+                                                                : "")) {
+                                                    parseFlag = 1;
+                                                }
                                                 if (parseFlag != 0 || jxFlag != 0) {
                                                     String playPrefix =
                                                             Cms.optSafeString(
@@ -537,8 +647,8 @@ final class PlaybackController {
                                                                                     : s.playUrl)
                                                                     .trim();
                                                     List<Cms.Parse> cfgParses =
-                                                            a.config != null
-                                                                    ? a.config.parses
+                                                            sourceConfig != null
+                                                                    ? sourceConfig.parses
                                                                     : java.util.Collections
                                                                             .<Cms.Parse>emptyList();
                                                     boolean needsJsonParser =
@@ -633,6 +743,11 @@ final class PlaybackController {
                                                     || ticket != a.generation) return;
                                             a.changingMiniEpisode = false;
                                             clearPlaybackLoading(a);
+                                            if (BiliPlayback.authError(
+                                                    s, line, ep, error.getMessage())) {
+                                                offerBiliPlayback(a, s, v, line, ep, true);
+                                                return;
+                                            }
                                             if (tryHistoryCrossSourceFailover(
                                                     a, s, a.resumeAt, "原片源解析失败")) {
                                                 return;
@@ -644,6 +759,15 @@ final class PlaybackController {
                             }
                         });
         a.pageRequests.add(request);
+    }
+
+    private static String pluginMessage(JSONObject result) {
+        if (result == null) return "";
+        return result.optString("msg")
+                + " "
+                + result.optString("message")
+                + " "
+                + result.optString("tip");
     }
 
     private static String extractEmbeddedStreamUrl(String baseUrl, String body) {
@@ -675,28 +799,16 @@ final class PlaybackController {
     }
 
     private static String detectNetdiskDriveFromLine(Cms.Site s, Cms.Line line, String url) {
-        String combined =
-                ((s != null && s.name != null ? s.name : "")
-                                + " "
-                                + (line != null && line.name != null ? line.name : "")
-                                + " "
-                                + (line != null ? line.rawName() : "")
-                                + " "
-                                + (url != null ? url : ""))
-                        .toLowerCase(Locale.ROOT);
-        if (combined.contains("quark") || combined.contains("夸克") || combined.contains("夸父")) {
-            return NetdiskStore.DRIVE_QUARK;
-        }
-        if (combined.contains("uc") || combined.contains("优视")) {
-            return NetdiskStore.DRIVE_UC;
-        }
-        if (combined.contains("baidu") || combined.contains("百度") || combined.contains("摆渡")) {
-            return NetdiskStore.DRIVE_BAIDU;
-        }
-        if (combined.contains("ali") || combined.contains("阿里")) {
-            return NetdiskStore.DRIVE_ALI;
-        }
-        return NetdiskStore.DRIVE_QUARK;
+        String provider = NetdiskStore.detectDriveKeyFromEpisodeUrl(url);
+        if (provider.isEmpty() && url != null && url.startsWith("push://"))
+            provider = NetdiskStore.detectDriveKeyFromEpisodeUrl(url.substring(7));
+        if (!provider.isEmpty()) return provider;
+        if (NetdiskStore.isExtendedNetdiskLine(line)
+                || NetdiskStore.hasExplicitDirectMediaUrl(line)) return "";
+        provider = NetdiskStore.detectLineDriveKey(line);
+        return !provider.isEmpty() || s == null
+                ? provider
+                : NetdiskStore.detectDriveKeyFromLineName(s.name);
     }
 
     /** Path 1 (播放页扫码): offers one-scan QR auth and automatically retries original subscription & line. */
@@ -708,9 +820,35 @@ final class PlaybackController {
             final Cms.Episode ep,
             final String reason) {
         if (a == null || a.isFinishing()) return;
-        failInPlaceSwitch(a, reason);
-        if (a.isTvDevice()) return;
+        if (a.isTvDevice()) {
+            failInPlaceSwitch(a, reason);
+            return;
+        }
         final String drive = detectNetdiskDriveFromLine(s, line, ep != null ? ep.url : "");
+        if (drive.isEmpty()) {
+            failInPlaceSwitch(a, "未能识别该线路所属网盘，请在云盘中心检查来源账号。");
+            return;
+        }
+        if (NetdiskStore.isLoggedIn(a, drive)) {
+            int generation = a.generation;
+            MobileBottomSheet.showConfirm(
+                    a,
+                    NetdiskStore.displayName(drive) + "线路未能播放",
+                    "本机已有此网盘账号，可将已保存的网盘凭据同步到已添加的订阅源后重试。如授权已过期，可在云盘中心重新登录。",
+                    "同步并重试",
+                    false,
+                    () ->
+                            NetdiskCookieSync.syncAllSourcesAsync(
+                                    a,
+                                    false,
+                                    report -> {
+                                        if (a.generation != generation) return;
+                                        if (report != null && report.driveCount > 0)
+                                            resolvePlayer(a, s, v, line, ep);
+                                        else a.toast("同步失败，请检查云盘账号");
+                                    }));
+            return;
+        }
         MobileBottomSheet.showConfirm(
                 a,
                 "需要登录" + NetdiskStore.displayName(drive),
@@ -738,9 +876,10 @@ final class PlaybackController {
                 RequestScope.submit(
                         PLAYER_RESOLVE,
                         () -> {
+                            Cms.Config cfg = playbackConfig(a, s);
                             List<Cms.Parse> allParses =
-                                    a.config != null && a.config.parses != null
-                                            ? a.config.parses
+                                    cfg != null && cfg.parses != null
+                                            ? cfg.parses
                                             : java.util.Collections.<Cms.Parse>emptyList();
                             final ExternalParserResolver.ResolutionOutcome outcome =
                                     ExternalParserResolver.executeParserChain(
@@ -1052,6 +1191,7 @@ final class PlaybackController {
     }
 
     static void showEpisodeDetails(MainActivity a, Cms.Site site, Cms.Video video) {
+        setShortDramaMode(a, false);
         releasePlayer(a);
         if (!a.isTvDevice()) {
             a.applyMobileSystemBars(false);
@@ -1075,6 +1215,7 @@ final class PlaybackController {
 
     static void leavePlayback(MainActivity a) {
         a.playerLocked = false;
+        setShortDramaMode(a, false);
         if (a.hideLockButton != null) {
             a.ui.removeCallbacks(a.hideLockButton);
             a.hideLockButton = null;
@@ -1247,7 +1388,10 @@ final class PlaybackController {
             a.applyMobileSystemBars(true);
             if (!keepLocked) {
                 a.setRequestedOrientation(
-                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                        isShortDramaMode(a)
+                                ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                : android.content.pm.ActivityInfo
+                                        .SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
             } else if (android.os.Build.VERSION.SDK_INT >= 18) {
                 a.setRequestedOrientation(
                         android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED);

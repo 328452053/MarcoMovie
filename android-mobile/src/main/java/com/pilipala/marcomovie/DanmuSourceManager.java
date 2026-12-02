@@ -880,7 +880,19 @@ final class DanmuSourceManager {
         a.gap(box, 10);
 
         final EditText titleEt = buildInput(a, "片名 / 剧名", initialTitle == null ? "" : initialTitle);
-        box.addView(titleEt, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout titleRow = a.row();
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.addView(titleEt, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView filterTitle = buildPillBtn(a, "过滤剧名", false);
+        titleRow.addView(filterTitle, new LinearLayout.LayoutParams(-2, a.dp(40)));
+        filterTitle.setOnClickListener(
+                v -> {
+                    String title =
+                            EpisodeNameCleaner.danmuSearchTitle(titleEt.getText().toString());
+                    titleEt.setText(title);
+                    titleEt.setSelection(title.length());
+                });
+        box.addView(titleRow, new LinearLayout.LayoutParams(-1, -2));
         a.gap(box, 8);
 
         LinearLayout seRow = a.row();

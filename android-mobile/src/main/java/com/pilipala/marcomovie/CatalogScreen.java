@@ -23,35 +23,155 @@ final class CatalogScreen {
 
     /** Visible back entry so remote and touch users can always leave a library page. */
     static void addBack(MainActivity a, String tag) {
+        if (!a.isTvDevice()) {
+            addMobileHeader(a, "返回", null, tag, null);
+            return;
+        }
         a.body.addView(
                 a.navButton("‹ 返回", tag, a::onBackPressed),
                 new LinearLayout.LayoutParams(a.dp(82), a.dp(32)));
         a.gap(a.body, 8);
     }
 
+    private static void addMobileHeader(
+            MainActivity a, String title, String subtitle, String backTag, Runnable onSearch) {
+        MobileTheme.Palette p = MobileTheme.of(a);
+        LinearLayout bar = a.row();
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(0, 0, 0, a.dp(14));
+
+        FrameLayout backBtn = new FrameLayout(a);
+        backBtn.setTag(backTag);
+        backBtn.setBackground(MobileTheme.subtleBg(a, 999));
+        MobileIcons.IconView backIc =
+                MobileIcons.create(a, MobileIcons.IC_BACK, 18f, p.textPrimary);
+        backIc.setStrokeWidthUnits(2.2f);
+        backBtn.addView(backIc, new FrameLayout.LayoutParams(a.dp(18), a.dp(18), Gravity.CENTER));
+        MobileMotion.bindPress(backBtn, 0.90f);
+        backBtn.setOnClickListener(v -> a.onBackPressed());
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(a.dp(36), a.dp(36));
+        bLp.rightMargin = a.dp(12);
+        bar.addView(backBtn, bLp);
+
+        LinearLayout titleCol = a.vertical();
+        TextView titleTv = a.text(title == null ? "" : title, 19f, p.textPrimary);
+        titleTv.setTypeface(null, Typeface.BOLD);
+        titleTv.setSingleLine(true);
+        titleTv.setEllipsize(TextUtils.TruncateAt.END);
+        titleCol.addView(titleTv);
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView subTv = a.text(subtitle, 12.5f, p.textSecondary);
+            subTv.setSingleLine(true);
+            subTv.setEllipsize(TextUtils.TruncateAt.END);
+            subTv.setPadding(0, a.dp(2), 0, 0);
+            titleCol.addView(subTv);
+        }
+        bar.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        if (onSearch != null) {
+            FrameLayout searchBtn = new FrameLayout(a);
+            searchBtn.setTag("search");
+            searchBtn.setBackground(MobileTheme.subtleBg(a, 999));
+            MobileIcons.IconView searchIc =
+                    MobileIcons.create(a, MobileIcons.IC_SEARCH, 17f, p.textPrimary);
+            searchBtn.addView(
+                    searchIc, new FrameLayout.LayoutParams(a.dp(17), a.dp(17), Gravity.CENTER));
+            MobileMotion.bindPress(searchBtn, 0.90f);
+            searchBtn.setOnClickListener(v -> onSearch.run());
+            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(a.dp(36), a.dp(36));
+            sLp.leftMargin = a.dp(8);
+            bar.addView(searchBtn, sLp);
+        }
+
+        a.body.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private static TextView makeMobileActionPill(
+            MainActivity a, String label, String tag, boolean primary, Runnable onClick) {
+        MobileTheme.Palette p = MobileTheme.of(a);
+        TextView pill = a.text(label, 14f, primary ? p.accentOnFill : p.textPrimary);
+        pill.setTag(tag);
+        pill.setTypeface(null, Typeface.BOLD);
+        pill.setGravity(Gravity.CENTER);
+        pill.setSingleLine(true);
+        pill.setEllipsize(TextUtils.TruncateAt.END);
+        pill.setMinimumHeight(a.dp(42));
+        pill.setPadding(a.dp(16), a.dp(10), a.dp(16), a.dp(10));
+        pill.setBackground(primary ? a.bg(p.accent, 14) : MobileTheme.cardBg(a, 14));
+        MobileMotion.bindPress(pill, 0.96f);
+        pill.setOnClickListener(v -> onClick.run());
+        return pill;
+    }
+
     static void categories(MainActivity a, Cms.Site s) {
         a.prefs.edit().putString(Prefs.SELECTED_SITE, s.key).apply();
-        a.renderPage(s.name, "CHOOSE A CATEGORY");
-        addBack(a, "catalog-back");
-        LinearLayout actions = a.row();
-        a.addButton(actions, a.button("全局搜索", "search", a::globalSearchDialog));
-        a.addButton(
-                actions,
-                a.button(
-                        "最新内容",
-                        "latest",
-                        () ->
-                                a.open(
-                                        new MainActivity.Screen(
-                                                () -> videos(a, s, "", "最新内容", 1, null)),
-                                        true)));
-        a.body.addView(actions);
+        final boolean tv = a.isTvDevice();
+        a.renderPage(s.name, tv ? "CHOOSE A CATEGORY" : "");
+        if (!tv) {
+            addMobileHeader(a, s.name, "选择分类目录", "catalog-back", a::globalSearchDialog);
+            TextView latestPill =
+                    makeMobileActionPill(
+                            a,
+                            "全部 / 最新内容",
+                            "latest",
+                            true,
+                            () ->
+                                    a.open(
+                                            new MainActivity.Screen(
+                                                    () -> videos(a, s, "", "最新内容", 1, null)),
+                                            true));
+            a.body.addView(latestPill, new LinearLayout.LayoutParams(-1, -2));
+            a.gap(a.body, 14);
+        } else {
+            addBack(a, "catalog-back");
+            LinearLayout actions = a.row();
+            a.addButton(actions, a.button("全局搜索", "search", a::globalSearchDialog));
+            a.addButton(
+                    actions,
+                    a.button(
+                            "最新内容",
+                            "latest",
+                            () ->
+                                    a.open(
+                                            new MainActivity.Screen(
+                                                    () -> videos(a, s, "", "最新内容", 1, null)),
+                                            true)));
+            a.body.addView(actions);
+        }
         a.load(
                 "正在读取分类…",
                 () -> Cms.categories(a.engine(s).home()),
                 cats -> {
                     if (cats.isEmpty()) {
                         a.paragraph("来源没有返回分类，可尝试“最新内容”或搜索。");
+                        return;
+                    }
+                    if (!tv) {
+                        java.util.List<View> catRows = new ArrayList<>();
+                        MobileTheme.Palette mp = MobileTheme.of(a);
+                        for (Cms.Category c : cats) {
+                            View row =
+                                    MobileSectionGroup.navRow(
+                                            a,
+                                            MobileIcons.IC_FOLDER,
+                                            mp.accent,
+                                            c.name,
+                                            null,
+                                            () ->
+                                                    a.open(
+                                                            new MainActivity.Screen(
+                                                                    () ->
+                                                                            videos(
+                                                                                    a, s, c.id,
+                                                                                    c.name, 1,
+                                                                                    null)),
+                                                            true));
+                            row.setTag("category:" + c.id);
+                            catRows.add(row);
+                        }
+                        a.body.addView(
+                                MobileSectionGroup.create(a, "分类列表", null, catRows),
+                                new LinearLayout.LayoutParams(-1, -2));
                         return;
                     }
                     for (Cms.Category c : cats)
@@ -73,9 +193,14 @@ final class CatalogScreen {
 
     static void videos(
             MainActivity a, Cms.Site s, String cat, String title, int page, String search) {
-        a.renderPage(title, "EXPLORE THE LIBRARY");
-        addBack(a, "catalog-back");
-        a.paragraph(s.name + " · 第 " + page + " 页");
+        final boolean tv = a.isTvDevice();
+        a.renderPage(title, tv ? "EXPLORE THE LIBRARY" : "");
+        if (!tv) {
+            addMobileHeader(a, title, s.name + " · 第 " + page + " 页", "catalog-back", null);
+        } else {
+            addBack(a, "catalog-back");
+            a.paragraph(s.name + " · 第 " + page + " 页");
+        }
         a.load(
                 "正在读取影片…",
                 () -> {
@@ -88,10 +213,23 @@ final class CatalogScreen {
                 list -> {
                     if (list.videos.isEmpty()) a.paragraph("这一页没有影片。");
                     int cols =
-                            TvLayoutPolicy.catalogColumns(
-                                    a.windowWidth() / a.getResources().getDisplayMetrics().density,
-                                    a.formFactor,
-                                    a.isPortrait());
+                            tv
+                                    ? TvLayoutPolicy.catalogColumns(
+                                            a.windowWidth()
+                                                    / a.getResources().getDisplayMetrics().density,
+                                            a.formFactor,
+                                            a.isPortrait())
+                                    : MobileHomePage.resolvePosterColumns(
+                                            Math.max(
+                                                    240f,
+                                                    a.windowWidth()
+                                                                    / a.getResources()
+                                                                            .getDisplayMetrics()
+                                                                            .density
+                                                            - 36f),
+                                            a.isPortrait(),
+                                            a.prefs.getInt(Prefs.MOBILE_POSTER_DENSITY, 1));
+                    MobileTheme.Palette mp = tv ? null : MobileTheme.of(a);
                     LinearLayout cards = null;
                     for (int i = 0; i < list.videos.size(); i++) {
                         if (i % cols == 0) {
@@ -103,48 +241,78 @@ final class CatalogScreen {
                         }
                         Cms.Video v = list.videos.get(i);
                         LinearLayout card = a.vertical();
-                        card.setPadding(a.dp(5), a.dp(5), a.dp(5), a.dp(10));
+                        card.setPadding(
+                                a.dp(tv ? 5 : 2),
+                                a.dp(tv ? 5 : 2),
+                                a.dp(tv ? 5 : 2),
+                                a.dp(tv ? 10 : 6));
                         card.setClipChildren(false);
                         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
-                        lp.setMargins(a.dp(5), a.dp(5), a.dp(14), a.dp(19));
+                        lp.setMargins(
+                                a.dp(tv ? 5 : 4),
+                                a.dp(tv ? 5 : 4),
+                                a.dp(tv ? 14 : 4),
+                                a.dp(tv ? 19 : 14));
                         cards.addView(card, lp);
                         FrameLayout art = new FrameLayout(a);
-                        art.setBackground(
-                                new GradientDrawable(
-                                        GradientDrawable.Orientation.TL_BR,
-                                        new int[] {0xff304c70, 0xff141c2c}));
+                        if (tv) {
+                            art.setBackground(
+                                    new GradientDrawable(
+                                            GradientDrawable.Orientation.TL_BR,
+                                            new int[] {0xff304c70, 0xff141c2c}));
+                        } else {
+                            art.setBackground(MobileTheme.subtleBg(a, 12));
+                            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                                art.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
+                                UiCompat.setClipToOutline(art, true);
+                            }
+                        }
                         ImageView img = new ImageView(a);
                         img.setScaleType(ImageView.ScaleType.CENTER_CROP);
                         art.addView(img, new FrameLayout.LayoutParams(-1, -1));
-                        card.addView(art, new LinearLayout.LayoutParams(-1, a.dp(185)));
+                        card.addView(art, new LinearLayout.LayoutParams(-1, a.dp(tv ? 185 : 162)));
                         a.poster(v.poster, img);
-                        TextView label = a.text(v.title, 16, MainActivity.WHITE);
-                        label.setPadding(a.dp(5), a.dp(10), a.dp(5), 0);
+                        TextView label =
+                                a.text(
+                                        v.title,
+                                        tv ? 16 : 13.5f,
+                                        tv ? MainActivity.WHITE : mp.textPrimary);
+                        label.setPadding(a.dp(tv ? 5 : 2), a.dp(tv ? 10 : 7), a.dp(tv ? 5 : 2), 0);
                         label.setLines(2);
                         label.setEllipsize(TextUtils.TruncateAt.END);
+                        if (!tv) label.setTypeface(null, Typeface.BOLD);
                         card.addView(label);
-                        TextView remark = a.text(v.remarks, 12, MainActivity.MUTED);
+                        TextView remark =
+                                a.text(
+                                        v.remarks,
+                                        11.5f,
+                                        tv ? MainActivity.MUTED : mp.textSecondary);
+                        remark.setPadding(a.dp(tv ? 0 : 2), a.dp(2), a.dp(tv ? 0 : 2), 0);
                         remark.setMaxLines(1);
                         remark.setEllipsize(TextUtils.TruncateAt.END);
                         card.addView(remark);
-                        card.setFocusable(a.isTvDevice());
-                        card.setFocusableInTouchMode(a.isTvDevice());
+                        card.setFocusable(tv);
+                        card.setFocusableInTouchMode(tv);
                         card.setClickable(true);
                         card.setTag(i == 0 ? "primary" : "video:" + v.id);
                         card.setOnClickListener(view -> a.openListing(s, v));
-                        card.setOnFocusChangeListener(
-                                (view, focus) ->
-                                        FocusMotion.style(
-                                                a,
-                                                card,
-                                                focus,
-                                                0x00101c30,
-                                                0xff435c7c,
-                                                10,
-                                                MainActivity.WHITE,
-                                                MainActivity.WHITE,
-                                                true,
-                                                1.035f));
+                        if (tv) {
+                            card.setOnFocusChangeListener(
+                                    (view, focus) ->
+                                            FocusMotion.style(
+                                                    a,
+                                                    card,
+                                                    focus,
+                                                    0x00101c30,
+                                                    0xff435c7c,
+                                                    10,
+                                                    MainActivity.WHITE,
+                                                    MainActivity.WHITE,
+                                                    true,
+                                                    1.035f));
+                        } else {
+                            MobileMotion.bindPress(card, 0.97f);
+                        }
                     }
                     if (cards != null) {
                         int remainder = list.videos.size() % cols;
@@ -152,39 +320,89 @@ final class CatalogScreen {
                             for (int i = remainder; i < cols; i++) {
                                 LinearLayout.LayoutParams blank =
                                         new LinearLayout.LayoutParams(0, 1, 1);
-                                blank.setMargins(a.dp(5), a.dp(5), a.dp(14), a.dp(19));
+                                blank.setMargins(
+                                        a.dp(tv ? 5 : 4),
+                                        a.dp(tv ? 5 : 4),
+                                        a.dp(tv ? 14 : 4),
+                                        a.dp(tv ? 19 : 14));
                                 cards.addView(new View(a), blank);
                             }
                     }
                     LinearLayout paging = a.row();
-                    if (page > 1)
-                        a.addButton(
-                                paging,
-                                a.button(
-                                        "上一页",
-                                        "previous",
-                                        () ->
-                                                a.open(
-                                                        new MainActivity.Screen(
-                                                                () ->
-                                                                        videos(
-                                                                                a, s, cat, title,
-                                                                                page - 1, search)),
-                                                        false)));
-                    if (page < list.pageCount)
-                        a.addButton(
-                                paging,
-                                a.button(
-                                        "下一页",
-                                        "next",
-                                        () ->
-                                                a.open(
-                                                        new MainActivity.Screen(
-                                                                () ->
-                                                                        videos(
-                                                                                a, s, cat, title,
-                                                                                page + 1, search)),
-                                                        false)));
+                    if (!tv) paging.setPadding(0, a.dp(8), 0, a.dp(12));
+                    if (page > 1) {
+                        if (!tv) {
+                            TextView prevBtn =
+                                    makeMobileActionPill(
+                                            a,
+                                            "上一页",
+                                            "previous",
+                                            false,
+                                            () ->
+                                                    a.open(
+                                                            new MainActivity.Screen(
+                                                                    () ->
+                                                                            videos(
+                                                                                    a, s, cat,
+                                                                                    title, page - 1,
+                                                                                    search)),
+                                                            false));
+                            LinearLayout.LayoutParams plp =
+                                    new LinearLayout.LayoutParams(0, -2, 1f);
+                            if (page < list.pageCount) plp.rightMargin = a.dp(10);
+                            paging.addView(prevBtn, plp);
+                        } else {
+                            a.addButton(
+                                    paging,
+                                    a.button(
+                                            "上一页",
+                                            "previous",
+                                            () ->
+                                                    a.open(
+                                                            new MainActivity.Screen(
+                                                                    () ->
+                                                                            videos(
+                                                                                    a, s, cat,
+                                                                                    title, page - 1,
+                                                                                    search)),
+                                                            false)));
+                        }
+                    }
+                    if (page < list.pageCount) {
+                        if (!tv) {
+                            TextView nextBtn =
+                                    makeMobileActionPill(
+                                            a,
+                                            "下一页",
+                                            "next",
+                                            true,
+                                            () ->
+                                                    a.open(
+                                                            new MainActivity.Screen(
+                                                                    () ->
+                                                                            videos(
+                                                                                    a, s, cat,
+                                                                                    title, page + 1,
+                                                                                    search)),
+                                                            false));
+                            paging.addView(nextBtn, new LinearLayout.LayoutParams(0, -2, 1f));
+                        } else {
+                            a.addButton(
+                                    paging,
+                                    a.button(
+                                            "下一页",
+                                            "next",
+                                            () ->
+                                                    a.open(
+                                                            new MainActivity.Screen(
+                                                                    () ->
+                                                                            videos(
+                                                                                    a, s, cat,
+                                                                                    title, page + 1,
+                                                                                    search)),
+                                                            false)));
+                        }
+                    }
                     a.body.addView(paging);
                     a.restore(a.current);
                 });

@@ -7,6 +7,7 @@ import android.os.SystemClock;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -109,6 +110,49 @@ final class SourceController {
         return engine(a, s, null);
     }
 
+    /**
+     * Evicts idle non-playing VOD engines after netdisk credentials sync so newly added or cached
+     * sources immediately reload with updated cookies/tokens.
+     */
+    static int evictIdleVodEnginesForCookieSync(MainActivity a) {
+        if (a == null) return 0;
+        List<SourceEngine> evicted = new ArrayList<>();
+        synchronized (a) {
+            a.engineEpoch++;
+            if (a.engines.isEmpty()) return 0;
+            boolean playing = a.player != null || (a.current != null && a.current.player);
+            String activeSiteKey =
+                    a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
+            String configCenterKey =
+                    a.prefs != null ? a.prefs.getString(Prefs.ACCOUNT_CONFIG_CENTER_KEY, "") : "";
+            boolean accountOpen = a.accountDialog != null && a.accountDialog.isShowing();
+            java.util.Iterator<java.util.Map.Entry<String, SourceEngine>> it =
+                    a.engines.entrySet().iterator();
+            while (it.hasNext()) {
+                java.util.Map.Entry<String, SourceEngine> entry = it.next();
+                String key = entry.getKey();
+                if (playing && key.equals(activeSiteKey)) continue;
+                if (accountOpen && key.equals(configCenterKey)) continue;
+                Cms.Site matched = null;
+                if (a.config != null && a.config.sites != null) {
+                    for (Cms.Site s : a.config.sites) {
+                        if (s != null && key.equals(s.key)) {
+                            matched = s;
+                            break;
+                        }
+                    }
+                }
+                if (accountOpen && isDedicatedConfigSite(matched)) continue;
+                evicted.add(entry.getValue());
+                it.remove();
+            }
+        }
+        if (!evicted.isEmpty()) {
+            closeEnginesAsync(evicted);
+        }
+        return evicted.size();
+    }
+
     static SourceEngine engine(MainActivity a, Cms.Site s, TvSearchContext context)
             throws Exception {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
@@ -142,6 +186,13 @@ final class SourceController {
                             throw new IOException("搜索上下文已失效");
                         SourceEngine existing = a.engines.get(s.key);
                         if (existing != null) return existing;
+                    }
+                    if (s == null) throw new IOException("来源配置无效");
+                    if (!s.supported()
+                            && !HttpT4Engine.eligible(s)
+                            && snapshot != null
+                            && a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)) {
+                        ensureProxy(a, snapshot);
                     }
                     SourceEngine raw;
                     String api = s.api == null ? "" : s.api;
@@ -885,6 +936,18 @@ final class SourceController {
                     try {
                         CspEngine.syncAllPluginActivities(a);
                         SourceEngine eng = a.engine(site);
+                        if (a.isTvDevice()) {
+                            try {
+                                ensureProxy(a, a.config);
+                                TvLanConfigBridge.arm(
+                                        a.getApplication(),
+                                        a.config,
+                                        CspEngine::proxy,
+                                        ProxyAddress.port,
+                                        TvLanConfigBridge.DEFAULT_ARM_MS);
+                            } catch (Throwable ignored) {
+                            }
+                        }
                         CspEngine.syncAllPluginActivities(a);
                         final String resp = eng.player(flag, id);
                         a.ui.post(
@@ -937,6 +1000,18 @@ final class SourceController {
                     try {
                         CspEngine.syncAllPluginActivities(a);
                         SourceEngine eng = a.engine(site);
+                        if (a.isTvDevice()) {
+                            try {
+                                ensureProxy(a, a.config);
+                                TvLanConfigBridge.arm(
+                                        a.getApplication(),
+                                        a.config,
+                                        CspEngine::proxy,
+                                        ProxyAddress.port,
+                                        TvLanConfigBridge.DEFAULT_ARM_MS);
+                            } catch (Throwable ignored) {
+                            }
+                        }
                         CspEngine.syncAllPluginActivities(a);
                         String actResp;
                         boolean detailFallback = false;
@@ -1089,7 +1164,13 @@ final class SourceController {
                 || "menu".equals(type)
                 || "msg".equals(type)
                 || "help".equals(type)
-                || "qrcode".equals(type)) {
+                || "qrcode".equals(type)
+                || "webview".equals(type)
+                || "url".equals(type)) {
+            return true;
+        }
+        String rawUrl = result.optString("url", "").trim();
+        if (!rawUrl.isEmpty() && rawUrl.contains("/proxy")) {
             return true;
         }
         return result.has("actionId")
@@ -1116,9 +1197,30 @@ final class SourceController {
             return true;
         }
 
+        if ("webview".equals(type)
+                || "url".equals(type)
+                || (!"qrcode".equals(type)
+                        && result.optString("imageUrl", "").trim().isEmpty()
+                        && a.isTvDevice()
+                        && TvLanConfigBridge.isLocalProxyConfigUrl(
+                                result.optString("url", "").trim()))) {
+            String targetUrl = result.optString("url", "").trim();
+            if (a.isTvDevice() && TvLanConfigBridge.isLocalProxyConfigUrl(targetUrl)) {
+                a.showLanProxyConfigQr(targetUrl, title);
+                return true;
+            }
+            return false;
+        }
+
         if ("qrcode".equals(type) || !result.optString("imageUrl", "").trim().isEmpty()) {
             String qrImgUrl = result.optString("imageUrl", "").trim();
             String qrText = result.optString("url", result.optString("qrcode", "")).trim();
+            if (a.isTvDevice()
+                    && !qrText.isEmpty()
+                    && TvLanConfigBridge.isLocalProxyConfigUrl(qrText)) {
+                a.showLanProxyConfigQr(qrText, title);
+                return true;
+            }
             if (NetdiskQrBubble.tryShowForStructuredAction(a, title, msg, qrImgUrl, qrText)) {
                 return true;
             }
@@ -1305,7 +1407,11 @@ final class SourceController {
             intent.setType("*/*");
             a.startActivityForResult(intent, requestCode);
         } catch (Exception error) {
-            a.notice(missingPickerNotice);
+            if (requestCode == 41 && a.isTvDevice()) {
+                Intent content = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                try { a.startActivityForResult(content, requestCode); }
+                catch (android.content.ActivityNotFoundException unavailable) { LocalConfigBrowser.open(a); }
+            } else a.notice(missingPickerNotice);
         }
     }
 
@@ -1438,13 +1544,15 @@ final class SourceController {
                                                                                     appendMerge
                                                                                             ? ("已导入 "
                                                                                                     + merged.sourceCount
-                                                                                                    + " 个源并自动分组（共 "
+                                                                                                    + " 个源并自动分组（共"
+                                                                                                    + " "
                                                                                                     + merged
                                                                                                             .config
                                                                                                             .sites
                                                                                                             .size()
                                                                                                     + " 条线路）")
-                                                                                            : ("已切换为新片源（共 "
+                                                                                            : ("已切换为新片源（共"
+                                                                                                    + " "
                                                                                                     + merged
                                                                                                             .config
                                                                                                             .sites
@@ -1757,7 +1865,9 @@ final class SourceController {
                 new ArrayList<SubscriptionManager.SourceBundle>(ordered.values()));
     }
 
-    /** Merges user-selected saved subscriptions from {@link ConfigLibrary} into auto-grouped tabs. */
+    /**
+     * Merges user-selected saved subscriptions from {@link ConfigLibrary} into auto-grouped tabs.
+     */
     static void mergeSavedSubscriptions(
             final MainActivity a, final List<ConfigLibrary.Entry> chosen) {
         if (a == null || chosen == null || chosen.isEmpty()) return;
@@ -2024,7 +2134,9 @@ final class SourceController {
                                         } else {
                                             AppLog.i(
                                                     "SourceController",
-                                                    "Daily subscription update saved; deferring live reload during active playback/search");
+                                                    "Daily subscription update saved; deferring"
+                                                            + " live reload during active"
+                                                            + " playback/search");
                                         }
                                     });
                         } else if (force) {
@@ -2178,7 +2290,8 @@ final class SourceController {
         panel.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(4));
         TextView tip =
                 a.text(
-                        "填写路由器或 NAS 上的 udpxy / rtp2httpd 单播代理根地址后，列表中 rtp:// 与 udp:// 运营商高清组播源将自动转为 HTTP 单播播放：",
+                        "填写路由器或 NAS 上的 udpxy / rtp2httpd 单播代理根地址后，列表中 rtp:// 与 udp:// 运营商高清组播源将自动转为"
+                                + " HTTP 单播播放：",
                         13,
                         MainActivity.MUTED);
         panel.addView(tip);
@@ -2339,8 +2452,10 @@ final class SourceController {
         TextView tip =
                 a.text(
                         a.isTvDevice()
-                                ? "支持叠加导入多份 M3U / TXT (#genre#) / JSON 直播源；点击右侧二维码图标，手机扫码即可输入网址或直接上传文件："
-                                : "支持叠加导入多份 M3U / TXT (#genre#) / JSON 高清直播源（如 IPv6 源、组播源），同名频道将自动合并优选：",
+                                ? "支持叠加导入多份 M3U / TXT (#genre#) / JSON"
+                                        + " 直播源；点击右侧二维码图标，手机扫码即可输入网址或直接上传文件："
+                                : "支持叠加导入多份 M3U / TXT (#genre#) / JSON 高清直播源（如 IPv6"
+                                        + " 源、组播源），同名频道将自动合并优选：",
                         13,
                         MainActivity.MUTED);
         panel.addView(tip);
@@ -2438,6 +2553,31 @@ final class SourceController {
                 new LinearLayout.LayoutParams(-1, -2));
         a.gap(panel, 8);
 
+        if (a.config != null) {
+            try {
+                List<LiveCatalog.Source> embedded = LiveCatalog.sources(a.config.raw, a.configOrigin);
+                if (!embedded.isEmpty()) panel.addView(liveDialogAction(a, "管理订阅自带直播源", false, () -> {
+                    LinearLayout feedList = a.vertical();
+                    for (LiveCatalog.Source feed : embedded) {
+                        String id = LiveController.liveFeedId(feed);
+                        android.widget.Button choice = a.navButton("", "feed-" + id, () -> {});
+                        Runnable label = () -> choice.setText((a.prefs.getStringSet(Prefs.TV_DISABLED_LIVE_FEEDS,
+                                java.util.Collections.emptySet()).contains(id) ? "已停用 · " : "已启用 · ") + feed.owner + " · " + feed.name);
+                        label.run();
+                        choice.setOnClickListener(v -> {
+                            java.util.Set<String> disabled = new java.util.HashSet<>(a.prefs.getStringSet(
+                                    Prefs.TV_DISABLED_LIVE_FEEDS, java.util.Collections.emptySet()));
+                            if (!disabled.remove(id)) disabled.add(id);
+                            a.prefs.edit().putStringSet(Prefs.TV_DISABLED_LIVE_FEEDS, disabled).apply();
+                            LiveController.invalidateFeedCache();
+                            label.run();
+                        });
+                        feedList.addView(choice);
+                    }
+                    new AppDialog.Builder(a).setTitle("订阅自带直播源").setView(feedList).setPositiveButton("完成", null).show();
+                }));
+            } catch (Exception ignored) { }
+        }
         String epgCur = a.prefs.getString(Prefs.LIVE_EPG_URL, "");
         panel.addView(
                 liveDialogAction(

@@ -782,7 +782,7 @@ public final class DanmuSegmentCache implements AutoCloseable {
      * both right entry ({@code x = W_view}) and left tail exit ({@code x = 0}).
      */
     public static final class LayoutEngine {
-        public static final int MIN_ROWS = 2;
+        public static final int MIN_ROWS = 1;
         public static final int MAX_SUPPORTED_LANES = 24;
         public static final int MAX_ACTIVE_SLOTS = 384;
         public static final float CLEARANCE_PX = 24.0f;

@@ -22,7 +22,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 /**
@@ -1478,7 +1477,7 @@ final class PlaybackController {
     static void rememberEpisodeOnBackStack(MainActivity a, Cms.Line line, Cms.Episode episode) {
         if (a.back.isEmpty() || line == null || episode == null) return;
         MainActivity.Screen prev = a.back.peek();
-        if (prev == null) return;
+        if (prev == null || prev.home || prev.retainedSearch != null) return;
         int epIdx = line.episodes.indexOf(episode);
         if (epIdx >= 0) {
             boolean desc = a.prefs.getBoolean(Prefs.EPISODES_DESCENDING, false);
@@ -1767,7 +1766,7 @@ final class PlaybackController {
         a.playbackLayer.setTag("playback-layer");
         a.root.addView(a.playbackLayer, new FrameLayout.LayoutParams(-1, -1));
         a.playbackLayer.addView(surface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-        a.playerChrome = new PlayerChrome(a, v, ep, "live".equals(s.key));
+        a.playerChrome = new PlayerChrome(a, v, ep, "live".equals(s.key) && !ep.media.optBoolean("catchupReplay", false));
         if (!a.isTvDevice()) {
             final PlayerChrome chrome = a.playerChrome;
             a.root.setOnApplyWindowInsetsListener(
@@ -1808,7 +1807,11 @@ final class PlaybackController {
         a.playbackControls =
                 new PlaybackControls(
                         a, a.playerChrome.dock, a.playerChrome.progress, surface, s, v, ep);
-        if (!a.isTvDevice()) TouchPlayerGesture.attach(a, surface);
+        if (!a.isTvDevice()) {
+            TouchPlayerGesture.attach(a, surface);
+        } else {
+            a.playerChrome.enableTvTouch(a.playbackLayer);
+        }
         final PlaybackControls controls = a.playbackControls;
         a.root.addOnLayoutChangeListener(
                 (view, l, t, r, b, ol, ot, or, ob) -> {
@@ -1833,8 +1836,12 @@ final class PlaybackController {
                 });
         a.presentRoot(a.root, false);
         if (!a.isTvDevice()) a.root.requestApplyInsets();
+        final String resolvedMime = MediaOptions.mime(ep.media);
+        final boolean systemContainerUnsupported =
+                MoviePlayer.isSystemPlayerUnsupportedContainer(ep.url, ep.name, resolvedMime);
         final boolean useSystemBackend =
                 !ep.media.optBoolean("_systemErrorFallback")
+                        && !systemContainerUnsupported
                         && (ep.media.optBoolean("_systemFallback")
                                 || a.prefs.getInt(Prefs.PLAYER_ENGINE, 0) == 1);
         final Surface[] activeSurface = new Surface[1];
@@ -1879,11 +1886,9 @@ final class PlaybackController {
                                     boolean preferIjk =
                                             engPref == 2
                                                     || (engPref == 0
-                                                            && (ep.media.optBoolean("live")
-                                                                    || ep.media.optInt(
-                                                                                    "playerType", 0)
-                                                                            == 2));
+                                                            && ep.media.optInt("playerType", 0) == 2);
                                     if (!ep.media.optBoolean("_systemErrorFallback")
+                                            && !systemContainerUnsupported
                                             && (ep.media.optBoolean("_systemFallback")
                                                     || engPref == 1)) {
                                         candidate = new SystemPlayer(a);
@@ -2702,6 +2707,31 @@ final class PlaybackController {
                                                                                 500L);
                                                                         return true;
                                                                     }
+                                                                }
+                                                                if (mp instanceof SystemPlayer
+                                                                        && !ep.media.optBoolean(
+                                                                                "_systemErrorFallback")) {
+                                                                    try {
+                                                                        ep.media.put(
+                                                                                "_systemErrorFallback",
+                                                                                true);
+                                                                    } catch (Exception ignored) {
+                                                                    }
+                                                                    a.resumeAt = preservedResumePos;
+                                                                    a.playStatus.setText(
+                                                                            "系统播放器不支持该格式，正在切换内置解码内核…");
+                                                                    a.ui.post(
+                                                                            () -> {
+                                                                                if (ticket
+                                                                                                == a.generation
+                                                                                        && !a
+                                                                                                .isFinishing()) {
+                                                                                    playerPage(
+                                                                                            a, s, v,
+                                                                                            ep);
+                                                                                }
+                                                                            });
+                                                                    return true;
                                                                 }
                                                                 if (mp instanceof MpvPlayer
                                                                         && !ep.media.optBoolean(
@@ -4109,6 +4139,9 @@ final class PlaybackController {
                 || !a.current.player
                 || a.miniMode
                 || (a.playbackControls != null && a.playbackControls.dialogOpen)) return false;
+        if (a.playbackControls != null && a.playbackControls.isFirstPlayGuideShowing()) {
+            return a.playbackControls.handleFirstPlayGuideKey(event);
+        }
         int key = event.getKeyCode();
         EpisodeHoldSwitchOverlay holdOverlay =
                 a.playerChrome != null ? a.playerChrome.episodeHoldOverlay : null;

@@ -101,7 +101,7 @@ final class TvScrollView extends ScrollView {
     }
 
     final MainActivity a;
-    final MotionSpring spring = new MotionSpring(0, 28, .4f);
+    final MotionSpring spring = new MotionSpring(0, 25, .4f);
     final Rect tempRect = new Rect();
     final TvFocusFrame focusFrame;
     private final ArrayList<ViewportLinearLayout> cullingGroups = new ArrayList<>();
@@ -215,18 +215,58 @@ final class TvScrollView extends ScrollView {
         reveal(tempRect);
     }
 
+    /**
+     * Pure-JVM golden-band scroll target computation. Keeps small intra-band focus steps stationary
+     * and anchors taller/off-band poster shelves calmly near 43% of the TV viewport height.
+     */
+    static int computeCenteredRevealTarget(
+            int referenceScrollY,
+            int viewportHeight,
+            int areaTop,
+            int areaBottom,
+            int marginPx,
+            int maxScrollY) {
+        if (viewportHeight <= 0) return Math.max(0, referenceScrollY);
+        int clampedRef = Math.max(0, Math.min(Math.max(0, maxScrollY), referenceScrollY));
+        int areaHeight = Math.max(0, areaBottom - areaTop);
+        if (areaHeight > viewportHeight - 2 * marginPx) {
+            return Math.max(0, Math.min(Math.max(0, maxScrollY), areaTop - marginPx));
+        }
+        if (clampedRef == 0
+                && areaTop < Math.round(viewportHeight * 0.56f)
+                && areaBottom <= viewportHeight - marginPx) {
+            return clampedRef;
+        }
+        int bandTop = clampedRef + Math.round(viewportHeight * 0.25f);
+        int bandBottom = clampedRef + Math.round(viewportHeight * 0.75f);
+        if (areaTop >= bandTop && areaBottom <= bandBottom) {
+            return clampedRef;
+        }
+        int anchorOffset = Math.max(marginPx, Math.round((viewportHeight - areaHeight) * 0.43f));
+        return Math.max(0, Math.min(Math.max(0, maxScrollY), areaTop - anchorOffset));
+    }
+
     void reveal(Rect area) {
         int margin = readingMode ? a.dp(56) : a.dp(14);
         int reference = motion == null ? getScrollY() : goal;
-        int top = reference + margin, bottom = reference + getHeight() - margin;
-        int y = reference;
-        // Small focus changes inside the destination's safe region do not move the page.
-        if (area.height() > getHeight() - 2 * margin) y = area.top - margin;
-        else if (area.top < top) y = area.top - Math.max(margin, (getHeight() - area.height()) / 3);
-        else if (area.bottom > bottom)
-            y = area.bottom - getHeight() + Math.max(margin, (getHeight() - area.height()) / 3);
-        else return;
-        moveTo(y);
+        if (readingMode) {
+            int top = reference + margin, bottom = reference + getHeight() - margin;
+            int y = reference;
+            if (area.height() > getHeight() - 2 * margin) y = area.top - margin;
+            else if (area.top < top)
+                y = area.top - Math.max(margin, (getHeight() - area.height()) / 3);
+            else if (area.bottom > bottom)
+                y = area.bottom - getHeight() + Math.max(margin, (getHeight() - area.height()) / 3);
+            else return;
+            moveTo(y);
+            return;
+        }
+        int targetY =
+                computeCenteredRevealTarget(
+                        reference, getHeight(), area.top, area.bottom, margin, limit());
+        if (targetY != reference) {
+            moveTo(targetY);
+        }
     }
 
     @Override
@@ -307,8 +347,13 @@ final class TvScrollView extends ScrollView {
             if (next.requestFocus(direction)) {
                 Rect area = new Rect(0, 0, next.getWidth(), next.getHeight());
                 offsetDescendantRectToMyCoords(next, area);
-                if (direction == FOCUS_UP && area.height() > getHeight() - a.dp(28))
+                if (direction == FOCUS_UP && area.height() > getHeight() - a.dp(28)) {
                     moveTo(area.bottom - getHeight() + a.dp(14));
+                } else if (area.top < top) {
+                    moveTo(area.top - a.dp(12));
+                } else if (area.bottom > bottom) {
+                    moveTo(Math.min(area.top - a.dp(12), area.bottom - getHeight() + a.dp(12)));
+                }
                 return true;
             }
         }

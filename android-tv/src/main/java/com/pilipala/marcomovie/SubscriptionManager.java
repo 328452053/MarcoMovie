@@ -30,7 +30,6 @@ final class SubscriptionManager {
     static final String META_MULTI_SOURCES = "_marco_multi_sources";
     static final String MULTI_ORIGIN_PREFIX = "marco-multi://";
     static final int MAX_BATCH_SOURCES = 64;
-    static final int MAX_MERGED_SITES = 2500;
     static final int MAX_TRANSFER_LENGTH = 16384;
 
     private static final Set<String> GENERIC_HOSTS;
@@ -494,11 +493,6 @@ final class SubscriptionManager {
             throw new IOException("没有解析到有效的订阅源");
         }
 
-        // Fair per-bundle cap if combined site count exceeds Cms's 500-site limit
-        int totalSites = 0;
-        for (ParsedBundle pb : parsedBundles) totalSites += pb.parsed.sites.size();
-        int[] siteLimits = computeFairSiteLimits(parsedBundles, totalSites, MAX_MERGED_SITES);
-
         JSONArray mergedSites = new JSONArray();
         JSONArray mergedParses = new JSONArray();
         JSONArray mergedRules = new JSONArray();
@@ -510,7 +504,6 @@ final class SubscriptionManager {
         Set<String> usedSiteKeys = new HashSet<String>();
         Set<String> seenParseUrls = new HashSet<String>();
         Set<String> seenAds = new HashSet<String>();
-        Set<String> seenLiveKeys = new HashSet<String>();
         Set<String> seenDepotUrls = new HashSet<String>();
         String firstSpider = "";
         StringBuilder identityMaterial = new StringBuilder();
@@ -543,9 +536,7 @@ final class SubscriptionManager {
                     if (obj != null) nonNullRawSites.add(obj);
                 }
             }
-            int limit = siteLimits[bIdx];
-            int addedForBundle = 0;
-            for (int sIdx = 0; sIdx < pb.parsed.sites.size() && addedForBundle < limit; sIdx++) {
+            for (int sIdx = 0; sIdx < pb.parsed.sites.size(); sIdx++) {
                 Cms.Site site = pb.parsed.sites.get(sIdx);
                 JSONObject rawSite =
                         sIdx < nonNullRawSites.size() ? nonNullRawSites.get(sIdx) : null;
@@ -586,7 +577,6 @@ final class SubscriptionManager {
                     copy.put("ext", site.ext);
                 }
                 mergedSites.put(copy);
-                addedForBundle++;
             }
 
             // Preserve child warehouse depots across merged bundles
@@ -629,18 +619,8 @@ final class SubscriptionManager {
                     if (!ad.isEmpty() && seenAds.add(ad)) mergedAds.put(ad);
                 }
             }
-            // Merge lives
-            JSONArray rawLives = pb.rawRoot.optJSONArray("lives");
-            if (rawLives != null) {
-                for (int i = 0; i < rawLives.length(); i++) {
-                    JSONObject lv = rawLives.optJSONObject(i);
-                    if (lv == null) continue;
-                    String lvKey = lv.optString("url", lv.optString("name", "")).trim();
-                    if (lvKey.isEmpty() || seenLiveKeys.add(lvKey)) {
-                        mergedLives.put(copyJsonObject(lv));
-                    }
-                }
-            }
+            LiveCatalog.appendSubscriptionFeeds(mergedLives, pb.rawRoot.opt("lives"),
+                    pb.groupName, pb.effectiveOrigin, pb.parsed.spider);
         }
 
         JSONObject mergedRoot = new JSONObject();
@@ -663,37 +643,6 @@ final class SubscriptionManager {
         String mergedRaw = mergedRoot.toString();
         Cms.Config verified = Cms.parseConfig(mergedRaw, multiOrigin);
         return new MergedResult(verified, mergedRaw, multiOrigin, groupNames, parsedBundles.size());
-    }
-
-    private static int[] computeFairSiteLimits(
-            List<ParsedBundle> bundles, int totalSites, int maxTotal) {
-        int n = bundles.size();
-        int[] limits = new int[n];
-        if (totalSites <= maxTotal) {
-            for (int i = 0; i < n; i++) limits[i] = bundles.get(i).parsed.sites.size();
-            return limits;
-        }
-        int remaining = maxTotal;
-        boolean[] done = new boolean[n];
-        int active = n;
-        while (remaining > 0 && active > 0) {
-            int share = Math.max(1, remaining / active);
-            boolean progress = false;
-            for (int i = 0; i < n && remaining > 0; i++) {
-                if (done[i]) continue;
-                int avail = bundles.get(i).parsed.sites.size() - limits[i];
-                int grant = Math.min(avail, Math.min(share, remaining));
-                limits[i] += grant;
-                remaining -= grant;
-                progress = true;
-                if (limits[i] >= bundles.get(i).parsed.sites.size()) {
-                    done[i] = true;
-                    active--;
-                }
-            }
-            if (!progress) break;
-        }
-        return limits;
     }
 
     private static JSONObject parseRootObjectOrEmpty(String raw) {

@@ -19,6 +19,7 @@ import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.*;
 import java.io.File;
 import java.io.FileInputStream;
@@ -647,7 +648,8 @@ final class UpdateScreen {
         secLp.topMargin = a.dp(10);
         leftCard.addView(secondaryActionBtn, secLp);
 
-        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, -2, 0.45f);
+        LinearLayout.LayoutParams leftLp =
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.45f);
         leftLp.rightMargin = a.dp(18);
         splitRow.addView(leftCard, leftLp);
 
@@ -714,7 +716,9 @@ final class UpdateScreen {
                                 1.02f));
         rightCard.addView(viewAllNotesBtn, new LinearLayout.LayoutParams(-1, a.dp(42)));
 
-        splitRow.addView(rightCard, new LinearLayout.LayoutParams(0, -2, 0.55f));
+        splitRow.addView(
+                rightCard,
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.55f));
         a.body.addView(splitRow, new LinearLayout.LayoutParams(-1, -2));
 
         a.gap(a.body, 16);

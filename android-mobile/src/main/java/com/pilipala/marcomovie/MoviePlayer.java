@@ -2257,9 +2257,7 @@ public class MoviePlayer {
         onMain(
                 () -> {
                     check();
-                    if (type == C.TRACK_TYPE_VIDEO) {
-                        manualVideoTrackIndex = index >= 0 ? index : -1;
-                    } else if (type == C.TRACK_TYPE_TEXT) {
+                    if (type == C.TRACK_TYPE_TEXT) {
                         if (pendingSubtitleMount != null) {
                             pendingSubtitleMount.cancelled = true;
                             pendingSubtitleMount = null;
@@ -2272,16 +2270,36 @@ public class MoviePlayer {
                                     .setTrackTypeDisabled(type, index == -2);
                     if (index >= 0) {
                         int count = 0;
+                        boolean found = false;
                         for (androidx.media3.common.Tracks.Group group :
-                                exo.getCurrentTracks().getGroups())
-                            if (group.getType() == type)
-                                for (int i = 0; i < group.length; i++)
-                                    if (group.isTrackSupported(i) && count++ == index)
-                                        p.addOverride(
-                                                new androidx.media3.common.TrackSelectionOverride(
-                                                        group.getMediaTrackGroup(), i));
+                                exo.getCurrentTracks().getGroups()) {
+                            if (group.getType() != type) continue;
+                            for (int i = 0; i < group.length; i++) {
+                                if (!group.isTrackSupported(i) || count++ != index) continue;
+                                p.setOverrideForType(
+                                        new androidx.media3.common.TrackSelectionOverride(
+                                                group.getMediaTrackGroup(), i));
+                                found = true;
+                                break;
+                            }
+                            if (found) break;
+                        }
+                        if (!found) return null;
                     }
+                    // Discard already-buffered adaptive segments when locking a different VOD
+                    // representation. stop()/prepare() retains the timeline position and
+                    // playWhenReady.
+                    boolean reloadVideo =
+                            type == C.TRACK_TYPE_VIDEO
+                                    && index >= 0
+                                    && !exo.isCurrentMediaItemLive()
+                                    && selectedVideoTrackIndex() != index;
+                    if (type == C.TRACK_TYPE_VIDEO) manualVideoTrackIndex = index;
                     exo.setTrackSelectionParameters(p.build());
+                    if (reloadVideo) {
+                        exo.stop();
+                        exo.prepare();
+                    }
                     return null;
                 });
     }

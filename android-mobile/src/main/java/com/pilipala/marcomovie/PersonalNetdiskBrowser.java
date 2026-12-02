@@ -205,21 +205,15 @@ final class PersonalNetdiskBrowser {
                                     if (res.isConfirmed()) {
                                         NetdiskStore.setCredential(
                                                 a, provider, res.credential, res.ownerId);
-                                        ConfigCenterBridge.pushAuthorizedDrives(
-                                                a,
-                                                a.config,
-                                                java.util.Collections.singletonList(provider),
-                                                false);
                                         a.ui.post(
                                                 () -> {
-                                                    if (closed.get()) return;
-                                                    closed.set(true);
+                                                    if (closed.getAndSet(true)) return;
                                                     activeQrResumeHook = null;
                                                     if (handleBox[0] != null)
                                                         handleBox[0].dismiss();
                                                     a.toast(
                                                             NetdiskStore.displayName(provider)
-                                                                    + "登录成功，已同步至我的云盘与配置中心");
+                                                                    + "登录成功，可在云盘中心同步至片源");
                                                     if (onSuccess != null) onSuccess.run();
                                                 });
                                         return;
@@ -716,19 +710,13 @@ final class PersonalNetdiskBrowser {
 
             TextView info =
                     a.text(
-                            "本机监听："
-                                    + server.getBindAddress()
-                                    + ":"
-                                    + server.getPort()
-                                    + "\n页面路径："
-                                    + server.getPagePath()
-                                    + "\n回调路径："
-                                    + server.getSubmitPath(),
-                            11.5f,
+                            "手机或同 Wi-Fi 电脑打开下方页面即可快捷填写网盘 Cookie 并调整盘序，保存后自动同步全部订阅源。",
+                            12.5f,
                             p.textSecondary);
             info.setGravity(Gravity.CENTER);
+            info.setLineSpacing(a.dp(3), 1f);
             box.addView(info, new LinearLayout.LayoutParams(-1, -2));
-            a.gap(box, 10);
+            a.gap(box, 12);
 
             int qrSize = a.dp(180);
             Bitmap bmp = renderLocalQr(lanUrl, qrSize);
@@ -1217,6 +1205,8 @@ final class PersonalNetdiskBrowser {
      */
     static void playCloudItem(final MainActivity a, final PersonalNetdiskLibrary.CloudItem item) {
         if (a == null || item == null || a.isFinishing()) return;
+        final int ticket = a.generation;
+        final int sequence = ++a.cloudFilePlaySequence;
         a.toast("正在解析 " + NetdiskStore.displayName(item.provider) + " 播放地址…");
         a.worker.execute(
                 () -> {
@@ -1249,9 +1239,10 @@ final class PersonalNetdiskBrowser {
                                 JSONObject qObj = new JSONObject();
                                 qObj.put("name", pv.name);
                                 qObj.put("url", i == 0 ? resolved.playUrl : pv.url);
-                                if (i > 0 && !pv.headers.isEmpty()) {
-                                    qObj.put("header", new JSONObject(pv.headers));
-                                }
+                                java.util.Map<String, String> headers =
+                                        i == 0 ? resolved.headers : pv.headers;
+                                if (!headers.isEmpty())
+                                    qObj.put("headers", new JSONObject(headers));
                                 qualities.put(qObj);
                             }
                             if (qualities.length() > 1) {
@@ -1266,7 +1257,9 @@ final class PersonalNetdiskBrowser {
 
                         a.ui.post(
                                 () -> {
-                                    if (a.isFinishing()) {
+                                    if (a.isFinishing()
+                                            || ticket != a.generation
+                                            || sequence != a.cloudFilePlaySequence) {
                                         revokeQuietly(resolved.proxyLease);
                                         return;
                                     }
@@ -1281,7 +1274,9 @@ final class PersonalNetdiskBrowser {
                     } catch (PersonalNetdiskLibrary.PersonalCloudException pce) {
                         a.ui.post(
                                 () -> {
-                                    if (a.isFinishing()) return;
+                                    if (a.isFinishing()
+                                            || ticket != a.generation
+                                            || sequence != a.cloudFilePlaySequence) return;
                                     if (pce.requiresReauth) {
                                         MobileBottomSheet.showConfirm(
                                                 a,
@@ -1301,7 +1296,13 @@ final class PersonalNetdiskBrowser {
                                     }
                                 });
                     } catch (Exception ex) {
-                        a.ui.post(() -> a.toast("播放地址解析失败：" + a.message(ex)));
+                        a.ui.post(
+                                () -> {
+                                    if (!a.isFinishing()
+                                            && ticket == a.generation
+                                            && sequence == a.cloudFilePlaySequence)
+                                        a.toast("播放地址解析失败：" + a.message(ex));
+                                });
                     }
                 });
     }

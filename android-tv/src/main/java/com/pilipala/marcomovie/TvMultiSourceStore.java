@@ -2073,7 +2073,7 @@ final class TvMultiSourceStore {
             final JSONArray rawParses;
             final JSONArray rawRules;
             final JSONArray rawAds;
-            final JSONArray rawLives;
+            final Object rawLives;
             final List<Cms.Site> keptSites = new ArrayList<>();
             final List<String> keptRawKeys = new ArrayList<>();
             final List<JSONObject> keptRawSites = new ArrayList<>();
@@ -2088,7 +2088,7 @@ final class TvMultiSourceStore {
                 this.rawParses = rawRoot.optJSONArray("parses");
                 this.rawRules = rawRoot.optJSONArray("rules");
                 this.rawAds = rawRoot.optJSONArray("ads");
-                this.rawLives = rawRoot.optJSONArray("lives");
+                this.rawLives = rawRoot.opt("lives");
                 List<JSONObject> rawSites = new ArrayList<>();
                 JSONArray arr = rawRoot.optJSONArray("sites");
                 if (arr != null) {
@@ -2120,7 +2120,6 @@ final class TvMultiSourceStore {
 
         List<LoadedSub> loaded = new ArrayList<>();
         Map<String, Set<String>> loadedRawKeysBySubId = new HashMap<>();
-        int totalKept = 0;
         for (SubscriptionRecord rec : enabledSubs) {
             ConfigLibrary.Entry entry = findLibraryEntry(libEntries, rec);
             if (entry == null) {
@@ -2136,7 +2135,6 @@ final class TvMultiSourceStore {
                 rec.totalSiteCount = ls.realVodSiteCount;
                 loaded.add(ls);
                 loadedRawKeysBySubId.put(rec.id, ls.allRawKeys);
-                totalKept += ls.keptSites.size();
             } catch (Throwable err) {
                 rec.lastError = "解析失败：" + (err.getMessage() == null ? "格式无效" : err.getMessage());
             }
@@ -2166,12 +2164,6 @@ final class TvMultiSourceStore {
                     Collections.emptyMap());
         }
 
-        // Fair per-subscription cap when combined kept sites exceed 500
-        int[] keptSizes = new int[loaded.size()];
-        for (int i = 0; i < loaded.size(); i++) keptSizes[i] = loaded.get(i).keptSites.size();
-        int[] limits =
-                computeFairLimits(keptSizes, totalKept, SubscriptionManager.MAX_MERGED_SITES);
-
         JSONArray mergedSites = new JSONArray();
         JSONArray mergedParses = new JSONArray();
         JSONArray mergedRules = new JSONArray();
@@ -2181,7 +2173,6 @@ final class TvMultiSourceStore {
         Set<String> usedStableKeys = new HashSet<>();
         Set<String> seenParses = new HashSet<>();
         Set<String> seenAds = new HashSet<>();
-        Set<String> seenLives = new HashSet<>();
         Set<String> seenDepots = new HashSet<>();
         Map<String, String> keyToSub = new LinkedHashMap<>();
         Map<String, String> keyToRaw = new LinkedHashMap<>();
@@ -2200,9 +2191,7 @@ final class TvMultiSourceStore {
             if (firstWarehouse.isEmpty() && !ls.warehouse.isEmpty()) {
                 firstWarehouse = ls.warehouse;
             }
-            int limit = limits[i];
-            int added = 0;
-            for (int sIdx = 0; sIdx < ls.keptSites.size() && added < limit; sIdx++) {
+            for (int sIdx = 0; sIdx < ls.keptSites.size(); sIdx++) {
                 Cms.Site site = ls.keptSites.get(sIdx);
                 String rawKey = ls.keptRawKeys.get(sIdx);
                 JSONObject rawSite = ls.keptRawSites.get(sIdx);
@@ -2233,9 +2222,8 @@ final class TvMultiSourceStore {
                 mergedSites.put(copy);
                 keyToSub.put(stableKey, rec.id);
                 keyToRaw.put(stableKey, rawKey);
-                added++;
             }
-            rec.loadedSiteCount = added;
+            rec.loadedSiteCount = ls.keptSites.size();
 
             if (ls.depots != null) {
                 for (int d = 0; d < ls.depots.length(); d++) {
@@ -2273,15 +2261,7 @@ final class TvMultiSourceStore {
                     if (!ad.isEmpty() && seenAds.add(ad)) mergedAds.put(ad);
                 }
             }
-            JSONArray rawLives = ls.rawLives;
-            if (rawLives != null) {
-                for (int l = 0; l < rawLives.length(); l++) {
-                    JSONObject lv = rawLives.optJSONObject(l);
-                    if (lv == null) continue;
-                    String lk = lv.optString("url", lv.optString("name", "")).trim();
-                    if (lk.isEmpty() || seenLives.add(lk)) mergedLives.put(copyJson(lv));
-                }
-            }
+            LiveCatalog.appendSubscriptionFeeds(mergedLives, ls.rawLives, rec.name, rec.origin, ls.spider);
         }
 
         JSONObject root = new JSONObject();
@@ -2720,40 +2700,6 @@ final class TvMultiSourceStore {
         } catch (Throwable ignored) {
         }
         return null;
-    }
-
-    private static int[] computeFairLimits(int[] sizes, int totalSites, int cap) {
-        int count = sizes.length;
-        if (totalSites <= cap) return sizes.clone();
-        int[] limits = new int[count];
-        int remaining = cap;
-        boolean[] done = new boolean[count];
-        int active = count;
-        while (active > 0 && remaining > 0) {
-            int share = Math.max(1, remaining / active);
-            boolean progressed = false;
-            for (int i = 0; i < count; i++) {
-                if (done[i]) continue;
-                int want = sizes[i] - limits[i];
-                if (want <= share) {
-                    limits[i] += want;
-                    remaining -= want;
-                    done[i] = true;
-                    active--;
-                    progressed = true;
-                }
-            }
-            if (!progressed) {
-                for (int i = 0; i < count && remaining > 0; i++) {
-                    if (done[i]) continue;
-                    int grant = Math.min(sizes[i] - limits[i], share);
-                    limits[i] += grant;
-                    remaining -= grant;
-                }
-                break;
-            }
-        }
-        return limits;
     }
 
     private static String deriveFriendlyName(String origin, Cms.Config parsed, String fallback) {

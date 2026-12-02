@@ -77,6 +77,8 @@ final class MobileInlinePlayer {
 
     private final MainActivity a;
     private final FrameLayout hostSlot;
+    private final View sizeHost;
+    private final View.OnLayoutChangeListener sizeListener;
     private final Runnable onClosed;
     private final FrameLayout container;
     private final VideoOutput surfaceView;
@@ -170,8 +172,8 @@ final class MobileInlinePlayer {
         this.onClosed = onClosed;
 
         final MobileTheme.Palette palette = MobileTheme.of(activity);
-        int stageH = Math.round(activity.windowWidth() * 9f / 16f);
         int topInset = activity.statusBarHeight();
+        int stageH = videoHeight(activity.windowWidth(), activity.windowHeight(), topInset);
         container = new FrameLayout(activity);
         container.setBackgroundColor(Color.BLACK);
         FrameLayout.LayoutParams slotLp = new FrameLayout.LayoutParams(-1, stageH + topInset);
@@ -182,6 +184,19 @@ final class MobileInlinePlayer {
         FrameLayout videoArea = new FrameLayout(activity);
         FrameLayout.LayoutParams vLp = new FrameLayout.LayoutParams(-1, stageH, Gravity.BOTTOM);
         container.addView(videoArea, vLp);
+        sizeHost = activity.root;
+        sizeListener =
+                (view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+                    if (closed || (r - l == oldR - oldL && b - t == oldB - oldT)) return;
+                    int inset = activity.statusBarHeight();
+                    int height = videoHeight(r - l, b - t, inset);
+                    if (slotLp.height == height + inset && vLp.height == height) return;
+                    slotLp.height = height + inset;
+                    vLp.height = height;
+                    container.setLayoutParams(slotLp);
+                    videoArea.setLayoutParams(vLp);
+                };
+        if (sizeHost != null) sizeHost.addOnLayoutChangeListener(sizeListener);
 
         surfaceView = new VideoOutput(activity, activity.prefs.getInt(Prefs.VIDEO_OUTPUT, 0) == 1);
         videoArea.addView(surfaceView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
@@ -440,6 +455,32 @@ final class MobileInlinePlayer {
         totalLabel.setPadding(activity.dp(6), 0, activity.dp(4), 0);
         bottomBar.addView(totalLabel, new LinearLayout.LayoutParams(-2, -2));
 
+        LinearLayout shortDramaBtn = activity.row();
+        shortDramaBtn.setTag("inline-short-drama");
+        shortDramaBtn.setContentDescription("短剧模式");
+        shortDramaBtn.setGravity(Gravity.CENTER_VERTICAL);
+        shortDramaBtn.setPadding(activity.dp(8), 0, activity.dp(8), 0);
+        GradientDrawable sdBg = activity.bg(0x2EFFFFFF, 999);
+        sdBg.setStroke(MobileTheme.hairlinePx(activity), 0x48FFFFFF);
+        shortDramaBtn.setBackground(sdBg);
+        MobileIcons.IconView sdIcon =
+                MobileIcons.create(activity, MobileIcons.IC_SHORT_DRAMA, 13.5f, Color.WHITE);
+        sdIcon.setStrokeWidthUnits(1.9f);
+        LinearLayout.LayoutParams sdiLp =
+                new LinearLayout.LayoutParams(activity.dp(13.5f), activity.dp(13.5f));
+        sdiLp.rightMargin = activity.dp(3.5f);
+        shortDramaBtn.addView(sdIcon, sdiLp);
+        TextView sdLabel = activity.text("短剧", 11f, Color.WHITE);
+        sdLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        sdLabel.setIncludeFontPadding(false);
+        sdLabel.setSingleLine(true);
+        shortDramaBtn.addView(sdLabel, new LinearLayout.LayoutParams(-2, -2));
+        MobileMotion.bindPress(shortDramaBtn, 0.92f);
+        shortDramaBtn.setOnClickListener(v -> expandToShortDramaMode());
+        LinearLayout.LayoutParams sdBtnLp = new LinearLayout.LayoutParams(-2, activity.dp(26));
+        sdBtnLp.rightMargin = activity.dp(4);
+        bottomBar.addView(shortDramaBtn, sdBtnLp);
+
         FrameLayout expandBtn =
                 buildInlineIconButton(
                         activity,
@@ -452,6 +493,50 @@ final class MobileInlinePlayer {
                 expandBtn, new LinearLayout.LayoutParams(activity.dp(32), activity.dp(32)));
 
         videoArea.addView(bottomBar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+
+        int toggles =
+                activity.mobilePrefs()
+                        .getInt(Prefs.MOBILE_HUD_TOGGLES, MobilePlayerHudButtons.TOGGLE_ALL);
+        if (MobilePlayerHudButtons.isToggleEnabled(
+                toggles, MobilePlayerHudButtons.TOGGLE_LEFT_LOCK)) {
+            FrameLayout shield = new FrameLayout(activity);
+            shield.setClickable(true);
+            shield.setVisibility(View.GONE);
+            videoArea.addView(shield, new FrameLayout.LayoutParams(-1, -1));
+            FrameLayout.LayoutParams lockParams =
+                    new FrameLayout.LayoutParams(
+                            activity.dp(44),
+                            activity.dp(44),
+                            Gravity.LEFT | Gravity.CENTER_VERTICAL);
+            lockParams.leftMargin = activity.dp(8);
+            FrameLayout lock =
+                    buildInlineIconButton(
+                            activity,
+                            MobileIcons.IC_UNLOCK,
+                            18f,
+                            "锁定屏幕",
+                            0x99000000,
+                            () -> {
+                                topBar.setVisibility(View.INVISIBLE);
+                                bottomBar.setVisibility(View.INVISIBLE);
+                                shield.setVisibility(View.VISIBLE);
+                                shield.bringToFront();
+                            });
+            videoArea.addView(lock, lockParams);
+            FrameLayout unlock =
+                    buildInlineIconButton(
+                            activity,
+                            MobileIcons.IC_LOCK,
+                            18f,
+                            "解锁播放器",
+                            0xDD151820,
+                            () -> {
+                                shield.setVisibility(View.GONE);
+                                topBar.setVisibility(View.VISIBLE);
+                                bottomBar.setVisibility(View.VISIBLE);
+                            });
+            shield.addView(unlock, new FrameLayout.LayoutParams(lockParams));
+        }
 
         // Tap video center to toggle play/pause
         videoArea.setOnClickListener(v -> togglePlayPause());
@@ -884,6 +969,10 @@ final class MobileInlinePlayer {
         }
     }
 
+    void showAccountWaiting() {
+        if (!closed) showInlineStatus("等待哔哩哔哩账号授权，可点击重试", false);
+    }
+
     void showResolveFailure(String message) {
         if (closed || statusLabel == null) return;
         String text = message == null || message.trim().isEmpty() ? "解析失败，请切换线路或片源" : message;
@@ -1211,13 +1300,21 @@ final class MobileInlinePlayer {
         }
     }
 
+    private void expandToShortDramaMode() {
+        expandToFullscreenInternal(true);
+    }
+
     private void expandToFullscreen() {
+        expandToFullscreenInternal(false);
+    }
+
+    private void expandToFullscreenInternal(boolean shortDrama) {
         Cms.Site s = site;
         Cms.Video v = video;
         Cms.Line l = activeLine;
         Cms.Episode raw = rawEpisode;
         Cms.Episode res = resolvedEpisode;
-        int pos = (player != null && prepared) ? Math.max(0, player.getCurrentPosition()) : 0;
+        int pos = captureResumePosition();
         if (res != null) {
             if (res.media == null) res.media = new JSONObject();
             try {
@@ -1230,6 +1327,7 @@ final class MobileInlinePlayer {
             } catch (Exception ignored) {
             }
         }
+        PlaybackController.setShortDramaMode(a, shortDrama);
         flushHistoryProgress();
         detach();
         if (onClosed != null) onClosed.run();
@@ -1311,9 +1409,15 @@ final class MobileInlinePlayer {
         }
     }
 
+    private int videoHeight(int width, int height, int topInset) {
+        int available = Math.max(1, height - topInset - a.navigationBarHeight());
+        return Math.max(1, Math.min(Math.round(width * 9f / 16f), available / 2));
+    }
+
     void detach() {
         flushHistoryProgress();
         closed = true;
+        if (sizeHost != null) sizeHost.removeOnLayoutChangeListener(sizeListener);
         episodeToken++;
         releaseInternalPlayer();
         if (a.inlinePlayer == this) {

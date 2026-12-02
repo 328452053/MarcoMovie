@@ -473,7 +473,7 @@ final class ConfigCenterBridge {
                 out.add(new File(app.getCacheDir(), "TV"));
             }
             // Best-effort external /sdcard/TV ONLY when already granted & writable — NEVER prompts!
-            if (CspEngine.hasGrantedAllFilesAccess()) {
+            if (!forWrite && CspEngine.hasGrantedAllFilesAccess()) {
                 try {
                     File extRoot = Environment.getExternalStorageDirectory();
                     if (extRoot != null) {
