@@ -43,6 +43,8 @@ private final class MarcoPlayerSurfaceContainerView: NSView {
       }
       if let mpvView = child as? MarcoMpvVideoNSView {
         mpvView.syncRenderableAndWake()
+      } else if let mdkView = child as? MarcoMdkMetalNSView {
+        mdkView.syncDrawableSizeAndNotify()
       }
     }
   }
@@ -183,6 +185,58 @@ private struct MarcoMpvSurfaceRepresentable: NSViewRepresentable {
     } else if hostView.frame != container.bounds {
       hostView.frame = container.bounds
       hostView.syncRenderableAndWake()
+    }
+  }
+}
+
+// MARK: - MDK Metal Surface NSViewRepresentable (Dolby Vision)
+
+@MainActor
+private struct MarcoMdkSurfaceRepresentable: NSViewRepresentable {
+  let hostView: MarcoMdkMetalNSView
+  let onMouseMoved: @MainActor () -> Void
+  let onScrollVolume: @MainActor (Double) -> Void
+  let onDoubleClick: @MainActor () -> Void
+
+  func makeNSView(context: Context) -> MarcoPlayerSurfaceContainerView {
+    let container = MarcoPlayerSurfaceContainerView(frame: .zero)
+    applyCallbacks(to: container)
+    attachHostView(to: container)
+    return container
+  }
+
+  func updateNSView(_ nsView: MarcoPlayerSurfaceContainerView, context: Context) {
+    applyCallbacks(to: nsView)
+    attachHostView(to: nsView)
+  }
+
+  static func dismantleNSView(_ nsView: MarcoPlayerSurfaceContainerView, coordinator: ()) {
+    nsView.onMouseMoved = nil
+    nsView.onScrollVolume = nil
+    nsView.onDoubleClick = nil
+    nsView.onSingleClick = nil
+    for child in nsView.subviews where child is MarcoMdkMetalNSView {
+      child.removeFromSuperview()
+    }
+  }
+
+  private func applyCallbacks(to container: MarcoPlayerSurfaceContainerView) {
+    container.onMouseMoved = onMouseMoved
+    container.onScrollVolume = onScrollVolume
+    container.onDoubleClick = onDoubleClick
+    container.onSingleClick = onMouseMoved
+  }
+
+  private func attachHostView(to container: MarcoPlayerSurfaceContainerView) {
+    if hostView.superview !== container {
+      hostView.removeFromSuperview()
+      hostView.frame = container.bounds
+      hostView.autoresizingMask = [.width, .height]
+      container.addSubview(hostView)
+      hostView.syncDrawableSizeAndNotify()
+    } else if hostView.frame != container.bounds {
+      hostView.frame = container.bounds
+      hostView.syncDrawableSizeAndNotify()
     }
   }
 }
@@ -1803,7 +1857,8 @@ struct MarcoNativePlayerView: View {
 
   @ViewBuilder
   private var videoSurfaceLayer: some View {
-    if controller.backendKind == .libmpv {
+    switch controller.backendKind {
+    case .libmpv:
       MarcoMpvSurfaceRepresentable(
         hostView: controller.mpvHostView,
         onMouseMoved: {
@@ -1816,7 +1871,20 @@ struct MarcoNativePlayerView: View {
           toggleWindowFullScreen()
         }
       )
-    } else {
+    case .mdkMetal:
+      MarcoMdkSurfaceRepresentable(
+        hostView: controller.mdkHostView,
+        onMouseMoved: {
+          revealHudAndScheduleAutoHide()
+        },
+        onScrollVolume: { delta in
+          handleScrollWheelVolume(delta: delta)
+        },
+        onDoubleClick: {
+          toggleWindowFullScreen()
+        }
+      )
+    case .avPlayer:
       MarcoAVPlayerSurfaceRepresentable(
         player: controller.fallbackAVPlayer,
         videoGravity: controller.avVideoGravity,
@@ -2733,7 +2801,9 @@ struct MarcoNativePlayerView: View {
 
   private var anime4kMenuButton: some View {
     Menu {
-      if controller.backendKind != .libmpv {
+      if controller.backendKind == .mdkMetal {
+        Text("当前为 MDK Metal 杜比视界内核，实时超分仅在 libmpv 内核可用")
+      } else if controller.backendKind != .libmpv {
         Text("Anime4K 仅在 libmpv 硬件内核可用")
       } else {
         ForEach(MarcoAnime4kPreset.allCases) { preset in
@@ -2885,6 +2955,31 @@ struct MarcoNativePlayerView: View {
                 if activeVideoSyncMode == mode {
                   Image(systemName: "checkmark")
                 }
+              }
+            }
+          }
+        }
+      }
+
+      if controller.isMdkMetalAvailable {
+        Menu("渲染内核") {
+          Button {
+            controller.switchBackendManually(to: .libmpv)
+          } label: {
+            HStack {
+              Text(MarcoPlayerBackendKind.libmpv.displayName)
+              if controller.backendKind == .libmpv {
+                Image(systemName: "checkmark")
+              }
+            }
+          }
+          Button {
+            controller.switchBackendManually(to: .mdkMetal)
+          } label: {
+            HStack {
+              Text(MarcoPlayerBackendKind.mdkMetal.displayName)
+              if controller.backendKind == .mdkMetal {
+                Image(systemName: "checkmark")
               }
             }
           }
@@ -3061,7 +3156,7 @@ struct MarcoNativePlayerView: View {
 
       let preset = MarcoAnime4kPreset(rawValue: store.settings.anime4kPreset) ?? .off
       let shaderPaths: [String]
-      if controller.backendKind == .libmpv && preset != .off {
+      if preset != .off {
         shaderPaths = await store.fetchAnime4kShaderPaths(preset: preset)
       } else {
         shaderPaths = []
@@ -3072,6 +3167,15 @@ struct MarcoNativePlayerView: View {
         return
       }
 
+      let detectionTitle = [
+        request.title,
+        ep.name,
+        ep.originalFileName,
+        ep.directoryPath,
+      ]
+        .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        .joined(separator: " ")
+
       isResolving = false
       isInitialLoadForRequest = false
       controller.statusHint = nil
@@ -3079,7 +3183,8 @@ struct MarcoNativePlayerView: View {
         resolution: effectiveResolution,
         settings: store.settings,
         displayInfo: store.displayRefreshInfo,
-        shaderPaths: shaderPaths
+        shaderPaths: shaderPaths,
+        videoTitle: detectionTitle
       )
       controller.updateSubtitleLift(
         viewportSize: viewportSize,

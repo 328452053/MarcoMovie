@@ -5,6 +5,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:fvp/fvp.dart' as fvp;
 import 'package:media_kit/media_kit.dart';
 import 'core/app_log.dart';
 import 'core/cms_client.dart';
@@ -30,6 +31,21 @@ import 'ui/windows_appearance.dart';
 Future<void> macosHeadlessCoreMain() async {
   WidgetsFlutterBinding.ensureInitialized();
   AppLog.init();
+  if (Platform.isMacOS && !Platform.environment.containsKey('FLUTTER_TEST')) {
+    try {
+      fvp.registerWith(
+        options: <String, dynamic>{
+          'platforms': <String>['macos'],
+          'global': <String, dynamic>{
+            'log': 'warning',
+            'subtitle.fonts.file': '/System/Library/Fonts/PingFang.ttc',
+          },
+        },
+      );
+    } catch (e) {
+      debugPrint('fvp MDK init warning (headless): $e');
+    }
+  }
   final storage = await StorageService.init();
   AppLog.instance.setLogDirectory(
     Directory('${storage.dataDirectory.path}/logs'),

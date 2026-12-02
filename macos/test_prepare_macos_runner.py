@@ -802,6 +802,26 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             bridge_swift,
             "MarcoMpvVideoNSView must use .onSetNeedsDisplay so AppKit never drops non-resize video frames",
         )
+        # Native MDK Metal Dolby Vision engine (Profile 5/7/8 RPU reshaping + VideoToolbox + CAMetalLayer)
+        mdk_bridge_swift = all_swift["MarcoMdkBridge.swift"]
+        for required in (
+            "enum MarcoDolbyVisionDetector",
+            "isLikelyDolbyVision(",
+            "isDolbyVisionRuntimeSignal(",
+            "final class MarcoMdkLibrary",
+            "mdk.framework/Versions/A/mdk",
+            "mdkPlayerAPI_new",
+            "mdkPlayerAPI_delete",
+            "final class MarcoMdkMetalNSView: NSView",
+            "CAMetalLayer",
+            "final class MarcoMdkEngine",
+            "MDK_RENDER_API_METAL | (1 << 30) | (80 << 16)",
+            "avformat.extension_picky",
+            "avformat.allowed_segment_extensions",
+            "doviProfile",
+        ):
+            self.assertIn(required, mdk_bridge_swift)
+
         engine_swift = all_swift["MarcoNativePlayerEngine.swift"]
         for required in (
             "videotoolbox",
@@ -815,6 +835,12 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             'name: "hdr-compute-peak", value: "no"',
             "MPV_EVENT_SEEK",
             "renderLayer?.notifyPlaybackActivity()",
+            "case mdkMetal =",
+            "video-params/colormatrix",
+            "onDolbyVisionDetected",
+            "handoffCurrentSessionToMdkMetal",
+            "switchBackendManually",
+            "isMdkMetalAvailable",
         ):
             self.assertIn(required, engine_swift)
         player_view_swift = all_swift["MarcoNativePlayerView.swift"]
@@ -822,9 +848,17 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         self.assertIn("timelineState", player_view_swift)
         self.assertIn("MarcoWindowTopInsetObserver", player_view_swift)
         self.assertIn("hostView.syncRenderableAndWake()", player_view_swift)
+        self.assertIn("MarcoMdkSurfaceRepresentable", player_view_swift)
+        self.assertIn("mdkView.syncDrawableSizeAndNotify()", player_view_swift)
+        self.assertIn('Menu("渲染内核")', player_view_swift)
+        self.assertIn("videoTitle: detectionTitle", player_view_swift)
         self.assertIn("fetchAnime4kShaderPaths(preset: preset, persist: false)", player_view_swift)
         self.assertIn('updateSettings(["anime4kPreset": MarcoAnime4kPreset.off.rawValue])', player_view_swift)
         self.assertNotIn(".onChange(of: controller.position)", player_view_swift)
+
+        main_dart = (prepare_platform.ROOT / "lib" / "main.dart").read_text(encoding="utf-8")
+        self.assertIn("package:fvp/fvp.dart", main_dart)
+        self.assertIn("fvp.registerWith(", main_dart)
         lifecycle_section = player_view_swift.split(
             "private func withLifecycleAndHudModifiers<Content: View>", 1
         )[1].split("private func withPlaybackClockModifiers", 1)[0]
