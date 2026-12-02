@@ -281,11 +281,15 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
         )
         XCTAssertEqual(upgradedFromW500, "https://image.tmdb.org/t/p/original/ipad_uhd_hero.jpg")
 
-        let upgradedFromBarePath = coordinator.normalizeTmdbImageUrl(
-            "/ipad_uhd_backdrop.jpg",
+        let preservedOriginal = coordinator.normalizeTmdbImageUrl(
+            "https://image.tmdb.org/t/p/original/ipad_uhd_backdrop.jpg",
             preferredSize: .heroOriginal
         )
-        XCTAssertEqual(upgradedFromBarePath, "https://image.tmdb.org/t/p/original/ipad_uhd_backdrop.jpg")
+        XCTAssertEqual(preservedOriginal, "https://image.tmdb.org/t/p/original/ipad_uhd_backdrop.jpg")
+        XCTAssertEqual(
+            coordinator.normalizeTmdbImageUrl("/ipad_uhd_backdrop.jpg", preferredSize: .heroOriginal),
+            "/ipad_uhd_backdrop.jpg"
+        )
 
         let upgradedFromW1280 = coordinator.normalizeTmdbImageUrl(
             "https://image.tmdb.org/t/p/w1280/ipad_uhd_hero.jpg",
