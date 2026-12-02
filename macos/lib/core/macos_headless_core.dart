@@ -871,8 +871,20 @@ class MacosHeadlessCoreBridge {
   // 1. Bootstrap, Notice & Shutdown
   // ---------------------------------------------------------------------------
 
+  static const String keyAnime4kDefaultOffMigratedV071 =
+      'macos_anime4k_default_off_v071_migrated';
+
   Future<Map<String, dynamic>> _rpcBootstrap() async {
-    await _ensurePrefs();
+    final prefs = await _ensurePrefs();
+    // One-time v0.7.1 migration: guarantee Anime4K super-resolution defaults to OFF
+    // even for users upgrading from v0.7.0 where player HUD toggle-off did not persist.
+    if (prefs.getBool(keyAnime4kDefaultOffMigratedV071) != true) {
+      await prefs.setString(
+        Anime4kController.prefKeyPreset,
+        Anime4kPreset.off.id,
+      );
+      await prefs.setBool(keyAnime4kDefaultOffMigratedV071, true);
+    }
     LocalMediaLease.defaultHlsAdStripEnabled = storage.hlsAdStripEnabled;
     try {
       await DiskBlockCache.instance.setCapacityMb(storage.diskCacheMaxMb);
@@ -4692,8 +4704,12 @@ class MacosHeadlessCoreBridge {
     Map<String, dynamic> args,
   ) async {
     final preset = Anime4kPreset.fromId(_str(args, 'preset', 'off'));
-    final prefs = await _ensurePrefs();
-    await prefs.setString(Anime4kController.prefKeyPreset, preset.id);
+    final persist = args['persist'] == true || preset == Anime4kPreset.off;
+    if (persist) {
+      final prefs = await _ensurePrefs();
+      await prefs.setString(Anime4kController.prefKeyPreset, preset.id);
+      await prefs.setBool(keyAnime4kDefaultOffMigratedV071, true);
+    }
     final paths = await _anime4kController.ensureCachedShaderPaths(preset);
     return <String, dynamic>{
       'preset': preset.id,
@@ -5960,6 +5976,7 @@ class MacosHeadlessCoreBridge {
     if (patch.containsKey('anime4kPreset')) {
       final preset = Anime4kPreset.fromId(_str(patch, 'anime4kPreset', 'off'));
       await prefs.setString(Anime4kController.prefKeyPreset, preset.id);
+      await prefs.setBool(keyAnime4kDefaultOffMigratedV071, true);
     }
     if (patch.containsKey('liveAutoCategorize')) {
       await storage.setLiveAutoCategorize(

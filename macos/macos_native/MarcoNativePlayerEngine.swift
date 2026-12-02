@@ -535,15 +535,21 @@ final class MarcoLibmpvEngine {
     // Zero-copy VideoToolbox hardware decoding + libmpv OpenGL render API + CoreAudio
     library.setOptionString(mpv, name: "vo", value: "libmpv")
     library.setOptionString(mpv, name: "hwdec", value: "videotoolbox")
-    library.setOptionString(mpv, name: "hwdec-codecs", value: "all")
+    library.setOptionString(mpv, name: "hwdec-codecs", value: "h264,hevc,mpeg2video,prores,vp9,av1")
     library.setOptionString(mpv, name: "vd-lavc-threads", value: "0")
     library.setOptionString(mpv, name: "ao", value: "coreaudio")
 
-    // 4K HDR dynamic tone-mapping (BT.2390 + perceptual gamut mapping + EDR/colorspace hint)
+    // Zero-overhead default scaling & explicit Anime4K off on macOS OpenGL
+    library.setOptionString(mpv, name: "glsl-shaders", value: "")
+    library.setOptionString(mpv, name: "gpu-shader-cache", value: "yes")
+    library.setOptionString(mpv, name: "scale", value: "bilinear")
+    library.setOptionString(mpv, name: "cscale", value: "bilinear")
+    library.setOptionString(mpv, name: "dscale", value: "bilinear")
+
+    // 4K HDR dynamic tone-mapping (BT.2390 + perceptual gamut mapping; disable compute-peak on macOS OpenGL)
     library.setOptionString(mpv, name: "tone-mapping", value: "bt.2390")
-    library.setOptionString(mpv, name: "hdr-compute-peak", value: "yes")
+    library.setOptionString(mpv, name: "hdr-compute-peak", value: "no")
     library.setOptionString(mpv, name: "gamut-mapping-mode", value: "perceptual")
-    library.setOptionString(mpv, name: "target-colorspace-hint", value: "yes")
 
     // ASS/SSA & Blu-ray PGS bitmap subtitles
     library.setOptionString(mpv, name: "sub-auto", value: "fuzzy")
@@ -667,6 +673,7 @@ final class MarcoLibmpvEngine {
       library.setPropertyBool(mpv, name: "pause", value: false)
       library.commandAsync(mpv, args: ["loadfile", trimmedUrl, "replace"])
     }
+    renderLayer?.notifyPlaybackActivity()
   }
 
   /// Fast-start demuxer tuning for direct `.m3u8`/`.flv`/`.ts` streams and live channels
@@ -749,6 +756,9 @@ final class MarcoLibmpvEngine {
     _ = withActiveHandle { mpv in
       library.setPropertyBool(mpv, name: "pause", value: paused)
     }
+    if !paused {
+      renderLayer?.notifyPlaybackActivity()
+    }
   }
 
   func seek(to seconds: Double) {
@@ -757,6 +767,7 @@ final class MarcoLibmpvEngine {
     _ = withActiveHandle { mpv in
       library.commandAsync(mpv, args: ["seek", String(format: "%.3f", clamped), "absolute"])
     }
+    renderLayer?.notifyPlaybackActivity()
   }
 
   func seekRelative(_ deltaSeconds: Double) {
@@ -764,6 +775,7 @@ final class MarcoLibmpvEngine {
     _ = withActiveHandle { mpv in
       library.commandAsync(mpv, args: ["seek", String(format: "%.3f", deltaSeconds), "relative"])
     }
+    renderLayer?.notifyPlaybackActivity()
   }
 
   func setVolume(_ volume: Double) {
@@ -850,7 +862,16 @@ final class MarcoLibmpvEngine {
     let joined = cleaned.joined(separator: ":")
     _ = withActiveHandle { mpv in
       library.setPropertyString(mpv, name: "glsl-shaders", value: joined)
+      if joined.isEmpty {
+        library.setPropertyString(mpv, name: "scale", value: "bilinear")
+        library.setPropertyString(mpv, name: "cscale", value: "bilinear")
+        library.setPropertyString(mpv, name: "dscale", value: "bilinear")
+      } else {
+        // Avoid compounding temporal interpolation on top of multi-pass CNN shaders on macOS OpenGL.
+        library.setPropertyString(mpv, name: "interpolation", value: "no")
+      }
     }
+    renderLayer?.notifyPlaybackActivity()
   }
 
   /// Applies safe display-sync / temporal interpolation settings matching
@@ -1000,11 +1021,16 @@ final class MarcoLibmpvEngine {
         library.commandAsync(mpv, args: ["seek", String(format: "%.3f", resumeSec), "absolute"])
       }
       refreshAndEmitTrackList(handle: mpv)
+      renderLayer?.notifyPlaybackActivity()
       DispatchQueue.main.async { [weak self] in
         self?.callbacks.onFileLoaded?()
       }
 
+    case MPV_EVENT_SEEK:
+      renderLayer?.notifyPlaybackActivity()
+
     case MPV_EVENT_PLAYBACK_RESTART:
+      renderLayer?.notifyPlaybackActivity()
       DispatchQueue.main.async { [weak self] in
         self?.callbacks.onFirstFrameReady?()
       }
@@ -2372,15 +2398,21 @@ final class MarcoPlayerController: ObservableObject {
     anime4kPreset = preset
     if preset == .off || shaderPaths.isEmpty {
       mpv.setGlslShaders([])
+      mpv.applyVideoSync(
+        mode: currentVideoSyncMode,
+        tscale: currentVideoSyncTscale,
+        displayInfo: currentDisplayInfo,
+        isLive: isLive
+      )
       if preset == .off {
         flashStatusHint("Anime4K 超分已关闭", durationSeconds: 1.6)
       }
     } else {
       mpv.setGlslShaders(shaderPaths)
       if videoHeight > 1080 {
-        flashStatusHint("Anime4K \(preset.title) · 超清片源负载较高", durationSeconds: 2.4)
+        flashStatusHint("Anime4K \(preset.title) · 超清片源负载较高（本次有效）", durationSeconds: 2.6)
       } else {
-        flashStatusHint("Anime4K 超分：\(preset.title)", durationSeconds: 1.8)
+        flashStatusHint("Anime4K 超分：\(preset.title)（本次有效）", durationSeconds: 2.0)
       }
     }
   }

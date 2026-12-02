@@ -1098,13 +1098,24 @@ http://127.0.0.1:18080/dead.m3u8
       );
       addTearDown(controller.dispose);
 
-      final bridge = await createBridge(anime4kController: controller);
+      final bridge = await createBridge(
+        anime4kController: controller,
+        initialPrefs: const <String, Object>{
+          // Simulate a v0.7.0 user whose HUD toggle-off left a sticky preset on disk.
+          Anime4kController.prefKeyPreset: 'balanced',
+        },
+      );
+
+      // v0.7.1 bootstrap one-time migration resets sticky legacy Anime4K preset back to off.
+      final bootSnap = await rpcOk(bridge, 'bootstrap') as Map<String, dynamic>;
+      expect((bootSnap['settings'] as Map)['anime4kPreset'], 'off');
 
       final offRes = await rpcOk(bridge, 'getAnime4kShaders', {'preset': 'off'})
           as Map<String, dynamic>;
       expect(offRes['preset'], 'off');
       expect(offRes['shaderPaths'], isEmpty);
 
+      // Session-only HUD shader fetch (persist omitted/false) must NOT overwrite global default.
       final perfRes = await rpcOk(
         bridge,
         'getAnime4kShaders',
@@ -1116,6 +1127,9 @@ http://127.0.0.1:18080/dead.m3u8
       for (final p in paths) {
         expect(File(p).existsSync(), isTrue);
       }
+      final snapAfterSessionFetch =
+          await rpcOk(bridge, 'bootstrap') as Map<String, dynamic>;
+      expect((snapAfterSessionFetch['settings'] as Map)['anime4kPreset'], 'off');
 
       // Subtitle geometry: HUD hidden -> 100, HUD visible -> lifted < 100.
       final baseline = await rpcOk(bridge, 'computeMpvSubtitlePos', {

@@ -777,9 +777,25 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         )
 
         # Native libmpv OpenGL FBO + CVDisplayLink + VideoToolbox + BT.2390 HDR + Zero-Redraw Timeline State + Frameless Top HUD
-        self.assertIn("CAOpenGLLayer", all_swift["MarcoLibmpvBridge.swift"])
-        self.assertIn("CVDisplayLink", all_swift["MarcoLibmpvBridge.swift"])
-        self.assertIn("mpv_render_context_create", all_swift["MarcoLibmpvBridge.swift"])
+        bridge_swift = all_swift["MarcoLibmpvBridge.swift"]
+        for required in (
+            "CAOpenGLLayer",
+            "CVDisplayLink",
+            "mpv_render_context_create",
+            "frameRequestWatchdogSeconds",
+            "isLayerRenderable",
+            "displayIfNeeded()",
+            "recoverDisplayLinkAndRedraw",
+            "syncRenderableAndWake",
+            "notifyPlaybackActivity",
+            ".onSetNeedsDisplay",
+        ):
+            self.assertIn(required, bridge_swift)
+        self.assertNotIn(
+            "layerContentsRedrawPolicy = .duringViewResize",
+            bridge_swift,
+            "MarcoMpvVideoNSView must use .onSetNeedsDisplay so AppKit never drops non-resize video frames",
+        )
         engine_swift = all_swift["MarcoNativePlayerEngine.swift"]
         for required in (
             "videotoolbox",
@@ -789,13 +805,28 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             "demuxer-max-bytes",
             "demuxer-readahead-secs",
             "network-timeout",
+            'name: "glsl-shaders", value: ""',
+            'name: "hdr-compute-peak", value: "no"',
+            "MPV_EVENT_SEEK",
+            "renderLayer?.notifyPlaybackActivity()",
         ):
             self.assertIn(required, engine_swift)
         player_view_swift = all_swift["MarcoNativePlayerView.swift"]
         self.assertIn("AVPlayerView", player_view_swift)
         self.assertIn("timelineState", player_view_swift)
         self.assertIn("MarcoWindowTopInsetObserver", player_view_swift)
+        self.assertIn("hostView.syncRenderableAndWake()", player_view_swift)
+        self.assertIn("fetchAnime4kShaderPaths(preset: preset, persist: false)", player_view_swift)
+        self.assertIn('updateSettings(["anime4kPreset": MarcoAnime4kPreset.off.rawValue])', player_view_swift)
         self.assertNotIn(".onChange(of: controller.position)", player_view_swift)
+        lifecycle_section = player_view_swift.split(
+            "private func withLifecycleAndHudModifiers<Content: View>", 1
+        )[1].split("private func withPlaybackClockModifiers", 1)[0]
+        self.assertNotIn(
+            ".animation(",
+            lifecycle_section,
+            "HUD animations must be isolated to overlay layers and never wrap videoSurfaceLayer (CAOpenGLLayer)",
+        )
         top_hud_section = player_view_swift.split("private var topFloatingHudBar: some View", 1)[1].split(
             "private func topHudCircleBackground", 1
         )[0]

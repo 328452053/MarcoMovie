@@ -5787,12 +5787,20 @@ final class MarcoAppStore: ObservableObject {
     )
   }
 
-  func fetchAnime4kShaderPaths(preset: MarcoAnime4kPreset) async -> [String] {
+  func fetchAnime4kShaderPaths(
+    preset: MarcoAnime4kPreset,
+    persist: Bool = false
+  ) async -> [String] {
     let res: MarcoBridgeAnime4kShadersRes? = try? await bridge.call(
       "getAnime4kShaders",
-      params: ["preset": preset.rawValue]
+      params: [
+        "preset": preset.rawValue,
+        "persist": persist || preset == .off,
+      ]
     )
-    settings.anime4kPreset = preset.rawValue
+    if persist || preset == .off {
+      settings.anime4kPreset = preset.rawValue
+    }
     return res?.shaderPaths ?? []
   }
 
