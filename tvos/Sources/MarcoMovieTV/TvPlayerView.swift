@@ -84,7 +84,7 @@ public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol, Pl
 
     public var hasReadyCurrentItem: Bool {
         guard let item = activeItem, avPlayer.currentItem === item else { return false }
-        return hasEnteredReadyStateForCurrentItem && initialSeekCompleted
+        return item.status == .readyToPlay && initialSeekCompleted
     }
 
     public var currentTimeMs: Int {
@@ -163,7 +163,11 @@ public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol, Pl
                 }
                 switch status {
                 case .readyToPlay:
+                    guard !strongSelf.hasEnteredReadyStateForCurrentItem else { return }
                     strongSelf.hasEnteredReadyStateForCurrentItem = true
+                    if initialSeekMs > 0 {
+                        strongSelf.seekAndResume(initialSeekMs, item: observedItem, token: token)
+                    }
                     strongSelf.updateNaturalSizeBadge(from: observedItem)
                     strongSelf.discoverMediaSelectionTracks(for: observedItem, token: token)
                 case .failed:
@@ -177,22 +181,23 @@ public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol, Pl
         avPlayer.replaceCurrentItem(with: item)
         discoverMediaSelectionTracks(for: item, token: token)
 
-        if initialSeekMs > 0 {
-            let target = CMTime(value: CMTimeValue(initialSeekMs), timescale: 1000)
-            avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let strongSelf = self,
-                          strongSelf.activeItemToken == token,
-                          strongSelf.activeItem === item
-                    else {
-                        return
-                    }
-                    strongSelf.initialSeekCompleted = true
-                    strongSelf.play()
-                }
-            }
-        } else {
+        if initialSeekMs <= 0 {
             play()
+        }
+    }
+
+    private func seekAndResume(_ milliseconds: Int, item: AVPlayerItem, token: UInt64) {
+        let time = CMTime(value: CMTimeValue(milliseconds), timescale: 1000)
+        avPlayer.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeItemToken == token, self.activeItem === item else { return }
+                guard finished else {
+                    self.onPlaybackFailed?(token, "无法定位到原播放进度，请重试或切换线路")
+                    return
+                }
+                self.initialSeekCompleted = true
+                self.play()
+            }
         }
     }
 
@@ -610,11 +615,15 @@ public struct TvPlayerView: View {
                     autoNext: appModel.preferences.autoNext
                 )
                 coordinator = created
+                appModel.attachPlaybackCoordinator(created, sessionID: initialSession.id)
                 created.startInitialLoad()
             }
         }
         .onDisappear {
-            coordinator?.teardownAndPersist()
+            // A full-screen episode picker temporarily hides this view while the session is still active.
+            if appModel.activePlayback?.id != initialSession.id {
+                coordinator?.teardownAndPersist()
+            }
             setIdleTimerDisabled(false)
         }
     }
@@ -842,6 +851,7 @@ private struct TvPlayerContentView: View {
                 Button("重试") {
                     coordinator.retryCurrent()
                 }
+                .accessibilityIdentifier("player.retry")
                 .buttonStyle(TvPillButtonStyle(prominent: true))
 
                 if currentSession.isLiveStream {

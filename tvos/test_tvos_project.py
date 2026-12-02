@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import plistlib
 import struct
@@ -173,6 +174,19 @@ class TvOSWorkspaceTests(unittest.TestCase):
                 prepare_tvos.resolve_logo_mark_png((tmp_path / "missing_logo_mark.png",))
             self.assertIn("logo_mark.png", str(logo_ctx.exception))
 
+    def test_brand_catalog_contains_original_lockups_and_metal_mark(self) -> None:
+        originals = TVOS_DIR.parent / "macos" / "assets" / "brand"
+        horizontal = prepare_tvos.BRAND_CATALOG / "BrandHorizontal.imageset"
+        entries = json.loads((horizontal / "Contents.json").read_text())["images"]
+        expected = {
+            "brand-horizontal-light.png": [],
+            "brand-horizontal-dark.png": [{"appearance": "luminosity", "value": "dark"}],
+        }
+        self.assertEqual({e["filename"]: e.get("appearances", []) for e in entries}, expected)
+        for filename in expected:
+            self.assertEqual((horizontal / filename).read_bytes(), (originals / filename).read_bytes())
+        self.assertEqual(prepare_tvos.resolve_logo_mark_png().read_bytes(), (originals / "logo_mark.png").read_bytes())
+
     def test_tvos_layered_icons_and_top_shelf_dimensions(self) -> None:
         brand = (
             TVOS_DIR
@@ -322,6 +336,10 @@ class TvOSWorkspaceTests(unittest.TestCase):
             for obj in objects.values()
             if isinstance(obj, dict) and obj.get("isa") == "PBXNativeTarget" and obj.get("name") == "MarcoMovieTV"
         )
+        resource_phase = next(objects[pid] for pid in app_target["buildPhases"]
+                              if objects[pid]["isa"] == "PBXResourcesBuildPhase")
+        packaged = {objects[objects[fid]["fileRef"]]["path"] for fid in resource_phase["files"]}
+        self.assertIn("../Sources/MarcoMovieTV/Brand.xcassets", packaged)
         app_cfg_list = objects[app_target["buildConfigurationList"]]
         app_rel_cfg = next(
             objects[cid] for cid in app_cfg_list["buildConfigurations"] if objects[cid]["name"] == "Release"

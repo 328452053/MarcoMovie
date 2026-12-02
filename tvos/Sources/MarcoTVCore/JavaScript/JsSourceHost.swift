@@ -20,15 +20,18 @@ public final class JsSourceHost: @unchecked Sendable {
     public let site: CmsSite
     private let bridge: QuickJSBridge
     private let scriptSource: String
+    private let localModules: [String: String]
     private var initialized = false
 
     public init(
         site: CmsSite,
         scriptSource: String,
+        localModules: [String: String] = [:],
         httpTransport: JsHttpTransport? = nil
     ) throws {
         self.site = site
         self.scriptSource = scriptSource
+        self.localModules = localModules
         self.bridge = try QuickJSBridge(httpTransport: httpTransport)
         try loadBundledHostScriptsIfAvailable()
         try installSpiderAdapterHarness()
@@ -41,7 +44,12 @@ public final class JsSourceHost: @unchecked Sendable {
     public func initialize() async throws {
         guard !initialized else { return }
         let extArg = site.rawExtension ?? site.ext
-        _ = try bridge.callGlobalFunction("__marcoInitSpider", arguments: [scriptSource, extArg])
+        if site.isPythonSource {
+            let scriptExt = site.isHttpApi ? extArg : ""
+            _ = try bridge.callGlobalFunction("__marcoInitPython", arguments: [scriptSource, localModules, scriptExt])
+        } else {
+            _ = try bridge.callGlobalFunction("__marcoInitSpider", arguments: [scriptSource, extArg])
+        }
         initialized = true
     }
 
@@ -49,12 +57,12 @@ public final class JsSourceHost: @unchecked Sendable {
         try await initialize()
         let rawHome = try bridge.callGlobalFunction("__marcoCallSpider", arguments: ["homeContent", [filter]])
         var categories = CmsParser.parseCategories(rawHome)
-        var listing = try CmsParser.parseListing(rawHome)
+        var listing = try CmsParser.parseListing(rawHome, preserveSourceFlags: true)
 
         if listing.videos.isEmpty {
             if let rawHomeVod = try? bridge.callGlobalFunction("__marcoCallSpider", arguments: ["homeVideoContent", []]),
                !rawHomeVod.isEmpty,
-               let vodListing = try? CmsParser.parseListing(rawHomeVod),
+               let vodListing = try? CmsParser.parseListing(rawHomeVod, preserveSourceFlags: true),
                !vodListing.videos.isEmpty
             {
                 listing = vodListing
@@ -82,13 +90,13 @@ public final class JsSourceHost: @unchecked Sendable {
             "__marcoCallSpider",
             arguments: ["categoryContent", [tid, "\(max(1, page))", filter, extend]]
         )
-        return try CmsParser.parseListing(raw)
+        return try CmsParser.parseListing(raw, preserveSourceFlags: true)
     }
 
     public func detailContent(ids: [String]) async throws -> CmsVideo? {
         try await initialize()
         let raw = try bridge.callGlobalFunction("__marcoCallSpider", arguments: ["detailContent", [ids]])
-        let listing = try CmsParser.parseListing(raw)
+        let listing = try CmsParser.parseListing(raw, preserveSourceFlags: true)
         return listing.videos.first
     }
 
@@ -98,7 +106,7 @@ public final class JsSourceHost: @unchecked Sendable {
             "__marcoCallSpider",
             arguments: ["searchContent", [keyword, quick, "\(max(1, page))"]]
         )
-        let listing = try CmsParser.parseListing(raw)
+        let listing = try CmsParser.parseListing(raw, preserveSourceFlags: true)
         return listing.videos
     }
 
@@ -143,6 +151,22 @@ public final class JsSourceHost: @unchecked Sendable {
             return dirs
         }()
 
+        if site.isPythonSource {
+            guard let root = candidateDirs.first(where: {
+                FileManager.default.fileExists(atPath: $0.appendingPathComponent("python-host/spider.js").path)
+            })?.appendingPathComponent("python-host") else {
+                throw MarcoError.unsupportedSite("缺少本地 Python 规则运行资源")
+            }
+            let parser = try String(contentsOf: root.appendingPathComponent("parser.js"), encoding: .utf8)
+            _ = try bridge.evaluate("globalThis.__moviePythonHtmlParser = function () { let navigator = {appName:'Netscape'};\n" +
+                parser + "\nglobalThis.__moviePythonHtmlParser = () => MoviePythonHtml; return MoviePythonHtml; };",
+                filename: "python-html-loader.js")
+            for name in ["skulpt.min.js", "skulpt-stdlib.js", "compiled-modules.js", "html.js", "regex.js",
+                         "json.js", "io.js", "spider.js"] {
+                _ = try bridge.evaluate(String(contentsOf: root.appendingPathComponent(name), encoding: .utf8), filename: name)
+            }
+            return
+        }
         for scriptName in ["crypto-js.js", "module-interop.js"] {
             for dir in candidateDirs {
                 let fileUrl = dir.appendingPathComponent(scriptName)
@@ -167,6 +191,15 @@ public final class JsSourceHost: @unchecked Sendable {
                 }
                 return code;
             }
+
+            globalThis.__marcoInitPython = async function(source, modules, ext) {
+                const spider = createPythonSpider(source, modules);
+                // The shared Python host accepts one ID and constructs the TVBox list itself.
+                spider.detailContent = ids => spider.detail(ids[0]);
+                globalThis.__marcoActiveSpider = spider;
+                await spider.init(ext);
+                return "ok";
+            };
 
             globalThis.__marcoInitSpider = async function(sourceCode, extValue) {
                 var mod = { exports: {} };

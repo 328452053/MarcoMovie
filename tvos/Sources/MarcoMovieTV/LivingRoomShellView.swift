@@ -63,7 +63,7 @@ public struct LivingRoomShellView: View {
         }
         .overlay {
             if appModel.hasConfiguredSources || appModel.selectedTab != .discover {
-                MarcoBrandLogo(iconSize: 44, fontSize: 26)
+                MarcoBrandLogo(height: 44)
                     .padding(.leading, 56)
                     .padding(.top, 52)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -84,11 +84,11 @@ public struct LivingRoomShellView: View {
             NetdiskAccountSheetView()
                 .environmentObject(appModel)
         }
-        .fullScreenCover(item: $appModel.selectedDetailContext) { ctx in
-            DetailView(site: ctx.site, summaryVideo: ctx.video)
+        .fullScreenCover(item: $appModel.selectedDetailContext, onDismiss: appModel.didDismissDetail) { ctx in
+            DetailView(site: ctx.site, summaryVideo: ctx.video, autoPlay: ctx.autoPlay)
                 .environmentObject(appModel)
         }
-        .fullScreenCover(item: $appModel.activePlayback) { session in
+        .fullScreenCover(item: appModel.playbackPresentation(live: true)) { session in
             TvPlayerView(session: session)
                 .environmentObject(appModel)
                 .ignoresSafeArea()
@@ -106,11 +106,11 @@ public struct LivingRoomShellView: View {
             NetdiskAccountSheetView()
                 .environmentObject(appModel)
         }
-        .sheet(item: $appModel.selectedDetailContext) { ctx in
-            DetailView(site: ctx.site, summaryVideo: ctx.video)
+        .sheet(item: $appModel.selectedDetailContext, onDismiss: appModel.didDismissDetail) { ctx in
+            DetailView(site: ctx.site, summaryVideo: ctx.video, autoPlay: ctx.autoPlay)
                 .environmentObject(appModel)
         }
-        .sheet(item: $appModel.activePlayback) { session in
+        .sheet(item: appModel.playbackPresentation(live: true)) { session in
             TvPlayerView(session: session)
                 .environmentObject(appModel)
                 .frame(minWidth: 960, minHeight: 540)
@@ -128,7 +128,7 @@ public struct WelcomeEmptyStateView: View {
         VStack(spacing: 22) {
             Spacer()
 
-            MarcoBrandLogo(iconSize: 84, fontSize: 44, stacked: true)
+            MarcoBrandLogo(height: 84)
 
             Text("本软件仅提供通用媒体目录解析与本地播放能力，不内置、不提供、不托管任何影视或直播内容。")
                 .font(TvFont.body)
@@ -175,7 +175,7 @@ public struct SiteDepotSwitcherSheet: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             HStack(spacing: 18) {
-                MarcoBrandLogo(iconSize: 40, fontSize: 23)
+                MarcoBrandLogo(height: 40)
                 Rectangle()
                     .fill(TvTheme.glassStroke)
                     .frame(width: 1.5, height: 34)
@@ -282,7 +282,7 @@ public struct LanQrPushModalView: View {
         VStack(spacing: 22) {
             Spacer()
 
-            MarcoBrandLogo(iconSize: 48, fontSize: 28)
+            MarcoBrandLogo(height: 48)
 
             Text("手机扫码推送配置或备份")
                 .font(TvFont.pageTitle)

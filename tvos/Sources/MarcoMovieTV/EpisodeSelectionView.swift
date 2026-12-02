@@ -151,6 +151,7 @@ public struct EpisodeSelectionView: View {
     @State private var pendingJumpTarget: TargetEpisodeLocation?
     @State private var lastFocusedEpisodeOffset: Int?
     @State private var showNetdiskSheet = false
+    @State private var didChooseEpisode = false
     @FocusState private var focusedEpisodeOffset: Int?
 
     public init(
@@ -442,7 +443,7 @@ public struct EpisodeSelectionView: View {
                 .buttonStyle(TvPillButtonStyle(compact: true))
             }
 
-            MarcoBrandLogo(iconSize: 34, fontSize: 20)
+            MarcoBrandLogo(height: 34, markOnly: true)
         }
     }
 
@@ -592,6 +593,8 @@ public struct EpisodeSelectionView: View {
                     }()
 
                     Button {
+                        guard !didChooseEpisode else { return }
+                        didChooseEpisode = true
                         let seek = (!isCurrentlyPlaying && isLastWatched) ? (savedHistory?.resumePosition ?? 0) : 0
                         onSelectEpisode(safeLineIndex, item.offset, seek)
                         dismiss()

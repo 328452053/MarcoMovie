@@ -346,6 +346,19 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         self.subscriptionId = subscriptionId
     }
 
+    // Derived from device-local pairing when building the catalog. Never encode this in a subscription.
+    public internal(set) var gatewayPaired = false
+
+    var androidGatewayEligible: Bool {
+        guard type == 3, rawKey != "mydrive", !isExtTooLarge, !isCatPaw else { return false }
+        if isPythonSource { return true }
+        return !hasQuickJsAdapter && api.range(of: #"^csp_[A-Za-z0-9_$.]+$"#, options: .regularExpression) != nil
+    }
+
+    public var usesAndroidGateway: Bool {
+        gatewayPaired && androidGatewayEligible && !hasQuickJsAdapter
+    }
+
     private enum CodingKeys: String, CodingKey {
         case key, rawKey, name, type, api, playUrl, searchable, ext, extTooLarge
         case requiresParser, rawExtension, jar, spider, headers, group, isPrivate, subscriptionId
@@ -388,6 +401,8 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         return lower.hasPrefix("http://") || lower.hasPrefix("https://")
     }
 
+    public var isHttpT4: Bool { type == 4 && isHttpApi }
+
     public var isM3uVodApi: Bool {
         api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("m3u_vod://")
     }
@@ -408,11 +423,21 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
             || (type == 3 && isHttpApi && (cleanApiPath.hasSuffix(".js") || cleanApiPath.hasSuffix(".mjs")))
     }
 
+    public var isPythonSource: Bool {
+        guard type == 3 else { return false }
+        if ["csp_localscript.py", "csp_localpython"].contains(cleanApiPath) { return true }
+        if isHttpApi && cleanApiPath.hasSuffix(".py") { return true }
+        guard cleanApiPath.hasPrefix("py_"), let url = URL(string: ext) else { return false }
+        return ["http", "https"].contains(url.scheme?.lowercased() ?? "") && url.pathExtension.lowercased() == "py"
+    }
+
     public var isRemoteScriptSource: Bool {
         type == 3
             && isHttpApi
             && !cleanApiPath.hasSuffix(".jar")
             && !cleanApiPath.hasSuffix(".py")
+            && !cleanApiPath.hasSuffix(".dex")
+            && !cleanApiPath.hasSuffix(".so")
     }
 
     public var isDrpySource: Bool {
@@ -591,6 +616,8 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
             || lower.hasSuffix(".mjs")
             || lower.hasSuffix(".jar")
             || lower.hasSuffix(".py")
+            || lower.hasSuffix(".dex")
+            || lower.hasSuffix(".so")
     }
 
     public var isNetdiskSite: Bool {
@@ -603,18 +630,23 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var hasQuickJsAdapter: Bool {
-        isJavaScriptSource || isRemoteScriptSource || isDrpySource || isGuardPortedSource
+        isJavaScriptSource || isRemoteScriptSource || isDrpySource || isGuardPortedSource || isPythonSource
     }
 
     public var isEffectivelyPrivate: Bool {
         isPrivate || group.contains("隐私") || group.contains("私密")
     }
 
+    public var isLocalMediaLibrary: Bool {
+        subscriptionId.isEmpty && api.hasPrefix("emby://account/") && key == "emby_" + String(api.dropFirst("emby://account/".count))
+    }
+
     public var capabilityStatus: String {
+        if isLocalMediaLibrary { return Self.statusOk }
         if isExtTooLarge {
             return Self.statusExtTooLarge
         }
-        if key == "mydrive" {
+        if rawKey == "mydrive" {
             return Self.statusUnsupportedType
         }
         if isCatPaw {
@@ -626,6 +658,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         if isM3uVodApi || (type == 4 && isHttpApi) {
             return Self.statusOk
         }
+        if usesAndroidGateway { return "android-gateway" }
         if (type == 3 || isScriptOrJarApi) && isNetdiskSite {
             return Self.statusAdapterMissing
         }
@@ -642,7 +675,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var supported: Bool {
-        capabilityStatus == Self.statusOk
+        capabilityStatus == Self.statusOk || capabilityStatus == "android-gateway"
     }
 
     public static func capabilityReason(_ status: String) -> String {
@@ -651,8 +684,10 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
             return "正常可用"
         case statusCatPawNodeRequired:
             return "此线路依赖 Node.js CatPaw 本机服务包，Apple TV (tvOS) 暂不支持运行此类服务包"
+        case "android-gateway":
+            return "已连接 Android 蜘蛛网关"
         case statusNeedsJar:
-            return "此来源依赖 Android JAR / 原生插件运行环境，Apple TV 暂不支持"
+            return "Android JAR / 原生插件需要在设置的「订阅与片源」中配对 Android 蜘蛛网关"
         case statusUnsupportedType:
             return "暂不支持此类型来源，已保留在列表中"
         case statusAdapterMissing:
@@ -826,6 +861,9 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
     public var id: String
     public var title: String
     public var poster: String
+    public var backdrop: String?
+    public var tmdb: TmdbReference?
+    public var clearLogo: String?
     public var remarks: String
     public var year: String
     public var area: String
@@ -841,6 +879,9 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
         id: String,
         title: String,
         poster: String = "",
+        backdrop: String? = nil,
+        clearLogo: String? = nil,
+        tmdb: TmdbReference? = nil,
         remarks: String = "",
         year: String = "",
         area: String = "",
@@ -855,6 +896,9 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
         self.id = id
         self.title = title
         self.poster = poster
+        self.backdrop = backdrop
+        self.clearLogo = clearLogo
+        self.tmdb = tmdb
         self.remarks = remarks
         self.year = year
         self.area = area

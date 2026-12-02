@@ -466,6 +466,51 @@ final class PlaybackAndMediaEntryTests: XCTestCase {
         XCTAssertNil(coordinator.errorMessage)
     }
 
+    @MainActor
+    func testEpisodeFiveKeepsRewoundPositionAcrossPickerLineSwitchAndRepeatedRetry() async throws {
+        let (site, _) = makeTestVodSiteAndVideo()
+        let main = (1...6).map { CmsEpisode(name: "第\($0)集", url: "https://cdn.example/main/\($0).mp4") }
+        let backup = (1...6).reversed().map { CmsEpisode(name: "EP\($0)", url: "https://cdn.example/backup/\($0).mp4") }
+        let video = CmsVideo(id: "series", title: "测试剧", lines: [
+            CmsLine(name: "主线", episodes: main), CmsLine(name: "备用", episodes: backup),
+        ])
+        let engine = MockPlaybackEngineAdapter()
+        let coordinator = PlaybackSessionCoordinator(
+            initialTarget: PlaybackTargetDescriptor(site: site, video: video, lineIndex: 0, episodeIndex: 4, initialSeekMs: 540_000),
+            engine: engine,
+            resolver: { target in
+                let episode = try XCTUnwrap(target.currentEpisode)
+                let url = try XCTUnwrap(URL(string: episode.url))
+                return ResolvedPlayback(originalUrl: episode.url, playableUrl: url, isProxied: false, kernelLabel: "test")
+            },
+            progressRecorder: { _, _, _ in }
+        )
+        coordinator.startInitialLoad()
+        coordinator.startInitialLoad()
+        try await waitUntil { engine.loadCalls.count == 1 }
+        XCTAssertEqual(engine.loadCalls[0].token, 1)
+        engine.emitTick(token: 1, posMs: 300_125, durMs: 1_800_000)
+
+        // In the picker the backup line is reversed. EP5 is its second cell.
+        coordinator.switchToEpisode(lineIndex: 1, episodeIndex: 1, seekMs: 0)
+        coordinator.switchToEpisode(lineIndex: 1, episodeIndex: 1, seekMs: 0)
+        try await waitUntil { engine.loadCalls.count == 2 }
+        XCTAssertEqual(engine.loadCalls[1].token, 2)
+        XCTAssertEqual(engine.loadCalls[1].url.lastPathComponent, "5.mp4")
+        XCTAssertEqual(engine.loadCalls[1].initialSeekMs, 300_125)
+
+        engine.emitTick(token: 2, posMs: 300_900, durMs: 1_800_000)
+        engine.emitFailed(token: 2, message: "临时中断")
+        coordinator.retryCurrent()
+        coordinator.retryCurrent()
+        try await waitUntil { engine.loadCalls.count == 3 }
+        XCTAssertEqual(engine.loadCalls[2].token, 3)
+        XCTAssertEqual(engine.loadCalls[2].initialSeekMs, 300_900)
+        XCTAssertEqual(coordinator.target.lineIndex, 1)
+        XCTAssertEqual(coordinator.target.currentEpisode?.name, "EP5")
+        coordinator.teardownAndPersist()
+    }
+
     // MARK: - Item 4: Live TV Same-Channel Line Switch (Line 1 Fails -> Line 2 Succeeds)
 
     @MainActor

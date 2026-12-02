@@ -159,11 +159,13 @@ def _parse_xcodebuild_test_summary(log_text: str) -> dict[str, object]:
     passed_cases = re.findall(r"Test Case '-\[([^\]]+)\]' passed \(([\d.]+) seconds\)", log_text)
     failed_cases = re.findall(r"Test Case '-\[([^\]]+)\]' failed \(([\d.]+) seconds\)", log_text)
     sim_cases = [c for c, _ in passed_cases if "TvOSSimulatorVerificationTests" in c]
-    core_cases = [c for c, _ in passed_cases if "TvOSSimulatorVerificationTests" not in c]
+    remote_cases = [c for c, _ in passed_cases if "RemotePlaybackTests" in c]
+    core_cases = [c for c, _ in passed_cases if c not in sim_cases and c not in remote_cases]
     return {
         "total_passed": len(passed_cases),
         "total_failed": len(failed_cases),
         "core_tests_passed_on_tvos": len(core_cases),
+        "siri_remote_cases": remote_cases,
         "simulator_ui_e2e_tests_passed": len(sim_cases),
         "failed_cases": [c for c, _ in failed_cases],
         "simulator_ui_e2e_case_names": sim_cases,
@@ -183,6 +185,8 @@ def main() -> int:
 
     out_dir.mkdir(parents=True, exist_ok=True)
     shots_dir.mkdir(parents=True, exist_ok=True)
+    for old_shot in shots_dir.glob("*.png"):
+        old_shot.unlink()
     if xcresult_path.exists():
         shutil.rmtree(xcresult_path)
 
@@ -198,6 +202,13 @@ def main() -> int:
     _run(["xcrun", "simctl", "bootstatus", udid, "-b"], env=env, check=True, capture=False)
 
     crash_before = _snapshot_crash_reports()
+
+    # Only collect evidence from this invocation (a simulator can be reused).
+    old_container = _run(["xcrun", "simctl", "get_app_container", udid, BUNDLE_ID, "data"], env=env, check=False)
+    if old_container.returncode == 0:
+        old_shots = Path(old_container.stdout.strip()) / "Library" / "Caches" / "sim-screenshots"
+        if old_shots.is_dir():
+            shutil.rmtree(old_shots)
 
     # Phase 1: Build & run full App-hosted XCTest suite (MarcoTVCoreTests + TvOSSimulatorVerificationTests) on tvOS Simulator
     xcodebuild_cmd = [
@@ -215,6 +226,8 @@ def main() -> int:
         f"id={udid}",
         "-derivedDataPath",
         str(derived_dir),
+        "-parallel-testing-enabled",
+        "NO",
         "-resultBundlePath",
         str(xcresult_path),
         "CODE_SIGNING_ALLOWED=YES",
@@ -254,6 +267,25 @@ def main() -> int:
         if app_shots.is_dir():
             for png in sorted(app_shots.glob("*.png")):
                 shutil.copy2(png, shots_dir / png.name)
+
+    # Remote tests run in an XCTest runner process. Export its actual screen
+    # captures from the result bundle for the same run, including on failures.
+    remote_shots = {"remote-home", "remote-detail", "remote-first-line", "remote-switched-line"}
+    attachments_dir = out_dir / "attachments"
+    if attachments_dir.exists():
+        shutil.rmtree(attachments_dir)
+    if xcresult_path.is_dir():
+        exported = _run(["xcrun", "xcresulttool", "export", "attachments", "--path", str(xcresult_path),
+                         "--output-path", str(attachments_dir)], env=env, check=False)
+        manifest = attachments_dir / "manifest.json"
+        if exported.returncode == 0 and manifest.is_file():
+            for test in json.loads(manifest.read_text()):
+                for item in test.get("attachments", []):
+                    name = Path(item.get("suggestedHumanReadableName", "")).stem
+                    source = attachments_dir / Path(item.get("exportedFileName", "")).name
+                    match = next((shot for shot in remote_shots if name.startswith(shot)), None)
+                    if match and source.is_file() and source.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n":
+                        shutil.copyfile(source, shots_dir / f"{match}.png")
 
     # Phase 2: Clean cold-start install + launch smoke test + simctl framebuffer screenshot
     app_path = derived_dir / "Build" / "Products" / "Debug-appletvsimulator" / "MarcoMovieTV.app"
@@ -315,6 +347,14 @@ def main() -> int:
     if not cold_start_info.get("simctl_screenshot_ok"):
         print("ERROR: simctl cold-start screenshot failed", file=sys.stderr)
         return 3
+    required_shots = {"02_discover_configured.png", "03_detail_resume_stage.png"} | {s + ".png" for s in remote_shots}
+    missing = required_shots - {s["file"] for s in screenshots_meta if s["width"] and s["height"]}
+    if missing:
+        print(f"ERROR: Missing screenshots from this run: {sorted(missing)}", file=sys.stderr)
+        return 6
+    if not test_summary["siri_remote_cases"]:
+        print("ERROR: Siri Remote navigation test did not pass", file=sys.stderr)
+        return 7
     if new_crashes:
         print(f"ERROR: New crash reports detected: {new_crashes}", file=sys.stderr)
         return 4
