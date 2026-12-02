@@ -178,6 +178,9 @@ public enum PortraitUprightVerifier {
         #if canImport(Vision)
         let thumb = downscaleForVerificationIfNeeded(cgImage)
         let request = VNDetectFaceRectanglesRequest()
+        #if targetEnvironment(simulator)
+        request.usesCPUOnly = true
+        #endif
         let handler = VNImageRequestHandler(cgImage: thumb, options: [:])
         do {
             try handler.perform([request])

@@ -434,6 +434,9 @@ public enum LogoScriptVerifier {
         fastRequest.recognitionLevel = .fast
         fastRequest.usesLanguageCorrection = false
         fastRequest.recognitionLanguages = ["en-US"]
+        #if targetEnvironment(simulator)
+        fastRequest.usesCPUOnly = true
+        #endif
 
         let fastHandler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         do {
@@ -459,6 +462,9 @@ public enum LogoScriptVerifier {
         accurateRequest.recognitionLevel = .accurate
         accurateRequest.usesLanguageCorrection = false
         accurateRequest.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+        #if targetEnvironment(simulator)
+        accurateRequest.usesCPUOnly = true
+        #endif
 
         let accurateHandler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         do {
@@ -900,9 +906,24 @@ public enum LogoTitleContentVerifier {
             )
         }
 
+        // Fast-reject single uniform solid blocks/shapes with zero glyph structure (<= 1 alpha run
+        // and <= 1 internal contrast edge across all 9 scanlines) before invoking Vision OCR.
+        guard decoded.hasGlyphStructure else {
+            return LogoTitleVerificationResult(
+                accepted: false,
+                recognizedText: "",
+                matchedRatio: 0.0,
+                reason: "empty_ocr_no_text"
+            )
+        }
+
+        let targetNeedsCjk = !extractHanCharacters(
+            from: normalizeForTitleComparison("\(targetTitle) \(originalTitle ?? "")")
+        ).isEmpty
+
         let primaryBackingDark = decoded.isLightForeground
         guard let primaryImage = compositeOnBacking(cgImage: decoded.cgImage, darkBacking: primaryBackingDark),
-              let primaryText = recognizeAccurateText(in: primaryImage)
+              let primaryText = recognizeAccurateText(in: primaryImage, targetNeedsCjk: targetNeedsCjk)
         else {
             return LogoTitleVerificationResult(
                 accepted: false,
@@ -921,9 +942,17 @@ public enum LogoTitleContentVerifier {
             return primaryResult
         }
 
-        // Second pass on opposite contrast backing for dual-tone or outlined logos
+        // Skip redundant opposite-polarity pass when foreground luminance already has maximal
+        // contrast against the primary backing (pure white >= 205 on charcoal, or pure black <= 50 on off-white).
+        let alreadyMaxContrast = (primaryBackingDark && decoded.avgLuminance >= 205.0)
+            || (!primaryBackingDark && decoded.avgLuminance <= 50.0)
+        if alreadyMaxContrast {
+            return primaryResult
+        }
+
+        // Second pass on opposite contrast backing for mid-tone, dual-tone, or outlined logos
         if let secondaryImage = compositeOnBacking(cgImage: decoded.cgImage, darkBacking: !primaryBackingDark),
-           let secondaryText = recognizeAccurateText(in: secondaryImage)
+           let secondaryText = recognizeAccurateText(in: secondaryImage, targetNeedsCjk: targetNeedsCjk)
         {
             let secondaryResult = evaluateTitleMatch(
                 recognizedText: secondaryText,
@@ -1091,7 +1120,9 @@ public enum LogoTitleContentVerifier {
     }
 
     #if canImport(Vision) && canImport(CoreGraphics) && canImport(ImageIO)
-    private static func decodeForTitleOcr(from imageData: Data) -> (cgImage: CGImage, isLightForeground: Bool)? {
+    private static func decodeForTitleOcr(
+        from imageData: Data
+    ) -> (cgImage: CGImage, isLightForeground: Bool, avgLuminance: Double, hasGlyphStructure: Bool)? {
         guard !imageData.isEmpty,
               let source = CGImageSourceCreateWithData(imageData as CFData, nil)
         else {
@@ -1146,6 +1177,7 @@ public enum LogoTitleContentVerifier {
 
         var luminanceSum = 0.0
         var visibleCount = 0
+        var hasGlyphStructure = true
         if rendered {
             let total = width * height
             let strideStep = max(1, total / 4096)
@@ -1163,9 +1195,47 @@ public enum LogoTitleContentVerifier {
                 }
                 idx += strideStep
             }
+
+            // Conservative scan across 9 horizontal rows: only skip Vision OCR if the image is a
+            // completely featureless single solid shape (<= 1 alpha run and <= 1 internal contrast edge).
+            var maxAlphaRuns = 0
+            var maxContrastEdges = 0
+            let sampleRows = 9
+            for rowStep in 1...sampleRows {
+                let y = min(height - 1, max(0, (height * rowStep) / (sampleRows + 1)))
+                let rowOffset = y * bytesPerRow
+                var inOpaque = false
+                var alphaRuns = 0
+                var contrastEdges = 0
+                var prevLum: Int = -1
+                for x in 0..<width {
+                    let off = rowOffset + x * 4
+                    let a = pixels[off + 3]
+                    let opaque = a > 40
+                    if opaque != inOpaque {
+                        if opaque { alphaRuns += 1 }
+                        inOpaque = opaque
+                        prevLum = -1
+                    }
+                    if opaque {
+                        let lum = (Int(pixels[off]) * 77 + Int(pixels[off + 1]) * 150 + Int(pixels[off + 2]) * 29) >> 8
+                        if prevLum >= 0 && abs(lum - prevLum) >= 32 {
+                            contrastEdges += 1
+                        }
+                        prevLum = lum
+                    }
+                }
+                if alphaRuns > maxAlphaRuns { maxAlphaRuns = alphaRuns }
+                if contrastEdges > maxContrastEdges { maxContrastEdges = contrastEdges }
+                if maxAlphaRuns >= 2 || maxContrastEdges >= 2 {
+                    break
+                }
+            }
+            hasGlyphStructure = (maxAlphaRuns >= 2 || maxContrastEdges >= 2)
         }
-        let isLightForeground = visibleCount == 0 || (luminanceSum / Double(visibleCount)) >= 128.0
-        return (cgImage, isLightForeground)
+        let avgLuminance = visibleCount == 0 ? 255.0 : (luminanceSum / Double(visibleCount))
+        let isLightForeground = avgLuminance >= 128.0
+        return (cgImage, isLightForeground, avgLuminance, hasGlyphStructure)
     }
 
     private static func compositeOnBacking(cgImage: CGImage, darkBacking: Bool) -> CGImage? {
@@ -1198,11 +1268,19 @@ public enum LogoTitleContentVerifier {
         return outCtx.makeImage()
     }
 
-    private static func recognizeAccurateText(in cgImage: CGImage) -> String? {
+    private static func recognizeAccurateText(in cgImage: CGImage, targetNeedsCjk: Bool) -> String? {
         let request = VNRecognizeTextRequest()
+        #if targetEnvironment(simulator)
+        request.usesCPUOnly = true
+        request.recognitionLevel = targetNeedsCjk ? .accurate : .fast
+        request.usesLanguageCorrection = targetNeedsCjk
+        #else
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
-        request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+        #endif
+        request.recognitionLanguages = targetNeedsCjk
+            ? ["zh-Hans", "zh-Hant", "en-US"]
+            : ["en-US"]
 
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         do {
@@ -2699,7 +2777,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let isUntaggedNullLang = nullLangPaths.contains(path)
             let targetTitleForOcr = cleanedTitle
             let originalTitleForOcr = tmdbOrigTitle
-            let trimmed = await Task.detached(priority: .utility) { () -> (data: Data, width: Int, height: Int)? in
+            let trimmed = await self.runLogoValidationOffPool { () -> (data: Data, width: Int, height: Int)? in
                 guard let valid = TransparentLogoValidator.validateTrimAndEncodePngWithSize(
                     imageData: data,
                     strict: false
@@ -2722,7 +2800,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                     guard titleOutcome.accepted else { return nil }
                 }
                 return valid
-            }.value
+            }
             if let trimmed = trimmed {
                 return StylizedLogoResolved(
                     imageData: trimmed.data,
@@ -3077,6 +3155,49 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         return ""
     }
 
+    private final class VisionCancelFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            lock.unlock()
+        }
+
+        var isCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
+        }
+    }
+
+    private let visionValidationQueue = DispatchQueue(
+        label: "com.pilipala.marcomovie.clearlogo.vision",
+        qos: .utility
+    )
+
+    private func runLogoValidationOffPool<T: Sendable>(
+        _ work: @escaping @Sendable () -> T?
+    ) async -> T? {
+        if Task.isCancelled { return nil }
+        let flag = VisionCancelFlag()
+        let queue = visionValidationQueue
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
+                queue.async {
+                    if flag.isCancelled {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    continuation.resume(returning: work())
+                }
+            }
+        } onCancel: {
+            flag.cancel()
+        }
+    }
+
     private func fetchAndValidateCandidate(
         rawUrl: String,
         headers: [String: String],
@@ -3123,7 +3244,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
 
         if Task.isCancelled { return nil }
-        let trimmed = await Task.detached(priority: .utility) { () -> (data: Data, width: Int, height: Int)? in
+        let trimmed = await self.runLogoValidationOffPool { () -> (data: Data, width: Int, height: Int)? in
             guard let valid = TransparentLogoValidator.validateTrimAndEncodePngWithSize(
                 imageData: data,
                 strict: strict
@@ -3146,7 +3267,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 guard titleOutcome.accepted else { return nil }
             }
             return valid
-        }.value
+        }
         guard let trimmed = trimmed else {
             return nil
         }
