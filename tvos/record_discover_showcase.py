@@ -55,18 +55,30 @@ class Capture:
         self.simctl = sim._run(["xcrun", "--find", "simctl"], env=env).stdout.strip()
         self.window_dir = None
 
-    def recording_inputs(self):
+    def recording_inputs(self, result_bundle, diagnostics):
+        exports = self.work / "xctest-attachments"
+        result = sim._run(["xcrun", "xcresulttool", "export", "attachments", "--path", str(result_bundle),
+                           "--output-path", str(exports)], env=self.env, check=False)
+        (diagnostics / "attachment-export.log").write_text(result.stdout + result.stderr)
+        if exports.exists():
+            manifest = exports / "manifest.json"
+            if manifest.is_file():
+                shutil.copyfile(manifest, diagnostics / "manifest.json")
+            for path in sorted(exports.rglob("*")):
+                if path.is_file():
+                    with path.open("rb") as stream:
+                        if path.suffix.lower() in {".mp4", ".mov", ".m4v"} or stream.read(12)[4:8] == b"ftyp":
+                            yield "XCTest automatic screen recording", path
         native = self.work / "live.mov"
         if native.is_file() and native.stat().st_size:
-            yield "simctl io recordVideo", native, {}
-        if self.window_dir is None:
-            return
-        error = self.window_dir / "error"
-        if error.exists():
-            raise RuntimeError(error.read_text())
-        timestamps = json.loads((self.window_dir / "timestamps.json").read_text())
-        yield "live UIKit window via CADisplayLink and AVAssetWriter", self.window_dir / "live.mp4", {
-            "frameAcquisitionSeconds": timestamps, **cadence(timestamps)}
+            yield "simctl io recordVideo", native
+        if self.window_dir is not None:
+            for name in ("timestamps.json", "error"):
+                if (self.window_dir / name).is_file():
+                    shutil.copyfile(self.window_dir / name, diagnostics / name)
+            window = self.window_dir / "live.mp4"
+            if window.is_file() and window.stat().st_size:
+                yield "live UIKit window via CADisplayLink and AVAssetWriter", window
 
     def command(self, action):
         if action == "start":
@@ -77,13 +89,14 @@ class Capture:
                 self.process = subprocess.Popen([self.simctl, "io", self.udid, "recordVideo", "--codec=h264",
                                                  str(self.work / "live.mov")], env=self.env, stdout=log, stderr=log,
                                                 start_new_session=True)
-            container = sim._run([self.simctl, "get_app_container", self.udid,
-                                  "com.pilipala.marcoMovie.tv", "data"], env=self.env).stdout.strip()
-            self.window_dir = Path(container) / "tmp" / "marco-discover-recording"
-            self.window_dir.mkdir(exist_ok=True)
-            (self.window_dir / "control").write_text("start")
-            if not wait_for_file(self.window_dir / "started", seconds=8):
-                print("The simulator window did not acknowledge its first frame", flush=True)
+            if self.env.get("MARCO_CAPTURE_UIKIT") == "1":
+                container = sim._run([self.simctl, "get_app_container", self.udid,
+                                      "com.pilipala.marcoMovie.tv", "data"], env=self.env).stdout.strip()
+                self.window_dir = Path(container) / "tmp" / "marco-discover-recording"
+                self.window_dir.mkdir(exist_ok=True)
+                (self.window_dir / "control").write_text("start")
+                if not wait_for_file(self.window_dir / "started", seconds=8):
+                    print("The simulator window did not acknowledge its first frame", flush=True)
             time.sleep(0.7)
         elif action == "stop":
             if self.process is None:
@@ -203,16 +216,16 @@ def sample_pixels(path, video=False):
                                     "-f", "rawvideo", "-an", "-"])
 
 
-def validate_recording(video, shots):
+def video_info(video):
     probe = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0",
                                                 "-show_entries", "stream=codec_name,width,height:format=duration",
                                                 "-of", "json", str(video)]))
     stream = probe["streams"][0]
     duration = float(probe["format"]["duration"])
-    if (stream["width"], stream["height"], stream["codec_name"]) != (1920, 1080, "h264"):
-        raise ValueError("Expected a full-frame 1080p H.264 video")
-    if not 3 <= duration <= 60 or video.stat().st_size >= 32 * 1024 * 1024:
-        raise ValueError(f"Unexpected showcase duration or size: {duration}s / {video.stat().st_size} bytes")
+    return stream, duration
+
+
+def navigation_segment(video, shots):
     # Verify the order of movie art observed in the continuous simulator
     # recording by comparing video frames with independent framebuffer captures.
     a, b, first_row = (sample_pixels(shots / (name + ".png")) for name in ("film-a", "film-b", "first-row"))
@@ -222,23 +235,44 @@ def validate_recording(video, shots):
         raise ValueError("The two movie frames are visually indistinguishable")
     data = sample_pixels(video, video=True)
     observed = []
-    saw_row = False
+    first_match = None
+    second_match = None
+    row_match = None
     for i in range(0, len(data) - stride + 1, stride):
         f = data[i:i+stride]
         distances = [sum(abs(x-y) for x, y in zip(f, ref)) / stride for ref in (a, b)]
         if len(observed) >= 4:
             row_distance = sum(abs(x-y) for x, y in zip(f, first_row)) / stride
             if row_distance < 10 and row_distance + 3 < min(distances):
-                saw_row = True
+                row_match = i / stride / 5
+                break
         if min(distances) < max(10, separation * 0.43) and abs(distances[0]-distances[1]) > separation * 0.25:
             name = "film-a" if distances[0] < distances[1] else "film-b"
             if not observed or observed[-1] != name:
                 observed.append(name)
+                at = i / stride / 5
+                if len(observed) == 1:
+                    first_match = at
+                elif len(observed) == 2:
+                    second_match = at
     if observed[:4] != ["film-a", "film-b", "film-a", "film-b"]:
         raise ValueError(f"Frame samples failed the A → B → A → B check: {observed}")
-    if not saw_row:
+    if row_match is None:
         raise ValueError("Recorded frames did not reach the first focused shelf after the carousel")
-    return {**stream, "firstRowVisibleAfterCarousel": saw_row, "durationSeconds": duration, "bytes": video.stat().st_size, "filmOrderInRecordedFrames": observed}
+    # Give the viewer the first film, then keep the real switch/focus motion up to the shelf.
+    start = max(first_match, second_match - 2.0)
+    return start, row_match + 1.1, observed
+
+
+def validate_recording(video, shots):
+    stream, duration = video_info(video)
+    if (stream["width"], stream["height"], stream["codec_name"]) != (1920, 1080, "h264"):
+        raise ValueError("Expected a full-frame 1080p H.264 video")
+    if not 3 <= duration <= 60 or video.stat().st_size >= 32 * 1024 * 1024:
+        raise ValueError(f"Unexpected showcase duration or size: {duration}s / {video.stat().st_size} bytes")
+    _, _, observed = navigation_segment(video, shots)
+    return {**stream, "firstRowVisibleAfterCarousel": True, "durationSeconds": duration,
+            "bytes": video.stat().st_size, "filmOrderInRecordedFrames": observed}
 
 
 def record(out):
@@ -268,8 +302,12 @@ def record(out):
                 tree = ET.parse(schemes / "MarcoMovieTV.xcscheme")
                 action = tree.find("TestAction")
                 action.set("shouldUseLaunchSchemeArgsEnv", "NO")
+                action.set("systemAttachmentLifetime", "keepAlways")
+                action.set("preferredScreenCaptureFormat", "screenRecording")
                 variables = ET.SubElement(action, "EnvironmentVariables")
                 ET.SubElement(variables, "EnvironmentVariable", key="MARCO_SHOWCASE_CAPTURE", value=endpoint, isEnabled="YES")
+                if env.get("MARCO_CAPTURE_UIKIT") == "1":
+                    ET.SubElement(variables, "EnvironmentVariable", key="MARCO_CAPTURE_UIKIT", value="1", isEnabled="YES")
                 tree.write(scheme, encoding="utf-8", xml_declaration=True)
                 threading.Thread(target=listener.serve_forever, daemon=True).start()
                 try:
@@ -287,19 +325,37 @@ def record(out):
             if [e["action"] for e in capture.events] != ["start", "film-a", "film-b", "first-row", "stop", "detail"]:
                 raise ValueError(f"Incomplete recording or stills: {capture.events}")
             video = out / "discover-remote.mp4"
-            for capture_tool, source, metadata in capture.recording_inputs():
+            diagnostics = out / "diagnostics"
+            diagnostics.mkdir(exist_ok=True)
+            attempts = []
+            for index, (capture_tool, source) in enumerate(capture.recording_inputs(work / "Discover.xcresult", diagnostics)):
+                attempt = {"captureTool": capture_tool, "file": source.name}
+                attempts.append(attempt)
                 try:
-                    source_cadence = cadence(frame_timestamps(source))
-                    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(source), "-an",
+                    info, duration = video_info(source)
+                    attempt.update(info)
+                    if info["width"] < 1920 or info["width"] * 9 != info["height"] * 16:
+                        raise ValueError(f"Native video is not full HD: {info}")
+                    start, end, _ = navigation_segment(source, out)
+                    end = min(duration, end)
+                    stamps = [t for t in frame_timestamps(source) if start <= t <= end]
+                    attempt.update({"startSeconds": start, "endSeconds": end, "timestamps": stamps})
+                    source_cadence = cadence(stamps)
+                    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", str(start),
+                                    "-i", str(source), "-t", str(end - start), "-an",
                                     "-vf", "scale=1920:1080:flags=lanczos", "-fps_mode", "vfr", "-c:v", "libx264",
                                     "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "18",
                                     "-maxrate", "6M", "-bufsize", "10M", "-movflags", "+faststart", str(video)], check=True)
                     proof = validate_recording(video, out)
                     proof.update(source_cadence)
-                    proof.update(metadata)
+                    proof["sourceTrimSeconds"] = [start, end]
                     break
-                except (ValueError, subprocess.CalledProcessError) as error:
+                except (ValueError, KeyError, IndexError, OSError, subprocess.CalledProcessError) as error:
+                    attempt["reason"] = str(error)
+                    shutil.copyfile(source, diagnostics / f"candidate-{index}.mov")
                     print(f"{capture_tool} validation failed: {error}", flush=True)
+                finally:
+                    (diagnostics / "candidates.json").write_text(json.dumps(attempts, indent=2))
             else:
                 raise RuntimeError("No verified live simulator recording")
             proof.update({"xcode": xcode, "runtime": runtime["name"], "device": device,
