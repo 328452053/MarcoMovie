@@ -1917,8 +1917,8 @@ struct MarcoAppSnapshot: Codable {
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
-    self.appVersion = c.decodeString(.appVersion, default: "0.7.0")
-    self.buildNumber = c.decodeString(.buildNumber, default: "76")
+    self.appVersion = c.decodeString(.appVersion, default: "0.7.1")
+    self.buildNumber = c.decodeString(.buildNumber, default: "77")
     self.officialNoticeAckVersion = c.decodeString(.officialNoticeAckVersion)
     self.selectedSiteKey = c.decodeString(.selectedSiteKey)
     self.activeDepotName = c.decodeString(.activeDepotName)

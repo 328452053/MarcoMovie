@@ -842,11 +842,14 @@ struct MarcoPlaybackPreferencesPane: View {
             || store.settings.macosVideoSyncMode == MarcoVideoSyncMode.displayResample.rawValue
         )
 
-        Picker("Anime4K 实时超分预设", selection: anime4kBinding) {
+        Picker("Anime4K 实时超分预设（默认关闭）", selection: anime4kBinding) {
           ForEach(MarcoAnime4kPreset.allCases) { preset in
             Text(preset.title).tag(preset.rawValue)
           }
         }
+        Text("默认关闭以保证流畅低功耗播放；高码率或 4K 片源开启超分可能增加显卡负载导致卡顿。")
+          .font(.caption)
+          .foregroundStyle(.secondary)
       }
 
       Section("流媒体优化与媒体缓存") {

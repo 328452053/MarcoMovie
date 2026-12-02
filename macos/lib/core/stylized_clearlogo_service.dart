@@ -494,7 +494,10 @@ Uint8List encodeRgbaToPng(Uint8List rgba, int width, int height) {
 ///
 /// Safe to run inside `Isolate.run(() => verifyAndTrimClearLogoPng(bytes))`.
 /// Returns `null` if invalid, opaque, empty, or out of aspect-ratio bounds.
-VerifiedClearLogoResult? verifyAndTrimClearLogoPng(Uint8List rawBytes) {
+VerifiedClearLogoResult? verifyAndTrimClearLogoPng(
+  Uint8List rawBytes, {
+  double minAspectRatio = 0.65,
+}) {
   final decoded = _decodePngToRgba(rawBytes);
   if (decoded == null) return null;
 
@@ -580,7 +583,7 @@ VerifiedClearLogoResult? verifyAndTrimClearLogoPng(Uint8List rawBytes) {
     return null;
   }
   final aspectRatio = trimmedW / trimmedH;
-  if (aspectRatio < 0.65 || aspectRatio > 14.0) {
+  if (aspectRatio < minAspectRatio || aspectRatio > 14.0) {
     return null;
   }
 
@@ -820,7 +823,7 @@ class StylizedClearLogoService {
   static const int defaultMaxMemoryEntries = 256;
   static const Duration cacheTtl = Duration(days: 14);
   static const Duration _chinaChannelTimeout = Duration(milliseconds: 2200);
-  static const String _diskSubdirName = 'clearlogo_v1';
+  static const String _diskSubdirName = 'clearlogo_v2';
   static const String _desktopUa =
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -1197,10 +1200,11 @@ class StylizedClearLogoService {
       source: current.backdropSource,
       isTextless: current.backdropIsTextless,
     );
-    bool logoWon = current.hasClearLogo;
-    final logoWonCompleter = Completer<void>();
-    if (logoWon) {
-      logoWonCompleter.complete();
+    int currentLogoPriority = _logoPriority(current.logoSource);
+    bool officialLogoWon = current.hasClearLogo && currentLogoPriority >= 3;
+    final officialLogoCompleter = Completer<void>();
+    if (officialLogoWon) {
+      officialLogoCompleter.complete();
     }
 
     void publishUpdate(StylizedHeroArtwork next) {
@@ -1347,10 +1351,13 @@ class StylizedClearLogoService {
     ]);
 
     // -------------------------------------------------------------------------
-    // Channel B: Transparent PNG ClearLogo Racing (first verified wins!)
+    // Channel B: Transparent PNG ClearLogo Racing (Official > Catalog > Strict Bing)
     // -------------------------------------------------------------------------
     Future<bool> tryDownloadAndVerifyLogo(ChinaLogoCandidate candidate) async {
-      if (logoWon) return false;
+      final candidatePriority = _logoPriority(candidate.source);
+      if (officialLogoWon || candidatePriority <= currentLogoPriority) {
+        return false;
+      }
       final url = candidate.url.trim();
       final uri = Uri.tryParse(url);
       if (uri == null ||
@@ -1359,6 +1366,9 @@ class StylizedClearLogoService {
         return false;
       }
       final host = uri.host.toLowerCase();
+      if (candidate.source == 'bing_png' && _isBlockedBingUrl(url)) {
+        return false;
+      }
       if (_tmdbService.isHostCircuitOpen(host)) {
         return false;
       }
@@ -1392,22 +1402,31 @@ class StylizedClearLogoService {
         return false;
       }
 
-      if (logoWon ||
+      if (officialLogoWon ||
+          candidatePriority <= currentLogoPriority ||
           bytes.length > _maxClearLogoPngBytes ||
           !_hasPngSignature(bytes)) {
         return false;
       }
 
+      // Enforce wide horizontal wordmark aspect (>= 1.45:1) for Bing web fallback
+      // to reject 1:1 circular/square website emblems (Wikipedia globe, app icons, etc.).
+      final minAspect = candidate.source == 'bing_png' ? 1.45 : 0.65;
       VerifiedClearLogoResult? verified;
       try {
-        verified = await Isolate.run(() => verifyAndTrimClearLogoPng(bytes));
+        verified = await Isolate.run(
+          () => verifyAndTrimClearLogoPng(bytes, minAspectRatio: minAspect),
+        );
       } catch (_) {
-        verified = verifyAndTrimClearLogoPng(bytes);
+        verified = verifyAndTrimClearLogoPng(bytes, minAspectRatio: minAspect);
       }
-      if (verified == null || logoWon) return false;
+      if (verified == null ||
+          officialLogoWon ||
+          candidatePriority <= currentLogoPriority) {
+        return false;
+      }
 
-      // Claim immediate victory for the first verified transparent PNG.
-      logoWon = true;
+      currentLogoPriority = candidatePriority;
       final diskPath = await _writePngToDisk(cacheKey, verified.pngBytes);
       publishUpdate(
         current.copyWith(
@@ -1421,18 +1440,21 @@ class StylizedClearLogoService {
           resolvedAt: _now().toUtc(),
         ),
       );
-      if (!logoWonCompleter.isCompleted) {
-        logoWonCompleter.complete();
+      if (candidatePriority >= 3) {
+        officialLogoWon = true;
+        if (!officialLogoCompleter.isCompleted) {
+          officialLogoCompleter.complete();
+        }
       }
       return true;
     }
 
     Future<void> raceLogoCandidates(List<ChinaLogoCandidate> candidates) async {
-      if (logoWon || candidates.isEmpty) return;
+      if (officialLogoWon || candidates.isEmpty) return;
       final capped = candidates.take(3).toList(growable: false);
       await Future.wait<void>(
         capped.map((c) async {
-          if (!logoWon) {
+          if (!officialLogoWon && _logoPriority(c.source) > currentLogoPriority) {
             await tryDownloadAndVerifyLogo(c);
           }
         }),
@@ -1440,9 +1462,9 @@ class StylizedClearLogoService {
     }
 
     final logoSubChannels = <Future<void>>[
-      // B1. China Direct Zero-VPN Channel (Bing transparent PNG + Bilibili/Bangumi)
+      // B1. China Direct Zero-VPN Channel (Bilibili/Bangumi + Strict Bing fallback)
       () async {
-        if (logoWon) return;
+        if (officialLogoWon) return;
         try {
           if (_chinaLogoProvider != null) {
             final cands = await _chinaLogoProvider(
@@ -1461,27 +1483,29 @@ class StylizedClearLogoService {
 
           await Future.wait<void>(<Future<void>>[
             () async {
-              final bingCandidates = await _fetchBingTransparentLogoCandidates(
-                title: title,
-              );
-              await raceLogoCandidates(bingCandidates);
-            }(),
-            () async {
               final metaCandidates = await _fetchBilibiliAndBangumiLogos(
                 title: title,
                 preferTv: preferTv,
               );
               await raceLogoCandidates(metaCandidates);
             }(),
+            if (isBingEligibleTitle(title))
+              () async {
+                final bingCandidates = await _fetchBingTransparentLogoCandidates(
+                  title: title,
+                  year: year,
+                );
+                await raceLogoCandidates(bingCandidates);
+              }(),
           ]);
         } catch (_) {}
       }(),
 
       // B2. TMDB `/images` `logos[]` `w500` PNG Channel
       () async {
-        if (logoWon || !tmdbEligible) return;
+        if (officialLogoWon || !tmdbEligible) return;
         final assets = await sharedTmdbFuture;
-        if (logoWon || assets == null || !assets.hasClearLogo) return;
+        if (officialLogoWon || assets == null || !assets.hasClearLogo) return;
         await tryDownloadAndVerifyLogo((
           url: assets.clearLogoUrl,
           headers: const <String, String>{},
@@ -1492,9 +1516,9 @@ class StylizedClearLogoService {
       // B3. Optional caller/user-configured Fanart API channel (zero hardcoded domain)
       if (_fanartApiBaseUrl.isNotEmpty && _fanartApiKey.isNotEmpty)
         () async {
-          if (logoWon || !tmdbEligible) return;
+          if (officialLogoWon || !tmdbEligible) return;
           final assets = await sharedTmdbFuture;
-          if (logoWon || assets == null || assets.tmdbId <= 0) return;
+          if (officialLogoWon || assets == null || assets.tmdbId <= 0) return;
           final fanartCands = await _fetchOptionalFanartLogos(
             tmdbId: assets.tmdbId,
             isTv: assets.mediaType == 'tv',
@@ -1503,10 +1527,10 @@ class StylizedClearLogoService {
         }(),
     ];
 
-    final channelBFuture = logoWon
+    final channelBFuture = officialLogoWon
         ? Future<void>.value()
         : Future.any<void>(<Future<void>>[
-            logoWonCompleter.future,
+            officialLogoCompleter.future,
             Future.wait<void>(logoSubChannels).then((_) {}),
           ]);
 
@@ -1520,6 +1544,13 @@ class StylizedClearLogoService {
     _putMemoryEntry(cacheKey, current);
     await _writeMetaToDisk(current);
     return current;
+  }
+
+  static int _logoPriority(String source) {
+    if (source == 'tmdb_logo' || source == 'fanart') return 3;
+    if (source == 'bilibili' || source == 'bangumi') return 2;
+    if (source.isNotEmpty) return 1;
+    return 0;
   }
 
   static int _backdropPriority({
@@ -1538,13 +1569,231 @@ class StylizedClearLogoService {
   static Duration _minDuration(Duration a, Duration b) => a < b ? a : b;
 
   // ---------------------------------------------------------------------------
-  // China Direct Sub-Channel Fetchers (Whitelisted Hosts Only)
+  // China Direct Sub-Channel Fetchers (Strict Title & Anti-False-Positive Guards)
   // ---------------------------------------------------------------------------
 
+  static const List<String> _bingBlockedHostFragments = <String>[
+    'wikipedia.org',
+    'wikimedia.org',
+    'wiktionary.org',
+    'wikiquote.org',
+    'baike.baidu.com',
+    'douban.com',
+    'imdb.com',
+    'themoviedb.org',
+    'github.com',
+    'githubusercontent.com',
+    'google.com',
+    'gstatic.com',
+    'apple.com',
+    'microsoft.com',
+    'youtube.com',
+    'ytimg.com',
+    'weibo.com',
+    'zhihu.com',
+    'qq.com',
+    'netflix.com',
+    'disneyplus.com',
+    'flaticon.com',
+    'icons8.com',
+    'iconfinder.com',
+    'seeklogo.com',
+    'worldvectorlogo.com',
+    'logodownload.org',
+    'brandsoftheworld.com',
+    'cleanpng.com',
+    'pngwing.com',
+    'kisspng.com',
+    'pngtree.com',
+    'pngitem.com',
+    'kindpng.com',
+    'toppng.com',
+    'pikpng.com',
+    '58pic.com',
+    'ibaotu.com',
+    'nipic.com',
+    'vcg.com',
+    'huaban.com',
+    'zcool.com',
+    '51yuansu.com',
+    'shejidaren.com',
+  ];
+
+  static const List<String> _bingSpamTokens = <String>[
+    'wikipedia',
+    'wikimedia',
+    '维基百科',
+    '百度百科',
+    '百科',
+    'globe',
+    'puzzle',
+    'favicon',
+    'avatar',
+    'badge',
+    'emblem',
+    'seal',
+    'coat of arms',
+    'flag of',
+    'deutsche bahn',
+    'database',
+    'mongodb',
+    'mariadb',
+    'sqlite',
+    'mysql',
+    'oracle',
+    'company',
+    'corporation',
+    'software',
+    'browser',
+    'app icon',
+    'clipart',
+    '教育',
+    '培训',
+    '公司',
+    '集团',
+    '科技',
+    '企业',
+    '学校',
+    '学院',
+    '医院',
+    '门诊',
+    '模板',
+    '素材',
+    '矢量',
+    '免抠素材',
+    '千图',
+    '千库',
+    '觅元素',
+    '包图',
+    '摄图',
+    '昵图',
+    '花瓣',
+    '站酷',
+    'ppt',
+    '简历',
+    '名片',
+    '证书',
+    '公章',
+    '图标',
+    'icon',
+    'watermark',
+    'shutterstock',
+    'istock',
+    'depositphotos',
+    '123rf',
+    'freepik',
+    'vecteezy',
+    'dreamstime',
+    'alamy',
+    'gettyimages',
+  ];
+
+  static const List<String> _bingEntertainmentCues = <String>[
+    '电影',
+    '电视剧',
+    '网剧',
+    '剧集',
+    '海报',
+    '片名',
+    '剧名',
+    'clearlogo',
+    '剧照',
+    '影评',
+    '主演',
+    '导演',
+    '上映',
+    '票房',
+    '番剧',
+    '动漫',
+    '动画',
+    '综艺',
+    '纪录片',
+    'season',
+    'movie',
+    'tv series',
+    'film',
+    'anime',
+  ];
+
+  static String _normalizeForTitleMatch(String raw) {
+    return raw
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9\u4e00-\u9fff]+'), '');
+  }
+
+  /// Rejects ultra-short / ambiguous titles (e.g. `"DB"`, `"Up"`, `"AI"`,
+  /// single CJK char) from fuzzy Bing image search so Wikipedia globes,
+  /// railway logos, or random software icons can never be misattributed.
+  static bool isBingEligibleTitle(String rawTitle) {
+    final norm = _normalizeForTitleMatch(rawTitle);
+    if (norm.isEmpty) return false;
+    final cjkCount =
+        RegExp(r'[\u4e00-\u9fff]').allMatches(norm).length;
+    if (cjkCount >= 2) return true;
+    if (cjkCount == 1) return norm.length >= 4;
+    final hasLetter = RegExp(r'[a-z]').hasMatch(norm);
+    return hasLetter && norm.length >= 4;
+  }
+
+  static bool _isBlockedBingUrl(String rawUrl) {
+    final lower = rawUrl.toLowerCase();
+    if (lower.isEmpty) return false;
+    final host = Uri.tryParse(rawUrl)?.host.toLowerCase() ?? '';
+    for (final blocked in _bingBlockedHostFragments) {
+      if (host == blocked ||
+          host.endsWith('.$blocked') ||
+          lower.contains(blocked)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static bool _matchesBingTitleStrictly(String targetTitle, String cardText) {
+    final normTarget = _normalizeForTitleMatch(targetTitle);
+    if (normTarget.isEmpty) return false;
+    final hasCjk = RegExp(r'[\u4e00-\u9fff]').hasMatch(normTarget);
+    if (hasCjk) {
+      final normCard = _normalizeForTitleMatch(cardText);
+      return normCard.isNotEmpty && normCard.contains(normTarget);
+    }
+    final escaped = RegExp.escape(targetTitle.trim());
+    final wordRe = RegExp(
+      '(?:^|[^a-z0-9])$escaped(?:\$|[^a-z0-9])',
+      caseSensitive: false,
+    );
+    return wordRe.hasMatch(cardText);
+  }
+
+  static bool _isStrictCatalogTitleMatch(String targetCore, String candCore) {
+    if (targetCore.isEmpty || candCore.isEmpty) return false;
+    if (candCore == targetCore) return true;
+    if (targetCore.length <= 3) return false;
+    if (candCore.startsWith(targetCore) &&
+        (candCore.length - targetCore.length) <= 6) {
+      return true;
+    }
+    if (targetCore.startsWith(candCore) &&
+        (targetCore.length - candCore.length) <= 6) {
+      return true;
+    }
+    return false;
+  }
+
   /// Extracts candidate PNG image URLs (`murl`) from Bing China `/images/async`
-  /// HTML markup.
-  static List<String> extractBingPngCandidates(String html) {
+  /// HTML markup while strictly filtering out Wikipedia/Wikimedia/stock/icon
+  /// hosts, spam tokens, and unrelated cards when [targetTitle] is supplied.
+  static List<String> extractBingPngCandidates(
+    String html, {
+    String targetTitle = '',
+    String year = '',
+  }) {
     if (html.isEmpty) return const <String>[];
+    final cleanTarget = targetTitle.trim();
+    if (cleanTarget.isNotEmpty && !isBingEligibleTitle(cleanTarget)) {
+      return const <String>[];
+    }
+
     final seen = <String>{};
     final out = <String>[];
 
@@ -1553,7 +1802,7 @@ class StylizedClearLogoService {
           .replaceAll(r'\/', '/')
           .replaceAll('&amp;', '&')
           .trim();
-      if (u.isEmpty) return;
+      if (u.isEmpty || _isBlockedBingUrl(u)) return;
       if (u.contains('doubanio.com')) {
         u = u.replaceFirst('img9.doubanio.com', 'img3.doubanio.com');
       }
@@ -1572,6 +1821,50 @@ class StylizedClearLogoService {
       if (seen.add(u)) {
         out.add(u);
       }
+    }
+
+    // Prefer structured Bing `m="{...}"` cards so we can verify `t`, `desc`, and `purl`.
+    final cardRe = RegExp(r'\bm="([^"]+)"');
+    final cardMatches = cardRe.allMatches(html).toList(growable: false);
+    if (cardMatches.isNotEmpty) {
+      for (final m in cardMatches) {
+        final rawAttr = m
+            .group(1)!
+            .replaceAll('&quot;', '"')
+            .replaceAll('&amp;', '&')
+            .replaceAll('&#39;', "'");
+        Map<String, dynamic>? obj;
+        try {
+          final decoded = jsonDecode(rawAttr);
+          if (decoded is Map) {
+            obj = Map<String, dynamic>.from(decoded);
+          }
+        } catch (_) {}
+        if (obj == null) continue;
+        final murl = (obj['murl'] ?? '').toString().trim();
+        final purl = (obj['purl'] ?? '').toString().trim();
+        final cardTitle = (obj['t'] ?? '').toString();
+        final cardDesc = (obj['desc'] ?? '').toString();
+        if (murl.isEmpty || _isBlockedBingUrl(murl) || _isBlockedBingUrl(purl)) {
+          continue;
+        }
+        final metaLower = '$cardTitle $cardDesc $purl $murl'.toLowerCase();
+        if (_bingSpamTokens.any(metaLower.contains)) continue;
+        if (cleanTarget.isNotEmpty) {
+          final cardText = '$cardTitle $cardDesc';
+          if (!_matchesBingTitleStrictly(cleanTarget, cardText)) continue;
+          final hasCue = _bingEntertainmentCues.any(metaLower.contains);
+          final hasYearCue = year.isNotEmpty && cardText.contains(year);
+          if (!hasCue && !hasYearCue) continue;
+        }
+        addCandidate(murl);
+      }
+      return out;
+    }
+
+    // Legacy raw-fragment fallback only when caller did NOT pass a targetTitle.
+    if (cleanTarget.isNotEmpty) {
+      return const <String>[];
     }
 
     final htmlEncodedRe = RegExp(
@@ -1593,11 +1886,16 @@ class StylizedClearLogoService {
 
   Future<List<ChinaLogoCandidate>> _fetchBingTransparentLogoCandidates({
     required String title,
+    String year = '',
   }) async {
-    final q = '$title 透明 logo png';
+    if (!isBingEligibleTitle(title)) {
+      return const <ChinaLogoCandidate>[];
+    }
+    final yearToken = year.trim().isEmpty ? '' : '${year.trim()} ';
+    final q = '"$title" ${yearToken}电影 电视剧 透明 clearlogo png -wikipedia -维基百科 -教育 -培训 -公司';
     final uri = Uri.parse(
       'https://cn.bing.com/images/async?q=${Uri.encodeQueryComponent(q)}'
-      '&first=1&count=12&qft=+filterui:photo-transparent',
+      '&first=1&count=16&qft=+filterui:photo-transparent+filterui:aspect-wide',
     );
     try {
       final resp = await _httpClient.get(
@@ -1611,7 +1909,11 @@ class StylizedClearLogoService {
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         return const <ChinaLogoCandidate>[];
       }
-      final urls = extractBingPngCandidates(resp.body);
+      final urls = extractBingPngCandidates(
+        resp.body,
+        targetTitle: title,
+        year: year.trim(),
+      );
       return urls
           .take(3)
           .map(
@@ -1663,11 +1965,7 @@ class StylizedClearLogoService {
               .replaceAll(RegExp(r'<[^>]+>'), '')
               .trim();
           final candCore = SeriesScraper.normalizeWorkCoreTitle(candTitle);
-          if (targetCore.isNotEmpty &&
-              candCore.isNotEmpty &&
-              candCore != targetCore &&
-              !candCore.contains(targetCore) &&
-              !targetCore.contains(candCore)) {
+          if (!_isStrictCatalogTitleMatch(targetCore, candCore)) {
             continue;
           }
           var rawBg = (item['horizontal_cover_16_9'] ??
@@ -1734,11 +2032,7 @@ class StylizedClearLogoService {
                 .replaceAll(RegExp(r'<[^>]+>'), '')
                 .trim();
             final candCore = SeriesScraper.normalizeWorkCoreTitle(candTitle);
-            if (targetCore.isNotEmpty &&
-                candCore.isNotEmpty &&
-                candCore != targetCore &&
-                !candCore.contains(targetCore) &&
-                !targetCore.contains(candCore)) {
+            if (!_isStrictCatalogTitleMatch(targetCore, candCore)) {
               continue;
             }
             var rawLogo =
@@ -1785,14 +2079,10 @@ class StylizedClearLogoService {
           for (final item in list.whereType<Map>().take(4)) {
             final nameCn = (item['name_cn'] ?? '').toString().trim();
             final name = (item['name'] ?? '').toString().trim();
-            final candCore = SeriesScraper.normalizeWorkCoreTitle(
-              nameCn.isNotEmpty ? nameCn : name,
-            );
-            if (targetCore.isNotEmpty &&
-                candCore.isNotEmpty &&
-                candCore != targetCore &&
-                !candCore.contains(targetCore) &&
-                !targetCore.contains(candCore)) {
+            final candCoreCn = SeriesScraper.normalizeWorkCoreTitle(nameCn);
+            final candCoreRaw = SeriesScraper.normalizeWorkCoreTitle(name);
+            if (!_isStrictCatalogTitleMatch(targetCore, candCoreCn) &&
+                !_isStrictCatalogTitleMatch(targetCore, candCoreRaw)) {
               continue;
             }
             final images = item['images'];

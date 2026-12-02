@@ -400,7 +400,8 @@ final class MarcoLibmpvLibrary: @unchecked Sendable {
 
 final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
   private static let displayChangedNotification = Notification.Name("MarcoMovieDisplayChanged")
-  private static let maxIdleTicksBeforeStop = 180
+  private static let maxIdleTicksBeforeStop = 360
+  private static let frameRequestWatchdogSeconds: CFTimeInterval = 0.08
 
   private static let vsyncStateLock = NSLock()
   private static var latestVsyncPacedState: Bool?
@@ -429,13 +430,16 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
   private var activeCGLContext: CGLContextObj?
   private var pendingSwapForRenderedFrame: Bool = false
 
-  /// Guards CVDisplayLink state and wake/idle bookkeeping.
+  /// Guards CVDisplayLink state, renderability, and wake/idle bookkeeping.
   private let vsyncLock = NSLock()
   private var displayLink: CVDisplayLink?
   private var displayObserver: NSObjectProtocol?
   private var vsyncPaced: Bool = false
   private var hasPendingUpdate: Bool = false
   private var frameRequestInFlight: Bool = false
+  private var frameRequestTimestamp: CFTimeInterval = 0
+  private var drawGeneration: UInt64 = 0
+  private var isLayerRenderable: Bool = false
   private var idleTickCount: Int = 0
   private var stopDisplayLinkScheduled: Bool = false
   private var isDetached: Bool = true
@@ -490,6 +494,7 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
     self.isDetached = false
     self.hasPendingUpdate = true
     self.frameRequestInFlight = false
+    self.frameRequestTimestamp = 0
     self.idleTickCount = 0
     self.stopDisplayLinkScheduled = false
     vsyncLock.unlock()
@@ -498,7 +503,58 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
     Self.setLatestVsyncPacedState(paced)
 
     DispatchQueue.main.async { [weak self] in
-      self?.setNeedsDisplay()
+      self?.forceWakeAndRedraw()
+    }
+  }
+
+  /// Updates whether the hosting `NSView` is attached to an active window with non-zero bounds.
+  /// Prevents `CVDisplayLink` from consuming `MPV_RENDER_UPDATE_FRAME` or latching
+  /// `frameRequestInFlight` while the view is offscreen/unmounted (`bounds == .zero`).
+  func syncRenderableState(_ renderable: Bool) {
+    vsyncLock.lock()
+    let becameRenderable = renderable && !isLayerRenderable
+    isLayerRenderable = renderable
+    if !renderable {
+      frameRequestInFlight = false
+      frameRequestTimestamp = 0
+    } else if becameRenderable {
+      hasPendingUpdate = true
+      frameRequestInFlight = false
+      frameRequestTimestamp = 0
+      idleTickCount = 0
+      stopDisplayLinkScheduled = false
+    }
+    vsyncLock.unlock()
+  }
+
+  /// Thread-safe wakeup triggered by `MarcoLibmpvEngine` on load/seek/unpause/file-loaded/restart
+  /// so playback or seeking never stalls on an idle or stopped `CVDisplayLink`.
+  func notifyPlaybackActivity() {
+    scheduleVsyncWake()
+  }
+
+  /// Main-thread recovery wakeup invoked on view mount, resize, display change, or CGL context reset.
+  func forceWakeAndRedraw() {
+    let canRenderNow = (superlayer != nil && !isHidden && bounds.width >= 1.0 && bounds.height >= 1.0)
+    vsyncLock.lock()
+    let detached = isDetached
+    isLayerRenderable = canRenderNow
+    if detached {
+      frameRequestInFlight = false
+      frameRequestTimestamp = 0
+      vsyncLock.unlock()
+      return
+    }
+    hasPendingUpdate = true
+    frameRequestInFlight = false
+    frameRequestTimestamp = 0
+    idleTickCount = 0
+    stopDisplayLinkScheduled = false
+    vsyncLock.unlock()
+
+    scheduleVsyncWake()
+    if canRenderNow {
+      requestRedrawOnMainThread()
     }
   }
 
@@ -512,6 +568,8 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
     isDetached = true
     hasPendingUpdate = false
     frameRequestInFlight = false
+    frameRequestTimestamp = 0
+    isLayerRenderable = false
     idleTickCount = 0
     stopDisplayLinkScheduled = false
     vsyncPaced = false
@@ -577,7 +635,12 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
     let detached = isDetached
     vsyncLock.unlock()
     guard !detached, let link = link else { return }
-    CVDisplayLinkSetCurrentCGDisplay(link, displayID)
+    let status = CVDisplayLinkSetCurrentCGDisplay(link, displayID)
+    if status != kCVReturnSuccess {
+      DispatchQueue.main.async { [weak self] in
+        self?.recoverDisplayLinkAndRedraw(preferredDisplayID: displayID)
+      }
+    }
   }
 
   // MARK: - CGL Pixel Format & Context
@@ -630,6 +693,7 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
     renderLock.lock()
     var rcToFree: OpaquePointer?
     var libToFree: MarcoLibmpvLibrary?
+    let stillHasActiveMpv = (mpvHandle != nil && library != nil)
     if activeCGLContext == ctx {
       rcToFree = renderContext
       libToFree = library
@@ -649,6 +713,25 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
     }
 
     super.releaseCGLContext(ctx)
+
+    // If Core Animation recycled the CGL context (e.g., display switch / GPU switch / fullscreen)
+    // while libmpv is still attached, wake immediately so the next draw recreates `renderContext`.
+    if rcToFree != nil && stillHasActiveMpv {
+      vsyncLock.lock()
+      let detached = isDetached
+      if !detached {
+        hasPendingUpdate = true
+        frameRequestInFlight = false
+        frameRequestTimestamp = 0
+        idleTickCount = 0
+      }
+      vsyncLock.unlock()
+      if !detached {
+        DispatchQueue.main.async { [weak self] in
+          self?.forceWakeAndRedraw()
+        }
+      }
+    }
   }
 
   // MARK: - OpenGL Frame Rendering
@@ -662,6 +745,7 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
     guard bounds.width >= 1.0 && bounds.height >= 1.0 else {
       vsyncLock.lock()
       frameRequestInFlight = false
+      frameRequestTimestamp = 0
       vsyncLock.unlock()
       return false
     }
@@ -669,6 +753,7 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
     let detached = isDetached
     if detached {
       frameRequestInFlight = false
+      frameRequestTimestamp = 0
       vsyncLock.unlock()
       return false
     }
@@ -680,6 +765,7 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
     if !hasHandle {
       vsyncLock.lock()
       frameRequestInFlight = false
+      frameRequestTimestamp = 0
       vsyncLock.unlock()
       return false
     }
@@ -693,7 +779,10 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
     displayTime ts: UnsafePointer<CVTimeStamp>?
   ) {
     vsyncLock.lock()
+    drawGeneration &+= 1
     frameRequestInFlight = false
+    frameRequestTimestamp = 0
+    isLayerRenderable = (bounds.width >= 1.0 && bounds.height >= 1.0 && !isHidden)
     let detached = isDetached
     let paced = vsyncPaced
     vsyncLock.unlock()
@@ -723,12 +812,21 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
           useAdvancedControl: paced
         )
         if let rc = renderContext {
-          _ = lib.mpv_render_context_update(rc)
-          pendingSwapForRenderedFrame = true
+          let initFlags = lib.mpv_render_context_update(rc)
+          pendingSwapForRenderedFrame = (initFlags & MPV_RENDER_UPDATE_FRAME) != 0
         }
       }
 
       if let rc = renderContext {
+        // Always pull pending frame state if draw() was triggered directly (non-VSync fallback,
+        // resize, window re-attachment, or seek wakeup) so mpv advances instead of re-drawing frame 1.
+        if !pendingSwapForRenderedFrame {
+          let flags = lib.mpv_render_context_update(rc)
+          if (flags & MPV_RENDER_UPDATE_FRAME) != 0 {
+            pendingSwapForRenderedFrame = true
+          }
+        }
+
         var activeFbo: GLint = 0
         glGetIntegerv(GLenum(GL_FRAMEBUFFER_BINDING), &activeFbo)
 
@@ -812,12 +910,16 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
               type: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
               data: UnsafeMutableRawPointer(initPtr)
             ),
-            MpvRenderParam(
-              type: MPV_RENDER_PARAM_ADVANCED_CONTROL,
-              data: UnsafeMutableRawPointer(advPtr)
-            ),
-            MpvRenderParam(type: MPV_RENDER_PARAM_INVALID, data: nil),
           ]
+          if useAdvancedControl {
+            params.append(
+              MpvRenderParam(
+                type: MPV_RENDER_PARAM_ADVANCED_CONTROL,
+                data: UnsafeMutableRawPointer(advPtr)
+              )
+            )
+          }
+          params.append(MpvRenderParam(type: MPV_RENDER_PARAM_INVALID, data: nil))
           status = params.withUnsafeMutableBufferPointer { buf in
             library.mpv_render_context_create(&createdRC, handle, UnsafeMutableRawPointer(buf.baseAddress))
           }
@@ -863,7 +965,7 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
 
   // MARK: - CVDisplayLink VSync Pacing
 
-  private func setupDisplayLinkIfNeeded() -> Bool {
+  private func setupDisplayLinkIfNeeded(preferredDisplayID: CGDirectDisplayID? = nil) -> Bool {
     vsyncLock.lock()
     if displayLink != nil {
       let paced = vsyncPaced
@@ -874,7 +976,11 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
 
     var link: CVDisplayLink?
     var status: CVReturn = kCVReturnError
-    if let screen = NSScreen.main ?? NSScreen.screens.first,
+    if let explicitID = preferredDisplayID {
+      status = CVDisplayLinkCreateWithCGDisplay(explicitID, &link)
+    }
+    if (status != kCVReturnSuccess || link == nil),
+       let screen = NSScreen.main ?? NSScreen.screens.first,
        let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
       let displayID = CGDirectDisplayID(num.uint32Value)
       status = CVDisplayLinkCreateWithCGDisplay(displayID, &link)
@@ -927,6 +1033,45 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
     return true
   }
 
+  /// Recreates a stale/broken `CVDisplayLink` (e.g. after clamshell/sleep/monitor hotplug)
+  /// on the main thread and immediately renders any pending frame so video never freezes.
+  private func recoverDisplayLinkAndRedraw(preferredDisplayID: CGDirectDisplayID? = nil) {
+    vsyncLock.lock()
+    if isDetached {
+      vsyncLock.unlock()
+      return
+    }
+    let oldLink = displayLink
+    let oldObserver = displayObserver
+    displayLink = nil
+    displayObserver = nil
+    frameRequestInFlight = false
+    frameRequestTimestamp = 0
+    vsyncLock.unlock()
+
+    if let oldObserver = oldObserver {
+      NotificationCenter.default.removeObserver(oldObserver)
+    }
+    if let oldLink = oldLink {
+      if CVDisplayLinkIsRunning(oldLink) {
+        CVDisplayLinkStop(oldLink)
+      }
+      _ = CVDisplayLinkSetOutputCallback(oldLink, nil, nil)
+    }
+
+    let paced = setupDisplayLinkIfNeeded(preferredDisplayID: preferredDisplayID)
+    Self.setLatestVsyncPacedState(paced)
+    if paced {
+      vsyncLock.lock()
+      let nextLink = displayLink
+      vsyncLock.unlock()
+      if let nextLink = nextLink, !CVDisplayLinkIsRunning(nextLink) {
+        _ = CVDisplayLinkStart(nextLink)
+      }
+    }
+    requestRedrawOnMainThread()
+  }
+
   private func scheduleVsyncWake() {
     vsyncLock.lock()
     if isDetached {
@@ -942,7 +1087,12 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
 
     if let link = link, paced {
       if !CVDisplayLinkIsRunning(link) {
-        CVDisplayLinkStart(link)
+        let startStatus = CVDisplayLinkStart(link)
+        if startStatus != kCVReturnSuccess {
+          DispatchQueue.main.async { [weak self] in
+            self?.recoverDisplayLinkAndRedraw()
+          }
+        }
       }
     } else {
       DispatchQueue.main.async { [weak self] in
@@ -952,6 +1102,7 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
   }
 
   private func handleDisplayLinkTick() {
+    let now = CACurrentMediaTime()
     vsyncLock.lock()
     if isDetached {
       let shouldDispatchStop = !stopDisplayLinkScheduled
@@ -966,9 +1117,30 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
       }
       return
     }
-    if frameRequestInFlight {
+    if !isLayerRenderable {
+      // Do not consume MPV_RENDER_UPDATE_FRAME or latch frameRequestInFlight while
+      // the NSView is unmounted or zero-sized; viewDidMoveToWindow/setFrameSize wakes us.
+      idleTickCount += 1
+      let shouldDispatchStop = idleTickCount >= Self.maxIdleTicksBeforeStop && !stopDisplayLinkScheduled
+      if shouldDispatchStop {
+        stopDisplayLinkScheduled = true
+      }
       vsyncLock.unlock()
+      if shouldDispatchStop {
+        DispatchQueue.main.async { [weak self] in
+          self?.stopDisplayLinkIfIdleOrDetached()
+        }
+      }
       return
+    }
+    if frameRequestInFlight {
+      if (now - frameRequestTimestamp) < Self.frameRequestWatchdogSeconds {
+        vsyncLock.unlock()
+        return
+      }
+      // Watchdog auto-recovery: Core Animation skipped or coalesced the previous draw request.
+      frameRequestInFlight = false
+      frameRequestTimestamp = 0
     }
     if !hasPendingUpdate && idleTickCount >= Self.maxIdleTicksBeforeStop {
       let shouldDispatchStop = !stopDisplayLinkScheduled
@@ -990,11 +1162,18 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
     let rc = renderContext
     let lib = library
     let hasHandle = (mpvHandle != nil)
-    var updateFlags: UInt64 = 0
+    var shouldDrawFrame = false
     if let rc = rc, let lib = lib {
-      updateFlags = lib.mpv_render_context_update(rc)
-      if (updateFlags & MPV_RENDER_UPDATE_FRAME) != 0 {
-        pendingSwapForRenderedFrame = true
+      if pendingSwapForRenderedFrame {
+        // Previous update() already pulled a frame whose draw() was deferred/coalesced;
+        // redraw immediately so render() + report_swap() completes without stalling mpv's VO.
+        shouldDrawFrame = true
+      } else {
+        let updateFlags = lib.mpv_render_context_update(rc)
+        if (updateFlags & MPV_RENDER_UPDATE_FRAME) != 0 {
+          pendingSwapForRenderedFrame = true
+          shouldDrawFrame = true
+        }
       }
     }
     renderLock.unlock()
@@ -1004,6 +1183,7 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
         vsyncLock.lock()
         hasPendingUpdate = false
         frameRequestInFlight = true
+        frameRequestTimestamp = now
         idleTickCount = 0
         stopDisplayLinkScheduled = false
         vsyncLock.unlock()
@@ -1027,10 +1207,11 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
       return
     }
 
-    if (updateFlags & MPV_RENDER_UPDATE_FRAME) != 0 {
+    if shouldDrawFrame {
       vsyncLock.lock()
       hasPendingUpdate = false
       frameRequestInFlight = true
+      frameRequestTimestamp = now
       idleTickCount = 0
       stopDisplayLinkScheduled = false
       vsyncLock.unlock()
@@ -1068,11 +1249,32 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
   }
 
   private func requestRedrawOnMainThread() {
+    let canRenderNow = (superlayer != nil && !isHidden && bounds.width >= 1.0 && bounds.height >= 1.0)
     vsyncLock.lock()
     let detached = isDetached
+    isLayerRenderable = canRenderNow
+    let genBefore = drawGeneration
+    if detached || !canRenderNow {
+      frameRequestInFlight = false
+      frameRequestTimestamp = 0
+      vsyncLock.unlock()
+      return
+    }
     vsyncLock.unlock()
-    guard !detached else { return }
+
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
     setNeedsDisplay()
+    displayIfNeeded()
+    CATransaction.commit()
+
+    vsyncLock.lock()
+    if drawGeneration == genBefore {
+      // Core Animation skipped or deferred draw (e.g., occluded window); never leave in-flight latched.
+      frameRequestInFlight = false
+      frameRequestTimestamp = 0
+    }
+    vsyncLock.unlock()
   }
 }
 
@@ -1095,7 +1297,7 @@ final class MarcoMpvVideoNSView: NSView {
 
   private func configureView() {
     wantsLayer = true
-    layerContentsRedrawPolicy = .duringViewResize
+    layerContentsRedrawPolicy = .onSetNeedsDisplay
     layerContentsPlacement = .scaleAxesIndependently
   }
 
@@ -1107,21 +1309,55 @@ final class MarcoMpvVideoNSView: NSView {
 
   override var isOpaque: Bool { true }
 
-  override func viewDidChangeBackingProperties() {
-    super.viewDidChangeBackingProperties()
-    let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-    mpvLayer?.contentsScale = scale
-    mpvLayer?.setNeedsDisplay()
-  }
-
-  override func viewDidMoveToWindow() {
-    super.viewDidMoveToWindow()
+  func syncRenderableAndWake() {
     let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
     mpvLayer?.contentsScale = scale
     if let screen = window?.screen,
        let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
       mpvLayer?.updateDisplay(CGDirectDisplayID(num.uint32Value))
     }
-    mpvLayer?.setNeedsDisplay()
+    let renderable = (window != nil && !isHiddenOrHasHiddenAncestor && bounds.width >= 1.0 && bounds.height >= 1.0)
+    mpvLayer?.syncRenderableState(renderable)
+    if renderable {
+      mpvLayer?.notifyPlaybackActivity()
+      DispatchQueue.main.async { [weak self] in
+        self?.mpvLayer?.forceWakeAndRedraw()
+      }
+    }
+  }
+
+  override func setFrameSize(_ newSize: NSSize) {
+    super.setFrameSize(newSize)
+    syncRenderableAndWake()
+  }
+
+  override func layout() {
+    super.layout()
+    syncRenderableAndWake()
+  }
+
+  override func viewDidEndLiveResize() {
+    super.viewDidEndLiveResize()
+    syncRenderableAndWake()
+  }
+
+  override func viewDidUnhide() {
+    super.viewDidUnhide()
+    syncRenderableAndWake()
+  }
+
+  override func viewDidHide() {
+    super.viewDidHide()
+    mpvLayer?.syncRenderableState(false)
+  }
+
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    syncRenderableAndWake()
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    syncRenderableAndWake()
   }
 }

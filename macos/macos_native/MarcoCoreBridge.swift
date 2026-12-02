@@ -177,18 +177,18 @@ final class MarcoCoreBridge {
 // MARK: - Zero-Flicker 120fps Poster ImageIO Cache (Strong 900-Entry LRU + 400MB Disk Cache)
 
 enum MarcoPosterDecodeTier: Int, Sendable, Hashable {
-  case card = 640
-  case landscape = 1280
-  case hero = 2560
+  case card = 800
+  case landscape = 1920
+  case hero = 3840
 
   var minLandscapeWidth: Int {
     switch self {
     case .card:
       return 480
     case .landscape:
-      return 720
-    case .hero:
       return 960
+    case .hero:
+      return 1280
     }
   }
 
@@ -519,6 +519,7 @@ final class MarcoPosterImageCache {
       clean = clean
         .replacingOccurrences(of: "/s_ratio_poster/", with: "/l_ratio_poster/")
         .replacingOccurrences(of: "/m_ratio_poster/", with: "/l_ratio_poster/")
+        .replacingOccurrences(of: "/view/photo/raw/", with: "/view/photo/l/")
         .replacingOccurrences(of: "/view/photo/sqxs/", with: "/view/photo/l/")
         .replacingOccurrences(of: "/view/photo/small/", with: "/view/photo/l/")
         .replacingOccurrences(of: "/view/photo/medium/", with: "/view/photo/l/")
@@ -532,10 +533,21 @@ final class MarcoPosterImageCache {
       if !clean.contains("qnmob") && clean.lowercased().hasSuffix(".webp") {
         clean = String(clean.dropLast(5)) + ".jpg"
       }
-    } else if clean.contains("/t/p/w300/") || (preferLandscape && clean.contains("/t/p/w780/")) {
+    } else if preferLandscape
+      && (clean.contains("/t/p/w300/") || clean.contains("/t/p/w780/") || clean.contains("/t/p/w1280/")) {
+      // On Retina macOS (2880-5120px wide), TMDB w1280 (720p, often 32-100KB re-compressed)
+      // visibly blurs when scaled 2.5-3x into Hero/Detail banners. Request /t/p/original
+      // (typically 1920x1080 or 3840x2160) with a 12MB safety cap and automatic w1280 fallback.
       clean = clean
-        .replacingOccurrences(of: "/t/p/w300/", with: "/t/p/w1280/")
-        .replacingOccurrences(of: "/t/p/w780/", with: "/t/p/w1280/")
+        .replacingOccurrences(of: "/t/p/w300/", with: "/t/p/original/")
+        .replacingOccurrences(of: "/t/p/w780/", with: "/t/p/original/")
+        .replacingOccurrences(of: "/t/p/w1280/", with: "/t/p/original/")
+    } else if !preferLandscape
+      && (clean.contains("/t/p/w300/") || clean.contains("/t/p/w342/") || clean.contains("/t/p/w500/")) {
+      clean = clean
+        .replacingOccurrences(of: "/t/p/w300/", with: "/t/p/w780/")
+        .replacingOccurrences(of: "/t/p/w342/", with: "/t/p/w780/")
+        .replacingOccurrences(of: "/t/p/w500/", with: "/t/p/w780/")
     } else if clean.contains("hdslb.com") || clean.contains("biliimg.com") {
       if clean.hasPrefix("http://") {
         clean = "https://" + clean.dropFirst("http://".count)
@@ -632,9 +644,9 @@ final class MarcoPosterImageCache {
     let y = year.trimmingCharacters(in: .whitespacesAndNewlines)
     if isLandscape {
       if !t.isEmpty {
-        return "backdrop_hd2|\(norm)|\(t)|\(y)"
+        return "backdrop_hd3|\(norm)|\(t)|\(y)"
       }
-      return norm.isEmpty ? "backdrop_hd2||\(t)|\(y)" : "backdrop_hd2|\(norm)"
+      return norm.isEmpty ? "backdrop_hd3||\(t)|\(y)" : "backdrop_hd3|\(norm)"
     }
     if !norm.isEmpty {
       return norm
@@ -667,14 +679,21 @@ final class MarcoPosterImageCache {
   }()
 
   private nonisolated static func isLikelyDirectLandscapeUrl(_ rawUrl: String) -> Bool {
+    let rawLower = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !rawLower.isEmpty else { return false }
+    // Never treat portrait TMDB poster paths as direct landscape backdrops.
+    if rawLower.contains("/t/p/w500/")
+      || rawLower.contains("/t/p/w342/")
+      || rawLower.contains("/t/p/w185/")
+      || rawLower.contains("/t/p/w154/")
+      || rawLower.contains("/t/p/w92/") {
+      return false
+    }
     let lower = upgradeImageUrlToHd(rawUrl, preferLandscape: true).lowercased()
-    guard !lower.isEmpty else { return false }
-    if lower.contains("image.tmdb.org")
+    if lower.contains("/t/p/original/")
       || lower.contains("/t/p/w1280/")
       || lower.contains("/t/p/w780/")
-      || lower.contains("/t/p/original/")
       || lower.contains("/view/photo/l/public/")
-      || lower.contains("/view/photo/raw/public/")
       || lower.contains("hdslb.com")
       || lower.contains("biliimg.com") {
       return true
@@ -982,23 +1001,42 @@ final class MarcoPosterImageCache {
     guard let source = CGImageSourceCreateWithData(data as CFData, sourceOpts as CFDictionary) else {
       return nil
     }
-    let thumbOpts: [CFString: Any] = [
-      kCGImageSourceCreateThumbnailFromImageAlways: true,
-      kCGImageSourceShouldCacheImmediately: true,
-      kCGImageSourceCreateThumbnailWithTransform: true,
-      kCGImageSourceThumbnailMaxPixelSize: max(64, maxPixelSize),
-    ]
-    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) else {
+    let clampedMax = max(64, maxPixelSize)
+    var cgImage: CGImage?
+    if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+      let srcW = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+      let srcH = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+      let orientation = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+      let maxDim = max(srcW, srcH)
+      // Decode full native pixels directly without thumbnail resampler softening whenever
+      // the source already fits within the requested tier and needs no EXIF rotation.
+      if maxDim >= 32 && maxDim <= clampedMax && orientation == 1 {
+        let fullOpts: [CFString: Any] = [
+          kCGImageSourceShouldCacheImmediately: true,
+        ]
+        cgImage = CGImageSourceCreateImageAtIndex(source, 0, fullOpts as CFDictionary)
+      }
+    }
+    if cgImage == nil {
+      let thumbOpts: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: clampedMax,
+      ]
+      cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary)
+    }
+    guard let decodedImage = cgImage else {
       return nil
     }
-    if cgImage.width < 32 || cgImage.height < 32 {
+    if decodedImage.width < 32 || decodedImage.height < 32 {
       return nil
     }
-    let rgb = sampleDominantRgb(from: cgImage)
+    let rgb = sampleDominantRgb(from: decodedImage)
     return MarcoDecodedPosterPayload(
-      cgImage: cgImage,
-      width: cgImage.width,
-      height: cgImage.height,
+      cgImage: decodedImage,
+      width: decodedImage.width,
+      height: decodedImage.height,
       dominantRgb: rgb
     )
   }
@@ -1075,7 +1113,7 @@ final class MarcoPosterImageCache {
     rawUrl: String,
     extraHeaders: [String: String],
     preferLandscape: Bool = false
-  ) -> (url: URL, headers: [String: String])? {
+  ) -> (url: URL, headers: [String: String], fallbackUrl: URL?)? {
     var clean = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
     if clean.isEmpty { return nil }
     if clean.hasPrefix("//") {
@@ -1107,7 +1145,7 @@ final class MarcoPosterImageCache {
       }
     }
 
-    // Upgrade known domestic & TMDB CDNs to crisp HTTPS HD
+    // Upgrade known domestic & TMDB CDNs to crisp HTTPS HD (Retina /original for TMDB backdrops)
     clean = Self.upgradeImageUrlToHd(clean, preferLandscape: preferLandscape)
 
     let resolvedUrl: URL? = URL(string: clean) ?? {
@@ -1121,6 +1159,17 @@ final class MarcoPosterImageCache {
           scheme == "http" || scheme == "https" else {
       return nil
     }
+
+    let fallbackUrl: URL? = {
+      let abs = url.absoluteString
+      if preferLandscape && abs.contains("/t/p/original/") {
+        return URL(string: abs.replacingOccurrences(of: "/t/p/original/", with: "/t/p/w1280/"))
+      }
+      if !preferLandscape && abs.contains("/t/p/w780/") {
+        return URL(string: abs.replacingOccurrences(of: "/t/p/w780/", with: "/t/p/w500/"))
+      }
+      return nil
+    }()
 
     let host = url.host?.lowercased() ?? ""
     if host.hasSuffix("doubanio.com") || host.hasSuffix("douban.com") {
@@ -1142,14 +1191,16 @@ final class MarcoPosterImageCache {
       mergedHeaders["Referer"] = "\(scheme)://\(host)/"
     }
 
-    return (url, mergedHeaders)
+    return (url, mergedHeaders, fallbackUrl)
   }
 
   private nonisolated static func fetchDirectNetworkData(
     url: URL,
-    headers: [String: String]
+    headers: [String: String],
+    maxBytes: Int = 12 * 1024 * 1024,
+    timeoutInterval: TimeInterval = 10
   ) async -> Data? {
-    var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 10)
+    var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: timeoutInterval)
     request.setValue(
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15",
       forHTTPHeaderField: "User-Agent"
@@ -1160,10 +1211,15 @@ final class MarcoPosterImageCache {
     }
     do {
       let (data, response) = try await Self.imageSession.data(for: request)
-      if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-        return nil
+      if let http = response as? HTTPURLResponse {
+        if !(200...299).contains(http.statusCode) {
+          return nil
+        }
+        if http.expectedContentLength > Int64(maxBytes) {
+          return nil
+        }
       }
-      guard data.count > 256 else { return nil }
+      guard data.count > 256, data.count <= maxBytes else { return nil }
       return data
     } catch {
       return nil
@@ -1251,7 +1307,7 @@ final class MarcoPosterImageCache {
   }
 
   private func fetchDirectDecoded(
-    req: (url: URL, headers: [String: String])?,
+    req: (url: URL, headers: [String: String], fallbackUrl: URL?)?,
     maxPixels: Int,
     diskKey: String,
     normUrl: String,
@@ -1260,24 +1316,39 @@ final class MarcoPosterImageCache {
     guard let req = req else { return nil }
     let reqUrl = req.url
     let reqHeaders = req.headers
+    let reqFallback = req.fallbackUrl
     let disk = self.diskCache
-    let decoded: MarcoDecodedPosterPayload? = await Task.detached(priority: .userInitiated) {
-      guard let data = await Self.fetchDirectNetworkData(url: reqUrl, headers: reqHeaders) else {
-        return nil
+    let result: (MarcoDecodedPosterPayload, String)? = await Task.detached(priority: .userInitiated) {
+      let primaryTimeout: TimeInterval = reqFallback != nil ? 6.0 : 10.0
+      if let data = await Self.fetchDirectNetworkData(
+        url: reqUrl,
+        headers: reqHeaders,
+        maxBytes: 12 * 1024 * 1024,
+        timeoutInterval: primaryTimeout
+      ), let payload = Self.decodeThumbnailImageIO(data: data, maxPixelSize: maxPixels) {
+        disk.writeData(data, for: diskKey)
+        if !isLandscape && !normUrl.isEmpty && normUrl != diskKey {
+          disk.writeData(data, for: normUrl)
+        }
+        return (payload, reqUrl.absoluteString)
       }
-      guard let payload = Self.decodeThumbnailImageIO(data: data, maxPixelSize: maxPixels) else {
-        return nil
+      if let fallback = reqFallback,
+         let data = await Self.fetchDirectNetworkData(
+           url: fallback,
+           headers: reqHeaders,
+           maxBytes: 12 * 1024 * 1024,
+           timeoutInterval: 8.0
+         ),
+         let payload = Self.decodeThumbnailImageIO(data: data, maxPixelSize: maxPixels) {
+        disk.writeData(data, for: diskKey)
+        if !isLandscape && !normUrl.isEmpty && normUrl != diskKey {
+          disk.writeData(data, for: normUrl)
+        }
+        return (payload, fallback.absoluteString)
       }
-      disk.writeData(data, for: diskKey)
-      if !isLandscape && !normUrl.isEmpty && normUrl != diskKey {
-        disk.writeData(data, for: normUrl)
-      }
-      return payload
+      return nil
     }.value
-    if let decoded = decoded {
-      return (decoded, reqUrl.absoluteString)
-    }
-    return nil
+    return result
   }
 
   private func fetchCoreDecoded(
@@ -1822,12 +1893,31 @@ final class MarcoClearLogoCache {
     guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
       return nil
     }
-    let dir = base.appendingPathComponent("marco_macos_clearlogos_v2", isDirectory: true)
+    // v3 invalidates legacy Bing/Wikipedia/unverified ClearLogo caches from v0.7.0.
+    let dir = base.appendingPathComponent("marco_macos_clearlogos_v3", isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     return dir
   }()
 
+  private nonisolated static let bingBlockedHostFragments: [String] = [
+    "wikipedia.org", "wikimedia.org", "wiktionary.org", "wikiquote.org",
+    "baike.baidu.com", "douban.com", "imdb.com", "themoviedb.org",
+    "github.com", "githubusercontent.com", "google.com", "gstatic.com",
+    "apple.com", "microsoft.com", "youtube.com", "ytimg.com",
+    "weibo.com", "zhihu.com", "qq.com", "netflix.com", "disneyplus.com",
+    "flaticon.com", "icons8.com", "iconfinder.com", "seeklogo.com",
+    "worldvectorlogo.com", "logodownload.org", "brandsoftheworld.com",
+    "cleanpng.com", "pngwing.com", "kisspng.com", "pngtree.com",
+    "pngitem.com", "kindpng.com", "toppng.com", "pikpng.com",
+    "58pic.com", "ibaotu.com", "nipic.com", "vcg.com", "huaban.com",
+    "zcool.com", "51yuansu.com", "shejidaren.com",
+  ]
+
   private nonisolated static let bingSpamTokens: [String] = [
+    "wikipedia", "wikimedia", "维基百科", "百度百科", "百科", "globe", "puzzle",
+    "favicon", "avatar", "badge", "emblem", "seal", "coat of arms", "flag of",
+    "deutsche bahn", "database", "mongodb", "mariadb", "sqlite", "mysql", "oracle",
+    "company", "corporation", "software", "browser", "app icon", "clipart",
     "教育", "培训", "公司", "集团", "科技", "企业", "学校", "学院", "医院", "门诊",
     "模板", "素材", "矢量", "免抠素材", "千图", "千库", "觅元素", "包图", "摄图",
     "昵图", "花瓣", "站酷", "ppt", "简历", "名片", "证书", "公章", "图标", "icon",
@@ -1836,9 +1926,9 @@ final class MarcoClearLogoCache {
   ]
 
   private nonisolated static let bingEntertainmentCues: [String] = [
-    "电影", "电视", "剧", "海报", "片名", "剧名", "高清", "logo", "clearlogo",
-    "艺术字", "标题", "剧照", "豆瓣", "tmdb", "影评", "主演", "番剧", "动漫",
-    "动画", "综艺", "纪录片", "season", "movie", "tv", "series", "film", "anime",
+    "电影", "电视剧", "网剧", "剧集", "海报", "片名", "剧名", "clearlogo",
+    "剧照", "影评", "主演", "导演", "上映", "票房", "番剧", "动漫",
+    "动画", "综艺", "纪录片", "season", "movie", "tv series", "film", "anime",
   ]
 
   private let memoryLRU = MarcoStrongLRUCache<String, MarcoClearLogoEntry>(capacity: 160)
@@ -1901,6 +1991,35 @@ final class MarcoClearLogoCache {
       }
     }
     return String(scalars)
+  }
+
+  /// Never run fuzzy Bing web image search on ultra-short/ambiguous titles (e.g. "DB", "Up", "AI", single CJK char)
+  /// which reliably return Wikipedia globes, company trademarks, or unrelated icons instead of movie ClearLogos.
+  nonisolated static func isBingEligibleTitle(_ rawTitle: String) -> Bool {
+    let norm = normalizeMatchKey(rawTitle)
+    guard !norm.isEmpty else { return false }
+    let cjkCount = norm.unicodeScalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FFF }.count
+    if cjkCount >= 2 {
+      return true
+    }
+    if cjkCount == 1 {
+      return norm.count >= 4
+    }
+    // Pure ASCII / Latin / numeric titles need at least 4 characters and not purely digits.
+    let hasLetter = norm.unicodeScalars.contains { CharacterSet.letters.contains($0) }
+    return hasLetter && norm.count >= 4
+  }
+
+  private nonisolated static func isBlockedBingUrl(_ rawUrl: String) -> Bool {
+    let lower = rawUrl.lowercased()
+    guard !lower.isEmpty else { return false }
+    let host = URLComponents(string: rawUrl)?.host?.lowercased() ?? ""
+    for blocked in bingBlockedHostFragments {
+      if host == blocked || host.hasSuffix(".\(blocked)") || lower.contains(blocked) {
+        return true
+      }
+    }
+    return false
   }
 
   private nonisolated static func diskCacheFileURL(for normalizedKey: String) -> URL? {
@@ -2176,7 +2295,9 @@ final class MarcoClearLogoCache {
     let minTrimmedWidth = strict ? 120 : 80
     guard trimmedWidth >= minTrimmedWidth, trimmedHeight >= 16 else { return nil }
 
-    let aspectRange: ClosedRange<Double> = strict ? 1.2...8.5 : 1.0...10.0
+    // Strict mode (Bing web fallback) enforces a true wide horizontal wordmark (>= 1.45:1)
+    // to reject 1:1 circular/square website emblems (e.g. Wikipedia globe, app icons, channel badges).
+    let aspectRange: ClosedRange<Double> = strict ? 1.45...8.5 : 1.0...10.0
     guard aspectRange.contains(trimmedAspect) else { return nil }
 
     let cropX = max(0, minX - 2)
@@ -2210,7 +2331,7 @@ final class MarcoClearLogoCache {
     return MarcoTrimmedClearLogoResult(payload: payload, pngData: outData as Data)
   }
 
-  // MARK: - Bing China Domestic CDN `turl` + `murl` Parser (Exact iPhone 905c950 + c8be274 Parity)
+  // MARK: - Bing China Domestic CDN `turl` + `murl` Parser (Strict Wordmark + Anti-False-Positive Guard)
 
   private nonisolated static func isBingDomesticCdnHost(_ host: String) -> Bool {
     let lower = host.lowercased()
@@ -2266,17 +2387,34 @@ final class MarcoClearLogoCache {
     return comps.url?.absoluteString ?? trimmed
   }
 
+  private nonisolated static func matchesTitleStrictlyInText(
+    targetTitle: String,
+    cardText: String
+  ) -> Bool {
+    let normTarget = normalizeMatchKey(targetTitle)
+    guard !normTarget.isEmpty else { return false }
+    let hasCjk = normTarget.unicodeScalars.contains { $0.value >= 0x4E00 && $0.value <= 0x9FFF }
+    if hasCjk {
+      let normCard = normalizeMatchKey(cardText)
+      return !normCard.isEmpty && normCard.contains(normTarget)
+    }
+    // Latin/ASCII titles must match on whole-word boundaries (never match "db" inside "imdb"/"tmdb").
+    let escaped = NSRegularExpression.escapedPattern(for: targetTitle.trimmingCharacters(in: .whitespacesAndNewlines))
+    let pattern = "(?i)(?:^|[^a-z0-9])\(escaped)(?:$|[^a-z0-9])"
+    guard let re = try? NSRegularExpression(pattern: pattern, options: []) else {
+      return false
+    }
+    return re.firstMatch(in: cardText, range: NSRange(cardText.startIndex..., in: cardText)) != nil
+  }
+
   private nonisolated static func parseBingTransparentLogoCandidates(
     html: String,
-    targetTitle: String
+    targetTitle: String,
+    year: String = ""
   ) -> [String] {
-    guard !html.isEmpty else { return [] }
+    guard !html.isEmpty, isBingEligibleTitle(targetTitle) else { return [] }
     guard let mAttrRe = try? NSRegularExpression(pattern: #"\bm="([^"]+)""#, options: []) else {
       return []
-    }
-    let normTarget = normalizeMatchKey(targetTitle)
-    let targetCjkChars: [String] = normTarget.unicodeScalars.compactMap { sc in
-      (sc.value >= 0x4E00 && sc.value <= 0x9FFF) ? String(sc) : nil
     }
 
     var turlCandidates: [(url: String, priority: Int, index: Int)] = []
@@ -2306,29 +2444,19 @@ final class MarcoClearLogoCache {
       let hasValidTurl = turlLower.hasPrefix("http://") || turlLower.hasPrefix("https://")
       guard hasValidMurl || hasValidTurl else { continue }
 
+      if isBlockedBingUrl(murl) || isBlockedBingUrl(cardPurl) { continue }
+
       let metaLower = "\(cardTitle) \(cardDesc) \(cardPurl) \(murl) \(turl)".lowercased()
       if bingSpamTokens.contains(where: { metaLower.contains($0) }) { continue }
 
-      var relevanceBonus = 0
-      if !normTarget.isEmpty {
-        let normMeta = normalizeMatchKey("\(cardTitle) \(cardDesc) \(cardPurl) \(murl)")
-        let exactMatch = !normMeta.isEmpty && normMeta.contains(normTarget)
-        let cjkOverlapOk: Bool = {
-          guard targetCjkChars.count >= 2 else { return false }
-          let hits = targetCjkChars.filter { normMeta.contains($0) }.count
-          let needed = max(2, Int(ceil(Double(targetCjkChars.count) * 0.72)))
-          return hits >= needed
-        }()
-        let hasCue = bingEntertainmentCues.contains(where: { metaLower.contains($0) })
-        guard exactMatch || (cjkOverlapOk && hasCue) else { continue }
-        if exactMatch && hasCue {
-          relevanceBonus = 4
-        } else if exactMatch {
-          relevanceBonus = 2
-        } else {
-          relevanceBonus = 1
-        }
-      }
+      // Strictly require exact/word-boundary title match inside human-readable card title/desc
+      // (NEVER matching inside opaque URL hex strings) AND a real film/TV cue or release year.
+      let cardText = "\(cardTitle) \(cardDesc)"
+      guard matchesTitleStrictlyInText(targetTitle: targetTitle, cardText: cardText) else { continue }
+      let hasCue = bingEntertainmentCues.contains(where: { metaLower.contains($0) })
+      let hasYearCue = !year.isEmpty && cardText.contains(year)
+      guard hasCue || hasYearCue else { continue }
+      let relevanceBonus = (hasCue && hasYearCue) ? 5 : (hasCue ? 3 : 2)
 
       let murlPathLower = hasValidMurl ? (URLComponents(string: murl)?.path ?? murlLower).lowercased() : ""
       let isPng = murlPathLower.hasSuffix(".png")
@@ -2378,7 +2506,7 @@ final class MarcoClearLogoCache {
     return interleaved
   }
 
-  // MARK: - Parallel Channel Fetchers (Bing Domestic CDN / Bilibili PGC / Bangumi / TMDB w500)
+  // MARK: - Parallel Channel Fetchers (Official TMDB / Bilibili / Bangumi First, Strict Bing Fallback)
 
   private nonisolated static func fetchAndValidateCandidate(
     rawUrl: String,
@@ -2419,13 +2547,9 @@ final class MarcoClearLogoCache {
     cleanedTitle: String,
     year: String
   ) async -> MarcoTrimmedClearLogoResult? {
-    guard !Task.isCancelled else { return nil }
-    let query: String
-    if cleanedTitle.count <= 3 && !year.isEmpty {
-      query = "\"\(cleanedTitle)\" \(year) 透明 png logo -教育 -培训 -公司"
-    } else {
-      query = "\"\(cleanedTitle)\" 透明 png logo -教育 -培训 -公司"
-    }
+    guard !Task.isCancelled, isBingEligibleTitle(cleanedTitle) else { return nil }
+    let yearToken = year.isEmpty ? "" : "\(year) "
+    let query = "\"\(cleanedTitle)\" \(yearToken)电影 电视剧 透明 clearlogo png -wikipedia -维基百科 -教育 -培训 -公司"
     var comps = URLComponents(string: "https://cn.bing.com/images/async")
     comps?.queryItems = [
       URLQueryItem(name: "q", value: query),
@@ -2448,7 +2572,10 @@ final class MarcoClearLogoCache {
       return nil
     }
     let html = String(decoding: data, as: UTF8.self)
-    let candidates = Array(parseBingTransparentLogoCandidates(html: html, targetTitle: cleanedTitle).prefix(maxBingCandidatesToProbe))
+    let candidates = Array(
+      parseBingTransparentLogoCandidates(html: html, targetTitle: cleanedTitle, year: year)
+        .prefix(maxBingCandidatesToProbe)
+    )
     guard !candidates.isEmpty, !Task.isCancelled else { return nil }
 
     return await withTaskGroup(of: MarcoTrimmedClearLogoResult?.self) { group in
@@ -2489,6 +2616,19 @@ final class MarcoClearLogoCache {
     return out
   }
 
+  private nonisolated static func isStrictCatalogTitleMatch(targetNorm: String, candidateNorm: String) -> Bool {
+    guard !targetNorm.isEmpty, !candidateNorm.isEmpty else { return false }
+    if candidateNorm == targetNorm { return true }
+    if targetNorm.count <= 3 { return false }
+    if candidateNorm.hasPrefix(targetNorm) && (candidateNorm.count - targetNorm.count) <= 6 {
+      return true
+    }
+    if targetNorm.hasPrefix(candidateNorm) && (targetNorm.count - candidateNorm.count) <= 6 {
+      return true
+    }
+    return false
+  }
+
   private nonisolated static func resolveFromBilibiliAndBangumi(
     cleanedTitle: String
   ) async -> MarcoTrimmedClearLogoResult? {
@@ -2522,8 +2662,7 @@ final class MarcoClearLogoCache {
           let rawT = ((item["title"] as? String) ?? "")
             .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
           let candNorm = normalizeMatchKey(rawT)
-          guard !candNorm.isEmpty,
-                candNorm == targetNorm || candNorm.contains(targetNorm) || targetNorm.contains(candNorm) else {
+          guard isStrictCatalogTitleMatch(targetNorm: targetNorm, candidateNorm: candNorm) else {
             continue
           }
           candidateUrls.append(contentsOf: extractExplicitLogoUrls(from: item))
@@ -2568,9 +2707,10 @@ final class MarcoClearLogoCache {
         for item in list.prefix(4) {
           let nameCn = (item["name_cn"] as? String) ?? ""
           let name = (item["name"] as? String) ?? ""
-          let candNorm = normalizeMatchKey(nameCn.isEmpty ? name : nameCn)
-          guard !candNorm.isEmpty,
-                candNorm == targetNorm || candNorm.contains(targetNorm) || targetNorm.contains(candNorm) else {
+          let candNormCn = normalizeMatchKey(nameCn)
+          let candNormRaw = normalizeMatchKey(name)
+          guard isStrictCatalogTitleMatch(targetNorm: targetNorm, candidateNorm: candNormCn)
+                || isStrictCatalogTitleMatch(targetNorm: targetNorm, candidateNorm: candNormRaw) else {
             continue
           }
           candidateUrls.append(contentsOf: extractExplicitLogoUrls(from: item))
@@ -2596,8 +2736,8 @@ final class MarcoClearLogoCache {
           await fetchAndValidateCandidate(
             rawUrl: url,
             headers: headers,
-            tier: 4,
-            strict: true,
+            tier: 2,
+            strict: false,
             timeout: 2.2
           )
         }
@@ -2723,21 +2863,44 @@ final class MarcoClearLogoCache {
           let results = searchJson["results"] as? [[String: Any]] else {
       return nil
     }
+    let targetNorm = normalizeMatchKey(cleanedTitle)
+    let targetYearInt = Int(year)
     var matchedType = ""
     var matchedId = 0
-    for item in results.prefix(6) {
+    var bestScore = -1
+    for item in results.prefix(10) {
       let mediaType = ((item["media_type"] as? String) ?? "").lowercased()
       guard mediaType == "movie" || mediaType == "tv",
             let idVal = (item["id"] as? NSNumber)?.intValue, idVal > 0 else {
         continue
       }
+      let titleCand = (item["title"] as? String) ?? (item["name"] as? String) ?? ""
+      let origCand = (item["original_title"] as? String) ?? (item["original_name"] as? String) ?? ""
+      let titleNorm = normalizeMatchKey(cleanSeriesTitle(titleCand))
+      let origNorm = normalizeMatchKey(cleanSeriesTitle(origCand))
+
+      let isExactTitle = (!targetNorm.isEmpty && (titleNorm == targetNorm || origNorm == targetNorm))
+      let isCloseTitle = isStrictCatalogTitleMatch(targetNorm: targetNorm, candidateNorm: titleNorm)
+        || isStrictCatalogTitleMatch(targetNorm: targetNorm, candidateNorm: origNorm)
+      // Never blindly accept an unrelated results[0] whose title does not match.
+      guard isExactTitle || isCloseTitle else { continue }
+
       let dateStr = (item["release_date"] as? String) ?? (item["first_air_date"] as? String) ?? ""
-      if !year.isEmpty && dateStr.hasPrefix(year) {
-        matchedType = mediaType
-        matchedId = idVal
-        break
+      let candYearStr = extractFourDigitYear(dateStr)
+      var score = isExactTitle ? 100 : 60
+      if let ty = targetYearInt, let cy = Int(candYearStr) {
+        let diff = abs(ty - cy)
+        if diff == 0 {
+          score += 40
+        } else if diff == 1 {
+          score += 20
+        } else if diff >= 3 {
+          // Reject a completely different-era work sharing the same title.
+          continue
+        }
       }
-      if matchedId == 0 {
+      if score > bestScore {
+        bestScore = score
         matchedType = mediaType
         matchedId = idVal
       }
@@ -2774,7 +2937,7 @@ final class MarcoClearLogoCache {
       if let valid = await fetchAndValidateCandidate(
         rawUrl: imgUrl,
         headers: [:],
-        tier: 2,
+        tier: 1,
         strict: false,
         timeout: isDirectImg ? tmdbDirectTimeout : tmdbMirrorTimeout
       ) {
@@ -2804,7 +2967,7 @@ final class MarcoClearLogoCache {
       return decoded
     }
 
-    // 2. Native APFS persistent disk cache (`Caches/marco_macos_clearlogos_v2/`)
+    // 2. Native APFS persistent disk cache (`Caches/marco_macos_clearlogos_v3/`)
     let diskKey = "\(cleanedTitle.lowercased())|\(year)"
     if !isPrivate, !cleanedTitle.isEmpty {
       for candidateKey in [diskKey, "\(cleanedTitle.lowercased())|"] {
@@ -2835,27 +2998,78 @@ final class MarcoClearLogoCache {
 
     guard !isPrivate, !cleanedTitle.isEmpty, !Task.isCancelled else { return nil }
 
-    // 4. Full-parallel race: Bing China Domestic CDN (`turl` + `murl`) || Bilibili PGC + Bangumi || TMDB w500
+    // 4. Tiered parallel resolution:
+    //    Launch Official (TMDB / Bilibili+Bangumi) and Strict Bing concurrently,
+    //    but NEVER let an unverified Bing result override an in-flight Official source!
+    let tmdbEnabled = tmdbConfig.enabled && !tmdbConfig.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let bingAllowed = isBingEligibleTitle(cleanedTitle)
+
+    enum ChannelOutcome: Sendable {
+      case tmdb(MarcoTrimmedClearLogoResult?)
+      case catalog(MarcoTrimmedClearLogoResult?)
+      case bing(MarcoTrimmedClearLogoResult?)
+    }
+
     let winner: MarcoTrimmedClearLogoResult? =
-      await withTaskGroup(of: MarcoTrimmedClearLogoResult?.self) { group in
-        group.addTask {
-          await resolveFromBing(cleanedTitle: cleanedTitle, year: year)
-        }
-        group.addTask {
-          await resolveFromBilibiliAndBangumi(cleanedTitle: cleanedTitle)
-        }
-        if tmdbConfig.enabled && !tmdbConfig.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      await withTaskGroup(of: ChannelOutcome.self) { group in
+        var tmdbDone = !tmdbEnabled
+        var catalogDone = false
+        var catalogHit: MarcoTrimmedClearLogoResult? = nil
+        var bingHit: MarcoTrimmedClearLogoResult? = nil
+
+        if tmdbEnabled {
           group.addTask {
-            await resolveFromTmdb(cleanedTitle: cleanedTitle, year: year, tmdbConfig: tmdbConfig)
+            .tmdb(await resolveFromTmdb(cleanedTitle: cleanedTitle, year: year, tmdbConfig: tmdbConfig))
           }
         }
-        while let hit = await group.next() {
-          if let valid = hit {
-            group.cancelAll()
-            return valid
+        group.addTask {
+          .catalog(await resolveFromBilibiliAndBangumi(cleanedTitle: cleanedTitle))
+        }
+        if bingAllowed {
+          group.addTask {
+            .bing(await resolveFromBing(cleanedTitle: cleanedTitle, year: year))
           }
         }
-        return nil
+
+        while let outcome = await group.next() {
+          switch outcome {
+          case .tmdb(let hit):
+            tmdbDone = true
+            if let valid = hit {
+              group.cancelAll()
+              return valid
+            }
+            if let officialCatalog = catalogHit {
+              group.cancelAll()
+              return officialCatalog
+            }
+            if catalogDone, let fallbackBing = bingHit {
+              group.cancelAll()
+              return fallbackBing
+            }
+          case .catalog(let hit):
+            catalogDone = true
+            if let valid = hit {
+              catalogHit = valid
+              if tmdbDone {
+                group.cancelAll()
+                return valid
+              }
+            } else if tmdbDone, let fallbackBing = bingHit {
+              group.cancelAll()
+              return fallbackBing
+            }
+          case .bing(let hit):
+            if let valid = hit {
+              bingHit = valid
+              if tmdbDone && catalogDone {
+                group.cancelAll()
+                return valid
+              }
+            }
+          }
+        }
+        return catalogHit ?? bingHit
       }
 
     guard let resolved = winner else { return nil }
@@ -3951,8 +4165,8 @@ final class MarcoAppStore: ObservableObject {
   // Bootstrap & Meta
   @Published var isBootstrapped = false
   @Published var isLoadingBootstrap = false
-  @Published var appVersion = "0.7.0"
-  @Published var buildNumber = "76"
+  @Published var appVersion = "0.7.1"
+  @Published var buildNumber = "77"
   @Published var officialNoticeAckVersion = ""
   @Published var showOfficialNoticeSheet = false
 
@@ -5716,12 +5930,20 @@ final class MarcoAppStore: ObservableObject {
     )
   }
 
-  func fetchAnime4kShaderPaths(preset: MarcoAnime4kPreset) async -> [String] {
+  func fetchAnime4kShaderPaths(
+    preset: MarcoAnime4kPreset,
+    persist: Bool = false
+  ) async -> [String] {
     let res: MarcoBridgeAnime4kShadersRes? = try? await bridge.call(
       "getAnime4kShaders",
-      params: ["preset": preset.rawValue]
+      params: [
+        "preset": preset.rawValue,
+        "persist": persist || preset == .off,
+      ]
     )
-    settings.anime4kPreset = preset.rawValue
+    if persist || preset == .off {
+      settings.anime4kPreset = preset.rawValue
+    }
     return res?.shaderPaths ?? []
   }
 

@@ -35,6 +35,18 @@ private final class MarcoPlayerSurfaceContainerView: NSView {
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+  override func layout() {
+    super.layout()
+    for child in subviews {
+      if child.frame != bounds {
+        child.frame = bounds
+      }
+      if let mpvView = child as? MarcoMpvVideoNSView {
+        mpvView.syncRenderableAndWake()
+      }
+    }
+  }
+
   override func updateTrackingAreas() {
     super.updateTrackingAreas()
     if let existing = trackingArea {
@@ -167,8 +179,10 @@ private struct MarcoMpvSurfaceRepresentable: NSViewRepresentable {
       hostView.frame = container.bounds
       hostView.autoresizingMask = [.width, .height]
       container.addSubview(hostView)
+      hostView.syncRenderableAndWake()
     } else if hostView.frame != container.bounds {
       hostView.frame = container.bounds
+      hostView.syncRenderableAndWake()
     }
   }
 }
@@ -1559,27 +1573,34 @@ struct MarcoNativePlayerView: View {
           .ignoresSafeArea()
         }
 
-        // 3. Soft Readability Gradient Scrims when HUD visible
-        if controller.hudVisible {
-          hudGradientScrims
-            .transition(.opacity)
+        // 3–7. Animated HUD / Status / Drawer Overlays (isolated from videoSurfaceLayer CAOpenGLLayer!)
+        ZStack {
+          // 3. Soft Readability Gradient Scrims when HUD visible
+          if controller.hudVisible {
+            hudGradientScrims
+              .transition(.opacity)
+          }
+
+          // 4. Top-Right Always-On Clock (visible even when HUD hides!)
+          if store.settings.playerAlwaysShowClock {
+            alwaysOnClockOverlay
+          }
+
+          // 5. Center Loading / Buffering / Error & Transient Action Feedback Pill
+          centerStatusAndFeedbackOverlay
+
+          // 6. Top Floating Bar & Bottom Floating HUD Capsule + Skip Intro/Outro Pill
+          floatingHudBarsOverlay
+
+          // 7. Right Slide-Over Episodes / Live Channels Drawer
+          if controller.isEpisodesDrawerOpen {
+            episodesDrawerOverlay
+          }
         }
-
-        // 4. Top-Right Always-On Clock (visible even when HUD hides!)
-        if store.settings.playerAlwaysShowClock {
-          alwaysOnClockOverlay
-        }
-
-        // 5. Center Loading / Buffering / Error & Transient Action Feedback Pill
-        centerStatusAndFeedbackOverlay
-
-        // 6. Top Floating Bar & Bottom Floating HUD Capsule + Skip Intro/Outro Pill
-        floatingHudBarsOverlay
-
-        // 7. Right Slide-Over Episodes / Live Channels Drawer
-        if controller.isEpisodesDrawerOpen {
-          episodesDrawerOverlay
-        }
+        .animation(.easeInOut(duration: 0.2), value: controller.hudVisible)
+        .animation(.easeInOut(duration: 0.22), value: controller.isEpisodesDrawerOpen)
+        .animation(.easeInOut(duration: 0.18), value: controller.skipCountdownLabel != nil)
+        .animation(.easeInOut(duration: 0.16), value: controller.statusHint)
       }
       .frame(width: proxy.size.width, height: proxy.size.height)
       .onAppear {
@@ -1690,10 +1711,6 @@ struct MarcoNativePlayerView: View {
 
   private func withLifecycleAndHudModifiers<Content: View>(_ content: Content) -> some View {
     content
-      .animation(.easeInOut(duration: 0.2), value: controller.hudVisible)
-      .animation(.easeInOut(duration: 0.22), value: controller.isEpisodesDrawerOpen)
-      .animation(.easeInOut(duration: 0.18), value: controller.skipCountdownLabel != nil)
-      .animation(.easeInOut(duration: 0.16), value: controller.statusHint)
       .onAppear {
         setupControllerAndMonitors()
       }
@@ -3572,8 +3589,17 @@ struct MarcoNativePlayerView: View {
   }
 
   private func applyAnime4kSelection(_ preset: MarcoAnime4kPreset) {
+    if preset == .off {
+      store.settings.anime4kPreset = MarcoAnime4kPreset.off.rawValue
+      controller.applyAnime4k(preset: .off, shaderPaths: [])
+      Task {
+        await store.updateSettings(["anime4kPreset": MarcoAnime4kPreset.off.rawValue])
+      }
+      return
+    }
     Task {
-      let shaders = (preset == .off) ? [] : await store.fetchAnime4kShaderPaths(preset: preset)
+      let shaders = await store.fetchAnime4kShaderPaths(preset: preset, persist: false)
+      guard !Task.isCancelled, !didTeardown else { return }
       controller.applyAnime4k(preset: preset, shaderPaths: shaders)
     }
   }

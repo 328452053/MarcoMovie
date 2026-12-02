@@ -545,12 +545,16 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         self.assertIn("struct MarcoSafeRadialGradient: View", shell_swift)
         self.assertIn("exactInitialImg != nil ? idKey : \"\"", shell_swift)
         bridge_swift = all_swift["MarcoCoreBridge.swift"]
-        self.assertIn("case landscape = 1280", bridge_swift)
-        self.assertIn("case hero = 2560", bridge_swift)
+        self.assertIn("case card = 800", bridge_swift)
+        self.assertIn("case landscape = 1920", bridge_swift)
+        self.assertIn("case hero = 3840", bridge_swift)
         self.assertIn("var minLandscapeWidth: Int", bridge_swift)
         self.assertIn("static func upgradeImageUrlToHd(", bridge_swift)
+        self.assertIn("/view/photo/raw/", bridge_swift)
         self.assertIn("/view/photo/sqxs/", bridge_swift)
-        self.assertIn("backdrop_hd2|", bridge_swift)
+        self.assertIn("/t/p/original/", bridge_swift)
+        self.assertIn("CGImageSourceCreateImageAtIndex", bridge_swift)
+        self.assertIn("backdrop_hd3|", bridge_swift)
         video_card_section = shell_swift.split("struct MarcoVideoCardView: View", 1)[1].split(
             "struct MarcoEmptyStateCard: View", 1
         )[0]
@@ -647,6 +651,12 @@ class PrepareMacosRunnerTests(unittest.TestCase):
 
         for required in (
             "final class MarcoClearLogoCache",
+            "marco_macos_clearlogos_v3",
+            "isBingEligibleTitle",
+            "bingBlockedHostFragments",
+            "matchesTitleStrictlyInText",
+            "isStrictCatalogTitleMatch",
+            "enum ChannelOutcome: Sendable",
             "upgradeBingTurlForHighRes",
             "parseBingTransparentLogoCandidates",
             "validateTrimAndEncodePng",
@@ -773,9 +783,25 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         )
 
         # Native libmpv OpenGL FBO + CVDisplayLink + VideoToolbox + BT.2390 HDR + Zero-Redraw Timeline State + Frameless Top HUD
-        self.assertIn("CAOpenGLLayer", all_swift["MarcoLibmpvBridge.swift"])
-        self.assertIn("CVDisplayLink", all_swift["MarcoLibmpvBridge.swift"])
-        self.assertIn("mpv_render_context_create", all_swift["MarcoLibmpvBridge.swift"])
+        bridge_swift = all_swift["MarcoLibmpvBridge.swift"]
+        for required in (
+            "CAOpenGLLayer",
+            "CVDisplayLink",
+            "mpv_render_context_create",
+            "frameRequestWatchdogSeconds",
+            "isLayerRenderable",
+            "displayIfNeeded()",
+            "recoverDisplayLinkAndRedraw",
+            "syncRenderableAndWake",
+            "notifyPlaybackActivity",
+            ".onSetNeedsDisplay",
+        ):
+            self.assertIn(required, bridge_swift)
+        self.assertNotIn(
+            "layerContentsRedrawPolicy = .duringViewResize",
+            bridge_swift,
+            "MarcoMpvVideoNSView must use .onSetNeedsDisplay so AppKit never drops non-resize video frames",
+        )
         engine_swift = all_swift["MarcoNativePlayerEngine.swift"]
         for required in (
             "videotoolbox",
@@ -785,13 +811,28 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             "demuxer-max-bytes",
             "demuxer-readahead-secs",
             "network-timeout",
+            'name: "glsl-shaders", value: ""',
+            'name: "hdr-compute-peak", value: "no"',
+            "MPV_EVENT_SEEK",
+            "renderLayer?.notifyPlaybackActivity()",
         ):
             self.assertIn(required, engine_swift)
         player_view_swift = all_swift["MarcoNativePlayerView.swift"]
         self.assertIn("AVPlayerView", player_view_swift)
         self.assertIn("timelineState", player_view_swift)
         self.assertIn("MarcoWindowTopInsetObserver", player_view_swift)
+        self.assertIn("hostView.syncRenderableAndWake()", player_view_swift)
+        self.assertIn("fetchAnime4kShaderPaths(preset: preset, persist: false)", player_view_swift)
+        self.assertIn('updateSettings(["anime4kPreset": MarcoAnime4kPreset.off.rawValue])', player_view_swift)
         self.assertNotIn(".onChange(of: controller.position)", player_view_swift)
+        lifecycle_section = player_view_swift.split(
+            "private func withLifecycleAndHudModifiers<Content: View>", 1
+        )[1].split("private func withPlaybackClockModifiers", 1)[0]
+        self.assertNotIn(
+            ".animation(",
+            lifecycle_section,
+            "HUD animations must be isolated to overlay layers and never wrap videoSurfaceLayer (CAOpenGLLayer)",
+        )
         top_hud_section = player_view_swift.split("private var topFloatingHudBar: some View", 1)[1].split(
             "private func topHudCircleBackground", 1
         )[0]

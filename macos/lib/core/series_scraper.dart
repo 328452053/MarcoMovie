@@ -2991,7 +2991,9 @@ class SeriesScraper {
           for (final p in photos.whereType<Map>()) {
             final img = p['image'];
             if (img is! Map) continue;
-            final large = img['raw'] ?? img['large'] ?? img['normal'];
+            // Always prefer Douban `large` (`/view/photo/l/public/`) because `raw`
+            // (`/view/photo/raw/public/`) returns HTTP 403 without a logged-in cookie.
+            final large = img['large'] ?? img['normal'];
             if (large is! Map) continue;
             final w = (large['width'] as num?)?.toInt() ?? 0;
             final h = (large['height'] as num?)?.toInt() ?? 0;
@@ -3019,8 +3021,8 @@ class SeriesScraper {
 
   /// Normalizes a Douban still image URL to HTTPS on whitelisted `doubanio.com`
   /// hosts (rewriting `img9.doubanio.com` -> `img3.doubanio.com`, thumbnail size
-  /// paths `/sqxs/`, `/s/`, `/m/`, `/small/`, `/medium/` -> `/l/`, and `.webp` ->
-  /// `.jpg`) while preserving full-resolution horizontal still paths.
+  /// paths `/sqxs/`, `/s/`, `/m/`, `/small/`, `/medium/` and login-gated `/raw/`
+  /// -> `/l/`, and `.webp` -> `.jpg`) while preserving full-resolution stills.
   static String normalizeDoubanStillUrl(String raw) {
     var u = raw.trim();
     if (u.isEmpty) return '';
@@ -3031,6 +3033,7 @@ class SeriesScraper {
     if (u.contains('doubanio.com')) {
       u = u
           .replaceFirst('img9.doubanio.com', 'img3.doubanio.com')
+          .replaceFirst('/view/photo/raw/', '/view/photo/l/')
           .replaceFirst('/view/photo/sqxs/', '/view/photo/l/')
           .replaceFirst('/view/photo/small/', '/view/photo/l/')
           .replaceFirst('/view/photo/medium/', '/view/photo/l/')
@@ -3334,13 +3337,13 @@ class SeriesScraper {
       for (final p in photos.whereType<Map>()) {
         final img = p['image'];
         if (img is! Map) continue;
-        final rawImg = img['raw'];
+        // Prefer Douban `large` (`/view/photo/l/public/`, up to 1619x1080) over
+        // `raw` (`/view/photo/raw/public/`) which returns HTTP 403 without login.
         final large = img['large'];
         final normal = img['normal'];
-        final isLarge = rawImg is Map || large is Map;
-        final targetPhoto = rawImg is Map
-            ? rawImg
-            : (large is Map ? large : (normal is Map ? normal : null));
+        final isLarge = large is Map;
+        final targetPhoto =
+            large is Map ? large : (normal is Map ? normal : null);
         if (targetPhoto == null) continue;
 
         final w = (targetPhoto['width'] as num?)?.toInt() ?? 0;

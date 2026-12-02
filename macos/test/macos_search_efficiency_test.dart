@@ -67,7 +67,7 @@ void main() {
         srv.listen((req) async {
           active++;
           if (active > peakActive) peakActive = active;
-          await Future<void>.delayed(const Duration(milliseconds: 90));
+          await Future<void>.delayed(const Duration(milliseconds: 160));
           final siteId = req.uri.pathSegments.isNotEmpty
               ? req.uri.pathSegments.last
               : 's';
@@ -103,12 +103,13 @@ void main() {
       sw.stop();
 
       expect(results.length, 18);
-      // 18 * 90ms sequentially would be 1620ms; parallel concurrency 18 completes in ~100-350ms.
+      // 18 * 160ms sequentially would be 2880ms; parallel concurrency 18 completes in ~170-500ms
+      // (and stays <1600ms even under heavy CI runner scheduling jitter).
       expect(peakActive, greaterThan(12), reason: 'Concurrency clamp must allow >12 parallel sites');
       expect(
         sw.elapsedMilliseconds,
-        lessThan(900),
-        reason: '18 parallel sites took ${sw.elapsedMilliseconds}ms (expected << 1620ms sequential)',
+        lessThan(1600),
+        reason: '18 parallel sites took ${sw.elapsedMilliseconds}ms (expected << 2880ms sequential)',
       );
     });
 
