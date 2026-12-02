@@ -74,7 +74,7 @@ jobs:
       - name: Audit final .app and .ipa bundle contents
         run: |
           python3 - <<'PY'
-          import hashlib, json, plistlib, zipfile
+          import filecmp, hashlib, json, plistlib, zipfile
           from pathlib import Path
 
           meta = json.loads(Path("flutter/edition-versions.json").read_text(encoding="utf-8"))["appletv"]
@@ -109,7 +109,12 @@ jobs:
                   assert f"Payload/MarcoMovieTV.app/js-host/{f}" in names, f"Missing {f} in .ipa"
               assert "Payload/MarcoMovieTV.app/catpaw/drpy-assets.json" in names
 
+          public_ipa = ipa_path.with_name(f"MarcoMovie-{ver}-tvos-appletv-unsigned.ipa")
+          assert filecmp.cmp(ipa_path, public_ipa, shallow=False), "Apple TV IPA files differ"
           digest = hashlib.sha256(ipa_path.read_bytes()).hexdigest()
+          for package in (ipa_path, public_ipa):
+              checksum = package.with_suffix(".ipa.sha256").read_text(encoding="ascii")
+              assert checksum == f"{digest}  {package.name}\n", f"Incorrect SHA-256 sidecar: {package.name}"
           print(f"AUDIT OK: {ipa_path.name} version={ver}({build}) bundleId={ipa_plist['CFBundleIdentifier']} deviceFamily={ipa_plist['UIDeviceFamily']} minOS={ipa_plist['MinimumOSVersion']} jsHostCount={len(app_jshost)} sha256={digest}")
           PY
       - uses: actions/upload-artifact@v4
