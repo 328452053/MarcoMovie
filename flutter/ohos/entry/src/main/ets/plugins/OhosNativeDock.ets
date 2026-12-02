@@ -28,15 +28,19 @@ export function dockResponseRegion(width: number, height: number): Rectangle[] {
 @Component
 export struct OhosNativeDock {
   @Prop @Watch('dockChanged') model: OhosNativeDockState = new OhosNativeDockState();
-  onAction: (index: number, kind: string) => void = (_index: number, _kind: string): void => {};
+  onAction: (index: number, kind: string, owner: OhosNativeDockState) => void =
+    (_index: number, _kind: string, _owner: OhosNativeDockState): void => {};
   @State private materialVersion: number = 0;
   private material?: uiMaterial.ImmersiveMaterial;
   private materialDark?: boolean;
   private materialRequest: number = 0;
   private controller: TabsController = new TabsController();
+  private tabsMounted: boolean = false;
+  private touchSession: number = -1;
   private touchRevision: number = -1;
   private touchSerial: number = 0;
   private held: boolean = false;
+  private delivered: number = -1;
   private selected: number = -1;
   private active: boolean = false;
 
@@ -62,7 +66,7 @@ export struct OhosNativeDock {
     this.updateMaterial();
     if (this.selected !== this.model.selected) {
       this.selected = this.model.selected;
-      if (this.floating()) this.controller.changeIndex(this.selected);
+      if (this.tabsMounted && this.floating()) this.controller.changeIndex(this.selected);
     }
   }
 
@@ -106,8 +110,10 @@ export struct OhosNativeDock {
   private touch(event: TouchEvent): void {
     if (event.type === TouchType.Down) {
       this.touchSerial++;
+      this.touchSession = this.model.session;
       this.touchRevision = this.model.revision;
       this.held = false;
+      this.delivered = -1;
     } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
       // Keep this pointer's held flag through the native click dispatcher.
       // Accessibility and keyboard activation afterwards have no touch prefix.
@@ -116,15 +122,28 @@ export struct OhosNativeDock {
         if (!this.active || serial !== this.touchSerial) return;
         this.touchRevision = -1;
         this.held = false;
+        this.delivered = -1;
       }, 0);
     }
   }
 
   private emit(index: number, kind: string): void {
     if (!this.active || this.held ||
-      (this.touchRevision !== -1 && this.touchRevision !== this.model.revision)) return;
-    if (kind === 'longPress') this.held = true;
-    this.onAction(index, kind);
+      (this.touchRevision !== -1 &&
+        (this.touchSession !== this.model.session || this.touchRevision !== this.model.revision))) return;
+    if (this.delivered === index) return;
+    this.delivered = index;
+    this.held = kind === 'longPress' && this.touchRevision !== -1;
+    if (this.touchRevision === -1) {
+      // A keyboard or accessibility command has no matching pointer release.
+      const serial: number = this.touchSerial;
+      setTimeout((): void => {
+        if (this.active && serial === this.touchSerial) this.delivered = -1;
+      }, 0);
+    }
+    // V1 retains constructor callbacks when @Prop changes. Supply the actual
+    // rendered owner so the host validates this tap against its current revision.
+    this.onAction(index, kind, this.model);
   }
 
   private symbol(index: number): TabBarSymbol {
@@ -156,6 +175,8 @@ export struct OhosNativeDock {
         }, (index: number): string => index.toString())
       }
       .id('marco-native-dock-tabs')
+      .onAppear((): void => { this.tabsMounted = true; })
+      .onDisAppear((): void => { this.tabsMounted = false; })
       .width('100%').height('100%')
       .barHeight(this.model.dockHeight)
       .barMode(BarMode.Fixed)

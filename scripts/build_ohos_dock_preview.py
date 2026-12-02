@@ -26,7 +26,7 @@ def copy(source, dest):
     shutil.copy2(source, dest)
 
 
-def build(workspace, tools):
+def build(workspace, tools, component_snapshots=False, plain=False):
     marker = workspace / ".marco-arkui-preview"
     if workspace.exists() and any(workspace.iterdir()) and not marker.is_file():
         raise SystemExit(f"Choose an empty preview workspace: {workspace}")
@@ -69,6 +69,12 @@ def build(workspace, tools):
         copy(art / filename, module / "resources/rawfile" / filename)
     fixture = ROOT / "scripts/fixtures/harmony_dock_preview"
     copy(fixture / "Index.ets", module / "ets/pages/Index.ets")
+    copy(fixture / "DockSnapshot.ets", module / "ets/DockSnapshot.ets")
+    (module / "ets/PreviewMode.ets").write_text(
+        f"export const componentSnapshots: boolean = {json.dumps(component_snapshots)};\n"
+        f"export const plainBackground: boolean = {json.dumps(plain)};\n",
+        encoding="utf-8",
+    )
     copy(fixture / "EntryAbility.ets", module / "ets/entryability/EntryAbility.ets")
     for filename in COMPONENT_FILES:
         copy(PRODUCTION / MODULE / "ets/plugins" / filename, module / "ets/plugins" / filename)
@@ -101,5 +107,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, required=True, help="A separate temporary project directory")
     parser.add_argument("--tools", type=Path, required=True, help="HarmonyOS API 26 command-line-tools root or DevEco-Studio.app/Contents")
+    parser.add_argument("--component-snapshots", action="store_true",
+                        help="Emit ArkUI componentSnapshot PixelMaps as SDK-packed PNG chunks in console logs")
+    parser.add_argument("--plain", action="store_true",
+                        help="Use a solid preview background and skip the film Image components")
     args = parser.parse_args()
-    build(args.workspace.resolve(), args.tools.resolve())
+    build(args.workspace.resolve(), args.tools.resolve(), args.component_snapshots, args.plain)

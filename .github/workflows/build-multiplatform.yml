@@ -943,8 +943,16 @@ jobs:
           command -v ffmpeg || brew install ffmpeg
           tools="$(dirname "$HOS_SDK_HOME")"
           host="$RUNNER_TEMP/marco-arkui-dock"
-          python scripts/build_ohos_dock_preview.py --tools "$tools" --workspace "$host"
-          python scripts/capture_ohos_dock_preview.py --tools "$tools" --workspace "$host" --out dist/harmony-arkui-dock
+          python scripts/build_ohos_dock_preview.py --tools "$tools" --workspace "$host" --component-snapshots
+          python scripts/build_ohos_dock_preview.py --tools "$tools" --workspace "$host-plain" --plain --component-snapshots
+          python scripts/capture_ohos_dock_preview.py --tools "$tools" --workspace "$host" \
+            --plain-workspace "$host-plain" --out dist/harmony-arkui-dock
+      - name: Summarize native compositor and component results
+        if: always()
+        run: |
+          find dist/harmony-arkui-dock -name report.json -exec cat {} \;
+          find dist/harmony-arkui-dock -name native-crash-stack.txt -exec head -35 {} \;
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

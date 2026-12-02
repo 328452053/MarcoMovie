@@ -388,6 +388,14 @@ class PrepareOhosTests(unittest.TestCase):
             r"safeAreaEdges: \[SafeAreaEdge\.TOP\]\s*\}\)",
         )
 
+        # ArkUI @Prop refreshes the model while retaining constructor callbacks.
+        # The component must send the rendered owner on each event; capturing the
+        # initial builder model would reject every tap after the first selection.
+        dock_view = (ets_root / "plugins" / "OhosNativeDock.ets").read_text(encoding="utf-8")
+        self.assertIn("this.onAction(index, kind, this.model)", dock_view)
+        self.assertIn("onAction: this.activateDock", index_page)
+        self.assertIn("this.controller?.action(owner, index, kind)", index_page)
+
         # Verify no forbidden directories or unexpected URLs inside flutter/ohos
         forbidden_dirs = {"build", "dist", "private", "tools", "classes", "lib", "__pycache__"}
         for path in (FLUTTER_DIR / "ohos").rglob("*"):

@@ -89,3 +89,23 @@ test('first show remeasures a surface not yet ready when the page attached', asy
   assert.equal(await f.update(1), true);
   assert.equal(f.paints.at(-1).dockWidth, 320);
 });
+
+test('a mounted dock forwards each new rendered owner across three selections and a long press', async () => {
+  const f = await setup();
+  const seen = [];
+  // ArkUI updates @Prop model while retaining the original onAction function.
+  const onAction = (index, kind, renderedOwner) => f.controller.action(renderedOwner, index, kind);
+  for (const [revision, previousIndex, nextIndex, kind] of [
+    [1, 0, 1, 'select'], [2, 1, 2, 'select'], [3, 2, 3, 'select'], [4, 3, 0, 'longPress'],
+  ]) {
+    assert.equal(await f.update(revision, {selected: previousIndex}), true);
+    const owner = f.paints.at(-1);
+    if (seen.length) onAction(nextIndex, 'select', seen.at(-1));
+    onAction(nextIndex, kind, owner);
+    seen.push(owner);
+  }
+  assert.deepEqual(f.actions, [
+    [f.session, 1, 1, 'select'], [f.session, 2, 2, 'select'],
+    [f.session, 3, 3, 'select'], [f.session, 4, 0, 'longPress'],
+  ]);
+});

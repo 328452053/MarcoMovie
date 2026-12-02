@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Capture the SDK ArkUI Previewer's own frames and input events (macOS/Linux)."""
 import argparse
+import base64
 import asyncio
 from contextlib import suppress
 from hashlib import sha256
@@ -39,7 +40,45 @@ def previewer_path(tools):
     raise FileNotFoundError(f"No executable Previewer in {preview}")
 
 
-async def capture(workspace, tools, directory, device, width, height):
+class ComponentSnapshots:
+    """Receive PNG bytes produced by ArkUI ComponentSnapshot, never reconstructed UI."""
+    def __init__(self, directory):
+        self.directory = directory
+        self.pending = {}
+        self.selections = {}
+
+    def feed(self, line):
+        begin = re.search(r"MARCO_SNAP_BEGIN (\d+) ([0-3]) (\d+) (\d+) (\d+) (\d+)", line)
+        if begin:
+            ident, tab, width, height, length, count = map(int, begin.groups())
+            if 0 < length <= 3_000_000 and 0 < count <= 12_000:
+                self.pending[ident] = (tab, width, height, length, count, {})
+            return
+        part = re.search(r"MARCO_SNAP_PART (\d+) (\d+) ([A-Za-z0-9+/=]+)", line)
+        if part and int(part[1]) in self.pending:
+            state = self.pending[int(part[1])]
+            if int(part[2]) < state[4]:
+                state[5][int(part[2])] = part[3]
+            return
+        end = re.search(r"MARCO_SNAP_END (\d+) (\d+) (\d+)", line)
+        if not end or int(end[1]) not in self.pending:
+            return
+        tab, width, height, length, count, parts = self.pending.pop(int(end[1]))
+        if (count, length) != (int(end[2]), int(end[3])) or len(parts) != count:
+            return
+        content = base64.b64decode("".join(parts[i] for i in range(count)), validate=True)
+        if len(content) != length:
+            return
+        with Image.open(io.BytesIO(content)) as png:
+            if png.format != "PNG" or png.size != (width, height):
+                return
+            png.verify()
+        path = self.directory / f"native-component-{tab}-{end[1]}.png"
+        path.write_bytes(content)
+        self.selections[tab] = path
+
+
+async def capture(workspace, tools, directory, device, width, height, mode):
     previewer = previewer_path(tools)
     directory.mkdir(parents=True, exist_ok=False)
     frame_dir = directory / "frames"
@@ -50,6 +89,7 @@ async def capture(workspace, tools, directory, device, width, height):
     native_actions = []
     materials = []
     selected_in_tree = set()
+    snapshots = ComponentSnapshots(directory)
     state = {"command": None, "branch": None, "error": None}
     sdk = tools / "sdk/default"
     intermediate = workspace / "entry/build/default/intermediates"
@@ -60,7 +100,7 @@ async def capture(workspace, tools, directory, device, width, height):
     sid = secrets.token_hex(12)
     pipe_path = Path("/tmp") / f"{ident}_commandPipe"
     report = {
-        "device": device, "viewportPixels": [width, height], "dpi": 160,
+        "launchMode": mode, "device": device, "viewportPixels": [width, height], "dpi": 160,
         "source": "Official HarmonyOS SDK ArkUI Previewer, isolated native component host",
         "host": platform.platform(), "sdkVersion": (tools / "version.txt").read_text(),
         "modulesAbcSha256": sha256(abc).hexdigest(),
@@ -88,21 +128,28 @@ async def capture(workspace, tools, directory, device, width, height):
     async def log_output(proc):
         size = 0
         carry = ""
+        crash_bytes = bytearray()
         with (directory / "previewer.log").open("wb") as output:
             while chunk := await proc.stdout.read(16384):
                 if size < 2_000_000:
                     output.write(chunk[:2_000_000 - size])
                 size += len(chunk)
-                content = carry + chunk.decode(errors="replace")
-                carry = content[-100:]
-                for kind, index in re.findall(r"MARCO_DOCK_ACTION\s+(select|longPress)\s+(\d+)", content):
-                    if (kind, int(index)) not in native_actions:
-                        native_actions.append((kind, int(index)))
-                materials.extend(re.findall(r"MARCO_DOCK_MATERIAL\s+(true|false|unavailable)", content))
-                if "[JsEngine Crash]" in content and state["error"] is None:
-                    state["error"] = "SDK reported a native Previewer crash"
-                    with suppress(ProcessLookupError):
-                        proc.kill()
+                text = carry + chunk.decode(errors="replace")
+                lines = text.split("\n")
+                carry = lines.pop()
+                for line in lines:
+                    snapshots.feed(line)
+                    for kind, index in re.findall(r"MARCO_DOCK_ACTION\s+(select|longPress)\s+(\d+)", line):
+                        if (kind, int(index)) not in native_actions:
+                            native_actions.append((kind, int(index)))
+                    materials.extend(re.findall(r"MARCO_DOCK_MATERIAL\s+(true|false|unavailable)", line))
+                    signal = re.search(r"\[JsEngine Crash\]Error: signal\s*:\s*(0x[0-9a-fA-F]+)", line)
+                    if signal:
+                        state["error"] = f"SDK Previewer raised signal {signal[1]}"
+                    if state["error"] and len(crash_bytes) < 32000:
+                        crash_bytes.extend((line + "\n").encode())
+        if crash_bytes:
+            (directory / "native-crash-stack.txt").write_bytes(crash_bytes)
 
     async def frame_stream(proc):
         deadline = time.monotonic() + 35
@@ -135,7 +182,11 @@ async def capture(workspace, tools, directory, device, width, height):
                 (frame_dir / filename).write_bytes(jpeg)
                 received.append({"seconds": time.monotonic() - started, "file": filename})
 
-    def snapshot(name):
+    def snapshot(name, index):
+        if state["componentOnly"]:
+            path = directory / f"{name}.png"
+            shutil.copyfile(snapshots.selections[index], path)
+            return path
         source = frame_dir / received[-1]["file"]
         shutil.copyfile(source, directory / f"{name}.jpg")
         with Image.open(source) as original:
@@ -172,15 +223,21 @@ async def capture(workspace, tools, directory, device, width, height):
             env["LD_LIBRARY_PATH"] = os.pathsep.join(
                 [libdir, str(previewer.parent), str(sdk / "hms/toolchains/lib"), env.get("LD_LIBRARY_PATH", "")]
             )
+        hms = sdk / "hms/previewer"
+        if not (hms / "apiMock/jsMockHmos.abc").is_file():
+            raise FileNotFoundError(f"HMS Previewer module missing in {hms}")
         args = [
             str(previewer), "-j", str(compiled), "-arp", str(intermediate / "res/default"),
-            "-ljPath", str(intermediate / "loader/default/loader.json"), "-hsp", str(sdk / "hms"),
+            "-ljPath", str(intermediate / "loader/default/loader.json"), "-hsp", str(hms),
             "-s", ident, "-sid", sid, "-lws", str(port), "-n", "entry", "-url", "pages/Index",
             "-pm", "Stage", "-pages", "main_pages", "-av", "ACE_2_0", "-device", device,
             "-or", str(width), str(height), "-cr", str(width), str(height), "-sd", "160",
             "-o", "portrait" if width < height else "landscape", "-cm", "dark", "-l", "zh_CN",
             "-shape", "rect", "-refresh", "full", "-cpm", "false",
         ]
+        if mode == "ability":
+            args.extend(["-d", "-p", str(available_port()), "-abp", "ets/entryability/EntryAbility.abc",
+                         "-abn", "EntryAbility", "-ilt", "true"])
         proc = await asyncio.create_subprocess_exec(
             *args, cwd=previewer.parent, env=env, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
@@ -188,36 +245,56 @@ async def capture(workspace, tools, directory, device, width, height):
         logger = asyncio.create_task(log_output(proc))
         stream = asyncio.create_task(frame_stream(proc))
         try:
-            await wait_for(lambda: received and state["command"], "first native frame", 40)
-            await asyncio.sleep(1.5)
-            original = snapshot("home")
-            count = len(received)
+            await wait_for(lambda: (received or 0 in snapshots.selections) and state["command"],
+                           "native window frame or verified component PNG", 40)
+            state["componentOnly"] = not bool(received)
+            report["imageSource"] = "ArkUI ComponentSnapshot" if state["componentOnly"] else "SDK window image stream"
+            if not state["componentOnly"]:
+                await asyncio.sleep(.7)
+            previous = snapshot("home", 0)
             dock_width = 284 if width < 600 else 332
-            x = width / 2 + dock_width / 8
-            y = height - 36
-            await mouse("MousePress", x, y)
-            await asyncio.sleep(.12)
-            await mouse("MouseRelease", x, y)
-            await wait_for(lambda: len(received) > count, "native response to tab input")
-            await asyncio.sleep(1.3)
-            selected = snapshot("library")
-            with Image.open(original) as first, Image.open(selected) as last:
-                region = (int((width - dock_width) / 2), height - 64, int((width + dock_width) / 2), height - 8)
-                different = ImageChops.difference(first.crop(region), last.crop(region)).getbbox()
-                if not different:
-                    raise RuntimeError("Native tab input produced no visible change in the Dock")
-            await wait_for(
-                lambda: ("select", 2) in native_actions or 2 in selected_in_tree,
-                "ArkTS selection callback or its resulting state in the native inspector",
-            )
-            report["clickedTab"] = 2
-            report["changedDockPixelsBoundingBox"] = different
+            region = (int((width - dock_width) / 2), height - 64,
+                      int((width + dock_width) / 2), height - 8)
+            report["selections"] = []
+            for index, name in ((2, "library"), (1, "live")):
+                count = len(received)
+                x = (width - dock_width) / 2 + (index + .5) * dock_width / 4
+                await mouse("MousePress", x, height - 36)
+                await asyncio.sleep(.12)
+                await mouse("MouseRelease", x, height - 36)
+                await wait_for(
+                    lambda: index in snapshots.selections if state["componentOnly"] else len(received) > count,
+                    f"native frame or component response on tab {index}",
+                )
+                await asyncio.sleep(.35 if state["componentOnly"] else .8)
+                selected = snapshot(name, index)
+                with Image.open(previous) as first, Image.open(selected) as last:
+                    first = first.convert("RGB")
+                    last = last.convert("RGB")
+                    if not state["componentOnly"]:
+                        first, last = first.crop(region), last.crop(region)
+                    different = ImageChops.difference(first, last).getbbox()
+                    if not different:
+                        raise RuntimeError(f"Input on tab {index} produced no visible change in the Dock")
+                await wait_for(
+                    lambda: ("select", index) in native_actions or index in selected_in_tree,
+                    f"ArkTS callback for tab {index} or its resulting state in the native inspector",
+                )
+                report["selections"].append({"tab": index, "changedDockPixelsBoundingBox": different})
+                previous = selected
+                request = {"version": "1.0.1", "command": "inspector", "type": "get", "args": {}}
+                state["command"].write(json.dumps(request).encode() + b"\0")
+                await state["command"].drain()
+            await asyncio.sleep(.3)
             report["status"] = "passed"
         except Exception as error:
             report["status"] = "failed"
             report["failure"] = str(error)
             raise
         finally:
+            if state["error"] and proc.returncode is None:
+                # Allow the SDK symbolizer to finish its first diagnostic stack.
+                await asyncio.sleep(1)
             if proc.returncode is None:
                 with suppress(ProcessLookupError):
                     proc.kill()
@@ -230,7 +307,8 @@ async def capture(workspace, tools, directory, device, width, height):
             await server.wait_closed()
             pipe_path.unlink(missing_ok=True)
             report.update({
-                "inspectedNativeControl": state["branch"],
+                "inspectedNativeControl": state["branch"] or "unknown",
+                "componentSnapshotTabs": sorted(snapshots.selections),
                 "reportedMaterialCapability": list(dict.fromkeys(materials)),
                 "componentCallbacks": native_actions, "inspectedSelections": sorted(selected_in_tree),
                 "framesReceived": len(received),
@@ -256,19 +334,35 @@ async def capture(workspace, tools, directory, device, width, height):
 
 async def run(args):
     failures = []
+    out = args.out.resolve()
     for device, width, height in (("phone", 390, 844), ("tablet", 1100, 760)):
-        try:
-            await capture(args.workspace.resolve(), args.tools.resolve(), args.out.resolve() / device,
-                          device, width, height)
-        except Exception as error:
-            failures.append(f"{device}: {error}")
+        modes = [("page", args.workspace)]
+        if platform.system() == "Darwin":
+            modes = [("ability", args.workspace), *modes]
+        if args.plain_workspace:
+            modes.append(("page", args.plain_workspace))
+        attempts = []
+        for mode, workspace in modes:
+            variant = "plain" if workspace == args.plain_workspace else "film"
+            path = out / device / f"{variant}-{mode}"
+            try:
+                await capture(workspace.resolve(), args.tools.resolve(), path, device, width, height, mode)
+                attempts.append({"mode": mode, "host": variant, "status": "passed", "directory": path.name})
+                break
+            except Exception as error:
+                print(f"{device} {variant}-{mode}: {error}", flush=True)
+                attempts.append({"mode": mode, "host": variant, "status": "failed", "error": str(error)})
+        write_json(out / device / "attempts.json", attempts)
+        if attempts[-1]["status"] != "passed":
+            failures.append(device)
     if failures:
-        raise SystemExit("\n".join(failures))
+        raise SystemExit("No verified native Dock interaction on: " + ", ".join(failures))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tools", type=Path, required=True, help="SDK command-line-tools directory")
     parser.add_argument("--workspace", type=Path, required=True, help="Built build_ohos_dock_preview.py workspace")
+    parser.add_argument("--plain-workspace", type=Path, help="Native component-only preview host for retry")
     parser.add_argument("--out", type=Path, required=True, help="Fresh directory for raw Previewer evidence")
     asyncio.run(run(parser.parse_args()))

@@ -169,6 +169,12 @@ struct Index {
     }
   }
 
+  // ArkUI retains this handler when @Prop model changes in the mounted child.
+  // The component supplies the model that owns the actual touch/accessibility event.
+  private readonly activateDock = (index: number, kind: string, owner: OhosNativeDockState): void => {
+    this.controller?.action(owner, index, kind);
+  };
+
   @Builder
   private dockLayer(model: OhosNativeDockState) {
     // Only the dock rectangle participates in native hit testing. FlutterPage
@@ -176,7 +182,7 @@ struct Index {
     Stack() {
       OhosNativeDock({
         model: model,
-        onAction: (index: number, kind: string): void => { this.controller?.action(model, index, kind); }
+        onAction: this.activateDock
       })
     }
     .width(model.dockWidth)
