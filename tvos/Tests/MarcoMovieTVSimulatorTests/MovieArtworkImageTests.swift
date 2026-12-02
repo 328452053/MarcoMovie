@@ -203,62 +203,121 @@ final class MovieArtworkImageTests: XCTestCase {
         }
     }
 
-    func testSlowLogoCannotReplaceNewFocusEvenIfPreviousRequestCompletes() async throws {
+    private func logoData(width: Int) -> Data {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        let data = UIGraphicsImageRenderer(size: CGSize(width: 80, height: 20), format: format).pngData { _ in
+        return UIGraphicsImageRenderer(size: CGSize(width: width, height: 20), format: format).pngData { _ in
             UIColor.red.setFill()
-            UIRectFill(CGRect(x: 4, y: 3, width: 40, height: 10))
+            UIRectFill(CGRect(x: 4, y: 3, width: width / 2, height: 10))
         }
+    }
+
+    private func heldLoader() -> PosterImageLoader {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [HeldLogoProtocol.self]
-        let loader = PosterImageLoader(session: URLSession(configuration: config))
-        let old = ArtworkRequest(url: URL(string: "https://fixture.invalid/title.png"), role: .clearLogo,
-                                 film: ArtworkFilmID(site: "site", videoID: "old", title: "Old"))
-        let next = ArtworkRequest(url: nil, role: .clearLogo, film: ArtworkFilmID(site: "site", videoID: "new", title: "New"))
-        let first = Task { await loader.load(old) }
-        let timeout = Date().addingTimeInterval(3)
-        while !(await HeldLogoProtocol.response.started) && Date() < timeout {
-            try await Task.sleep(nanoseconds: 10_000_000)
+        return PosterImageLoader(session: URLSession(configuration: config))
+    }
+
+    private func waitForRequest(_ url: URL, number: Int) async throws {
+        let deadline = Date().addingTimeInterval(3)
+        while await HeldLogoProtocol.responses.started(url) < number, Date() < deadline {
+            try await Task.sleep(nanoseconds: 5_000_000)
         }
-        let started = await HeldLogoProtocol.response.started
-        XCTAssertTrue(started)
-        await loader.load(next)
-        XCTAssertNil(loader.image(for: next))
-        await HeldLogoProtocol.response.finish(data)
+        let started = await HeldLogoProtocol.responses.started(url)
+        guard started == number else { throw URLError(.timedOut) }
+    }
+
+    func testSlowLogoCannotReplaceNewFocusEvenIfPreviousRequestCompletes() async throws {
+        let loader = heldLoader()
+        let base = URL(string: "https://fixture.invalid/\(UUID().uuidString)/")!
+        let old = ArtworkRequest(url: base.appendingPathComponent("old.png"), role: .clearLogo,
+                                 film: ArtworkFilmID(site: "site", videoID: "old", title: "Old"))
+        let next = ArtworkRequest(url: base.appendingPathComponent("new.png"), role: .clearLogo,
+                                  film: ArtworkFilmID(site: "site", videoID: "new", title: "New"))
+        var unsuitable = 0
+        let first = Task { await loader.load(old, onUnsuitable: { _ in unsuitable += 1 }) }
+        try await waitForRequest(old.url!, number: 1)
+        let second = Task { await loader.load(next, onUnsuitable: { _ in unsuitable += 1 }) }
+        try await waitForRequest(next.url!, number: 1)
+        await HeldLogoProtocol.responses.release(next.url!, number: 1, data: logoData(width: 80))
+        await second.value
+        await HeldLogoProtocol.responses.release(old.url!, number: 1, data: logoData(width: 40))
         await first.value
-        XCTAssertNil(loader.image(for: old), "The superseded request must not publish or cache the late result")
-        XCTAssertNil(loader.image(for: next))
+        XCTAssertEqual(loader.image(for: next)?.width, 80)
+        XCTAssertNil(loader.image(for: old))
+        XCTAssertEqual(unsuitable, 0)
+    }
+
+    func testReappearingSameKeyDoesNotInheritACancelledTask() async throws {
+        try await checkReturningToSameKey(visitOtherFilm: false)
+    }
+
+    func testReturningThroughAnotherFilmDoesNotRestoreItsCancelledLoad() async throws {
+        try await checkReturningToSameKey(visitOtherFilm: true)
+    }
+
+    private func checkReturningToSameKey(visitOtherFilm: Bool) async throws {
+        let loader = heldLoader()
+        let url = URL(string: "https://fixture.invalid/\(UUID().uuidString)/logo.png")!
+        let request = ArtworkRequest(url: url, role: .clearLogo)
+        var unsuitable = 0
+        let first = Task { await loader.load(request, onUnsuitable: { _ in unsuitable += 1 }) }
+        try await waitForRequest(url, number: 1)
+        let other = ArtworkRequest(url: url.appendingPathComponent("b"), role: .clearLogo)
+        var middle: Task<Void, Never>?
+        if visitOtherFilm {
+            middle = Task { await loader.load(other, onUnsuitable: { _ in unsuitable += 1 }) }
+            try await waitForRequest(other.url!, number: 1)
+        }
+        let second = Task { await loader.load(request, onUnsuitable: { _ in unsuitable += 1 }) }
+        try await waitForRequest(url, number: 2)
+        first.cancel()
+        await HeldLogoProtocol.responses.release(url, number: 2, data: logoData(width: 80))
+        await second.value
+        if let middle {
+            await HeldLogoProtocol.responses.release(other.url!, number: 1, data: logoData(width: 60))
+            await middle.value
+            XCTAssertNil(loader.image(for: other))
+        }
+        await HeldLogoProtocol.responses.release(url, number: 1, data: logoData(width: 40))
+        await first.value
+        XCTAssertEqual(loader.image(for: request)?.width, 80)
+        XCTAssertEqual(unsuitable, 0)
     }
 }
 
 private final class HeldLogoProtocol: URLProtocol, @unchecked Sendable {
-    actor Response {
-        private var continuation: CheckedContinuation<Data, Never>?
-        private var early: Data?
-        var started: Bool { continuation != nil }
+    actor Responses {
+        private var counts: [URL: Int] = [:]
+        private var pending: [URL: [Int: CheckedContinuation<Data, Never>]] = [:]
+        func started(_ url: URL) -> Int { counts[url, default: 0] }
 
-        func read() async -> Data {
-            if let early { self.early = nil; return early }
-            return await withCheckedContinuation { continuation = $0 }
+        func read(_ url: URL) async -> Data {
+            counts[url, default: 0] += 1
+            let number = counts[url]!
+            return await withCheckedContinuation { pending[url, default: [:]][number] = $0 }
         }
-        func finish(_ data: Data) {
-            if let continuation { self.continuation = nil; continuation.resume(returning: data) }
-            else { early = data }
+
+        func release(_ url: URL, number: Int, data: Data) {
+            pending[url]?.removeValue(forKey: number)?.resume(returning: data)
         }
     }
-    static let response = Response()
+
+    static let responses = Responses()
+    private var worker: Task<Void, Never>?
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        Task {
-            let data = await Self.response.read()
-            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+        let url = request.url!
+        worker = Task {
+            let data = await Self.responses.read(url)
+            guard !Task.isCancelled else { return }
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
         }
     }
-    override func stopLoading() {}
+    override func stopLoading() { worker?.cancel() }
 }
 #endif

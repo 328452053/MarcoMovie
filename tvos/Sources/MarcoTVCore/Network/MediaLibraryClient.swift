@@ -29,10 +29,13 @@ public struct MediaLibraryClient {
     static let key = "media_library_account_v1"
     let keychain: KeychainStoreProtocol
     let session: URLSession
+    private let images: ArtworkDownloader
+    private static let defaultImages = ArtworkDownloader(configuration: .ephemeral)
     private static let defaultSession = URLSession(configuration: .ephemeral, delegate: MediaLibraryRedirects(), delegateQueue: nil)
 
     public init(keychain: KeychainStoreProtocol = SystemKeychainStore(), session: URLSession? = nil) {
         self.keychain = keychain
+        self.images = session.map { ArtworkDownloader(configuration: $0.configuration) } ?? Self.defaultImages
         self.session = session.map { URLSession(configuration: $0.configuration, delegate: MediaLibraryRedirects(), delegateQueue: nil) }
             ?? Self.defaultSession
     }
@@ -84,7 +87,7 @@ public struct MediaLibraryClient {
     }
 
     private func request(_ account: MediaLibraryAccount, path: String,
-                         query: [URLQueryItem] = [], body: [String: Any]? = nil) async throws -> Data {
+                         query: [URLQueryItem] = [], body: [String: Any]? = nil) throws -> URLRequest {
         let endpoint = account.base.appendingPathComponent(path)
         guard var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
             throw MarcoError.invalidFormat("无效的媒体库端点")
@@ -102,17 +105,17 @@ public struct MediaLibraryClient {
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
+        return req
+    }
+
+    private func json(_ account: MediaLibraryAccount, path: String, query: [URLQueryItem] = [],
+                      body: [String: Any]? = nil) async throws -> [String: Any] {
+        let req = try request(account, path: path, query: query, body: body)
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             throw MarcoError.networkFailure("媒体库 HTTP \(code)，请检查服务器地址及账户权限")
         }
-        return data
-    }
-
-    private func json(_ account: MediaLibraryAccount, path: String, query: [URLQueryItem] = [],
-                      body: [String: Any]? = nil) async throws -> [String: Any] {
-        let data = try await request(account, path: path, query: query, body: body)
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw MarcoError.invalidFormat("媒体库响应格式错误")
         }
@@ -152,8 +155,9 @@ public struct MediaLibraryClient {
         }
         let kind = parts[1]
         let tag = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "tag" }
-        return try await request(account, path: "Items/\(parts[0])/Images/\(kind)" + (kind == "Backdrop" ? "/0" : ""),
+        let imageRequest = try request(account, path: "Items/\(parts[0])/Images/\(kind)" + (kind == "Backdrop" ? "/0" : ""),
                                  query: [URLQueryItem(name: "maxWidth", value: kind == "Backdrop" ? "3840" : (kind == "Logo" ? "1080" : "780"))] + [tag].compactMap { $0 })
+        return try await images.data(for: imageRequest)
     }
 
     func home(_ site: CmsSite) async throws -> SiteHomePayload {

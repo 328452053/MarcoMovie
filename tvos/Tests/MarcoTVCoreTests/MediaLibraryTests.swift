@@ -37,6 +37,14 @@ private final class LibraryFixture: URLProtocol {
             case "/library/Items/ep5/PlaybackInfo":
                 json = ["PlaySessionId": "s", "MediaSources": [["Id": "version5", "SupportsDirectPlay": true]]]
             case "/library/Items/series/Images/Logo":
+                if URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(
+                    URLQueryItem(name: "tag", value: "oversize")) == true {
+                    let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [
+                        "Content-Length": String(ArtworkDownloader.maximumBytes + 1)
+                    ])!
+                    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    return
+                }
                 json = ["fixture": true]
             default:
                 client?.urlProtocol(self, didFailWithError: URLError(.badURL))
@@ -52,6 +60,22 @@ private final class LibraryFixture: URLProtocol {
 }
 
 final class MediaLibraryTests: XCTestCase {
+    func testAuthenticatedImageUsesTheStreamingSizeLimit() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LibraryFixture.self]
+        config.timeoutIntervalForResource = 5
+        let client = MediaLibraryClient(keychain: InMemoryKeychainStore(), session: URLSession(configuration: config))
+        try await client.connect(server: "http://library.invalid:8096/library", username: "Viewer", password: "")
+        let account = try XCTUnwrap(try client.savedAccount())
+        let url = try XCTUnwrap(URL(string: "mmemby-image://\(account.id)/series/Logo?tag=oversize"))
+        do {
+            _ = try await client.readImage(url)
+            XCTFail("Expected to reject the authenticated image before reading its body")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .dataLengthExceedsMaximum)
+        }
+    }
+
     func testAuthenticatedCatalogArtworkAndFifthEpisodeOnSelectedServer() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [LibraryFixture.self]

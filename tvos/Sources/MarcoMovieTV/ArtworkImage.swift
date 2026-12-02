@@ -93,19 +93,6 @@ private final class ImageCacheKey: NSObject {
     override func isEqual(_ object: Any?) -> Bool { request == (object as? ImageCacheKey)?.request }
 }
 
-private final class ImageRedirectDelegate: NSObject, URLSessionTaskDelegate {
-    private var approved: URLRequest
-
-    init(request: URLRequest) { approved = request }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        let next = ArtworkRequest.redirect(approved, response, request)
-        if let next { approved = next }
-        completionHandler(next)
-    }
-}
-
 @MainActor
 final class PosterImageLoader: ObservableObject {
     private static let decoded: NSCache<ImageCacheKey, CGImage> = {
@@ -113,20 +100,20 @@ final class PosterImageLoader: ObservableObject {
         cache.totalCostLimit = 80 * 1024 * 1024
         return cache
     }()
-    private static let session: URLSession = {
+    private static let sharedDownloader: ArtworkDownloader = {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.timeoutIntervalForRequest = 12
-        config.httpCookieStorage = nil
-        config.urlCredentialStorage = nil
-        config.urlCache = nil
-        return URLSession(configuration: config)
+        return ArtworkDownloader(configuration: config, redirect: { ArtworkRequest.redirect($0, $1, $2) })
     }()
 
     private var activeRequest: ArtworkRequest?
-    private let imageSession: URLSession
+    private var revision: UInt = 0
+    private var loading: Task<Void, Never>?
+    private let downloader: ArtworkDownloader
     init(session: URLSession? = nil) {
-        imageSession = session ?? Self.session
+        downloader = session.map { ArtworkDownloader(configuration: $0.configuration,
+                                                     redirect: { ArtworkRequest.redirect($0, $1, $2) }) } ?? Self.sharedDownloader
     }
 
     @Published private var current: (ArtworkRequest, CGImage)?
@@ -136,19 +123,38 @@ final class PosterImageLoader: ObservableObject {
         return Self.decoded.object(forKey: ImageCacheKey(request))
     }
 
-    func load(_ key: ArtworkRequest) async {
+    /// Only the latest caller owns this loader, even if focus leaves and immediately
+    /// returns to the same URL. A retiring view can cancel only its own transfer.
+    @discardableResult
+    func load(_ key: ArtworkRequest) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        loading?.cancel()
+        loading = nil
+        revision &+= 1
+        let attempt = revision
         activeRequest = key
         if let (old, _) = current, old != key { current = nil }
-        guard let url = key.url, image(for: key) == nil else { return }
+        guard let url = key.url, image(for: key) == nil else { return true }
+        let task = Task { await self.fetch(key, url: url) }
+        loading = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        guard revision == attempt else { return false }
+        loading = nil
+        return !task.isCancelled && !Task.isCancelled
+    }
+
+    private func fetch(_ key: ArtworkRequest, url: URL) async {
         do {
             let data: Data
             if url.scheme == "mmemby-image" {
                 data = try await MediaLibraryClient.imageData(for: url)
             } else {
                 guard let request = key.httpRequest else { return }
-                let (bytes, response) = try await imageSession.data(for: request, delegate: ImageRedirectDelegate(request: request))
-                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return }
-                data = bytes
+                data = try await downloader.data(for: request)
             }
             try Task.checkCancellation()
             guard let image = await Self.decode(data, role: key.role, maxPixelSize: key.maxPixelSize),
@@ -161,8 +167,8 @@ final class PosterImageLoader: ObservableObject {
     }
 
     func load(_ request: ArtworkRequest, onUnsuitable: ((ArtworkRequest) -> Void)?) async {
-        await load(request)
-        guard !Task.isCancelled, request.url != nil, let onUnsuitable else { return }
+        guard await load(request), !Task.isCancelled, activeRequest == request,
+              request.url != nil, let onUnsuitable else { return }
         if let image = image(for: request) {
             if request.role == .backdrop, let limit = request.maxPixelSize, image.width + 63 < limit {
                 onUnsuitable(request.source)
@@ -173,7 +179,7 @@ final class PosterImageLoader: ObservableObject {
     }
 
     nonisolated static func decode(_ data: Data, role: ArtworkRole, maxPixelSize: Int? = nil) async -> CGImage? {
-        guard data.count <= 40 * 1024 * 1024,
+        guard data.count <= ArtworkDownloader.maximumBytes,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
