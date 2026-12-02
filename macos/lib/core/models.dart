@@ -294,7 +294,11 @@ class CmsSite {
 
   bool get isScriptOrJarApi {
     final lower = api.trim().toLowerCase().split('?').first;
-    return isRemoteScriptSource || lower.startsWith('csp_') ||
+    return isRemoteScriptSource ||
+        isPythonSource ||
+        lower.startsWith('csp_') ||
+        lower.startsWith('hipy_') ||
+        lower.startsWith('py_') ||
         lower.endsWith('.js') ||
         lower.endsWith('.mjs') ||
         lower.endsWith('.jar') ||
@@ -302,11 +306,39 @@ class CmsSite {
   }
 
   bool get isJavaScriptSource {
-    final path = api.toLowerCase().split(RegExp(r'[?#]')).first;
+    final lowerApi = api.trim().toLowerCase();
+    final path = lowerApi.split(RegExp(r'[?#]')).first;
+    final extTrim = ext.trim();
+    final extLower = extTrim.toLowerCase();
+    final extHead = extLower.split(RegExp(r'\$\$\$|\$|\s')).first;
+    final extPath = extHead.split(RegExp(r'[?#]')).first;
+    final extIsJs = extPath.endsWith('.js') || extPath.endsWith('.mjs');
+    final extIsHttpJs =
+        extIsJs &&
+        (extHead.startsWith('http://') || extHead.startsWith('https://'));
+    final isExplicitJsCsp = lowerApi.contains('drpy') ||
+        RegExp(
+          r'^csp_(?:js|javascript|quickjs|catjs|catvod|openjs)(?:v?\d+|guard|spider)*$',
+        ).hasMatch(lowerApi);
+    final extHasJsOrUrlOrInline = extIsJs ||
+        extHead.startsWith('http://') ||
+        extHead.startsWith('https://') ||
+        extTrim.startsWith('{') ||
+        extLower.contains('var rule') ||
+        extLower.contains('let rule') ||
+        extLower.contains('const rule') ||
+        extLower.contains('export ') ||
+        extLower.contains('module.exports') ||
+        extLower.contains('__jsevalreturn');
     return api == 'csp_LocalScript.js' ||
-        (type == 3 &&
+        ((type == 3 || type == 1 || type == 0 || type == -1) &&
             isHttpApi &&
-            (path.endsWith('.js') || path.endsWith('.mjs')));
+            (path.endsWith('.js') || path.endsWith('.mjs'))) ||
+        (type == 3 && isExplicitJsCsp && extHasJsOrUrlOrInline) ||
+        (type == 3 &&
+            !isHttpApi &&
+            extIsHttpJs &&
+            !CspBridge.isP2pOnlySite(this));
   }
 
   /// TVBox type 3 declares a script, even when a gateway hides its extension.
@@ -314,13 +346,37 @@ class CmsSite {
   bool get isRemoteScriptSource => type == 3 && isHttpApi &&
       Uri.tryParse(api)?.path.toLowerCase().endsWith('.jar') != true;
 
-  bool get isDrpySource => api == 'csp_LocalRule.js' || api.toLowerCase() == 'csp_drpy';
+  bool get isDrpySource {
+    final lowerApi = api.trim().toLowerCase();
+    return api == 'csp_LocalRule.js' ||
+        RegExp(r'^csp_drpy(?:2|3|s|hiker|_?js)?(?:v?\d+|guard|spider)*$')
+            .hasMatch(lowerApi);
+  }
 
-  bool get isPythonSource =>
-      api == 'csp_LocalScript.py' ||
-      (type == 3 &&
-          isHttpApi &&
-          Uri.tryParse(api)?.path.toLowerCase().endsWith('.py') == true);
+  bool get isPythonSource {
+    final lowerApi = api.trim().toLowerCase();
+    final apiPath = lowerApi.split(RegExp(r'[?#]')).first;
+    final extTrim = ext.trim().toLowerCase();
+    final extHead = extTrim.split(RegExp(r'\$\$\$|\$|\s')).first;
+    final extPath = extHead.split(RegExp(r'[?#]')).first;
+    if (api == 'csp_LocalScript.py') return true;
+    if (isHttpApi && apiPath.endsWith('.py')) {
+      return type == 3 || type == 4 || type == -1;
+    }
+    if ((type == 3 || type == 4) && extPath.endsWith('.py')) {
+      if (lowerApi.startsWith('csp_hipy') ||
+          lowerApi.startsWith('hipy_') ||
+          lowerApi.startsWith('csp_py') ||
+          lowerApi.startsWith('py_')) {
+        return true;
+      }
+      if ((extHead.startsWith('http://') || extHead.startsWith('https://')) &&
+          !CspBridge.isP2pOnlySite(this)) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   /// Supports standard JSON/XML CMS (`type` 0 or 1), remote HTTP spider endpoints (`type` 4),
   /// M3U/TXT VOD playlists (`m3u_vod://`), and TVBox `csp_*` / `.js` spider sites via `CspBridge`.
@@ -425,6 +481,9 @@ class CmsSite {
     if (lowerApi.startsWith('csp_sixv')) {
       return '该线路依赖 P2P / 磁力种子协议，受当前系统沙盒限制暂不支持';
     }
+    if (CspBridge.isP2pOnlySite(this)) {
+      return '需 Android 原生 P2P 组件，macOS 可用跨源搜索兜底';
+    }
     if (lowerApi == 'csp_music' ||
         lowerApi == 'csp_musicguard' ||
         lowerApi.startsWith('csp_wexaiyueyue') ||
@@ -485,6 +544,9 @@ class CmsSite {
             !cleanApi.startsWith('https://')
         ? '（插件标识：$cleanApi）'
         : '';
+    if (CspBridge.isP2pOnlySite(this)) {
+      return '$base$apiTag\n\n处理建议：需 Android 原生 P2P 组件，macOS 可用跨源搜索兜底。';
+    }
     if (CspBridge.guardAdapterFor(this) != null &&
         pluginReference.trim().isEmpty) {
       return '$base$apiTag\n\n处理建议：当前订阅缺少该站点所需的 spider / jar 插件地址，请补全原订阅配置后重新导入，或在「设置 → 蜘蛛扩展与网关」导入适配包 / 连接局域网蜘蛛网关。';
@@ -862,6 +924,8 @@ class CmsConfig {
   final List<CmsSniffRule> rules;
   final List<String> ads;
   final String spider;
+  final String wallpaper;
+  final List<Map<String, dynamic>> doh;
   const CmsConfig({
     this.sites = const [],
     this.lives = const [],
@@ -870,6 +934,8 @@ class CmsConfig {
     this.rules = const [],
     this.ads = const [],
     this.spider = '',
+    this.wallpaper = '',
+    this.doh = const [],
   });
   List<CmsSniffRule> sniffRulesForHost(String host) =>
       rules.where((r) => r.matchesHost(host)).toList(growable: false);
@@ -910,7 +976,7 @@ class CmsConfig {
             !s.supported &&
             !CspBridge.isMyDriveSite(s) &&
             !CspBridge.isNetdiskSite(s) &&
-            !s.api.toLowerCase().startsWith('csp_sixv') &&
+            !CspBridge.isP2pOnlySite(s) &&
             !(s.api.toLowerCase().startsWith('csp_xpathguard') && s.ext.trim().isEmpty),
       )
       .toList(growable: false);
@@ -990,7 +1056,7 @@ class CmsEpisode {
   bool get isScriptEpisode => url.startsWith('mmjs://play?');
   bool get isGatewayEpisode => url.startsWith('mmgw://play?');
   bool get needsSourceResolution =>
-      isScriptEpisode || isGatewayEpisode || url.startsWith('mmcloud://') || url.startsWith('mmemby://play?') || url.startsWith('mmpaw://play?') || url.startsWith('mmt4://play?') || url.startsWith('mmquark://owned?') || url.startsWith('mmwogg://quark?');
+      isScriptEpisode || isGatewayEpisode || url.startsWith('mmcloud://') || url.startsWith('mmemby://play?') || url.startsWith('mmpaw://play?') || url.startsWith('mmt4://play?') || url.startsWith('mmt4rule://play?') || url.startsWith('mmappget://play?') || url.startsWith('mmquark://owned?') || url.startsWith('mmwogg://quark?');
 
   /// Whether [url] points to an already-downloaded local file (offline playback).
   bool get isLocalFile {

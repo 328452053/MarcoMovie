@@ -209,6 +209,7 @@ class JsSourceHost {
         rawExtension: webSpec.rawExtension,
         sessionKey: sessionKey,
         catDetails: webSpec.catDetails,
+        netdiskConfig: webSpec.netdiskConfig,
         budget: budget,
         cancellation: cancellation,
       );
@@ -269,6 +270,7 @@ class JsSourceHost {
     Duration budget = const Duration(seconds: 12),
     List<String> pythonPrelude = const [],
     Map<String, Object?> pythonPackage = const {},
+    Map<String, dynamic>? netdiskConfig,
     String? sessionKey,
     int? expectedGeneration,
     bool catDetails = false,
@@ -280,6 +282,9 @@ class JsSourceHost {
       'assets/js-host/module-interop.js',
     );
     final ownedModules = Map<String, String>.from(modules);
+    final ownedNetdiskConfig = netdiskConfig == null
+        ? null
+        : Map<String, dynamic>.from(netdiskConfig);
     var catvod = false;
     if (pythonPrelude.isEmpty) {
       for (final item in modules.entries) {
@@ -360,6 +365,7 @@ class JsSourceHost {
         rawExtension: rawExtension,
         sessionKey: sessionKey,
         catDetails: catDetails,
+        netdiskConfig: ownedNetdiskConfig,
         budget: budget,
         cancellation: cancellation,
       );
@@ -376,6 +382,7 @@ class JsSourceHost {
           interop,
           Map<String, Object?>.from(pythonPackage),
           rawExtension,
+          ownedNetdiskConfig,
         ], catDetails: catDetails);
     if (sessionKey != null) _sessions[sessionKey] = selected;
     try {
@@ -392,6 +399,7 @@ class JsSourceHost {
             extension: extension,
             rawExtension: rawExtension,
             catDetails: catDetails,
+            netdiskConfig: ownedNetdiskConfig,
           );
         }
         return _invokeWebViewJs(
@@ -403,6 +411,7 @@ class JsSourceHost {
           rawExtension: rawExtension,
           sessionKey: sessionKey,
           catDetails: catDetails,
+          netdiskConfig: ownedNetdiskConfig,
           budget: budget,
           cancellation: cancellation,
         );
@@ -502,6 +511,7 @@ class JsSourceHost {
     String? rawExtension,
     String? sessionKey,
     bool catDetails = false,
+    Map<String, dynamic>? netdiskConfig,
     Duration budget = const Duration(seconds: 12),
     Completer<void>? cancellation,
   }) async {
@@ -515,6 +525,8 @@ class JsSourceHost {
       'rawExtension': rawExtension,
       'sessionKey': sessionKey ?? '',
       'catDetails': catDetails,
+      if (netdiskConfig != null && netdiskConfig.isNotEmpty)
+        'netdiskConfig': netdiskConfig,
       'timeoutMs': budget.inMilliseconds,
     };
     final Future<String> callFuture;
@@ -889,6 +901,7 @@ class _JsRuntimeSession {
   final String interop;
   final Map<String, Object?> pythonPackage;
   final String? rawExtension;
+  final Map<String, dynamic>? netdiskConfig;
   final String proxyBase;
   late final QuickJsRuntime2 runtime;
   late HttpClient client;
@@ -914,7 +927,8 @@ class _JsRuntimeSession {
       interop = configuration[5] as String,
       pythonPackage = configuration[6] as Map<String, Object?>,
       rawExtension = configuration[7] as String?,
-      proxyBase = configuration[8] as String {
+      netdiskConfig = configuration[8] as Map<String, dynamic>?,
+      proxyBase = configuration[9] as String {
     runtime = QuickJsRuntime2(
       memoryLimit: 48 * 1024 * 1024,
       stackSize: 512 * 1024,
@@ -1114,6 +1128,81 @@ class _JsRuntimeSession {
           return [value[0], value[1], chunks.join(''), value[3] ?? {}, 1];
         };
       ''');
+    if (netdiskConfig != null && netdiskConfig!.isNotEmpty) {
+      await checked('''(() => {
+        const cfg = ${jsonEncode(netdiskConfig)};
+        globalThis.__MARCO_NETDISK_CONFIG__ = cfg;
+        const pan = (cfg && typeof cfg.pan === 'object' && cfg.pan) ? cfg.pan : {};
+        const store = Object.create(null);
+        const seed = (bucket, key, value) => {
+          if (typeof value !== 'string' || !value) return;
+          if (!store[bucket]) store[bucket] = Object.create(null);
+          store[bucket][key] = value;
+        };
+        for (const [k, v] of Object.entries(cfg)) {
+          if (typeof v === 'string' && v) {
+            seed('pan', k, v);
+            seed('netdisk', k, v);
+            seed('', k, v);
+          }
+        }
+        for (const [drive, entry] of Object.entries(pan)) {
+          if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+            const val = typeof entry.cookie === 'string'
+              ? entry.cookie
+              : (typeof entry.token === 'string' ? entry.token : '');
+            if (val) {
+              seed('pan', drive, val);
+              seed('pan', drive + '_cookie', val);
+              if (drive === 'ali' || drive === 'pikpak') {
+                seed('pan', drive + '_token', val);
+              }
+              seed(drive, 'cookie', val);
+              seed(drive, 'token', val);
+            }
+          }
+        }
+        if (typeof globalThis.local === 'undefined') {
+          globalThis.local = {
+            get(bucket, key) {
+              const b = String(bucket ?? '');
+              const k = String(key ?? '');
+              return (store[b] && Object.prototype.hasOwnProperty.call(store[b], k))
+                ? store[b][k]
+                : '';
+            },
+            set(bucket, key, value) {
+              const b = String(bucket ?? '');
+              const k = String(key ?? '');
+              if (!store[b]) store[b] = Object.create(null);
+              store[b][k] = value == null ? '' : String(value);
+            },
+            delete(bucket, key) {
+              const b = String(bucket ?? '');
+              const k = String(key ?? '');
+              if (store[b]) delete store[b][k];
+            },
+          };
+        }
+        if (typeof globalThis.ENV === 'undefined') {
+          const envMap = Object.create(null);
+          for (const [k, v] of Object.entries(cfg)) {
+            if (typeof v === 'string' && v) envMap[k] = v;
+          }
+          globalThis.ENV = {
+            get(key, fallback = '') {
+              const k = String(key ?? '');
+              return Object.prototype.hasOwnProperty.call(envMap, k)
+                ? envMap[k]
+                : fallback;
+            },
+            set(key, value) {
+              envMap[String(key ?? '')] = value == null ? '' : String(value);
+            },
+          };
+        }
+      })();''');
+    }
     if (modules.containsKey('catvod')) {
       await checked('''(() => { let closed = false;
         const base = ${jsonEncode(proxyBase)}, encode = encodeURIComponent;
@@ -1802,6 +1891,7 @@ class _WebViewJsSessionSpec {
   final Object? extension;
   final String? rawExtension;
   final bool catDetails;
+  final Map<String, dynamic>? netdiskConfig;
 
   const _WebViewJsSessionSpec({
     required this.entry,
@@ -1809,5 +1899,6 @@ class _WebViewJsSessionSpec {
     required this.extension,
     required this.rawExtension,
     required this.catDetails,
+    this.netdiskConfig,
   });
 }
