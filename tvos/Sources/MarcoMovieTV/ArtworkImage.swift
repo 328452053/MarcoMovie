@@ -127,7 +127,7 @@ final class PosterImageLoader: ObservableObject {
             let standard = width >= 1280 && height >= 720 && abs(ratio - 16.0 / 9.0) <= 0.035
             let fullWidthCinema = width >= 3840 && height >= 1440 && (1.8...2.67).contains(ratio)
             guard standard || fullWidthCinema else { return nil }
-            if fullWidthCinema {
+            if fullWidthCinema && !standard {
                 // Keep the HD/4K screen height for cinema masters. The same thumbnail
                 // can then fill both the short Discover stage and full-screen detail.
                 sampleWidth = Int(ceil(Double(sampleWidth) * 9 / 16 * ratio))
