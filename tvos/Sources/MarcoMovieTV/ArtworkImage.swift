@@ -120,18 +120,22 @@ final class PosterImageLoader: ObservableObject {
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int, width > 0, height > 0 else { return nil }
-        if role == .backdrop && (width < 1280 || height < 720 || abs(Double(width) / Double(height) - 16.0 / 9.0) > 0.035) {
-            return nil
-        }
-        let maxSize: Int
-        switch role {
-        case .poster: maxSize = 1280
-        case .backdrop: maxSize = 3840
-        case .clearLogo: maxSize = 1280
+        let roleLimit = role == .backdrop ? 3840 : 1280
+        var sampleWidth = max(1, min(maxPixelSize ?? roleLimit, roleLimit))
+        if role == .backdrop {
+            let ratio = Double(width) / Double(height)
+            let standard = width >= 1280 && height >= 720 && abs(ratio - 16.0 / 9.0) <= 0.035
+            let fullWidthCinema = width >= 3840 && height >= 1440 && (1.8...2.67).contains(ratio)
+            guard standard || fullWidthCinema else { return nil }
+            if fullWidthCinema {
+                // Keep the HD/4K screen height for cinema masters. The same thumbnail
+                // can then fill both the short Discover stage and full-screen detail.
+                sampleWidth = Int(ceil(Double(sampleWidth) * 9 / 16 * ratio))
+            }
         }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: min(max(width, height), maxSize, max(1, maxPixelSize ?? maxSize)),
+            kCGImageSourceThumbnailMaxPixelSize: min(max(width, height), sampleWidth),
             kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true,
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }

@@ -7,7 +7,7 @@
 **Tears of Steel (CC) Blender Foundation | mango.blender.org**。导演 Ian Hubert。影片和从影片截取的画面按 Creative Commons Attribution 3.0 Unported 发布。剧照与用于识别本片的原版白色片名取自 Blender Foundation 的首映媒体包。[官方首映素材](https://mango.blender.org/events/) · [影片授权说明](https://mango.blender.org/about/) · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)
 
 - 官方首映媒体包 SHA-256 为 `4caa3af6046970d5d33d6c8b2ee2556094e1c96eaf3813d0912c1df3780dd34e`。[下载原始素材包](https://download.blender.org/mango/ToS-premiere-presskit.zip)
-- `film-a-backdrop.png` 取自媒体包内的 `4k_renders/07_3f.jpg`。源为 3840 × 1600 的无字横幅，从 (244, 8) 原生裁出 2816 × 1584 的 16∶9 人物画面。源文件 SHA-256 为 `8dfd0b6b85f6b3795564196920b4e31bde8db2568f87f8b1e5aeecb3a7466009`。
+- `film-a-backdrop.png` 取自媒体包内的 `4k_renders/07_3f.jpg`。将完整的 3840 × 1600 无字宽银幕剧照逐像素保存为 PNG，保留原片构图。源文件 SHA-256 为 `8dfd0b6b85f6b3795564196920b4e31bde8db2568f87f8b1e5aeecb3a7466009`。
 - `film-a-clearlogo.png` 取自 `TOSlogo.svg`，按图形范围以透明背景输出为 1200 × 203，保留原字形、颜色与比例。源文件 SHA-256 为 `3d58d4f7a2bde094bb43f9fcc0fd9f78c3050067336ae0e6af7bb515c24132c3`。
 
 ## The Daily Dweebs（2017）

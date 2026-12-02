@@ -176,8 +176,9 @@ jobs:
             ${{ runner.temp }}/discover-showcase/film-credits.md
             ${{ runner.temp }}/discover-showcase/capture.json
             ${{ runner.temp }}/discover-showcase/xcodebuild.log
+            ${{ runner.temp }}/discover-showcase/simctl.log
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: success()
         with:
           name: MarcoMovie-AppleTV-Discover-Recording
           if-no-files-found: warn

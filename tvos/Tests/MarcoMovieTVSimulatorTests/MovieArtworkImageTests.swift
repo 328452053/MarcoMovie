@@ -56,6 +56,69 @@ final class MovieArtworkImageTests: XCTestCase {
         XCTAssertEqual(small.maxX, viewport.width)
     }
 
+    func testHeroBlendsTheNative1080pPictureIntoThe4KStage() throws {
+        let viewport = CGSize(width: 1920, height: 886), pixels = CGSize(width: 1920, height: 1080)
+        let frame = MovieStillBackdrop.heroFrame(pixels: pixels, viewport: viewport, displayScale: 2)
+        XCTAssertEqual(frame, CGRect(x: 960, y: 0, width: 960, height: 540))
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let source = try XCTUnwrap(UIGraphicsImageRenderer(size: pixels, format: format).image { _ in
+            UIColor.black.setFill()
+            UIRectFill(CGRect(origin: .zero, size: pixels))
+            UIColor.cyan.setFill()
+            UIRectFill(CGRect(x: 850, y: 0, width: 700, height: 1080))
+        }.cgImage)
+        let renderer = ImageRenderer(content: HeroStillPlate(image: source, viewport: viewport, displayScale: 2))
+        renderer.scale = 1
+        let rendered = try XCTUnwrap(renderer.cgImage)
+        func green(atX x: Int, y: Int) throws -> Int {
+            let crop = try XCTUnwrap(rendered.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
+            let format = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            let bitmap = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                                                 bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: format))
+            bitmap.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return Int(try XCTUnwrap(bitmap.data).assumingMemoryBound(to: UInt8.self)[1])
+        }
+        XCTAssertGreaterThan(try green(atX: 1500, y: 100), 180, "The native still touches the top")
+        XCTAssertLessThan(abs(try green(atX: 1500, y: 538) - green(atX: 1500, y: 542)), 15,
+                          "The lower edge must fade into the same film's sampled color")
+    }
+
+    func testHeroUsesOriginalCinemaMasterWithoutCroppingTheLeftColumn() async throws {
+        let viewport = CGSize(width: 1920, height: 886), pixels = CGSize(width: 3840, height: 1600)
+        let frame = MovieStillBackdrop.heroFrame(pixels: pixels, viewport: viewport, displayScale: 2)
+        XCTAssertEqual(frame, CGRect(x: 0, y: 0, width: 1920, height: 800))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let data = UIGraphicsImageRenderer(size: pixels, format: format).pngData { _ in
+            UIColor.gray.setFill()
+            UIRectFill(CGRect(origin: .zero, size: pixels))
+        }
+        let hdImage = await PosterImageLoader.decode(data, role: .backdrop, maxPixelSize: 1920)
+        let hd = try XCTUnwrap(hdImage)
+        let hdFrame = MovieStillBackdrop.heroFrame(pixels: CGSize(width: hd.width, height: hd.height),
+                                                   viewport: viewport, displayScale: 1)
+        XCTAssertGreaterThanOrEqual(hdFrame.width, viewport.width)
+        XCTAssertEqual(hdFrame.height, viewport.height, accuracy: 0.01)
+        XCTAssertEqual(hdFrame.minX, 0)
+        XCTAssertLessThanOrEqual(hdFrame.height, CGFloat(hd.height))
+        let server = SimLoopbackMediaServer()
+        try await server.start()
+        defer { server.stop() }
+        server.setPosterPng(data, forPath: "/poster/cinema.png")
+        let request = ArtworkRequest(url: URL(string: server.baseUrl + "/poster/cinema.png"), role: .backdrop)
+            .sized(for: viewport.width, displayScale: 2)
+        let home = PosterImageLoader()
+        await home.load(request)
+        XCTAssertEqual(home.image(for: request)?.width, 3840)
+        XCTAssertEqual(home.image(for: request)?.height, 1600)
+        let detail = PosterImageLoader()
+        await detail.load(request)
+        XCTAssertNotNil(detail.image(for: request))
+        XCTAssertEqual(server.posterHitCount(forPath: "/poster/cinema.png"), 1)
+    }
+
     func testUnusableCatalogLayersUseTheSameFilmsCachedTMDBImages() async throws {
         let server = SimLoopbackMediaServer()
         try await server.start()

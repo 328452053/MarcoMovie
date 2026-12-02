@@ -213,16 +213,19 @@ class TvOSWorkspaceTests(unittest.TestCase):
             self.assertEqual(prepare_tvos.png_dimensions(png_path), expected_wh)
 
     def test_public_content_guardrail_compliance(self) -> None:
+        import ast
         import re
         import subprocess
 
         repo_root = TVOS_DIR.parent
         guard_script = repo_root / "scripts" / "check_public_content.py"
-        ns: dict[str, object] = {}
-        guard_lines = guard_script.read_text(encoding="utf-8").splitlines()[:20]
-        exec("\n".join(guard_lines), {"__file__": str(guard_script)}, ns)
-        excluded = set(ns["EXCLUDED"])  # type: ignore[arg-type]
-        allowed_hosts = set(ns["ALLOWED_HOSTS"])  # type: ignore[arg-type]
+        policy = {}
+        for node in ast.parse(guard_script.read_text(encoding="utf-8")).body:
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                key = node.targets[0].id
+                if key in {"EXCLUDED", "ALLOWED_HOSTS", "EXPERIMENT_HOSTS"}:
+                    policy[key] = ast.literal_eval(node.value)
+        excluded = policy["EXCLUDED"]
 
         proc_status = subprocess.run(
             ["git", "status", "--porcelain", "-uall", "tvos"],
@@ -273,6 +276,7 @@ class TvOSWorkspaceTests(unittest.TestCase):
             text = p.read_bytes().decode("utf-8")
             for pat in secret_patterns:
                 self.assertIsNone(re.search(pat, text), f"{rel}: matched private pattern {pat}")
+            allowed_hosts = policy["ALLOWED_HOSTS"] | policy["EXPERIMENT_HOSTS"].get(rel.as_posix(), set())
             for m in url_re.finditer(text):
                 authority = m.group(1)
                 if re.fullmatch(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_.]*\})", authority):

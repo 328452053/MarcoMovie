@@ -51,18 +51,59 @@ class Capture:
         self.start_time = None
         self.events = []
         self.dimensions = {}
+        self.simctl = sim._run(["xcrun", "--find", "simctl"], env=env).stdout.strip()
+        self.capture_done = threading.Event()
+        self.capture_thread = None
+        self.frames = []
+
+    def sample_display(self):
+        # Sample continuously on a separate clock, including transitions and
+        # focus animations, independently of the test's screenshot checkpoints.
+        while not self.capture_done.is_set():
+            started = time.monotonic()
+            frame = self.work / f"frame-{len(self.frames):05d}.jpg"
+            result = subprocess.run([self.simctl, "io", self.udid, "screenshot", "--type=jpeg", str(frame)],
+                                    env=self.env, capture_output=True, text=True)
+            ended = time.monotonic()
+            if result.returncode:
+                with (self.out / "simctl.log").open("a") as log:
+                    log.write(f"Continuous screen sample failed: {result.stderr}\n")
+                self.capture_done.wait(0.1)
+                continue
+            self.frames.append(((started + ended) / 2 - self.start_time, frame))
+            self.capture_done.wait(max(0, 0.12 - (ended - started)))
+
+    def recording_inputs(self):
+        native = self.work / "live.mov"
+        if native.is_file() and native.stat().st_size:
+            yield "simctl io recordVideo", ["-i", str(native)], {}
+        if len(self.frames) < 8:
+            raise RuntimeError(f"Only {len(self.frames)} continuous display samples available")
+        timestamps = [round(ts, 4) for ts, path in self.frames]
+        elapsed = timestamps[-1] - timestamps[0]
+        listing = self.work / "live-frames.ffconcat"
+        with listing.open("w") as stream:
+            stream.write("ffconcat version 1.0\n")
+            for (ts, path), (next_ts, _) in zip(self.frames, self.frames[1:]):
+                stream.write(f"file '{path.name}'\nduration {next_ts-ts:.6f}\n")
+            stream.write(f"file '{self.frames[-1][1].name}'\n")
+        yield "continuous simctl framebuffer acquisition", ["-f", "concat", "-i", str(listing)], {
+            "frameAcquisitionSeconds": timestamps, "acquiredFrames": len(self.frames),
+            "averageAcquiredFramesPerSecond": round((len(timestamps) - 1) / elapsed, 2)}
+
 
     def command(self, action):
         if action == "start":
             if self.start_time is not None:
                 raise ValueError("Duplicate recording start")
-            with (self.work / "simctl.log").open("w") as log:
-                self.process = subprocess.Popen(["xcrun", "simctl", "io", self.udid, "recordVideo", "--codec=h264",
-                                                 str(self.work / "live.mp4")], env=self.env, stdout=log, stderr=log)
             self.start_time = time.monotonic()
+            with (self.out / "simctl.log").open("w") as log:
+                self.process = subprocess.Popen([self.simctl, "io", self.udid, "recordVideo", "--codec=h264",
+                                                 str(self.work / "live.mov")], env=self.env, stdout=log, stderr=log,
+                                                start_new_session=True)
+            self.capture_thread = threading.Thread(target=self.sample_display, daemon=True)
+            self.capture_thread.start()
             time.sleep(1)
-            if self.process.poll() is not None:
-                raise RuntimeError((self.work / "simctl.log").read_text())
         elif action == "stop":
             if self.process is None:
                 raise ValueError("Recording did not start")
@@ -86,15 +127,22 @@ class Capture:
         self.events.append({"action": action, "secondsSinceRecordingStart": round(time.monotonic() - self.start_time, 2)})
 
     def stop(self):
+        self.capture_done.set()
+        if self.capture_thread is not None:
+            self.capture_thread.join(timeout=12)
+            if self.capture_thread.is_alive():
+                raise RuntimeError("Continuous display sampler did not stop")
+            self.capture_thread = None
         p, self.process = self.process, None
         if p is not None and p.poll() is None:
-            p.send_signal(signal.SIGINT)
+            os.killpg(p.pid, signal.SIGINT)
             try:
                 p.wait(timeout=18)
             except subprocess.TimeoutExpired:
                 p.kill()
                 p.wait()
-                raise RuntimeError("simctl did not finalize the recording")
+                with (self.out / "simctl.log").open("a") as log:
+                    log.write("Native simctl writer did not finalize after SIGINT.\n")
 
 
 class CaptureHandler(BaseHTTPRequestHandler):
@@ -163,23 +211,30 @@ def validate_recording(video, shots):
         raise ValueError(f"Unexpected showcase duration or size: {duration}s / {video.stat().st_size} bytes")
     # Verify the order of movie art observed in the continuous simulator
     # recording by comparing video frames with independent framebuffer captures.
-    a, b = (sample_pixels(shots / (name + ".png")) for name in ("film-a", "film-b"))
+    a, b, first_row = (sample_pixels(shots / (name + ".png")) for name in ("film-a", "film-b", "first-row"))
     stride = len(a)
     separation = sum(abs(x-y) for x, y in zip(a, b)) / stride
     if separation < 6:
         raise ValueError("The two movie frames are visually indistinguishable")
     data = sample_pixels(video, video=True)
     observed = []
+    saw_row = False
     for i in range(0, len(data) - stride + 1, stride):
         f = data[i:i+stride]
         distances = [sum(abs(x-y) for x, y in zip(f, ref)) / stride for ref in (a, b)]
+        if len(observed) >= 4:
+            row_distance = sum(abs(x-y) for x, y in zip(f, first_row)) / stride
+            if row_distance < 10 and row_distance + 3 < min(distances):
+                saw_row = True
         if min(distances) < max(10, separation * 0.43) and abs(distances[0]-distances[1]) > separation * 0.25:
             name = "film-a" if distances[0] < distances[1] else "film-b"
             if not observed or observed[-1] != name:
                 observed.append(name)
     if observed[:4] != ["film-a", "film-b", "film-a", "film-b"]:
         raise ValueError(f"Frame samples failed the A → B → A → B check: {observed}")
-    return {**stream, "durationSeconds": duration, "bytes": video.stat().st_size, "filmOrderInRecordedFrames": observed}
+    if not saw_row:
+        raise ValueError("Recorded frames did not reach the first focused shelf after the carousel")
+    return {**stream, "firstRowVisibleAfterCarousel": saw_row, "durationSeconds": duration, "bytes": video.stat().st_size, "filmOrderInRecordedFrames": observed}
 
 
 def record(out):
@@ -226,14 +281,22 @@ def record(out):
             if [e["action"] for e in capture.events] != ["start", "film-a", "film-b", "first-row", "stop", "detail"]:
                 raise ValueError(f"Incomplete recording or stills: {capture.events}")
             video = out / "discover-remote.mp4"
-            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(work / "live.mp4"), "-an",
-                            "-vf", "fps=30,scale=1920:1080:flags=lanczos", "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                            "-preset", "fast", "-crf", "18", "-maxrate", "6M", "-bufsize", "10M",
-                            "-movflags", "+faststart", str(video)], check=True)
-            proof = validate_recording(video, out)
+            for capture_tool, inputs, metadata in capture.recording_inputs():
+                try:
+                    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", *inputs, "-an",
+                                    "-vf", "fps=30,scale=1920:1080:flags=lanczos", "-c:v", "libx264",
+                                    "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "18",
+                                    "-maxrate", "6M", "-bufsize", "10M", "-movflags", "+faststart", str(video)], check=True)
+                    proof = validate_recording(video, out)
+                    proof.update(metadata)
+                    break
+                except (ValueError, subprocess.CalledProcessError) as error:
+                    print(f"{capture_tool} validation failed: {error}", flush=True)
+            else:
+                raise RuntimeError("No verified live simulator recording")
             proof.update({"xcode": xcode, "runtime": runtime["name"], "device": device,
                           "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=sim.REPO_ROOT, text=True).strip(),
-                          "captureTool": "simctl io recordVideo", "captureEvents": capture.events,
+                          "captureTool": capture_tool, "captureEvents": capture.events,
                           "originalFramebufferSizes": capture.dimensions, "playbackTarget": sample})
             (out / "capture.json").write_text(json.dumps(proof, ensure_ascii=False, indent=2) + "\n")
     finally:

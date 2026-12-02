@@ -6,12 +6,12 @@ Archive SHA-256 is `4caa3af6046970d5d33d6c8b2ee2556094e1c96eaf3813d0912c1df3780d
 
 | Fixture | Original press asset | Applied transformation | Original SHA-256 |
 | --- | --- | --- | --- |
-| `film-a-backdrop.png` | `4k_renders/07_3f.jpg`, 3840 × 1600 | Crop (244, 8) to (3060, 1592), right and bottom exclusive. Save all 2816 × 1584 cropped pixels as a lossless PNG. | `8dfd0b6b85f6b3795564196920b4e31bde8db2568f87f8b1e5aeecb3a7466009` |
+| `film-a-backdrop.png` | `4k_renders/07_3f.jpg`, 3840 × 1600 | Decode the complete 3840 × 1600 frame to RGB and save every pixel as a lossless PNG. | `8dfd0b6b85f6b3795564196920b4e31bde8db2568f87f8b1e5aeecb3a7466009` |
 | `film-a-clearlogo.png` | `TOSlogo.svg`, official white film wordmark | Export the complete vector drawing at 1200 × 203 on a transparent background. | `3d58d4f7a2bde094bb43f9fcc0fd9f78c3050067336ae0e6af7bb515c24132c3` |
 
 To reproduce from the two original files, use Pillow and Inkscape.
 
 ```sh
-python3 -c 'from PIL import Image; Image.open("07_3f.jpg").crop((244, 8, 3060, 1592)).save("film-a-backdrop.png", optimize=True)'
+python3 -c 'from PIL import Image; Image.open("07_3f.jpg").convert("RGB").save("film-a-backdrop.png", optimize=True)'
 inkscape TOSlogo.svg --export-background-opacity=0 --export-area-drawing --export-width=1200 --export-filename=film-a-clearlogo.png
 ```
