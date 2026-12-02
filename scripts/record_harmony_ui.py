@@ -63,15 +63,24 @@ def record(flutter, app, suite, env):
 
 def package_results(root):
     """Package only files referenced by the successful captures' frame logs."""
-    groups = ["matched-baseline", "phone", "materials", "tablet", "tv", "artwork"]
+    endings = {
+        "matched-baseline": "end",
+        "phone": "end",
+        "materials": "captured scroll",
+        "tablet": "returned to library",
+        "tv": "remote returned home",
+        "artwork": "captured full-home",
+    }
     documents = []
     rows = []
-    for group in groups:
+    for group, ending in endings.items():
         reports = sorted((root / group).glob("*.json"))
         if not reports:
             raise SystemExit(f"Missing capture logs in {root / group}")
         for path in reports:
             data = json.loads(path.read_text(encoding="utf-8"))
+            if not data["events"] or data["events"][-1]["action"] != ending:
+                raise SystemExit(f"Incomplete capture in {path}")
             files = [path]
             video = path.with_suffix(".mp4")
             if group != "artwork":
@@ -103,21 +112,32 @@ def package_results(root):
             duration = f'{data["frames"] / 20:.2f} 秒' if video in files else "仅截图"
             rows.append(f"| {group}/{path.stem} | {size} | {duration} | {shot_count} |")
 
+    revision = subprocess.check_output(
+        ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
+    ).strip()
+    ci_url = os.getenv("MARCO_UI_CI_URL")
+    if not ci_url and os.getenv("GITHUB_REPOSITORY") and os.getenv("GITHUB_RUN_ID"):
+        ci_url = (
+            f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
+            f"{os.environ['GITHUB_RUN_ID']}"
+        )
+    ci_link = f" [对应 CI]({ci_url})" if ci_url else ""
     report = root / "README.md"
     report.write_text(
         "# HarmonyOS 界面录制与截图\n\n"
+        f"基线提交 `6dd83b70`。本包从 `{revision}` 的工作树生成。{ci_link}\n\n"
         "以主机 Flutter 软件渲染器运行生产 MarcoMovieApp，逐帧录制真实控件、转场和输入。"
         "手机对比使用同一 390 × 844 窗口、深色主题、1.0 文字缩放、12 集离线片单，"
         "初始历史为《大雄兔》第 5 集 02:27。两侧均加载同一套 API 26 Previewer 字体。"
         "AVPlayer 元数据、事件和音轨确认来自本地测试通道；播放器的黑色纹理不含真机视频。\n\n"
         "matched-baseline 为基线，phone 为新版同路径。materials 记录 API 26 深浅色导航和 API 12 对照。"
         "tablet 录制二合一从宽到窄再还原的同片续播；窄窗居中灰边是编码器固定画布。"
-        "artwork 为三种尺寸下《Tears of Steel》的完整首页；tv 使用同组素材展示遥控切换。"
+        "artwork 提供三种尺寸下《Tears of Steel》的完整首页。tv 使用与 Apple TV 提交 `0c5662f7` 逐字节一致的素材展示遥控切换。"
         "电视焦点在《Tears of Steel》《The Daily Dweebs》《大象之梦》之间移动。最后一部缺合格的高清横图，回退到片名和中性背景。"
         "每份 JSON 包含操作帧号、模拟通道回执和播放请求。素材来源见 ARTWORK.md。\n\n"
         "| 记录 | 逻辑像素 | 连续视频 | 关键帧 PNG |\n|---|---|---|---:|\n"
         + "\n".join(rows)
-        + "\n\n在仓库中执行 `python scripts/record_harmony_ui.py --help` 查看复现参数。\n",
+        + "\n\n在仓库中执行 `python scripts/record_harmony_ui.py --help` 查看复现参数。使用 `--only all --baseline-worktree <基线路径> --sdk-fonts <API 26 Previewer 字体目录>` 可重录全套。\n",
         encoding="utf-8",
     )
     archive = root / "HarmonyOS-UI-evidence.zip"
