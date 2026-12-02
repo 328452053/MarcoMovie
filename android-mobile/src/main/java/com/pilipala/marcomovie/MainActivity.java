@@ -580,6 +580,8 @@ public final class MainActivity extends Activity {
     boolean reduced, prepared, playing, foreground;
     int generation;
     int fullscreenPlaybackSession;
+    PlaybackController.InlineReturn fullscreenInlineReturn;
+    String inlineReturnLeaseId = "";
     final java.util.concurrent.atomic.AtomicLong configImportSeq =
             new java.util.concurrent.atomic.AtomicLong();
     static final int MAX_HOME_SNAPSHOTS = 8;
@@ -710,7 +712,7 @@ public final class MainActivity extends Activity {
         int episodeFocus = -1;
         String episodeFocusLine = "";
         final EpisodeSelection selection = new EpisodeSelection();
-        boolean player, home;
+        boolean player, home, mobileDetail;
         HomeScreen.State homeState;
         HomeScreen retainedHome;
 
@@ -1597,7 +1599,7 @@ public final class MainActivity extends Activity {
                 usableHeight = tmp;
                 if (current != null && current.player) {
                     if (playerChrome != null) playerChrome.scheduleLayout();
-                } else if (current != null) {
+                } else if (current != null && inlinePlayer == null) {
                     refresh();
                     refreshedForOrientation = true;
                 }
@@ -1631,7 +1633,7 @@ public final class MainActivity extends Activity {
                 if (playbackControls != null)
                     playbackControls.resize(
                             playbackControls.videoWidth, playbackControls.videoHeight);
-            } else if (current != null && orientationFlipped) {
+            } else if (current != null && orientationFlipped && inlinePlayer == null) {
                 refresh();
             }
         }
@@ -2554,6 +2556,7 @@ public final class MainActivity extends Activity {
             PlaybackController.revealLockedHint(this);
             return;
         }
+        if (PlaybackController.returnToPortraitInline(this)) return;
         if (playbackLoading != null) {
             changingMiniEpisode = false;
             clearPlaybackLoading();

@@ -463,8 +463,10 @@ final class PlayerChrome {
                             "player-back",
                             "返回",
                             () -> {
-                                PlaybackControls.clearSleepTimerOnLeave();
-                                a.leavePlayback();
+                                if (!PlaybackController.returnToPortraitInline(a)) {
+                                    PlaybackControls.clearSleepTimerOnLeave();
+                                    a.leavePlayback();
+                                }
                             });
             topActions.addView(mobileBackBtn, new LinearLayout.LayoutParams(a.dp(36), a.dp(36)));
 

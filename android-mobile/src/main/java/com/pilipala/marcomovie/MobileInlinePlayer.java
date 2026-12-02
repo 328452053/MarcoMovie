@@ -90,6 +90,7 @@ final class MobileInlinePlayer {
     private final TextView retryLbl;
     private String ucSharePage = "";
     private boolean renewedDriveStream;
+    private boolean startPaused;
     private final FrameLayout centerPlayBtn;
     private final FrameLayout playPauseBtn;
     private final MobileIcons.IconView playPauseIcon;
@@ -918,6 +919,12 @@ final class MobileInlinePlayer {
             boolean isTv,
             int seasonNum,
             int epNum) {
+        startEpisode(s, v, line, ep, tmdbId, isTv, seasonNum, epNum, null, false);
+    }
+
+    void startEpisode(
+            Cms.Site s, Cms.Video v, Cms.Line line, Cms.Episode ep, int tmdbId,
+            boolean isTv, int seasonNum, int epNum, Cms.Episode resolved, boolean paused) {
         // Persist the outgoing episode's latest position before tearing down its player.
         flushHistoryProgress();
         // Cancel any in-flight parse from a previously tapped episode so switches feel instant.
@@ -937,6 +944,7 @@ final class MobileInlinePlayer {
         this.rawEpisode = ep;
         this.resolvedEpisode = null;
         renewedDriveStream = false;
+        startPaused = paused;
         this.tmdbId = tmdbId;
         this.isTv = isTv;
         this.seasonNum = Math.max(1, seasonNum);
@@ -982,7 +990,8 @@ final class MobileInlinePlayer {
                     });
         }
 
-        a.resolvePlayer(s, v, line, ep);
+        if (resolved == null) a.resolvePlayer(s, v, line, ep);
+        else playResolved(s, v, resolved);
     }
 
     boolean acceptsResolved(Cms.Site s, Cms.Video v) {
@@ -1116,8 +1125,10 @@ final class MobileInlinePlayer {
                                                     p.seekTo(a.resumeAt);
                                                     a.resumeAt = 0;
                                                 }
-                                                if (allowBackgroundAudio()
-                                                        && !pausedForBackground) {
+                                                boolean play = !startPaused && allowBackgroundAudio()
+                                                        && !pausedForBackground;
+                                                startPaused = false;
+                                                if (play) {
                                                     p.start();
                                                     syncPlayPauseVisual(true);
                                                     a.ui.removeCallbacks(ticker);

@@ -1351,6 +1351,71 @@ final class PlaybackController {
         } else a.onBackPressed();
     }
 
+    static final class InlineReturn {
+        final Cms.Site site;
+        final Cms.Video video;
+        final Cms.Episode resolved;
+
+        InlineReturn(Cms.Site site, Cms.Video video, Cms.Episode resolved) {
+            this.site = site;
+            this.video = video;
+            this.resolved = resolved;
+        }
+    }
+
+    static boolean returnToPortraitInline(MainActivity a) {
+        InlineReturn session = a.fullscreenInlineReturn;
+        Cms.Line line = a.activeLine;
+        Cms.Episode episode = a.activeEpisode;
+        if (a.isTvDevice() || a.isPortrait() || a.playerLocked || a.miniMode
+                || a.current == null || !a.current.player || a.isLive() || a.isCast()
+                || session == null || line == null || episode == null) return false;
+
+        int position = a.player == null ? 0 : a.player.getCurrentPosition();
+        int resume = resolveFallbackResumePosition(position, a.resumeAt,
+                a.playingBookmark == null ? 0 : a.playingBookmark.position);
+        boolean paused = a.prepared && !a.playing;
+        boolean resolvingNewEpisode = a.playbackLoading != null;
+        JSONObject media = session.resolved.media;
+        int epNumber = Math.max(1, line.episodes.indexOf(episode) + 1);
+        a.inlineReturnLeaseId = resolvingNewEpisode ? "" : media.optString("_cloudLeaseId", "");
+        boolean handedOff = false;
+        try {
+            a.cancelPageRequests();
+            a.clearPlaybackLoading();
+            a.changingMiniEpisode = false;
+            setShortDramaMode(a, false);
+            a.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            if (a.usableWidth > a.usableHeight && a.usableHeight > 0) {
+                int width = a.usableWidth;
+                a.usableWidth = a.usableHeight;
+                a.usableHeight = width;
+            }
+            MainActivity.Screen previous = a.back.peek();
+            if (previous != null && previous.mobileDetail) {
+                a.current = a.back.pop();
+            } else {
+                a.current = new MainActivity.Screen(() -> a.detail(session.site, session.video, session.video));
+            }
+            a.detail(session.site, session.video, session.video);
+            a.restore(a.current);
+            MobileInlinePlayer inline = MobileDetailScreen.obtainInlinePlayer(a);
+            if (inline == null) return true;
+            a.resumeAt = resume;
+            inline.startEpisode(session.site, session.video, line, episode,
+                    media.optInt("_tmdbId"), media.optBoolean("_isTv", true),
+                    media.optInt("_seasonNum", 1), epNumber,
+                    resolvingNewEpisode ? null : session.resolved, paused);
+            handedOff = true;
+            return true;
+        } finally {
+            if (!handedOff && !a.inlineReturnLeaseId.isEmpty()) {
+                PersonalNetdiskBrowser.releaseActiveLeaseExcept("");
+            }
+            a.inlineReturnLeaseId = "";
+        }
+    }
+
     static void minimizePlayback(MainActivity a) {
         if (a.playbackControls == null || a.miniMode) return;
         if (a.playerLocked) {
@@ -1420,6 +1485,7 @@ final class PlaybackController {
         String incomingLeaseId = ep.media != null ? ep.media.optString("_cloudLeaseId", "") : "";
         releasePlayer(a, incomingLeaseId);
         PersonalNetdiskBrowser.adoptLeaseIfMatching(incomingLeaseId);
+        a.fullscreenInlineReturn = new InlineReturn(s, v, ep);
         try {
             android.app.ActivityManager am =
                     (android.app.ActivityManager)
@@ -3770,8 +3836,10 @@ final class PlaybackController {
         // Immediately revoke any in-flight fullscreen PLAYER_INIT session before releasing active
         // resources so delayed background init can never create or start a player after exit.
         a.fullscreenPlaybackSession++;
+        a.fullscreenInlineReturn = null;
         AiSubtitleTranslator.cancelActiveTranslation();
-        PersonalNetdiskBrowser.releaseActiveLeaseExcept(keepCloudLeaseId);
+        PersonalNetdiskBrowser.releaseActiveLeaseExcept(
+                a.inlineReturnLeaseId.isEmpty() ? keepCloudLeaseId : a.inlineReturnLeaseId);
         SeekCommitGuard guard = SeekCommitGuard.forHost(a);
         guard.onSeekFailedOrCancelled();
         guard.buffering = false;

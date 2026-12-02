@@ -699,22 +699,10 @@ final class MobileDetailScreen {
             return;
         }
         if (tapMode == 0 && a.isPortrait() && a.root != null) {
-            View slotView = a.root.findViewWithTag("detail-inline-slot");
-            if (slotView instanceof FrameLayout) {
-                FrameLayout slot = (FrameLayout) slotView;
-                View nav = a.root.findViewWithTag("detail-top-nav");
-                if (nav != null) nav.setVisibility(View.GONE);
-                if (a.inlinePlayer == null) {
-                    a.inlinePlayer =
-                            new MobileInlinePlayer(
-                                    a,
-                                    slot,
-                                    () -> {
-                                        if (nav != null) nav.setVisibility(View.VISIBLE);
-                                    });
-                }
+            MobileInlinePlayer inline = obtainInlinePlayer(a);
+            if (inline != null) {
                 SeasonMeta sm = parseSeasonMeta(video.title);
-                a.inlinePlayer.startEpisode(
+                inline.startEpisode(
                         site,
                         video,
                         line,
@@ -727,6 +715,19 @@ final class MobileDetailScreen {
             }
         }
         a.resolvePlayer(site, video, line, ep);
+    }
+
+    static MobileInlinePlayer obtainInlinePlayer(MainActivity a) {
+        View slot = a.root == null ? null : a.root.findViewWithTag("detail-inline-slot");
+        if (!(slot instanceof FrameLayout)) return null;
+        View nav = a.root.findViewWithTag("detail-top-nav");
+        if (nav != null) nav.setVisibility(View.GONE);
+        if (a.inlinePlayer == null) {
+            a.inlinePlayer = new MobileInlinePlayer(a, (FrameLayout) slot, () -> {
+                if (nav != null) nav.setVisibility(View.VISIBLE);
+            });
+        }
+        return a.inlinePlayer;
     }
 
     static void bindTouchFeedback(View v) {
@@ -1304,6 +1305,7 @@ final class MobileDetailScreen {
         a.cancelArtwork();
         a.cancelPageRequests();
         if (a.current != null) a.current.home = false;
+        if (a.current != null) a.current.mobileDetail = true;
         a.stopWeb();
         a.stopMagnet();
         a.releasePlayer();
