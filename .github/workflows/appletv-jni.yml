@@ -5,6 +5,10 @@ on:
     branches: [feat/appletv-integration-20261202]
     paths:
       - 'tvos/Tests/JNIGatewayFixture/**'
+      - 'tvos/Tests/MarcoMovieTVSimulatorTests/JNIReplayTests.swift'
+      - 'tvos/Sources/MarcoTVCore/Network/SpiderGatewayClient.swift'
+      - 'tvos/Sources/MarcoTVCore/Network/CmsClient.swift'
+      - 'android-mobile/src/main/java/com/pilipala/marcomovie/SpiderGatewayServer.java'
       - '.github/workflows/appletv-jni*.yml'
 permissions:
   contents: read
