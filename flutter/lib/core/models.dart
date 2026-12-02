@@ -1067,8 +1067,12 @@ class CmsLine {
   const CmsLine({this.id = '', required this.name, required this.episodes});
 }
 
+typedef CmsBackdropFocus = ({double x, double y});
+
 class CmsVideo {
   final String backdrop;
+  /// Optional source-coordinate focal point, normalized to the original still.
+  final CmsBackdropFocus? backdropFocus;
   final String clearLogo;
   final String id;
   final String title;
@@ -1085,6 +1089,7 @@ class CmsVideo {
   final List<String> sourceWarnings;
   const CmsVideo({
     this.backdrop = '',
+    this.backdropFocus,
     this.clearLogo = '',
     required this.id,
     required this.title,

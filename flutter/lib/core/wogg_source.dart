@@ -78,6 +78,7 @@ class WoggSource {
       title: video.title,
       poster: video.poster,
       backdrop: video.backdrop,
+      backdropFocus: video.backdropFocus,
       clearLogo: video.clearLogo,
       remarks: video.remarks,
       year: video.year,

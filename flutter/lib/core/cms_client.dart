@@ -2105,6 +2105,7 @@ class CmsClient {
                     title: video.title,
                     poster: video.poster,
                     backdrop: video.backdrop,
+                    backdropFocus: video.backdropFocus,
                     clearLogo: video.clearLogo,
                     remarks: video.remarks,
                     year: video.year,
@@ -2910,6 +2911,7 @@ class CmsClient {
         title: video.title,
         poster: video.poster,
         backdrop: video.backdrop,
+        backdropFocus: video.backdropFocus,
         clearLogo: video.clearLogo,
         remarks: video.remarks,
         year: video.year,
@@ -3246,6 +3248,9 @@ class CmsClient {
           ? fallback.poster
           : detailed.poster,
       backdrop: detailed.backdrop.isEmpty ? fallback.backdrop : detailed.backdrop,
+      backdropFocus: detailed.backdropFocus ??
+          (detailed.backdrop.isEmpty || detailed.backdrop == fallback.backdrop
+              ? fallback.backdropFocus : null),
       clearLogo: detailed.clearLogo.isEmpty ? fallback.clearLogo : detailed.clearLogo,
       remarks: mergedRemarks,
       year: detailed.year.isEmpty ? fallback.year : detailed.year,

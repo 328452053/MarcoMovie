@@ -20,6 +20,7 @@ import '../cloud_sync_panel.dart';
 import '../netdisk_sheet.dart';
 import '../player_screen.dart';
 import '../ohos_hero_artwork.dart';
+import '../ohos_mobile_controls.dart' show ohosPlayLabel;
 import '../poster_image.dart';
 import '../release_notes_view.dart';
 import '../spider_extensions_panel.dart';
@@ -33,6 +34,7 @@ class TvLivingRoomShell extends StatefulWidget {
   final StorageService storage;
   final CmsClient client;
   final Duration searchSiteTimeout;
+  final Future<Uint8List?> Function(CmsSite, CmsVideo) backdropLoader;
   final Route<void> Function(
     CmsSite site,
     CmsVideo video,
@@ -45,6 +47,7 @@ class TvLivingRoomShell extends StatefulWidget {
     required this.storage,
     required this.client,
     this.searchSiteTimeout = const Duration(seconds: 12),
+    this.backdropLoader = OhosHeroArtwork.loadBackdrop,
     this.debugLiveRouteBuilder,
   });
 
@@ -70,6 +73,8 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   int _upPressCount = 0;
   int _lastUpPressMs = 0;
   final ScrollController _homeScrollController = ScrollController();
+  final FocusNode _heroPlay = FocusNode(debugLabel: 'TV hero play');
+  final FocusNode _heroDetails = FocusNode(debugLabel: 'TV hero details');
 
   // Live TV state
   int _selectedLiveSourceIdx = 0;
@@ -113,6 +118,85 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   // Dynamic focused-poster ambient tint for `海报色彩氛围联动`
   Color? _focusedPosterTint;
   String _focusedPosterUrl = '';
+
+  Timer? _artDwell;
+  int _artEpoch = 0;
+  Object? _artTarget;
+  Object? _wallIdentity;
+  (CmsSite, CmsVideo)? _wallMovie;
+  FocusNode? _wallFocus;
+  ImageProvider? _wallImage;
+  double _wallAspect = 16 / 9;
+  Key? _wallImageKey;
+
+  void _clearWall() {
+    _artDwell?.cancel();
+    _artEpoch++;
+    _artTarget = null;
+    _wallIdentity = null;
+    _wallMovie = null;
+    _wallFocus = null;
+    _wallImage = null;
+    _wallImageKey = null;
+  }
+
+  void _focusVideo(CmsSite? site, CmsVideo video) {
+    if (!OhosRuntime.isOhos) {
+      _syncAmbientFromPoster(video.poster);
+      return;
+    }
+    if (site == null || (!widget.storage.tvAmbientPosterSync &&
+        (_tabIndex != 0 || !widget.storage.showHeroBanner))) {
+      return;
+    }
+    final identity = (
+      site.subscriptionId, site.key, site.api, site.isEffectivelyPrivate,
+      video.id, video.title, video.year, video.backdrop,
+    );
+    _wallFocus = FocusManager.instance.primaryFocus;
+    if (_artTarget == identity) return;
+    _artTarget = identity;
+    _artDwell?.cancel();
+    final epoch = ++_artEpoch;
+    if (_wallIdentity == identity) return;
+    _artDwell = Timer(const Duration(milliseconds: 220), () async {
+      if (_wallFocus?.hasPrimaryFocus != true) {
+        _artTarget = null;
+        return;
+      }
+      final bytes = await widget.backdropLoader(site, video);
+      if (!mounted || epoch != _artEpoch) return;
+      ImageProvider? decoded;
+      final aspect = bytes == null ? 16 / 9 : OhosHeroArtwork.backdropAspectRatio(bytes);
+      if (bytes != null) {
+        final viewport = MediaQuery.sizeOf(context);
+        final pixels = math.max(viewport.width, viewport.height * aspect) *
+            MediaQuery.devicePixelRatioOf(context);
+        final width = pixels.ceil().clamp(1, 3840);
+        final image = ResizeImage.resizeIfNeeded(width, null, MemoryImage(bytes));
+        var failed = false;
+        await precacheImage(image, context, onError: (_, __) {
+          failed = true;
+        });
+        if (!failed) decoded = image;
+      }
+      if (!mounted || epoch != _artEpoch) return;
+      if (_wallFocus?.hasPrimaryFocus != true ||
+          ModalRoute.of(context)?.isCurrent == false) {
+        _artTarget = null;
+        return;
+      }
+      // Commit the caption, buttons and decoded image together. A confirmed
+      // artwork miss clears the previous movie and uses the new movie's fallback.
+      setState(() {
+        _wallIdentity = identity;
+        _wallMovie = (site, video);
+        _wallImage = decoded;
+        _wallAspect = aspect;
+        _wallImageKey = ValueKey(('tv-backdrop', site.key, video.id));
+      });
+    });
+  }
 
   void _syncAmbientFromPoster(String posterUrl) {
     final url = posterUrl.trim();
@@ -277,6 +361,9 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   void dispose() {
     _searchEpoch++;
     _cancelActiveSearchRequests();
+    _artDwell?.cancel();
+    _heroPlay.dispose();
+    _heroDetails.dispose();
     _homeScrollController.dispose();
     super.dispose();
   }
@@ -309,6 +396,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
       chosen ??= available.first;
     }
     setState(() {
+      _clearWall();
       _cancelAndResetSearch();
       _config = cfg;
       _activeSite = chosen;
@@ -333,6 +421,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   Future<void> _loadSiteHome(CmsSite site) async {
     final epoch = ++_homeEpoch;
     setState(() {
+      _clearWall();
       _homeLoading = true;
       _homeError = null;
       _selectedCategoryId = '';
@@ -373,6 +462,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
     }
     final epoch = ++_homeEpoch;
     setState(() {
+      _clearWall();
       _selectedCategoryId = categoryId;
       _homeLoading = true;
       _homeError = null;
@@ -575,15 +665,18 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
     }
   }
 
-  void _openSavedVideo(String siteKey, CmsVideo video, {WatchHistoryEntry? history}) {
-    final site = _config?.publicAvailableSites
+  CmsSite? _savedSite(String siteKey, WatchHistoryEntry? history) =>
+      _config?.publicAvailableSites
         .where((candidate) => history == null ? candidate.key == siteKey : widget.storage.matchesHistorySite(history, candidate))
         .firstOrNull;
+
+  Future<void> _openSavedVideo(String siteKey, CmsVideo video, {WatchHistoryEntry? history}) async {
+    final site = _savedSite(siteKey, history);
     if (site == null) {
       _showToast('原片源已移除或不可用，请恢复原片源后重试');
       return;
     }
-    unawaited(_openDetail(site, video));
+    await _openDetail(site, video);
   }
 
   Future<void> _openDetail(CmsSite site, CmsVideo video, {bool playOnOpen = false}) async {
@@ -792,7 +885,10 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                                           Navigator.of(dialogCtx).pop();
                                           await widget.storage
                                               .setSelectedSiteKey(site.key);
-                                          setState(() => _activeSite = site);
+                                          setState(() {
+                                            _clearWall();
+                                            _activeSite = site;
+                                          });
                                           await _loadSiteHome(site);
                                         }
                                       : null,
@@ -1139,6 +1235,16 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
     if (event is! KeyDownEvent) {
       return KeyEventResult.ignored;
     }
+    // Returning from a modal leaves a directional history for the grid. Keep
+    // the hero's adjacent buttons together before falling back to traversal.
+    if (_heroPlay.hasPrimaryFocus && event.logicalKey == LogicalKeyboardKey.arrowRight) {
+      _heroDetails.requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (_heroDetails.hasPrimaryFocus && event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+      _heroPlay.requestFocus();
+      return KeyEventResult.handled;
+    }
     // Menu / F1 opens Site Picker anywhere on main shell
     if (event.logicalKey == LogicalKeyboardKey.contextMenu ||
         event.logicalKey == LogicalKeyboardKey.f1) {
@@ -1182,13 +1288,34 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
     return KeyEventResult.ignored;
   }
 
+  CmsVideo? get _featuredHomeVideo {
+    if (!OhosRuntime.isOhos || !widget.storage.showHeroBanner ||
+        _homeLoading || _homeError != null || _activeSite == null ||
+        _selectedCategoryId.isNotEmpty) {
+      return null;
+    }
+    final first = _homeVideos.where((v) =>
+        !v.id.startsWith('netdisk_qr:') && v.tag != 'media-folder').firstOrNull;
+    return first == null ? null : (_wallMovie?.$2 ?? first);
+  }
+
   @override
   Widget build(BuildContext context) {
     final themeId = widget.storage.tvAmbientTheme;
     final intensity = widget.storage.tvAmbientIntensity;
     final posterSync = widget.storage.tvAmbientPosterSync;
 
+    final page = switch (_tabIndex) {
+      1 => _buildLiveView(),
+      2 => _buildSearchView(),
+      3 => _buildLibraryView(),
+      4 => _buildSettingsView(),
+      _ => _buildHomeView(),
+    };
+    final overlayNavigation = _tabIndex == 0 && _featuredHomeVideo != null;
+
     return Focus(
+      skipTraversal: true,
       onKeyEvent: _handleRootKey,
       child: Scaffold(
         backgroundColor: TvAmbientColors.background,
@@ -1201,23 +1328,43 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
               posterAmbientColor: _focusedPosterTint,
               posterSync: posterSync,
             ),
-            SafeArea(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _buildFloatingTopBar(),
-                  Expanded(
-                    child: switch (_tabIndex) {
-                      1 => _buildLiveView(),
-                      2 => _buildSearchView(),
-                      3 => _buildLibraryView(),
-                      4 => _buildSettingsView(),
-                      _ => _buildHomeView(),
-                    },
+            if (posterSync && _wallImage != null)
+              IgnorePointer(
+                child: Image(
+                  image: _wallImage!,
+                  key: _wallImageKey,
+                  fit: BoxFit.cover,
+                  alignment: OhosHeroArtwork.cropAlignment(
+                    _wallMovie?.$2.backdropFocus, MediaQuery.sizeOf(context),
+                    sourceAspectRatio: _wallAspect,
                   ),
-                ],
+                  excludeFromSemantics: true,
+                  color: const Color(0xCB070C14),
+                  colorBlendMode: BlendMode.srcATop,
+                ),
               ),
-            ),
+            if (overlayNavigation) ...[
+              page,
+              Align(
+                alignment: Alignment.topCenter,
+                child: DecoratedBox(
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0xBE060B11), Colors.transparent],
+                    ),
+                  ),
+                  child: SafeArea(bottom: false, child: _buildFloatingTopBar()),
+                ),
+              ),
+            ] else
+              SafeArea(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [_buildFloatingTopBar(), Expanded(child: page)],
+                ),
+              ),
           ],
         ),
       ),
@@ -1273,7 +1420,10 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                         label: tabs[i].$2,
                         selected: _tabIndex == i,
                         autofocus: i == 0 && _activeSite == null,
-                        onSelect: () => setState(() => _tabIndex = i),
+                        onSelect: () => setState(() {
+                          if (_tabIndex != i) _clearWall();
+                          _tabIndex = i;
+                        }),
                       ),
                     ),
                 ],
@@ -1367,109 +1517,111 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
         widget.storage.showContinueWatching &&
         _selectedCategoryId.isEmpty &&
         history.isNotEmpty;
-    final featured = OhosRuntime.isOhos && widget.storage.showHeroBanner &&
-            !_homeLoading && _homeError == null && _activeSite != null && _selectedCategoryId.isEmpty
-        ? _homeVideos.where((v) => !v.id.startsWith('netdisk_qr:') && v.tag != 'media-folder').firstOrNull
-        : null;
+    final featured = _featuredHomeVideo;
+    final featuredSite = _wallMovie?.$1 ?? _activeSite!;
     final screenW = MediaQuery.sizeOf(context).width;
     final gridCols = screenW >= 1500 ? 6 : (screenW >= 1100 ? 5 : 4);
+
+    final categoryBar = SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(56, 8, 56, 22),
+        child: Row(
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 12),
+                      child: TvFocusPill(
+                        selected: _selectedCategoryId.isEmpty,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 22,
+                          vertical: 11,
+                        ),
+                        onSelect: () => _selectCategory(''),
+                        child: const Text(
+                          '精选推荐',
+                          style: TextStyle(fontSize: 17),
+                        ),
+                      ),
+                    ),
+                    for (final cat in _categories)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 12),
+                        child: TvFocusPill(
+                          selected: _selectedCategoryId == cat.id,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 22,
+                            vertical: 11,
+                          ),
+                          onSelect: () => _selectCategory(cat.id),
+                          child: Text(
+                            cat.name,
+                            style: const TextStyle(fontSize: 17),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 16),
+            TvFocusPill(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 20,
+                vertical: 11,
+              ),
+              onSelect: _showSitePickerDialog,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(CupertinoIcons.layers_alt_fill, size: 16),
+                  const SizedBox(width: 8),
+                  Text(
+                    _activeSite?.name ?? '切换片源',
+                    style: const TextStyle(fontSize: 16),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            TvFocusPill(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 20,
+                vertical: 11,
+              ),
+              onSelect: _showQrSyncDialog,
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(CupertinoIcons.qrcode, size: 16),
+                  SizedBox(width: 8),
+                  Text('扫码快传', style: TextStyle(fontSize: 16)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
 
     return CustomScrollView(
       controller: _homeScrollController,
       slivers: [
-        // Sub-toolbar: left glass category pills, right site switcher + LAN QR push
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(56, 8, 56, 22),
-            child: Row(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.only(right: 12),
-                          child: TvFocusPill(
-                            selected: _selectedCategoryId.isEmpty,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 22,
-                              vertical: 11,
-                            ),
-                            onSelect: () => _selectCategory(''),
-                            child: const Text(
-                              '精选推荐',
-                              style: TextStyle(fontSize: 17),
-                            ),
-                          ),
-                        ),
-                        for (final cat in _categories)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 12),
-                            child: TvFocusPill(
-                              selected: _selectedCategoryId == cat.id,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 22,
-                                vertical: 11,
-                              ),
-                              onSelect: () => _selectCategory(cat.id),
-                              child: Text(
-                                cat.name,
-                                style: const TextStyle(fontSize: 17),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 16),
-                TvFocusPill(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 11,
-                  ),
-                  onSelect: _showSitePickerDialog,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(CupertinoIcons.layers_alt_fill, size: 16),
-                      const SizedBox(width: 8),
-                      Text(
-                        _activeSite?.name ?? '切换片源',
-                        style: const TextStyle(fontSize: 16),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-                TvFocusPill(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 11,
-                  ),
-                  onSelect: _showQrSyncDialog,
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(CupertinoIcons.qrcode, size: 16),
-                      SizedBox(width: 8),
-                      Text('扫码快传', style: TextStyle(fontSize: 16)),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
         if (featured != null)
-          SliverPadding(padding: const EdgeInsets.fromLTRB(56, 0, 56, 24),
-            sliver: SliverToBoxAdapter(child: OhosFeaturedHero(
-              site: _activeSite!, video: featured, tv: true, autofocus: true,
-              resume: history.any((e) => e.site == _activeSite!.key && e.id == featured.id),
-              onPlay: () => _openDetail(_activeSite!, featured, playOnOpen: true),
-              onOpen: () => _openDetail(_activeSite!, featured),
-            ))),
+          SliverToBoxAdapter(child: OhosFeaturedHero(
+            site: featuredSite, video: featured, tv: true, autofocus: true,
+            readyBackdrop: _wallImage, backdropResolved: _wallMovie != null,
+            tvPlayFocus: _heroPlay, tvDetailFocus: _heroDetails,
+            onTvFocus: () => _focusVideo(featuredSite, featured),
+            playLabel: ohosPlayLabel(history.where((entry) => entry.id == featured.id &&
+                widget.storage.matchesHistorySite(entry, featuredSite)).firstOrNull),
+            onPlay: () => _openDetail(featuredSite, featured, playOnOpen: true),
+            onOpen: () => _openDetail(featuredSite, featured),
+          )),
+        if (featured == null) categoryBar,
         if (showContinue)
           SliverToBoxAdapter(
             child: Padding(
@@ -1502,9 +1654,10 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                           remarks: item.episode,
                         );
                         return TvWideContinueCard(
+                          key: ValueKey(('tv-continue-card', item.site, item.id)),
                           autofocus: idx == 0 && featured == null,
                           entry: item,
-                          onFocusGained: () => _syncAmbientFromPoster(item.poster),
+                          onFocusGained: () => _focusVideo(_savedSite(item.site, item), vid),
                           onSelect: () => _openSavedVideo(item.site, vid, history: item),
                         );
                       },
@@ -1514,6 +1667,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
               ),
             ),
           ),
+        if (featured != null) categoryBar,
         if (showContinue && !_homeLoading && _homeVideos.isNotEmpty)
           const SliverToBoxAdapter(
             child: Padding(
@@ -1578,9 +1732,10 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                 (context, index) {
                   final video = _homeVideos[index];
                   return TvFocusablePosterCard(
+                    key: ValueKey(('tv-home-card', _activeSite!.key, video.id)),
                     autofocus: index == 0 && !showContinue && featured == null,
                     video: video,
-                    onFocusGained: () => _syncAmbientFromPoster(video.poster),
+                    onFocusGained: () => _focusVideo(_activeSite!, video),
                     onSelect: () => _openDetail(_activeSite!, video),
                   );
                 },
@@ -2120,10 +2275,11 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                               itemBuilder: (_, idx) {
                                 final (site, video) = filteredResults[idx];
                                 return TvFocusablePosterCard(
+                                  key: ValueKey(('tv-search-card', site.key, video.id)),
                                   video: video,
                                   sourceSubtitle: site.name,
                                   onFocusGained: () =>
-                                      _syncAmbientFromPoster(video.poster),
+                                      _focusVideo(site, video),
                                   onSelect: () => _openDetail(site, video),
                                 );
                               },
@@ -2221,6 +2377,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                             remarks: badge,
                           );
                           return Column(
+                            key: ValueKey(('tv-history-card', h.site, h.id)),
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Expanded(
@@ -2228,7 +2385,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                                   video: vid,
                                   subtitleBadge: badge,
                                   onFocusGained: () =>
-                                      _syncAmbientFromPoster(h.poster),
+                                      _focusVideo(_savedSite(h.site, h), vid),
                                   onSelect: () =>
                                       _openSavedVideo(h.site, vid, history: h),
                                 ),
@@ -2287,6 +2444,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                             remarks: fav.remarks,
                           );
                           return Column(
+                            key: ValueKey(('tv-favorite-card', fav.site, fav.id)),
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Expanded(
@@ -2294,7 +2452,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                                   video: vid,
                                   subtitleBadge: fav.remarks,
                                   onFocusGained: () =>
-                                      _syncAmbientFromPoster(fav.poster),
+                                      _focusVideo(_savedSite(fav.site, null), vid),
                                   onSelect: () => _openSavedVideo(fav.site, vid),
                                 ),
                               ),
@@ -2615,7 +2773,10 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                     await widget.storage.setTvAmbientPosterSync(!posterSync);
                     if (mounted) {
                       setState(() {
-                        if (posterSync) _focusedPosterTint = null;
+                        if (posterSync) {
+                          _clearWall();
+                          _focusedPosterTint = null;
+                        }
                       });
                     }
                   },
@@ -3484,13 +3645,15 @@ class _TvFloatingNavTabState extends State<_TvFloatingNavTab> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onSelect,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            curve: Curves.easeOutCubic,
-            padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 11),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 6),
             decoration: BoxDecoration(
               color: bg,
               borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: _focused ? TvAmbientColors.accent : Colors.transparent,
+                width: 3,
+              ),
               boxShadow: widget.selected || _focused
                   ? [
                       BoxShadow(
@@ -3504,13 +3667,13 @@ class _TvFloatingNavTabState extends State<_TvFloatingNavTab> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(widget.icon, size: 18, color: fg),
+                Icon(widget.icon, size: 20, color: fg),
                 const SizedBox(width: 8),
                 Text(
                   widget.label,
                   style: TextStyle(
                     color: fg,
-                    fontSize: 18,
+                    fontSize: 20,
                     fontWeight: active ? FontWeight.w700 : FontWeight.w600,
                   ),
                 ),
