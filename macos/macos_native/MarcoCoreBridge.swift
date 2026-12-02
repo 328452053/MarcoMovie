@@ -3826,8 +3826,8 @@ final class MarcoAppStore: ObservableObject {
   // Bootstrap & Meta
   @Published var isBootstrapped = false
   @Published var isLoadingBootstrap = false
-  @Published var appVersion = "0.6.3"
-  @Published var buildNumber = "75"
+  @Published var appVersion = "0.7.0"
+  @Published var buildNumber = "76"
   @Published var officialNoticeAckVersion = ""
   @Published var showOfficialNoticeSheet = false
 

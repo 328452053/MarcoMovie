@@ -138,8 +138,8 @@ class MacosHeadlessCoreBridge {
   static const String channelName = 'marco_movie/native_core';
   static const String keyOfficialNoticeAckVersion =
       'macos_official_notice_ack_version';
-  static const String fallbackAppVersion = '0.6.3';
-  static const String fallbackBuildNumber = '75';
+  static const String fallbackAppVersion = '0.7.0';
+  static const String fallbackBuildNumber = '76';
   static const String _seriesSeasonCalibrationKey = '__series_season__';
   static const String _defaultVodUserAgent =
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 '
