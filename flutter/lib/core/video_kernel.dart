@@ -331,6 +331,7 @@ class OhosPlatformPlayer extends PlatformPlayer {
     }
 
     final generation = ++_mediaGeneration;
+    _trackChanges = Future<void>.value();
     _audioChanged = false;
     _subtitleChanged = false;
     _audioTrackIndices.clear();

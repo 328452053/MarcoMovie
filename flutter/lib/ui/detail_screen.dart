@@ -1967,7 +1967,7 @@ class _DetailScreenState extends State<DetailScreen> {
           !owner.isEffectivelyPrivate) {
         final existingHist = widget.storage
             .getWatchHistory()
-            .where((item) => item.site == owner.key && item.id == targetVideo.id)
+            .where((item) => widget.storage.matchesHistorySite(item, owner) && item.id == targetVideo.id)
             .toList();
         if (existingHist.isNotEmpty) {
           final oldItem = existingHist.first;
@@ -1975,6 +1975,7 @@ class _DetailScreenState extends State<DetailScreen> {
             await widget.storage.upsertWatchHistory(
               WatchHistoryEntry(
                 site: owner.key,
+                sourceId: oldItem.sourceId,
                 id: detailed.id,
                 title: oldItem.title,
                 poster: oldItem.poster,
@@ -2529,7 +2530,7 @@ class _DetailScreenState extends State<DetailScreen> {
     final video = currentVideo ?? _video;
     final history = widget.storage.getWatchHistory();
     for (final item in history) {
-      if (item.site == _activeSite.key && item.id == video.id) {
+      if (widget.storage.matchesHistorySite(item, _activeSite) && item.id == video.id) {
         final bookmark = WoggSource.normalizeCachedBookmark(_activeSite, video, item);
         if (WoggSource.supports(_activeSite) &&
             WoggSource.resolveCachedBookmarkTarget(_activeSite, video, bookmark) == null) return null;
@@ -2538,7 +2539,7 @@ class _DetailScreenState extends State<DetailScreen> {
     }
     if (video.id != widget.initialVideo.id && _activeSite.key == widget.site.key) {
       for (final item in history) {
-        if (item.site == _activeSite.key && item.id == widget.initialVideo.id) {
+        if (widget.storage.matchesHistorySite(item, _activeSite) && item.id == widget.initialVideo.id) {
           final bookmark = WoggSource.normalizeCachedBookmark(_activeSite, video, item);
           if (WoggSource.supports(_activeSite) &&
               WoggSource.resolveCachedBookmarkTarget(_activeSite, video, bookmark) == null) return null;
@@ -3319,7 +3320,7 @@ class _DetailScreenState extends State<DetailScreen> {
     int effectiveResumeMs = resumeMs ?? 0;
     if (resumeMs == null) {
       final bm = _findBookmark(targetVideo);
-      if (bm != null && bm.site == targetSite.key && bm.id == targetVideo.id) {
+      if (bm != null && widget.storage.matchesHistorySite(bm, targetSite) && bm.id == targetVideo.id) {
         final ep = line.episodes[safeEp];
         final target = WoggSource.supports(targetSite)
             ? WoggSource.resolveCachedBookmarkTarget(targetSite, targetVideo, bm)

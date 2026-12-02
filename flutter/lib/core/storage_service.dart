@@ -306,6 +306,7 @@ class StorageService {
   static const String keySpiderGatewayUrl = 'spider_gateway_url';
   static const String keySpiderGatewayDeviceName = 'spider_gateway_device_name';
   static const String keySpiderGatewayToken = 'spider_gateway_token';
+  static const String keySpiderGatewayPairing = 'spider_gateway_pairing_v1';
   static const String keyHlsAdRemovalEnabled = 'hls_ad_removal_enabled';
   static const String keyMediaDiskCacheLimitMb = 'media_disk_cache_limit_mb';
   static const String keyCmsSniffRules = 'cms_sniff_rules_v1';
@@ -773,7 +774,6 @@ class StorageService {
       keyUcCookie,
       keyBaiduCookie,
       keyAliToken,
-      keySpiderGatewayToken,
     ]) {
       if (_prefs.containsKey(key)) {
         final plain = _prefs.getString(key) ?? '';
@@ -796,6 +796,12 @@ class StorageService {
           debugPrint('StorageService: read $key from secure store failed: $e');
         }
       }
+    }
+    try {
+      await _queueGatewayUpdate(_loadGatewayPairing);
+    } on Object {
+      // Keep the secure store and its legacy data intact for the next unlock.
+      debugPrint('StorageService: could not load spider gateway pairing');
     }
     if (store is DefaultSecureCredentialStore && store.didLegacyMigrationFail) {
       _credentialMigrationBackupPath = store.legacyBackupPath;
@@ -1758,6 +1764,7 @@ class StorageService {
       }
     }
 
+    if (OhosRuntime.isOhos) await _reserveWatchHistorySites();
     _invalidateConfigCache();
     final jsonStr = jsonEncode(subs.map((s) => s.toJson()).toList());
     try {
@@ -2151,6 +2158,79 @@ class StorageService {
   static const _removedSites = 'picker_removed_sites';
   static const _siteOverrides = 'picker_site_overrides';
   static const _siteAliases = 'site_key_aliases';
+  // A merged site's display key can be reassigned when its subscription is
+  // disabled, removed or reordered. Reserve keys referenced by local history
+  // before mutating the catalog, including old records without sourceId.
+  static const _historySiteOwners = 'ohos_history_site_owners';
+
+  Map<String, String> _historyOwners() {
+    final raw = _prefs.getString(_historySiteOwners);
+    return raw == null ? {} : Map<String, String>.from(jsonDecode(raw) as Map);
+  }
+
+  Future<void> _reserveWatchHistorySites() async {
+    final history = _readRawWatchHistory();
+    final owners = _historyOwners();
+    if (history.isEmpty && owners.isEmpty) return;
+    final keys = history.map((h) => h.site).toSet();
+    final retained = Map<String, String>.of(owners)
+      ..removeWhere((key, _) => !keys.contains(key));
+    final known = loadAllKnownSitesForOfflinePrivacy();
+    for (final site in _loadImportedConfig()?.sites ?? const <CmsSite>[]) {
+      if (keys.contains(site.key)) {
+        final id = site.historySourceId;
+        // The original owner of an old unqualified key is unknowable when
+        // several subscriptions use it. Leave that key unassigned.
+        final ambiguous = !owners.containsKey(site.key) &&
+            known.any((s) => s.sourceKey == site.key && s.historySourceId != id) &&
+            !history.any((h) => h.site == site.key && h.sourceId == id);
+        if (ambiguous) {
+          final containsPrivate = known.any((s) => s.sourceKey == site.key && s.isEffectivelyPrivate);
+          retained[site.key] = containsPrivate ? 'private:invalid' : 'invalid';
+          continue;
+        }
+        retained[site.key] = site.isEffectivelyPrivate ? 'private:$id' : id;
+      }
+    }
+    if (!mapEquals(owners, retained) &&
+        !await _prefs.setString(_historySiteOwners, jsonEncode(retained))) {
+      throw StateError('未能保存历史片源归属');
+    }
+  }
+
+  bool matchesHistorySite(WatchHistoryEntry history, CmsSite site) {
+    if (!OhosRuntime.isOhos) return history.site == site.key;
+    if (!history.matchesSite(site)) return false;
+    if (history.sourceId.isNotEmpty) return true;
+    final owner = _historyOwners()[history.site];
+    if (owner != null) {
+      return owner == site.historySourceId || owner == 'private:${site.historySourceId}';
+    }
+    return !loadAllKnownSitesForOfflinePrivacy().any((other) =>
+        other.sourceKey == history.site && other.historySourceId != site.historySourceId);
+  }
+
+  String _mergedSiteKey(CmsSite site, Map<String, String> aliases,
+      Map<String, String> owners, Set<String> seen) {
+    final base = aliases[_siteIdentity(site)] ?? site.key;
+    bool available(String key) {
+      final owner = owners[key];
+      return !seen.contains(key) && (owner == null ||
+          owner == site.historySourceId || owner == 'private:${site.historySourceId}');
+    }
+    var key = base;
+    if (!available(key)) {
+      final qualified = '${site.key}_${site.subscriptionId}';
+      key = qualified;
+      var suffix = 2;
+      while (!available(key)) {
+        key = '${qualified}_${suffix++}';
+      }
+    }
+    seen.add(key);
+    return key;
+  }
+
   Map<String, String> _savedAliases() {
     try {
       return Map<String, String>.from(
@@ -2599,6 +2679,7 @@ class StorageService {
     }
     final allSubs = getSubscriptions();
     final aliases = _savedAliases();
+    final owners = OhosRuntime.isOhos ? _historyOwners() : const <String, String>{};
     final rawSites = <CmsSite>[];
     if (_hasAuthoritativeSubscriptions) {
       if (allSubs.isEmpty) {
@@ -2618,12 +2699,7 @@ class StorageService {
             defaultName: sub.name,
           );
           for (final site in parsed.sites) {
-            var uniqueKey =
-                aliases[jsonEncode([sub.id, site.key, site.api])] ?? site.key;
-            if (!seenSiteKeys.add(uniqueKey)) {
-              uniqueKey = '${site.key}_${sub.id}';
-              seenSiteKeys.add(uniqueKey);
-            }
+            final uniqueKey = _mergedSiteKey(site, aliases, owners, seenSiteKeys);
             rawSites.add(
               site.copyWith(
                 key: uniqueKey,
@@ -2671,6 +2747,7 @@ class StorageService {
     final subs = getSubscriptions().where((s) => s.enabled).toList();
     final savedDepots = getSavedDepots();
     final aliases = _savedAliases();
+    final owners = OhosRuntime.isOhos ? _historyOwners() : const <String, String>{};
     if (_hasAuthoritativeSubscriptions) {
       if (getSubscriptions().isEmpty) return null;
       final mergedSites = <CmsSite>[];
@@ -2732,11 +2809,7 @@ class StorageService {
             }
           }
           for (final site in parsed.sites) {
-            var uniqueKey = aliases[jsonEncode([sub.id, site.key, site.api])] ?? site.key;
-            if (!seenSiteKeys.add(uniqueKey)) {
-              uniqueKey = '${site.key}_${sub.id}';
-              seenSiteKeys.add(uniqueKey);
-            }
+            final uniqueKey = _mergedSiteKey(site, aliases, owners, seenSiteKeys);
             mergedSites.add(
               site.copyWith(
                 key: uniqueKey,
@@ -3665,12 +3738,15 @@ class StorageService {
   Set<String> _privateSiteKeySet() {
     if (_cachedPrivateKeys != null) return _cachedPrivateKeys!;
     final cfg = loadSavedConfig();
-    if (cfg == null) {
-      _cachedPrivateKeys = const <String>{};
-      return _cachedPrivateKeys!;
-    }
+    final publicKeys = {
+      for (final site in cfg?.sites ?? const <CmsSite>[])
+        if (!site.isEffectivelyPrivate) site.key,
+    };
     final keys = <String>{
-      for (final s in cfg.sites)
+      if (OhosRuntime.isOhos)
+        for (final entry in _historyOwners().entries)
+          if (entry.value.startsWith('private:') && !publicKeys.contains(entry.key)) entry.key,
+      for (final s in cfg?.sites ?? const <CmsSite>[])
         if (s.isEffectivelyPrivate) s.key,
     };
     _cachedPrivateKeys = keys;
@@ -4182,6 +4258,7 @@ class StorageService {
       }
       final restored = WatchHistoryEntry(
         site: entry.site,
+        sourceId: entry.sourceId,
         id: entry.id,
         title: entry.title,
         poster: entry.poster,
@@ -4675,6 +4752,23 @@ class StorageService {
     keyShowCuratedDiscovery,
   ];
 
+  List<Map<String, dynamic>> _exportWatchHistory() {
+    final history = getWatchHistory();
+    if (!OhosRuntime.isOhos) return history.map((h) => h.toJson()).toList();
+    final owners = _historyOwners();
+    final sites = {for (final site in loadSavedConfig()?.publicAvailableSites ?? const <CmsSite>[]) site.key: site};
+    return history.map((entry) {
+      final json = entry.toJson();
+      if (entry.sourceId.isEmpty) {
+        final site = sites[entry.site];
+        final sourceId = owners[entry.site] ??
+            (site != null && matchesHistorySite(entry, site) ? site.historySourceId : 'invalid');
+        json['sourceId'] = sourceId.startsWith('private:') ? 'invalid' : sourceId;
+      }
+      return json;
+    }).toList();
+  }
+
   String exportBackupJson() {
     final all = getSubscriptions();
     final public = all.where((s) => !s.isEffectivelyPrivate).map((s) => s.copyWith(rawContent: _publicRawConfig(s.rawContent, s.url))).where((s) => s.rawContent.isNotEmpty).toList();
@@ -4686,9 +4780,8 @@ class StorageService {
     for (final sub in public) {
       final parsed = CmsParser.parseConfig(sub.rawContent, origin: sub.url, subscriptionId: sub.id);
       for (final site in parsed.sites) {
-        final existingKey = _savedAliases()[jsonEncode([sub.id, site.key, site.api])] ?? site.key;
-        final matches = publicSites.where((s) => s.subscriptionId == sub.id && s.sourceApi == site.api &&
-            (s.key == existingKey || s.key == '${site.key}_${sub.id}'));
+        final matches = publicSites.where((s) => s.subscriptionId == sub.id &&
+            s.sourceApi == site.api && s.sourceKey == site.key);
         if (matches.isNotEmpty) aliases[jsonEncode([sub.id, site.key, site.api])] = matches.first.key;
       }
     }
@@ -4722,7 +4815,7 @@ class StorageService {
         keySkipOutroSec: skipOutroSec,
         keyRepeatMode: repeatMode,
         keySelectedSite: publicSupportedKey(),
-        keyWatchHistory: jsonEncode(getWatchHistory().map((e) => e.toJson()).toList()),
+        keyWatchHistory: jsonEncode(_exportWatchHistory()),
         keyFavorites: _prefs.getString(keyFavorites) ?? '[]',
         keySearchHistory: _prefs.getString(keySearchHistory) ?? '[]',
         keyEpisodesDescending: episodesDescending,
@@ -5832,7 +5925,7 @@ class StorageService {
     final List<dynamic> favs;
     final Map<String, int> tombs;
     if (syncHistory) {
-      hist = getWatchHistory().map((e) => e.toJson()).toList();
+      hist = _exportWatchHistory();
       final localFavEntries = getFavorites(forPrivate: false);
       favs = localFavEntries.map((f) => f.toJson()).toList();
       tombs = _readSyncTombstones();
@@ -7694,13 +7787,91 @@ class StorageService {
     }
   }
 
-  SpiderGatewayConfig get spiderGatewayConfig {
-    return SpiderGatewayConfig(
-      enabled: _prefs.getBool(keySpiderGatewayEnabled) ?? false,
-      baseUrl: _prefs.getString(keySpiderGatewayUrl) ?? '',
-      token: _credentialCache[keySpiderGatewayToken] ?? '',
-      deviceName: _prefs.getString(keySpiderGatewayDeviceName) ?? '',
-    );
+  static final Expando<SpiderGatewayConfig> _gatewayPairings = Expando();
+  static final Expando<Future<void>> _gatewayUpdateQueues = Expando();
+
+  SpiderGatewayConfig get spiderGatewayConfig =>
+      _gatewayPairings[_prefs.raw] ?? const SpiderGatewayConfig();
+
+  Future<void> _queueGatewayUpdate(Future<void> Function() update) async {
+    final owner = _prefs.raw;
+    final previous = _gatewayUpdateQueues[owner];
+    final done = Completer<void>();
+    _gatewayUpdateQueues[owner] = done.future;
+    try {
+      if (previous != null) await previous;
+      await update();
+    } finally {
+      // Keep only outstanding writes. A later reader may use a different
+      // scheduling zone, especially after a Flutter widget teardown.
+      if (identical(_gatewayUpdateQueues[owner], done.future)) {
+        _gatewayUpdateQueues[owner] = null;
+      }
+      done.complete();
+    }
+  }
+
+  bool get _hasLegacyGateway => _prefs.containsKey(keySpiderGatewayEnabled) ||
+      _prefs.containsKey(keySpiderGatewayUrl) || _prefs.containsKey(keySpiderGatewayToken) ||
+      _prefs.containsKey(keySpiderGatewayDeviceName);
+
+  Future<void> _loadGatewayPairing() async {
+    const timeout = Duration(seconds: 2);
+    final raw = await _secureStore.read(keySpiderGatewayPairing).timeout(timeout);
+    if (raw != null) {
+      final doc = jsonDecode(raw) as Map<String, dynamic>;
+      _publishGatewayPairing(SpiderGatewayConfig(
+        enabled: doc['enabled'] as bool,
+        baseUrl: doc['baseUrl'] as String,
+        token: doc['token'] as String,
+        deviceName: doc['deviceName'] as String,
+      ));
+    } else if (_hasLegacyGateway) {
+      final token = _prefs.getString(keySpiderGatewayToken) ??
+          await _secureStore.read(keySpiderGatewayToken).timeout(timeout);
+      final config = SpiderGatewayConfig(
+        enabled: _prefs.getBool(keySpiderGatewayEnabled) ?? false,
+        baseUrl: _prefs.getString(keySpiderGatewayUrl) ?? '',
+        token: token ?? '',
+        deviceName: _prefs.getString(keySpiderGatewayDeviceName) ?? '',
+      );
+      await _persistGatewayPairing(config);
+    } else {
+      _publishGatewayPairing(const SpiderGatewayConfig());
+    }
+    await _removeLegacyGateway();
+  }
+
+  Future<void> _removeLegacyGateway() async {
+    if (!_hasLegacyGateway) return;
+    try {
+      await _secureStore.delete(keySpiderGatewayToken);
+      for (final key in [
+        keySpiderGatewayToken, keySpiderGatewayUrl, keySpiderGatewayDeviceName, keySpiderGatewayEnabled,
+      ]) {
+        await _prefs.remove(key);
+      }
+    } on Object {
+      // The complete secure pairing is authoritative. Retry cleanup on launch.
+      debugPrint('StorageService: spider gateway migration cleanup deferred');
+    }
+  }
+
+  Future<void> _persistGatewayPairing(SpiderGatewayConfig config) async {
+    // One secure write binds the bearer token to its endpoint across crashes.
+    await _secureStore.write(keySpiderGatewayPairing, jsonEncode({
+      'enabled': config.enabled,
+      'baseUrl': config.baseUrl,
+      'token': config.token,
+      'deviceName': config.deviceName,
+    }));
+    _publishGatewayPairing(config);
+  }
+
+  void _publishGatewayPairing(SpiderGatewayConfig config) {
+    _gatewayPairings[_prefs.raw] = config;
+    SpiderPluginRegistry.instance.setGatewayConfig(config);
+    _invalidateConfigCache();
   }
 
   void _hydrateSpiderExtensions() {
@@ -7762,12 +7933,11 @@ class StorageService {
       token: config.token.trim(),
       deviceName: config.deviceName.trim(),
     );
-    await _prefs.setBool(keySpiderGatewayEnabled, clean.enabled);
-    await _prefs.setString(keySpiderGatewayUrl, clean.baseUrl);
-    await _prefs.setString(keySpiderGatewayDeviceName, clean.deviceName);
-    await _writeSecret(keySpiderGatewayToken, clean.token);
-    SpiderPluginRegistry.instance.setGatewayConfig(clean);
-    _invalidateConfigCache();
+    await waitForCredentialsReady();
+    await _queueGatewayUpdate(() async {
+      await _persistGatewayPairing(clean);
+      await _removeLegacyGateway();
+    });
   }
 
   Map<String, dynamic> _loadEpisodeScrapeOverrideMap() {

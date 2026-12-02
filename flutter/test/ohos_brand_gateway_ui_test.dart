@@ -104,6 +104,14 @@ void main() {
       expect(storage.spiderGatewayConfig.normalizedBaseUrl,
           'http://127.0.0.1:9981');
       expect(SpiderPluginRegistry.instance.gatewayConfig.isActive, isTrue);
+      await tester.ensureVisible(url);
+      await tester.enterText(url, 'http://127.0.0.1:9982');
+      final tokenField = find.descendant(
+        of: token,
+        matching: find.byType(EditableText),
+      );
+      expect(tester.widget<EditableText>(tokenField).controller.text, isEmpty);
+      expect(storage.spiderGatewayConfig.token, 'test-token');
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 3));
     });

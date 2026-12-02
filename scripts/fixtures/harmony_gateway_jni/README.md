@@ -13,7 +13,7 @@ python scripts/fixtures/harmony_gateway_jni/build.py \
   --ndk "$ANDROID_NDK_HOME" --out dist/harmony-jni --base-url "$BASE_URL"
 ```
 
-把输出目录下四个文件放到该地址。在 Android 手机或盒子的网关设置开启服务；在鸿蒙设置的「蜘蛛扩展与网关」中填写该设备地址和令牌、测试并启用。将 `$BASE_URL/subscription.json` 导入鸿蒙。输出的 JAR 内含 `classes.dex`、`lib/arm64-v8a/libharmony_probe.so` 与 `lib/armeabi-v7a/libharmony_probe.so`，订阅中的 MD5 绑定本次生成的 JAR。
+如使用交付的预编译样本包，在 `subscription.json` 中将两处 `https://fixture.invalid/marco` 替换为自己的目录地址。把输出目录下四个文件放到该地址。在 Android 手机或盒子的网关设置开启服务；在鸿蒙设置的「蜘蛛扩展与网关」中填写该设备地址和令牌、测试并启用。将 `$BASE_URL/subscription.json` 导入鸿蒙。输出的 JAR 内含 `classes.dex`、`lib/arm64-v8a/libharmony_probe.so` 与 `lib/armeabi-v7a/libharmony_probe.so`，订阅中的 MD5 绑定本次生成的 JAR。
 
 ## 实机记录
 

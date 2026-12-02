@@ -214,7 +214,7 @@ class _TvDetailScreenState extends State<TvDetailScreen> {
     );
     WatchHistoryEntry? matched;
     for (final h in history) {
-      if (h.site == widget.site.key && h.id == _video.id) {
+      if (widget.storage.matchesHistorySite(h, widget.site) && h.id == _video.id) {
         matched = h;
         break;
       }

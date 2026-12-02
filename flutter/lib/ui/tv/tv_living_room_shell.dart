@@ -575,9 +575,9 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
     }
   }
 
-  void _openSavedVideo(String siteKey, CmsVideo video) {
+  void _openSavedVideo(String siteKey, CmsVideo video, {WatchHistoryEntry? history}) {
     final site = _config?.publicAvailableSites
-        .where((candidate) => candidate.key == siteKey)
+        .where((candidate) => history == null ? candidate.key == siteKey : widget.storage.matchesHistorySite(history, candidate))
         .firstOrNull;
     if (site == null) {
       _showToast('原片源已移除或不可用，请恢复原片源后重试');
@@ -1505,7 +1505,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                           autofocus: idx == 0 && featured == null,
                           entry: item,
                           onFocusGained: () => _syncAmbientFromPoster(item.poster),
-                          onSelect: () => _openSavedVideo(item.site, vid),
+                          onSelect: () => _openSavedVideo(item.site, vid, history: item),
                         );
                       },
                     ),
@@ -2230,7 +2230,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                                   onFocusGained: () =>
                                       _syncAmbientFromPoster(h.poster),
                                   onSelect: () =>
-                                      _openSavedVideo(h.site, vid),
+                                      _openSavedVideo(h.site, vid, history: h),
                                 ),
                               ),
                               const SizedBox(height: 8),

@@ -165,7 +165,7 @@ jobs:
           export LIBQUICKJSC_TEST_PATH="$RUNNER_TEMP/marco-quickjs/libquickjs_c_bridge_plugin.so"
           export MARCO_UI_CAPTURE_DIR="$RUNNER_TEMP/harmony-ui"
           export MARCO_UI_CAPTURE_FONT="$(fc-match -f '%{file}' ':lang=zh-cn')"
-          flutter test --no-pub test/harmony_gateway_source_test.dart test/harmony_playback_identity_test.dart test/ohos_brand_gateway_ui_test.dart test/ohos_hero_artwork_test.dart test/harmonyos_screenshots_test.dart
+          flutter test --no-pub test/harmony_gateway_source_test.dart test/harmony_playback_identity_test.dart test/ohos_brand_gateway_ui_test.dart test/ohos_hero_artwork_test.dart test/harmonyos_screenshots_test.dart test/spider_extensions_test.dart test/detail_loading_test.dart test/emby_test.dart
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && inputs.target == 'harmonyos'
         with:

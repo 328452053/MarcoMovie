@@ -4448,7 +4448,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   WatchHistoryEntry? _historyForCurrentEpisode() {
     if (_activeSite.isEffectivelyPrivate) return null;
     for (final entry in widget.storage.getWatchHistory()) {
-      if (entry.site != _activeSite.key || entry.id != _activeVideo.id) continue;
+      if (!widget.storage.matchesHistorySite(entry, _activeSite) || entry.id != _activeVideo.id) continue;
       final wogg = WoggSource.supports(_activeSite);
       if (wogg || _isIosPlayerPlatform || _usesOhosAvPlayer) {
         final video = CmsVideo(id: _activeVideo.id, title: _activeVideo.title, lines: _lines);
@@ -5473,6 +5473,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     await widget.storage.upsertWatchHistory(
       WatchHistoryEntry(
         site: _activeSite.key,
+        sourceId: _usesOhosAvPlayer ? _activeSite.historySourceId : '',
         id: _activeVideo.id,
         title: _activeVideo.title,
         poster: resolvedPoster,
@@ -12974,22 +12975,22 @@ class _PlayerScreenState extends State<PlayerScreen>
                     SizedBox(width: 8 * scale),
                     Flexible(
                       child: AppleGlassSurface(
-                      key: const Key('player-video-specs'),
-                      padding: EdgeInsets.symmetric(
-                        horizontal: 7.5 * scale,
-                        vertical: 2.5 * scale,
-                      ),
-                      borderRadius: BorderRadius.circular(999),
-                      child: Text(
-                        _videoSpecsLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: const Color(0xFFE5E7EB),
-                          fontSize: 10.5 * scale,
-                          fontWeight: FontWeight.w600,
+                        key: const Key('player-video-specs'),
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 7.5 * scale,
+                          vertical: 2.5 * scale,
                         ),
-                      ),
+                        borderRadius: BorderRadius.circular(999),
+                        child: Text(
+                          _videoSpecsLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: const Color(0xFFE5E7EB),
+                            fontSize: 10.5 * scale,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                     ),
                     ),
                   ],

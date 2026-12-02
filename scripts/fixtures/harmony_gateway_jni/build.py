@@ -35,7 +35,8 @@ def build(args):
             for abi, target in TARGETS.items():
                 lib = temp / "libharmony_probe.so"
                 run(llvm / (target + "21-clang"), "-O2", "-fPIC", "-shared",
-                    "-Wl,-soname,libharmony_probe.so", "-o", lib, HERE / "probe.c")
+                    "-Wl,-soname,libharmony_probe.so", "-Wl,-z,max-page-size=16384",
+                    "-o", lib, HERE / "probe.c")
                 package.write(lib, "lib/" + abi + "/" + lib.name)
         captions = temp / "captions.srt"
         captions.write_text("1\n00:00:00,000 --> 00:00:11,999\nHarmony track test\n", encoding="utf-8")

@@ -243,6 +243,11 @@ class CmsSite {
     this.subscriptionId = '',
   });
 
+  /// Opaque bookmark provenance; the original API may contain credentials.
+  String get historySourceId => sha256
+      .convert(utf8.encode(jsonEncode([subscriptionId, sourceKey, sourceApi])))
+      .toString();
+
   bool get isExtTooLarge => extTooLarge || ext.length > maxExtSize;
 
   CmsSite copyWith({
@@ -1507,6 +1512,7 @@ class WatchHistoryEntry {
   }
 
   final String site;
+  final String sourceId;
   final String id;
   final String title;
   final String poster;
@@ -1521,6 +1527,7 @@ class WatchHistoryEntry {
   final int updated;
   const WatchHistoryEntry({
     required this.site,
+    this.sourceId = '',
     required this.id,
     required this.title,
     this.poster = '',
@@ -1556,6 +1563,7 @@ class WatchHistoryEntry {
     final mediaId = effectiveMediaId;
     return {
       'site': site,
+      if (sourceId.isNotEmpty) 'sourceId': sourceId,
       'id': id,
       'title': title,
       'poster': poster,
@@ -1570,6 +1578,18 @@ class WatchHistoryEntry {
     };
   }
 
+  static String _readSourceId(Object? raw) {
+    if (raw == null || raw == '') return '';
+    // Fail closed on a malformed imported identity, without retaining input.
+    return raw is String && RegExp(r'^[a-f0-9]{64}$').hasMatch(raw)
+        ? raw
+        : 'invalid';
+  }
+
+  bool matchesSite(CmsSite candidate) => sourceId.isNotEmpty
+      ? sourceId == candidate.historySourceId
+      : site == candidate.key;
+
   factory WatchHistoryEntry.fromJson(Map<String, dynamic> json) {
     final pos = (json['position'] as num?)?.toInt() ?? 0;
     final dur = (json['duration'] as num?)?.toInt() ?? 0;
@@ -1580,6 +1600,7 @@ class WatchHistoryEntry {
         : mediaIdentityForUrl(legacyRawUrl);
     return WatchHistoryEntry(
       site: (json['site'] ?? '').toString(),
+      sourceId: _readSourceId(json['sourceId']),
       id: (json['id'] ?? '').toString(),
       title: (json['title'] ?? '').toString(),
       poster: (json['poster'] ?? '').toString(),

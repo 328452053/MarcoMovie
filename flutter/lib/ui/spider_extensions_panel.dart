@@ -84,6 +84,18 @@ class _SpiderExtensionsPanelState extends State<SpiderExtensionsPanel> {
     );
   }
 
+  void _gatewayUrlChanged(String value) {
+    final saved = widget.storage.spiderGatewayConfig;
+    if (_tokenCtrl.text == saved.token &&
+        SpiderGatewayConfig.normalizeBaseUrl(value) != saved.normalizedBaseUrl) {
+      _tokenCtrl.clear();
+    }
+    setState(() {
+      _gatewayStatusText = null;
+      _gatewayStatusOk = null;
+    });
+  }
+
   Future<void> _saveGateway({
     bool? enabledOverride,
     String? deviceName,
@@ -440,6 +452,7 @@ class _SpiderExtensionsPanelState extends State<SpiderExtensionsPanel> {
         TextField(
           key: const ValueKey('tv-gateway-url'),
           controller: _urlCtrl,
+          onChanged: _gatewayUrlChanged,
           keyboardType: TextInputType.url,
           textInputAction: TextInputAction.next,
           autocorrect: false,
@@ -701,7 +714,7 @@ class _SpiderExtensionsPanelState extends State<SpiderExtensionsPanel> {
                             width: 0.8,
                           ),
                         ),
-                        onChanged: (_) => setState(() {}),
+                        onChanged: _gatewayUrlChanged,
                       ),
                       const SizedBox(height: 16),
                       Text(

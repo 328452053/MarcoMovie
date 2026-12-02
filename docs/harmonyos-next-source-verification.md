@@ -17,11 +17,11 @@
 | Guard | 已登记的 Guard 适配器在鸿蒙提取、校验并执行。其余符合条件的 CSP 入口可使用扩展或 Android 网关 | `guard_source_test` 覆盖入口、摘要、缓存归属及失败处理。`catpaw_embedded_engine_test` 将合成的无效 DEX 送入鸿蒙分支的提取器，验证其明确拒绝 | 授权且版本匹配的真实插件、原线路和首帧 |
 | Python | 鸿蒙使用现有 QuickJS Python 兼容运行时 | `python_host_compat_test` 用本地 HTTP 服务覆盖二进制与 URL 编解码、播放及异常。`remote_script_endpoint_test` 覆盖无后缀 Python | 具体脚本依赖与首帧。仅能在完整 CPython 或第三方原生模块运行的包另需适配 |
 | JAR / DEX | 本地适配器优先，其次用户安装的扩展。其余有 `csp_` 入口的插件交由用户 Android 网关 | `spider_extensions_test` 覆盖扩展优先级及搜索、详情、选集、play。`harmony_gateway_source_test` 验证所选入口、继承的 JAR、结构化及相对扩展参数，拒绝将裸二进制 URL 当脚本读取 | Android 真实 DexClassLoader 加载、对应影片和首帧。仅给二进制链接时须补充实际入口类 |
-| Android .so / JNI | 相应 ABI 的 Android 进程加载插件，鸿蒙选择剧集并播放结果 | 网关协议测试完成。仓库提供双 ABI 验收样本的源码、构建命令、预期 ABI 文案和两段不同测试画面 | 32 位盒子或 64 位手机实际 JNI 返回值、网关请求与鸿蒙原生解码首帧须对应同一集。[双 ABI 样本](../scripts/fixtures/harmony_gateway_jni/README.md) |
+| Android .so / JNI | 相应 ABI 的 Android 进程加载插件，鸿蒙选择剧集并播放结果 | 网关协议测试通过。QEMU 中的 ARMv7 OpenJDK 17 与 AArch64 OpenJDK 21 实际加载样本 JAR 中原始 JNI 库，分别返回对应 ABI，完成搜索、两集详情及播放解析。主机 FFmpeg 从 4 个 HTTP 地址解出首帧，同集哈希一致、异集不同。此次使用 ARM glibc 的 Bionic 析构符号兼容层。[主机记录](../scripts/fixtures/harmony_gateway_jni/host-verification.json) | 32 位盒子或 64 位手机实际 JNI 返回值、网关请求与鸿蒙原生解码首帧须对应同一集。[双 ABI 样本](../scripts/fixtures/harmony_gateway_jni/README.md) |
 
 ## 复测
 
-Flutter 3.38.9 宿主在 `flutter/` 下运行以下 19 个测试文件，共 188 项通过。测试数据使用回环服务、仓库样本和 HTTP 协议替身。Linux 需把从 `packages/quickjs_engine/native` 构建的 `libquickjs_c_bridge_plugin.so` 的目录加入 `LD_LIBRARY_PATH`。部分用例会运行本机 Node。
+Flutter 3.38.9 宿主在 `flutter/` 下运行以下 19 个测试文件，共 190 项通过。测试数据使用回环服务、仓库样本和 HTTP 协议替身。Linux 需把从 `packages/quickjs_engine/native` 构建的 `libquickjs_c_bridge_plugin.so` 的目录加入 `LD_LIBRARY_PATH`。部分用例会运行本机 Node。
 
 ```sh
 flutter test --no-pub -j 3 \

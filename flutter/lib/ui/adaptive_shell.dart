@@ -1189,6 +1189,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         if (_cachedWatchHistory.isNotEmpty) {
           final latest = _cachedWatchHistory.first;
           _openSyncedMediaEntry(
+            history: latest,
             siteKey: latest.site,
             videoId: latest.id,
             title: latest.title,
@@ -2643,6 +2644,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     if (mounted) setState(() {});
   }
   void _openSyncedMediaEntry({
+    WatchHistoryEntry? history,
     required String siteKey,
     required String videoId,
     required String title,
@@ -2653,16 +2655,19 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     String? sourceCardId,
   }) {
     final pool = _visibleSupportedSites;
+    bool matches(CmsSite s) => history == null
+        ? s.key == siteKey
+        : widget.storage.matchesHistorySite(history, s);
     CmsSite? matched;
     for (final s in pool) {
-      if (s.key == siteKey && s.supported) {
+      if (matches(s) && s.supported) {
         matched = s;
         break;
       }
     }
     if (matched == null) {
       for (final s in pool) {
-        if (s.key == siteKey) {
+        if (matches(s)) {
           matched = s;
           break;
         }
@@ -8424,6 +8429,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                     ? Colors.white.withValues(alpha: 0.08)
                                     : const Color(0x140F172A),
                                 onTap: () => _openSyncedMediaEntry(
+                                  history: entry,
                                   siteKey: entry.site,
                                   videoId: entry.id,
                                   title: entry.title,
@@ -9268,6 +9274,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       pressedScale: 0.96,
       pressedOpacity: 0.92,
       onTap: () => _openSyncedMediaEntry(
+        history: entry,
         siteKey: entry.site,
         videoId: entry.id,
         title: entry.title,
@@ -12442,6 +12449,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                     onTap: () {
                       Navigator.of(ctx).pop();
                       _openSyncedMediaEntry(
+                        history: h,
                         siteKey: h.site,
                         videoId: h.id,
                         title: h.title,
@@ -12837,6 +12845,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                               placeholderBuilder: _buildPosterPlaceholder,
                               onOpen: (h, posterCtx, radius, cardId) =>
                                   _openSyncedMediaEntry(
+                                history: h,
                                 siteKey: h.site,
                                 videoId: h.id,
                                 title: h.title,
@@ -12888,6 +12897,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                   posterUrl: resolvedPoster,
                                   sourceCardId: histCardId,
                                   onTap: () => _openSyncedMediaEntry(
+                                    history: h,
                                     siteKey: h.site,
                                     videoId: h.id,
                                     title: h.title,
@@ -12895,6 +12905,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                   ),
                                   onTapWithSource: (posterCtx, radius, cardId) =>
                                       _openSyncedMediaEntry(
+                                    history: h,
                                     siteKey: h.site,
                                     videoId: h.id,
                                     title: h.title,

@@ -90,6 +90,106 @@ void main() {
     await player.dispose();
   });
 
+  test(
+      'colliding subscription keys preserve owners through disable, delete and backup',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    OhosRuntime.debugIsOhosOverride = true;
+    final storage = await StorageService.init();
+    SubscriptionEntry sub(String id) => SubscriptionEntry(
+          id: id,
+          name: id,
+          url: 'https://localhost/$id.json',
+          rawContent: jsonEncode({
+            'sites': [
+              {
+                'key': 'same',
+                'name': id,
+                'type': 1,
+                'api': 'https://localhost/$id'
+              },
+            ]
+          }),
+        );
+    await storage.upsertSubscriptions([sub('a'), sub('b')]);
+    final sites = storage.loadSavedConfig()!.sites;
+    final a = sites.firstWhere((site) => site.subscriptionId == 'a');
+    final b = sites.firstWhere((site) => site.subscriptionId == 'b');
+    final stamped = WatchHistoryEntry(
+        site: a.key, sourceId: a.historySourceId, id: '001', title: '来源甲');
+    final legacy = WatchHistoryEntry(site: a.key, id: '002', title: '旧记录');
+    expect(storage.matchesHistorySite(legacy, a), isFalse);
+    expect(storage.matchesHistorySite(stamped, a), isTrue);
+    expect(storage.matchesHistorySite(stamped, b), isFalse);
+    await storage.upsertWatchHistory(stamped,
+        immediate: true, triggerSync: false);
+    await storage.toggleSubscriptionEnabled('a', false);
+    var remaining = storage.loadSavedConfig()!.sites.single;
+    expect(remaining.key, b.key);
+    expect(storage.matchesHistorySite(stamped, remaining), isFalse);
+    await storage.toggleSubscriptionEnabled('a', true);
+    expect(
+        storage.matchesHistorySite(
+            stamped,
+            storage
+                .loadSavedConfig()!
+                .sites
+                .firstWhere((site) => site.subscriptionId == 'a')),
+        isTrue);
+    await storage.deleteSubscription('a');
+    remaining = storage.loadSavedConfig()!.sites.single;
+    expect(remaining.key, b.key);
+    expect(storage.matchesHistorySite(legacy, remaining), isFalse);
+    final backup = storage.exportBackupJson();
+    expect(backup, isNot(contains('https://localhost/a')));
+    await storage.importBackupJson(backup);
+    final restored = storage.getWatchHistory().single;
+    expect(restored.sourceId, a.historySourceId);
+    expect(
+        storage.matchesHistorySite(
+            restored, storage.loadSavedConfig()!.sites.single),
+        isFalse);
+  });
+
+  test(
+      'deleted private source history stays out of public backup with a duplicate public key',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    OhosRuntime.debugIsOhosOverride = true;
+    final storage = await StorageService.init();
+    final raw = jsonEncode({
+      'sites': [
+        {
+          'key': 'duplicate',
+          'name': '站点',
+          'type': 1,
+          'api': 'https://localhost/cms'
+        },
+      ]
+    });
+    await storage.upsertSubscriptions([
+      SubscriptionEntry(
+          id: 'priv', name: '隐私', rawContent: raw, isPrivate: true),
+      SubscriptionEntry(id: 'visible', name: '公开', rawContent: raw),
+    ]);
+    final private = storage
+        .loadSavedConfig()!
+        .sites
+        .firstWhere((s) => s.isEffectivelyPrivate);
+    await storage.upsertWatchHistory(
+        WatchHistoryEntry(
+          site: private.key,
+          sourceId: private.historySourceId,
+          id: '001',
+          title: '仅私有片单',
+        ),
+        immediate: true,
+        triggerSync: false);
+    await storage.deleteSubscription('priv');
+    expect(storage.getWatchHistory(), isEmpty);
+    expect(storage.exportBackupJson(), isNot(contains('仅私有片单')));
+  });
+
   testWidgets(
       'both TV history entries retain their site; reordered episodes resume after resize, background and back',
       (tester) async {
@@ -361,7 +461,11 @@ void main() {
       }
       expect(opens, hasLength(1));
       // The platform back gesture reaches this handler on touch devices.
-      await tester.binding.handlePopRoute();
+      if (device == 'phone') {
+        await tester.tap(find.text('返回').hitTestable().first);
+      } else {
+        await tester.binding.handlePopRoute();
+      }
       await advance();
       await advance();
       expect(find.byType(PlayerScreen), findsNothing);
