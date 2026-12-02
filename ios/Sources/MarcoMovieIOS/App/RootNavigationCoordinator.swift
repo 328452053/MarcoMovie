@@ -567,6 +567,8 @@ public final class RootNavigationCoordinator: UIViewController,
         let screen = rawScreen.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if screen != "settings", let presented = presentedViewController {
             presented.dismiss(animated: false) { [weak self] in
+                self?.presentedSettingsNav = nil
+                self?.presentedSettingsController = nil
                 self?.executeDemoScreen(screen)
             }
             return
@@ -651,17 +653,19 @@ public final class RootNavigationCoordinator: UIViewController,
         case "player":
             selectSection(.home)
             #if DEBUG || targetEnvironment(simulator)
-            AppStateStore.shared.presentPlayer(
-                from: self,
-                video: SimulatorDemoFixtures.featuredVideo,
-                site: SimulatorDemoFixtures.demoSite,
-                lines: SimulatorDemoFixtures.featuredVideo.lines,
-                initialLineIndex: 0,
-                initialEpisodeIndex: 0,
-                startPositionMs: 185_000,
-                isLive: false,
-                demoPreviewMode: true
-            )
+            UIView.performWithoutAnimation {
+                AppStateStore.shared.presentPlayer(
+                    from: self,
+                    video: SimulatorDemoFixtures.featuredVideo,
+                    site: SimulatorDemoFixtures.demoSite,
+                    lines: SimulatorDemoFixtures.featuredVideo.lines,
+                    initialLineIndex: 0,
+                    initialEpisodeIndex: 0,
+                    startPositionMs: 185_000,
+                    isLive: false,
+                    demoPreviewMode: true
+                )
+            }
             #endif
         default:
             selectSection(.home)
@@ -734,11 +738,16 @@ public final class RootNavigationCoordinator: UIViewController,
 
         let tabController = UITabBarController()
         tabController.view.backgroundColor = MarcoColors.canvasBackground
-        // Hide default UITabBar chrome; native Liquid Glass Dock (iPhone) and floating Top Capsule (iPad / Duo)
-        // serve as the visual chrome while UITabBarController maintains persistent zero-state-loss navigation stacks.
+        // Hide default UITabBar chrome (including iPadOS 18+/26 floating top tab bar); native Liquid Glass Dock
+        // (iPhone) and floating Top Capsule (iPad / Duo) serve as the sole visual chrome while UITabBarController
+        // maintains persistent zero-state-loss navigation stacks.
         tabController.tabBar.isHidden = true
         tabController.tabBar.alpha = 0
         tabController.tabBar.isUserInteractionEnabled = false
+        if #available(iOS 18.0, *) {
+            tabController.isTabBarHidden = true
+            tabController.setTabBarHidden(true, animated: false)
+        }
 
         var tabNavs: [UINavigationController] = []
         for section in AppSection.compactTabs {
@@ -941,6 +950,11 @@ public final class RootNavigationCoordinator: UIViewController,
               let dock = floatingDockView,
               let topBar = padTopTabBarView
         else { return }
+
+        if #available(iOS 18.0, *), !tabController.isTabBarHidden {
+            tabController.isTabBarHidden = true
+            tabController.setTabBarHidden(true, animated: false)
+        }
 
         let snapshot = resolveCurrentPostureSnapshot(overrideSize: overrideSize, traits: traits)
         let boundsW = max(overrideSize?.width ?? view.bounds.width, snapshot.bounds.width)

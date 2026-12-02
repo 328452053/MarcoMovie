@@ -668,7 +668,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self = self, self.isViewLoaded else { return }
+                guard let self = self, self.isViewLoaded, self.view.window != nil else { return }
                 self.syncMiniStageHeightForCurrentBounds()
                 self.updateScrollInsetsForCurrentTraits()
                 self.view.setNeedsLayout()
@@ -1938,6 +1938,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         pillsCollectionView = UICollectionView(frame: .zero, collectionViewLayout: pillsFlow)
         pillsCollectionView.translatesAutoresizingMaskIntoConstraints = false
         pillsCollectionView.backgroundColor = .clear
+        pillsCollectionView.contentInsetAdjustmentBehavior = .never
         pillsCollectionView.showsHorizontalScrollIndicator = false
         pillsCollectionView.dataSource = self
         pillsCollectionView.delegate = self
@@ -1954,6 +1955,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         stillsCollectionView = UICollectionView(frame: .zero, collectionViewLayout: stillsFlow)
         stillsCollectionView.translatesAutoresizingMaskIntoConstraints = false
         stillsCollectionView.backgroundColor = .clear
+        stillsCollectionView.contentInsetAdjustmentBehavior = .never
         stillsCollectionView.showsHorizontalScrollIndicator = false
         stillsCollectionView.dataSource = self
         stillsCollectionView.delegate = self

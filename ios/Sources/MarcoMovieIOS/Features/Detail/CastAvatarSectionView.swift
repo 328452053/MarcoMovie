@@ -365,7 +365,9 @@ public final class CastAvatarSectionView: UIView, UICollectionViewDataSource, UI
 
     public func updateHorizontalInset(_ inset: CGFloat) {
         if let flow = collectionView.collectionViewLayout as? UICollectionViewFlowLayout {
-            flow.sectionInset = UIEdgeInsets(top: 0, left: inset, bottom: 0, right: inset)
+            if abs(flow.sectionInset.left - inset) > 0.5 || abs(flow.sectionInset.right - inset) > 0.5 {
+                flow.sectionInset = UIEdgeInsets(top: 0, left: inset, bottom: 0, right: inset)
+            }
         }
     }
 

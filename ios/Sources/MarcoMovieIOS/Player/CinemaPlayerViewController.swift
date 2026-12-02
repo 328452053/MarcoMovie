@@ -578,7 +578,9 @@ public final class CinemaPlayerViewController: UIViewController,
 
         let resolvedMode = initialPresentationMode ?? context.initialPresentationMode
         self.presentationMode = resolvedMode
-        if UIDevice.current.userInterfaceIdiom == .pad {
+        let initialPosture = MarcoFormFactorPostureCoordinator.shared.simulatedOverride
+        let isDuoUnfoldedOrTabletop = (initialPosture == .iphoneDuoBook || initialPosture == .iphoneDuoTabletop)
+        if UIDevice.current.userInterfaceIdiom == .pad || isDuoUnfoldedOrTabletop {
             self.preferredOrientationMask = .all
         } else {
             self.preferredOrientationMask = (resolvedMode == .portraitCinema) ? .portrait : .landscape
@@ -926,7 +928,8 @@ public final class CinemaPlayerViewController: UIViewController,
         presentationMode = mode
 
         let idiom = UIDevice.current.userInterfaceIdiom
-        if idiom == .pad {
+        let posture = activePostureSnapshot ?? resolvedPostureSnapshot()
+        if idiom == .pad || posture.isDuoBook || posture.isDuoTabletop {
             preferredOrientationMask = .all
         } else {
             preferredOrientationMask = (mode == .portraitCinema) ? .portrait : .landscape
@@ -934,7 +937,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         applyPresentationModeAppearance(animated: animated)
 
-        if idiom == .phone && !context.demoPreviewMode {
+        if idiom == .phone && !posture.isDuoBook && !posture.isDuoTabletop && !context.demoPreviewMode {
             requestDeviceOrientation(preferredOrientationMask)
         }
     }

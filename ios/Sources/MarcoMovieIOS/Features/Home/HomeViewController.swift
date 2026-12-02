@@ -763,19 +763,38 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             let pad: CGFloat = trailing.width >= 300 ? 20.0 : 12.0
             let paneMaxW = max(160.0, min(420.0, trailing.width - pad * 2.0))
 
-            editorialPreferredWidthConstraint?.isActive = false
-            editorialDuoPreferredWidthConstraint?.constant = paneMaxW
-            editorialDuoPreferredWidthConstraint?.isActive = true
-            editorialMaxWidthConstraint?.constant = paneMaxW
-            editorialCenterXConstraint?.constant = trailing.midX
-            editorialLeadingConstraint?.constant = trailing.minX + pad
-            editorialTrailingConstraint?.constant = -pad
-            editorialBottomConstraint?.isActive = false
-            editorialCenterYConstraint?.isActive = true
+            if editorialPreferredWidthConstraint?.isActive == true {
+                editorialPreferredWidthConstraint?.isActive = false
+            }
+            if let c = editorialDuoPreferredWidthConstraint, abs(c.constant - paneMaxW) > 0.5 {
+                c.constant = paneMaxW
+            }
+            if editorialDuoPreferredWidthConstraint?.isActive == false {
+                editorialDuoPreferredWidthConstraint?.isActive = true
+            }
+            if let c = editorialMaxWidthConstraint, abs(c.constant - paneMaxW) > 0.5 {
+                c.constant = paneMaxW
+            }
+            if let c = editorialCenterXConstraint, abs(c.constant - trailing.midX) > 0.5 {
+                c.constant = trailing.midX
+            }
+            let targetLead = trailing.minX + pad
+            if let c = editorialLeadingConstraint, abs(c.constant - targetLead) > 0.5 {
+                c.constant = targetLead
+            }
+            if let c = editorialTrailingConstraint, abs(c.constant - (-pad)) > 0.5 {
+                c.constant = -pad
+            }
+            if editorialBottomConstraint?.isActive == true {
+                editorialBottomConstraint?.isActive = false
+            }
+            if editorialCenterYConstraint?.isActive == false {
+                editorialCenterYConstraint?.isActive = true
+            }
 
             let targetOverviewW = min(360.0, paneMaxW)
-            if overviewMaxWidthConstraint?.constant != targetOverviewW {
-                overviewMaxWidthConstraint?.constant = targetOverviewW
+            if let c = overviewMaxWidthConstraint, abs(c.constant - targetOverviewW) > 0.5 {
+                c.constant = targetOverviewW
             }
         } else {
             let targetStackMaxW: CGFloat
@@ -792,19 +811,34 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 targetOverviewW = isCompactVertical ? 420.0 : 330.0
             }
 
-            editorialDuoPreferredWidthConstraint?.isActive = false
-            editorialPreferredWidthConstraint?.isActive = true
-            if editorialMaxWidthConstraint?.constant != targetStackMaxW {
-                editorialMaxWidthConstraint?.constant = targetStackMaxW
+            if editorialDuoPreferredWidthConstraint?.isActive == true {
+                editorialDuoPreferredWidthConstraint?.isActive = false
             }
-            editorialCenterXConstraint?.constant = effectiveW * 0.5
-            editorialLeadingConstraint?.constant = 20.0
-            editorialTrailingConstraint?.constant = -20.0
-            editorialCenterYConstraint?.isActive = false
-            editorialBottomConstraint?.isActive = true
+            if editorialPreferredWidthConstraint?.isActive == false {
+                editorialPreferredWidthConstraint?.isActive = true
+            }
+            if let c = editorialMaxWidthConstraint, abs(c.constant - targetStackMaxW) > 0.5 {
+                c.constant = targetStackMaxW
+            }
+            let targetCenterX = effectiveW * 0.5
+            if let c = editorialCenterXConstraint, abs(c.constant - targetCenterX) > 0.5 {
+                c.constant = targetCenterX
+            }
+            if let c = editorialLeadingConstraint, abs(c.constant - 20.0) > 0.5 {
+                c.constant = 20.0
+            }
+            if let c = editorialTrailingConstraint, abs(c.constant - (-20.0)) > 0.5 {
+                c.constant = -20.0
+            }
+            if editorialCenterYConstraint?.isActive == true {
+                editorialCenterYConstraint?.isActive = false
+            }
+            if editorialBottomConstraint?.isActive == false {
+                editorialBottomConstraint?.isActive = true
+            }
 
-            if overviewMaxWidthConstraint?.constant != targetOverviewW {
-                overviewMaxWidthConstraint?.constant = targetOverviewW
+            if let c = overviewMaxWidthConstraint, abs(c.constant - targetOverviewW) > 0.5 {
+                c.constant = targetOverviewW
             }
         }
 
@@ -3269,7 +3303,14 @@ public final class HomeViewController: UIViewController,
 
     private func currentHomePostureSnapshot(overrideWidth: CGFloat? = nil, traits: UITraitCollection? = nil) -> MarcoPostureSnapshot {
         if let overrideWidth, overrideWidth > 1.0 {
-            let h = max(view.bounds.height, view.window?.bounds.height ?? UIScreen.main.bounds.height, 600.0)
+            let h: CGFloat
+            if view.bounds.height > 1.0 {
+                h = view.bounds.height
+            } else if let winH = view.window?.bounds.height, winH > 1.0 {
+                h = winH
+            } else {
+                h = UIScreen.main.bounds.height
+            }
             return MarcoFormFactorPostureCoordinator.shared.snapshot(
                 for: CGSize(width: overrideWidth, height: h),
                 traitCollection: traits ?? traitCollection,
@@ -3285,6 +3326,8 @@ public final class HomeViewController: UIViewController,
         _ = sidebarVisibleBesideSecondary
         let snapshot = currentHomePostureSnapshot()
         let isRegular = traitCollection.horizontalSizeClass == .regular
+        let effectiveW = view.bounds.width > 1.0 ? view.bounds.width : snapshot.bounds.width
+        let needsSecondRowBelowPadCapsule = snapshot.isPad && effectiveW < 940.0
 
         // In iPhone Duo Book, MarcoPadTopTabBarView sits inside leadingPaneRect top safe area;
         // hide brandHeaderView (unless privacy unlocked) to prevent any horizontal overlap while
@@ -3293,7 +3336,10 @@ public final class HomeViewController: UIViewController,
             brandHeaderView.isHidden = !store.isPrivacySpaceUnlocked
             brandHeaderView.compact = true
             brandHeaderView.showsWordmark = false
-            leftHeaderTopConstraint?.constant = store.isPrivacySpaceUnlocked ? 54 : 2
+            let targetLeftTop: CGFloat = store.isPrivacySpaceUnlocked ? 54.0 : 8.0
+            if let c = leftHeaderTopConstraint, abs(c.constant - targetLeftTop) > 0.5 {
+                c.constant = targetLeftTop
+            }
         } else {
             brandHeaderView.isHidden = false
             let isPadPortraitNarrow = snapshot.posture == .padPortrait
@@ -3301,14 +3347,32 @@ public final class HomeViewController: UIViewController,
                 || traitCollection.verticalSizeClass == .compact
                 || isPadPortraitNarrow)
             brandHeaderView.showsWordmark = (view.bounds.width <= 0 || view.bounds.width >= 340)
-            let topSafeConstant: CGFloat = (UIDevice.current.userInterfaceIdiom == .pad) ? 2 : -2
-            leftHeaderTopConstraint?.constant = topSafeConstant
+            let topSafeConstant: CGFloat
+            if needsSecondRowBelowPadCapsule {
+                topSafeConstant = 60.0
+            } else if snapshot.isPad {
+                topSafeConstant = 10.0
+            } else {
+                topSafeConstant = -2.0
+            }
+            if let c = leftHeaderTopConstraint, abs(c.constant - topSafeConstant) > 0.5 {
+                c.constant = topSafeConstant
+            }
         }
         brandHeaderView.refreshState()
 
-        let rightTopConstant: CGFloat = (UIDevice.current.userInterfaceIdiom == .pad) ? 2 : -2
-        if rightPillsTopConstraint?.constant != rightTopConstant {
-            rightPillsTopConstraint?.constant = rightTopConstant
+        let rightTopConstant: CGFloat
+        if snapshot.isDuoBook {
+            rightTopConstant = 10.0
+        } else if needsSecondRowBelowPadCapsule {
+            rightTopConstant = 60.0
+        } else if snapshot.isPad {
+            rightTopConstant = 10.0
+        } else {
+            rightTopConstant = -2.0
+        }
+        if let c = rightPillsTopConstraint, abs(c.constant - rightTopConstant) > 0.5 {
+            c.constant = rightTopConstant
         }
 
         let horizontalInset: CGFloat = (isRegular || snapshot.isDuoBook) ? 16 : 10

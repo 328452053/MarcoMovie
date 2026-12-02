@@ -5173,6 +5173,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         MarcoThemeManager.shared.apply(.dark, animated: false, persist: false)
         AppStateStore.shared.reloadConfig()
 
+        NSLog("[V14Sim16] step0_start prefix=%@ isPad=%d wantLandscape=%d win=%@", prefix, isPad ? 1 : 0, wantLandscape ? 1 : 0, NSCoder.string(for: window.bounds))
+
         let coordinator = RootNavigationCoordinator()
         _ = await mountInWindow(
             coordinator,
@@ -5194,6 +5196,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         homeVC.view.setNeedsLayout()
         homeVC.view.layoutIfNeeded()
         homeVC.collectionViewForTesting.layoutIfNeeded()
+        NSLog("[V14Sim16] step1_home_ready")
 
         // 1. iPad Full-Screen Symmetric Top Capsule (zero UISplitViewController, .formSheet Settings, Detail push/pop hide/restore)
         if isPad {
@@ -5272,6 +5275,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 padNav.isVisuallyHiddenForTesting,
                 "Popping back to Home on iPad must restore MarcoPadTopTabBarView"
             )
+            NSLog("[V14Sim16] step1_pad_done")
         }
 
         // 2. Home Hero Clipping & .groupPaging + CinemaDepthTitleView Plane 2 Resting Snap & ±96pt Clamp
@@ -5339,6 +5343,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             0.05,
             "CinemaDepthTitleView foreground must fade out to alpha <= 0.05 when progress >= 0.75 (got \(titleForeground.alpha))"
         )
+        NSLog("[V14Sim16] step2_hero_done")
 
         // 3. Uniform Stadium Capsule Episode Number Pills + Separated Tap Interaction (Stage 1 & Stage 2) + Netdisk Auth Overlay
         let detailNav = try XCTUnwrap(
@@ -5359,6 +5364,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         window.layoutIfNeeded()
         detailVC.view.setNeedsLayout()
         detailVC.view.layoutIfNeeded()
+        NSLog("[V14Sim16] step3_detail_pushed")
 
         let expectedMargin: CGFloat = isPad ? (wantLandscape ? 36.0 : 28.0) : 16.0
         XCTAssertEqual(
@@ -5433,6 +5439,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 "EpisodeIndexPillCell pillView cornerRadius must be 17pt stadium capsule (got \(pillSurface.layer.cornerRadius))"
             )
         }
+        NSLog("[V14Sim16] step3_pills_verified")
 
         // Separated Tap Interaction (Stage 1): tapping pill #1 focuses ONLY and NEVER pushes Stage 2
         detailVC.collectionView(pillsCV, didSelectItemAt: IndexPath(item: 1, section: 0))
@@ -5446,10 +5453,12 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             findDescendant(ofType: SplitMiniPlayerViewController.self, in: detailNav),
             "Tapping Stage 1 episode pill MUST NOT push SplitMiniPlayerViewController"
         )
+        NSLog("[V14Sim16] step3_pill_tap_done")
 
         // Tapping still card item 1 MUST push Stage 2 SplitMiniPlayerViewController
         detailVC.collectionView(stillsCV, didSelectItemAt: IndexPath(item: 1, section: 0))
         await settle(seconds: 0.85)
+        NSLog("[V14Sim16] step3_still_tap_settled")
         let miniVC = try XCTUnwrap(
             findDescendant(ofType: SplitMiniPlayerViewController.self, in: detailNav),
             "Tapping Stage 1 episode still card MUST push SplitMiniPlayerViewController"
@@ -5498,10 +5507,15 @@ final class IOSSimulatorVerificationTests: XCTestCase {
 
         detailNav.popToRootViewController(animated: false)
         await settle(seconds: 0.25)
+        NSLog("[V14Sim16] step3_done")
 
         // 4. Deterministic iPhone Duo Book / Tabletop / Folded Posture Verification
-        // Mount directly on the single primary UIWindow (never creating a second oversized UIWindow on the scene)
-        // and capture screenshots on the dedicated `iphone_duo` pass whose physical simulator canvas >= 780x820.
+        // Detach the prior phone/pad coordinator BEFORE flipping the simulated posture override
+        // so the previous narrow-canvas hierarchy is never re-laid out under Duo Book before disposal.
+        UIView.performWithoutAnimation {
+            window.rootViewController = UIViewController()
+            window.layoutIfNeeded()
+        }
         let captureDuoShots = (prefix == "iphone_duo") || !envPostureRaw.isEmpty
         let duoBookSize = CGSize(width: 780, height: 820)
         let duoBookBounds = CGRect(origin: .zero, size: duoBookSize)
@@ -5523,6 +5537,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         }
 
         // 4a. Duo Book (780 × 820) — Home + Top Capsule strictly in leading pane (zero hinge crossing)
+        NSLog("[V14Sim16] step4a_start")
         MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.iphoneDuoBook)
         let duoCoordinator = RootNavigationCoordinator()
         let duoHost = SimHostContainerViewController(
@@ -5531,14 +5546,15 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             overrideTraits: duoPhoneTraits
         )
         UIView.performWithoutAnimation {
-            window.rootViewController = duoHost
-            window.makeKeyAndVisible()
             window.frame = duoBookBounds
             window.bounds = duoBookBounds
+            window.rootViewController = duoHost
+            window.makeKeyAndVisible()
             duoHost.view.frame = duoBookBounds
             window.setNeedsLayout()
             window.layoutIfNeeded()
         }
+        NSLog("[V14Sim16] step4a_mounted")
         duoCoordinator.presentDemoScreen("home")
         await settle(seconds: 0.65)
         UIView.performWithoutAnimation {
@@ -5552,6 +5568,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             window.setNeedsLayout()
             window.layoutIfNeeded()
         }
+        NSLog("[V14Sim16] step4a_home_settled")
 
         let persistentDuoTabController = try XCTUnwrap(
             findChildDescendant(ofType: UITabBarController.self, in: duoCoordinator),
@@ -5591,6 +5608,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         if captureDuoShots {
             try await captureWindow(window, filename: "\(prefix)_20_duo_book_home.png", settleSeconds: 0.35)
         }
+        NSLog("[V14Sim16] step4a_done")
 
         // 4b. Duo Book — Stage 1 Detail dual-pane layout
         let duoNav = try XCTUnwrap(
@@ -5624,6 +5642,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         if captureDuoShots {
             try await captureWindow(window, filename: "\(prefix)_21_duo_book_detail.png", settleSeconds: 0.35)
         }
+        NSLog("[V14Sim16] step4b_done")
 
         // 4c. Duo Book — PrivacyPinViewController strictly inside trailing pane (zero hinge crossing)
         let duoPinVC = PrivacyPinViewController(
@@ -5659,6 +5678,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         duoPinVC.dismiss(animated: false)
         await settle(seconds: 0.30)
+        NSLog("[V14Sim16] step4c_done")
 
         // 4d. Duo Tabletop — Stage 2 tabletop split + CinemaPlayer stage & subtitles strictly above horizontal crease
         MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.iphoneDuoTabletop)
@@ -5687,18 +5707,21 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             duoMiniVC.isDuoTabletopActiveForTesting,
             "SplitMiniPlayerViewController must activate tabletop layout under .iphoneDuoTabletop"
         )
+        NSLog("[V14Sim16] step4d_mini_done")
 
-        AppStateStore.shared.presentPlayer(
-            from: duoCoordinator,
-            video: SimulatorDemoFixtures.featuredVideo,
-            site: SimulatorDemoFixtures.demoSite,
-            lines: SimulatorDemoFixtures.featuredVideo.lines,
-            initialLineIndex: 0,
-            initialEpisodeIndex: 0,
-            startPositionMs: 185_000,
-            isLive: false,
-            demoPreviewMode: true
-        )
+        UIView.performWithoutAnimation {
+            AppStateStore.shared.presentPlayer(
+                from: duoCoordinator,
+                video: SimulatorDemoFixtures.featuredVideo,
+                site: SimulatorDemoFixtures.demoSite,
+                lines: SimulatorDemoFixtures.featuredVideo.lines,
+                initialLineIndex: 0,
+                initialEpisodeIndex: 0,
+                startPositionMs: 185_000,
+                isLive: false,
+                demoPreviewMode: true
+            )
+        }
         await settle(seconds: 0.85)
         let duoPlayerVC = try XCTUnwrap(
             findDescendant(ofType: CinemaPlayerViewController.self, in: duoHost),
@@ -5743,6 +5766,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         await settle(seconds: 0.35)
         duoNav.popToRootViewController(animated: false)
         await settle(seconds: 0.20)
+        NSLog("[V14Sim16] step4d_done")
 
         // 4e. Duo Folded — Seamless transition back to compactDock preserving the exact same UITabBarController (0 state loss)
         MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.iphoneDuoFolded)
@@ -5778,6 +5802,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             foldedTabController === persistentDuoTabController,
             "Duo Book -> Tabletop -> Folded transition must preserve the exact same UITabBarController instance (0 state loss)"
         )
+        NSLog("[V14Sim16] step5_all_done")
     }
 }
 #endif
