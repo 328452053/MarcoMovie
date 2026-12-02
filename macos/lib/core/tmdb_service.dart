@@ -2039,6 +2039,13 @@ class TmdbArtworkService {
       }
     }
     if (bestCand == null) return null;
+    if (!_isReliableHeroCandidateMatch(
+      cand: bestCand,
+      targetTitle: query,
+      yearHint: yearHint,
+    )) {
+      return null;
+    }
 
     final bestMatch = bestCand.match;
     final imagesUri = _buildApiUri(
@@ -2850,6 +2857,53 @@ class TmdbArtworkService {
     }
 
     return score;
+  }
+
+  /// Strict verification before fetching `/images` ClearLogos/Clean Backdrops
+  /// so an unrelated TMDB search fallback (`results[0]`) or different-era work
+  /// never attaches the wrong movie's ClearLogo.
+  static bool _isReliableHeroCandidateMatch({
+    required _RawTmdbCandidate cand,
+    required String targetTitle,
+    required String yearHint,
+  }) {
+    final m = cand.match;
+    final targetNorm = _normalizeForMatch(targetTitle);
+    if (targetNorm.isEmpty) return false;
+
+    final titleNorm = _normalizeForMatch(m.title);
+    final cleanedTitleNorm = _normalizeForMatch(cleanSearchTitle(m.title));
+    final origNorm = _normalizeForMatch(m.originalTitle);
+
+    final isExact = titleNorm == targetNorm ||
+        cleanedTitleNorm == targetNorm ||
+        (origNorm.isNotEmpty && origNorm == targetNorm);
+
+    bool titleMatches = isExact;
+    if (!titleMatches && targetNorm.length >= 4) {
+      final prefixMatch = (titleNorm.startsWith(targetNorm) &&
+              (titleNorm.length - targetNorm.length) <= 6) ||
+          (targetNorm.startsWith(titleNorm) &&
+              titleNorm.length >= 4 &&
+              (targetNorm.length - titleNorm.length) <= 6) ||
+          (cleanedTitleNorm.startsWith(targetNorm) &&
+              (cleanedTitleNorm.length - targetNorm.length) <= 6) ||
+          (origNorm.isNotEmpty &&
+              origNorm.startsWith(targetNorm) &&
+              (origNorm.length - targetNorm.length) <= 6);
+      final overlap = _tokenOverlapScore(targetTitle, m.title, m.originalTitle);
+      titleMatches = prefixMatch || overlap >= 22.0;
+    }
+    if (!titleMatches) return false;
+
+    final targetYear = int.tryParse(yearHint);
+    final candYear = int.tryParse(m.year);
+    if (targetYear != null && candYear != null) {
+      if ((candYear - targetYear).abs() >= 3) {
+        return false;
+      }
+    }
+    return true;
   }
 
   static bool _isPrefixOrContains(String a, String b) {

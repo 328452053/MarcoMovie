@@ -651,6 +651,12 @@ class PrepareMacosRunnerTests(unittest.TestCase):
 
         for required in (
             "final class MarcoClearLogoCache",
+            "marco_macos_clearlogos_v3",
+            "isBingEligibleTitle",
+            "bingBlockedHostFragments",
+            "matchesTitleStrictlyInText",
+            "isStrictCatalogTitleMatch",
+            "enum ChannelOutcome: Sendable",
             "upgradeBingTurlForHighRes",
             "parseBingTransparentLogoCandidates",
             "validateTrimAndEncodePng",
