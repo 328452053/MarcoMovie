@@ -27,6 +27,15 @@ public final class ArtworkDownloader: @unchecked Sendable {
         self.session = URLSession(configuration: isolated, delegate: responses, delegateQueue: nil)
     }
 
+    static func declaresOversize(_ http: HTTPURLResponse) -> Bool {
+        let declared = http.value(forHTTPHeaderField: "Content-Length")?.trimmingCharacters(in: .whitespaces)
+        let oversizedHeader = declared.map { value in
+            !value.isEmpty && value.utf8.allSatisfy { (48...57).contains($0) }
+                && (UInt64(value) ?? .max) > UInt64(maximumBytes)
+        } ?? false
+        return http.expectedContentLength > Int64(maximumBytes) || oversizedHeader
+    }
+
     deinit { session.invalidateAndCancel() }
 
     public func data(for request: URLRequest) async throws -> Data {
@@ -115,13 +124,7 @@ private final class ArtworkResponseDelegate: NSObject, URLSessionDataDelegate, @
             completionHandler(.cancel)
             return
         }
-        let limit = ArtworkDownloader.maximumBytes
-        let declared = http.value(forHTTPHeaderField: "Content-Length")?.trimmingCharacters(in: .whitespaces)
-        let oversizedHeader = declared.map { value in
-            !value.isEmpty && value.utf8.allSatisfy { (48...57).contains($0) }
-                && (UInt64(value) ?? .max) > UInt64(limit)
-        } ?? false
-        if http.expectedContentLength > Int64(limit) || oversizedHeader {
+        if ArtworkDownloader.declaresOversize(http) {
             fail(dataTask, error: URLError(.dataLengthExceedsMaximum))
             completionHandler(.cancel)
             return

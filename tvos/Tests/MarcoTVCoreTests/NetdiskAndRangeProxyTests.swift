@@ -1176,6 +1176,7 @@ final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
 
     let virtualSize: Int64
     private let streamBlockSize: Int
+    private let holdArtworkBody: Bool
     private let queue = DispatchQueue(label: "com.pilipala.marcoMovie.tests.large200", attributes: .concurrent)
     private let lock = NSLock()
     private var listener: NWListener?
@@ -1190,7 +1191,8 @@ final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
     private var redirectLocation: String?
     private var redirectPathMarker = "redirect"
 
-    init(virtualSize: Int64, streamBlockSize: Int = 65_536) {
+    init(virtualSize: Int64, streamBlockSize: Int = 65_536, holdArtworkBody: Bool = false) {
+        self.holdArtworkBody = holdArtworkBody
         self.virtualSize = virtualSize
         self.streamBlockSize = streamBlockSize
     }
@@ -1349,6 +1351,22 @@ final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
             ].joined(separator: "\r\n")
             conn.send(content: Data(hdr.utf8), isComplete: true, completion: .contentProcessed { _ in
                 conn.cancel()
+            })
+            return
+        }
+
+        if holdArtworkBody {
+            // Send an unambiguous image MIME type on the wire. The connection stays
+            // open without a single body byte until the URLSession cancels it.
+            let header = [
+                "HTTP/1.1 200 OK", "Content-Type: image/png", "X-Content-Type-Options: nosniff",
+                "Content-Length: \(virtualSize)", "Cache-Control: no-store", "Connection: close", "", "",
+            ].joined(separator: "\r\n")
+            conn.send(content: Data(header.utf8), completion: .contentProcessed { error in
+                guard error == nil else { conn.cancel(); return }
+                conn.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in
+                    conn.cancel()
+                }
             })
             return
         }

@@ -33,8 +33,6 @@ private final class ArtworkStreamFixture: URLProtocol, @unchecked Sendable {
         let limit = ArtworkDownloader.maximumBytes
         let headers: [String: String]
         switch mode {
-        case "declared": headers = ["Content-Length": String(limit + 1)]
-        case "huge": headers = ["Content-Length": String(repeating: "9", count: 35)]
         case "underreported": headers = ["Content-Length": "1024"]
         case "exact": headers = ["Content-Length": String(limit)]
         default: headers = [:]
@@ -44,7 +42,7 @@ private final class ArtworkStreamFixture: URLProtocol, @unchecked Sendable {
         Self.lock.lock()
         Self.open.insert(url)
         Self.lock.unlock()
-        if mode == "declared" || mode == "huge" || mode == "paused" { return }
+        if mode == "paused" { return }
         let chunk = Data(repeating: 0xa5, count: 1024 * 1024)
         for _ in 0..<40 { client?.urlProtocol(self, didLoad: chunk) }
         if mode == "exact" {
@@ -72,8 +70,28 @@ final class ArtworkDownloaderTests: XCTestCase {
     }
 
     func testDeclaredOversizeCancelsAfterHeadersWithoutWaitingForBody() async throws {
-        try await assertOversize("declared")
-        try await assertOversize("huge")
+        let server = LoopbackLargeNonRangeUpstreamServer(
+            virtualSize: Int64(ArtworkDownloader.maximumBytes) + 1, holdArtworkBody: true)
+        defer { server.stop() }
+        let port = try await server.start()
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/poster.png"))
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = 8
+        let downloader = ArtworkDownloader(configuration: config)
+        do {
+            _ = try await downloader.data(for: URLRequest(url: url))
+            XCTFail("Accepted a declared oversize response")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .dataLengthExceedsMaximum)
+        }
+        XCTAssertEqual(server.snapshotStats().requestCount, 1)
+        XCTAssertEqual(server.snapshotStats().totalBytesWritten, 0)
+    }
+
+    func testDeclaredLengthBeyondUInt64IsAlsoOversize() throws {
+        let response = try XCTUnwrap(HTTPURLResponse(url: URL(string: "https://artwork.invalid/test")!,
+            statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": String(repeating: "9", count: 35)]))
+        XCTAssertTrue(ArtworkDownloader.declaresOversize(response))
     }
 
     func testUnknownAndUnderreportedBodiesAreCancelledAtTheFirstExcessByte() async throws {
