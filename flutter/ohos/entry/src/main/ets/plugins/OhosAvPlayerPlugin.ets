@@ -676,8 +676,17 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     });
   }
 
-  private observeFirstFrame(session: PlayerSession, generation: number): void {
+  private observeMediaOutput(session: PlayerSession, generation: number): void {
     const avPlayer: media.AVPlayer = session.avPlayer;
+    avPlayer.on('subtitleUpdate', (cue: media.SubtitleInfo) => {
+      if (session.disposed || generation !== session.mediaGeneration) return;
+      const payload: Record<string, Object> = {
+        'type': 'subtitle', 'mediaGeneration': generation,
+        'text': cue.text ?? '', 'startMs': cue.startTime ?? -1,
+        'durationMs': cue.duration ?? 0
+      };
+      session.streamHandler.emit(payload);
+    });
     avPlayer.on('startRenderFrame', () => {
       if (session.disposed || generation !== session.mediaGeneration || session.renderedFirstFrame) {
         return;
@@ -732,6 +741,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     }
     if (session.mediaGeneration > 0) {
       session.avPlayer.off('startRenderFrame');
+      session.avPlayer.off('subtitleUpdate');
     }
     session.mediaGeneration = mediaGeneration;
     if (session.avPlayer.state !== 'idle') {
@@ -740,7 +750,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     if (session.disposed || session.mediaGeneration !== mediaGeneration) {
       return false;
     }
-    this.observeFirstFrame(session, mediaGeneration);
+    this.observeMediaOutput(session, mediaGeneration);
     session.playing = false;
     session.buffering = true;
     session.completed = false;
@@ -993,6 +1003,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
       session.avPlayer.off('bufferingUpdate');
       session.avPlayer.off('videoSizeChange');
       session.avPlayer.off('startRenderFrame');
+      session.avPlayer.off('subtitleUpdate');
       session.avPlayer.off('speedDone');
       session.avPlayer.off('error');
     } catch (_err) {

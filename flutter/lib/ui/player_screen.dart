@@ -71,6 +71,7 @@ import 'player/ios_cast_panel.dart';
 import 'player/ios_player_chrome.dart';
 import 'player/ios_player_toolbar_sheet.dart';
 import 'player/player_hud_prefs.dart';
+import 'player/ohos_playback_sheet.dart';
 import 'player/skip_countdown.dart';
 import 'player/sleep_timer.dart';
 import 'player/slim_progress_bar.dart';
@@ -993,6 +994,14 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _pausedEngineInvalidated = false;
   bool _ohosRenderedFirstFrame = false;
   int? _ohosExpectedFrameGeneration;
+  final _ohosPanelMedia = ValueNotifier<int>(0);
+  bool _ohosPanelOpen = false;
+  double _ohosPanelHeight = 0;
+
+  bool get _usesOhosPhonePanels => OhosRuntime.isOhos &&
+      !OhosRuntime.deviceProfile.isTabletOr2In1 &&
+      !OhosRuntime.shouldUseTvUi(widget.storage.tvUiMode);
+
   bool _switchingIosKernel = false;
   late List<String> _iosToolbarItems;
 
@@ -4837,6 +4846,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _aiNonTextTrackNotifiedForSession = false;
     _userPausedPlayback = false;
     _pausedEngineInvalidated = false;
+    if (_ohosPanelOpen) _ohosPanelMedia.value++;
     _ohosExpectedFrameGeneration = null;
     _ohosRenderedFirstFrame = false;
     if (_hudText.startsWith('已暂停')) {
@@ -5504,7 +5514,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   bool get _hasActivePlayerOverlay {
-    return IosLiquidGlassBridge.activeSheetNotifier.value ||
+    return _ohosPanelOpen || IosLiquidGlassBridge.activeSheetNotifier.value ||
         activeIosGlassPopoverCount.value > 0 ||
         activeAppleModalSheetCount.value > 0;
   }
@@ -6717,6 +6727,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _playerFocusScopeNode.dispose();
     _playerFocusNode.dispose();
     _desktopSliderFocusNode.dispose();
+    _ohosPanelMedia.dispose();
     _portraitToolsScrollController.dispose();
     _startup.cancel();
     _midPlaybackStallTimer?.cancel();
@@ -8626,6 +8637,7 @@ class _PlayerScreenState extends State<PlayerScreen>
               )
             : subtitleOverlay);
 
+    final ohosPlatform = _player.platform;
     final videoStack = LayoutBuilder(
       builder: (stackCtx, stackConstraints) {
         final nextViewport = stackConstraints.biggest;
@@ -8637,25 +8649,36 @@ class _PlayerScreenState extends State<PlayerScreen>
           _lastVideoStackViewport = nextViewport;
           _scheduleSyncNativeSubtitleState();
         }
+        // Keep the whole native frame visible, including burned-in or bitmap
+        // subtitles. Text cues follow the same sheet edge in Flutter.
+        final panelInset = math.min(_ohosPanelHeight, nextViewport.height * .90);
+        final captionInset = panelInset > 0
+            ? panelInset + 6
+            : math.min(nextViewport.height * .55,
+                viewPadding.bottom + (_controlsVisible ? (isLandscape ? 78.0 : 132.0) : 16.0));
         return Stack(
           key: const Key('player-video-stack'),
           fit: StackFit.expand,
           children: [
-            Center(
-              key: const Key('player-video-surface-layer'),
-              child: RepaintBoundary(
-                child: _usingAvPlayer &&
-                        widget.debugVideoSurface == null &&
-                        _iosAvPlayerController != null
-                    ? _iosAvPlayerController!.buildView(
-                        key: const Key('ios-avplayer-surface'),
-                      )
-                    : _videoKernel.buildVideoSurface(
-                        fit: _fit,
-                        videoWidth: _videoWidth,
-                        videoHeight: _videoHeight,
-                        externalSubtitleOverlay: !OhosRuntime.isOhos,
-                      ),
+            Padding(
+              key: const Key('ohos-video-safe-area'),
+              padding: EdgeInsets.only(bottom: panelInset),
+              child: Center(
+                key: const Key('player-video-surface-layer'),
+                child: RepaintBoundary(
+                  child: _usingAvPlayer &&
+                          widget.debugVideoSurface == null &&
+                          _iosAvPlayerController != null
+                      ? _iosAvPlayerController!.buildView(
+                          key: const Key('ios-avplayer-surface'),
+                        )
+                      : _videoKernel.buildVideoSurface(
+                          fit: panelInset > 0 ? BoxFit.contain : _fit,
+                          videoWidth: _videoWidth,
+                          videoHeight: _videoHeight,
+                          externalSubtitleOverlay: !OhosRuntime.isOhos,
+                        ),
+                ),
               ),
             ),
             if (_usesOhosAvPlayer && !_isLiveStream)
@@ -8678,6 +8701,23 @@ class _PlayerScreenState extends State<PlayerScreen>
                               : OhosHeroArtwork.backdrop(site: _activeSite, video: _activeVideo),
                         ),
                 ),
+              ),
+            if (_usesOhosPhonePanels && ohosPlatform is OhosPlatformPlayer)
+              Positioned(
+                bottom: captionInset, left: 16, right: 16,
+                child: IgnorePointer(child: ValueListenableBuilder<String>(
+                  valueListenable: ohosPlatform.caption,
+                  builder: (_, text, __) => text.isEmpty ? const SizedBox.shrink()
+                      : Center(child: DecoratedBox(
+                          decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(4)),
+                          child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            child: Text(text, key: const Key('ohos-caption'), textAlign: TextAlign.center,
+                              maxLines: nextViewport.height - captionInset < 64 ? 1 : 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Colors.white, fontSize: 18, height: 1.2)),
+                          ),
+                        )),
+                )),
               ),
             // M3b: DanmuLayer strictly ABOVE video surface and BELOW subtitles & HUD.
             if (activeDanmuWidget != null && !OhosRuntime.isOhos)
@@ -13637,6 +13677,15 @@ class _PlayerScreenState extends State<PlayerScreen>
       }),
     ];
 
+    if (_usesOhosPhonePanels && !live) {
+      const primary = ['选集', '线路', '音轨', '字幕'];
+      final ordered = [
+        for (final label in primary) ...actions.where((a) => a.label == label),
+        ...actions.where((a) => !primary.contains(a.label)),
+      ];
+      actions..clear()..addAll(ordered);
+    }
+
     if (isLandscape) {
       return LayoutBuilder(
         builder: (context, constraints) {
@@ -14203,7 +14252,106 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  Future<int?> _openOhosPanel({
+    required String title,
+    required List<OhosPlaybackChoice> choices,
+    required int Function() selectedIndex,
+    Future<void> Function(int)? applyTrack,
+    Stream<dynamic>? trackChanges,
+    String? notice,
+    String? moreLabel,
+  }) async {
+    if (_ohosPanelOpen) return null;
+    final session = _playSession;
+    _cancelTransientInteractions(GestureInterruptReason.dialogOpened);
+    setState(() => _ohosPanelOpen = true);
+    try {
+      final picked = await showOhosPlaybackSheet(context,
+        title: title, choices: choices, selectedIndex: selectedIndex, notice: notice,
+        trackChanges: trackChanges,
+        dismissOn: _ohosPanelMedia,
+        applyTrack: applyTrack == null ? null : (i) async {
+          if (!mounted || _playSession != session) throw StateError('播放内容已变更');
+          await applyTrack(i);
+          if (!mounted || _playSession != session) throw StateError('播放内容已变更');
+        },
+        onHeight: (height) {
+          if (mounted && _ohosPanelHeight != height) setState(() => _ohosPanelHeight = height);
+        },
+        footer: moreLabel == null ? null : Builder(builder: (ctx) => TextButton(
+          onPressed: () => Navigator.of(ctx).pop(-1),
+          child: Text(moreLabel, style: const TextStyle(color: Colors.white)),
+        )),
+      );
+      return mounted && session == _playSession ? picked : null;
+    } finally {
+      if (mounted) {
+        setState(() => _ohosPanelOpen = false);
+        _scheduleHide();
+      }
+    }
+  }
+
+  Future<void> _openOhosTracks({required bool audio}) async {
+    final player = _player;
+    final ids = <String>[];
+    final choices = <OhosPlaybackChoice>[];
+    final apply = <Future<void> Function()>[];
+    void load() {
+      ids.clear();
+      choices.clear();
+      apply.clear();
+      if (audio) {
+        for (final track in player.state.tracks.audio) {
+          ids.add(track.id);
+          choices.add(OhosPlaybackChoice(
+            (track.title ?? '').isNotEmpty ? track.title! : (track.language ?? '音轨 ${track.id}'),
+            detail: track.codec,
+          ));
+          apply.add(() => player.setAudioTrack(track));
+        }
+      } else {
+        for (final track in [SubtitleTrack.no(), ...player.state.tracks.subtitle.where((s) => s.id != 'no')]) {
+          ids.add(track.id);
+          choices.add(OhosPlaybackChoice(
+            track.id == 'no' ? '关闭字幕' :
+                (track.title ?? '').isNotEmpty ? track.title! : (track.language ?? '字幕 ${track.id}'),
+            detail: track.codec,
+          ));
+          apply.add(() => player.setSubtitleTrack(track));
+        }
+      }
+    }
+
+    load();
+    // A user can open this sheet while AVPlayer is preparing. Populate it
+    // when the first tracks arrive. Afterwards keep indices tied to their
+    // original native IDs, including the item attached to a retry.
+    final updates = StreamController<void>.broadcast();
+    final discovery = player.stream.tracks.listen((_) {
+      if (ids.isEmpty || (!audio && ids.length == 1)) load();
+      updates.add(null);
+    });
+    final selection = player.stream.track.listen((_) => updates.add(null));
+    try {
+      await _openOhosPanel(
+        title: audio ? '音轨' : '字幕', choices: choices,
+        trackChanges: updates.stream,
+        selectedIndex: () => ids.indexOf(audio ? player.state.track.audio.id : player.state.track.subtitle.id),
+        applyTrack: (index) => apply[index](),
+      );
+    } finally {
+      await discovery.cancel();
+      await selection.cancel();
+      await updates.close();
+    }
+  }
+
   void _showAudioTracksSheet({Rect? anchorRect}) {
+    if (_usesOhosPhonePanels) {
+      unawaited(_openOhosTracks(audio: true));
+      return;
+    }
     _cancelTransientInteractions(GestureInterruptReason.dialogOpened);
     if (_usingAvPlayer) {
       final avCtrl = _iosAvPlayerController;
@@ -14411,6 +14559,10 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   void _showSubtitleTracksSheet() {
+    if (_usesOhosPhonePanels) {
+      unawaited(_openOhosTracks(audio: false));
+      return;
+    }
     _cancelTransientInteractions(GestureInterruptReason.dialogOpened);
     if (_usingAvPlayer) {
       final avCtrl = _iosAvPlayerController;
@@ -18063,7 +18215,31 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  Future<void> _openOhosLines() async {
+    final parses = widget.storage.loadSavedConfig()?.parses ?? const [];
+    final choices = <OhosPlaybackChoice>[];
+    for (final line in _lines) {
+      final reason = _lineUnavailableReason(line, parses);
+      choices.add(OhosPlaybackChoice(line.name,
+          detail: reason ?? '${line.episodes.length} 集', enabled: reason == null));
+    }
+    final picked = await _openOhosPanel(
+      title: '线路', choices: choices, selectedIndex: () => _lineIndex,
+      moreLabel: !_isLiveStream ? '其他片源' : null,
+    );
+    if (picked == null || !mounted) return;
+    if (picked == -1) {
+      _showCrossSiteSourcesSheet();
+    } else if (picked != _lineIndex) {
+      _switchToLineWithConflictGuard(picked);
+    }
+  }
+
   void _showLinesSheet({Rect? anchorRect}) {
+    if (_usesOhosPhonePanels && !_hasLiveChannelCatalog) {
+      unawaited(_openOhosLines());
+      return;
+    }
     if (!_isLiveStream && !_hasLiveChannelCatalog && !_useIos26PlayerChrome) {
       _showCrossSiteSourcesSheet(anchorRect: anchorRect);
       return;
@@ -18155,6 +18331,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     Rect? anchorRect,
     int? initialLineIndex,
     String? initialNotice,
+    bool advanced = false,
   }) {
     _cancelTransientInteractions(GestureInterruptReason.dialogOpened);
     final screenSize = MediaQuery.sizeOf(context);
@@ -18182,6 +18359,74 @@ class _PlayerScreenState extends State<PlayerScreen>
         .clamp(0, math.max(0, _lines.length - 1))
         .toInt();
     final isMovieVersions = _isMultiVersionMovie;
+    void choose(int lineIdx, int epIdx) {
+      _userNavigationGen++;
+      final originalLineIndex = _lineIndex;
+      final originalLine = _currentLine;
+      final originalEpisodeIndex = _episodeIndex;
+      final targetLine = _lines[lineIdx];
+      final keepPosCandidate = _currentLineSwitchResumeMs();
+      final override = widget.storage.getSeriesScrapeOverride(
+        _activeSite.key,
+        _activeVideo.id,
+        isPrivate: _activeSite.isEffectivelyPrivate,
+      );
+      final sameEpisode = !_isLiveStream &&
+          ((lineIdx == originalLineIndex && epIdx == originalEpisodeIndex) ||
+              SeriesScraper.isSameEpisodeAcrossLines(
+                fromLine: originalLine,
+                fromEpisodeIndex: originalEpisodeIndex,
+                targetLine: targetLine,
+                targetEpisodeIndex: epIdx,
+                seriesTitle: _activeVideo.title,
+                override: override,
+              ));
+      final curInfo = _currentScrapedEpisodeInfo(override: override);
+      final nextInfo = (scrapeResults != null &&
+              lineIdx >= 0 &&
+              lineIdx < scrapeResults.length)
+          ? scrapeResults[lineIdx].infoForOriginalIndex(epIdx)
+          : null;
+      final sameLogicalEpisode = !_isLiveStream &&
+          ((lineIdx == originalLineIndex && epIdx == originalEpisodeIndex) ||
+              (curInfo != null &&
+                  nextInfo != null &&
+                  !curInfo.needsConfirmation &&
+                  !nextInfo.needsConfirmation &&
+                  curInfo.resolvedEpisodeNumber != null &&
+                  curInfo.resolvedEpisodeNumber ==
+                      nextInfo.resolvedEpisodeNumber &&
+                  curInfo.seasonNumber == nextInfo.seasonNumber));
+      final keepPos =
+          (sameEpisode || sameLogicalEpisode) ? keepPosCandidate : 0;
+      _failedLinesForEpisode.clear();
+      _failedLiveEpisodes.clear();
+      _saveProgress(immediate: true, syncImmediate: false);
+      setState(() {
+        _lineIndex = lineIdx;
+        _episodeIndex = epIdx;
+      });
+      _openCurrentEpisode(resumeMs: keepPos);
+    }
+
+    if (_usesOhosPhonePanels && !advanced) {
+      final episodes = _lines[previewLineIdx].episodes;
+      unawaited(_openOhosPanel(
+        title: _isLiveStream ? '信号' : '选集',
+        notice: initialNotice,
+        choices: [for (final e in episodes) OhosPlaybackChoice(e.name)],
+        selectedIndex: () => previewLineIdx == _lineIndex ? _episodeIndex : -1,
+        moreLabel: episodes.length >= 12 || _lines.length > 1 ? '全部剧集与线路' : null,
+      ).then((index) {
+        if (!mounted || index == null) return;
+        if (index == -1) {
+          _showEpisodesSheet(initialLineIndex: previewLineIdx, advanced: true);
+        } else if (previewLineIdx != _lineIndex || index != _episodeIndex) {
+          choose(previewLineIdx, index);
+        }
+      }));
+      return;
+    }
     Widget buildPicker(BuildContext ctx) => PlayerEpisodePickerSheet(
       lines: _lines,
       initialLineIndex: startLineIndex,
@@ -18208,53 +18453,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           : null,
       onSelect: (lineIdx, epIdx) {
         Navigator.of(ctx).pop();
-        _userNavigationGen++;
-        final originalLineIndex = _lineIndex;
-        final originalLine = _currentLine;
-        final originalEpisodeIndex = _episodeIndex;
-        final targetLine = _lines[lineIdx];
-        final keepPosCandidate = _currentLineSwitchResumeMs();
-        final override = widget.storage.getSeriesScrapeOverride(
-          _activeSite.key,
-          _activeVideo.id,
-          isPrivate: _activeSite.isEffectivelyPrivate,
-        );
-        final sameEpisode = !_isLiveStream &&
-            ((lineIdx == originalLineIndex && epIdx == originalEpisodeIndex) ||
-                SeriesScraper.isSameEpisodeAcrossLines(
-                  fromLine: originalLine,
-                  fromEpisodeIndex: originalEpisodeIndex,
-                  targetLine: targetLine,
-                  targetEpisodeIndex: epIdx,
-                  seriesTitle: _activeVideo.title,
-                  override: override,
-                ));
-        final curInfo = _currentScrapedEpisodeInfo(override: override);
-        final nextInfo = (scrapeResults != null &&
-                lineIdx >= 0 &&
-                lineIdx < scrapeResults.length)
-            ? scrapeResults[lineIdx].infoForOriginalIndex(epIdx)
-            : null;
-        final sameLogicalEpisode = !_isLiveStream &&
-            ((lineIdx == originalLineIndex && epIdx == originalEpisodeIndex) ||
-                (curInfo != null &&
-                    nextInfo != null &&
-                    !curInfo.needsConfirmation &&
-                    !nextInfo.needsConfirmation &&
-                    curInfo.resolvedEpisodeNumber != null &&
-                    curInfo.resolvedEpisodeNumber ==
-                        nextInfo.resolvedEpisodeNumber &&
-                    curInfo.seasonNumber == nextInfo.seasonNumber));
-        final keepPos =
-            (sameEpisode || sameLogicalEpisode) ? keepPosCandidate : 0;
-        _failedLinesForEpisode.clear();
-        _failedLiveEpisodes.clear();
-        _saveProgress(immediate: true, syncImmediate: false);
-        setState(() {
-          _lineIndex = lineIdx;
-          _episodeIndex = epIdx;
-        });
-        _openCurrentEpisode(resumeMs: keepPos);
+        choose(lineIdx, epIdx);
       },
     );
     final pickerTitle = isMovieVersions

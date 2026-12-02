@@ -82,6 +82,10 @@ class OhosPlatformPlayer extends PlatformPlayer {
   bool _audioChanged = false;
   bool _subtitleChanged = false;
   Future<void> _trackChanges = Future<void>.value();
+  final _caption = ValueNotifier<String>('');
+  String _cueText = '';
+  int _cueStart = 0;
+  int? _cueEnd;
   int _bufferingPercent = 100;
   int _streamBitrate = 0;
   bool _hasRenderedFirstFrame = false;
@@ -97,6 +101,7 @@ class OhosPlatformPlayer extends PlatformPlayer {
   int? get textureId => _textureId.value;
   int? get playerId => _playerId;
   int? get activeSubtitleTrackIndex => _activeSubtitleTrackIndex;
+  ValueListenable<String> get caption => _caption;
   int get bufferingPercent => _bufferingPercent;
   int get streamBitrate => _streamBitrate;
   bool get hasRenderedFirstFrame => _hasRenderedFirstFrame;
@@ -180,6 +185,7 @@ class OhosPlatformPlayer extends PlatformPlayer {
           duration: durMs > 0 ? dur : state.duration,
           buffer: buf,
         );
+        _syncCaption(pos.inMilliseconds);
         positionController.add(pos);
         if (durMs > 0) {
           durationController.add(dur);
@@ -203,7 +209,9 @@ class OhosPlatformPlayer extends PlatformPlayer {
       case 'startRenderFrame':
         final generation = _mediaGeneration;
         if (generation <= 0 || event['mediaGeneration'] != generation ||
-            _hasRenderedFirstFrame) return;
+            _hasRenderedFirstFrame) {
+          return;
+        }
         _hasRenderedFirstFrame = true;
         final w = (event['width'] as num?)?.toInt() ?? 0;
         final h = (event['height'] as num?)?.toInt() ?? 0;
@@ -215,6 +223,19 @@ class OhosPlatformPlayer extends PlatformPlayer {
         if (!_firstFrameController.isClosed) {
           _firstFrameController.add(generation);
         }
+        break;
+      case 'subtitle':
+        if (_mediaGeneration <= 0 || event['mediaGeneration'] != _mediaGeneration ||
+            state.track.subtitle.id == 'no') {
+          return;
+        }
+        final text = event['text'];
+        _cueText = text is String ? text.trim() : '';
+        final start = (event['startMs'] as num?)?.toInt() ?? -1;
+        _cueStart = start < 0 ? state.position.inMilliseconds : start;
+        final duration = (event['durationMs'] as num?)?.toInt() ?? 0;
+        _cueEnd = duration > 0 ? _cueStart + duration : null;
+        _syncCaption(state.position.inMilliseconds);
         break;
       case 'bufferingPercent':
         final pct = (event['percent'] as num?)?.toInt();
@@ -248,6 +269,17 @@ class OhosPlatformPlayer extends PlatformPlayer {
         errorController.add(msg);
         break;
     }
+  }
+
+  void _syncCaption(int positionMs) {
+    final show = positionMs >= _cueStart && (_cueEnd == null || positionMs < _cueEnd!);
+    _caption.value = show ? _cueText : '';
+  }
+
+  void _clearCaption() {
+    _cueText = '';
+    _cueEnd = null;
+    _caption.value = '';
   }
 
   void _applyNativeTracks(List<dynamic> rawList) {
@@ -335,6 +367,7 @@ class OhosPlatformPlayer extends PlatformPlayer {
     }
 
     final generation = ++_mediaGeneration;
+    _clearCaption();
     _trackChanges = Future<void>.value();
     _audioChanged = false;
     _subtitleChanged = false;
@@ -434,6 +467,8 @@ class OhosPlatformPlayer extends PlatformPlayer {
       'playerId': pid,
       'positionMs': ms,
     });
+    if (_disposed) return;
+    _clearCaption();
     final clamped = Duration(milliseconds: ms);
     state = state.copyWith(position: clamped);
     positionController.add(clamped);
@@ -501,6 +536,7 @@ class OhosPlatformPlayer extends PlatformPlayer {
       }
       if (audio != null) _audioChanged = true;
       if (subtitle != null) {
+        _clearCaption();
         _subtitleChanged = true;
         _activeSubtitleTrackIndex = deselect ? null : index;
       }
@@ -522,6 +558,7 @@ class OhosPlatformPlayer extends PlatformPlayer {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _caption.dispose();
     final sub = _eventSubscription;
     _eventSubscription = null;
     if (sub != null) {
