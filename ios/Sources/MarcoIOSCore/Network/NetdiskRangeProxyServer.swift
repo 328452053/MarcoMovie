@@ -15,6 +15,22 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
     public let defaultUserAgent: String
     public let isGeneralCmsStream: Bool
 
+    public static let thirdPartyCloudCdnDomains: [String] = [
+        "myqcloud.com",
+        "aliyuncs.com",
+        "alikunlun.com",
+        "alicdn.com",
+        "cdngslb.com",
+        "qcloudcdn.com",
+        "bcebos.com",
+        "volccdn.com",
+        "ksyuncdn.com",
+        "ctyunxs.cn",
+        "uczzd.cn",
+        "cdnhwc1.com",
+        "cdnhwc2.com",
+    ]
+
     private static let alwaysBlockedHeaderNames: Set<String> = [
         "accept-encoding",
         "range",
@@ -35,6 +51,7 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
 
     private static let secretHeaderNames: Set<String> = [
         "cookie",
+        "cookie2",
         "authorization",
         "proxy-authorization",
         "x-emby-token",
@@ -60,6 +77,43 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
         self.allowSameOriginHttpCredentials = allowSameOriginHttpCredentials
         self.defaultUserAgent = defaultUserAgent
         self.isGeneralCmsStream = isGeneralCmsStream
+    }
+
+    public static func isThirdPartyCloudStorageCdn(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = url.host?.lowercased(),
+              !host.isEmpty
+        else {
+            return false
+        }
+        return thirdPartyCloudCdnDomains.contains { domain in
+            host == domain || host.hasSuffix(".\(domain)")
+        }
+    }
+
+    public static func sanitizedPureOrigin(from rawUrlOrOrigin: String, trailingSlash: Bool) -> String? {
+        let clean = sanitizeHeaderToken(rawUrlOrOrigin)
+        guard !clean.isEmpty,
+              let comps = URLComponents(string: clean),
+              let scheme = comps.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = comps.host?.lowercased(),
+              !host.isEmpty
+        else {
+            return nil
+        }
+        var pure = URLComponents()
+        pure.scheme = scheme
+        pure.host = host
+        if let port = comps.port {
+            let isDefaultPort = (scheme == "https" && port == 443) || (scheme == "http" && port == 80)
+            if !isDefaultPort {
+                pure.port = port
+            }
+        }
+        pure.path = trailingSlash ? "/" : ""
+        return pure.string
     }
 
     public func shouldSendCredentials(to targetUrl: URL) -> Bool {
@@ -93,14 +147,13 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
         }
 
         guard targetScheme == "https" else { return false }
-        for domain in cookieDomains {
-            let targetMatches = (targetHost == domain) || targetHost.hasSuffix(".\(domain)")
-            let originMatches = (originHost == domain) || originHost.hasSuffix(".\(domain)")
-            if targetMatches && originMatches {
-                return true
-            }
+        let originInTrustedDomains = cookieDomains.contains { domain in
+            originHost == domain || originHost.hasSuffix(".\(domain)")
         }
-        return false
+        guard originInTrustedDomains else { return false }
+        return cookieDomains.contains { domain in
+            targetHost == domain || targetHost.hasSuffix(".\(domain)")
+        }
     }
 
     public func headers(for targetUrl: URL, range: String? = nil) -> [String: String] {
@@ -113,16 +166,28 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
             guard !cleanKey.isEmpty, !cleanVal.isEmpty else { continue }
             let lowerKey = cleanKey.lowercased()
             if Self.alwaysBlockedHeaderNames.contains(lowerKey) { continue }
-            if isGeneralCmsStream {
-                if Self.secretHeaderNames.contains(lowerKey) && !includeSecrets {
-                    continue
-                }
-            } else {
-                if !includeSecrets && !Self.crossDomainAllowedHeaderNames.contains(lowerKey) {
-                    continue
-                }
+            if !includeSecrets && Self.secretHeaderNames.contains(lowerKey) {
+                continue
+            }
+            if !isGeneralCmsStream && !includeSecrets && !Self.crossDomainAllowedHeaderNames.contains(lowerKey) {
+                continue
             }
             out[cleanKey] = cleanVal
+        }
+
+        if !includeSecrets && !isGeneralCmsStream && Self.isThirdPartyCloudStorageCdn(targetUrl) {
+            let rawReferer = baseHeaders.first(where: { $0.key.lowercased() == "referer" })?.value
+            let rawOrigin = baseHeaders.first(where: { $0.key.lowercased() == "origin" })?.value
+            if let pureReferer = (rawReferer.flatMap { Self.sanitizedPureOrigin(from: $0, trailingSlash: true) })
+                ?? Self.sanitizedPureOrigin(from: originUrl.absoluteString, trailingSlash: true)
+            {
+                out["Referer"] = pureReferer
+            }
+            if let pureOrigin = (rawOrigin.flatMap { Self.sanitizedPureOrigin(from: $0, trailingSlash: false) })
+                ?? Self.sanitizedPureOrigin(from: originUrl.absoluteString, trailingSlash: false)
+            {
+                out["Origin"] = pureOrigin
+            }
         }
 
         if out.keys.allSatisfy({ $0.lowercased() != "user-agent" }) {
@@ -674,6 +739,7 @@ private actor ResourceStreamCoordinator {
     let workers: Int
     let chunkSize: Int
     let contentTypeHint: String?
+    let originalFileName: String?
     private let memoryBudget: ProxyMemoryBudgetActor
     private let streamOpener: UpstreamStreamOpener
 
@@ -696,6 +762,7 @@ private actor ResourceStreamCoordinator {
         workers: Int,
         chunkSize: Int,
         contentTypeHint: String?,
+        originalFileName: String? = nil,
         memoryBudget: ProxyMemoryBudgetActor,
         streamOpener: @escaping UpstreamStreamOpener
     ) {
@@ -704,6 +771,7 @@ private actor ResourceStreamCoordinator {
         self.workers = workers
         self.chunkSize = chunkSize
         self.contentTypeHint = contentTypeHint
+        self.originalFileName = originalFileName
         self.memoryBudget = memoryBudget
         self.streamOpener = streamOpener
     }
@@ -818,15 +886,20 @@ private actor ResourceStreamCoordinator {
 
         let probe = try await streamOpener(url, "GET", "bytes=0-0", policy, true)
         guard !isRevoked else { throw CancellationError() }
-        if probe.statusCode == 206,
-           let contentRange = headerValue(probe.headers, name: "content-range"),
-           let parsedCR = Self.parseByteContentRange(contentRange),
-           parsedCR.start == 0,
-           let total = parsedCR.total,
-           total > 0
-        {
+        if probe.statusCode == 206 {
             let ct = resolvedContentType(from: probe.headers)
-            let meta = UpstreamMediaMetadata(totalSize: total, contentType: ct, supportsRange: true)
+            if let contentRange = headerValue(probe.headers, name: "content-range"),
+               let parsedCR = Self.parseByteContentRange(contentRange),
+               parsedCR.start == 0,
+               let total = parsedCR.total,
+               total > 0
+            {
+                let meta = UpstreamMediaMetadata(totalSize: total, contentType: ct, supportsRange: true)
+                cachedMetadata = meta
+                return meta
+            }
+            let lenHeader = headerValue(probe.headers, name: "content-length").flatMap { Int64($0) }
+            let meta = UpstreamMediaMetadata(totalSize: lenHeader ?? -1, contentType: ct, supportsRange: false)
             cachedMetadata = meta
             return meta
         }
@@ -836,6 +909,9 @@ private actor ResourceStreamCoordinator {
             let meta = UpstreamMediaMetadata(totalSize: lenHeader ?? -1, contentType: ct, supportsRange: false)
             cachedMetadata = meta
             return meta
+        }
+        if probe.statusCode == 401 || probe.statusCode == 403 {
+            throw MarcoError.networkFailure("上游媒体拒绝访问 (HTTP \(probe.statusCode))")
         }
 
         let headResp = try await streamOpener(url, "HEAD", nil, policy, true)
@@ -1102,17 +1178,14 @@ private actor ResourceStreamCoordinator {
         return headers.first(where: { $0.key.lowercased() == lower })?.value
     }
 
-    private func resolvedContentType(from headers: [String: String]) -> String {
-        if let hint = contentTypeHint, !hint.isEmpty { return hint }
-        if let upstream = headerValue(headers, name: "content-type"), !upstream.isEmpty { return upstream }
-        switch url.pathExtension.lowercased() {
-        case "mp4", "m4v": return "video/mp4"
-        case "mkv": return "video/x-matroska"
-        case "mov": return "video/quicktime"
-        case "ts": return "video/mp2t"
-        case "m3u8": return "application/vnd.apple.mpegurl"
-        default: return "application/octet-stream"
-        }
+    func resolvedContentType(from headers: [String: String]) -> String {
+        NetdiskRangeProxyServer.inferMediaContentTypeAndExtension(
+            contentTypeHint: contentTypeHint,
+            upstreamContentType: headerValue(headers, name: "content-type"),
+            contentDisposition: headerValue(headers, name: "content-disposition"),
+            url: url,
+            originalFileName: originalFileName
+        ).mimeType
     }
 
     static func parseByteContentRange(_ header: String) -> (start: Int64, end: Int64, total: Int64?)? {
@@ -1313,10 +1386,229 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         }
     }
 
+    private static let genericDownloadMimeTypes: Set<String> = [
+        "application/octet-stream",
+        "binary/octet-stream",
+        "application/force-download",
+        "application/download",
+        "application/x-download",
+        "application/unknown",
+    ]
+
+    public static func inferMediaContentTypeAndExtension(
+        contentTypeHint: String?,
+        upstreamContentType: String?,
+        contentDisposition: String?,
+        url: URL,
+        originalFileName: String? = nil
+    ) -> (mimeType: String, fileExtension: String?) {
+        // 1. Real non-generic contentTypeHint (MIME or file extension)
+        if let hint = contentTypeHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
+            if let fromHint = mediaTupleFromHintOrMime(hint, ignoreTextPlain: true) {
+                return fromHint
+            }
+        }
+
+        // 2. Filename extension from originalFileName
+        if let fileName = originalFileName?.trimmingCharacters(in: .whitespacesAndNewlines), !fileName.isEmpty {
+            if let fromFileName = mediaTupleFromFilename(fileName) {
+                return fromFileName
+            }
+        }
+
+        // 3. Filename extension from Content-Disposition header
+        if let disp = contentDisposition?.trimmingCharacters(in: .whitespacesAndNewlines), !disp.isEmpty {
+            for candidateName in extractFileNamesFromContentDisposition(disp) {
+                if let fromDisp = mediaTupleFromFilename(candidateName) {
+                    return fromDisp
+                }
+            }
+        }
+
+        // 4. Filename extension from URL query (`response-content-disposition`, `filename`, `fname`)
+        if let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems {
+            for item in queryItems {
+                let lowerName = item.name.lowercased()
+                guard let rawVal = item.value?.trimmingCharacters(in: .whitespacesAndNewlines), !rawVal.isEmpty else {
+                    continue
+                }
+                if lowerName == "response-content-disposition" || lowerName == "content-disposition" {
+                    var variants = [rawVal]
+                    if let decoded = rawVal.removingPercentEncoding, decoded != rawVal {
+                        variants.append(decoded)
+                    }
+                    for variant in variants {
+                        for candidateName in extractFileNamesFromContentDisposition(variant) {
+                            if let match = mediaTupleFromFilename(candidateName) {
+                                return match
+                            }
+                        }
+                    }
+                } else if lowerName == "filename" || lowerName == "fname" || lowerName == "file_name" || lowerName == "attname" {
+                    var variants = [rawVal]
+                    if let decoded = rawVal.removingPercentEncoding, decoded != rawVal {
+                        variants.append(decoded)
+                    }
+                    for variant in variants {
+                        if let match = mediaTupleFromFilename(variant) {
+                            return match
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. URL pathExtension (and explicit extensionless HLS markers)
+        let pathExt = url.pathExtension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !pathExt.isEmpty, let fromUrlExt = mediaTupleForExtension(pathExt) {
+            return fromUrlExt
+        }
+        let lowerPath = url.path.lowercased()
+        let lowerQuery = (url.query ?? "").lowercased()
+        if lowerPath.contains(".m3u8")
+            || lowerPath.contains("/m3u8")
+            || lowerQuery.contains("type=m3u8")
+            || lowerQuery.contains("format=m3u8")
+        {
+            return ("application/vnd.apple.mpegurl", "m3u8")
+        }
+
+        // 6. Real non-generic upstreamContentType
+        if let upstream = upstreamContentType?.trimmingCharacters(in: .whitespacesAndNewlines), !upstream.isEmpty {
+            if let fromUpstream = mediaTupleFromHintOrMime(upstream, ignoreTextPlain: false) {
+                return fromUpstream
+            }
+        }
+
+        return ("application/octet-stream", nil)
+    }
+
+    private static func mediaTupleForExtension(_ rawExt: String) -> (mimeType: String, fileExtension: String?)? {
+        let ext = rawExt.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n")).lowercased()
+        switch ext {
+        case "mp4", "m4v":
+            return ("video/mp4", "mp4")
+        case "mkv":
+            return ("video/x-matroska", "mkv")
+        case "m3u8", "m3u":
+            return ("application/vnd.apple.mpegurl", "m3u8")
+        case "mov":
+            return ("video/quicktime", "mov")
+        case "ts", "m2ts", "mts":
+            return ("video/mp2t", "ts")
+        case "avi":
+            return ("video/x-msvideo", "avi")
+        case "flv":
+            return ("video/x-flv", "flv")
+        case "webm":
+            return ("video/webm", "webm")
+        case "mp3":
+            return ("audio/mpeg", "mp3")
+        case "m4a":
+            return ("audio/mp4", "m4a")
+        case "flac":
+            return ("audio/flac", "flac")
+        default:
+            return nil
+        }
+    }
+
+    private static func mediaTupleFromFilename(_ rawFileName: String) -> (mimeType: String, fileExtension: String?)? {
+        let trimmed = rawFileName
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"' \t\r\n"))
+        guard !trimmed.isEmpty else { return nil }
+        let ext = (trimmed as NSString).pathExtension.lowercased()
+        guard !ext.isEmpty else { return nil }
+        return mediaTupleForExtension(ext)
+    }
+
+    private static func mediaTupleFromHintOrMime(
+        _ raw: String,
+        ignoreTextPlain: Bool
+    ) -> (mimeType: String, fileExtension: String?)? {
+        let base = raw
+            .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
+            .first
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
+        guard !base.isEmpty else { return nil }
+        if genericDownloadMimeTypes.contains(base) { return nil }
+        if ignoreTextPlain && base == "text/plain" { return nil }
+
+        if base.contains("/") {
+            switch base {
+            case "video/mp4", "video/x-m4v":
+                return ("video/mp4", "mp4")
+            case "video/x-matroska", "video/matroska":
+                return ("video/x-matroska", "mkv")
+            case "application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl":
+                return ("application/vnd.apple.mpegurl", "m3u8")
+            case "video/quicktime":
+                return ("video/quicktime", "mov")
+            case "video/mp2t", "video/mpeg2-ts":
+                return ("video/mp2t", "ts")
+            case "video/x-msvideo", "video/avi", "video/msvideo":
+                return ("video/x-msvideo", "avi")
+            case "video/x-flv", "video/flv":
+                return ("video/x-flv", "flv")
+            case "video/webm":
+                return ("video/webm", "webm")
+            case "audio/mpeg":
+                return ("audio/mpeg", "mp3")
+            case "audio/mp4":
+                return ("audio/mp4", "m4a")
+            case "audio/flac":
+                return ("audio/flac", "flac")
+            default:
+                return (base, nil)
+            }
+        }
+
+        return mediaTupleForExtension(base)
+    }
+
+    private static func extractFileNamesFromContentDisposition(_ header: String) -> [String] {
+        var starCandidates: [String] = []
+        var plainCandidates: [String] = []
+        for rawPart in header.split(separator: ";") {
+            let part = rawPart.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let eqIdx = part.firstIndex(of: "=") else { continue }
+            let key = String(part[..<eqIdx]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let rawVal = String(part[part.index(after: eqIdx)...])
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"' \t\r\n"))
+            guard !rawVal.isEmpty else { continue }
+
+            if key == "filename*" {
+                let encodedName: String
+                if let firstQuote = rawVal.firstIndex(of: "'") {
+                    let afterFirst = rawVal.index(after: firstQuote)
+                    if let secondQuote = rawVal[afterFirst...].firstIndex(of: "'") {
+                        encodedName = String(rawVal[rawVal.index(after: secondQuote)...])
+                    } else {
+                        encodedName = rawVal
+                    }
+                } else {
+                    encodedName = rawVal
+                }
+                let decoded = (encodedName.removingPercentEncoding ?? encodedName)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"' \t\r\n"))
+                if !decoded.isEmpty {
+                    starCandidates.append(decoded)
+                }
+            } else if key == "filename" {
+                plainCandidates.append(rawVal)
+                if let decoded = rawVal.removingPercentEncoding, decoded != rawVal {
+                    plainCandidates.append(decoded)
+                }
+            }
+        }
+        return starCandidates + plainCandidates
+    }
+
     public func registerStream(
         url: URL,
         policy: NetdiskHeaderPolicy,
-        contentTypeHint: String? = nil
+        contentTypeHint: String? = nil,
+        originalFileName: String? = nil
     ) async throws -> (resourceId: String, proxyUrl: URL) {
         let activePort = try await startIfNeeded()
         let resourceId = Self.randomHex(byteCount: 12)
@@ -1326,6 +1618,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
             workers: workers,
             chunkSize: chunkSize,
             contentTypeHint: contentTypeHint,
+            originalFileName: originalFileName,
             memoryBudget: memoryBudget,
             streamOpener: streamOpener
         )
@@ -1344,7 +1637,21 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
             await evictedCoord.revokeAndPurgeAll()
         }
 
-        guard let proxyUrl = URL(string: "http://127.0.0.1:\(activePort)/\(tokenSnapshot)/\(resourceId)/media") else {
+        let inferred = Self.inferMediaContentTypeAndExtension(
+            contentTypeHint: contentTypeHint,
+            upstreamContentType: nil,
+            contentDisposition: nil,
+            url: url,
+            originalFileName: originalFileName
+        )
+        let mediaLeaf: String
+        if let ext = inferred.fileExtension, !ext.isEmpty {
+            mediaLeaf = "media.\(ext)"
+        } else {
+            mediaLeaf = "media"
+        }
+
+        guard let proxyUrl = URL(string: "http://127.0.0.1:\(activePort)/\(tokenSnapshot)/\(resourceId)/\(mediaLeaf)") else {
             throw MarcoError.networkFailure("无法构造分片代理播放地址")
         }
         return (resourceId, proxyUrl)
@@ -1863,7 +2170,10 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
 
                 let upstreamTotal: Int64 = opened.headers.first(where: { $0.key.lowercased() == "content-length" })
                     .flatMap { Int64($0.value) } ?? meta.totalSize
-                let contentType = opened.headers.first(where: { $0.key.lowercased() == "content-type" })?.value ?? meta.contentType
+                let resolvedFromOpened = await coordinator.resolvedContentType(from: opened.headers)
+                let contentType = (resolvedFromOpened == "application/octet-stream" && meta.contentType != "application/octet-stream")
+                    ? meta.contentType
+                    : resolvedFromOpened
 
                 if case .valid(let reqStart, let reqEnd) = parsedRange,
                    upstreamTotal > 0,

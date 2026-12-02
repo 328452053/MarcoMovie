@@ -138,34 +138,174 @@ public final class QuarkDriveClient: @unchecked Sendable {
     }
 
     public static func parseShareUrl(_ rawUrl: String) -> ParsedQuarkShare? {
+        parseShareUrlInternal(rawUrl, depth: 0)
+    }
+
+    private static func percentDecodeUrlIfNeeded(_ raw: String) -> String {
+        var current = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for _ in 0..<2 {
+            let lower = current.lowercased()
+            let looksEncoded = lower.hasPrefix("http%3a")
+                || lower.hasPrefix("https%3a")
+                || lower.hasPrefix("mmwogg%3a")
+                || lower.hasPrefix("mmcloud%3a")
+                || lower.hasPrefix("mmquark%3a")
+                || lower.hasPrefix("mmshare%3a")
+                || lower.hasPrefix("push%3a")
+                || lower.contains("%3a%2f%2f")
+            guard looksEncoded,
+                  let decoded = current.removingPercentEncoding?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !decoded.isEmpty,
+                  decoded != current
+            else {
+                break
+            }
+            current = decoded
+        }
+        return current
+    }
+
+    private static func parseShareUrlInternal(_ rawUrl: String, depth: Int) -> ParsedQuarkShare? {
+        guard depth < 6 else { return nil }
         let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        // Handle mmwogg://quark?v=1&pwd_id=...&fid=...&pdir_fid=...&passcode=...
-        if let comps = URLComponents(string: trimmed),
-           comps.scheme?.lowercased() == "mmwogg",
-           comps.host?.lowercased() == "quark"
-        {
-            let q = comps.queryItems ?? []
-            func qVal(_ name: String) -> String {
-                q.first(where: { $0.name.lowercased() == name })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lower = trimmed.lowercased()
+
+        // 1. Unwrap mmshare:// and push:// wrappers (supporting raw, percent-encoded, and query-wrapped forms)
+        if lower.hasPrefix("mmshare://") || lower.hasPrefix("push://") {
+            let prefixLen = lower.hasPrefix("mmshare://") ? "mmshare://".count : "push://".count
+            let body = String(trimmed.dropFirst(prefixLen)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let decodedBody = percentDecodeUrlIfNeeded(body)
+
+            if let comps = URLComponents(string: trimmed),
+               let items = comps.queryItems,
+               !decodedBody.lowercased().hasPrefix("http://"),
+               !decodedBody.lowercased().hasPrefix("https://")
+            {
+                func qVal(_ names: [String]) -> String {
+                    for name in names {
+                        if let v = items.first(where: { $0.name.lowercased() == name })?.value?
+                            .trimmingCharacters(in: .whitespacesAndNewlines),
+                           !v.isEmpty
+                        {
+                            return v
+                        }
+                    }
+                    return ""
+                }
+                let inner = qVal(["share", "url"])
+                if !inner.isEmpty,
+                   let base = parseShareUrlInternal(percentDecodeUrlIfNeeded(inner), depth: depth + 1)
+                {
+                    let outerFid = qVal(["fid", "file_id"])
+                    let outerPdir = qVal(["pdir_fid", "parent", "parent_fid", "folder_id"])
+                    let outerPass = qVal(["passcode", "pwd", "password", "code"])
+                    let effPass = outerPass.isEmpty ? base.passcode : outerPass
+                    let effPdir = isValidIdentifier(outerPdir) ? outerPdir : base.initialPdirFid
+                    let effFid = isValidIdentifier(outerFid) ? outerFid : base.fid
+                    var canonical = "https://pan.quark.cn/s/\(base.pwdId)"
+                    if !effPass.isEmpty { canonical += "?pwd=\(effPass)" }
+                    return ParsedQuarkShare(
+                        pwdId: base.pwdId,
+                        passcode: effPass,
+                        initialPdirFid: effPdir,
+                        fid: effFid,
+                        normalizedShareUrl: canonical
+                    )
+                }
             }
-            let pwdId = qVal("pwd_id")
+
+            if !decodedBody.isEmpty && decodedBody != trimmed {
+                return parseShareUrlInternal(decodedBody, depth: depth + 1)
+            }
+        }
+
+        // 2. Handle mmwogg://quark, mmcloud://quark, and mmquark:// URIs
+        if lower.hasPrefix("mmquark://") {
+            let body = String(trimmed.dropFirst("mmquark://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let decodedBody = percentDecodeUrlIfNeeded(body)
+            let lowerDecoded = decodedBody.lowercased()
+            if lowerDecoded.hasPrefix("http://")
+                || lowerDecoded.hasPrefix("https://")
+                || lowerDecoded.hasPrefix("mmwogg://")
+                || lowerDecoded.hasPrefix("mmcloud://")
+                || lowerDecoded.hasPrefix("mmshare://")
+                || lowerDecoded.hasPrefix("push://")
+            {
+                return parseShareUrlInternal(decodedBody, depth: depth + 1)
+            }
+        }
+
+        if let comps = URLComponents(string: trimmed),
+           let scheme = comps.scheme?.lowercased(),
+           (scheme == "mmwogg" || scheme == "mmcloud" || scheme == "mmquark")
+        {
+            if (scheme == "mmwogg" || scheme == "mmcloud") && comps.host?.lowercased() != "quark" {
+                return nil
+            }
+            let q = comps.queryItems ?? []
+            func qVal(_ names: [String]) -> String {
+                for name in names {
+                    if let v = q.first(where: { $0.name.lowercased() == name })?.value?
+                        .trimmingCharacters(in: .whitespacesAndNewlines),
+                       !v.isEmpty
+                    {
+                        return v
+                    }
+                }
+                return ""
+            }
+            let outerFid = qVal(["fid", "file_id"])
+            let outerPdir = qVal(["pdir_fid", "parent", "parent_fid", "folder_id"])
+            let outerPasscode = qVal(["passcode", "pwd", "password", "code"])
+            let innerShare = qVal(["share", "url"])
+
+            if !innerShare.isEmpty,
+               let base = parseShareUrlInternal(percentDecodeUrlIfNeeded(innerShare), depth: depth + 1)
+            {
+                let effPasscode = outerPasscode.isEmpty ? base.passcode : outerPasscode
+                let effPdir = isValidIdentifier(outerPdir) ? outerPdir : base.initialPdirFid
+                let effFid = isValidIdentifier(outerFid) ? outerFid : base.fid
+                var canonical = "https://pan.quark.cn/s/\(base.pwdId)"
+                if !effPasscode.isEmpty { canonical += "?pwd=\(effPasscode)" }
+                return ParsedQuarkShare(
+                    pwdId: base.pwdId,
+                    passcode: effPasscode,
+                    initialPdirFid: effPdir,
+                    fid: effFid,
+                    normalizedShareUrl: canonical
+                )
+            }
+
+            var pwdId = qVal(["pwd_id", "share_id", "id"])
+            if pwdId.isEmpty && scheme == "mmquark" {
+                let pathParts = comps.path.split(separator: "/").map(String.init)
+                if let idx = pathParts.firstIndex(where: { ["s", "share"].contains($0.lowercased()) }),
+                   idx + 1 < pathParts.count
+                {
+                    pwdId = pathParts[idx + 1]
+                } else if let last = pathParts.last, !last.isEmpty {
+                    pwdId = last
+                } else if let host = comps.host,
+                          !["quark", "share", "play", "file"].contains(host.lowercased())
+                {
+                    pwdId = host
+                }
+            }
             guard isValidIdentifier(pwdId) else { return nil }
-            let fid = qVal("fid")
-            let pdir = qVal("pdir_fid")
-            let passcode = qVal("passcode").isEmpty ? qVal("pwd") : qVal("passcode")
             var canonical = "https://pan.quark.cn/s/\(pwdId)"
-            if !passcode.isEmpty { canonical += "?pwd=\(passcode)" }
+            if !outerPasscode.isEmpty { canonical += "?pwd=\(outerPasscode)" }
             return ParsedQuarkShare(
                 pwdId: pwdId,
-                passcode: passcode,
-                initialPdirFid: isValidIdentifier(pdir) ? pdir : "0",
-                fid: isValidIdentifier(fid) ? fid : "",
+                passcode: outerPasscode,
+                initialPdirFid: isValidIdentifier(outerPdir) ? outerPdir : "0",
+                fid: isValidIdentifier(outerFid) ? outerFid : "",
                 normalizedShareUrl: canonical
             )
         }
 
+        // 3. Standard HTTP(S) Quark share URL
         let cleaned = (try? CloudShareUrlNormalizer.normalizeCloudShareUrl(trimmed)) ?? trimmed
         let quarkHosts: Set<String> = ["pan.quark.cn", "drive.quark.cn", "pan.quark.com", "quark.cn"]
         guard let comps = URLComponents(string: cleaned),
@@ -181,9 +321,14 @@ public final class QuarkDriveClient: @unchecked Sendable {
         }
         let pwdId = parts[1]
 
+        let q = comps.queryItems ?? []
         var initialRoot = "0"
         if parts.count >= 4, parts[2].lowercased() == "folder", isValidIdentifier(parts[3]) {
             initialRoot = parts[3]
+        } else if let qPdir = q.first(where: { ["pdir_fid", "parent", "folder_id"].contains($0.name.lowercased()) })?.value,
+                  isValidIdentifier(qPdir)
+        {
+            initialRoot = qPdir
         } else if let fragment = comps.fragment, !fragment.isEmpty {
             if let re = try? NSRegularExpression(
                 pattern: #"/list/share/([A-Za-z0-9_-]{1,128}?)(?:-[^/?&#]*)?(?:[/?&#]|$)"#,
@@ -199,7 +344,6 @@ public final class QuarkDriveClient: @unchecked Sendable {
             }
         }
 
-        let q = comps.queryItems ?? []
         var passcode = q.first(where: { ["pwd", "passcode", "password", "code"].contains($0.name.lowercased()) })?.value ?? ""
         if passcode.isEmpty {
             if let re = try? NSRegularExpression(
@@ -212,12 +356,13 @@ public final class QuarkDriveClient: @unchecked Sendable {
                 passcode = String(cleaned[r])
             }
         }
+        let queryFid = q.first(where: { ["fid", "file_id"].contains($0.name.lowercased()) })?.value ?? ""
 
         return ParsedQuarkShare(
             pwdId: pwdId,
             passcode: passcode,
             initialPdirFid: initialRoot,
-            fid: "",
+            fid: isValidIdentifier(queryFid) ? queryFid : "",
             normalizedShareUrl: cleaned
         )
     }
@@ -301,10 +446,56 @@ public final class QuarkDriveClient: @unchecked Sendable {
 
     // MARK: - 2. Session Validation & Cookie Rotation
 
+    private static let authExpiredCodes: Set<Int> = [31001, 31002, 40100, 40101, 41001]
+    private static let quarkSessionExpiredMessage = "夸克网盘授权已过期，请重新扫码或授权登录"
+
+    private static func isQuarkAuthExpiredPayload(code: Int?, status: Int?, message: String) -> Bool {
+        if status == 401 { return true }
+        if let code = code, authExpiredCodes.contains(code) { return true }
+        let lower = message.lowercased()
+        return lower.contains("未登录")
+            || lower.contains("登录已失效")
+            || lower.contains("登录失效")
+            || lower.contains("授权已过期")
+            || lower.contains("授权已失效")
+            || lower.contains("请登录")
+            || lower.contains("请重新登录")
+            || lower.contains("unauthorized")
+            || lower.contains("token expired")
+            || lower.contains("session expired")
+            || lower.contains("not login")
+    }
+
+    private static func isQuotaFullError(_ error: Error) -> Bool {
+        let lower = error.localizedDescription.lowercased()
+        return lower.contains("空间不足")
+            || lower.contains("容量不足")
+            || lower.contains("quota")
+            || lower.contains("capacity")
+            || lower.contains("31003")
+            || lower.contains("41016")
+    }
+
+    private static func isFatalAuthOrCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let marcoErr = error as? MarcoError {
+            switch marcoErr {
+            case .cancelled, .netdiskAuthRequired, .netdiskSessionExpired:
+                return true
+            default:
+                return false
+            }
+        }
+        return false
+    }
+
     public func validateSession(cookie: String) async throws -> (cookie: String, memberType: String) {
         let cleanCookie = NetdiskSessionValidator.extractCookieHeader(driveKey: "quark", credential: cookie)
         guard !cleanCookie.isEmpty else {
-            throw MarcoError.unsupportedSite("请先登录夸克网盘账号")
+            throw MarcoError.netdiskAuthRequired(
+                driveKey: "quark",
+                message: "请先在「设置 -> 4K 网盘账号」登录我的夸父（夸克网盘）"
+            )
         }
         let urlStr = "\(apiBaseUrl)/1/clouddrive/member?pr=ucpro&fr=pc&uc_param_str=&fetch_subscribe=true&_ch=home&fetch_identity=true"
         guard let url = URL(string: urlStr) else {
@@ -319,18 +510,26 @@ public final class QuarkDriveClient: @unchecked Sendable {
 
         let (data, http, _) = try await httpClient.send(req, followRedirects: false)
         if http.statusCode == 401 {
-            throw MarcoError.unsupportedSite("夸克登录已失效，请重新扫码登录")
+            throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
         }
         guard http.statusCode == 200 else {
             throw MarcoError.networkFailure("夸克账号验证失败（HTTP \(http.statusCode)）")
         }
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              Self.intVal(root["status"]) == 200,
-              Self.intVal(root["code"]) == 0,
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
+        }
+        let rootStatus = Self.optInt(root["status"])
+        let rootCode = Self.optInt(root["code"])
+        let rootMsg = Self.str(root["message"]).isEmpty ? Self.str(root["msg"]) : Self.str(root["message"])
+        if Self.isQuarkAuthExpiredPayload(code: rootCode, status: rootStatus, message: rootMsg) {
+            throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
+        }
+        guard rootStatus == 200,
+              rootCode == 0,
               let dataObj = root["data"] as? [String: Any],
               (dataObj["member_type"] is String || dataObj["total_capacity"] is NSNumber)
         else {
-            throw MarcoError.unsupportedSite("夸克账号授权已失效或响应无效，请重新登录")
+            throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
         }
         let rotatedCookie = Self.refreshCookieHeader(cleanCookie, from: http)
         let memberType = Self.str(dataObj["member_type"])
@@ -377,6 +576,122 @@ public final class QuarkDriveClient: @unchecked Sendable {
         var requestCount = 0
     }
 
+    /// Lists ONLY files strictly inside `0000temp` ordered by `updated_at:asc`,
+    /// deletes ONLY the oldest batch inside `0000temp` (never touching root or other user folders),
+    /// and returns the number of deleted files.
+    public func cleanOldestTempFiles(
+        tempDirFid: String,
+        cookie: String,
+        onCookieRotated: ((String) -> Void)? = nil
+    ) async throws -> Int {
+        let initialCookie = NetdiskSessionValidator.extractCookieHeader(driveKey: "quark", credential: cookie)
+        guard NetdiskSessionValidator.isUsable(driveKey: "quark", credential: initialCookie) else {
+            throw MarcoError.netdiskAuthRequired(
+                driveKey: "quark",
+                message: "请先在「设置 -> 4K 网盘账号」登录我的夸父（夸克网盘）"
+            )
+        }
+        let cookieBox = CookieBox(initialCookie)
+        return try await cleanOldestTempFilesInternal(
+            tempDirFid: tempDirFid,
+            cookieBox: cookieBox,
+            onCookieRotated: onCookieRotated
+        )
+    }
+
+    private func cleanOldestTempFilesInternal(
+        tempDirFid: String,
+        cookieBox: CookieBox,
+        onCookieRotated: ((String) -> Void)?
+    ) async throws -> Int {
+        guard Self.isValidIdentifier(tempDirFid), tempDirFid != "0" else {
+            return 0
+        }
+        let listing = try await authedRequest(
+            path: "/1/clouddrive/file/sort",
+            query: [
+                "pdir_fid": tempDirFid,
+                "_page": "1",
+                "_size": "50",
+                "_sort": "updated_at:asc",
+            ],
+            cookieBox: cookieBox,
+            onCookieRotated: onCookieRotated
+        )
+        guard let dataObj = listing["data"] as? [String: Any],
+              let rows = dataObj["list"] as? [[String: Any]]
+        else {
+            return 0
+        }
+
+        var candidates: [(fid: String, updatedAt: Int64, order: Int)] = []
+        var seenFids = Set<String>()
+        for (idx, row) in rows.enumerated() {
+            let fid = Self.str(row["fid"])
+            guard Self.isValidIdentifier(fid), fid != tempDirFid, fid != "0" else { continue }
+            let rowParent = Self.str(row["pdir_fid"])
+            if !rowParent.isEmpty && rowParent != tempDirFid {
+                continue
+            }
+            guard seenFids.insert(fid).inserted else { continue }
+            let updatedAt = Self.int64Val(row["updated_at"] ?? row["l_updated_at"] ?? row["created_at"])
+            candidates.append((fid: fid, updatedAt: updatedAt, order: idx))
+        }
+        guard !candidates.isEmpty else { return 0 }
+
+        let hasTimestamp = candidates.contains { $0.updatedAt > 0 }
+        if hasTimestamp {
+            candidates.sort { lhs, rhs in
+                if lhs.updatedAt != rhs.updatedAt {
+                    return lhs.updatedAt < rhs.updatedAt
+                }
+                return lhs.order < rhs.order
+            }
+        }
+
+        let deleteCount = candidates.count == 1 ? 1 : max(1, min(candidates.count, candidates.count / 2))
+        let toDelete = Array(candidates.prefix(deleteCount).map(\.fid))
+        guard !toDelete.isEmpty else { return 0 }
+
+        _ = try await authedRequest(
+            path: "/1/clouddrive/file/delete",
+            body: [
+                "action_type": 2,
+                "filelist": toDelete,
+                "exclude_fids": [] as [String],
+            ],
+            cookieBox: cookieBox,
+            onCookieRotated: onCookieRotated
+        )
+        return toDelete.count
+    }
+
+    private static func parseTranscodeVariants(
+        from payload: [String: Any]
+    ) -> [(rank: Int, tier: String, badge: String, url: URL)] {
+        guard let dataObj = payload["data"] as? [String: Any],
+              let list = dataObj["video_list"] as? [[String: Any]]
+        else {
+            return []
+        }
+        let rankMap: [String: Int] = ["4k": 6, "2k": 5, "super": 4, "high": 3, "low": 2, "normal": 1]
+        let badgeMap: [String: String] = ["4k": "4K HDR", "2k": "2K", "super": "1080P", "high": "720P", "low": "标清", "normal": "流畅"]
+        var variants: [(rank: Int, tier: String, badge: String, url: URL)] = []
+        for choice in list {
+            if (choice["available"] as? Bool) == false { continue }
+            guard let vInfo = choice["video_info"] as? [String: Any] else { continue }
+            if (vInfo["available"] as? Bool) == false { continue }
+            guard let url = Self.validMediaUrl(Self.str(vInfo["url"])) else { continue }
+            let res = Self.str(choice["resolution"]).lowercased()
+            let height = Self.intVal(vInfo["height"])
+            let rank = rankMap[res] ?? (height / 360)
+            let badge = badgeMap[res] ?? (height > 0 ? "\(height)P" : "转码")
+            variants.append((rank, res, badge, url))
+        }
+        variants.sort { $0.rank > $1.rank }
+        return variants
+    }
+
     public func resolvePlayback(
         shareUrl: String,
         fid: String,
@@ -388,7 +703,10 @@ public final class QuarkDriveClient: @unchecked Sendable {
     ) async throws -> ResolvedPlayback {
         let initialCookie = NetdiskSessionValidator.extractCookieHeader(driveKey: "quark", credential: cookie)
         guard NetdiskSessionValidator.isUsable(driveKey: "quark", credential: initialCookie) else {
-            throw MarcoError.unsupportedSite("请先登录夸克网盘账号")
+            throw MarcoError.netdiskAuthRequired(
+                driveKey: "quark",
+                message: "请先在「设置 -> 4K 网盘账号」登录我的夸父（夸克网盘）"
+            )
         }
 
         // Step 1: Validate session & absorb rotated __puus
@@ -447,73 +765,138 @@ public final class QuarkDriveClient: @unchecked Sendable {
             throw MarcoError.invalidFormat("夸克未返回此分享文件的有效凭据")
         }
 
-        // Step 3: Ensure `0000temp` folder (NEVER delete any existing user files)
+        // Step 3: Ensure `0000temp` folder (NEVER touch user files outside `0000temp`)
         let tempDirFid = try await ensureTempDirectory(cookieBox: cookieBox, onCookieRotated: onCookieRotated)
 
-        // Step 4: Save single file to `0000temp` and poll task until `ownedFid` is ready
-        let ownedFid = try await saveSingleFileToTemp(
-            shareFid: selected.fid,
-            shareFidToken: selected.shareFidToken,
-            toPdirFid: tempDirFid,
-            pwdId: parsed.pwdId,
-            stoken: stoken,
-            pdirFid: selected.parentDirId,
-            cookieBox: cookieBox,
-            onCookieRotated: onCookieRotated
-        )
-
-        // Step 5: Fetch original download URL AND transcode variants (`available != false`)
-        var originalUrl: URL?
-        if let dlPayload = try? await authedRequest(
-            path: "/1/clouddrive/file/download",
-            body: ["fids": [ownedFid]],
-            cookieBox: cookieBox,
-            onCookieRotated: onCookieRotated
-        ),
-           let files = dlPayload["data"] as? [[String: Any]]
-        {
-            for item in files {
-                let itemFid = Self.str(item["fid"])
-                if !itemFid.isEmpty && itemFid != ownedFid { continue }
-                if let candidate = Self.validMediaUrl(Self.str(item["download_url"])) {
-                    originalUrl = candidate
-                    break
+        // Step 4: Save single file to `0000temp`; on quota-full, clean oldest `0000temp` files and retry ONCE
+        var ownedFid: String?
+        var saveError: Error?
+        do {
+            ownedFid = try await saveSingleFileToTemp(
+                shareFid: selected.fid,
+                shareFidToken: selected.shareFidToken,
+                toPdirFid: tempDirFid,
+                pwdId: parsed.pwdId,
+                stoken: stoken,
+                pdirFid: selected.parentDirId,
+                cookieBox: cookieBox,
+                onCookieRotated: onCookieRotated
+            )
+        } catch {
+            if Self.isFatalAuthOrCancellation(error) { throw error }
+            if Self.isQuotaFullError(error) {
+                let deletedCount: Int
+                do {
+                    deletedCount = try await cleanOldestTempFilesInternal(
+                        tempDirFid: tempDirFid,
+                        cookieBox: cookieBox,
+                        onCookieRotated: onCookieRotated
+                    )
+                } catch {
+                    if Self.isFatalAuthOrCancellation(error) { throw error }
+                    deletedCount = 0
                 }
+                if deletedCount > 0 {
+                    do {
+                        ownedFid = try await saveSingleFileToTemp(
+                            shareFid: selected.fid,
+                            shareFidToken: selected.shareFidToken,
+                            toPdirFid: tempDirFid,
+                            pwdId: parsed.pwdId,
+                            stoken: stoken,
+                            pdirFid: selected.parentDirId,
+                            cookieBox: cookieBox,
+                            onCookieRotated: onCookieRotated
+                        )
+                    } catch {
+                        if Self.isFatalAuthOrCancellation(error) { throw error }
+                        if Self.isQuotaFullError(error) {
+                            saveError = error
+                        } else {
+                            throw error
+                        }
+                    }
+                } else {
+                    saveError = error
+                }
+            } else {
+                throw error
             }
         }
 
+        // Step 5: Fetch original download URL AND transcode variants (`available != false`)
+        var originalUrl: URL?
         var transcodeVariants: [(rank: Int, tier: String, badge: String, url: URL)] = []
-        if let playPayload = try? await authedRequest(
-            path: "/1/clouddrive/file/v2/play",
-            body: [
-                "fid": ownedFid,
-                "resolutions": "normal,low,high,super,2k,4k",
-                "supports": "fmp4,m3u8",
-            ],
-            cookieBox: cookieBox,
-            onCookieRotated: onCookieRotated
-        ),
-           let dataObj = playPayload["data"] as? [String: Any],
-           let list = dataObj["video_list"] as? [[String: Any]]
-        {
-            let rankMap: [String: Int] = ["4k": 6, "2k": 5, "super": 4, "high": 3, "low": 2, "normal": 1]
-            let badgeMap: [String: String] = ["4k": "4K HDR", "2k": "2K", "super": "1080P", "high": "720P", "low": "标清", "normal": "流畅"]
-            for choice in list {
-                if (choice["available"] as? Bool) == false { continue }
-                guard let vInfo = choice["video_info"] as? [String: Any] else { continue }
-                if (vInfo["available"] as? Bool) == false { continue }
-                guard let url = Self.validMediaUrl(Self.str(vInfo["url"])) else { continue }
-                let res = Self.str(choice["resolution"]).lowercased()
-                let height = Self.intVal(vInfo["height"])
-                let rank = rankMap[res] ?? (height / 360)
-                let badge = badgeMap[res] ?? (height > 0 ? "\(height)P" : "转码")
-                transcodeVariants.append((rank, res, badge, url))
+        var downloadError: Error?
+        var transcodeError: Error?
+
+        if let savedFid = ownedFid {
+            do {
+                let dlPayload = try await authedRequest(
+                    path: "/1/clouddrive/file/download",
+                    body: ["fids": [savedFid]],
+                    cookieBox: cookieBox,
+                    onCookieRotated: onCookieRotated
+                )
+                if let files = dlPayload["data"] as? [[String: Any]] {
+                    for item in files {
+                        let itemFid = Self.str(item["fid"])
+                        if !itemFid.isEmpty && itemFid != savedFid { continue }
+                        if let candidate = Self.validMediaUrl(Self.str(item["download_url"])) {
+                            originalUrl = candidate
+                            break
+                        }
+                    }
+                }
+            } catch {
+                if Self.isFatalAuthOrCancellation(error) { throw error }
+                downloadError = error
             }
-            transcodeVariants.sort { $0.rank > $1.rank }
+
+            do {
+                let playPayload = try await authedRequest(
+                    path: "/1/clouddrive/file/v2/play",
+                    body: [
+                        "fid": savedFid,
+                        "resolutions": "normal,low,high,super,2k,4k",
+                        "supports": "fmp4,m3u8",
+                    ],
+                    cookieBox: cookieBox,
+                    onCookieRotated: onCookieRotated
+                )
+                transcodeVariants = Self.parseTranscodeVariants(from: playPayload)
+            } catch {
+                if Self.isFatalAuthOrCancellation(error) { throw error }
+                transcodeError = error
+            }
+        }
+
+        // Share transcode fallback when quota-full prevented saving or owned download/play returned no stream
+        if originalUrl == nil && transcodeVariants.isEmpty {
+            do {
+                let sharePlayPayload = try await authedRequest(
+                    path: "/1/clouddrive/file/v2/play",
+                    body: [
+                        "fid": selected.fid,
+                        "pwd_id": parsed.pwdId,
+                        "stoken": stoken,
+                        "share_fid_token": selected.shareFidToken,
+                        "resolutions": "normal,low,high,super,2k,4k",
+                        "supports": "fmp4,m3u8",
+                    ],
+                    cookieBox: cookieBox,
+                    onCookieRotated: onCookieRotated
+                )
+                transcodeVariants = Self.parseTranscodeVariants(from: sharePlayPayload)
+            } catch {
+                if Self.isFatalAuthOrCancellation(error) { throw error }
+                if transcodeError == nil { transcodeError = error }
+            }
         }
 
         let chosenUrl: URL
         let chosenBadge: String
+        let usedTranscode: Bool
         let prefLower = preferredQuality.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         if prefLower == "1080p",
@@ -523,16 +906,38 @@ public final class QuarkDriveClient: @unchecked Sendable {
         {
             chosenUrl = match1080.url
             chosenBadge = match1080.badge
+            usedTranscode = true
         } else if let orig = originalUrl {
             chosenUrl = orig
             let inferred = NetdiskShareResolver.inferResolutionBadge(from: selected.fileName, fallbackQuality: "4k_hdr")
             chosenBadge = inferred.isEmpty ? "原画" : inferred
+            usedTranscode = false
         } else if let bestTranscode = transcodeVariants.first {
             chosenUrl = bestTranscode.url
             chosenBadge = bestTranscode.badge
+            usedTranscode = true
         } else {
-            throw MarcoError.networkFailure("夸克未返回可用的原画或转码地址")
+            throw saveError ?? downloadError ?? transcodeError ?? MarcoError.networkFailure("夸克未返回可用的原画或转码地址")
         }
+
+        let chosenAbsLower = chosenUrl.absoluteString.lowercased()
+        let isHlsUrl = chosenUrl.pathExtension.lowercased() == "m3u8"
+            || chosenAbsLower.contains(".m3u8")
+            || chosenAbsLower.contains("type=m3u8")
+            || chosenAbsLower.contains("format=m3u8")
+        let inferredContainer: String = {
+            if isHlsUrl { return "m3u8" }
+            if let ext = NetdiskRangeProxyServer.inferMediaContentTypeAndExtension(
+                contentTypeHint: nil,
+                upstreamContentType: nil,
+                contentDisposition: nil,
+                url: chosenUrl,
+                originalFileName: selected.fileName
+            ).fileExtension {
+                return ext
+            }
+            return (selected.fileName as NSString).pathExtension.lowercased()
+        }()
 
         let mediaHeaders: [String: String] = [
             "Cookie": cookieBox.value,
@@ -545,8 +950,10 @@ public final class QuarkDriveClient: @unchecked Sendable {
             playableUrl: chosenUrl,
             headers: mediaHeaders,
             isProxied: false,
-            kernelLabel: "夸克原画",
-            resolutionBadge: chosenBadge
+            kernelLabel: usedTranscode ? "夸克转码" : "夸克原画",
+            resolutionBadge: chosenBadge,
+            subtitleUrls: selected.subtitleUrls,
+            containerHint: inferredContainer
         )
     }
 
@@ -689,6 +1096,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
             }
 
             fetched += rows.count
+            var foundTargetOnPage = false
             for row in rows {
                 let fid = Self.str(row["fid"])
                 let fileName = Self.str(row["file_name"])
@@ -733,7 +1141,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
                         ))
                     }
                     if targetFid != nil {
-                        return true
+                        foundTargetOnPage = true
                     }
                 } else if Self.subtitleExtensions.contains(ext) {
                     if state.seenFileIds.insert("sub:\(fid)").inserted {
@@ -760,6 +1168,9 @@ public final class QuarkDriveClient: @unchecked Sendable {
                 } else if Self.archiveExtensions.contains(ext) {
                     state.archiveSeen = true
                 }
+            }
+            if foundTargetOnPage {
+                return true
             }
 
             if let total = advertisedTotal, fetched > total {
@@ -995,30 +1406,39 @@ public final class QuarkDriveClient: @unchecked Sendable {
 
         let (data, http, _) = try await httpClient.send(req, followRedirects: false)
         if (300...399).contains(http.statusCode) {
-            throw MarcoError.unsupportedSite("夸克接口发生重定向，请重新验证账号")
+            throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
         }
         if http.statusCode == 401 {
-            throw MarcoError.unsupportedSite("夸克登录已失效，请重新登录")
+            throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
         }
-        guard (200...299).contains(http.statusCode), data.count <= Self.maxResponseBytes else {
+        guard data.count <= Self.maxResponseBytes else {
+            throw MarcoError.networkFailure("夸克响应超过大小限制")
+        }
+        let parsedMap = data.isEmpty ? nil : (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        if let map = parsedMap {
+            let status = Self.optInt(map["status"])
+            let code = Self.optInt(map["code"])
+            let rawMsg = Self.str(map["message"]).isEmpty ? Self.str(map["msg"]) : Self.str(map["message"])
+            if Self.isQuarkAuthExpiredPayload(code: code, status: status, message: rawMsg) {
+                throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
+            }
+            let lowerMsg = rawMsg.lowercased()
+            if code == 31003 || code == 41016
+                || lowerMsg.contains("capacity") || lowerMsg.contains("space") || lowerMsg.contains("quota")
+                || lowerMsg.contains("空间不足") || lowerMsg.contains("容量不足")
+            {
+                throw MarcoError.networkFailure("夸克网盘剩余空间不足，请清理网盘空间（如 0000temp 目录）后重试")
+            }
+        }
+        guard (200...299).contains(http.statusCode) else {
             throw MarcoError.networkFailure("夸克暂时无法提供此文件（HTTP \(http.statusCode)）")
         }
-        guard let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+        guard let map = parsedMap else {
             throw MarcoError.invalidFormat("夸克接口返回格式无效")
         }
         let status = Self.optInt(map["status"])
         let code = Self.optInt(map["code"])
-        if status == 401 {
-            throw MarcoError.unsupportedSite("夸克登录已失效，请重新登录")
-        }
         if code != 0 || (status != nil && status != 200) {
-            let msg = (Self.str(map["message"]).isEmpty ? Self.str(map["msg"]) : Self.str(map["message"])).lowercased()
-            if code == 31003 || code == 41016
-                || msg.contains("capacity") || msg.contains("space")
-                || msg.contains("空间不足") || msg.contains("容量不足")
-            {
-                throw MarcoError.networkFailure("夸克网盘剩余空间不足，请清理网盘空间（如 0000temp 目录）后重试")
-            }
             throw MarcoError.networkFailure("夸克暂时无法提供此文件")
         }
         let rotated = Self.refreshCookieHeader(cookieBox.value, from: http)

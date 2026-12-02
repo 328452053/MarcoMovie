@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 // Marco Movie iOS — Privacy-Isolated Async Poster Image Loader, Anti-Hotlink Engine & Studio Placeholder Generator
 
+import CoreImage
 import CryptoKit
 import ImageIO
 import MarcoIOSCore
@@ -374,6 +375,17 @@ public final class PosterImageLoader: @unchecked Sendable {
     private static let uhdUpgradeFailureTtlSeconds: TimeInterval = 10 * 60
     private static let textlessKeyArtMissTtlSeconds: TimeInterval = 10 * 60
     private static let minUhdPixelWidth: Int = 960
+    private static let padMinUhdPixelWidth: Int = 1600
+    private static let bilibiliBuvidCookie = "buvid3=MARCOMOVIE-IOS-CLIENT-BUVID3-INFOC;"
+
+    /// Returns the dynamic minimum decoded pixel width required before skipping UHD auto-upgrade:
+    /// `1600px` on iPad / Regular canvases (or whenever `maxPixelDimension >= 2000`), and `960px` on compact phones.
+    public static func effectiveMinUhdPixelWidth(
+        isRegularOrPad: Bool,
+        maxPixelDimension: Int
+    ) -> Int {
+        (isRegularOrPad || maxPixelDimension >= 2000) ? Self.padMinUhdPixelWidth : Self.minUhdPixelWidth
+    }
 
     private static let desktopChromeUA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -404,6 +416,13 @@ public final class PosterImageLoader: @unchecked Sendable {
         try! NSRegularExpression(pattern: #"/view/photo/large/public/(p\d+\.[a-z]+)"#, options: [.caseInsensitive])
     }()
 
+    private static let doubanPhotoFileRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"/view/photo/[^/]+/public/(p\d+\.(?:jpg|jpeg|webp|png))"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
     private static let tmdbSizeSegmentRegex: NSRegularExpression = {
         try! NSRegularExpression(pattern: #"/t/p/w\d+/"#, options: [.caseInsensitive])
     }()
@@ -421,6 +440,10 @@ public final class PosterImageLoader: @unchecked Sendable {
             pattern: #"@(?:\d+[wh]|[^/?#]+\.(?:webp|jpg|jpeg|png|avif)|[^/?#]*[wh]_[^/?#]*).*$"#,
             options: [.caseInsensitive]
         )
+    }()
+
+    private static let biliHtmlTagRegex: NSRegularExpression = {
+        try! NSRegularExpression(pattern: #"<[^>]+>"#, options: [])
     }()
 
     private static let tencentCoverSizeRegex: NSRegularExpression = {
@@ -592,6 +615,17 @@ public final class PosterImageLoader: @unchecked Sendable {
         return cache
     }()
 
+    private static let widescreenCompositeCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 24
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+
+    private static let sharedCIContext: CIContext = {
+        CIContext(options: [.useSoftwareRenderer: false])
+    }()
+
     private var inFlight: [String: InFlightRequest] = [:]
     private var inFlightUpgrades: [String: InFlightUhdUpgrade] = [:]
     private var prefetchTokens: [String: (id: UUID, isPrivate: Bool, token: PosterImageLoadToken?)] = [:]
@@ -608,6 +642,8 @@ public final class PosterImageLoader: @unchecked Sendable {
     private let scaleLock = NSLock()
     private var cachedDisplayScale: CGFloat = 2.0
     private var hasCapturedDisplayScale: Bool = false
+    private var cachedIsPadDevice: Bool = false
+    private var hasCapturedIsPadDevice: Bool = false
 
     private let strictDelegate = PosterSessionDelegate(allowInvalidCert: false)
     private let insecureDelegate = PosterSessionDelegate(allowInvalidCert: true)
@@ -689,6 +725,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         if Thread.isMainThread {
             self.cachedDisplayScale = Self.readMainThreadScreenScale()
             self.hasCapturedDisplayScale = true
+            self.cachedIsPadDevice = (UIDevice.current.userInterfaceIdiom == .pad)
+            self.hasCapturedIsPadDevice = true
         }
 
         let posterUrlCache = URLCache(
@@ -845,13 +883,16 @@ public final class PosterImageLoader: @unchecked Sendable {
 
     private func captureDisplayScaleIfOnMainThread() {
         scaleLock.lock()
-        let alreadyCaptured = hasCapturedDisplayScale
+        let alreadyCaptured = hasCapturedDisplayScale && hasCapturedIsPadDevice
         scaleLock.unlock()
         guard !alreadyCaptured, Thread.isMainThread else { return }
         let scale = Self.readMainThreadScreenScale()
+        let isPad = (UIDevice.current.userInterfaceIdiom == .pad)
         scaleLock.lock()
         cachedDisplayScale = scale
         hasCapturedDisplayScale = true
+        cachedIsPadDevice = isPad
+        hasCapturedIsPadDevice = true
         scaleLock.unlock()
     }
 
@@ -865,9 +906,12 @@ public final class PosterImageLoader: @unchecked Sendable {
         scaleLock.unlock()
         if Thread.isMainThread {
             let scale = Self.readMainThreadScreenScale()
+            let isPad = (UIDevice.current.userInterfaceIdiom == .pad)
             scaleLock.lock()
             cachedDisplayScale = scale
             hasCapturedDisplayScale = true
+            cachedIsPadDevice = isPad
+            hasCapturedIsPadDevice = true
             scaleLock.unlock()
             return max(scale, 1.0)
         }
@@ -877,12 +921,35 @@ public final class PosterImageLoader: @unchecked Sendable {
         return max(scale, 1.0)
     }
 
+    private func currentIsPadDevice() -> Bool {
+        scaleLock.lock()
+        if hasCapturedIsPadDevice {
+            let val = cachedIsPadDevice
+            scaleLock.unlock()
+            return val
+        }
+        scaleLock.unlock()
+        if Thread.isMainThread {
+            let isPad = (UIDevice.current.userInterfaceIdiom == .pad)
+            scaleLock.lock()
+            cachedIsPadDevice = isPad
+            hasCapturedIsPadDevice = true
+            scaleLock.unlock()
+            return isPad
+        }
+        scaleLock.lock()
+        let val = cachedIsPadDevice
+        scaleLock.unlock()
+        return val
+    }
+
     /// V11 Zero-Loss Cover Guard: memory warnings (frequently fired when backgrounding to toggle VPN)
-    /// release only optional high-resolution `textlessKeyArtCache`, placeholder bitmaps, and off-screen
-    /// prefetches; `standardMemoryCache` is preserved so on-screen cards never go blank.
+    /// release only optional high-resolution `textlessKeyArtCache`, placeholder bitmaps, widescreen
+    /// composites, and off-screen prefetches; `standardMemoryCache` is preserved so on-screen cards never go blank.
     @objc private func handleMemoryWarning() {
         textlessKeyArtCache.removeAllObjects()
         Self.placeholderCache.removeAllObjects()
+        Self.widescreenCompositeCache.removeAllObjects()
         cancelAllPrefetches()
     }
 
@@ -1159,6 +1226,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         preferHighRes: Bool = false,
         maxPixelDimension: CGFloat = 1280,
         priority: LoadPriority = .visibleCard,
+        preferPortrait: Bool = true,
         onHighResUpgrade: ((UIImage) -> Void)? = nil,
         completion: @escaping (UIImage?) -> Void
     ) -> PosterImageLoadToken? {
@@ -1237,6 +1305,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                         displayScale: displayScale,
                         primaryKey: primaryKey,
                         backfillKey: backfillKey,
+                        preferPortrait: preferPortrait,
                         inFlightEntry: activeEntry
                     )
                 }
@@ -1377,7 +1446,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 year: optionalYear,
                 preferHighRes: true,
                 maxPixelDimension: 2400,
-                priority: .heroImmediate
+                priority: .heroImmediate,
+                preferPortrait: preferPortrait
             ) { _ in }
         }
 
@@ -2100,6 +2170,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         standardColorCache.removeAllObjects()
         textlessKeyArtCache.removeAllObjects()
         Self.placeholderCache.removeAllObjects()
+        Self.widescreenCompositeCache.removeAllObjects()
 
         var textlessTasksToCancel: [Task<Void, Never>] = []
         var textlessWaitersToClear: [@MainActor (UIImage?) -> Void] = []
@@ -2190,11 +2261,12 @@ public final class PosterImageLoader: @unchecked Sendable {
 
     /// Builds an ordered, deduplicated multi-stage fetch chain for a raw poster string,
     /// handling inline `@Referer=`/`@User-Agent=`/`@Cookie=`/`|Referer=` directives,
-    /// protocol-relative URLs, CJK/space percent encoding, HD upgrades, and host-specific anti-hotlink headers.
+    /// protocol-relative URLs, CJK/space percent encoding, HD/UHD upgrades, and host-specific anti-hotlink headers.
     public static func buildFetchAttempts(
         rawUrlString: String,
         callerHeaders: [String: String] = [:],
-        preferHighRes: Bool = false
+        preferHighRes: Bool = false,
+        maxPixelDimension: CGFloat = 0
     ) -> [PosterFetchAttempt] {
         let extracted = extractUrlAndInlineHeaders(from: rawUrlString)
         var cleaned = extracted.url.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2209,7 +2281,11 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
 
         let originalUrl = makeSafeURL(from: cleaned)
-        let upgradedString = upgradeUrlToHd(cleaned, preferHighRes: preferHighRes)
+        let upgradedString = upgradeUrlToHd(
+            cleaned,
+            preferHighRes: preferHighRes,
+            maxPixelDimension: Int(maxPixelDimension)
+        )
         guard let primaryUrl = makeSafeURL(from: upgradedString) ?? originalUrl,
               let scheme = primaryUrl.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
@@ -2246,7 +2322,10 @@ public final class PosterImageLoader: @unchecked Sendable {
             return comps.url
         }
 
-        // 1. Douban CDN (`*.doubanio.com`): zero-403 fast path (2-4 concise attempts, zero `/view/photo/l/public/` or `/raw/` retries)
+        // 1. Douban CDN (`*.doubanio.com`):
+        //    - `.heroUhd` (`preferHighRes && maxPixelDimension >= 1800`): try `/view/photo/raw/public/` first
+        //      with automatic fallback to `/l/public/` -> `/l_ratio_poster/public/` -> `/m_ratio_poster/public/`.
+        //    - Standard/card tiers: zero-403 fast path (`/l_ratio_poster/` or `/m_ratio_poster/`).
         if host == "doubanio.com" || host.hasSuffix(".doubanio.com") {
             let desktopDouban: [String: String] = mergeHeaders(base: preservedAuth, override: [
                 "User-Agent": desktopChromeUA,
@@ -2267,10 +2346,19 @@ public final class PosterImageLoader: @unchecked Sendable {
                 ? String(primaryPath.dropLast(5)) + ".jpg"
                 : primaryPath
 
-            // 1st priority: upgraded primary URL (`/l_ratio_poster/` for HD, `/m_ratio_poster/` for cards)
+            // 1st priority: upgraded primary URL
             addAttempt(rewriteURL(primaryUrl, scheme: "https", host: primaryNode, path: primaryJpgPath), desktopDouban)
 
-            if primaryJpgPath.contains("/l_ratio_poster/") {
+            if primaryJpgPath.contains("/view/photo/raw/public/") {
+                let lPublicPath = primaryJpgPath.replacingOccurrences(of: "/view/photo/raw/public/", with: "/view/photo/l/public/")
+                let lRatioPath = primaryJpgPath.replacingOccurrences(of: "/view/photo/raw/public/", with: "/view/photo/l_ratio_poster/public/")
+                let mRatioPath = primaryJpgPath.replacingOccurrences(of: "/view/photo/raw/public/", with: "/view/photo/m_ratio_poster/public/")
+                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: primaryNode, path: lPublicPath), desktopDouban)
+                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: primaryNode, path: lRatioPath), desktopDouban)
+                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: fallbackNode, path: lRatioPath), mobileDouban)
+                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: primaryNode, path: mRatioPath), desktopDouban)
+                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: fallbackNode, path: mRatioPath), mobileDouban)
+            } else if primaryJpgPath.contains("/l_ratio_poster/") {
                 // 2nd priority: `/m_ratio_poster/` fallback on primary node, then secondary edge node fallbacks
                 let mRatioPath = primaryJpgPath.replacingOccurrences(of: "/l_ratio_poster/", with: "/m_ratio_poster/")
                 addAttempt(rewriteURL(primaryUrl, scheme: "https", host: primaryNode, path: mRatioPath), desktopDouban)
@@ -2294,14 +2382,19 @@ public final class PosterImageLoader: @unchecked Sendable {
             return attempts
         }
 
-        // 1b. TMDB (`image.tmdb.org` or custom TMDB image mirror — bounded w1280/w780/w500 tiers)
+        // 1b. TMDB (`image.tmdb.org` or custom TMDB image mirror — original/w1280/w780/w500 tiers)
         if isTmdbImageHost(host, path: primaryUrl.path) {
             let tmdbHeaders = mergeHeaders(base: preservedAuth, override: [
                 "User-Agent": mobileSafariUA,
                 "Accept": modernAccept,
             ])
             addAttempt(primaryUrl, tmdbHeaders)
-            if preferHighRes && primaryUrl.path.contains("/t/p/w1280/") {
+            if primaryUrl.path.contains("/t/p/original/") {
+                let w1280Path = primaryUrl.path.replacingOccurrences(of: "/t/p/original/", with: "/t/p/w1280/")
+                let w780Path = primaryUrl.path.replacingOccurrences(of: "/t/p/original/", with: "/t/p/w780/")
+                addAttempt(rewriteURL(primaryUrl, path: w1280Path), tmdbHeaders)
+                addAttempt(rewriteURL(primaryUrl, path: w780Path), tmdbHeaders)
+            } else if preferHighRes && primaryUrl.path.contains("/t/p/w1280/") {
                 let w780Path = primaryUrl.path.replacingOccurrences(of: "/t/p/w1280/", with: "/t/p/w780/")
                 addAttempt(rewriteURL(primaryUrl, path: w780Path), tmdbHeaders)
             }
@@ -2458,6 +2551,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         let backfillKey: String?
         let maxPixelDimension: CGFloat
         let displayScale: CGFloat
+        let preferPortrait: Bool
         let fallbackImage: UIImage
     }
 
@@ -2486,10 +2580,15 @@ public final class PosterImageLoader: @unchecked Sendable {
         displayScale: CGFloat,
         primaryKey: String,
         backfillKey: String?,
+        preferPortrait: Bool = true,
         inFlightEntry: InFlightRequest? = nil
     ) async -> PipelineOutcome {
         let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let canAutoUpgradeUhd = (bucket == .heroUhd && !isPrivate && maxPixelDimension >= 1800 && !cleanTitle.isEmpty)
+        let requiredMinUhdWidth = Self.effectiveMinUhdPixelWidth(
+            isRegularOrPad: currentIsPadDevice(),
+            maxPixelDimension: Int(maxPixelDimension)
+        )
 
         // 1. Base64 Data URL (`data:image/...;base64,...`)
         let lowerRaw = rawUrlString.lowercased()
@@ -2556,7 +2655,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                     rawDiskImg,
                     maxPixelDimension: maxPixelDimension
                 ).image
-                if canAutoUpgradeUhd && Self.decodedPixelWidth(of: diskImg) < Self.minUhdPixelWidth {
+                if canAutoUpgradeUhd && Self.decodedPixelWidth(of: diskImg) < requiredMinUhdWidth {
                     let cardKey = Self.cacheKey(
                         urlString: rawUrlString,
                         headers: callerHeaders,
@@ -2574,6 +2673,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                         backfillKey: backfillKey,
                         maxPixelDimension: maxPixelDimension,
                         displayScale: displayScale,
+                        preferPortrait: preferPortrait,
                         fallbackImage: diskImg
                     )
                     return PipelineOutcome(image: diskImg, uhdUpgradePlan: plan)
@@ -2609,7 +2709,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             let attempts = Self.buildFetchAttempts(
                 rawUrlString: rawUrlString,
                 callerHeaders: callerHeaders,
-                preferHighRes: preferHighRes
+                preferHighRes: preferHighRes,
+                maxPixelDimension: maxPixelDimension
             )
             if !attempts.isEmpty {
                 let policy = await resolveMediaServerPolicy(for: attempts[0].url)
@@ -2623,9 +2724,9 @@ public final class PosterImageLoader: @unchecked Sendable {
                     inFlightEntry: inFlightEntry
                 ) {
                     let pixelWidth = Self.decodedPixelWidth(of: fetched.image)
-                    if canAutoUpgradeUhd && pixelWidth < Self.minUhdPixelWidth {
+                    if canAutoUpgradeUhd && pixelWidth < requiredMinUhdWidth {
                         // Deliver immediate low-res third-party `vod_pic` (zero blank screen),
-                        // keep `.heroUhd` memory & HD disk unpolluted, and launch TMDB/Douban UHD search.
+                        // keep `.heroUhd` memory & HD disk unpolluted, and launch Douban/Bilibili/TMDB UHD search.
                         let cardKey = Self.cacheKey(
                             urlString: rawUrlString,
                             headers: callerHeaders,
@@ -2652,6 +2753,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                             backfillKey: backfillKey,
                             maxPixelDimension: maxPixelDimension,
                             displayScale: displayScale,
+                            preferPortrait: preferPortrait,
                             fallbackImage: fetched.image
                         )
                         return PipelineOutcome(image: fetched.image, uhdUpgradePlan: plan)
@@ -2674,7 +2776,7 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         guard !Task.isCancelled else { return PipelineOutcome(image: nil, uhdUpgradePlan: nil) }
 
-        // 5. Silent Douban metadata backfill by `(title, year)` for missing/broken public posters
+        // 5. Silent Douban / Bilibili metadata backfill by `(title, year)` for missing/broken public posters
         if !isPrivate, let bKey = backfillKey, !cleanTitle.isEmpty {
             // Check disk cache for matching HD-tier backfill key first
             if !rawUrlString.isEmpty,
@@ -2890,14 +2992,27 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         let tmdbKey = IOSStorageManager.shared.tmdbApiKey().trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Domestic-first HD poster resolution: start Douban immediately and give it a 300ms priority head start;
-        // only query TMDB concurrently when both API & image endpoints are likely reachable (or mirrored).
-        let doubanTask = Task<String?, Never> { [weak self] in
+        // Domestic-first HD/UHD resolution: start Douban (portrait) & Bilibili PGC immediately with 300ms head start;
+        // support keyless TMDB mirrors and built-in read-only TMDB fallback alongside user API keys.
+        let doubanTask: Task<String?, Never>? = plan.preferPortrait ? Task<String?, Never> { [weak self] in
             guard let self = self else { return nil }
             return await self.queryDoubanSuggestPoster(title: plan.title, year: plan.year, preferHighRes: true)
+        } : nil
+
+        let bilibiliTask = Task<String?, Never> { [weak self] in
+            guard let self = self else { return nil }
+            return await self.queryBilibiliPgcCoverUrl(
+                title: plan.title,
+                year: plan.year,
+                preferPortrait: plan.preferPortrait
+            )
         }
 
-        let canUseTmdb = !tmdbKey.isEmpty
+        let canUseTmdb = (
+            !tmdbKey.isEmpty
+                || TmdbNetworkCoordinator.shared.hasCustomApiMirror()
+                || TmdbNetworkCoordinator.shared.supportsReadOnlyFallback
+        )
             && TmdbNetworkCoordinator.shared.canAttemptApi()
             && TmdbNetworkCoordinator.shared.isImageLikelyReachable()
 
@@ -2909,16 +3024,36 @@ public final class PosterImageLoader: @unchecked Sendable {
             else {
                 return nil
             }
-            return await self.queryTmdbHeroPoster(title: plan.title, year: plan.year, apiKey: tmdbKey)
+            return await self.queryTmdbHeroPoster(
+                title: plan.title,
+                year: plan.year,
+                preferPortrait: plan.preferPortrait,
+                maxPixelDimension: plan.maxPixelDimension,
+                apiKey: tmdbKey
+            )
         } : nil
 
-        if let doubanUrl = await doubanTask.value {
+        if let doubanUrl = await doubanTask?.value {
             if Task.isCancelled {
+                bilibiliTask.cancel()
                 tmdbTask?.cancel()
                 finishUhdUpgrade(plan: plan, upgraded: nil)
                 return
             }
             if await commitUhdUpgradeCandidate(doubanUrl, plan: plan, upgradeFailureKey: upgradeFailureKey) {
+                bilibiliTask.cancel()
+                tmdbTask?.cancel()
+                return
+            }
+        }
+
+        if let bilibiliUrl = await bilibiliTask.value {
+            if Task.isCancelled {
+                tmdbTask?.cancel()
+                finishUhdUpgrade(plan: plan, upgraded: nil)
+                return
+            }
+            if await commitUhdUpgradeCandidate(bilibiliUrl, plan: plan, upgradeFailureKey: upgradeFailureKey) {
                 tmdbTask?.cancel()
                 return
             }
@@ -2950,9 +3085,14 @@ public final class PosterImageLoader: @unchecked Sendable {
         let attempts = Self.buildFetchAttempts(
             rawUrlString: candidateUrl,
             callerHeaders: [:],
-            preferHighRes: true
+            preferHighRes: true,
+            maxPixelDimension: plan.maxPixelDimension
         )
         guard !attempts.isEmpty else { return false }
+        let requiredMinWidth = Self.effectiveMinUhdPixelWidth(
+            isRegularOrPad: currentIsPadDevice(),
+            maxPixelDimension: Int(plan.maxPixelDimension)
+        )
         guard let fetched = await executeFetchAttempts(
             attempts,
             isPrivate: false,
@@ -2961,12 +3101,25 @@ public final class PosterImageLoader: @unchecked Sendable {
             displayScale: plan.displayScale,
             autoCorrectSidewaysPortrait: false
         ),
-        Self.decodedPixelWidth(of: fetched.image) >= Self.minUhdPixelWidth,
-        Self.isStrictPortraitReplacementSize(fetched.image) else {
+        Self.decodedPixelWidth(of: fetched.image) >= requiredMinWidth else {
             return false
         }
-        guard await Self.isPortraitUprightVerifiedAsync(fetched.image) else {
-            return false
+        if plan.preferPortrait {
+            guard Self.isStrictPortraitReplacementSize(fetched.image),
+                  await Self.isPortraitUprightVerifiedAsync(fetched.image)
+            else {
+                return false
+            }
+        } else {
+            let normalized = fetched.image.imageOrientation == .up
+                ? fetched.image
+                : Self.normalizeImageOrientationToUp(fetched.image)
+            guard normalized.size.width > 0,
+                  normalized.size.height > 0,
+                  normalized.size.width >= normalized.size.height * 1.15
+            else {
+                return false
+            }
         }
 
         let resolvedUhdKey = Self.cacheKey(
@@ -3045,19 +3198,280 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
     }
 
-    private func queryTmdbHeroPoster(title: String, year: String?, apiKey: String) async -> String? {
-        guard !apiKey.isEmpty,
+    private func queryTmdbHeroPoster(
+        title: String,
+        year: String?,
+        preferPortrait: Bool = true,
+        maxPixelDimension: CGFloat = 1280,
+        apiKey: String
+    ) async -> String? {
+        let canUseKeyless = TmdbNetworkCoordinator.shared.hasCustomApiMirror()
+            || TmdbNetworkCoordinator.shared.supportsReadOnlyFallback
+        guard (!apiKey.isEmpty || canUseKeyless),
               TmdbNetworkCoordinator.shared.canAttemptApi(),
               TmdbNetworkCoordinator.shared.isImageLikelyReachable()
         else {
             return nil
         }
+        let preferredSize: TmdbImageSize = maxPixelDimension >= 2000 ? .heroOriginal : .hero
         return await TmdbNetworkCoordinator.shared.fetchTmdbCleanTextlessKeyArtUrl(
             title: title,
             year: year,
-            preferPortrait: true,
+            preferPortrait: preferPortrait,
+            preferredImageSize: preferredSize,
             apiKey: apiKey,
             session: standardSession
+        )
+    }
+
+    // MARK: - Zero-VPN Domestic Fast Bilibili PGC Cover Channel
+
+    private static func stripBilibiliHtmlTags(_ raw: String) -> String {
+        guard !raw.isEmpty else { return "" }
+        return biliHtmlTagRegex.stringByReplacingMatches(
+            in: raw,
+            range: NSRange(raw.startIndex..., in: raw),
+            withTemplate: ""
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func normalizeBilibiliCoverUrl(_ raw: String?) -> String? {
+        guard let raw = raw else { return nil }
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("//") {
+            trimmed = "https:\(trimmed)"
+        } else if trimmed.lowercased().hasPrefix("http://") {
+            let lower = trimmed.lowercased()
+            if !lower.hasPrefix("http://127.0.0.1") && !lower.hasPrefix("http://localhost") {
+                trimmed = "https://" + trimmed.dropFirst(7)
+            }
+        }
+        guard let parsed = makeSafeURL(from: trimmed),
+              var comps = URLComponents(url: parsed, resolvingAgainstBaseURL: false),
+              let scheme = comps.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = comps.host?.lowercased(),
+              !host.isEmpty
+        else {
+            return nil
+        }
+        let path = comps.path
+        if let match = biliAtResizeRegex.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)),
+           let range = Range(match.range, in: path)
+        {
+            comps.path = String(path[..<range.lowerBound])
+        }
+        return comps.url?.absoluteString ?? trimmed
+    }
+
+    private static func extractBilibiliPgcCover(from dict: [String: Any], preferPortrait: Bool) -> String? {
+        let keys: [String] = preferPortrait
+            ? ["cover"]
+            : ["horizontal_cover_16_9", "horizontal_cover_16_10"]
+        for key in keys {
+            if let str = dict[key] as? String,
+               let normalized = normalizeBilibiliCoverUrl(str)
+            {
+                return normalized
+            }
+        }
+        return nil
+    }
+
+    private static func parseBilibiliPgcSearchMatch(
+        data: Data,
+        targetTitle: String,
+        year: String?,
+        preferPortrait: Bool
+    ) -> (coverUrl: String?, seasonId: String?, score: Int) {
+        guard !data.isEmpty,
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let dataMap = root["data"] as? [String: Any],
+              let list = dataMap["result"] as? [[String: Any]]
+        else {
+            return (nil, nil, 0)
+        }
+
+        let targetYearInt = Int((year ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
+        var bestCover: String?
+        var bestSeasonId: String?
+        var bestScore = 0
+
+        for item in list.prefix(8) {
+            let rawTitle = stripBilibiliHtmlTags((item["title"] as? String) ?? "")
+            let rawOrg = stripBilibiliHtmlTags((item["org_title"] as? String) ?? "")
+            let titles = [rawTitle, rawOrg].filter { !$0.isEmpty }
+            var titleScore = 0
+            for cand in titles {
+                let s = CuratedDiscoveryService.titleMatchScore(targetTitle: targetTitle, candidateTitle: cand)
+                if s > titleScore { titleScore = s }
+            }
+            guard titleScore >= 60 else { continue }
+
+            var score = titleScore
+            if let ty = targetYearInt,
+               let pubtime = (item["pubtime"] as? NSNumber)?.doubleValue,
+               pubtime > 0
+            {
+                let cal = Calendar(identifier: .gregorian)
+                let candYear = cal.component(.year, from: Date(timeIntervalSince1970: pubtime))
+                if candYear == ty {
+                    score += 30
+                } else if abs(candYear - ty) == 1 {
+                    score += 10
+                } else if abs(candYear - ty) > 2 {
+                    score -= 15
+                }
+            }
+
+            let extractedCover = extractBilibiliPgcCover(from: item, preferPortrait: preferPortrait)
+            let sid: String? = {
+                if let s = item["season_id"] as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return s.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if let n = item["season_id"] as? NSNumber, n.int64Value > 0 {
+                    return n.stringValue
+                }
+                return nil
+            }()
+
+            if extractedCover != nil {
+                score += 5
+            }
+            if score > bestScore {
+                bestScore = score
+                bestCover = extractedCover
+                bestSeasonId = sid
+            }
+        }
+
+        guard bestScore >= 60 else { return (nil, nil, 0) }
+        return (bestCover, bestSeasonId, bestScore)
+    }
+
+    /// Queries Bilibili PGC (`media_bangumi` + `media_ft`, falling back to `/pgc/view/web/season`)
+    /// for a crisp zero-VPN domestic cover URL (`horizontal_cover_16_9` / `horizontal_cover_16_10` when
+    /// `preferPortrait == false`, or `cover` when `preferPortrait == true`), stripping `@...` resize suffixes.
+    public func queryBilibiliPgcCoverUrl(
+        title: String,
+        year: String?,
+        preferPortrait: Bool
+    ) async -> String? {
+        if Task.isCancelled { return nil }
+        let cleanTitle = EpisodeScraperService.cleanSeriesTitle(title)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTitle = cleanTitle.isEmpty ? title.trimmingCharacters(in: .whitespacesAndNewlines) : cleanTitle
+        guard !effectiveTitle.isEmpty else { return nil }
+
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?#/")
+        guard let encoded = effectiveTitle.addingPercentEncoding(withAllowedCharacters: allowed),
+              !encoded.isEmpty
+        else {
+            return nil
+        }
+
+        let matches: [(coverUrl: String?, seasonId: String?, score: Int)] = await withTaskGroup(
+            of: (coverUrl: String?, seasonId: String?, score: Int).self
+        ) { group in
+            for searchType in ["media_bangumi", "media_ft"] {
+                group.addTask { [weak self] in
+                    guard let self = self,
+                          !Task.isCancelled,
+                          let url = URL(
+                              string: "https://api.bilibili.com/x/web-interface/search/type?search_type=\(searchType)&keyword=\(encoded)"
+                          )
+                    else {
+                        return (nil, nil, 0)
+                    }
+                    var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4.0)
+                    req.httpMethod = "GET"
+                    req.setValue(Self.desktopChromeUA, forHTTPHeaderField: "User-Agent")
+                    req.setValue("https://search.bilibili.com/", forHTTPHeaderField: "Referer")
+                    req.setValue("https://search.bilibili.com", forHTTPHeaderField: "Origin")
+                    req.setValue(Self.bilibiliBuvidCookie, forHTTPHeaderField: "Cookie")
+                    req.setValue("application/json", forHTTPHeaderField: "Accept")
+
+                    guard let (data, resp) = try? await self.standardSession.marcoData(for: req),
+                          !Task.isCancelled,
+                          let http = resp as? HTTPURLResponse,
+                          (200...299).contains(http.statusCode),
+                          !data.isEmpty
+                    else {
+                        return (nil, nil, 0)
+                    }
+                    return Self.parseBilibiliPgcSearchMatch(
+                        data: data,
+                        targetTitle: effectiveTitle,
+                        year: year,
+                        preferPortrait: preferPortrait
+                    )
+                }
+            }
+            var collected: [(coverUrl: String?, seasonId: String?, score: Int)] = []
+            for await item in group {
+                collected.append(item)
+            }
+            return collected
+        }
+
+        guard !Task.isCancelled else { return nil }
+        let ordered = matches.sorted { $0.score > $1.score }
+        if let direct = ordered.first(where: { $0.coverUrl != nil })?.coverUrl {
+            return direct
+        }
+
+        // Fall back to PGC season detail API when search matched a season but omitted `horizontal_cover_16_9`
+        guard let seasonId = ordered.first(where: { $0.seasonId != nil })?.seasonId,
+              let encSid = seasonId.addingPercentEncoding(withAllowedCharacters: allowed),
+              let seasonUrl = URL(string: "https://api.bilibili.com/pgc/view/web/season?season_id=\(encSid)")
+        else {
+            return nil
+        }
+
+        var seasonReq = URLRequest(url: seasonUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3.5)
+        seasonReq.httpMethod = "GET"
+        seasonReq.setValue(Self.desktopChromeUA, forHTTPHeaderField: "User-Agent")
+        seasonReq.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+        seasonReq.setValue("https://www.bilibili.com", forHTTPHeaderField: "Origin")
+        seasonReq.setValue(Self.bilibiliBuvidCookie, forHTTPHeaderField: "Cookie")
+        seasonReq.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        guard let (seasonData, seasonResp) = try? await standardSession.marcoData(for: seasonReq),
+              !Task.isCancelled,
+              let seasonHttp = seasonResp as? HTTPURLResponse,
+              (200...299).contains(seasonHttp.statusCode),
+              let root = (try? JSONSerialization.jsonObject(with: seasonData)) as? [String: Any],
+              let result = root["result"] as? [String: Any]
+        else {
+            return nil
+        }
+        return Self.extractBilibiliPgcCover(from: result, preferPortrait: preferPortrait)
+    }
+
+    private func fetchBilibiliPgcCleanKeyArt(
+        title: String,
+        year: String?,
+        preferPortrait: Bool,
+        maxPixelDimension: CGFloat,
+        displayScale: CGFloat
+    ) async -> TextlessKeyArtResult? {
+        guard !Task.isCancelled,
+              let coverUrl = await queryBilibiliPgcCoverUrl(
+                  title: title,
+                  year: year,
+                  preferPortrait: preferPortrait
+              ),
+              !Task.isCancelled
+        else {
+            return nil
+        }
+        return await downloadKnownTextlessUrl(
+            coverUrl,
+            preferPortrait: preferPortrait,
+            maxPixelDimension: maxPixelDimension,
+            displayScale: displayScale
         )
     }
 
@@ -3247,6 +3661,17 @@ public final class PosterImageLoader: @unchecked Sendable {
                 )
             }
 
+            group.addTask { [weak self] in
+                guard let self = self else { return nil }
+                return await self.fetchBilibiliPgcCleanKeyArt(
+                    title: title,
+                    year: year,
+                    preferPortrait: preferPortrait,
+                    maxPixelDimension: maxPixelDimension,
+                    displayScale: displayScale
+                )
+            }
+
             if canUseTmdb {
                 group.addTask { [weak self] in
                     guard let self = self else { return nil }
@@ -3280,36 +3705,46 @@ public final class PosterImageLoader: @unchecked Sendable {
     ) async -> TextlessKeyArtResult? {
         guard let url = Self.makeSafeURL(from: rawUrl) else { return nil }
         if Self.isTmdbImageURL(url) {
-            guard let (data, response) = await TmdbNetworkCoordinator.shared.fetchImageData(
-                rawUrl: rawUrl,
-                preferredSize: .hero,
-                session: standardSession
-            ), !Task.isCancelled else {
-                return nil
+            let primarySize: TmdbImageSize = maxPixelDimension >= 2000 ? .heroOriginal : .hero
+            let candidateSizes: [TmdbImageSize] = primarySize == .heroOriginal ? [.heroOriginal, .hero] : [.hero]
+            for size in candidateSizes {
+                if Task.isCancelled { return nil }
+                if let (data, response) = await TmdbNetworkCoordinator.shared.fetchImageData(
+                    rawUrl: rawUrl,
+                    preferredSize: size,
+                    session: standardSession
+                ), !Task.isCancelled {
+                    if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                        continue
+                    }
+                    guard !data.isEmpty,
+                          data.count <= Self.maxImageBytes,
+                          let image = Self.decodeDownsampledImage(
+                              from: data,
+                              maxPixelDimension: maxPixelDimension,
+                              scale: displayScale
+                          )
+                    else {
+                        continue
+                    }
+                    guard await Self.isAcceptableAndUprightKeyArtAsync(image, preferPortrait: preferPortrait) else {
+                        return nil
+                    }
+                    let normalized = TmdbNetworkCoordinator.shared.normalizeTmdbImageUrl(rawUrl, preferredSize: size)
+                    return TextlessKeyArtResult(image: image, data: data, resolvedUrl: normalized.isEmpty ? rawUrl : normalized)
+                }
+                if !TmdbNetworkCoordinator.shared.isImageLikelyReachable() {
+                    return nil
+                }
             }
-            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                return nil
-            }
-            guard !data.isEmpty,
-                  data.count <= Self.maxImageBytes,
-                  let image = Self.decodeDownsampledImage(
-                      from: data,
-                      maxPixelDimension: maxPixelDimension,
-                      scale: displayScale
-                  )
-            else {
-                return nil
-            }
-            guard await Self.isAcceptableAndUprightKeyArtAsync(image, preferPortrait: preferPortrait) else {
-                return nil
-            }
-            return TextlessKeyArtResult(image: image, data: data, resolvedUrl: rawUrl)
+            return nil
         }
 
         let attempts = Self.buildFetchAttempts(
             rawUrlString: rawUrl,
             callerHeaders: [:],
-            preferHighRes: true
+            preferHighRes: true,
+            maxPixelDimension: maxPixelDimension
         )
         guard !attempts.isEmpty,
               let fetched = await executeFetchAttempts(
@@ -3512,40 +3947,33 @@ public final class PosterImageLoader: @unchecked Sendable {
         let topCandidates = Array(candidateUrls.prefix(preferPortrait ? 2 : 6))
         guard !topCandidates.isEmpty, !Task.isCancelled else { return nil }
 
-        // 3. Parallel-race top orientation-filtered candidates with strict decoded UHD + uprightness validation
+        // 3. Parallel-race top orientation-filtered candidates (with automatic `/raw/` -> `/l/` fallback for `.heroUhd`)
         return await withTaskGroup(of: StillRaceOutcome.self) { group in
             for urlString in topCandidates {
                 group.addTask { [weak self] in
-                    guard let self = self,
-                          !Task.isCancelled,
-                          let imgUrl = Self.makeSafeURL(from: urlString)
-                    else {
-                        return .failed
-                    }
-                    var imgRequest = URLRequest(url: imgUrl, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 2.5)
-                    imgRequest.httpMethod = "GET"
-                    imgRequest.setValue(Self.desktopChromeUA, forHTTPHeaderField: "User-Agent")
-                    imgRequest.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
-                    imgRequest.setValue(Self.modernAccept, forHTTPHeaderField: "Accept")
-
-                    guard let (data, response) = try? await self.standardSession.marcoData(for: imgRequest),
-                          !Task.isCancelled,
-                          let http = response as? HTTPURLResponse,
-                          (200...299).contains(http.statusCode),
-                          !data.isEmpty,
-                          data.count <= Self.maxImageBytes,
-                          let image = Self.decodeDownsampledImage(
-                              from: data,
+                    guard let self = self, !Task.isCancelled else { return .failed }
+                    let attempts = Self.buildFetchAttempts(
+                        rawUrlString: urlString,
+                        callerHeaders: [:],
+                        preferHighRes: true,
+                        maxPixelDimension: maxPixelDimension
+                    )
+                    guard !attempts.isEmpty,
+                          let fetched = await self.executeFetchAttempts(
+                              attempts,
+                              isPrivate: false,
+                              policy: nil,
                               maxPixelDimension: maxPixelDimension,
-                              scale: displayScale
+                              displayScale: displayScale,
+                              autoCorrectSidewaysPortrait: false
                           )
                     else {
                         return .failed
                     }
-                    guard await Self.isAcceptableAndUprightKeyArtAsync(image, preferPortrait: preferPortrait) else {
+                    guard await Self.isAcceptableAndUprightKeyArtAsync(fetched.image, preferPortrait: preferPortrait) else {
                         return .failed
                     }
-                    return .image(TextlessKeyArtResult(image: image, data: data, resolvedUrl: urlString))
+                    return .image(TextlessKeyArtResult(image: fetched.image, data: fetched.data, resolvedUrl: urlString))
                 }
             }
 
@@ -3598,47 +4026,55 @@ public final class PosterImageLoader: @unchecked Sendable {
             || TmdbNetworkCoordinator.shared.supportsReadOnlyFallback
         guard !Task.isCancelled, (!apiKey.isEmpty || canUseKeyless) else { return nil }
 
+        let primarySize: TmdbImageSize = maxPixelDimension >= 2000 ? .heroOriginal : .hero
         guard let keyArtUrl = await TmdbNetworkCoordinator.shared.fetchTmdbCleanTextlessKeyArtUrl(
             title: title,
             year: year,
             preferPortrait: preferPortrait,
             requirePureTextlessPortrait: preferPortrait && requirePureTextlessPortrait,
+            preferredImageSize: primarySize,
             apiKey: apiKey,
             session: standardSession
         ), !keyArtUrl.isEmpty, !Task.isCancelled else {
             return nil
         }
 
-        guard let (data, response) = await TmdbNetworkCoordinator.shared.fetchImageData(
-            rawUrl: keyArtUrl,
-            preferredSize: .hero,
-            session: standardSession
-        ), !Task.isCancelled else {
-            return nil
-        }
+        let candidateSizes: [TmdbImageSize] = primarySize == .heroOriginal ? [.heroOriginal, .hero] : [.hero]
+        for size in candidateSizes {
+            if Task.isCancelled { return nil }
+            if let (data, response) = await TmdbNetworkCoordinator.shared.fetchImageData(
+                rawUrl: keyArtUrl,
+                preferredSize: size,
+                session: standardSession
+            ), !Task.isCancelled {
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    continue
+                }
+                guard !data.isEmpty,
+                      data.count <= Self.maxImageBytes,
+                      let image = Self.decodeDownsampledImage(
+                          from: data,
+                          maxPixelDimension: maxPixelDimension,
+                          scale: displayScale
+                      )
+                else {
+                    continue
+                }
+                guard await Self.isAcceptableAndUprightKeyArtAsync(image, preferPortrait: preferPortrait) else {
+                    return nil
+                }
 
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            return nil
+                let normalizedUrl = TmdbNetworkCoordinator.shared.normalizeTmdbImageUrl(
+                    keyArtUrl,
+                    preferredSize: size
+                )
+                return TextlessKeyArtResult(image: image, data: data, resolvedUrl: normalizedUrl)
+            }
+            if !TmdbNetworkCoordinator.shared.isImageLikelyReachable() {
+                return nil
+            }
         }
-        guard !data.isEmpty,
-              data.count <= Self.maxImageBytes,
-              let image = Self.decodeDownsampledImage(
-                  from: data,
-                  maxPixelDimension: maxPixelDimension,
-                  scale: displayScale
-              )
-        else {
-            return nil
-        }
-        guard await Self.isAcceptableAndUprightKeyArtAsync(image, preferPortrait: preferPortrait) else {
-            return nil
-        }
-
-        let normalizedUrl = TmdbNetworkCoordinator.shared.normalizeTmdbImageUrl(
-            keyArtUrl,
-            preferredSize: .hero
-        )
-        return TextlessKeyArtResult(image: image, data: data, resolvedUrl: normalizedUrl)
+        return nil
     }
 
     /// Strict orientation and minimum UHD pixel gate for Hero/Detail key-art candidates:
@@ -4082,19 +4518,32 @@ public final class PosterImageLoader: @unchecked Sendable {
         if let existing = cachedUrl, !existing.isEmpty {
             targetUrlString = existing
         } else {
-            guard let discovered = await queryDoubanSuggestPoster(
+            let doubanDiscovered = await queryDoubanSuggestPoster(
                 title: title,
                 year: year,
                 preferHighRes: preferHighRes
-            ) else {
+            )
+            let discovered: String?
+            if let d = doubanDiscovered, !d.isEmpty {
+                discovered = d
+            } else if !Task.isCancelled {
+                discovered = await queryBilibiliPgcCoverUrl(
+                    title: title,
+                    year: year,
+                    preferPortrait: true
+                )
+            } else {
+                discovered = nil
+            }
+            guard let resolvedBackfillUrl = discovered, !resolvedBackfillUrl.isEmpty else {
                 stateQueue.async { [weak self] in
                     self?.backfillFailedAt[backfillKey] = Date()
                 }
                 return nil
             }
-            targetUrlString = discovered
+            targetUrlString = resolvedBackfillUrl
             stateQueue.async { [weak self] in
-                self?.backfillUrlCache[backfillKey] = discovered
+                self?.backfillUrlCache[backfillKey] = resolvedBackfillUrl
                 self?.backfillFailedAt.removeValue(forKey: backfillKey)
             }
         }
@@ -4103,7 +4552,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         let attempts = Self.buildFetchAttempts(
             rawUrlString: targetUrlString,
             callerHeaders: [:],
-            preferHighRes: preferHighRes
+            preferHighRes: preferHighRes,
+            maxPixelDimension: maxPixelDimension
         )
         guard !attempts.isEmpty else {
             stateQueue.async { [weak self] in
@@ -4298,9 +4748,11 @@ public final class PosterImageLoader: @unchecked Sendable {
 
     private static func preferredTmdbImageSize(for url: URL, maxPixelDimension: CGFloat) -> TmdbImageSize {
         let path = url.path.lowercased()
+        if path.contains("/t/p/original/") { return .heroOriginal }
         if path.contains("/t/p/w1280/") { return .hero }
         if path.contains("/t/p/w780/") { return .still }
         if path.contains("/t/p/w500/") { return .card }
+        if maxPixelDimension >= 2000 { return .heroOriginal }
         if maxPixelDimension >= 1000 { return .hero }
         if maxPixelDimension >= 700 { return .still }
         return .card
@@ -4460,15 +4912,20 @@ public final class PosterImageLoader: @unchecked Sendable {
         return nil
     }
 
-    /// Exposes `upgradeUrlToHd(_:preferHighRes:)` for unit and simulator tests.
+    /// Exposes `upgradeUrlToHd(_:preferHighRes:maxPixelDimension:)` for unit and simulator tests.
     public static func upgradeUrlToHdForTesting(
         _ rawUrl: String,
-        preferHighRes: Bool = true
+        preferHighRes: Bool = true,
+        maxPixelDimension: Int = 0
     ) -> String {
-        upgradeUrlToHd(rawUrl, preferHighRes: preferHighRes)
+        upgradeUrlToHd(rawUrl, preferHighRes: preferHighRes, maxPixelDimension: maxPixelDimension)
     }
 
-    public static func upgradeUrlToHd(_ rawUrl: String, preferHighRes: Bool) -> String {
+    public static func upgradeUrlToHd(
+        _ rawUrl: String,
+        preferHighRes: Bool,
+        maxPixelDimension: Int = 0
+    ) -> String {
         var u = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !u.isEmpty else { return "" }
         if u.hasPrefix("//") { u = "https:" + u }
@@ -4500,36 +4957,59 @@ public final class PosterImageLoader: @unchecked Sendable {
             return comps.url?.absoluteString ?? u
         }
 
-        // TMDB (`image.tmdb.org` or custom TMDB image mirror — w1280 for hero / w500 for cards, never /original/)
+        // TMDB (`image.tmdb.org` or custom TMDB image mirror — `.heroOriginal` for >= 2000px Retina Hero,
+        // `w1280` for standard Hero, `w500` for cards)
         if isTmdbImageHost(host, path: comps.path) {
+            let preferredSize: TmdbImageSize
+            if maxPixelDimension >= 2000 {
+                preferredSize = .heroOriginal
+            } else if preferHighRes {
+                preferredSize = .hero
+            } else {
+                preferredSize = .card
+            }
             return TmdbNetworkCoordinator.shared.normalizeTmdbImageUrl(
                 u,
-                preferredSize: preferHighRes ? .hero : .card
+                preferredSize: preferredSize
             )
         }
 
         // Douban CDN (`*.doubanio.com`):
-        // - Poster paths (`s_ratio_poster`/`m_ratio_poster`) upgrade cleanly to `l_ratio_poster` (HD) or `m_ratio_poster` (cards).
-        // - Non-poster still/photo paths (`/view/photo/s|m|sqxs/public/`) upgrade cleanly to `/view/photo/l/public/`,
-        //   preserving `/view/photo/l/public/` and `/view/photo/raw/public/` intact (never corrupting stills into `/l_ratio_poster/`).
+        // - `.heroUhd` (`preferHighRes && maxPixelDimension >= 1800`): upgrade photo/poster paths to
+        //   `/view/photo/raw/public/<file>` (with automatic `/l/` -> `/l_ratio_poster/` -> `/m_ratio_poster/` fallback in `buildFetchAttempts`).
+        // - Standard HD/card tiers (`maxPixelDimension < 1800`): preserve `/l_ratio_poster/` for posters and
+        //   `/view/photo/l/public/` for stills.
         if host == "doubanio.com" || host.hasSuffix(".doubanio.com") {
             comps.scheme = "https"
             if host == "img9.doubanio.com" {
                 comps.host = "img3.doubanio.com"
             }
             var p = comps.path
+            let useHeroUhdRaw = preferHighRes && maxPixelDimension >= 1800
             if host == "qnmob3-sign.doubanio.com",
                let match = qnmobPhotoRegex.firstMatch(in: p, range: NSRange(p.startIndex..., in: p)),
                let range = Range(match.range(at: 1), in: p)
             {
                 comps.host = "img3.doubanio.com"
                 comps.query = nil
-                let tier = preferHighRes ? "l_ratio_poster" : "m_ratio_poster"
+                let tier = useHeroUhdRaw ? "raw" : (preferHighRes ? "l_ratio_poster" : "m_ratio_poster")
                 var fileName = String(p[range])
                 if preferHighRes && fileName.lowercased().hasSuffix(".webp") {
                     fileName = String(fileName.dropLast(5)) + ".jpg"
                 }
                 comps.path = "/view/photo/\(tier)/public/\(fileName)"
+                return comps.url?.absoluteString ?? u
+            }
+
+            if useHeroUhdRaw,
+               let match = doubanPhotoFileRegex.firstMatch(in: p, range: NSRange(p.startIndex..., in: p)),
+               let fileRange = Range(match.range(at: 1), in: p)
+            {
+                var fileName = String(p[fileRange])
+                if fileName.lowercased().hasSuffix(".webp") {
+                    fileName = String(fileName.dropLast(5)) + ".jpg"
+                }
+                comps.path = "/view/photo/raw/public/\(fileName)"
                 return comps.url?.absoluteString ?? u
             }
 
@@ -5165,7 +5645,9 @@ public final class PosterImageLoader: @unchecked Sendable {
     ) -> UIImage? {
         guard looksLikeImage(data) else { return nil }
         let resolvedScale = max(scale, 1.0)
-        let clampedMaxPx = max(64, maxPixelDimension)
+        // iPad / Regular UHD Hero requests (`maxPixelDimension >= 2000`) decode up to 2800px
+        // (matching 13-inch iPad Pro Retina width) while bounding memory on raw/original 4K-8K assets.
+        let clampedMaxPx: CGFloat = maxPixelDimension >= 2000 ? 2800 : max(64, maxPixelDimension)
         let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
         var decoded: UIImage?
         var usedThumbnailTransform = false
@@ -5231,6 +5713,263 @@ public final class PosterImageLoader: @unchecked Sendable {
             image = prepared
         }
         return image
+    }
+
+    // MARK: - Apple TV+ Two-Layer Widescreen Cinema Composition
+
+    /// Returns `true` when a portrait artwork (`height > width * 1.12`) is being presented inside
+    /// a widescreen hero stage (`width > height * 1.08`), where naive aspect-fill would incur extreme
+    /// vertical zoom/cropping and softening.
+    public static func shouldUseWidescreenCinemaComposite(
+        imageSize: CGSize,
+        stageSize: CGSize
+    ) -> Bool {
+        guard imageSize.width > 0, imageSize.height > 0,
+              stageSize.width > 0, stageSize.height > 0
+        else {
+            return false
+        }
+        return stageSize.width > stageSize.height * 1.08
+            && imageSize.height > imageSize.width * 1.12
+    }
+
+    private static func widescreenCompositeCacheKey(
+        for portraitImage: UIImage,
+        targetSize: CGSize,
+        renderScale: CGFloat
+    ) -> NSString {
+        let identity: Int
+        if let cg = portraitImage.cgImage {
+            identity = ObjectIdentifier(cg).hashValue
+        } else {
+            identity = ObjectIdentifier(portraitImage).hashValue
+        }
+        let wBucket = Int((targetSize.width / 8.0).rounded()) * 8
+        let hBucket = Int((targetSize.height / 8.0).rounded()) * 8
+        let scaleBucket = Int((renderScale * 10.0).rounded())
+        return "wsc|\(identity)|\(wBucket)x\(hBucket)|s\(scaleBucket)" as NSString
+    }
+
+    /// Composes a portrait poster onto a widescreen canvas using a two-layer cinema treatment:
+    /// 1. Ambient blurred full-bleed atmosphere backdrop (`CIGaussianBlur` + dark theater scrim)
+    /// 2. Crisp centered unstretched portrait artwork with soft ambient drop shadow (zero blurry 9x crop).
+    public static func composeWidescreenCinemaImage(
+        portraitImage: UIImage,
+        targetSize: CGSize
+    ) -> UIImage {
+        guard targetSize.width >= 32, targetSize.height >= 32,
+              portraitImage.size.width > 0, portraitImage.size.height > 0
+        else {
+            return portraitImage
+        }
+
+        let normalizedPortrait = portraitImage.imageOrientation == .up
+            ? portraitImage
+            : normalizeImageOrientationToUp(portraitImage)
+        let baseScale = max(normalizedPortrait.scale, 1.0)
+        // Bound output bitmap to 2400px max dimension while preserving exact widescreen aspect ratio.
+        let maxSidePt = max(targetSize.width, targetSize.height)
+        let maxRenderScale = min(max(baseScale, 2.0), max(1.0, 2400.0 / max(maxSidePt, 1.0)))
+        let cacheKey = widescreenCompositeCacheKey(
+            for: normalizedPortrait,
+            targetSize: targetSize,
+            renderScale: maxRenderScale
+        )
+        if let cached = widescreenCompositeCache.object(forKey: cacheKey) {
+            return cached
+        }
+
+        let canvasRect = CGRect(origin: .zero, size: targetSize)
+
+        // Build fast ambient blurred CGImage from a compact 360px working proxy so CIGaussianBlur
+        // stays sub-5ms with silky bokeh and zero hard canvas borders.
+        let blurredBackdropCG: CGImage? = {
+            let proxyMaxSide: CGFloat = 360.0
+            let srcW = normalizedPortrait.size.width
+            let srcH = normalizedPortrait.size.height
+            let proxyScale = min(1.0, proxyMaxSide / max(srcW, srcH))
+            let proxySize = CGSize(
+                width: max(32.0, floor(srcW * proxyScale)),
+                height: max(32.0, floor(srcH * proxyScale))
+            )
+            let proxyFormat = UIGraphicsImageRendererFormat()
+            proxyFormat.scale = 1.0
+            proxyFormat.opaque = true
+            let proxyImg = UIGraphicsImageRenderer(size: proxySize, format: proxyFormat).image { _ in
+                normalizedPortrait.draw(in: CGRect(origin: .zero, size: proxySize))
+            }
+            guard let proxyCG = proxyImg.cgImage else { return nil }
+            let inputCI = CIImage(cgImage: proxyCG)
+            let extent = inputCI.extent
+
+            let clamped = inputCI.clampedToExtent()
+            guard let blurFilter = CIFilter(name: "CIGaussianBlur") else { return nil }
+            blurFilter.setValue(clamped, forKey: kCIInputImageKey)
+            blurFilter.setValue(24.0, forKey: kCIInputRadiusKey)
+            guard var outputCI = blurFilter.outputImage?.cropped(to: extent) else { return nil }
+
+            if let colorFilter = CIFilter(name: "CIColorControls") {
+                colorFilter.setValue(outputCI, forKey: kCIInputImageKey)
+                colorFilter.setValue(1.12, forKey: kCIInputSaturationKey)
+                colorFilter.setValue(-0.08, forKey: kCIInputBrightnessKey)
+                colorFilter.setValue(1.04, forKey: kCIInputContrastKey)
+                if let adjusted = colorFilter.outputImage?.cropped(to: extent) {
+                    outputCI = adjusted
+                }
+            }
+            return sharedCIContext.createCGImage(outputCI, from: extent)
+        }()
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = maxRenderScale
+        format.opaque = true
+
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        var composed = renderer.image { ctx in
+            let cgCtx = ctx.cgContext
+            cgCtx.interpolationQuality = .high
+
+            // Layer 1: Full-bleed ambient blurred backdrop (aspect-fill)
+            UIColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 1.0).setFill()
+            cgCtx.fill(canvasRect)
+
+            if let backdropCG = blurredBackdropCG {
+                let backdropImg = UIImage(cgImage: backdropCG, scale: 1.0, orientation: .up)
+                let bgAspect = backdropImg.size.width / max(backdropImg.size.height, 1.0)
+                let stageAspect = targetSize.width / max(targetSize.height, 1.0)
+                let drawRect: CGRect
+                if bgAspect > stageAspect {
+                    let drawW = targetSize.height * bgAspect
+                    drawRect = CGRect(
+                        x: (targetSize.width - drawW) * 0.5,
+                        y: 0,
+                        width: drawW,
+                        height: targetSize.height
+                    )
+                } else {
+                    let drawH = targetSize.width / max(bgAspect, 0.01)
+                    drawRect = CGRect(
+                        x: 0,
+                        y: (targetSize.height - drawH) * 0.5,
+                        width: targetSize.width,
+                        height: drawH
+                    )
+                }
+                backdropImg.draw(in: drawRect)
+            }
+
+            // Soft cinema atmosphere scrim so outer blurred wings feel recessed behind the key art
+            UIColor.black.withAlphaComponent(0.36).setFill()
+            cgCtx.fill(canvasRect)
+
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let wingColors: [CGColor] = [
+                UIColor.black.withAlphaComponent(0.46).cgColor,
+                UIColor.black.withAlphaComponent(0.08).cgColor,
+                UIColor.black.withAlphaComponent(0.08).cgColor,
+                UIColor.black.withAlphaComponent(0.46).cgColor,
+            ]
+            let wingLocations: [CGFloat] = [0.0, 0.28, 0.72, 1.0]
+            if let wingGradient = CGGradient(
+                colorsSpace: colorSpace,
+                colors: wingColors as CFArray,
+                locations: wingLocations
+            ) {
+                cgCtx.drawLinearGradient(
+                    wingGradient,
+                    start: CGPoint(x: 0, y: targetSize.height * 0.5),
+                    end: CGPoint(x: targetSize.width, y: targetSize.height * 0.5),
+                    options: []
+                )
+            }
+
+            // Layer 2: Crisp centered unstretched foreground portrait artwork (aspect-fit height)
+            let portraitAspect = normalizedPortrait.size.width / max(normalizedPortrait.size.height, 1.0)
+            let maxFgHeight = targetSize.height
+            let maxFgWidth = targetSize.width * 0.68
+            var fgHeight = maxFgHeight
+            var fgWidth = fgHeight * portraitAspect
+            if fgWidth > maxFgWidth {
+                fgWidth = maxFgWidth
+                fgHeight = fgWidth / max(portraitAspect, 0.01)
+            }
+            let fgRect = CGRect(
+                x: (targetSize.width - fgWidth) * 0.5,
+                y: (targetSize.height - fgHeight) * 0.5,
+                width: fgWidth,
+                height: fgHeight
+            ).integral
+
+            // Soft ambient drop shadow separating Layer 2 from blurred wings
+            cgCtx.saveGState()
+            cgCtx.setShadow(
+                offset: CGSize(width: 0, height: 10),
+                blur: 32,
+                color: UIColor.black.withAlphaComponent(0.62).cgColor
+            )
+            UIColor.black.setFill()
+            cgCtx.fill(fgRect)
+            cgCtx.restoreGState()
+
+            // Crisp full-resolution foreground portrait artwork
+            cgCtx.saveGState()
+            cgCtx.clip(to: fgRect)
+            normalizedPortrait.draw(in: fgRect)
+            cgCtx.restoreGState()
+
+            // Subtle side seam feathering along left/right borders of the foreground panel
+            let seamWidth = max(12.0, min(28.0, fgRect.width * 0.06))
+            let seamColors: [CGColor] = [
+                UIColor.black.withAlphaComponent(0.28).cgColor,
+                UIColor.clear.cgColor,
+            ]
+            if let seamGrad = CGGradient(colorsSpace: colorSpace, colors: seamColors as CFArray, locations: [0.0, 1.0]) {
+                cgCtx.saveGState()
+                cgCtx.clip(to: fgRect)
+                cgCtx.drawLinearGradient(
+                    seamGrad,
+                    start: CGPoint(x: fgRect.minX, y: fgRect.midY),
+                    end: CGPoint(x: fgRect.minX + seamWidth, y: fgRect.midY),
+                    options: []
+                )
+                cgCtx.drawLinearGradient(
+                    seamGrad,
+                    start: CGPoint(x: fgRect.maxX, y: fgRect.midY),
+                    end: CGPoint(x: fgRect.maxX - seamWidth, y: fgRect.midY),
+                    options: []
+                )
+                cgCtx.restoreGState()
+            }
+        }
+
+        if #available(iOS 15.0, *), let prepared = composed.preparingForDisplay() {
+            composed = prepared
+        }
+
+        let costBytes = Int(targetSize.width * maxRenderScale * targetSize.height * maxRenderScale * 4)
+        widescreenCompositeCache.setObject(composed, forKey: cacheKey, cost: max(1, costBytes))
+        return composed
+    }
+
+    /// Off-main-thread async variant of `composeWidescreenCinemaImage(portraitImage:targetSize:)`.
+    public static func composeWidescreenCinemaImageAsync(
+        portraitImage: UIImage,
+        targetSize: CGSize
+    ) async -> UIImage {
+        let baseScale = max(portraitImage.scale, 1.0)
+        let maxSidePt = max(targetSize.width, targetSize.height)
+        let maxRenderScale = min(max(baseScale, 2.0), max(1.0, 2400.0 / max(maxSidePt, 1.0)))
+        let cacheKey = widescreenCompositeCacheKey(
+            for: portraitImage,
+            targetSize: targetSize,
+            renderScale: maxRenderScale
+        )
+        if let cached = widescreenCompositeCache.object(forKey: cacheKey) {
+            return cached
+        }
+        return await Task.detached(priority: .userInitiated) {
+            composeWidescreenCinemaImage(portraitImage: portraitImage, targetSize: targetSize)
+        }.value
     }
 
     // MARK: - Procedural Studio Poster Generator

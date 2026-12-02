@@ -481,7 +481,7 @@ final class V9UhdClearLogoAndSourceCompatTests: XCTestCase {
                     ],
                 ])
             }
-            if url.path.hasSuffix("/t/p/w500/zanghai_zh.png") {
+            if url.path.hasSuffix("/t/p/w1280/zanghai_zh.png") {
                 sawRasterizedPngRequest.withLock { $0 = true }
                 return .data(validLogoPng, statusCode: 200, contentType: "image/png")
             }
@@ -499,17 +499,17 @@ final class V9UhdClearLogoAndSourceCompatTests: XCTestCase {
             session: session
         )
         XCTAssertNotNil(resolved, "TMDB .svg logo must be rasterized to .png and resolved cleanly")
-        XCTAssertTrue(sawRasterizedPngRequest.withLock { $0 }, "TMDB CDN fetch must rewrite .svg -> .png")
-        XCTAssertTrue(resolved?.sourceUrl.hasSuffix("/zanghai_zh.png") == true)
+        XCTAssertTrue(sawRasterizedPngRequest.withLock { $0 }, "TMDB CDN fetch must rewrite .svg -> .png at w1280")
+        XCTAssertTrue(resolved?.sourceUrl.hasSuffix("/t/p/w1280/zanghai_zh.png") == true)
         #endif
 
-        // 2E. Bing turl upgrade must NOT include c=7 (preserves PNG alpha channel)
+        // 2E. Bing turl upgrade must NOT include c=7 (preserves PNG alpha channel) and upgrades to w=1200
         let bingHtml = """
         <a m="{&quot;murl&quot;:&quot;https://cdn.v9.test/clearlogo.png&quot;,&quot;turl&quot;:&quot;https://tse1-mm.cn.bing.net/th?id=OIP.testAlpha&amp;c=7&amp;pid=ImgRaw&quot;,&quot;t&quot;:&quot;繁花 电影 clearlogo 透明PNG&quot;}"></a>
         """
         let bingCandidates = StylizedTitleLogoService.parseBingTransparentLogoCandidates(html: bingHtml, targetTitle: "繁花")
         let firstBing = try XCTUnwrap(bingCandidates.first)
-        XCTAssertTrue(firstBing.contains("w=800"))
+        XCTAssertTrue(firstBing.contains("w=1200"))
         XCTAssertFalse(firstBing.contains("c=7"), "upgradeBingTurlForHighRes must strip c=7 so PNG alpha is preserved")
 
         // 2F. V10 Authoritative Bilibili explicit logo whitelist & Vision OCR title consistency gate

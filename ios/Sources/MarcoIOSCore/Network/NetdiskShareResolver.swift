@@ -41,6 +41,9 @@ public final class NetdiskShareResolver: @unchecked Sendable {
 
     public static func detectDriveKey(for rawUrl: String, lineName: String = "") -> String? {
         let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isLoopbackHttpUrl(trimmed) {
+            return nil
+        }
         if let normalizedProvider = CloudShareUrlNormalizer.extendedCloudProviderForUrl(trimmed) {
             return normalizedProvider
         }
@@ -52,10 +55,17 @@ public final class NetdiskShareResolver: @unchecked Sendable {
             || lowerUrl.contains("drive.quark.cn/")
             || lowerUrl.contains("pan.quark.com/")
             || lowerUrl.contains("quark.cn/")
+            || lowerUrl.contains("quark.com/")
         {
             return "quark"
         }
-        if lowerUrl.hasPrefix("mmwogg://uc") || lowerUrl.hasPrefix("mmcloud://uc") || lowerUrl.contains("drive.uc.cn/") || lowerUrl.contains("fast.uc.cn/") || lowerUrl.contains(".uc.cn/") {
+        if lowerUrl.hasPrefix("mmwogg://uc")
+            || lowerUrl.hasPrefix("mmcloud://uc")
+            || lowerUrl.contains("drive.uc.cn/")
+            || lowerUrl.contains("fast.uc.cn/")
+            || lowerUrl.contains(".uc.cn/")
+            || lowerUrl.contains("ucweb.com/")
+        {
             return "uc"
         }
         if lowerUrl.hasPrefix("mmwogg://baidu") || lowerUrl.hasPrefix("mmcloud://baidu") || lowerUrl.contains("pan.baidu.com/") || lowerUrl.contains(".baidu.com/") || lowerUrl.contains("baidupcs.com/") {
@@ -66,6 +76,7 @@ public final class NetdiskShareResolver: @unchecked Sendable {
             || lowerUrl.contains("aliyundrive.com/")
             || lowerUrl.contains("aliyundrive.net/")
             || lowerUrl.contains("aliyunpds.com/")
+            || lowerUrl.contains("alicloudccp.com/")
         {
             return "ali"
         }
@@ -73,7 +84,8 @@ public final class NetdiskShareResolver: @unchecked Sendable {
             || lowerUrl.hasPrefix("mmwogg://115")
             || lowerUrl.hasPrefix("mmcloud://115")
             || lowerUrl.contains("115.com/s/")
-            || lowerUrl.contains("115cdn.com/s/")
+            || lowerUrl.contains("115cdn.com/")
+            || lowerUrl.contains("115cdn.net/")
             || lowerUrl.contains("anxia.com/s/")
         {
             return "115"
@@ -83,6 +95,7 @@ public final class NetdiskShareResolver: @unchecked Sendable {
             || lowerUrl.hasPrefix("mmcloud://xunlei")
             || lowerUrl.contains("pan.xunlei.com/")
             || lowerUrl.contains(".xunlei.com/")
+            || lowerUrl.contains("xunleicdn.com/")
         {
             return "xunlei"
         }
@@ -125,6 +138,7 @@ public final class NetdiskShareResolver: @unchecked Sendable {
             || lowerUrl.contains("123865.com/")
             || lowerUrl.contains("123912.com/")
             || lowerUrl.contains("123592.com/")
+            || lowerUrl.contains("cjjd19.com/")
         {
             return "pan123"
         }
@@ -155,7 +169,11 @@ public final class NetdiskShareResolver: @unchecked Sendable {
     }
 
     public static func isSharePageOrCustomScheme(_ rawUrl: String) -> Bool {
-        let lower = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isLoopbackHttpUrl(trimmed) {
+            return false
+        }
+        let lower = trimmed.lowercased()
         if lower.hasPrefix("mmquark://")
             || lower.hasPrefix("mmwogg://")
             || lower.hasPrefix("mmcloud://")
@@ -209,6 +227,18 @@ public final class NetdiskShareResolver: @unchecked Sendable {
         return sharePatterns.contains { lower.contains($0) }
     }
 
+    private static func isLoopbackHttpUrl(_ rawUrl: String) -> Bool {
+        guard let url = URL(string: rawUrl),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = url.host,
+              !host.isEmpty
+        else {
+            return false
+        }
+        return ResilientHttpClient.isLoopbackHost(host)
+    }
+
     public static func buildPolicy(
         driveKey: String,
         credential: String,
@@ -222,9 +252,13 @@ public final class NetdiskShareResolver: @unchecked Sendable {
             return nil
         }
 
+        let hasNativeCredential = !credential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         var headers = extraHeaders.filter { key, _ in
             let lower = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if lower == "x-ali-refresh-token" || lower == "refresh-token" || lower == "x-refresh-token" {
+                return false
+            }
+            if hasNativeCredential && (lower == "cookie" || lower == "cookie2" || lower == "authorization" || lower == "proxy-authorization") {
                 return false
             }
             if (canonical == "ali" || canonical == "pikpak") && lower == "authorization" {
@@ -234,6 +268,7 @@ public final class NetdiskShareResolver: @unchecked Sendable {
         }
 
         if canonical == "ali" {
+            headers = headers.filter { $0.key.lowercased() != "referer" && $0.key.lowercased() != "user-agent" }
             headers["Referer"] = "https://www.aliyundrive.com/"
             headers["User-Agent"] = "Mozilla/5.0"
         } else {
@@ -305,7 +340,9 @@ public final class NetdiskShareResolver: @unchecked Sendable {
         playerKernel: String = "range_proxy",
         storage: IOSStorageManager,
         rangeProxy: NetdiskRangeProxyServer?,
-        headerProxy: LocalHeaderProxyServer? = nil
+        headerProxy: LocalHeaderProxyServer? = nil,
+        originalFileName: String = "",
+        containerHint: String = ""
     ) async throws -> ResolvedPlayback {
         let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let driveKey = Self.detectDriveKey(for: trimmed, lineName: lineName),
@@ -314,14 +351,25 @@ public final class NetdiskShareResolver: @unchecked Sendable {
             throw MarcoError.invalidFormat("无法识别的网盘分享地址")
         }
 
-        let resolvedTarget: (streamUrl: URL, policy: NetdiskHeaderPolicy, badge: String)
+        let resolvedTarget: (
+            streamUrl: URL,
+            policy: NetdiskHeaderPolicy,
+            badge: String,
+            upstreamContainerHint: String,
+            subtitleUrls: [String],
+            externalSubtitles: [ExternalSubtitleTrack],
+            audioCodecHint: String
+        )
 
         if Self.isSharePageOrCustomScheme(trimmed) {
-            // Note: UC supports anonymous guest fast-download before falling back to account login.
-            if driveKey != "uc" {
+            // Note: UC and 123Pan support anonymous guest fast-download before falling back to account login.
+            if driveKey != "uc" && driveKey != "pan123" {
                 let credential = storage.netdiskCredential(for: driveKey)
                 guard NetdiskSessionValidator.isUsable(driveKey: driveKey, credential: credential) else {
-                    throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录\(driveInfo.tvName)（\(driveInfo.providerName)）")
+                    throw MarcoError.netdiskAuthRequired(
+                        driveKey: driveKey,
+                        message: "请先在「设置 -> 4K 网盘账号」登录\(driveInfo.tvName)（\(driveInfo.providerName)）"
+                    )
                 }
             }
 
@@ -331,18 +379,22 @@ public final class NetdiskShareResolver: @unchecked Sendable {
                 preferredQuality: qualityPreference
             )
 
+            let strippedExtraKeys: Set<String> = [
+                "cookie",
+                "cookie2",
+                "authorization",
+                "proxy-authorization",
+                "x-ali-refresh-token",
+                "refresh-token",
+                "x-refresh-token",
+            ]
             var mergedHeaders = extraHeaders.filter { key, _ in
-                let lower = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if lower == "x-ali-refresh-token" || lower == "refresh-token" || lower == "x-refresh-token" {
-                    return false
-                }
-                if driveKey == "ali" && lower == "authorization" {
-                    return false
-                }
-                return true
+                !strippedExtraKeys.contains(key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
             }
             for (k, v) in upstream.headers {
-                if driveKey == "ali" && k.lowercased() == "authorization" { continue }
+                let lowerKey = k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if (driveKey == "ali" || driveKey == "pikpak") && lowerKey == "authorization" { continue }
+                mergedHeaders = mergedHeaders.filter { $0.key.lowercased() != lowerKey }
                 mergedHeaders[k] = v
             }
 
@@ -355,11 +407,22 @@ public final class NetdiskShareResolver: @unchecked Sendable {
                 cookieDomains: driveInfo.trustedDomains,
                 defaultUserAgent: ua
             )
-            resolvedTarget = (upstream.playableUrl, policy, upstream.resolutionBadge)
+            resolvedTarget = (
+                upstream.playableUrl,
+                policy,
+                upstream.resolutionBadge,
+                upstream.containerHint,
+                upstream.subtitleUrls,
+                upstream.externalSubtitles,
+                upstream.audioCodecHint
+            )
         } else {
             let credential = storage.netdiskCredential(for: driveKey)
             guard NetdiskSessionValidator.isUsable(driveKey: driveKey, credential: credential) else {
-                throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录\(driveInfo.tvName)（\(driveInfo.providerName)）")
+                throw MarcoError.netdiskAuthRequired(
+                    driveKey: driveKey,
+                    message: "请先在「设置 -> 4K 网盘账号」登录\(driveInfo.tvName)（\(driveInfo.providerName)）"
+                )
             }
             guard let directUrl = URL(string: CmsParser.normalizeUrl(trimmed)),
                   let policy = Self.buildPolicy(driveKey: driveKey, credential: credential, extraHeaders: extraHeaders)
@@ -367,11 +430,51 @@ public final class NetdiskShareResolver: @unchecked Sendable {
                 throw MarcoError.invalidFormat("无效的网盘直链地址")
             }
             let inferredBadge = Self.inferResolutionBadge(from: trimmed, fallbackQuality: qualityPreference)
-            resolvedTarget = (directUrl, policy, inferredBadge)
+            resolvedTarget = (directUrl, policy, inferredBadge, "", [], [], "")
         }
 
-        let isHls = resolvedTarget.streamUrl.path.lowercased().hasSuffix(".m3u8")
-            || resolvedTarget.streamUrl.absoluteString.lowercased().contains(".m3u8")
+        let effectiveFileName: String = {
+            let clean = originalFileName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty { return clean }
+            if let comps = URLComponents(string: trimmed),
+               let nameParam = comps.queryItems?.first(where: {
+                   ["name", "filename", "file", "fname"].contains($0.name.lowercased())
+               })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !nameParam.isEmpty
+            {
+                return nameParam
+            }
+            return ""
+        }()
+
+        let effectiveContainerHint: String = {
+            let up = resolvedTarget.upstreamContainerHint.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !up.isEmpty { return up }
+            return containerHint.trimmingCharacters(in: .whitespacesAndNewlines)
+        }()
+
+        let inferredMedia = NetdiskRangeProxyServer.inferMediaContentTypeAndExtension(
+            contentTypeHint: effectiveContainerHint.isEmpty ? nil : effectiveContainerHint,
+            upstreamContentType: nil,
+            contentDisposition: nil,
+            url: resolvedTarget.streamUrl,
+            originalFileName: effectiveFileName.isEmpty ? nil : effectiveFileName
+        )
+        let inferredMime = inferredMedia.mimeType
+        let inferredContainer = inferredMedia.fileExtension
+            ?? effectiveContainerHint.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n")).lowercased()
+
+        let lowerPath = resolvedTarget.streamUrl.path.lowercased()
+        let lowerAbs = resolvedTarget.streamUrl.absoluteString.lowercased()
+        let lowerQuery = (resolvedTarget.streamUrl.query ?? "").lowercased()
+        let isHls = lowerPath.hasSuffix(".m3u8")
+            || lowerAbs.contains(".m3u8")
+            || lowerPath.contains("/m3u8")
+            || lowerQuery.contains("type=m3u8")
+            || lowerQuery.contains("format=m3u8")
+            || lowerQuery.contains("type=hls")
+            || lowerQuery.contains("format=hls")
+            || inferredContainer == "m3u8"
 
         if isHls, let headerProxy = headerProxy {
             let outbound = resolvedTarget.policy.headers(for: resolvedTarget.streamUrl)
@@ -386,14 +489,20 @@ public final class NetdiskShareResolver: @unchecked Sendable {
                 isProxied: true,
                 kernelLabel: "HLS 代理硬解",
                 resolutionBadge: resolvedTarget.badge.isEmpty ? "HLS" : resolvedTarget.badge,
-                headerProxySessionId: sessionId
+                headerProxySessionId: sessionId,
+                subtitleUrls: resolvedTarget.subtitleUrls,
+                externalSubtitles: resolvedTarget.externalSubtitles,
+                containerHint: "m3u8",
+                audioCodecHint: resolvedTarget.audioCodecHint
             )
         }
 
         if playerKernel != "avkit", let rangeProxy = rangeProxy {
             let (resourceId, proxyUrl) = try await rangeProxy.registerStream(
                 url: resolvedTarget.streamUrl,
-                policy: resolvedTarget.policy
+                policy: resolvedTarget.policy,
+                contentTypeHint: inferredMime,
+                originalFileName: effectiveFileName.isEmpty ? nil : effectiveFileName
             )
             return ResolvedPlayback(
                 originalUrl: resolvedTarget.streamUrl.absoluteString,
@@ -402,7 +511,11 @@ public final class NetdiskShareResolver: @unchecked Sendable {
                 isProxied: true,
                 kernelLabel: "\(rangeProxy.workers) 线程分片代理",
                 resolutionBadge: resolvedTarget.badge,
-                rangeProxyResourceId: resourceId
+                rangeProxyResourceId: resourceId,
+                subtitleUrls: resolvedTarget.subtitleUrls,
+                externalSubtitles: resolvedTarget.externalSubtitles,
+                containerHint: inferredContainer,
+                audioCodecHint: resolvedTarget.audioCodecHint
             )
         }
 
@@ -419,7 +532,11 @@ public final class NetdiskShareResolver: @unchecked Sendable {
                 isProxied: true,
                 kernelLabel: "AVPlayer 硬解",
                 resolutionBadge: resolvedTarget.badge,
-                headerProxySessionId: sessionId
+                headerProxySessionId: sessionId,
+                subtitleUrls: resolvedTarget.subtitleUrls,
+                externalSubtitles: resolvedTarget.externalSubtitles,
+                containerHint: inferredContainer,
+                audioCodecHint: resolvedTarget.audioCodecHint
             )
         }
 
@@ -429,7 +546,11 @@ public final class NetdiskShareResolver: @unchecked Sendable {
             headers: fallbackHeaders,
             isProxied: false,
             kernelLabel: "AVPlayer 硬解",
-            resolutionBadge: resolvedTarget.badge
+            resolutionBadge: resolvedTarget.badge,
+            subtitleUrls: resolvedTarget.subtitleUrls,
+            externalSubtitles: resolvedTarget.externalSubtitles,
+            containerHint: inferredContainer,
+            audioCodecHint: resolvedTarget.audioCodecHint
         )
     }
 

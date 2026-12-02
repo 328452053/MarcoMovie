@@ -50,7 +50,7 @@ public struct TransparentLogoValidationResult: Equatable, Sendable {
 public enum TransparentLogoValidator {
     private static let minDimension = 16
     private static let maxDimension = 4096
-    private static let validationMaxPixelSize = 680
+    public static let validationMaxPixelSize = 1280
     private static let cornerBlockSize = 8
     private static let cornerAlphaThreshold: UInt8 = 10
     private static let transparentAlphaThreshold: UInt8 = 16
@@ -271,7 +271,7 @@ public enum TransparentLogoValidator {
         #endif
     }
 
-    /// Single-decode fast path: decodes `imageData` once (downsampling oversized >680px assets via
+    /// Single-decode fast path: decodes `imageData` once (downsampling oversized >1280px assets via
     /// ImageIO thumbnail creation), validates transparency/bounds, tightly crops with 2px padding,
     /// and encodes the resulting PNG.
     internal static func validateTrimAndEncodePngWithSize(
@@ -294,7 +294,7 @@ public enum TransparentLogoValidator {
 
     #if canImport(CoreGraphics) && canImport(ImageIO)
     /// Decodes image data for validation/trimming, using ImageIO hardware-accelerated thumbnail
-    /// downsampling whenever `max(pixelWidth, pixelHeight) > 680` to avoid decoding huge 4K PNGs.
+    /// downsampling whenever `max(pixelWidth, pixelHeight) > 1280` to preserve Retina ClearLogo sharpness while avoiding huge 4K PNGs.
     private static func decodeImageForValidation(from imageData: Data) -> CGImage? {
         guard !imageData.isEmpty,
               let source = CGImageSourceCreateWithData(imageData as CFData, nil)
@@ -1343,14 +1343,20 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     public static let defaultCacheDirectoryName = "MarcoClearLogos"
     private static let legacyCacheDirectoryName = "MarcoTitleLogos"
 
+    public static let zhWikipediaHost = "zh.wikipedia.org"
+    public static let enWikipediaHost = "en.wikipedia.org"
+    public static let wikimediaCommonsHost = "commons.wikimedia.org"
+
     private static let maxDownloadBytes = 3 * 1024 * 1024
     private static let maxMemoryEntries = 64
     private static let maxMemoryCostBytes = 16 * 1024 * 1024
     private static let maxBingCandidatesToProbe = 6
     private static let maxBilibiliCandidatesToProbe = 4
+    private static let maxWikimediaCandidatesToProbe = 6
     private static let candidateDownloadTimeoutSeconds: TimeInterval = 1.8
     private static let missCacheTtlSeconds: TimeInterval = 120
     private static let bilibiliBuvidCookie = "buvid3=MARCOMOVIE-IOS-CLIENT-BUVID3-INFOC;"
+    private static let wikimediaUserAgent = "MarcoMovie/1.0 (iOS Media Client)"
 
     private static let desktopUserAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -1569,8 +1575,30 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         cache.totalCostLimit = StylizedTitleLogoService.maxMemoryCostBytes
         return cache
     }()
+    private final class OriginalTitleBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: String?
+
+        func recordIfEmpty(_ candidate: String?) {
+            let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !trimmed.isEmpty else { return }
+            lock.lock()
+            if stored == nil {
+                stored = trimmed
+            }
+            lock.unlock()
+        }
+
+        var value: String? {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+    }
+
     private var missCache: [String: Date] = [:]
     private var inFlightResolutions: [String: CoalescedLogoEntry] = [:]
+    private var hasWarmedBingCookie: Bool = false
     private var diskFilenameIndex: Set<String>?
     private var diskIndexGeneration: UInt64 = 0
     private let diskCacheDirectory: URL?
@@ -1669,6 +1697,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         Self.rotateSharedNetworkSessions()
         lock.lock()
         missCache.removeAll()
+        hasWarmedBingCookie = false
         lock.unlock()
     }
 
@@ -1696,6 +1725,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             guard let self = self else { return }
             self.lock.lock()
             self.missCache.removeAll()
+            self.hasWarmedBingCookie = false
             self.lock.unlock()
         }
 
@@ -1809,6 +1839,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         var seenIds = Set<ObjectIdentifier>()
         lock.lock()
         missCache.removeAll()
+        hasWarmedBingCookie = false
         diskIndexGeneration &+= 1
         diskFilenameIndex = Set<String>()
         for entry in inFlightResolutions.values {
@@ -2102,17 +2133,34 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             tag: video.tag
         )
 
-        // Stage A (Authoritative Sources Concurrently — NO Bing/web scraper racing or cancelling TMDB!)
-        // - Tier 2A: TMDB `/images` `logos[]` (user key, keyless mirror, or built-in read-only web channel)
+        let fallbackOriginalTitle: String? = {
+            let overrideTitle = override?.matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !overrideTitle.isEmpty else { return nil }
+            let cleanedVideoTitle = EpisodeScraperService.cleanSeriesTitle(video.title)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanedVideoTitle.isEmpty,
+                  cleanedVideoTitle.lowercased() != cleanedTitle.lowercased()
+            else {
+                return nil
+            }
+            return cleanedVideoTitle
+        }()
+        let originalTitleBox = OriginalTitleBox()
+
+        // Stage A (Authoritative Sources — NO Bing/web scraper racing or cancelling TMDB!)
+        // - Tier 2A: TMDB `/images` `logos[]` (w1280 with w500 fallback, user key / keyless mirror / read-only web)
         // - Tier 2B: Bilibili PGC official explicit logo fields ONLY
+        // - Tier 2C: Wikimedia / Wikipedia transparent logo channel (zero-VPN authoritative rescue when 2A & 2B miss)
         if let stageAResolved = await resolveStageAAuthoritative(
             cleanedTitle: cleanedTitle,
+            fallbackOriginalTitle: fallbackOriginalTitle,
             year: effectiveYear,
             videoArea: video.area,
             videoTag: video.tag,
             expectsChineseScript: baseExpectsChinese,
             tmdbApiKey: trimmedTmdbKey,
             shouldQueryTmdb: shouldQueryTmdb,
+            originalTitleBox: originalTitleBox,
             apiSession: apiSession
         ) {
             await storeCacheAsync(stageAResolved, keys: keys, isPrivate: false)
@@ -2125,9 +2173,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         // Stage B (Controlled Fallback — ONLY executed when Stage A completes with `nil`!)
         // 100% of Stage B candidates MUST pass `LogoTitleContentVerifier.verify(...)` OCR title verification.
         let bingSession = session ?? Self.sharedBingSession
+        let effectiveOriginalTitle = originalTitleBox.value ?? fallbackOriginalTitle
         if let stageBResolved = await resolveStageBControlledFallback(
             cleanedTitle: cleanedTitle,
             year: effectiveYear,
+            originalTitle: effectiveOriginalTitle,
             expectsChineseScript: baseExpectsChinese,
             bingSession: bingSession
         ) {
@@ -2141,18 +2191,21 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     }
 
     /// Stage A: Runs authoritative official sources (TMDB Tier 2A + Bilibili PGC Official Explicit Logo Tier 2B)
-    /// concurrently without any web image scraper racing or cancelling them.
+    /// concurrently without any web image scraper racing or cancelling them, followed by Stage A Tier 2C
+    /// Wikimedia / Wikipedia zero-VPN transparent logo rescue when both TMDB & Bilibili miss.
     private func resolveStageAAuthoritative(
         cleanedTitle: String,
+        fallbackOriginalTitle: String?,
         year: String,
         videoArea: String,
         videoTag: String,
         expectsChineseScript: Bool,
         tmdbApiKey: String,
         shouldQueryTmdb: Bool,
+        originalTitleBox: OriginalTitleBox,
         apiSession: URLSession
     ) async -> StylizedTitleLogoResult? {
-        await withTaskGroup(of: StylizedTitleLogoResult?.self) { group in
+        let primaryAuthoritative: StylizedTitleLogoResult? = await withTaskGroup(of: StylizedTitleLogoResult?.self) { group in
             if shouldQueryTmdb {
                 group.addTask { [self] in
                     await self.resolveFromTmdb(
@@ -2161,6 +2214,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         videoArea: videoArea,
                         videoTag: videoTag,
                         apiKey: tmdbApiKey,
+                        originalTitleBox: originalTitleBox,
                         session: apiSession
                     )
                 }
@@ -2183,6 +2237,21 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             }
             return nil
         }
+
+        if let resolved = primaryAuthoritative {
+            return resolved
+        }
+        guard !Task.isCancelled else { return nil }
+
+        // Stage A Tier 2C: Wikimedia / Wikipedia transparent logo channel (strict transparency + OCR verified)
+        let effectiveOriginalTitle = originalTitleBox.value ?? fallbackOriginalTitle
+        return await resolveFromWikimediaLogo(
+            title: cleanedTitle,
+            originalTitle: effectiveOriginalTitle,
+            year: year,
+            expectsChineseScript: expectsChineseScript,
+            session: apiSession
+        )
     }
 
     /// Stage B: Controlled fallback executed ONLY after Stage A returns `nil`.
@@ -2190,13 +2259,14 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     private func resolveStageBControlledFallback(
         cleanedTitle: String,
         year: String,
+        originalTitle: String?,
         expectsChineseScript: Bool,
         bingSession: URLSession
     ) async -> StylizedTitleLogoResult? {
         await resolveFromBing(
             cleanedTitle: cleanedTitle,
             year: year,
-            originalTitle: nil,
+            originalTitle: originalTitle,
             expectsChineseScript: expectsChineseScript,
             session: bingSession
         )
@@ -2305,7 +2375,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     }
 
     /// Rewrites a trailing `.svg` TMDB logo `file_path` (case-insensitive) to `.png` so TMDB's image
-    /// CDN rasterizes vector logos into crisp transparent PNGs at `/t/p/w500/<path>`.
+    /// CDN rasterizes vector logos into crisp transparent PNGs at `/t/p/w1280/<path>` (with `w500` fallback).
     public static func rewriteTmdbLogoPathForCdn(_ filePath: String) -> String {
         let trimmed = filePath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
@@ -2317,7 +2387,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     }
 
     /// Extracts prioritized transparent logo candidate URLs from Bing `images/async` HTML,
-    /// combining upgraded Bing domestic edge CDN thumbnails (`turl`, `w=800`) and original URLs (`murl`)
+    /// combining upgraded Bing domestic edge CDN thumbnails (`turl`, `w=1200`) and original URLs (`murl`)
     /// with domestic-host prioritization and interleaved racing order.
     public static func parseBingTransparentLogoCandidates(
         html: String,
@@ -2537,7 +2607,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
         // Omit `c=7` (smart crop) which strips PNG alpha transparency on Bing edge thumbnails.
         preserved.append(contentsOf: [
-            URLQueryItem(name: "w", value: "800"),
+            URLQueryItem(name: "w", value: "1200"),
             URLQueryItem(name: "rs", value: "1"),
             URLQueryItem(name: "r", value: "0"),
             URLQueryItem(name: "o", value: "5"),
@@ -2771,10 +2841,314 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         parseBilibiliSearchLogoBatch(data: data, targetTitle: targetTitle, year: year).urls
     }
 
+    // MARK: - Wikimedia / Wikipedia Zero-VPN Logo Parsers & Bing Fallback Query Builder
+
+    private static let wikimediaLogoNameCues: [String] = [
+        "logo", "wordmark", "title", "logotype", "clearlogo", "标志", "片名", "剧名",
+    ]
+
+    private static let wikimediaRejectedFileTokens: [String] = [
+        "commons-logo", "commons_logo", "wikimedia", "wikipedia", "wikiquote",
+        "wiktionary", "wikibooks", "wikinews", "wikisource", "wikiversity",
+        "wikivoyage", "wikidata", "mediawiki", "wiki", "ambox", "flag_of",
+        "flag of", "padlock", "question_book", "question book", "edit-clear",
+        "edit_clear", "star_full", "star full", "disambig", "portal",
+        "imbox", "cmbox", "ombox", "tmbox", "fmbox", "nuvola", "crystal_clear",
+        "crystal clear", "gnome-", "tango-", "symbol_", "pd-icon", "cc-by",
+        "cc_by", "copyright", "stub", "red_pog", "blue_pog",
+        "netflix_logo", "netflix logo", "hbo_logo", "hbo logo",
+        "disney+_logo", "bilibili_logo", "imdb_logo", "douban_logo",
+    ]
+
+    /// Returns `true` when a MediaWiki `File:` title represents a candidate transparent PNG/SVG title logo
+    /// while strictly rejecting system/wiki/maintenance icons (`commons-logo`, `wiki`, `ambox`, `flag_of`,
+    /// `padlock`, `question_book`, `edit-clear`, `star_full`, `disambig`, `portal`, etc.).
+    public static func isEligibleWikimediaLogoFileTitle(_ rawFileTitle: String) -> Bool {
+        let trimmed = rawFileTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        var bareName = trimmed
+        for prefix in ["File:", "file:", "Image:", "image:", "文件:", "檔案:"] {
+            if bareName.hasPrefix(prefix) {
+                bareName = String(bareName.dropFirst(prefix.count))
+                break
+            }
+        }
+        let lower = bareName.lowercased()
+        guard lower.hasSuffix(".png") || lower.hasSuffix(".svg") else {
+            return false
+        }
+        let normalizedSpaces = lower
+            .replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: "-", with: " ")
+
+        for blocked in wikimediaRejectedFileTokens {
+            if lower.contains(blocked) || normalizedSpaces.contains(blocked) {
+                return false
+            }
+        }
+
+        return wikimediaLogoNameCues.contains { cue in
+            lower.contains(cue) || normalizedSpaces.contains(cue)
+        }
+    }
+
+    /// Parses MediaWiki `action=query&prop=images&titles=...&redirects=1&format=json` payloads and returns
+    /// eligible `File:` titles for transparent title logos.
+    public static func parseWikimediaPageImagesFileTitles(data: Data) -> [String] {
+        guard !data.isEmpty,
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let query = root["query"] as? [String: Any]
+        else {
+            return []
+        }
+
+        var pages: [[String: Any]] = []
+        if let pagesDict = query["pages"] as? [String: Any] {
+            for value in pagesDict.values {
+                if let page = value as? [String: Any] {
+                    pages.append(page)
+                }
+            }
+        } else if let pagesArray = query["pages"] as? [[String: Any]] {
+            pages = pagesArray
+        }
+
+        var out: [String] = []
+        var seen = Set<String>()
+        for page in pages {
+            guard let images = page["images"] as? [[String: Any]] else { continue }
+            for entry in images {
+                guard let title = entry["title"] as? String else { continue }
+                let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard isEligibleWikimediaLogoFileTitle(trimmed),
+                      seen.insert(trimmed.lowercased()).inserted
+                else {
+                    continue
+                }
+                out.append(trimmed)
+            }
+        }
+        return out
+    }
+
+    /// Parses Wikimedia Commons `action=query&list=search&srnamespace=6&...&format=json` payloads
+    /// and returns eligible `File:` titles for transparent title logos.
+    public static func parseWikimediaCommonsSearchFileTitles(data: Data) -> [String] {
+        guard !data.isEmpty,
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let query = root["query"] as? [String: Any],
+              let results = query["search"] as? [[String: Any]]
+        else {
+            return []
+        }
+
+        var out: [String] = []
+        var seen = Set<String>()
+        for entry in results {
+            guard let title = entry["title"] as? String else { continue }
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard isEligibleWikimediaLogoFileTitle(trimmed),
+                  seen.insert(trimmed.lowercased()).inserted
+            else {
+                continue
+            }
+            out.append(trimmed)
+        }
+        return out
+    }
+
+    /// Ranks candidate Wikimedia `File:` titles by title relevance, format (`.svg`/`.png`), and script cues.
+    public static func rankWikimediaCandidateFileTitles(
+        _ titles: [String],
+        targetTitle: String,
+        originalTitle: String? = nil,
+        expectsChineseScript: Bool = false
+    ) -> [String] {
+        let normTarget = CuratedDiscoveryService.normalizeMatchKey(targetTitle)
+        let normOrig = CuratedDiscoveryService.normalizeMatchKey(originalTitle ?? "")
+
+        var scored: [(title: String, score: Int, index: Int)] = []
+        var seen = Set<String>()
+
+        for (idx, raw) in titles.enumerated() {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard isEligibleWikimediaLogoFileTitle(trimmed),
+                  seen.insert(trimmed.lowercased()).inserted
+            else {
+                continue
+            }
+            let lower = trimmed.lowercased()
+            let normFile = CuratedDiscoveryService.normalizeMatchKey(trimmed)
+            var score = 0
+
+            if !normTarget.isEmpty && normFile.contains(normTarget) {
+                score += 12
+            } else if !normOrig.isEmpty && normFile.contains(normOrig) {
+                score += 10
+            }
+            if lower.contains("wordmark") || lower.contains("clearlogo") {
+                score += 4
+            } else if lower.contains("logo") {
+                score += 2
+            }
+            if lower.hasSuffix(".svg") {
+                score += 2
+            } else if lower.hasSuffix(".png") {
+                score += 1
+            }
+            if expectsChineseScript {
+                let hasHan = trimmed.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+                if hasHan
+                    || lower.contains("zh")
+                    || lower.contains("_cn")
+                    || lower.contains("-cn")
+                    || lower.contains("chinese")
+                    || lower.contains("hans")
+                    || lower.contains("hant")
+                {
+                    score += 5
+                }
+            }
+            scored.append((trimmed, score, idx))
+        }
+
+        return scored
+            .sorted { lhs, rhs in
+                if lhs.score != rhs.score { return lhs.score > rhs.score }
+                return lhs.index < rhs.index
+            }
+            .map(\.title)
+    }
+
+    /// Parses MediaWiki `action=query&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=1280&format=json`
+    /// payloads, preferring server-rasterized 1280px transparent PNG `thumburl` for `.svg` files
+    /// and direct `url` for `.png` files.
+    public static func parseWikimediaImageInfoUrls(data: Data) -> [String] {
+        guard !data.isEmpty,
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let query = root["query"] as? [String: Any]
+        else {
+            return []
+        }
+
+        var pages: [[String: Any]] = []
+        if let pagesDict = query["pages"] as? [String: Any] {
+            for key in pagesDict.keys.sorted() {
+                if let page = pagesDict[key] as? [String: Any] {
+                    pages.append(page)
+                }
+            }
+        } else if let pagesArray = query["pages"] as? [[String: Any]] {
+            pages = pagesArray
+        }
+
+        var out: [String] = []
+        var seen = Set<String>()
+
+        func normalizeUrl(_ raw: String?) -> String? {
+            guard let raw = raw else { return nil }
+            var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            if trimmed.hasPrefix("//") {
+                trimmed = "https:\(trimmed)"
+            }
+            let lower = trimmed.lowercased()
+            guard lower.hasPrefix("https://") || lower.hasPrefix("http://") else {
+                return nil
+            }
+            return trimmed
+        }
+
+        for page in pages {
+            guard let infos = page["imageinfo"] as? [[String: Any]],
+                  let info = infos.first
+            else {
+                continue
+            }
+
+            let width = (info["width"] as? NSNumber)?.intValue ?? 0
+            let height = (info["height"] as? NSNumber)?.intValue ?? 0
+            if width > 0 && height > 0 {
+                if width < 100 || height < 24 { continue }
+                if Double(height) > Double(width) * 1.15 { continue }
+            }
+
+            let mime = ((info["mime"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let directUrl = normalizeUrl(info["url"] as? String)
+            let thumbUrl = normalizeUrl(info["thumburl"] as? String)
+            let directLower = (directUrl ?? "").lowercased()
+
+            let isSvg = mime.contains("svg") || directLower.hasSuffix(".svg")
+            let isPng = (mime == "image/png") || directLower.hasSuffix(".png")
+
+            let chosen: String?
+            if isSvg {
+                // Only use Wikimedia's server-rasterized 1280px transparent PNG thumburl for SVG sources
+                chosen = thumbUrl
+            } else if isPng {
+                chosen = directUrl ?? thumbUrl
+            } else {
+                chosen = nil
+            }
+
+            if let chosen = chosen, seen.insert(chosen).inserted {
+                out.append(chosen)
+            }
+        }
+        return out
+    }
+
+    /// Builds ordered Bing transparent logo fallback query variants for Stage B retrieval.
+    public static func buildBingFallbackQueries(
+        cleanedTitle: String,
+        year: String = "",
+        originalTitle: String? = nil
+    ) -> [String] {
+        let trimmedTitle = cleanedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty else { return [] }
+
+        let trimmedYear = extractFourDigitYear(year)
+        var queries: [String] = []
+        if !trimmedYear.isEmpty {
+            queries.append("\"\(trimmedTitle)\" \(trimmedYear) 透明 png logo -教育 -培训 -公司")
+        } else {
+            queries.append("\"\(trimmedTitle)\" 透明 png logo -教育 -培训 -公司")
+        }
+        queries.append("\"\(trimmedTitle)\" 剧名 logo 透明 png -水印 -素材")
+        queries.append("\"\(trimmedTitle)\" clearlogo transparent png")
+
+        if let rawOrig = originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawOrig.isEmpty
+        {
+            let normTitle = CuratedDiscoveryService.normalizeMatchKey(trimmedTitle)
+            let normOrig = CuratedDiscoveryService.normalizeMatchKey(rawOrig)
+            if normOrig != normTitle {
+                queries.append("\"\(rawOrig)\" clearlogo png")
+            }
+        }
+        return queries
+    }
+
+    private static func makeWikimediaApiUrl(
+        host: String,
+        queryItems: [URLQueryItem]
+    ) -> URL? {
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = host
+        comps.path = "/w/api.php"
+        comps.queryItems = queryItems
+        return comps.url
+    }
+
     // MARK: - Private Stage A / Stage B Channel Fetchers
 
     /// Stage A — Tier 2A: TMDB `/3/{movie|tv}/{id}/images` `logos[]` (with built-in read-only fallback
-    /// and keyless mirror support). Explicit language tags are authoritative (`TransparentLogoValidator` +
+    /// and keyless mirror support). Downloads crisp `w1280` ClearLogos with automatic `w500` fallback
+    /// when `w1280` returns non-2xx. Explicit language tags are authoritative (`TransparentLogoValidator` +
     /// `LogoScriptVerifier`); untagged `iso_639_1 == null` logos 100% MUST pass `LogoTitleContentVerifier`.
     private func resolveFromTmdb(
         cleanedTitle: String,
@@ -2782,6 +3156,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         videoArea: String,
         videoTag: String,
         apiKey: String,
+        originalTitleBox: OriginalTitleBox? = nil,
         session: URLSession
     ) async -> StylizedLogoResolved? {
         if Task.isCancelled { return nil }
@@ -2801,10 +3176,6 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             return nil
         }
 
-        guard coordinator.isImageLikelyReachable() else {
-            return nil
-        }
-
         let tmdbOrigLang = imagesRoot["_marco_original_language"] as? String
         let tmdbOriginCountries = (imagesRoot["_marco_origin_country"] as? [String]) ?? []
         let tmdbOrigTitle: String? = {
@@ -2812,6 +3183,12 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return raw.isEmpty ? nil : raw
         }()
+        originalTitleBox?.recordIfEmpty(tmdbOrigTitle)
+
+        guard coordinator.isImageLikelyReachable() else {
+            return nil
+        }
+
         let expectsZh = Self.expectsChineseScript(
             title: cleanedTitle,
             area: videoArea,
@@ -2843,20 +3220,46 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             if Task.isCancelled { return nil }
             let cdnPath = Self.rewriteTmdbLogoPathForCdn(path)
             guard !cdnPath.isEmpty else { continue }
-            let rawUrl = "https://image.tmdb.org/t/p/w500\(cdnPath)"
-            let effectiveUrl = coordinator.normalizeTmdbImageUrl(rawUrl, preferredSize: .card)
 
-            guard let (data, resp) = await coordinator.fetchImageData(
-                rawUrl: rawUrl,
-                preferredSize: .card,
+            let rawW1280Url = "https://image.tmdb.org/t/p/w1280\(cdnPath)"
+            let effectiveW1280Url = coordinator.normalizeTmdbImageUrl(rawW1280Url, preferredSize: .hero)
+
+            var fetchedData: Data?
+            var effectiveUrl = effectiveW1280Url
+
+            if let (data1280, resp1280) = await coordinator.fetchImageData(
+                rawUrl: rawW1280Url,
+                preferredSize: .hero,
                 session: session
             ),
-                  !Task.isCancelled,
-                  let http = resp as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode),
-                  !data.isEmpty,
-                  data.count <= Self.maxDownloadBytes
-            else {
+               !Task.isCancelled,
+               let http1280 = resp1280 as? HTTPURLResponse,
+               (200...299).contains(http1280.statusCode),
+               !data1280.isEmpty,
+               data1280.count <= Self.maxDownloadBytes
+            {
+                fetchedData = data1280
+                effectiveUrl = effectiveW1280Url
+            } else if !Task.isCancelled, coordinator.isImageLikelyReachable() {
+                let rawW500Url = "https://image.tmdb.org/t/p/w500\(cdnPath)"
+                let effectiveW500Url = coordinator.normalizeTmdbImageUrl(rawW500Url, preferredSize: .card)
+                if let (data500, resp500) = await coordinator.fetchImageData(
+                    rawUrl: rawW500Url,
+                    preferredSize: .card,
+                    session: session
+                ),
+                   !Task.isCancelled,
+                   let http500 = resp500 as? HTTPURLResponse,
+                   (200...299).contains(http500.statusCode),
+                   !data500.isEmpty,
+                   data500.count <= Self.maxDownloadBytes
+                {
+                    fetchedData = data500
+                    effectiveUrl = effectiveW500Url
+                }
+            }
+
+            guard let data = fetchedData, !Task.isCancelled else {
                 if !coordinator.isImageLikelyReachable() {
                     return nil
                 }
@@ -2903,28 +3306,282 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         return nil
     }
 
-    /// Stage B — Controlled Fallback: `cn.bing.com` transparent wide-format PNG retrieval.
-    /// Executed ONLY when Stage A returns `nil`. 100% of candidates MUST pass `strict: true`
-    /// transparency/aspect validation AND `LogoTitleContentVerifier.verify(...)` OCR title matching.
-    private func resolveFromBing(
-        cleanedTitle: String,
-        year: String,
+    /// Stage A — Tier 2C: Wikimedia / Wikipedia zero-VPN transparent Logo channel.
+    /// Queries MediaWiki `prop=images` (`zh.wikipedia.org` / `en.wikipedia.org`) and Commons `list=search`
+    /// (`commons.wikimedia.org`) via `URLComponents`, resolves 1280px PNG/rasterized-SVG URLs via `prop=imageinfo`,
+    /// and strictly validates EVERY candidate with `TransparentLogoValidator(..., strict: true)` +
+    /// `LogoTitleContentVerifier.verify(...)` (plus `LogoScriptVerifier` when `expectsChineseScript == true`).
+    public func resolveFromWikimediaLogo(
+        title: String,
         originalTitle: String? = nil,
+        year: String = "",
         expectsChineseScript: Bool,
         session: URLSession
     ) async -> StylizedLogoResolved? {
         if Task.isCancelled { return nil }
-        let query: String
-        if cleanedTitle.count <= 3 && !year.isEmpty {
-            query = "\"\(cleanedTitle)\" \(year) 透明 png logo -教育 -培训 -公司"
-        } else {
-            query = "\"\(cleanedTitle)\" 透明 png logo -教育 -培训 -公司"
+        let cleanedTitle = EpisodeScraperService.cleanSeriesTitle(title)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTitle = cleanedTitle.isEmpty ? title.trimmingCharacters(in: .whitespacesAndNewlines) : cleanedTitle
+        guard !effectiveTitle.isEmpty else { return nil }
+
+        let cleanedOriginal: String? = {
+            guard let raw = originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty
+            else {
+                return nil
+            }
+            let c = EpisodeScraperService.cleanSeriesTitle(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            return c.isEmpty ? raw : c
+        }()
+
+        // 1. Discover candidate File: names concurrently across Wikipedia page images & Wikimedia Commons search
+        var discoveryRequests: [(host: String, isCommonsSearch: Bool, url: URL)] = []
+
+        if let zhUrl = Self.makeWikimediaApiUrl(
+            host: Self.zhWikipediaHost,
+            queryItems: [
+                URLQueryItem(name: "action", value: "query"),
+                URLQueryItem(name: "prop", value: "images"),
+                URLQueryItem(name: "imlimit", value: "30"),
+                URLQueryItem(name: "titles", value: effectiveTitle),
+                URLQueryItem(name: "redirects", value: "1"),
+                URLQueryItem(name: "format", value: "json"),
+            ]
+        ) {
+            discoveryRequests.append((Self.zhWikipediaHost, false, zhUrl))
         }
+
+        let enQueryTitle: String? = {
+            if let orig = cleanedOriginal, orig.lowercased() != effectiveTitle.lowercased() {
+                return orig
+            }
+            return expectsChineseScript ? nil : effectiveTitle
+        }()
+        if let enTitle = enQueryTitle,
+           let enUrl = Self.makeWikimediaApiUrl(
+               host: Self.enWikipediaHost,
+               queryItems: [
+                   URLQueryItem(name: "action", value: "query"),
+                   URLQueryItem(name: "prop", value: "images"),
+                   URLQueryItem(name: "imlimit", value: "30"),
+                   URLQueryItem(name: "titles", value: enTitle),
+                   URLQueryItem(name: "redirects", value: "1"),
+                   URLQueryItem(name: "format", value: "json"),
+               ]
+           )
+        {
+            discoveryRequests.append((Self.enWikipediaHost, false, enUrl))
+        }
+
+        if let commonsUrl = Self.makeWikimediaApiUrl(
+            host: Self.wikimediaCommonsHost,
+            queryItems: [
+                URLQueryItem(name: "action", value: "query"),
+                URLQueryItem(name: "list", value: "search"),
+                URLQueryItem(name: "srnamespace", value: "6"),
+                URLQueryItem(name: "srlimit", value: "12"),
+                URLQueryItem(name: "srsearch", value: "\"\(effectiveTitle)\" logo"),
+                URLQueryItem(name: "format", value: "json"),
+            ]
+        ) {
+            discoveryRequests.append((Self.wikimediaCommonsHost, true, commonsUrl))
+        }
+
+        if let orig = cleanedOriginal,
+           !expectsChineseScript,
+           orig.lowercased() != effectiveTitle.lowercased(),
+           let commonsOrigUrl = Self.makeWikimediaApiUrl(
+               host: Self.wikimediaCommonsHost,
+               queryItems: [
+                   URLQueryItem(name: "action", value: "query"),
+                   URLQueryItem(name: "list", value: "search"),
+                   URLQueryItem(name: "srnamespace", value: "6"),
+                   URLQueryItem(name: "srlimit", value: "12"),
+                   URLQueryItem(name: "srsearch", value: "\"\(orig)\" logo"),
+                   URLQueryItem(name: "format", value: "json"),
+               ]
+           )
+        {
+            discoveryRequests.append((Self.wikimediaCommonsHost, true, commonsOrigUrl))
+        }
+
+        let discoveredByHost: [String: [String]] = await withTaskGroup(of: (String, [String]).self) { group in
+            for spec in discoveryRequests {
+                group.addTask {
+                    guard !Task.isCancelled else { return (spec.host, []) }
+                    var req = URLRequest(
+                        url: spec.url,
+                        cachePolicy: .reloadIgnoringLocalCacheData,
+                        timeoutInterval: 2.8
+                    )
+                    req.httpMethod = "GET"
+                    req.setValue(Self.wikimediaUserAgent, forHTTPHeaderField: "User-Agent")
+                    req.setValue("application/json", forHTTPHeaderField: "Accept")
+
+                    guard let (data, resp) = try? await session.marcoData(for: req),
+                          !Task.isCancelled,
+                          let http = resp as? HTTPURLResponse,
+                          (200...299).contains(http.statusCode),
+                          !data.isEmpty
+                    else {
+                        return (spec.host, [])
+                    }
+                    let titles = spec.isCommonsSearch
+                        ? Self.parseWikimediaCommonsSearchFileTitles(data: data)
+                        : Self.parseWikimediaPageImagesFileTitles(data: data)
+                    return (spec.host, titles)
+                }
+            }
+            var merged: [String: [String]] = [:]
+            for await (host, titles) in group where !titles.isEmpty {
+                merged[host, default: []].append(contentsOf: titles)
+            }
+            return merged
+        }
+
+        guard !Task.isCancelled, !discoveredByHost.isEmpty else { return nil }
+
+        // 2. Resolve imageinfo (iiurlwidth=1280) per host for top ranked candidate File: names
+        var hostOrder: [String] = []
+        for preferredHost in [Self.zhWikipediaHost, Self.wikimediaCommonsHost, Self.enWikipediaHost] {
+            if discoveredByHost[preferredHost] != nil {
+                hostOrder.append(preferredHost)
+            }
+        }
+
+        var imageInfoRequests: [(host: String, url: URL)] = []
+        var globalSeenFileTitles = Set<String>()
+        for host in hostOrder {
+            let ranked = Self.rankWikimediaCandidateFileTitles(
+                discoveredByHost[host] ?? [],
+                targetTitle: effectiveTitle,
+                originalTitle: cleanedOriginal,
+                expectsChineseScript: expectsChineseScript
+            ).filter { globalSeenFileTitles.insert($0.lowercased()).inserted }
+
+            let batch = Array(ranked.prefix(Self.maxWikimediaCandidatesToProbe))
+            guard !batch.isEmpty,
+                  let infoUrl = Self.makeWikimediaApiUrl(
+                      host: host,
+                      queryItems: [
+                          URLQueryItem(name: "action", value: "query"),
+                          URLQueryItem(name: "titles", value: batch.joined(separator: "|")),
+                          URLQueryItem(name: "prop", value: "imageinfo"),
+                          URLQueryItem(name: "iiprop", value: "url|mime|size"),
+                          URLQueryItem(name: "iiurlwidth", value: "1280"),
+                          URLQueryItem(name: "format", value: "json"),
+                      ]
+                  )
+            else {
+                continue
+            }
+            imageInfoRequests.append((host, infoUrl))
+        }
+
+        guard !imageInfoRequests.isEmpty else { return nil }
+
+        let resolvedUrls: [String] = await withTaskGroup(of: (Int, [String]).self) { group in
+            for (idx, spec) in imageInfoRequests.enumerated() {
+                group.addTask {
+                    guard !Task.isCancelled else { return (idx, []) }
+                    var req = URLRequest(
+                        url: spec.url,
+                        cachePolicy: .reloadIgnoringLocalCacheData,
+                        timeoutInterval: 2.8
+                    )
+                    req.httpMethod = "GET"
+                    req.setValue(Self.wikimediaUserAgent, forHTTPHeaderField: "User-Agent")
+                    req.setValue("application/json", forHTTPHeaderField: "Accept")
+
+                    guard let (data, resp) = try? await session.marcoData(for: req),
+                          !Task.isCancelled,
+                          let http = resp as? HTTPURLResponse,
+                          (200...299).contains(http.statusCode),
+                          !data.isEmpty
+                    else {
+                        return (idx, [])
+                    }
+                    return (idx, Self.parseWikimediaImageInfoUrls(data: data))
+                }
+            }
+            var orderedBuckets: [(Int, [String])] = []
+            for await item in group {
+                orderedBuckets.append(item)
+            }
+            orderedBuckets.sort { $0.0 < $1.0 }
+            var unique: [String] = []
+            var seenUrls = Set<String>()
+            for (_, urls) in orderedBuckets {
+                for u in urls where seenUrls.insert(u).inserted {
+                    unique.append(u)
+                }
+            }
+            return unique
+        }
+
+        guard !Task.isCancelled else { return nil }
+        let topCandidates = Array(resolvedUrls.prefix(Self.maxWikimediaCandidatesToProbe))
+        guard !topCandidates.isEmpty else { return nil }
+
+        // 3. Strictly validate every candidate through TransparentLogoValidator(strict: true)
+        //    + LogoScriptVerifier (if expectsChineseScript) + LogoTitleContentVerifier
+        return await withTaskGroup(of: StylizedTitleLogoResult?.self) { group in
+            for candidateUrl in topCandidates {
+                group.addTask { [self] in
+                    await self.fetchAndValidateCandidate(
+                        rawUrl: candidateUrl,
+                        headers: ["User-Agent": Self.wikimediaUserAgent],
+                        tier: 2,
+                        strict: true,
+                        expectsChineseScript: expectsChineseScript,
+                        requireTitleContentMatch: true,
+                        targetTitle: effectiveTitle,
+                        originalTitle: cleanedOriginal,
+                        session: session
+                    )
+                }
+            }
+            while let outcome = await group.next() {
+                if let resolved = outcome {
+                    group.cancelAll()
+                    return resolved
+                }
+            }
+            return nil
+        }
+    }
+
+    private func warmUpBingCookies(session: URLSession) async {
+        guard !Task.isCancelled, let homeUrl = URL(string: "https://cn.bing.com/") else {
+            return
+        }
+        var warmupReq = URLRequest(
+            url: homeUrl,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: 2.5
+        )
+        warmupReq.httpMethod = "GET"
+        warmupReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        warmupReq.setValue("text/html,application/xhtml+xml,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        warmupReq.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        _ = try? await session.marcoData(for: warmupReq)
+        lock.lock()
+        hasWarmedBingCookie = true
+        lock.unlock()
+    }
+
+    private func fetchBingCandidateUrls(
+        query: String,
+        targetTitle: String,
+        originalTitle: String?,
+        session: URLSession
+    ) async -> (statusOk: Bool, candidates: [String]) {
+        guard !Task.isCancelled else { return (false, []) }
         let encQuery = Self.encodeQueryParam(query)
         guard let url = URL(
             string: "https://cn.bing.com/images/async?q=\(encQuery)&first=1&count=18&qft=+filterui:photo-transparent+filterui:aspect-wide"
         ) else {
-            return nil
+            return (false, [])
         }
 
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3.5)
@@ -2939,39 +3596,104 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
               let http = resp as? HTTPURLResponse,
               (200...299).contains(http.statusCode)
         else {
-            return nil
+            return (false, [])
         }
 
         let html = String(decoding: data, as: UTF8.self)
-        let candidateUrls = Self.parseBingTransparentLogoCandidates(html: html, targetTitle: cleanedTitle)
-        if Task.isCancelled { return nil }
-        let topCandidates = Array(candidateUrls.prefix(Self.maxBingCandidatesToProbe))
-        guard !topCandidates.isEmpty else { return nil }
-
-        return await withTaskGroup(of: StylizedTitleLogoResult?.self) { group in
-            for candidateUrl in topCandidates {
-                group.addTask { [self] in
-                    await self.fetchAndValidateCandidate(
-                        rawUrl: candidateUrl,
-                        headers: ["Referer": "https://cn.bing.com/"],
-                        tier: 3,
-                        strict: true,
-                        expectsChineseScript: expectsChineseScript,
-                        requireTitleContentMatch: true,
-                        targetTitle: cleanedTitle,
-                        originalTitle: originalTitle,
-                        session: session
-                    )
-                }
-            }
-            while let outcome = await group.next() {
-                if let resolved = outcome {
-                    group.cancelAll()
-                    return resolved
-                }
-            }
-            return nil
+        var candidates = Self.parseBingTransparentLogoCandidates(html: html, targetTitle: targetTitle)
+        if candidates.isEmpty,
+           let orig = originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !orig.isEmpty
+        {
+            candidates = Self.parseBingTransparentLogoCandidates(html: html, targetTitle: orig)
         }
+        return (true, candidates)
+    }
+
+    /// Stage B — Controlled Fallback: `cn.bing.com` transparent wide-format PNG retrieval with
+    /// automatic cookie warmup retry and expanded fallback queries.
+    /// Executed ONLY when Stage A returns `nil`. 100% of candidates MUST pass `strict: true`
+    /// transparency/aspect validation AND `LogoTitleContentVerifier.verify(...)` OCR title matching.
+    private func resolveFromBing(
+        cleanedTitle: String,
+        year: String,
+        originalTitle: String? = nil,
+        expectsChineseScript: Bool,
+        session: URLSession
+    ) async -> StylizedLogoResolved? {
+        if Task.isCancelled { return nil }
+        let queries = Self.buildBingFallbackQueries(
+            cleanedTitle: cleanedTitle,
+            year: year,
+            originalTitle: originalTitle
+        )
+        guard !queries.isEmpty else { return nil }
+
+        var probedUrls = Set<String>()
+
+        func probeCandidates(_ rawCandidates: [String]) async -> StylizedLogoResolved? {
+            let fresh = rawCandidates.filter { probedUrls.insert($0).inserted }
+            let topCandidates = Array(fresh.prefix(Self.maxBingCandidatesToProbe))
+            guard !topCandidates.isEmpty, !Task.isCancelled else { return nil }
+
+            return await withTaskGroup(of: StylizedTitleLogoResult?.self) { group in
+                for candidateUrl in topCandidates {
+                    group.addTask { [self] in
+                        await self.fetchAndValidateCandidate(
+                            rawUrl: candidateUrl,
+                            headers: ["Referer": "https://cn.bing.com/"],
+                            tier: 3,
+                            strict: true,
+                            expectsChineseScript: expectsChineseScript,
+                            requireTitleContentMatch: true,
+                            targetTitle: cleanedTitle,
+                            originalTitle: originalTitle,
+                            session: session
+                        )
+                    }
+                }
+                while let outcome = await group.next() {
+                    if let resolved = outcome {
+                        group.cancelAll()
+                        return resolved
+                    }
+                }
+                return nil
+            }
+        }
+
+        for (idx, query) in queries.enumerated() {
+            if Task.isCancelled { return nil }
+            var response = await fetchBingCandidateUrls(
+                query: query,
+                targetTitle: cleanedTitle,
+                originalTitle: originalTitle,
+                session: session
+            )
+            if idx == 0 && (!response.statusOk || response.candidates.isEmpty) {
+                let alreadyWarmed: Bool = {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    return hasWarmedBingCookie
+                }()
+                if !alreadyWarmed && !Task.isCancelled {
+                    await warmUpBingCookies(session: session)
+                    if !Task.isCancelled {
+                        response = await fetchBingCandidateUrls(
+                            query: query,
+                            targetTitle: cleanedTitle,
+                            originalTitle: originalTitle,
+                            session: session
+                        )
+                    }
+                }
+            }
+
+            if let resolved = await probeCandidates(response.candidates) {
+                return resolved
+            }
+        }
+        return nil
     }
 
     /// Stage A — Tier 2B: Bilibili PGC Official Explicit Logo ONLY (`media_bangumi` + `media_ft` +

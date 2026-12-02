@@ -594,6 +594,9 @@ public final class SourceHealthProbeService: @unchecked Sendable {
             case .storageError(let detail), .webdavError(let detail):
                 let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
                 return .unreachable(reason: trimmed.isEmpty ? "请求异常" : trimmed)
+            case .netdiskAuthRequired(_, let detail), .netdiskSessionExpired(_, let detail):
+                let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+                return .unsupported(reason: trimmed.isEmpty ? "需要网盘授权登录" : trimmed)
             case .cancelled:
                 return .unreachable(reason: "已取消")
             }

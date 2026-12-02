@@ -1999,28 +1999,7 @@ public actor PythonSourceHost {
             storage: .shared
         )
         let raw = try await invokeUnlocked(sessionId: sid, method: "play", arguments: [flag, id, vipFlags])
-        let cleaned = ConfigDecoder.stripJsonComments(raw)
-        guard let obj = (try? JSONSerialization.jsonObject(with: Data(cleaned.utf8))) as? [String: Any] else {
-            return JsResolvedPlayStream(url: id)
-        }
-        let url = (obj["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? id
-        let rawParse = (obj["parse"] as? NSNumber)?.intValue
-            ?? (obj["parse"] as? String).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            ?? 0
-        let rawJx = (obj["jx"] as? NSNumber)?.intValue
-            ?? (obj["jx"] as? String).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            ?? 0
-        let parseFlag = rawParse != 0 ? rawParse : (rawJx != 0 ? 1 : 0)
-        var hdrs: [String: String] = [:]
-        if let hMap = (obj["header"] ?? obj["headers"]) as? [String: Any] {
-            for (k, v) in hMap where !(v is NSNull) { hdrs[k] = String(describing: v) }
-        } else if let hStr = (obj["header"] ?? obj["headers"]) as? String,
-                  let hData = hStr.data(using: .utf8),
-                  let hMap = (try? JSONSerialization.jsonObject(with: hData)) as? [String: Any]
-        {
-            for (k, v) in hMap where !(v is NSNull) { hdrs[k] = String(describing: v) }
-        }
-        return JsResolvedPlayStream(url: url, headers: hdrs, parse: parseFlag)
+        return JsSourceHost.parsePlayerContentResponse(raw, fallbackUrl: id)
     }
 
     public func liveContent(site: CmsSite, scriptSource: String, url: String) async throws -> String {

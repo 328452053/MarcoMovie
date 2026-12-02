@@ -440,7 +440,17 @@ public enum SimulatorVerificationHook {
         return AppThemeMode.fromId(args[idx + 1])
     }
 
+    public static var requestedPosture: MarcoSimulatedPostureOverride? {
+        MarcoSimulatedPostureOverride.parse(
+            arguments: ProcessInfo.processInfo.arguments,
+            environment: ProcessInfo.processInfo.environment
+        )
+    }
+
     public static func applyIfNeeded(to coordinator: RootNavigationCoordinator) {
+        if let posture = requestedPosture {
+            MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(posture)
+        }
         guard isVerifyModeEnabled else { return }
 
         AppStateStore.shared.isSimulatorDemoMode = true
@@ -473,6 +483,7 @@ public enum SimulatorVerificationHook {
     public static let isDemoModeEnabled: Bool = false
     public static let requestedScreen: String? = nil
     public static let requestedTheme: AppThemeMode? = nil
+    public static let requestedPosture: MarcoSimulatedPostureOverride? = nil
 
     public static func applyIfNeeded(to coordinator: RootNavigationCoordinator) {}
 }

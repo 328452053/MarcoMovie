@@ -14,6 +14,8 @@ public enum MarcoError: LocalizedError, Equatable, Sendable {
     case scriptExecutionFailed(String)
     case webdavError(String)
     case storageError(String)
+    case netdiskAuthRequired(driveKey: String, message: String)
+    case netdiskSessionExpired(driveKey: String, message: String)
     case cancelled
 
     public var errorDescription: String? {
@@ -34,9 +36,131 @@ public enum MarcoError: LocalizedError, Equatable, Sendable {
             return detail
         case .storageError(let detail):
             return detail
+        case .netdiskAuthRequired(_, let message):
+            return message
+        case .netdiskSessionExpired(_, let message):
+            return message
         case .cancelled:
             return "操作已取消"
         }
+    }
+
+    /// Returns structured netdisk authentication metadata `(driveKey, isExpired, message)`
+    /// for typed netdisk auth errors and falls back to inspecting legacy localized strings.
+    public var netdiskAuthIssue: (driveKey: String, isExpired: Bool, message: String)? {
+        switch self {
+        case .netdiskAuthRequired(let driveKey, let message):
+            let canonical = NetdiskProvider.fromKey(driveKey)?.rawValue
+                ?? driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return (canonical, false, message)
+        case .netdiskSessionExpired(let driveKey, let message):
+            let canonical = NetdiskProvider.fromKey(driveKey)?.rawValue
+                ?? driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return (canonical, true, message)
+        default:
+            guard let desc = errorDescription else { return nil }
+            return Self.inferNetdiskAuthIssue(from: desc)
+        }
+    }
+
+    public static func inferNetdiskAuthIssue(
+        from rawMessage: String
+    ) -> (driveKey: String, isExpired: Bool, message: String)? {
+        let message = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { return nil }
+        let lower = message.lowercased()
+
+        let expiredMarkers = [
+            "授权已过期",
+            "登录已失效",
+            "登录会话已失效",
+            "授权已失效",
+            "会话已失效",
+            "重新扫码",
+            "重新登录",
+            "重新授权",
+            "重新验证账号",
+            "token expired",
+            "session expired",
+            "login expired",
+            "unauthorized",
+            "cookie已过期",
+            "cookie 已过期",
+            "cookie失效",
+            "cookie 失效",
+        ]
+        let requiredMarkers = [
+            "请先登录",
+            "请先在",
+            "需要已登录账号",
+            "未登录",
+            "4k 网盘账号",
+            "4k网盘账号",
+            "扫码登录",
+            "登录网盘",
+            "请登录",
+            "login required",
+            "auth required",
+        ]
+
+        let isExpired = expiredMarkers.contains { lower.contains($0) }
+        let isRequired = requiredMarkers.contains { lower.contains($0) }
+        guard isExpired || isRequired else { return nil }
+
+        let detectedDrive = detectDriveKeyFromAuthMessage(message)
+        guard !detectedDrive.isEmpty else { return nil }
+        return (detectedDrive, isExpired, message)
+    }
+
+    private static func detectDriveKeyFromAuthMessage(_ message: String) -> String {
+        let lower = message.lowercased()
+        if lower.contains("夸克") || lower.contains("夸父") || lower.contains("quark") { return "quark" }
+        if lower.contains("优汐")
+            || lower.contains("uc网盘")
+            || lower.contains("uc 网盘")
+            || lower.contains("uc视频")
+            || lower.contains("uc 视频")
+            || lower.contains("uc账号")
+            || lower.contains("uc 账号")
+            || lower.contains("uc 登录")
+            || lower.contains("uc登录")
+        {
+            return "uc"
+        }
+        if lower.contains("阿里") || lower.contains("阿狸") || lower.contains("alipan") || lower.contains("aliyundrive") {
+            return "ali"
+        }
+        if lower.contains("百度") || lower.contains("嘟嘟") || lower.contains("baidu") { return "baidu" }
+        if lower.contains("115") { return "115" }
+        if lower.contains("迅雷") || lower.contains("xunlei") { return "xunlei" }
+        if lower.contains("光鸭") || lower.contains("guangya") { return "guangya" }
+        if lower.contains("天翼") || lower.contains("tianyi") || lower.contains("189") { return "tianyi" }
+        if lower.contains("移动") || lower.contains("彩云") || lower.contains("yidong") || lower.contains("139") {
+            return "yidong"
+        }
+        if lower.contains("123云盘")
+            || lower.contains("123 云盘")
+            || lower.contains("123网盘")
+            || lower.contains("我的 123")
+            || lower.contains("我的123")
+            || lower.contains("123pan")
+            || lower.contains("pan123")
+        {
+            return "pan123"
+        }
+        if lower.contains("pikpak") { return "pikpak" }
+        return ""
+    }
+}
+
+public extension Error {
+    /// Returns structured netdisk authentication metadata `(driveKey, isExpired, message)`
+    /// for either typed `MarcoError` netdisk auth cases or legacy localized auth messages.
+    var marcoNetdiskAuthIssue: (driveKey: String, isExpired: Bool, message: String)? {
+        if let marcoErr = self as? MarcoError {
+            return marcoErr.netdiskAuthIssue
+        }
+        return MarcoError.inferNetdiskAuthIssue(from: localizedDescription)
     }
 }
 
@@ -1623,7 +1747,16 @@ public struct CmsEpisode: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var isNetdiskUrl: Bool {
-        let lower = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let parsed = URL(string: trimmed),
+           let scheme = parsed.scheme?.lowercased(),
+           (scheme == "http" || scheme == "https"),
+           let host = parsed.host?.lowercased(),
+           (host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]")
+        {
+            return false
+        }
+        let lower = trimmed.lowercased()
         if lower.hasPrefix("mmquark://")
             || lower.hasPrefix("mmwogg://")
             || lower.hasPrefix("mmcloud://")
@@ -4433,16 +4566,16 @@ public enum NetdiskProvider: String, Codable, CaseIterable, Hashable, Identifiab
 
     public var trustedDomains: [String] {
         switch self {
-        case .quark: return ["quark.cn"]
-        case .uc: return ["uc.cn"]
-        case .ali: return ["alipan.com", "aliyundrive.com", "aliyundrive.net", "aliyunpds.com"]
+        case .quark: return ["quark.cn", "quark.com"]
+        case .uc: return ["uc.cn", "ucweb.com"]
+        case .ali: return ["alipan.com", "aliyundrive.com", "aliyundrive.net", "aliyunpds.com", "alicloudccp.com"]
         case .baidu: return ["baidu.com", "baidupcs.com"]
-        case .drive115: return ["115.com", "115cdn.com", "anxia.com"]
-        case .xunlei: return ["xunlei.com", "sandai.net"]
+        case .drive115: return ["115.com", "115cdn.com", "115cdn.net", "anxia.com"]
+        case .xunlei: return ["xunlei.com", "sandai.net", "xunleicdn.com"]
         case .guangya: return ["guangyapan.com"]
         case .tianyi: return ["189.cn", "cloud.189.cn"]
         case .yidong: return ["139.com", "caiyun.139.com", "mcloud.139.com"]
-        case .pan123: return ["123pan.com", "123pan.cn", "123684.com", "123865.com", "123912.com", "123592.com"]
+        case .pan123: return ["123pan.com", "123pan.cn", "123684.com", "123865.com", "123912.com", "123592.com", "cjjd19.com"]
         case .pikpak: return ["mypikpak.com", "mypikpak.net", "pikpakdrive.com"]
         }
     }

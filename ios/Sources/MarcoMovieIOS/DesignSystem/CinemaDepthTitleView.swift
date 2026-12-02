@@ -881,8 +881,9 @@ public final class CinemaDepthTitleView: UIView {
         let displayTitle = resolvedTitle.isEmpty ? video.title : resolvedTitle
 
         // No-self-cancel guard: when normalizedTitle, directLogoUrl & privacy scope are unchanged
-        // (e.g. async year backfill or geometry update), preserve active logo / in-flight task with zero flash!
-        if !keys.normalizedTitle.isEmpty,
+        // (e.g. async year/metadata backfill or geometry update), preserve active logo / in-flight task with zero flash!
+        let hasValidIdentity = !keys.normalizedTitle.isEmpty || !keys.directLogoUrl.isEmpty
+        if hasValidIdentity,
            keys.normalizedTitle == activeNormalizedTitleKey,
            keys.directLogoUrl == activeDirectLogoUrl,
            isPrivate == activeIsPrivate,
@@ -902,6 +903,10 @@ public final class CinemaDepthTitleView: UIView {
                 let nextHeight = min(configuredMaxHeight, max(44.0, ceil(naturalHeight)))
                 updateFittedHeightIfNeeded(nextHeight)
                 applyOpticalShadowForCurrentTheme()
+            } else if let decodedHit = cacheStore.cachedDecodedPayload(for: keys, isPrivate: isPrivate) {
+                resolveTask?.cancel()
+                resolveTask = nil
+                applyClearLogoPayload(decodedHit, animated: false)
             } else {
                 let renderWidth = bounds.width > 40 ? min(bounds.width, configuredMaxWidth) : configuredMaxWidth
                 updateFallbackTitleLayout(title: displayTitle, availableWidth: renderWidth)
@@ -1095,14 +1100,25 @@ public final class CinemaDepthTitleView: UIView {
             return
         }
 
-        // 1. Horizontal lead-glide + center bloom
-        let progress: CGFloat = containerWidth > 1.0
+        // 1. Horizontal lead-glide + center bloom (V14 iPad-safe ±96pt clamp & zero-skew resting settle)
+        let isSettledCenter = abs(clampedRel) < 1.5
+        let progress: CGFloat = (!isSettledCenter && containerWidth > 1.0)
             ? min(abs(clampedRel) / containerWidth, 1.0)
             : 0.0
-        let horizTx: CGFloat = -clampedRel * 0.42
-        let horizTy: CGFloat = 12.0 * progress
-        let horizScale: CGFloat = 1.0 - 0.10 * progress
-        let targetAlpha: CGFloat = max(0.0, min(1.0, 1.0 - 0.28 * progress))
+        let horizTx: CGFloat = isSettledCenter
+            ? 0.0
+            : max(-96.0, min(96.0, -clampedRel * 0.22))
+        let horizTy: CGFloat = isSettledCenter ? 0.0 : (12.0 * progress)
+        let horizScale: CGFloat = isSettledCenter ? 1.0 : (1.0 - 0.10 * progress)
+        let targetAlpha: CGFloat
+        if isSettledCenter {
+            targetAlpha = 1.0
+        } else if progress >= 0.75 {
+            let tail = min(1.0, (progress - 0.75) / 0.20)
+            targetAlpha = max(0.0, (1.0 - 0.28 * 0.75) * (1.0 - tail))
+        } else {
+            targetAlpha = max(0.0, min(1.0, 1.0 - 0.28 * progress))
+        }
 
         // 2. Vertical detach-float lift + optical shadow breathing
         let vertScale: CGFloat
@@ -1131,7 +1147,7 @@ public final class CinemaDepthTitleView: UIView {
         let totalScale: CGFloat = horizScale * vertScale
 
         var transform = CATransform3DIdentity
-        transform.m34 = -1.0 / 1200.0
+        transform.m34 = isSettledCenter ? 0.0 : (-1.0 / 1200.0)
         transform = CATransform3DTranslate(transform, totalTx, totalTy, 0)
         transform = CATransform3DScale(transform, totalScale, totalScale, 1.0)
         foregroundContainer.layer.transform = transform
@@ -1551,10 +1567,10 @@ public final class CinemaDepthTitleView: UIView {
 
         let tracking: CGFloat = (currentArchetype == .serifDrama) ? 0.55 : 0.20
 
-        // Pick archetype-styled display title spanning configured max -> min point sizes
+        // Pick archetype-styled display title spanning configured max -> min point sizes (with iPad Regular 38–44pt steps)
         let maxPt = max(preferredFallbackMaxFontSize, minimumFallbackFontSize)
         let minPt = max(14.0, min(minimumFallbackFontSize, maxPt))
-        let baseCandidates: [CGFloat] = [maxPt, 36, 34, 32, 30, 29, 28, 26, 24, minPt]
+        let baseCandidates: [CGFloat] = [maxPt, 44, 42, 40, 38, 36, 34, 32, 30, 29, 28, 26, 24, minPt]
         var preferredSizes: [CGFloat] = []
         for pt in baseCandidates {
             let clamped = min(max(pt, minPt), maxPt)

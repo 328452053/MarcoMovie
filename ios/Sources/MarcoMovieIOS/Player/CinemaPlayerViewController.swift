@@ -286,17 +286,29 @@ public final class CinemaPlayerViewController: UIViewController,
     private var portraitBelowStageButtonConstraints: [NSLayoutConstraint] = []
     private var portraitOverlayButtonConstraints: [NSLayoutConstraint] = []
     private var lastAppliedPortraitStageSignature: String = ""
+    private var activePostureSnapshot: MarcoPostureSnapshot?
 
     private let gestureOverlayView = UIView()
     private let subtitleBackdropView = UIView()
     private let subtitleLabel = UILabel()
+    private var subtitleBottomConstraint: NSLayoutConstraint?
 
     private let topScrimLayer = CAGradientLayer()
     private let bottomScrimLayer = CAGradientLayer()
 
-    private let hudContainerView = UIView()
+    private let hudContainerView = CinemaHudPassthroughView()
     private let topHudContainer = UIView()
+    private var topHudTopConstraint: NSLayoutConstraint?
+    private var topHudLeadingConstraint: NSLayoutConstraint?
+    private var topHudTrailingConstraint: NSLayoutConstraint?
+    private var specBadgeTopConstraint: NSLayoutConstraint?
+    private var centerTransportDefaultCenterYConstraint: NSLayoutConstraint?
+    private var centerTransportTabletopCenterYConstraint: NSLayoutConstraint?
     private let bottomBarSurface = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 22, isInteractive: true)
+    private var bottomBarLeadingConstraint: NSLayoutConstraint?
+    private var bottomBarTrailingConstraint: NSLayoutConstraint?
+    private var bottomBarBottomConstraint: NSLayoutConstraint?
+    private var bottomBarTabletopMinTopConstraint: NSLayoutConstraint?
 
     // Top bar floating borderless 2-row layout
     private let topPrimaryRow = UIView()
@@ -402,10 +414,28 @@ public final class CinemaPlayerViewController: UIViewController,
     private let errorOverlaySurface = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 20, isInteractive: true)
     private let errorTitleLabel = UILabel()
     private let errorDetailLabel = UILabel()
+    private let errorAuthActionButton = MarcoPrimaryButton(title: "扫码 / 授权登录", symbolName: "qrcode.viewfinder", appearance: .heroWhite)
     private let errorRetryButton = MarcoPrimaryButton(title: "重试播放", symbolName: "arrow.clockwise", appearance: .heroWhite)
     private let errorSwitchLineButton = MarcoSecondaryGlassButton(title: "切换线路", symbolName: "square.3.stack.3d", tone: .onDarkBackdrop)
+    private var errorOverlayCenterXConstraint: NSLayoutConstraint?
+    private var errorOverlayCenterYConstraint: NSLayoutConstraint?
+    private var errorOverlayMaxWidthConstraint: NSLayoutConstraint?
+    private var pendingNetdiskAuthIssue: (driveKey: String, isExpired: Bool, message: String)?
+    private var pendingNetdiskAuthPriorCredential: String = ""
 
     // MARK: - Testing / QA Inspection Hooks
+
+    public var currentPlayerPostureForTesting: MarcoDevicePosture {
+        activePostureSnapshot?.posture ?? MarcoFormFactorPostureCoordinator.shared.snapshot(for: self).posture
+    }
+
+    public var subtitleBackdropFrameForTesting: CGRect {
+        subtitleBackdropView.frame
+    }
+
+    public var stageContainerFrameForTesting: CGRect {
+        stageContainer.frame
+    }
 
     public var topRightActionIdentifiersForTesting: [String] {
         topRightControlsStack.arrangedSubviews
@@ -581,6 +611,7 @@ public final class CinemaPlayerViewController: UIViewController,
         for token in thermalPowerObservers {
             NotificationCenter.default.removeObserver(token)
         }
+        NotificationCenter.default.removeObserver(self, name: .marcoDevicePostureDidChange, object: nil)
         if !shouldPreserveSharedSessionOnDismiss {
             let session = playbackSession
             Task { @MainActor in
@@ -646,6 +677,13 @@ public final class CinemaPlayerViewController: UIViewController,
         installGestures()
         configureDelegates()
         installThermalAndPowerObservers()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleDevicePostureDidChangeNotification(_:)),
+            name: .marcoDevicePostureDidChange,
+            object: nil
+        )
+        _ = resolvedPostureSnapshot()
         refreshFavoriteButtonAppearance()
         refreshMetadataLabels()
         rebuildMenus()
@@ -677,8 +715,11 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
+        if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
+            || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
+        {
             updateResponsiveHudMetrics()
+            updateStageLayoutForPresentationMode()
         }
     }
 
@@ -716,7 +757,9 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self else { return }
-            self.updateStageLayoutForPresentationMode(force: true)
+            self.updateStageLayoutForPresentationMode(force: true, overrideSize: size)
+            self.applyHudVisibilityStateForCurrentPosture()
+            self.updateScrimFramesForCurrentPosture()
             self.view.layoutIfNeeded()
         })
     }
@@ -725,18 +768,7 @@ public final class CinemaPlayerViewController: UIViewController,
         super.viewDidLayoutSubviews()
         updateResponsiveHudMetrics()
         updateStageLayoutForPresentationMode()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        let topHeight = min(184.0, view.bounds.height * 0.34)
-        let bottomHeight = min(192.0, view.bounds.height * 0.38)
-        topScrimLayer.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: topHeight)
-        bottomScrimLayer.frame = CGRect(
-            x: 0,
-            y: view.bounds.height - bottomHeight,
-            width: view.bounds.width,
-            height: bottomHeight
-        )
-        CATransaction.commit()
+        updateScrimFramesForCurrentPosture()
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
@@ -907,10 +939,78 @@ public final class CinemaPlayerViewController: UIViewController,
         }
     }
 
+    private func resolvedPostureSnapshot(overrideSize: CGSize? = nil) -> MarcoPostureSnapshot {
+        let snapshot = MarcoFormFactorPostureCoordinator.shared.snapshot(
+            for: self,
+            overrideSize: overrideSize
+        )
+        activePostureSnapshot = snapshot
+        return snapshot
+    }
+
+    @objc private func handleDevicePostureDidChangeNotification(_ notification: Notification) {
+        guard !isDismissing, isViewLoaded else { return }
+        if Thread.isMainThread {
+            applyPostureUpdate(overrideSize: nil, force: true, animated: view.window != nil)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, !self.isDismissing, self.isViewLoaded else { return }
+                self.applyPostureUpdate(overrideSize: nil, force: true, animated: self.view.window != nil)
+            }
+        }
+    }
+
+    /// Zero-black-screen, zero-audio-drop posture layout refresh: ONLY adjusts Auto Layout constraints
+    /// inside `layoutIfNeeded()`, NEVER re-opening `avEngine` or `mpvMetalView`.
+    private func applyPostureUpdate(overrideSize: CGSize?, force: Bool, animated: Bool) {
+        let applyChanges = {
+            self.updateResponsiveHudMetrics(force: force)
+            self.updateStageLayoutForPresentationMode(force: force, overrideSize: overrideSize)
+            self.applyHudVisibilityStateForCurrentPosture()
+            self.updateScrimFramesForCurrentPosture()
+            self.view.layoutIfNeeded()
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(
+                withDuration: 0.24,
+                delay: 0,
+                options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState],
+                animations: applyChanges
+            )
+        } else {
+            applyChanges()
+        }
+    }
+
+    private func updateScrimFramesForCurrentPosture() {
+        let bounds = view.bounds
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let snapshot = activePostureSnapshot ?? resolvedPostureSnapshot()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if snapshot.isDuoTabletop {
+            let topHeight = min(104.0, snapshot.topCinemaPaneRect.height * 0.42)
+            topScrimLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0.0, topHeight))
+            bottomScrimLayer.frame = .zero
+        } else {
+            let topHeight = min(184.0, bounds.height * 0.34)
+            let bottomHeight = min(192.0, bounds.height * 0.38)
+            topScrimLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: topHeight)
+            bottomScrimLayer.frame = CGRect(
+                x: 0,
+                y: bounds.height - bottomHeight,
+                width: bounds.width,
+                height: bottomHeight
+            )
+        }
+        CATransaction.commit()
+    }
+
     private func applyPresentationModeAppearance(animated: Bool) {
         let isPortrait = (presentationMode == .portraitCinema)
-        portraitAmbientGlowView.isHidden = !isPortrait
-        portraitToLandscapeButton.isHidden = !isPortrait
+        let isTabletop = (activePostureSnapshot ?? resolvedPostureSnapshot()).isDuoTabletop
+        portraitAmbientGlowView.isHidden = !isPortrait || isTabletop
+        portraitToLandscapeButton.isHidden = !isPortrait || isTabletop
 
         if context.isLive {
             topDownloadButton.isHidden = true
@@ -926,9 +1026,11 @@ public final class CinemaPlayerViewController: UIViewController,
         }
 
         let applyLayout = {
-            self.portraitAmbientGlowView.alpha = isPortrait ? 1.0 : 0.0
-            self.portraitToLandscapeButton.alpha = isPortrait ? 1.0 : 0.0
+            self.portraitAmbientGlowView.alpha = (isPortrait && !isTabletop) ? 1.0 : 0.0
+            self.portraitToLandscapeButton.alpha = (isPortrait && !isTabletop) ? 1.0 : 0.0
             self.updateStageLayoutForPresentationMode(force: true)
+            self.applyHudVisibilityStateForCurrentPosture()
+            self.updateScrimFramesForCurrentPosture()
             self.view.layoutIfNeeded()
         }
 
@@ -995,15 +1097,27 @@ public final class CinemaPlayerViewController: UIViewController,
         return false
     }
 
-    private func updateStageLayoutForPresentationMode(force: Bool = false) {
-        let bounds = view.bounds
-        guard bounds.width > 1, bounds.height > 1 else { return }
+    private func updateStageLayoutForPresentationMode(
+        force: Bool = false,
+        overrideSize: CGSize? = nil
+    ) {
+        let effectiveSize: CGSize = {
+            if let overrideSize, overrideSize.width > 1, overrideSize.height > 1 {
+                return overrideSize
+            }
+            return view.bounds.size
+        }()
+        guard effectiveSize.width > 1, effectiveSize.height > 1 else {
+            _ = resolvedPostureSnapshot(overrideSize: overrideSize)
+            return
+        }
 
         if isReturningToMiniPortrait {
             let safeTop = view.safeAreaInsets.top
-            let miniHeight = floor(bounds.width * 9.0 / 16.0)
+            let miniHeight = floor(effectiveSize.width * 9.0 / 16.0)
             stageTopConstraint?.constant = safeTop
             stageHeightConstraint?.constant = miniHeight
+            bottomBarTabletopMinTopConstraint?.isActive = false
             portraitSubtitleDanmakuDeck.isHidden = true
             portraitToLandscapeButton.isHidden = true
             stageContainer.layer.borderWidth = 0
@@ -1011,24 +1125,42 @@ public final class CinemaPlayerViewController: UIViewController,
             return
         }
 
+        let snapshot = resolvedPostureSnapshot(overrideSize: effectiveSize)
         let safeTop = view.safeAreaInsets.top
         let safeBottom = view.safeAreaInsets.bottom
+        let isDuoTabletop = snapshot.isDuoTabletop
+        let isDuoBook = snapshot.isDuoBook
         let isPortraitMode = (presentationMode == .portraitCinema)
         let verticalVideo = isVerticalSourceVideo()
-        let usePortraitHorizontalDeck = isPortraitMode && !verticalVideo
+        let usePortraitHorizontalDeck = !isDuoTabletop && isPortraitMode && !verticalVideo
 
-        let signature = "\(Int(bounds.width))x\(Int(bounds.height))|\(Int(safeTop))|\(Int(safeBottom))|\(isPortraitMode)|\(verticalVideo)"
+        let signature = "\(Int(effectiveSize.width))x\(Int(effectiveSize.height))|\(Int(safeTop))|\(Int(safeBottom))|\(snapshot.posture.rawValue)|\(isPortraitMode)|\(verticalVideo)|\(isHudVisible)|\(isScreenLocked)"
         if !force && signature == lastAppliedPortraitStageSignature {
             return
         }
         lastAppliedPortraitStageSignature = signature
 
-        if usePortraitHorizontalDeck {
-            let idealHeight = round(bounds.width * 9.0 / 16.0)
-            let stageHeight = max(180.0, min(idealHeight, round(bounds.height * 0.44)))
+        if isDuoTabletop {
+            // Top-Bottom Tabletop Cinema Mode: top screen is 100% pure unobstructed video strictly
+            // inside `snapshot.topCinemaPaneRect` (never touching horizontal fold crease).
+            NSLayoutConstraint.deactivate(portraitDeckConstraints)
+            NSLayoutConstraint.deactivate(portraitBelowStageButtonConstraints)
+            NSLayoutConstraint.activate(portraitOverlayButtonConstraints)
+            stageTopConstraint?.constant = snapshot.topCinemaPaneRect.minY
+            stageHeightConstraint?.constant = max(1.0, snapshot.topCinemaPaneRect.height)
+            portraitAmbientGlowView.isHidden = true
+            portraitAmbientGlowView.alpha = 0
+            portraitSubtitleDanmakuDeck.isHidden = true
+            portraitToLandscapeButton.isHidden = true
+            portraitToLandscapeButton.alpha = 0
+            stageContainer.layer.borderWidth = 0
+            stageContainer.layer.borderColor = nil
+        } else if usePortraitHorizontalDeck {
+            let idealHeight = round(effectiveSize.width * 9.0 / 16.0)
+            let stageHeight = max(180.0, min(idealHeight, round(effectiveSize.height * 0.44)))
             let minTop = safeTop + 84.0
-            let maxTop = max(minTop, bounds.height - safeBottom - 236.0 - stageHeight)
-            let goldenCenterTop = round(bounds.height * 0.40 - stageHeight * 0.5)
+            let maxTop = max(minTop, effectiveSize.height - safeBottom - 236.0 - stageHeight)
+            let goldenCenterTop = round(effectiveSize.height * 0.40 - stageHeight * 0.5)
             let clampedTop = min(max(goldenCenterTop, minTop), maxTop)
 
             stageTopConstraint?.constant = clampedTop
@@ -1036,8 +1168,11 @@ public final class CinemaPlayerViewController: UIViewController,
             NSLayoutConstraint.deactivate(portraitOverlayButtonConstraints)
             NSLayoutConstraint.activate(portraitDeckConstraints)
             NSLayoutConstraint.activate(portraitBelowStageButtonConstraints)
+            portraitAmbientGlowView.isHidden = false
+            portraitAmbientGlowView.alpha = 1.0
             portraitSubtitleDanmakuDeck.isHidden = false
             portraitToLandscapeButton.isHidden = false
+            portraitToLandscapeButton.alpha = 1.0
             stageContainer.layer.borderWidth = 0.5
             stageContainer.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
         } else {
@@ -1045,19 +1180,89 @@ public final class CinemaPlayerViewController: UIViewController,
             NSLayoutConstraint.deactivate(portraitBelowStageButtonConstraints)
             NSLayoutConstraint.activate(portraitOverlayButtonConstraints)
             stageTopConstraint?.constant = 0
-            stageHeightConstraint?.constant = bounds.height
+            stageHeightConstraint?.constant = effectiveSize.height
+            portraitAmbientGlowView.isHidden = !isPortraitMode
+            portraitAmbientGlowView.alpha = isPortraitMode ? 1.0 : 0.0
             portraitSubtitleDanmakuDeck.isHidden = true
             portraitToLandscapeButton.isHidden = !isPortraitMode
+            portraitToLandscapeButton.alpha = isPortraitMode ? 1.0 : 0.0
             stageContainer.layer.borderWidth = 0
             stageContainer.layer.borderColor = nil
         }
 
-        reparentSubtitleAndDanmakuForPresentationMode(isPortraitHorizontalStage: usePortraitHorizontalDeck)
+        // HUD horizontal margins & compact top chrome adaptation across Duo Book / Tabletop / Compact.
+        let horizontalMargin: CGFloat = (isDuoBook || isDuoTabletop)
+            ? max(14.0, snapshot.horizontalContentMargin)
+            : 14.0
+        topHudLeadingConstraint?.constant = horizontalMargin
+        topHudTrailingConstraint?.constant = -horizontalMargin
+        bottomBarLeadingConstraint?.constant = horizontalMargin
+        bottomBarTrailingConstraint?.constant = -horizontalMargin
+        topHudTopConstraint?.constant = isDuoTabletop ? 4.0 : 8.0
+        specBadgeTopConstraint?.constant = isDuoTabletop ? 3.0 : 6.0
+
+        // Dedicated bottom touch control deck in Tabletop Mode (`top >= hingeOcclusionRect.maxY + 12`).
+        if isDuoTabletop {
+            let deckMinTop = snapshot.hingeOcclusionRect.maxY + 12.0
+            bottomBarTabletopMinTopConstraint?.constant = deckMinTop
+            bottomBarTabletopMinTopConstraint?.isActive = true
+            bottomBarBottomConstraint?.constant = -12.0
+
+            let deckBottom = effectiveSize.height - safeBottom - 12.0
+            let deckUsableHeight = max(0.0, deckBottom - deckMinTop)
+            centerTransportDefaultCenterYConstraint?.isActive = false
+            if deckUsableHeight >= 196.0 {
+                let transportZoneHeight = max(64.0, deckUsableHeight - 112.0)
+                centerTransportTabletopCenterYConstraint?.constant = deckMinTop + transportZoneHeight * 0.5
+                centerTransportTabletopCenterYConstraint?.isActive = true
+                centerTransportStack.isHidden = false
+            } else {
+                centerTransportTabletopCenterYConstraint?.constant = deckMinTop + 32.0
+                centerTransportTabletopCenterYConstraint?.isActive = true
+                centerTransportStack.isHidden = true
+            }
+        } else {
+            bottomBarTabletopMinTopConstraint?.isActive = false
+            bottomBarBottomConstraint?.constant = -10.0
+            centerTransportTabletopCenterYConstraint?.isActive = false
+            centerTransportDefaultCenterYConstraint?.isActive = true
+            centerTransportStack.isHidden = false
+        }
+
+        // Hinge-safe error recovery card positioning in Duo Book (trailing pane) and Duo Tabletop (bottom deck).
+        if isDuoBook {
+            let modalRect = snapshot.singlePaneModalRect
+            errorOverlayCenterXConstraint?.constant = modalRect.midX - (effectiveSize.width * 0.5)
+            errorOverlayCenterYConstraint?.constant = 0
+            errorOverlayMaxWidthConstraint?.constant = min(360.0, max(200.0, modalRect.width - 16.0))
+        } else if isDuoTabletop && snapshot.bottomDeckPaneRect.height >= 260.0 {
+            let modalRect = snapshot.singlePaneModalRect
+            errorOverlayCenterXConstraint?.constant = 0
+            errorOverlayCenterYConstraint?.constant = modalRect.midY - (effectiveSize.height * 0.5)
+            errorOverlayMaxWidthConstraint?.constant = min(360.0, max(240.0, modalRect.width))
+        } else {
+            errorOverlayCenterXConstraint?.constant = 0
+            errorOverlayCenterYConstraint?.constant = 0
+            errorOverlayMaxWidthConstraint?.constant = 360.0
+        }
+
+        reparentSubtitleAndDanmakuForPresentationMode(
+            isPortraitHorizontalStage: usePortraitHorizontalDeck,
+            snapshot: snapshot
+        )
+        applyHudVisibilityStateForCurrentPosture()
     }
 
-    private func reparentSubtitleAndDanmakuForPresentationMode(isPortraitHorizontalStage: Bool) {
-        // 1. Danmaku view placement: strictly below 16:9 stage in Portrait Cinema so video stays unobstructed
+    private func reparentSubtitleAndDanmakuForPresentationMode(
+        isPortraitHorizontalStage: Bool,
+        snapshot: MarcoPostureSnapshot? = nil
+    ) {
+        let resolvedSnapshot = snapshot ?? activePostureSnapshot ?? resolvedPostureSnapshot()
+
+        // 1. Danmaku view placement: strictly below 16:9 stage in Portrait Cinema,
+        //    and strictly bounded inside `stageContainer` (`topCinemaPaneRect`) in Tabletop / Landscape.
         let targetDanmakuHost: UIView = isPortraitHorizontalStage ? portraitSubtitleDanmakuDeck : stageContainer
+        let targetDanmakuTop: CGFloat = isHudVisible ? (resolvedSnapshot.isDuoTabletop ? 58 : 88) : 12
         if danmakuView.superview !== targetDanmakuHost || danmakuConstraints.isEmpty {
             NSLayoutConstraint.deactivate(danmakuConstraints)
             danmakuConstraints.removeAll()
@@ -1078,58 +1283,77 @@ public final class CinemaPlayerViewController: UIViewController,
             } else {
                 let topC = danmakuView.topAnchor.constraint(
                     equalTo: view.safeAreaLayoutGuide.topAnchor,
-                    constant: isHudVisible ? 88 : 12
+                    constant: targetDanmakuTop
                 )
+                topC.priority = UILayoutPriority(999)
                 danmakuTopConstraint = topC
                 let c = [
                     topC,
                     danmakuView.leadingAnchor.constraint(equalTo: stageContainer.leadingAnchor),
                     danmakuView.trailingAnchor.constraint(equalTo: stageContainer.trailingAnchor),
-                    danmakuView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+                    danmakuView.bottomAnchor.constraint(equalTo: stageContainer.bottomAnchor, constant: -8),
                 ]
                 danmakuConstraints = c
                 NSLayoutConstraint.activate(c)
             }
+        } else if !isPortraitHorizontalStage {
+            danmakuTopConstraint?.constant = targetDanmakuTop
         }
 
-        // 2. Subtitle pill placement: inside dedicated lower deck in Portrait Cinema (zero overlap with video frame)
+        // 2. Subtitle pill placement: inside dedicated lower deck in Portrait Cinema;
+        //    in Tabletop / Book / Landscape anchored strictly via `DuoPostureLayoutMath.subtitleSafeBottomOffset`
+        //    so subtitles stay strictly inside `topCinemaPaneRect` above the horizontal fold crease.
         let targetSubHost: UIView = isPortraitHorizontalStage ? portraitSubtitleDanmakuDeck : view
+        let safeBottomOffset = CGFloat(
+            DuoPostureLayoutMath.subtitleSafeBottomOffset(
+                for: resolvedSnapshot.metrics,
+                safeAreaBottom: Double(view.safeAreaInsets.bottom),
+                isHudVisible: isHudVisible
+            )
+        )
         if subtitleBackdropView.superview !== targetSubHost || subtitleConstraints.isEmpty {
             NSLayoutConstraint.deactivate(subtitleConstraints)
             subtitleConstraints.removeAll()
+            subtitleBottomConstraint = nil
             subtitleBackdropView.removeFromSuperview()
             subtitleBackdropView.translatesAutoresizingMaskIntoConstraints = false
             if isPortraitHorizontalStage {
                 portraitSubtitleDanmakuDeck.addSubview(subtitleBackdropView)
+                let subBottom = subtitleBackdropView.bottomAnchor.constraint(
+                    equalTo: portraitSubtitleDanmakuDeck.bottomAnchor,
+                    constant: -10
+                )
+                subtitleBottomConstraint = subBottom
                 let c = [
                     subtitleBackdropView.centerXAnchor.constraint(equalTo: portraitSubtitleDanmakuDeck.centerXAnchor),
                     subtitleBackdropView.widthAnchor.constraint(
                         lessThanOrEqualTo: portraitSubtitleDanmakuDeck.widthAnchor,
                         constant: -28
                     ),
-                    subtitleBackdropView.bottomAnchor.constraint(
-                        equalTo: portraitSubtitleDanmakuDeck.bottomAnchor,
-                        constant: -10
-                    ),
+                    subBottom,
                 ]
                 subtitleConstraints = c
                 NSLayoutConstraint.activate(c)
             } else {
                 view.insertSubview(subtitleBackdropView, belowSubview: hudContainerView)
+                let subBottom = subtitleBackdropView.bottomAnchor.constraint(
+                    equalTo: view.safeAreaLayoutGuide.bottomAnchor,
+                    constant: -safeBottomOffset
+                )
+                subtitleBottomConstraint = subBottom
                 let c = [
                     subtitleBackdropView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
                     subtitleBackdropView.widthAnchor.constraint(
                         lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor,
                         constant: -48
                     ),
-                    subtitleBackdropView.bottomAnchor.constraint(
-                        equalTo: view.safeAreaLayoutGuide.bottomAnchor,
-                        constant: -128
-                    ),
+                    subBottom,
                 ]
                 subtitleConstraints = c
                 NSLayoutConstraint.activate(c)
             }
+        } else if !isPortraitHorizontalStage {
+            subtitleBottomConstraint?.constant = -safeBottomOffset
         }
     }
 
@@ -1430,10 +1654,19 @@ public final class CinemaPlayerViewController: UIViewController,
             specBadgeStackView.addArrangedSubview(badge)
         }
 
+        let topHudTop = topHudContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8)
+        let topHudLeading = topHudContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14)
+        let topHudTrailing = topHudContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14)
+        let specTop = specBadgeScrollView.topAnchor.constraint(equalTo: topPrimaryRow.bottomAnchor, constant: 6)
+        topHudTopConstraint = topHudTop
+        topHudLeadingConstraint = topHudLeading
+        topHudTrailingConstraint = topHudTrailing
+        specBadgeTopConstraint = specTop
+
         NSLayoutConstraint.activate([
-            topHudContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            topHudContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
-            topHudContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
+            topHudTop,
+            topHudLeading,
+            topHudTrailing,
 
             topPrimaryRow.topAnchor.constraint(equalTo: topHudContainer.topAnchor),
             topPrimaryRow.leadingAnchor.constraint(equalTo: topHudContainer.leadingAnchor),
@@ -1463,7 +1696,7 @@ public final class CinemaPlayerViewController: UIViewController,
             topTitleRowStack.trailingAnchor.constraint(lessThanOrEqualTo: topRightGlassCapsule.leadingAnchor, constant: -10),
             topTitleRowStack.centerYAnchor.constraint(equalTo: topPrimaryRow.centerYAnchor),
 
-            specBadgeScrollView.topAnchor.constraint(equalTo: topPrimaryRow.bottomAnchor, constant: 6),
+            specTop,
             specBadgeScrollView.leadingAnchor.constraint(equalTo: topTitleRowStack.leadingAnchor),
             specBadgeScrollView.trailingAnchor.constraint(equalTo: topHudContainer.trailingAnchor),
             specBadgeScrollView.heightAnchor.constraint(equalToConstant: 24),
@@ -1523,9 +1756,15 @@ public final class CinemaPlayerViewController: UIViewController,
         centerTransportStack.addArrangedSubview(skipForwardButton)
         hudContainerView.addSubview(centerTransportStack)
 
+        let defaultCenterY = centerTransportStack.centerYAnchor.constraint(equalTo: stageContainer.centerYAnchor)
+        let tabletopCenterY = centerTransportStack.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 0)
+        tabletopCenterY.priority = UILayoutPriority(999)
+        centerTransportDefaultCenterYConstraint = defaultCenterY
+        centerTransportTabletopCenterYConstraint = tabletopCenterY
+
         NSLayoutConstraint.activate([
             centerTransportStack.centerXAnchor.constraint(equalTo: stageContainer.centerXAnchor),
-            centerTransportStack.centerYAnchor.constraint(equalTo: stageContainer.centerYAnchor),
+            defaultCenterY,
         ])
 
         // Lock button stays in `view` directly so it stays accessible even when `hudContainerView` is locked/hidden.
@@ -1758,15 +1997,25 @@ public final class CinemaPlayerViewController: UIViewController,
         previewCenterX.priority = .defaultHigh
         scrubPreviewCenterXConstraint = previewCenterX
 
+        let bottomLeading = bottomBarSurface.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14)
+        let bottomTrailing = bottomBarSurface.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14)
+        let bottomBottom = bottomBarSurface.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10)
+        bottomBottom.priority = UILayoutPriority(999)
+        let tabletopMinTop = bottomBarSurface.topAnchor.constraint(greaterThanOrEqualTo: view.topAnchor, constant: 0)
+        bottomBarLeadingConstraint = bottomLeading
+        bottomBarTrailingConstraint = bottomTrailing
+        bottomBarBottomConstraint = bottomBottom
+        bottomBarTabletopMinTopConstraint = tabletopMinTop
+
         NSLayoutConstraint.activate([
             bottomVStack.topAnchor.constraint(equalTo: bottomBarSurface.contentView.topAnchor, constant: 10),
             bottomVStack.bottomAnchor.constraint(equalTo: bottomBarSurface.contentView.bottomAnchor, constant: -10),
             bottomVStack.leadingAnchor.constraint(equalTo: bottomBarSurface.contentView.leadingAnchor, constant: 14),
             bottomVStack.trailingAnchor.constraint(equalTo: bottomBarSurface.contentView.trailingAnchor, constant: -14),
 
-            bottomBarSurface.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
-            bottomBarSurface.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
-            bottomBarSurface.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
+            bottomLeading,
+            bottomTrailing,
+            bottomBottom,
 
             previewCenterX,
             scrubPreviewBubble.bottomAnchor.constraint(equalTo: bottomBarSurface.topAnchor, constant: -10),
@@ -2068,6 +2317,10 @@ public final class CinemaPlayerViewController: UIViewController,
         errorDetailLabel.textAlignment = .center
         errorDetailLabel.numberOfLines = 3
 
+        errorAuthActionButton.accessibilityIdentifier = "marco.player.netdisk_auth_button"
+        errorAuthActionButton.isHidden = true
+        errorAuthActionButton.addTarget(self, action: #selector(handleErrorAuthActionTapped), for: .touchUpInside)
+
         errorRetryButton.addTarget(self, action: #selector(handleErrorRetryTapped), for: .touchUpInside)
         errorSwitchLineButton.addTarget(self, action: #selector(handleErrorSwitchLineTapped), for: .touchUpInside)
 
@@ -2076,20 +2329,30 @@ public final class CinemaPlayerViewController: UIViewController,
         errActions.spacing = 12
         errActions.distribution = .fillEqually
 
-        let errStack = UIStackView(arrangedSubviews: [errorTitleLabel, errorDetailLabel, errActions])
+        let errStack = UIStackView(arrangedSubviews: [errorTitleLabel, errorDetailLabel, errorAuthActionButton, errActions])
         errStack.translatesAutoresizingMaskIntoConstraints = false
         errStack.axis = .vertical
         errStack.spacing = 12
         errorOverlaySurface.contentView.addSubview(errStack)
         view.addSubview(errorOverlaySurface)
+
+        let errCenterX = errorOverlaySurface.centerXAnchor.constraint(equalTo: view.centerXAnchor, constant: 0)
+        errCenterX.priority = UILayoutPriority(999)
+        let errCenterY = errorOverlaySurface.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 0)
+        errCenterY.priority = UILayoutPriority(999)
+        let errMaxWidth = errorOverlaySurface.widthAnchor.constraint(lessThanOrEqualToConstant: 360)
+        errorOverlayCenterXConstraint = errCenterX
+        errorOverlayCenterYConstraint = errCenterY
+        errorOverlayMaxWidthConstraint = errMaxWidth
+
         NSLayoutConstraint.activate([
             errStack.topAnchor.constraint(equalTo: errorOverlaySurface.contentView.topAnchor, constant: 20),
             errStack.bottomAnchor.constraint(equalTo: errorOverlaySurface.contentView.bottomAnchor, constant: -20),
             errStack.leadingAnchor.constraint(equalTo: errorOverlaySurface.contentView.leadingAnchor, constant: 20),
             errStack.trailingAnchor.constraint(equalTo: errorOverlaySurface.contentView.trailingAnchor, constant: -20),
-            errorOverlaySurface.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            errorOverlaySurface.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            errorOverlaySurface.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
+            errCenterX,
+            errCenterY,
+            errMaxWidth,
             errorOverlaySurface.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
             errorOverlaySurface.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
         ])
@@ -2488,6 +2751,9 @@ public final class CinemaPlayerViewController: UIViewController,
         liveCueRefineTask?.cancel()
         dismissSkipBanner()
         errorOverlaySurface.isHidden = true
+        errorAuthActionButton.isHidden = true
+        pendingNetdiskAuthIssue = nil
+        pendingNetdiskAuthPriorCredential = ""
         introHandledForEpisode = false
         outroHandledForEpisode = false
         hasSniffedFallbackForCurrentLoad = false
@@ -2679,6 +2945,14 @@ public final class CinemaPlayerViewController: UIViewController,
                         keepingOfflineLease: self.activeOfflineHlsLease
                     )
                 }
+                if let authIssue = error.marcoNetdiskAuthIssue {
+                    if Task.isCancelled { return }
+                    await MainActor.run {
+                        self.setBufferingOverlay(visible: false, text: nil)
+                        self.showNetdiskAuthError(authIssue)
+                    }
+                    return
+                }
                 // Automatic headless web sniffer fallback when resolvePlayableStream fails on a web-wrapped URL.
                 if !self.hasSniffedFallbackForCurrentLoad {
                     let fallbackCandidates = self.buildWebSniffCandidates(
@@ -2818,8 +3092,12 @@ public final class CinemaPlayerViewController: UIViewController,
     ) async {
         let effectiveOriginal = originalUrlStr.isEmpty ? resolvedURL.absoluteString : originalUrlStr
         let allowInvalidCert = resolvedPlayback?.allowInvalidCert ?? currentEpisode()?.allowInvalidCert ?? false
+        let isProxiedNetdiskOrRange = (resolvedPlayback?.isProxied == true)
+            || (resolvedPlayback?.rangeProxyResourceId != nil)
+            || (activeRangeProxyResourceId != nil)
         var probeResult: StreamFirstPacketProbeResult?
-        if let probeUrl = URL(string: effectiveOriginal),
+        if !isProxiedNetdiskOrRange,
+           let probeUrl = URL(string: effectiveOriginal),
            let scheme = probeUrl.scheme?.lowercased(),
            (scheme == "http" || scheme == "https"),
            !Self.isLoopbackHost(probeUrl.host)
@@ -2860,7 +3138,10 @@ public final class CinemaPlayerViewController: UIViewController,
         var finalPlayableURL = resolvedURL
 
         if decision.requiresProxyWash {
-            if activeRangeProxyResourceId != nil || activeOfflineHlsLease != nil {
+            if activeRangeProxyResourceId != nil
+                || activeOfflineHlsLease != nil
+                || (resolvedPlayback?.isProxied == true && Self.isLoopbackHost(resolvedURL.host))
+            {
                 finalPlayableURL = resolvedURL
             } else if let rawUpstream = URL(string: effectiveOriginal) ?? (Self.isLoopbackHost(resolvedURL.host) ? nil : resolvedURL),
                       let proxied = await registerFreshProxyWashURL(from: rawUpstream, headers: headers, allowInvalidCert: allowInvalidCert)
@@ -2877,6 +3158,11 @@ public final class CinemaPlayerViewController: UIViewController,
                 // Clean fallback instead of stalling silently if proxy registration fails.
                 finalPlayableURL = unwrapped.url
             }
+        } else if resolvedPlayback?.isProxied == true,
+                  Self.isLoopbackHost(resolvedURL.host),
+                  activeRangeProxyResourceId != nil || activeOfflineHlsLease != nil || headers.isEmpty
+        {
+            finalPlayableURL = resolvedURL
         } else if let unwrapped = unwrappedTargetForDirectOrMpv() {
             // Tier 1 (without wash), Tier 3 (.mpvMetalHardware), and Tier 4 (.mpvMultiCoreSoftware)
             // ALWAYS unwrap back to direct upstream URL + headers and revoke any stale Tier-2 proxy session.
@@ -3036,6 +3322,11 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func attemptLateSniffOrShowError(reason: String) {
         guard !isDismissing else { return }
+        if let authIssue = MarcoError.inferNetdiskAuthIssue(from: reason) {
+            setBufferingOverlay(visible: false, text: nil)
+            showNetdiskAuthError(authIssue)
+            return
+        }
         let candidateUrl = currentOriginalStreamURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !hasSniffedFallbackForCurrentLoad,
               !context.demoPreviewMode,
@@ -3242,6 +3533,24 @@ public final class CinemaPlayerViewController: UIViewController,
             startClockTimerIfNeeded()
         }
         refreshFavoriteButtonAppearance()
+
+        if let issue = pendingNetdiskAuthIssue, !errorOverlaySurface.isHidden {
+            let latestCredential = storage.netdiskCredential(for: issue.driveKey)
+            if !latestCredential.isEmpty,
+               latestCredential != pendingNetdiskAuthPriorCredential,
+               NetdiskSessionValidator.isUsable(driveKey: issue.driveKey, credential: latestCredential)
+            {
+                let driveName = NetdiskDriveInfo.info(for: issue.driveKey)?.providerName
+                    ?? NetdiskDriveKind(identifier: issue.driveKey)?.displayName
+                    ?? "网盘"
+                pendingNetdiskAuthIssue = nil
+                pendingNetdiskAuthPriorCredential = ""
+                errorAuthActionButton.isHidden = true
+                errorOverlaySurface.isHidden = true
+                showToast("\(driveName)授权已更新，正在继续播放")
+                openCurrentEpisode(startPositionMs: currentPositionMs)
+            }
+        }
     }
 
     private func makeStreamFeatureProfile(
@@ -5231,7 +5540,7 @@ public final class CinemaPlayerViewController: UIViewController,
         MarcoModalPresenter.present(
             sheet,
             from: self,
-            options: MarcoModalOptions(
+            options: makePostureAwareModalOptions(
                 detents: [.medium, .large],
                 preferredFormSheetSize: CGSize(width: 460, height: 560),
                 sourceView: channelListButton,
@@ -5251,7 +5560,7 @@ public final class CinemaPlayerViewController: UIViewController,
         MarcoModalPresenter.present(
             sheet,
             from: self,
-            options: MarcoModalOptions(
+            options: makePostureAwareModalOptions(
                 detents: [.medium, .large],
                 preferredFormSheetSize: CGSize(width: 460, height: 560),
                 sourceView: liveEpgSheetButton,
@@ -5651,6 +5960,80 @@ public final class CinemaPlayerViewController: UIViewController,
         }
     }
 
+    private func makePostureAwareModalOptions(
+        detents: [MarcoModalDetent] = [.medium, .large],
+        preferredFormSheetSize: CGSize,
+        sourceView: UIView?,
+        wrapInNavigationController: Bool
+    ) -> MarcoModalOptions {
+        let snapshot = activePostureSnapshot ?? MarcoFormFactorPostureCoordinator.shared.snapshot(for: self)
+        if snapshot.isDuoBook {
+            let modalRect = snapshot.singlePaneModalRect
+            let safeSize = CGSize(
+                width: min(preferredFormSheetSize.width, max(280.0, modalRect.width)),
+                height: min(preferredFormSheetSize.height, max(320.0, modalRect.height))
+            )
+            if let anchor = sourceView, anchor.window != nil {
+                let anchorFrame = anchor.convert(anchor.bounds, to: view)
+                let overlapsHinge = !snapshot.hingeOcclusionRect.isEmpty
+                    && anchorFrame.intersects(snapshot.hingeOcclusionRect)
+                let spansBothPanes = !snapshot.hingeOcclusionRect.isEmpty
+                    && anchorFrame.minX < snapshot.hingeOcclusionRect.minX
+                    && anchorFrame.maxX > snapshot.hingeOcclusionRect.maxX
+                if !overlapsHinge && !spansBothPanes {
+                    return MarcoModalOptions(
+                        detents: detents,
+                        preferredFormSheetSize: safeSize,
+                        sourceView: anchor,
+                        sourceRect: anchor.bounds,
+                        permittedArrowDirections: [.up, .down],
+                        wrapInNavigationController: wrapInNavigationController
+                    )
+                }
+            }
+            let safeAnchorRect = CGRect(
+                x: modalRect.midX - 1.0,
+                y: modalRect.minY + 12.0,
+                width: 2.0,
+                height: 2.0
+            )
+            return MarcoModalOptions(
+                detents: detents,
+                preferredFormSheetSize: safeSize,
+                sourceView: view,
+                sourceRect: safeAnchorRect,
+                permittedArrowDirections: [],
+                wrapInNavigationController: wrapInNavigationController
+            )
+        }
+
+        if snapshot.isDuoTabletop {
+            let modalRect = snapshot.singlePaneModalRect
+            let safeHeight = max(240.0, modalRect.height)
+            let safeSize = CGSize(
+                width: min(preferredFormSheetSize.width, max(280.0, modalRect.width)),
+                height: min(preferredFormSheetSize.height, safeHeight)
+            )
+            let tabletopDetents: [MarcoModalDetent] = [.fixedHeight(safeHeight), .medium]
+            return MarcoModalOptions(
+                detents: tabletopDetents,
+                initialDetent: .fixedHeight(safeHeight),
+                preferredFormSheetSize: safeSize,
+                sourceView: view,
+                sourceRect: modalRect,
+                permittedArrowDirections: [],
+                wrapInNavigationController: wrapInNavigationController
+            )
+        }
+
+        return MarcoModalOptions(
+            detents: detents,
+            preferredFormSheetSize: preferredFormSheetSize,
+            sourceView: sourceView,
+            wrapInNavigationController: wrapInNavigationController
+        )
+    }
+
     @objc private func handleDlnaCastTapped() {
         MarcoHaptics.selection()
         let sheet = CinemaDlnaCastSheetController(
@@ -5661,7 +6044,7 @@ public final class CinemaPlayerViewController: UIViewController,
         MarcoModalPresenter.present(
             sheet,
             from: self,
-            options: MarcoModalOptions(
+            options: makePostureAwareModalOptions(
                 detents: [.medium, .large],
                 preferredFormSheetSize: CGSize(width: 460, height: 520),
                 sourceView: topCastButton,
@@ -5691,7 +6074,7 @@ public final class CinemaPlayerViewController: UIViewController,
         MarcoModalPresenter.present(
             sheet,
             from: self,
-            options: MarcoModalOptions(
+            options: makePostureAwareModalOptions(
                 detents: [.medium, .large],
                 preferredFormSheetSize: CGSize(width: 480, height: 540),
                 sourceView: vodToolbarButtonsById["episodes"] ?? bottomBarSurface,
@@ -5726,7 +6109,7 @@ public final class CinemaPlayerViewController: UIViewController,
         let presented = MarcoModalPresenter.present(
             sheet,
             from: self,
-            options: MarcoModalOptions(
+            options: makePostureAwareModalOptions(
                 detents: [.medium, .large],
                 preferredFormSheetSize: CGSize(width: 540, height: 520),
                 sourceView: vodToolbarButtonsById["lines"] ?? bottomBarSurface,
@@ -5812,7 +6195,7 @@ public final class CinemaPlayerViewController: UIViewController,
         MarcoModalPresenter.present(
             sheet,
             from: self,
-            options: MarcoModalOptions(
+            options: makePostureAwareModalOptions(
                 detents: [.medium],
                 preferredFormSheetSize: CGSize(width: 420, height: 460),
                 sourceView: vodToolbarButtonsById["danmu_subtitle"] ?? vodToolbarButtonsById["more"] ?? bottomBarSurface,
@@ -5848,12 +6231,119 @@ public final class CinemaPlayerViewController: UIViewController,
         updateScrubberUI()
     }
 
+    @objc private func handleErrorAuthActionTapped() {
+        MarcoHaptics.selection()
+        guard let issue = pendingNetdiskAuthIssue else {
+            ConfigCenterViewController.presentSheet(from: self, store: AppStateStore.shared)
+            return
+        }
+        let canonicalKey = NetdiskService.canonicalDriveKey(issue.driveKey)
+        let provider = NetdiskProvider.fromKey(canonicalKey)
+        guard let driveKind = NetdiskDriveKind(identifier: canonicalKey) else {
+            ConfigCenterViewController.presentSheet(
+                from: self,
+                store: AppStateStore.shared,
+                initialDriveFilter: provider
+            )
+            return
+        }
+        let driveName = NetdiskDriveInfo.info(for: canonicalKey)?.providerName ?? driveKind.displayName
+
+        NetdiskWebAuthViewController.present(
+            from: self,
+            drive: driveKind,
+            urlString: nil,
+            qrUrlString: ""
+        ) { [weak self] result in
+            guard let self = self, let result = result else { return }
+            switch result {
+            case .credential(let raw):
+                self.saveNetdiskAuthCredentialAndRetry(
+                    rawCredential: raw,
+                    driveKey: driveKind.providerKey,
+                    driveName: driveName
+                )
+            case .bizExt(let biz):
+                if let refreshToken = NetdiskService.extractAliRefreshTokenFromBizExt(biz) {
+                    self.saveNetdiskAuthCredentialAndRetry(
+                        rawCredential: "ali_token=\(refreshToken)",
+                        driveKey: driveKind.providerKey,
+                        driveName: driveName
+                    )
+                } else {
+                    self.showToast("未能解析\(driveName)网页回调，请使用扫码登录")
+                    ConfigCenterViewController.presentSheet(
+                        from: self,
+                        store: AppStateStore.shared,
+                        initialDriveFilter: provider
+                    )
+                }
+            case .openScanApp:
+                ConfigCenterViewController.presentSheet(
+                    from: self,
+                    store: AppStateStore.shared,
+                    initialDriveFilter: provider
+                )
+            }
+        }
+    }
+
+    private func saveNetdiskAuthCredentialAndRetry(
+        rawCredential: String,
+        driveKey: String,
+        driveName: String
+    ) {
+        let trimmed = rawCredential.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            showToast("未获取到有效的\(driveName)授权凭证")
+            return
+        }
+        setBufferingOverlay(visible: true, text: "正在验证并保存\(driveName)授权...")
+        Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                var normalized = NetdiskSessionValidator.normalizeCredential(
+                    driveKey: driveKey,
+                    rawCredential: trimmed
+                )
+                if driveKey == "quark" {
+                    normalized = try await AppStateStore.shared.netdiskService.validateQuarkSessionCookie(normalized)
+                } else if !NetdiskSessionValidator.isUsable(driveKey: driveKey, credential: normalized) {
+                    throw MarcoError.invalidFormat("\(driveName)授权凭证无效，请重新登录")
+                }
+                try self.storage.setNetdiskCredential(normalized, for: driveKey)
+                await MainActor.run {
+                    self.pendingNetdiskAuthIssue = nil
+                    self.pendingNetdiskAuthPriorCredential = ""
+                    self.errorAuthActionButton.isHidden = true
+                    self.errorOverlaySurface.isHidden = true
+                    _ = AppStateStore.shared.syncAllNetdiskCredentials()
+                    MarcoHaptics.success()
+                    self.showToast("\(driveName)授权成功，正在继续播放")
+                    self.openCurrentEpisode(startPositionMs: self.currentPositionMs)
+                }
+            } catch {
+                await MainActor.run {
+                    MarcoHaptics.error()
+                    self.setBufferingOverlay(visible: false, text: nil)
+                    self.showToast(error.localizedDescription)
+                }
+            }
+        }
+    }
+
     @objc private func handleErrorRetryTapped() {
+        pendingNetdiskAuthIssue = nil
+        pendingNetdiskAuthPriorCredential = ""
+        errorAuthActionButton.isHidden = true
         errorOverlaySurface.isHidden = true
         openCurrentEpisode(startPositionMs: currentPositionMs)
     }
 
     @objc private func handleErrorSwitchLineTapped() {
+        pendingNetdiskAuthIssue = nil
+        pendingNetdiskAuthPriorCredential = ""
+        errorAuthActionButton.isHidden = true
         if lines.count > 1 {
             errorOverlaySurface.isHidden = true
             let nextLine = (currentLineIndex + 1) % lines.count
@@ -5972,22 +6462,66 @@ public final class CinemaPlayerViewController: UIViewController,
 
     // MARK: - HUD Visibility & Visual Updates
 
+    private func applyHudVisibilityStateForCurrentPosture() {
+        let snapshot = activePostureSnapshot ?? resolvedPostureSnapshot()
+        let isTabletop = snapshot.isDuoTabletop
+        let visible = isHudVisible
+
+        alwaysClockSurface.isHidden = !alwaysShowClock
+        let isPortraitHorizontalStage = !isTabletop && (presentationMode == .portraitCinema) && !isVerticalSourceVideo()
+        if !isPortraitHorizontalStage {
+            danmakuTopConstraint?.constant = visible ? (isTabletop ? 58 : 88) : 12
+            let safeOffset = DuoPostureLayoutMath.subtitleSafeBottomOffset(
+                for: snapshot.metrics,
+                safeAreaBottom: Double(view.safeAreaInsets.bottom),
+                isHudVisible: visible
+            )
+            subtitleBottomConstraint?.constant = -CGFloat(safeOffset)
+        }
+
+        if isTabletop {
+            // Tabletop Cinema Mode: topHudContainer auto-fades cleanly for a 100% unobstructed top video screen,
+            // while the dedicated lower touch control deck (`bottomBarSurface`) remains touch-accessible!
+            hudContainerView.alpha = 1.0
+            hudContainerView.isUserInteractionEnabled = true
+            topHudContainer.alpha = visible ? 0.94 : 0.0
+            topHudContainer.isUserInteractionEnabled = visible
+            topScrimLayer.opacity = visible ? 0.85 : 0.0
+            bottomScrimLayer.opacity = 0.0
+            bottomBarSurface.alpha = isScreenLocked ? 0.45 : 1.0
+            bottomBarSurface.isUserInteractionEnabled = !isScreenLocked
+            centerTransportStack.alpha = isScreenLocked ? 0.0 : 1.0
+            centerTransportStack.isUserInteractionEnabled = !isScreenLocked
+            portraitToLandscapeButton.alpha = 0.0
+        } else {
+            hudContainerView.alpha = visible ? 1.0 : 0.0
+            hudContainerView.isUserInteractionEnabled = visible
+            topHudContainer.alpha = 1.0
+            topHudContainer.isUserInteractionEnabled = true
+            topScrimLayer.opacity = 1.0
+            bottomScrimLayer.opacity = 1.0
+            bottomBarSurface.alpha = 1.0
+            bottomBarSurface.isUserInteractionEnabled = true
+            centerTransportStack.alpha = 1.0
+            centerTransportStack.isUserInteractionEnabled = true
+            portraitToLandscapeButton.alpha = (presentationMode == .portraitCinema) ? 1.0 : 0.0
+        }
+
+        lockToggleButton.alpha = (visible || isScreenLocked) ? (isScreenLocked ? 0.65 : 1.0) : 0.0
+        alwaysClockSurface.alpha = (alwaysShowClock && !visible) ? 0.82 : 0.0
+    }
+
     private func setHudVisible(_ visible: Bool, animated: Bool) {
         isHudVisible = visible
-        alwaysClockSurface.isHidden = !alwaysShowClock
-        danmakuTopConstraint?.constant = visible ? 88 : 12
         let changes = {
-            self.hudContainerView.alpha = visible ? 1.0 : 0.0
-            self.lockToggleButton.alpha = (visible || self.isScreenLocked) ? (self.isScreenLocked ? 0.65 : 1.0) : 0.0
-            self.alwaysClockSurface.alpha = (self.alwaysShowClock && !visible) ? 0.82 : 0.0
-            self.stageContainer.layoutIfNeeded()
+            self.applyHudVisibilityStateForCurrentPosture()
+            self.view.layoutIfNeeded()
         }
         if animated && !UIAccessibility.isReduceMotionEnabled {
             UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: changes)
         } else {
             changes()
         }
-        hudContainerView.isUserInteractionEnabled = visible
         setNeedsUpdateOfHomeIndicatorAutoHidden()
         if visible {
             scheduleHudAutoHide()
@@ -6056,7 +6590,34 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func showPlaybackError(_ detail: String) {
+        if let authIssue = MarcoError.inferNetdiskAuthIssue(from: detail) {
+            showNetdiskAuthError(authIssue)
+            return
+        }
+        pendingNetdiskAuthIssue = nil
+        pendingNetdiskAuthPriorCredential = ""
+        errorTitleLabel.text = "播放暂时遇到问题"
         errorDetailLabel.text = detail
+        errorAuthActionButton.isHidden = true
+        let canSwitchLine = lines.count > 1 || (context.isLive && (lines.first?.episodes.count ?? 0) > 1)
+        errorSwitchLineButton.isHidden = !canSwitchLine
+        errorOverlaySurface.isHidden = false
+        setHudVisible(true, animated: true)
+    }
+
+    private func showNetdiskAuthError(_ issue: (driveKey: String, isExpired: Bool, message: String)) {
+        let canonicalKey = NetdiskService.canonicalDriveKey(issue.driveKey)
+        pendingNetdiskAuthIssue = (canonicalKey, issue.isExpired, issue.message)
+        pendingNetdiskAuthPriorCredential = storage.netdiskCredential(for: canonicalKey)
+
+        let driveName = NetdiskDriveInfo.info(for: canonicalKey)?.providerName
+            ?? NetdiskDriveKind(identifier: canonicalKey)?.displayName
+            ?? "网盘"
+        errorTitleLabel.text = issue.isExpired ? "\(driveName)授权已失效" : "需要登录\(driveName)"
+        errorDetailLabel.text = issue.message
+        errorAuthActionButton.setContent(title: "扫码 / 授权登录", symbolName: "qrcode.viewfinder")
+        errorAuthActionButton.isHidden = false
+
         let canSwitchLine = lines.count > 1 || (context.isLive && (lines.first?.episodes.count ?? 0) > 1)
         errorSwitchLineButton.isHidden = !canSwitchLine
         errorOverlaySurface.isHidden = false
@@ -6691,6 +7252,7 @@ public final class CinemaPlayerViewController: UIViewController,
             NotificationCenter.default.removeObserver(token)
         }
         thermalPowerObservers.removeAll()
+        NotificationCenter.default.removeObserver(self, name: .marcoDevicePostureDidChange, object: nil)
 
         livePulseBadgeView.stopPulse()
         danmakuView.clear()
@@ -6744,6 +7306,16 @@ public final class CinemaPlayerViewController: UIViewController,
 }
 
 // MARK: - HUD Control Components
+
+/// Transparent HUD overlay host that forwards empty-area touches straight through to `gestureOverlayView`
+/// while preserving direct hit-testing on visible controls (essential in Tabletop Mode where the top video
+/// pane receives tap/pan gestures while the lower deck stays permanently touch-accessible).
+private final class CinemaHudPassthroughView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+}
 
 private final class CinemaHudButton: UIButton, UIPointerInteractionDelegate {
     private let diameter: CGFloat

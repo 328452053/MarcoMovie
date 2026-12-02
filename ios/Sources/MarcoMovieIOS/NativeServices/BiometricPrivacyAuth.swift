@@ -2,6 +2,7 @@
 // Marco Movie iOS — LocalAuthentication Biometrics & Pure UIKit Privacy Space PIN Controller
 
 import LocalAuthentication
+import MarcoIOSCore
 import UIKit
 
 // MARK: - Biometric Authentication Helper
@@ -524,6 +525,22 @@ public final class PrivacyPinViewController: UIViewController,
         modalPresentationStyle == .overFullScreen && overrideUserInterfaceStyle == .dark
     }
 
+    public var vaultContentFrameForTesting: CGRect {
+        contentStack.frame
+    }
+
+    public var keypadFrameForTesting: CGRect {
+        keypadRowsStack.convert(keypadRowsStack.bounds, to: view)
+    }
+
+    public var closeButtonFrameForTesting: CGRect {
+        closeGlassView.frame
+    }
+
+    public var currentPostureForTesting: MarcoDevicePosture {
+        MarcoFormFactorPostureCoordinator.shared.snapshot(for: self).posture
+    }
+
     public func enterPinDigitsForTesting(_ digits: String) {
         loadViewIfNeeded()
         for ch in digits where ch.isASCII && ch.isNumber {
@@ -559,6 +576,8 @@ public final class PrivacyPinViewController: UIViewController,
 
     private let contentStack = UIStackView()
     private let padlockBadge = VaultPadlockBadgeView()
+    private var padlockWidthConstraint: NSLayoutConstraint?
+    private var padlockHeightConstraint: NSLayoutConstraint?
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
     private let dotsStack = UIStackView()
@@ -571,6 +590,25 @@ public final class PrivacyPinViewController: UIViewController,
     private var biometricButton: PrivacyKeypadButton?
     private var backspaceButton: PrivacyKeypadButton?
     private var currentKeypadButtonSize: CGFloat = 72
+    private var currentKeypadRowSpacing: CGFloat = 14
+    private var currentKeypadColSpacing: CGFloat = 22
+
+    // Posture-aware container constraints (iPhone / iPad / Duo Book / Duo Tabletop)
+    private var auroraCenterXConstraint: NSLayoutConstraint?
+    private var auroraCenterYConstraint: NSLayoutConstraint?
+    private var contentStackCenterXConstraint: NSLayoutConstraint?
+    private var contentStackLeadingConstraint: NSLayoutConstraint?
+    private var contentStackTrailingConstraint: NSLayoutConstraint?
+    private var contentStackMaxWidthConstraint: NSLayoutConstraint?
+    private var contentStackCenterYConstraint: NSLayoutConstraint?
+    private var contentStackTopToCloseConstraint: NSLayoutConstraint?
+    private var contentStackTopToSafeConstraint: NSLayoutConstraint?
+    private var contentStackBottomConstraint: NSLayoutConstraint?
+    private var tabletopKeypadConstraints: [NSLayoutConstraint] = []
+    private var tabletopKeypadTopConstraint: NSLayoutConstraint?
+    private var tabletopKeypadCenterYConstraint: NSLayoutConstraint?
+    private var isKeypadDetachedForTabletop = false
+    private var lastPostureLayoutKey = ""
 
     private let availableBiometry: BiometricKind
 
@@ -605,6 +643,7 @@ public final class PrivacyPinViewController: UIViewController,
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         completionBox.fireOnce(.cancelled)
     }
 
@@ -651,12 +690,44 @@ public final class PrivacyPinViewController: UIViewController,
         setupVaultContent()
         updateHeaderText()
         refreshDots(animatedIndex: nil)
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleDevicePostureDidChange),
+            name: .marcoDevicePostureDidChange,
+            object: nil
+        )
+        applyPostureLayout(for: nil)
     }
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         auroraGradientLayer.frame = auroraGlowView.bounds
-        adaptKeypadMetricsIfNeeded()
+        applyPostureLayout(for: nil)
+    }
+
+    public override func viewWillTransition(
+        to size: CGSize,
+        with coordinator: UIViewControllerTransitionCoordinator
+    ) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            guard let self = self else { return }
+            self.lastPostureLayoutKey = ""
+            self.applyPostureLayout(for: size)
+            self.view.layoutIfNeeded()
+        }) { [weak self] _ in
+            guard let self = self else { return }
+            self.lastPostureLayoutKey = ""
+            self.applyPostureLayout(for: nil)
+        }
+    }
+
+    @objc private func handleDevicePostureDidChange() {
+        lastPostureLayoutKey = ""
+        applyPostureLayout(for: nil)
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
     }
 
     public override func viewDidAppear(_ animated: Bool) {
@@ -736,6 +807,13 @@ public final class PrivacyPinViewController: UIViewController,
         auroraGlowView.layer.addSublayer(auroraGradientLayer)
         view.addSubview(auroraGlowView)
 
+        let auroraCenterX = auroraGlowView.centerXAnchor.constraint(equalTo: view.leadingAnchor, constant: 195)
+        auroraCenterX.priority = .defaultHigh
+        let auroraCenterY = auroraGlowView.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 240)
+        auroraCenterY.priority = .defaultHigh
+        auroraCenterXConstraint = auroraCenterX
+        auroraCenterYConstraint = auroraCenterY
+
         NSLayoutConstraint.activate([
             obsidianBaseView.topAnchor.constraint(equalTo: view.topAnchor),
             obsidianBaseView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -747,8 +825,8 @@ public final class PrivacyPinViewController: UIViewController,
             blurBackdropView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             blurBackdropView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            auroraGlowView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            auroraGlowView.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -90),
+            auroraCenterX,
+            auroraCenterY,
             auroraGlowView.widthAnchor.constraint(equalToConstant: 440),
             auroraGlowView.heightAnchor.constraint(equalToConstant: 440),
         ])
@@ -825,10 +903,11 @@ public final class PrivacyPinViewController: UIViewController,
         view.addSubview(contentStack)
 
         padlockBadge.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            padlockBadge.widthAnchor.constraint(equalToConstant: 66),
-            padlockBadge.heightAnchor.constraint(equalToConstant: 66),
-        ])
+        let padW = padlockBadge.widthAnchor.constraint(equalToConstant: 66)
+        let padH = padlockBadge.heightAnchor.constraint(equalToConstant: 66)
+        padlockWidthConstraint = padW
+        padlockHeightConstraint = padH
+        NSLayoutConstraint.activate([padW, padH])
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         let baseTitleFont = UIFont.systemFont(ofSize: 23, weight: .semibold)
@@ -892,16 +971,35 @@ public final class PrivacyPinViewController: UIViewController,
         contentStack.setCustomSpacing(16, after: errorLabel)
 
         let guide = view.safeAreaLayoutGuide
-        let centerYConstraint = contentStack.centerYAnchor.constraint(equalTo: guide.centerYAnchor, constant: 6)
+        let centerXConstraint = contentStack.centerXAnchor.constraint(equalTo: view.leadingAnchor, constant: 195)
+        centerXConstraint.priority = .defaultHigh
+        let centerYConstraint = contentStack.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 340)
         centerYConstraint.priority = .defaultHigh
+        let topToClose = contentStack.topAnchor.constraint(greaterThanOrEqualTo: closeGlassView.bottomAnchor, constant: 6)
+        let topToSafe = contentStack.topAnchor.constraint(greaterThanOrEqualTo: guide.topAnchor, constant: 12)
+        let bottomC = contentStack.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -10)
+        let leadingC = contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 16)
+        let trailingC = contentStack.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -16)
+        let maxW = contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 420)
+        maxW.priority = UILayoutPriority(999)
+
+        contentStackCenterXConstraint = centerXConstraint
+        contentStackCenterYConstraint = centerYConstraint
+        contentStackTopToCloseConstraint = topToClose
+        contentStackTopToSafeConstraint = topToSafe
+        contentStackBottomConstraint = bottomC
+        contentStackLeadingConstraint = leadingC
+        contentStackTrailingConstraint = trailingC
+        contentStackMaxWidthConstraint = maxW
 
         NSLayoutConstraint.activate([
-            contentStack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            centerXConstraint,
             centerYConstraint,
-            contentStack.topAnchor.constraint(greaterThanOrEqualTo: closeGlassView.bottomAnchor, constant: 6),
-            contentStack.bottomAnchor.constraint(lessThanOrEqualTo: guide.bottomAnchor, constant: -10),
-            contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: guide.leadingAnchor, constant: 16),
-            contentStack.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor, constant: -16),
+            topToClose,
+            bottomC,
+            leadingC,
+            trailingC,
+            maxW,
             dotsStack.heightAnchor.constraint(equalToConstant: 20),
         ])
     }
@@ -984,14 +1082,167 @@ public final class PrivacyPinViewController: UIViewController,
         keypadRowsStack.addArrangedSubview(bottomRow)
     }
 
-    private func adaptKeypadMetricsIfNeeded() {
-        let safeHeight = view.safeAreaLayoutGuide.layoutFrame.height
+    private func detachKeypadForTabletopIfNeeded(bottomDeckRect: CGRect, boundsHeight: CGFloat) {
+        let topOffset = bottomDeckRect.minY + 10.0
+        let bottomSafe = view.safeAreaInsets.bottom
+        let usableBottomH = max(80.0, boundsHeight - bottomSafe - topOffset)
+        let centerY = topOffset + usableBottomH * 0.5
+
+        if !isKeypadDetachedForTabletop {
+            isKeypadDetachedForTabletop = true
+            contentStack.removeArrangedSubview(keypadRowsStack)
+            keypadRowsStack.removeFromSuperview()
+            view.addSubview(keypadRowsStack)
+
+            let topC = keypadRowsStack.topAnchor.constraint(
+                greaterThanOrEqualTo: view.topAnchor,
+                constant: topOffset
+            )
+            let centerYC = keypadRowsStack.centerYAnchor.constraint(
+                equalTo: view.topAnchor,
+                constant: centerY
+            )
+            centerYC.priority = .defaultHigh
+            let constraints = [
+                keypadRowsStack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                topC,
+                centerYC,
+                keypadRowsStack.bottomAnchor.constraint(
+                    lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor,
+                    constant: -8
+                ),
+                keypadRowsStack.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 16),
+                keypadRowsStack.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -16),
+            ]
+            tabletopKeypadTopConstraint = topC
+            tabletopKeypadCenterYConstraint = centerYC
+            tabletopKeypadConstraints = constraints
+            NSLayoutConstraint.activate(constraints)
+        } else {
+            tabletopKeypadTopConstraint?.constant = topOffset
+            tabletopKeypadCenterYConstraint?.constant = centerY
+        }
+    }
+
+    private func reattachKeypadIntoContentStackIfNeeded() {
+        guard isKeypadDetachedForTabletop else { return }
+        isKeypadDetachedForTabletop = false
+        NSLayoutConstraint.deactivate(tabletopKeypadConstraints)
+        tabletopKeypadConstraints.removeAll()
+        tabletopKeypadTopConstraint = nil
+        tabletopKeypadCenterYConstraint = nil
+        keypadRowsStack.removeFromSuperview()
+        contentStack.addArrangedSubview(keypadRowsStack)
+    }
+
+    private func applyPostureLayout(for overrideSize: CGSize?) {
+        let boundsW = overrideSize?.width ?? view.bounds.width
+        let boundsH = overrideSize?.height ?? view.bounds.height
+        guard boundsW > 100, boundsH > 100 else { return }
+
+        let snapshot = MarcoFormFactorPostureCoordinator.shared.snapshot(for: self, overrideSize: overrideSize)
+        let safeTop = view.safeAreaInsets.top
+        let safeBottom = view.safeAreaInsets.bottom
+        let key = "\(snapshot.posture.rawValue)|\(Int(boundsW.rounded()))x\(Int(boundsH.rounded()))|\(Int(safeTop.rounded()))|\(Int(safeBottom.rounded()))"
+        guard key != lastPostureLayoutKey else { return }
+        lastPostureLayoutKey = key
+
+        if snapshot.isDuoBook, snapshot.trailingPaneRect.width > 120 {
+            // Duo Book: anchor PIN vault strictly inside trailingPaneRect avoiding center hinge.
+            // Close button remains safely in leadingPaneRect top-left.
+            reattachKeypadIntoContentStackIfNeeded()
+            let trailing = snapshot.trailingPaneRect
+            let pad: CGFloat = trailing.width >= 300 ? 16.0 : 10.0
+            let maxPaneW = max(160.0, trailing.width - pad * 2.0)
+            let safeMidY = safeTop + max(0.0, boundsH - safeTop - safeBottom) * 0.5
+
+            contentStackTopToCloseConstraint?.isActive = false
+            contentStackTopToSafeConstraint?.isActive = true
+            contentStackCenterXConstraint?.constant = trailing.midX
+            contentStackLeadingConstraint?.constant = trailing.minX + pad
+            contentStackTrailingConstraint?.constant = -pad
+            contentStackMaxWidthConstraint?.constant = maxPaneW
+            contentStackCenterYConstraint?.constant = safeMidY + 6.0
+            contentStackBottomConstraint?.constant = -(safeBottom + 10.0)
+            auroraCenterXConstraint?.constant = trailing.midX
+            auroraCenterYConstraint?.constant = boundsH * 0.5 - 90.0
+            padlockWidthConstraint?.constant = 60.0
+            padlockHeightConstraint?.constant = 60.0
+        } else if snapshot.isDuoTabletop,
+                  snapshot.topCinemaPaneRect.height > 100,
+                  snapshot.bottomDeckPaneRect.height > 120
+        {
+            // Duo Tabletop: padlock & title prompt in topCinemaPaneRect; numeric keypad strictly in bottomDeckPaneRect.
+            let topPane = snapshot.topCinemaPaneRect
+            let bottomPane = snapshot.bottomDeckPaneRect
+            detachKeypadForTabletopIfNeeded(bottomDeckRect: bottomPane, boundsHeight: boundsH)
+
+            let topUsableMidY = safeTop + max(40.0, (topPane.maxY - safeTop) * 0.5)
+            contentStackTopToSafeConstraint?.isActive = false
+            contentStackTopToCloseConstraint?.isActive = true
+            contentStackCenterXConstraint?.constant = boundsW * 0.5
+            contentStackLeadingConstraint?.constant = 16.0
+            contentStackTrailingConstraint?.constant = -16.0
+            contentStackMaxWidthConstraint?.constant = max(240.0, boundsW - 32.0)
+            contentStackCenterYConstraint?.constant = topUsableMidY
+            contentStackBottomConstraint?.constant = -(boundsH - topPane.maxY + 10.0)
+            auroraCenterXConstraint?.constant = boundsW * 0.5
+            auroraCenterYConstraint?.constant = topPane.midY
+            let compactPad: CGFloat = topPane.height < 340 ? 50.0 : 62.0
+            padlockWidthConstraint?.constant = compactPad
+            padlockHeightConstraint?.constant = compactPad
+        } else {
+            // Standard iPhone & iPad: centered fullscreen obsidian layout.
+            reattachKeypadIntoContentStackIfNeeded()
+            let safeMidY = safeTop + max(0.0, boundsH - safeTop - safeBottom) * 0.5
+            let leftPad = max(16.0, view.safeAreaInsets.left + 16.0)
+            let rightPad = max(16.0, view.safeAreaInsets.right + 16.0)
+
+            contentStackTopToSafeConstraint?.isActive = false
+            contentStackTopToCloseConstraint?.isActive = true
+            contentStackCenterXConstraint?.constant = boundsW * 0.5
+            contentStackLeadingConstraint?.constant = leftPad
+            contentStackTrailingConstraint?.constant = -rightPad
+            contentStackMaxWidthConstraint?.constant = max(280.0, boundsW - leftPad - rightPad)
+            contentStackCenterYConstraint?.constant = safeMidY + 6.0
+            contentStackBottomConstraint?.constant = -(safeBottom + 10.0)
+            auroraCenterXConstraint?.constant = boundsW * 0.5
+            auroraCenterYConstraint?.constant = boundsH * 0.5 - 90.0
+            padlockWidthConstraint?.constant = 66.0
+            padlockHeightConstraint?.constant = 66.0
+        }
+
+        adaptKeypadMetricsIfNeeded(for: snapshot, boundsSize: CGSize(width: boundsW, height: boundsH))
+    }
+
+    private func adaptKeypadMetricsIfNeeded(
+        for snapshot: MarcoPostureSnapshot,
+        boundsSize: CGSize
+    ) {
+        let safeHeight = max(
+            view.safeAreaLayoutGuide.layoutFrame.height,
+            boundsSize.height - view.safeAreaInsets.top - view.safeAreaInsets.bottom
+        )
         guard safeHeight > 100 else { return }
 
         let targetButtonSize: CGFloat
         let rowSpacing: CGFloat
         let colSpacing: CGFloat
-        if safeHeight >= 630 {
+
+        if snapshot.isDuoTabletop, snapshot.bottomDeckPaneRect.height > 120 {
+            let availH = max(140.0, snapshot.bottomDeckPaneRect.height - view.safeAreaInsets.bottom - 24.0)
+            rowSpacing = availH >= 280 ? 10.0 : 6.0
+            colSpacing = availH >= 280 ? 20.0 : 16.0
+            targetButtonSize = min(64.0, max(36.0, floor((availH - rowSpacing * 3.0) / 4.0)))
+        } else if snapshot.isDuoBook, snapshot.trailingPaneRect.width > 120 {
+            let heightSize: CGFloat = safeHeight >= 630 ? 70.0 : (safeHeight >= 520 ? 60.0 : 48.0)
+            let pad: CGFloat = snapshot.trailingPaneRect.width >= 300 ? 16.0 : 10.0
+            let availW = max(140.0, snapshot.trailingPaneRect.width - pad * 2.0)
+            colSpacing = availW >= 280 ? 20.0 : 12.0
+            let maxByWidth = floor((availW - colSpacing * 2.0) / 3.0)
+            targetButtonSize = max(38.0, min(heightSize, maxByWidth))
+            rowSpacing = targetButtonSize >= 64 ? 14.0 : (targetButtonSize >= 56 ? 10.0 : 7.0)
+        } else if safeHeight >= 630 {
             targetButtonSize = 72
             rowSpacing = 14
             colSpacing = 22
@@ -1005,8 +1256,14 @@ public final class PrivacyPinViewController: UIViewController,
             colSpacing = 16
         }
 
-        guard abs(targetButtonSize - currentKeypadButtonSize) > 0.5 else { return }
+        let sizeChanged = abs(targetButtonSize - currentKeypadButtonSize) > 0.5
+        let rowChanged = abs(rowSpacing - currentKeypadRowSpacing) > 0.5
+        let colChanged = abs(colSpacing - currentKeypadColSpacing) > 0.5
+        guard sizeChanged || rowChanged || colChanged else { return }
+
         currentKeypadButtonSize = targetButtonSize
+        currentKeypadRowSpacing = rowSpacing
+        currentKeypadColSpacing = colSpacing
         for c in keypadSizeConstraints {
             c.constant = targetButtonSize
         }

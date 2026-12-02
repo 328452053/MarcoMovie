@@ -594,14 +594,14 @@ final class V8SourceManagerCascadingVaultAndSpeedTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(candidates.count, 2)
         let firstCand = try XCTUnwrap(candidates.first)
         XCTAssertTrue(
-            firstCand.contains("tse2-mm.cn.bing.net/th?") && firstCand.contains("w=800"),
-            "Domestic Bing CDN turl upgraded to w=800 must lead candidates (got: \(firstCand))"
+            firstCand.contains("tse2-mm.cn.bing.net/th?") && firstCand.contains("w=1200"),
+            "Domestic Bing CDN turl upgraded to w=1200 must lead candidates (got: \(firstCand))"
         )
         XCTAssertTrue(candidates.contains("https://cdn.marco.test/wandering_earth_clearlogo.png"))
         XCTAssertFalse(candidates.contains(where: { $0.contains("spam") }))
 
         #if canImport(CoreGraphics) && canImport(ImageIO)
-        // 5B. TransparentLogoValidator 680px ImageIO thumbnail downsampling fast-path on large 1600x480 PNG
+        // 5B. TransparentLogoValidator 1280px ImageIO thumbnail downsampling fast-path on large 1600x480 PNG
         let largePng = try makeSyntheticRgbaPng(
             width: 1600,
             height: 480,
@@ -610,8 +610,8 @@ final class V8SourceManagerCascadingVaultAndSpeedTests: XCTestCase {
         let valStart = Date()
         let largeValidation = TransparentLogoValidator.validate(imageData: largePng, strict: true)
         let valElapsed = Date().timeIntervalSince(valStart)
-        XCTAssertTrue(largeValidation.isValid, "Large 1600x480 transparent PNG must validate via 680px downsample (reason: \(largeValidation.reason))")
-        XCTAssertLessThanOrEqual(largeValidation.trimmedWidth, 680, "Validation must operate on <= 680px downsampled image")
+        XCTAssertTrue(largeValidation.isValid, "Large 1600x480 transparent PNG must validate via 1280px downsample (reason: \(largeValidation.reason))")
+        XCTAssertLessThanOrEqual(largeValidation.trimmedWidth, TransparentLogoValidator.validationMaxPixelSize, "Validation must operate on <= 1280px downsampled image")
         XCTAssertLessThan(valElapsed, 0.5)
 
         // 5C. StylizedTitleLogoService dual-key alias (year + yearless) across RAM and Disk

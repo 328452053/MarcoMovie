@@ -2488,7 +2488,8 @@ public final class CmsClient: @unchecked Sendable {
                 video: video,
                 fetchText: makeTextFetcher(isPrivate: site.isEffectivelyPrivate),
                 fetchBytes: makeBytesFetcher(isPrivate: site.isEffectivelyPrivate),
-                expandShares: false
+                expandShares: false,
+                storage: storage
             )
         } else if site.isWoggNetdiskSource {
             detailed = try await woggNetdiskSource.detailContent(site: site, video: video)
@@ -3983,9 +3984,38 @@ public final class CmsClient: @unchecked Sendable {
                 urlStr = idVal
             }
         }
+        let originalUrlStr = urlStr
 
         var mergedHeaders = LiveCatalogParser.mergeHeaders([Self.effectiveHeaders(for: site), episode.headers])
         var forceParseOrSniff = false
+        var spiderSubtitles: [String] = []
+        var spiderContainerHint = ""
+
+        func absorbSpiderSubs(_ subs: [[String: String]]) {
+            for sub in subs {
+                guard let rawSubUrl = sub["url"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !rawSubUrl.isEmpty,
+                      !spiderSubtitles.contains(rawSubUrl)
+                else { continue }
+                spiderSubtitles.append(rawSubUrl)
+            }
+        }
+
+        // Fast-path: Marco-native netdisk URIs (mmwogg://, mmcloud://, mmquark://, mmshare://, etc.)
+        // must bypass third-party spider /play hosts and resolve directly via native netdisk clients.
+        if Self.isMarcoNativeNetdiskUri(urlStr) {
+            return try await resolveViaNativeNetdisk(
+                rawUrl: urlStr,
+                lineName: lineName,
+                episode: episode,
+                extraHeaders: mergedHeaders,
+                extraSubtitles: spiderSubtitles,
+                extraContainerHint: spiderContainerHint,
+                storage: storage,
+                headerProxy: headerProxy,
+                rangeProxy: rangeProxy
+            )
+        }
 
         let lowerUrlStr = urlStr.lowercased()
         if lowerUrlStr.hasPrefix("mmappget://") || (site.isAppGetNativeSource && !episode.isDirectPlayable) {
@@ -4004,43 +4034,202 @@ public final class CmsClient: @unchecked Sendable {
             urlStr = bridgeResolved.url
             mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, bridgeResolved.headers])
         } else if site.isCatPaw {
-            let raw = try await catpawHost.callEndpoint(
-                path: "/play",
-                body: ["site": sitePayloadDict(site), "flag": effectiveFlag, "id": urlStr],
-                storage: storage
-            )
-            if let data = raw.data(using: .utf8),
-               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            {
-                if let resolved = obj["url"] as? String, !resolved.isEmpty {
-                    urlStr = resolved.trimmingCharacters(in: .whitespacesAndNewlines)
+            do {
+                let raw = try await catpawHost.callEndpoint(
+                    path: "/play",
+                    body: ["site": sitePayloadDict(site), "flag": effectiveFlag, "id": urlStr],
+                    storage: storage
+                )
+                var returnedUrl: String?
+                if let data = raw.data(using: .utf8),
+                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                {
+                    returnedUrl = Self.extractPlayUrl(from: obj)
+                    if Self.indicatesParseOrJx(obj) {
+                        forceParseOrSniff = true
+                    }
+                    let extra = Self.extractHeaderMap(from: obj)
+                    if !extra.isEmpty {
+                        mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, extra])
+                    }
+                    if let rawSubs = obj["subs"] as? [[String: Any]] {
+                        let normalizedSubs = rawSubs.map { entry -> [String: String] in
+                            var out: [String: String] = [:]
+                            for (k, v) in entry where !(v is NSNull) {
+                                out[k] = String(describing: v).trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                            return out
+                        }
+                        absorbSpiderSubs(normalizedSubs)
+                    }
+                    if let fmt = (obj["format"] ?? obj["mime"] ?? obj["type"]) as? String {
+                        let cleanFmt = fmt.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !cleanFmt.isEmpty { spiderContainerHint = cleanFmt }
+                    }
+                } else {
+                    let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmedRaw.lowercased().hasPrefix("http://") || trimmedRaw.lowercased().hasPrefix("https://") {
+                        returnedUrl = trimmedRaw
+                    }
                 }
-                if Self.indicatesParseOrJx(obj) {
-                    forceParseOrSniff = true
+                let needsNetdiskFallback = returnedUrl.map {
+                    Self.isEmptyOrPlaceholderPlayUrl($0) || NetdiskShareResolver.isSharePageOrCustomScheme($0)
+                } ?? true
+                if needsNetdiskFallback,
+                   let fallbackTarget = Self.resolveNetdiskFallbackTarget(
+                       returnedUrl: returnedUrl,
+                       originalUrl: originalUrlStr,
+                       episodeUrl: episode.url,
+                       lineName: lineName
+                   )
+                {
+                    return try await resolveViaNativeNetdisk(
+                        rawUrl: fallbackTarget,
+                        lineName: lineName,
+                        episode: episode,
+                        extraHeaders: mergedHeaders,
+                        extraSubtitles: spiderSubtitles,
+                        extraContainerHint: spiderContainerHint,
+                        storage: storage,
+                        headerProxy: headerProxy,
+                        rangeProxy: rangeProxy
+                    )
                 }
-                let extra = Self.extractHeaderMap(from: obj)
-                if !extra.isEmpty {
-                    mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, extra])
+                if let resolved = returnedUrl, !resolved.isEmpty {
+                    urlStr = resolved
                 }
+            } catch {
+                if error is CancellationError { throw error }
+                if let fallbackTarget = Self.resolveNetdiskFallbackTarget(
+                    returnedUrl: nil,
+                    originalUrl: originalUrlStr,
+                    episodeUrl: episode.url,
+                    lineName: lineName
+                ) {
+                    return try await resolveViaNativeNetdisk(
+                        rawUrl: fallbackTarget,
+                        lineName: lineName,
+                        episode: episode,
+                        extraHeaders: mergedHeaders,
+                        extraSubtitles: spiderSubtitles,
+                        extraContainerHint: spiderContainerHint,
+                        storage: storage,
+                        headerProxy: headerProxy,
+                        rangeProxy: rangeProxy
+                    )
+                }
+                throw error
             }
         } else if site.isPythonSource {
-            if !site.isEffectivelyPrivate, let storage = storage {
-                await pythonHost.syncNetdiskSandboxFiles(from: storage)
+            do {
+                if !site.isEffectivelyPrivate, let storage = storage {
+                    await pythonHost.syncNetdiskSandboxFiles(from: storage)
+                }
+                let src = try await loadPythonSource(for: site)
+                let resolved = try await pythonHost.playerContent(site: site, scriptSource: src, flag: effectiveFlag, id: urlStr)
+                if resolved.parse != 0 || resolved.jx != 0 { forceParseOrSniff = true }
+                mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
+                absorbSpiderSubs(resolved.subs)
+                if !resolved.format.isEmpty { spiderContainerHint = resolved.format }
+                if Self.isEmptyOrPlaceholderPlayUrl(resolved.url)
+                    || NetdiskShareResolver.isSharePageOrCustomScheme(resolved.url)
+                {
+                    if let fallbackTarget = Self.resolveNetdiskFallbackTarget(
+                        returnedUrl: resolved.url,
+                        originalUrl: originalUrlStr,
+                        episodeUrl: episode.url,
+                        lineName: lineName
+                    ) {
+                        return try await resolveViaNativeNetdisk(
+                            rawUrl: fallbackTarget,
+                            lineName: lineName,
+                            episode: episode,
+                            extraHeaders: mergedHeaders,
+                            extraSubtitles: spiderSubtitles,
+                            extraContainerHint: spiderContainerHint,
+                            storage: storage,
+                            headerProxy: headerProxy,
+                            rangeProxy: rangeProxy
+                        )
+                    }
+                }
+                if !resolved.url.isEmpty { urlStr = resolved.url }
+            } catch {
+                if error is CancellationError { throw error }
+                if let fallbackTarget = Self.resolveNetdiskFallbackTarget(
+                    returnedUrl: nil,
+                    originalUrl: originalUrlStr,
+                    episodeUrl: episode.url,
+                    lineName: lineName
+                ) {
+                    return try await resolveViaNativeNetdisk(
+                        rawUrl: fallbackTarget,
+                        lineName: lineName,
+                        episode: episode,
+                        extraHeaders: mergedHeaders,
+                        extraSubtitles: spiderSubtitles,
+                        extraContainerHint: spiderContainerHint,
+                        storage: storage,
+                        headerProxy: headerProxy,
+                        rangeProxy: rangeProxy
+                    )
+                }
+                throw error
             }
-            let src = try await loadPythonSource(for: site)
-            let resolved = try await pythonHost.playerContent(site: site, scriptSource: src, flag: effectiveFlag, id: urlStr)
-            if !resolved.url.isEmpty { urlStr = resolved.url }
-            if resolved.parse != 0 { forceParseOrSniff = true }
-            mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
         } else if site.isCspRuleEngine && !episode.isDirectPlayable {
-            let resolved = try await CspRuleEngines.resolvePlayUrl(
-                site: site,
-                episodeUrl: urlStr,
-                jarBytesFetcher: makeBytesFetcher(isPrivate: site.isEffectivelyPrivate),
-                fetchText: makeTextFetcher(isPrivate: site.isEffectivelyPrivate)
-            )
-            urlStr = resolved.url
-            mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
+            do {
+                let resolved = try await CspRuleEngines.resolvePlayUrl(
+                    site: site,
+                    episodeUrl: urlStr,
+                    jarBytesFetcher: makeBytesFetcher(isPrivate: site.isEffectivelyPrivate),
+                    fetchText: makeTextFetcher(isPrivate: site.isEffectivelyPrivate)
+                )
+                mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
+                if Self.isEmptyOrPlaceholderPlayUrl(resolved.url)
+                    || NetdiskShareResolver.isSharePageOrCustomScheme(resolved.url)
+                {
+                    if let fallbackTarget = Self.resolveNetdiskFallbackTarget(
+                        returnedUrl: resolved.url,
+                        originalUrl: originalUrlStr,
+                        episodeUrl: episode.url,
+                        lineName: lineName
+                    ) {
+                        return try await resolveViaNativeNetdisk(
+                            rawUrl: fallbackTarget,
+                            lineName: lineName,
+                            episode: episode,
+                            extraHeaders: mergedHeaders,
+                            extraSubtitles: spiderSubtitles,
+                            extraContainerHint: spiderContainerHint,
+                            storage: storage,
+                            headerProxy: headerProxy,
+                            rangeProxy: rangeProxy
+                        )
+                    }
+                }
+                urlStr = resolved.url
+            } catch {
+                if error is CancellationError { throw error }
+                if let fallbackTarget = Self.resolveNetdiskFallbackTarget(
+                    returnedUrl: nil,
+                    originalUrl: originalUrlStr,
+                    episodeUrl: episode.url,
+                    lineName: lineName
+                ) {
+                    return try await resolveViaNativeNetdisk(
+                        rawUrl: fallbackTarget,
+                        lineName: lineName,
+                        episode: episode,
+                        extraHeaders: mergedHeaders,
+                        extraSubtitles: spiderSubtitles,
+                        extraContainerHint: spiderContainerHint,
+                        storage: storage,
+                        headerProxy: headerProxy,
+                        rangeProxy: rangeProxy
+                    )
+                }
+                throw error
+            }
         } else if site.hasQuickJsAdapter && (!episode.isDirectPlayable || episode.isScriptEpisode) {
             do {
                 let resolved: JsResolvedPlayStream
@@ -4048,15 +4237,57 @@ public final class CmsClient: @unchecked Sendable {
                 case .js(let host): resolved = try await host.playerContent(flag: effectiveFlag, id: urlStr)
                 case .drpy(let host): resolved = try await host.playerContent(flag: effectiveFlag, id: urlStr)
                 }
-                if !resolved.url.isEmpty { urlStr = resolved.url }
                 if resolved.parse != 0 || resolved.jx != 0 { forceParseOrSniff = true }
                 mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
+                absorbSpiderSubs(resolved.subs)
+                if !resolved.format.isEmpty { spiderContainerHint = resolved.format }
+                if Self.isEmptyOrPlaceholderPlayUrl(resolved.url)
+                    || NetdiskShareResolver.isSharePageOrCustomScheme(resolved.url)
+                {
+                    if let fallbackTarget = Self.resolveNetdiskFallbackTarget(
+                        returnedUrl: resolved.url,
+                        originalUrl: originalUrlStr,
+                        episodeUrl: episode.url,
+                        lineName: lineName
+                    ) {
+                        return try await resolveViaNativeNetdisk(
+                            rawUrl: fallbackTarget,
+                            lineName: lineName,
+                            episode: episode,
+                            extraHeaders: mergedHeaders,
+                            extraSubtitles: spiderSubtitles,
+                            extraContainerHint: spiderContainerHint,
+                            storage: storage,
+                            headerProxy: headerProxy,
+                            rangeProxy: rangeProxy
+                        )
+                    }
+                }
+                if !resolved.url.isEmpty { urlStr = resolved.url }
             } catch {
+                if error is CancellationError { throw error }
                 if site.isGuardPortedSource, site.hasJarDexFallback,
                    let fallbackResolved = try? await resolvePlayViaJarFallback(site: site, episodeUrl: urlStr)
                 {
                     urlStr = fallbackResolved.url
                     mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, fallbackResolved.headers])
+                } else if let fallbackTarget = Self.resolveNetdiskFallbackTarget(
+                    returnedUrl: nil,
+                    originalUrl: originalUrlStr,
+                    episodeUrl: episode.url,
+                    lineName: lineName
+                ) {
+                    return try await resolveViaNativeNetdisk(
+                        rawUrl: fallbackTarget,
+                        lineName: lineName,
+                        episode: episode,
+                        extraHeaders: mergedHeaders,
+                        extraSubtitles: spiderSubtitles,
+                        extraContainerHint: spiderContainerHint,
+                        storage: storage,
+                        headerProxy: headerProxy,
+                        rangeProxy: rangeProxy
+                    )
                 } else {
                     throw error
                 }
@@ -4076,25 +4307,87 @@ public final class CmsClient: @unchecked Sendable {
                 urlStr = fallbackResolved.url
                 mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, fallbackResolved.headers])
             } else if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
-                let raw = try await gatewayClient.invoke(
-                    config: storage.spiderGatewayConfig(),
-                    site: site,
-                    action: "play",
-                    params: ["flag": effectiveFlag, "id": urlStr]
-                )
-                if let data = raw.data(using: .utf8),
-                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                {
-                    if let resolved = obj["url"] as? String, !resolved.isEmpty {
-                        urlStr = resolved.trimmingCharacters(in: .whitespacesAndNewlines)
+                do {
+                    let raw = try await gatewayClient.invoke(
+                        config: storage.spiderGatewayConfig(),
+                        site: site,
+                        action: "play",
+                        params: ["flag": effectiveFlag, "id": urlStr]
+                    )
+                    var returnedUrl: String?
+                    if let data = raw.data(using: .utf8),
+                       let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                    {
+                        returnedUrl = Self.extractPlayUrl(from: obj)
+                        if Self.indicatesParseOrJx(obj) {
+                            forceParseOrSniff = true
+                        }
+                        let extra = Self.extractHeaderMap(from: obj)
+                        if !extra.isEmpty {
+                            mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, extra])
+                        }
+                        if let rawSubs = obj["subs"] as? [[String: Any]] {
+                            let normalizedSubs = rawSubs.map { entry -> [String: String] in
+                                var out: [String: String] = [:]
+                                for (k, v) in entry where !(v is NSNull) {
+                                    out[k] = String(describing: v).trimmingCharacters(in: .whitespacesAndNewlines)
+                                }
+                                return out
+                            }
+                            absorbSpiderSubs(normalizedSubs)
+                        }
+                        if let fmt = (obj["format"] ?? obj["mime"] ?? obj["type"]) as? String {
+                            let cleanFmt = fmt.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !cleanFmt.isEmpty { spiderContainerHint = cleanFmt }
+                        }
                     }
-                    if Self.indicatesParseOrJx(obj) {
-                        forceParseOrSniff = true
+                    let needsNetdiskFallback = returnedUrl.map {
+                        Self.isEmptyOrPlaceholderPlayUrl($0) || NetdiskShareResolver.isSharePageOrCustomScheme($0)
+                    } ?? true
+                    if needsNetdiskFallback,
+                       let fallbackTarget = Self.resolveNetdiskFallbackTarget(
+                           returnedUrl: returnedUrl,
+                           originalUrl: originalUrlStr,
+                           episodeUrl: episode.url,
+                           lineName: lineName
+                       )
+                    {
+                        return try await resolveViaNativeNetdisk(
+                            rawUrl: fallbackTarget,
+                            lineName: lineName,
+                            episode: episode,
+                            extraHeaders: mergedHeaders,
+                            extraSubtitles: spiderSubtitles,
+                            extraContainerHint: spiderContainerHint,
+                            storage: storage,
+                            headerProxy: headerProxy,
+                            rangeProxy: rangeProxy
+                        )
                     }
-                    let extra = Self.extractHeaderMap(from: obj)
-                    if !extra.isEmpty {
-                        mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, extra])
+                    if let resolved = returnedUrl, !resolved.isEmpty {
+                        urlStr = resolved
                     }
+                } catch {
+                    if error is CancellationError { throw error }
+                    if let fallbackTarget = Self.resolveNetdiskFallbackTarget(
+                        returnedUrl: nil,
+                        originalUrl: originalUrlStr,
+                        episodeUrl: episode.url,
+                        lineName: lineName
+                    ) {
+                        return try await resolveViaNativeNetdisk(
+                            rawUrl: fallbackTarget,
+                            lineName: lineName,
+                            episode: episode,
+                            extraHeaders: mergedHeaders,
+                            extraSubtitles: spiderSubtitles,
+                            extraContainerHint: spiderContainerHint,
+                            storage: storage,
+                            headerProxy: headerProxy,
+                            rangeProxy: rangeProxy
+                        )
+                    }
+                    throw error
                 }
             } else if let jarErr = jarFallbackError,
                       !episode.isDirectPlayable,
@@ -4104,46 +4397,21 @@ public final class CmsClient: @unchecked Sendable {
             }
         }
 
-        if NetdiskShareResolver.detectDriveKey(for: urlStr, lineName: lineName) != nil {
-            let prefs = storage?.preferences() ?? PlaybackPreferences()
-            let resolvedNetdisk: ResolvedPlayback
-            if let storage = storage {
-                resolvedNetdisk = try await netdiskResolver.resolvePlayback(
-                    rawUrl: urlStr,
-                    lineName: lineName,
-                    extraHeaders: mergedHeaders,
-                    qualityPreference: prefs.netdiskQuality,
-                    playerKernel: prefs.playerKernel,
-                    storage: storage,
-                    rangeProxy: rangeProxy,
-                    headerProxy: headerProxy
-                )
-            } else {
-                resolvedNetdisk = try await cloudShareClient.resolvePlayback(
-                    rawUrl: urlStr,
-                    storage: nil,
-                    preferredQuality: prefs.netdiskQuality
-                )
-            }
-            if BlurayIsoLease.isIsoTarget(resolvedNetdisk.originalUrl)
-                || BlurayIsoLease.isIsoTarget(resolvedNetdisk.playableUrl.absoluteString)
-                || BlurayIsoLease.isIsoTarget(episode.name)
-            {
-                let isoHeaders = resolvedNetdisk.isProxied ? [:] : resolvedNetdisk.headers
-                let reader = HttpRangeIsoReader(url: resolvedNetdisk.playableUrl, headers: isoHeaders, session: session)
-                let lease = try await openAndRetainIsoLease(reader: reader)
-                return ResolvedPlayback(
-                    originalUrl: resolvedNetdisk.originalUrl,
-                    playableUrl: lease.url,
-                    headers: [:],
-                    isProxied: true,
-                    kernelLabel: lease.playlistInfo.isDvdVob ? "DVD 原盘 ISO 代理" : "蓝光原盘 ISO 代理",
-                    resolutionBadge: resolvedNetdisk.resolutionBadge.isEmpty ? "ISO 原盘" : resolvedNetdisk.resolutionBadge,
-                    rangeProxyResourceId: resolvedNetdisk.rangeProxyResourceId,
-                    headerProxySessionId: resolvedNetdisk.headerProxySessionId
-                )
-            }
-            return resolvedNetdisk
+        if !Self.isLoopbackHttpUrl(urlStr),
+           !Self.isEmptyOrPlaceholderPlayUrl(urlStr),
+           NetdiskShareResolver.detectDriveKey(for: urlStr, lineName: lineName) != nil
+        {
+            return try await resolveViaNativeNetdisk(
+                rawUrl: urlStr,
+                lineName: lineName,
+                episode: episode,
+                extraHeaders: mergedHeaders,
+                extraSubtitles: spiderSubtitles,
+                extraContainerHint: spiderContainerHint,
+                storage: storage,
+                headerProxy: headerProxy,
+                rangeProxy: rangeProxy
+            )
         }
 
         let isIsoTarget = BlurayIsoLease.isIsoTarget(urlStr) || BlurayIsoLease.isIsoTarget(episode.name)
@@ -4237,6 +4505,13 @@ public final class CmsClient: @unchecked Sendable {
             }
         }
 
+        var combinedSubtitles = episode.subtitleUrls
+        var seenSubs = Set(combinedSubtitles)
+        for sub in spiderSubtitles where seenSubs.insert(sub).inserted {
+            combinedSubtitles.append(sub)
+        }
+        let finalContainerHint = !spiderContainerHint.isEmpty ? spiderContainerHint : episode.containerHint
+
         return try await finalizePlayableUrl(
             urlStr: urlStr,
             headers: mergedHeaders,
@@ -4246,8 +4521,218 @@ public final class CmsClient: @unchecked Sendable {
             headerProxy: headerProxy,
             rangeProxy: rangeProxy,
             allowInvalidCert: false,
-            preloadedAdHosts: cfg?.ads
+            preloadedAdHosts: cfg?.ads,
+            subtitleUrls: combinedSubtitles,
+            externalSubtitles: episode.externalSubtitles,
+            containerHint: finalContainerHint,
+            audioCodecHint: episode.audioCodecHint
         )
+    }
+
+    private func resolveViaNativeNetdisk(
+        rawUrl: String,
+        lineName: String,
+        episode: CmsEpisode,
+        extraHeaders: [String: String],
+        extraSubtitles: [String] = [],
+        extraContainerHint: String = "",
+        storage: IOSStorageManager?,
+        headerProxy: LocalHeaderProxyServer?,
+        rangeProxy: NetdiskRangeProxyServer?
+    ) async throws -> ResolvedPlayback {
+        let prefs = storage?.preferences() ?? PlaybackPreferences()
+        let effectiveFileName = episode.originalFileName.isEmpty ? episode.name : episode.originalFileName
+        let effectiveContainerHint = !extraContainerHint.isEmpty ? extraContainerHint : episode.containerHint
+
+        var resolvedNetdisk: ResolvedPlayback
+        if let storage = storage {
+            resolvedNetdisk = try await netdiskResolver.resolvePlayback(
+                rawUrl: rawUrl,
+                lineName: lineName,
+                extraHeaders: extraHeaders,
+                qualityPreference: prefs.netdiskQuality,
+                playerKernel: prefs.playerKernel,
+                storage: storage,
+                rangeProxy: rangeProxy,
+                headerProxy: headerProxy,
+                originalFileName: effectiveFileName,
+                containerHint: effectiveContainerHint
+            )
+        } else {
+            resolvedNetdisk = try await cloudShareClient.resolvePlayback(
+                rawUrl: rawUrl,
+                storage: nil,
+                preferredQuality: prefs.netdiskQuality
+            )
+        }
+
+        var mergedSubUrls = resolvedNetdisk.subtitleUrls
+        var seenSubs = Set(mergedSubUrls)
+        for sub in episode.subtitleUrls + extraSubtitles where !sub.isEmpty && seenSubs.insert(sub).inserted {
+            mergedSubUrls.append(sub)
+        }
+        resolvedNetdisk.subtitleUrls = mergedSubUrls
+        if resolvedNetdisk.externalSubtitles.isEmpty && !episode.externalSubtitles.isEmpty {
+            resolvedNetdisk.externalSubtitles = episode.externalSubtitles
+        }
+        if resolvedNetdisk.containerHint.isEmpty && !effectiveContainerHint.isEmpty {
+            resolvedNetdisk.containerHint = effectiveContainerHint
+        }
+        if resolvedNetdisk.audioCodecHint.isEmpty && !episode.audioCodecHint.isEmpty {
+            resolvedNetdisk.audioCodecHint = episode.audioCodecHint
+        }
+
+        if BlurayIsoLease.isIsoTarget(resolvedNetdisk.originalUrl)
+            || BlurayIsoLease.isIsoTarget(resolvedNetdisk.playableUrl.absoluteString)
+            || BlurayIsoLease.isIsoTarget(episode.name)
+            || BlurayIsoLease.isIsoTarget(episode.originalFileName)
+        {
+            let isoHeaders = resolvedNetdisk.isProxied ? [:] : resolvedNetdisk.headers
+            let reader = HttpRangeIsoReader(url: resolvedNetdisk.playableUrl, headers: isoHeaders, session: session)
+            let lease = try await openAndRetainIsoLease(reader: reader)
+            return ResolvedPlayback(
+                originalUrl: resolvedNetdisk.originalUrl,
+                playableUrl: lease.url,
+                headers: [:],
+                isProxied: true,
+                kernelLabel: lease.playlistInfo.isDvdVob ? "DVD 原盘 ISO 代理" : "蓝光原盘 ISO 代理",
+                resolutionBadge: resolvedNetdisk.resolutionBadge.isEmpty ? "ISO 原盘" : resolvedNetdisk.resolutionBadge,
+                rangeProxyResourceId: resolvedNetdisk.rangeProxyResourceId,
+                headerProxySessionId: resolvedNetdisk.headerProxySessionId,
+                subtitleUrls: resolvedNetdisk.subtitleUrls,
+                externalSubtitles: resolvedNetdisk.externalSubtitles,
+                containerHint: "iso",
+                audioCodecHint: resolvedNetdisk.audioCodecHint
+            )
+        }
+        return resolvedNetdisk
+    }
+
+    public static func isMarcoNativeNetdiskUri(_ rawUrl: String) -> Bool {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("mmwogg://")
+            || lower.hasPrefix("mmcloud://")
+            || lower.hasPrefix("mmquark://")
+            || lower.hasPrefix("mmshare://")
+            || lower.hasPrefix("mm115://")
+            || lower.hasPrefix("mmxunlei://")
+            || lower.hasPrefix("mmguangya://")
+            || lower.hasPrefix("mmtianyi://")
+            || lower.hasPrefix("mmyidong://")
+            || lower.hasPrefix("mmpan123://")
+            || lower.hasPrefix("mm123://")
+            || lower.hasPrefix("mmpikpak://")
+        {
+            return true
+        }
+        if lower.hasPrefix("push://"),
+           CloudShareUrlNormalizer.extendedCloudProviderForUrl(trimmed) != nil
+        {
+            return true
+        }
+        return false
+    }
+
+    public static func extractPlayUrl(from obj: [String: Any]) -> String? {
+        if let str = obj["url"] as? String {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        if let arr = obj["url"] as? [Any], !arr.isEmpty {
+            let items = arr.map { item -> String in
+                if item is NSNull { return "" }
+                return String(describing: item).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            var candidates: [String] = []
+            if items.count >= 2 && items.count % 2 == 0 {
+                var idx = 0
+                while idx + 1 < items.count {
+                    let candidate = items[idx + 1]
+                    if !candidate.isEmpty { candidates.append(candidate) }
+                    idx += 2
+                }
+            } else {
+                candidates = items.filter { !$0.isEmpty }
+            }
+            if let valid = candidates.first(where: { !isEmptyOrPlaceholderPlayUrl($0) }) {
+                return valid
+            }
+            return candidates.first
+        }
+        return nil
+    }
+
+    public static func isEmptyOrPlaceholderPlayUrl(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        let lower = trimmed.lowercased()
+        let placeholders: Set<String> = [
+            "null", "undefined", "none", "nil", "error", "fail", "failed", "false", "0", "#",
+        ]
+        if placeholders.contains(lower) { return true }
+        if lower.hasPrefix("error://") || lower.hasPrefix("toast://") || lower.hasPrefix("about:") {
+            return true
+        }
+        return false
+    }
+
+    public static func resolveNetdiskFallbackTarget(
+        returnedUrl: String?,
+        originalUrl: String,
+        episodeUrl: String,
+        lineName: String
+    ) -> String? {
+        func isEligible(_ candidate: String, allowDirectNetdiskUrl: Bool) -> Bool {
+            let clean = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !isEmptyOrPlaceholderPlayUrl(clean), !isLoopbackHttpUrl(clean) else {
+                return false
+            }
+            if NetdiskShareResolver.isSharePageOrCustomScheme(clean) {
+                return NetdiskShareResolver.detectDriveKey(for: clean, lineName: lineName) != nil
+            }
+            guard allowDirectNetdiskUrl,
+                  let parsed = URL(string: clean),
+                  let scheme = parsed.scheme?.lowercased(),
+                  (scheme == "http" || scheme == "https"),
+                  let host = parsed.host, !host.isEmpty
+            else {
+                return false
+            }
+            return NetdiskShareResolver.detectDriveKey(for: clean, lineName: lineName) != nil
+        }
+
+        if let returned = returnedUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !isEmptyOrPlaceholderPlayUrl(returned)
+        {
+            if isLoopbackHttpUrl(returned) {
+                return nil
+            }
+            if isEligible(returned, allowDirectNetdiskUrl: false) {
+                return returned
+            }
+        }
+
+        for candidate in [originalUrl, episodeUrl] {
+            let clean = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isEligible(clean, allowDirectNetdiskUrl: true) {
+                return clean
+            }
+        }
+        return nil
+    }
+
+    private static func isLoopbackHttpUrl(_ rawUrl: String) -> Bool {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = url.host,
+              !host.isEmpty
+        else {
+            return false
+        }
+        return ResilientHttpClient.isLoopbackHost(host)
     }
 
     private static let sensitiveNetdiskHostMarkers: [String] = [

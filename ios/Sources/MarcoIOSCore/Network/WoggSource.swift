@@ -847,12 +847,13 @@ public final class WoggSource: @unchecked Sendable {
         fetchText: CspTextFetcher,
         fetchBytes: BytesFetcher? = nil,
         expandShares: Bool = true,
-        allowDetailRecovery: Bool = true
+        allowDetailRecovery: Bool = true,
+        storage: IOSStorageManager? = nil
     ) async throws -> CmsVideo {
         let numericId = Self.extractNumericDetailId(video.id)
         if numericId.isEmpty {
             if allowDetailRecovery && !video.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return try await recoverDetail(site: site, video: video, fetchText: fetchText, fetchBytes: fetchBytes, expandShares: expandShares)
+                return try await recoverDetail(site: site, video: video, fetchText: fetchText, fetchBytes: fetchBytes, expandShares: expandShares, storage: storage)
             }
             throw MarcoError.invalidFormat("玩偶详情编号无效")
         }
@@ -864,7 +865,7 @@ public final class WoggSource: @unchecked Sendable {
             (pageHtml, baseUrl) = try await fetchWoggPage(site: site, path: path, fetchText: fetchText, fetchBytes: fetchBytes)
         } catch {
             if allowDetailRecovery && !video.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return try await recoverDetail(site: site, video: video, fetchText: fetchText, fetchBytes: fetchBytes, expandShares: expandShares)
+                return try await recoverDetail(site: site, video: video, fetchText: fetchText, fetchBytes: fetchBytes, expandShares: expandShares, storage: storage)
             }
             throw error
         }
@@ -879,7 +880,7 @@ public final class WoggSource: @unchecked Sendable {
             let yearMismatch = !expectedYear.isEmpty && !actualYear.isEmpty && expectedYear != actualYear
             if titleMismatch || yearMismatch {
                 if allowDetailRecovery {
-                    return try await recoverDetail(site: site, video: video, fetchText: fetchText, fetchBytes: fetchBytes, expandShares: expandShares)
+                    return try await recoverDetail(site: site, video: video, fetchText: fetchText, fetchBytes: fetchBytes, expandShares: expandShares, storage: storage)
                 }
                 throw MarcoError.networkFailure("原站影片与观看记录不一致，请重新搜索选择")
             }
@@ -902,7 +903,7 @@ public final class WoggSource: @unchecked Sendable {
                     nextIndex += 1
                     let job = jobs[idx]
                     group.addTask {
-                        await Self.expandSingleShareJob(index: idx, shareUrl: job.shareUrl, label: job.label, client: client)
+                        await Self.expandSingleShareJob(index: idx, shareUrl: job.shareUrl, label: job.label, client: client, storage: storage)
                     }
                 }
                 while let (idx, line, jobWarnings) = await group.next() {
@@ -913,7 +914,7 @@ public final class WoggSource: @unchecked Sendable {
                         nextIndex += 1
                         let job = jobs[submitIdx]
                         group.addTask {
-                            await Self.expandSingleShareJob(index: submitIdx, shareUrl: job.shareUrl, label: job.label, client: client)
+                            await Self.expandSingleShareJob(index: submitIdx, shareUrl: job.shareUrl, label: job.label, client: client, storage: storage)
                         }
                     }
                 }
@@ -977,13 +978,20 @@ public final class WoggSource: @unchecked Sendable {
         index: Int,
         shareUrl: String?,
         label: String,
-        client: CloudShareClient
+        client: CloudShareClient,
+        storage: IOSStorageManager? = nil
     ) async -> (Int, CmsLine?, [String]) {
         guard let share = shareUrl else {
             return (index, nil, ["\(label)：原分享地址或提取码不明确，请检查原站分享信息"])
         }
+        let cookieProvider: ((String) -> String?)? = storage.map { store in
+            { provider in
+                let credential = store.netdiskCredential(for: provider)
+                return credential.isEmpty ? nil : credential
+            }
+        }
         do {
-            let listed = try await client.listShare(rawUrl: share)
+            let listed = try await client.listShare(rawUrl: share, cookieProvider: cookieProvider)
             let episodes = client.toEpisodes(listed)
             if episodes.isEmpty {
                 return (index, nil, ["\(label)：该网盘分享目录为空"])
@@ -1009,7 +1017,8 @@ public final class WoggSource: @unchecked Sendable {
         video: CmsVideo,
         fetchText: CspTextFetcher,
         fetchBytes: BytesFetcher?,
-        expandShares: Bool
+        expandShares: Bool,
+        storage: IOSStorageManager? = nil
     ) async throws -> CmsVideo {
         let searchResults = try await searchContent(
             site: site,
@@ -1033,7 +1042,8 @@ public final class WoggSource: @unchecked Sendable {
             fetchText: fetchText,
             fetchBytes: fetchBytes,
             expandShares: expandShares,
-            allowDetailRecovery: false
+            allowDetailRecovery: false,
+            storage: storage
         )
         recovered.sourceWarnings.append("观看记录：已重新匹配原站影片，请重新选择原文件播放")
         return recovered

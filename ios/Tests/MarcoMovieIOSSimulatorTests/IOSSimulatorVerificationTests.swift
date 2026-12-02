@@ -415,15 +415,11 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             modalNav.presentingViewController,
             "iPad Settings .formSheet must be modally presented"
         )
-        // Verify root UISplitViewController secondary column was NOT replaced by SettingsSplitViewController
-        if let split = findChildDescendant(ofType: UISplitViewController.self, in: coordinator),
-           let secondary = split.viewController(for: .secondary)
-        {
-            XCTAssertNil(
-                findChildDescendant(ofType: SettingsSplitViewController.self, in: secondary),
-                "iPad Settings must NEVER be nested inside root UISplitViewController's secondary column (no 3-column squeeze)"
-            )
-        }
+        // V14: Zero legacy root UISplitViewController sidebar on iPad; Settings presents cleanly as .formSheet modal
+        XCTAssertNil(
+            findChildDescendant(ofType: UISplitViewController.self, in: coordinator),
+            "V14 iPad shell must NEVER mount a root UISplitViewController sidebar around Settings .formSheet"
+        )
 
         window.layoutIfNeeded()
         settingsVC.view.layoutIfNeeded()
@@ -647,9 +643,9 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "iPhone Dock must strictly contain 4 tabs (Home/Live/Library/Settings) with NO 5th Curated tab"
         )
         XCTAssertEqual(
-            AppSection.regularSidebarItems,
-            [.home, .search, .live, .library, .settings],
-            "iPad Sidebar must strictly contain 5 main items (Home/Search/Live/Library/Settings)"
+            AppSection.padTopTabs,
+            [.home, .live, .library, .settings],
+            "iPad Top Capsule must strictly contain 4 primary tabs (Home/Live/Library/Settings)"
         )
         let brandHeader = try XCTUnwrap(
             findSubview(ofType: MarcoBrandHeaderView.self, in: coordinator.view),
@@ -658,24 +654,74 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         assertBrandHeaderIsStaticNonButton(brandHeader, context: isPad ? "iPad Home" : "iPhone Home")
 
         if isPad {
-            let split = findDescendant(ofType: UISplitViewController.self, in: coordinator)
-            XCTAssertNotNil(split, "iPad must mount UISplitViewController sidebar shell")
             XCTAssertNil(
-                findSubview(ofType: MarcoFloatingDockView.self, in: coordinator.view),
-                "iPad must not mount iPhone floating Dock"
+                findDescendant(ofType: UISplitViewController.self, in: coordinator),
+                "V14 iPad must NEVER mount legacy UISplitViewController sidebar"
             )
-            if let primaryView = split?.viewController(for: .primary)?.view,
-               let sidebarBrand = findSubview(ofType: MarcoBrandHeaderView.self, in: primaryView)
-            {
-                assertBrandHeaderIsStaticNonButton(sidebarBrand, context: "iPad Sidebar")
-                if wantLandscape {
-                    let brandInWindow = sidebarBrand.convert(sidebarBrand.bounds, to: window)
-                    XCTAssertGreaterThanOrEqual(
-                        brandInWindow.minX,
-                        8,
-                        "iPad Sidebar MarcoBrandHeaderView clipped on left edge: \(brandInWindow)"
-                    )
-                }
+            XCTAssertEqual(
+                coordinator.currentShellModeDescriptionForTesting,
+                "padTopCapsule",
+                "V14 iPad root shell must report padTopCapsule mode"
+            )
+            let tabBarController = try XCTUnwrap(
+                findDescendant(ofType: UITabBarController.self, in: coordinator),
+                "iPad must mount unified persistent UITabBarController root shell"
+            )
+            XCTAssertTrue(tabBarController.tabBar.isHidden, "Default system UITabBar must stay hidden under top floating capsule")
+
+            let padNav = try XCTUnwrap(
+                coordinator.padTopTabBarViewForTesting,
+                "iPad must mount floating Liquid Glass MarcoPadTopTabBarView"
+            )
+            XCTAssertFalse(padNav.isHidden, "iPad MarcoPadTopTabBarView must not be hidden on Home")
+            XCTAssertFalse(padNav.isVisuallyHiddenForTesting, "iPad MarcoPadTopTabBarView must be visible on Home")
+            let padNavFrameInWindow = padNav.convert(padNav.bounds, to: window)
+            XCTAssertEqual(
+                padNavFrameInWindow.midX,
+                window.bounds.midX,
+                accuracy: 16.0,
+                "iPad MarcoPadTopTabBarView must be horizontally centered in top safe area (frame=\(padNavFrameInWindow), window=\(window.bounds))"
+            )
+            XCTAssertGreaterThanOrEqual(
+                padNavFrameInWindow.minY,
+                window.safeAreaInsets.top - 2.0,
+                "iPad MarcoPadTopTabBarView must sit inside top safe area (frame=\(padNavFrameInWindow), safeTop=\(window.safeAreaInsets.top))"
+            )
+            for padNavId in [
+                "marco.pad_nav.container",
+                "marco.pad_nav.tab.home",
+                "marco.pad_nav.tab.live",
+                "marco.pad_nav.tab.library",
+                "marco.pad_nav.tab.settings",
+                "marco.pad_nav.search",
+            ] {
+                let item = try XCTUnwrap(
+                    findView(accessibilityIdentifier: padNavId, in: padNav),
+                    "Missing iPad top capsule element: \(padNavId)"
+                )
+                XCTAssertGreaterThan(item.bounds.width, 20, "iPad top capsule element \(padNavId) collapsed width")
+            }
+
+            let dock = findSubview(ofType: MarcoFloatingDockView.self, in: coordinator.view)
+            XCTAssertTrue(
+                dock == nil || dock?.isHidden == true || (dock?.alpha ?? 0) < 0.01,
+                "iPad must keep bottom MarcoFloatingDockView hidden"
+            )
+            if let activeNav = coordinator.currentActiveNavigationController() {
+                XCTAssertEqual(
+                    activeNav.additionalSafeAreaInsets.left,
+                    0.0,
+                    accuracy: 0.01,
+                    "iPad active navigation controller must guarantee additionalSafeAreaInsets.left == 0"
+                )
+            }
+            if let homeVC = findDescendant(ofType: HomeViewController.self, in: coordinator) {
+                XCTAssertEqual(
+                    homeVC.additionalSafeAreaInsets.left,
+                    0.0,
+                    accuracy: 0.01,
+                    "iPad HomeViewController must guarantee additionalSafeAreaInsets.left == 0"
+                )
             }
         } else {
             let tabBarController = try XCTUnwrap(
@@ -718,21 +764,18 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Expected CuratedPosterWallViewController after opening curated discovery wall"
         )
         if isPad {
-            let split = try XCTUnwrap(
+            XCTAssertNil(
                 findDescendant(ofType: UISplitViewController.self, in: coordinator),
-                "Expected UISplitViewController on iPad"
+                "iPad must NEVER mount UISplitViewController while CuratedPosterWallViewController is pushed"
             )
-            if wantLandscape {
-                let primaryView = split.viewController(for: .primary)?.view
-                XCTAssertNotNil(primaryView, "iPad landscape primary sidebar controller view missing")
-                if let pv = primaryView {
-                    XCTAssertGreaterThanOrEqual(
-                        pv.bounds.width,
-                        200,
-                        "iPad landscape sidebar width unexpectedly narrow (\(pv.bounds.width))"
-                    )
-                }
-            }
+            let padNav = try XCTUnwrap(
+                coordinator.padTopTabBarViewForTesting,
+                "Expected MarcoPadTopTabBarView on iPad"
+            )
+            XCTAssertTrue(
+                padNav.isVisuallyHiddenForTesting,
+                "iPad MarcoPadTopTabBarView must visually hide while CuratedPosterWallViewController is pushed"
+            )
         }
         let discoverShot = try await captureWindow(window, filename: "\(prefix)_02_sidebar_or_discover.png", settleSeconds: 0.45)
         XCTAssertNotEqual(
@@ -880,11 +923,22 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 coordinator: coordinator,
                 window: window
             )
-            let split = try XCTUnwrap(findChildDescendant(ofType: UISplitViewController.self, in: coordinator))
-            let secondary = try XCTUnwrap(split.viewController(for: .secondary))
+            XCTAssertNil(
+                findChildDescendant(ofType: UISplitViewController.self, in: coordinator),
+                "V14 iPad must not mount legacy UISplitViewController"
+            )
+            let tabController = try XCTUnwrap(
+                findChildDescendant(ofType: UITabBarController.self, in: coordinator),
+                "V14 iPad must mount unified persistent UITabBarController"
+            )
             XCTAssertNotNil(
-                findChildDescendant(ofType: HomeViewController.self, in: secondary),
+                findChildDescendant(ofType: HomeViewController.self, in: tabController),
                 "Underlying iPad HomeViewController must stay intact behind .formSheet Settings modal"
+            )
+            XCTAssertEqual(
+                coordinator.activeSectionForTesting,
+                .home,
+                "Presenting iPad Settings .formSheet must keep coordinator.activeSectionForTesting == .home"
             )
             settingsVC.navigationController?.dismiss(animated: false)
             await settle(seconds: 0.25)
@@ -2184,20 +2238,14 @@ final class IOSSimulatorVerificationTests: XCTestCase {
            !homeBrand.isHidden
         {
             resolvedBrandHeader = homeBrand
-        } else if let split = findChildDescendant(ofType: UISplitViewController.self, in: coordinator),
-                  let primaryView = split.viewController(for: .primary)?.view,
-                  let sidebarBrand = findSubview(ofType: MarcoBrandHeaderView.self, in: primaryView),
-                  !sidebarBrand.isHidden
-        {
-            resolvedBrandHeader = sidebarBrand
         } else {
             resolvedBrandHeader = findSubview(ofType: MarcoBrandHeaderView.self, in: coordinator.view)
         }
         let activeBrandHeader = try XCTUnwrap(
             resolvedBrandHeader,
-            "MarcoBrandHeaderView missing on Home / iPad Sidebar"
+            "MarcoBrandHeaderView missing on Home"
         )
-        assertBrandHeaderIsStaticNonButton(activeBrandHeader, context: isPad ? "V5 iPad Home/Sidebar" : "V5 iPhone Home")
+        assertBrandHeaderIsStaticNonButton(activeBrandHeader, context: isPad ? "V5 iPad Home" : "V5 iPhone Home")
         XCTAssertTrue(
             activeBrandHeader.usesOfficialBrandLockupForTesting,
             "MarcoBrandHeaderView must render the official horizontal brand lockup asset"
@@ -2662,12 +2710,6 @@ final class IOSSimulatorVerificationTests: XCTestCase {
            !homeBrand.isHidden
         {
             visibleBrandHeader = homeBrand
-        } else if let split = findChildDescendant(ofType: UISplitViewController.self, in: coordinator),
-                  let primaryView = split.viewController(for: .primary)?.view,
-                  let sidebarBrand = findSubview(ofType: MarcoBrandHeaderView.self, in: primaryView),
-                  !sidebarBrand.isHidden
-        {
-            visibleBrandHeader = sidebarBrand
         } else {
             visibleBrandHeader = findSubview(ofType: MarcoBrandHeaderView.self, in: coordinator.view)
         }
@@ -3066,14 +3108,40 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         XCTAssertLessThan(
             homeHoriz.plane2Transform.m41,
-            -40.0,
-            "Home Hero Plane 2 CinemaDepthTitleView must lead strongly on horizontal swipe (m41=\(homeHoriz.plane2Transform.m41))"
+            -20.0,
+            "Home Hero Plane 2 CinemaDepthTitleView must lead on horizontal swipe (m41=\(homeHoriz.plane2Transform.m41))"
+        )
+        XCTAssertLessThanOrEqual(
+            abs(homeHoriz.plane2Transform.m41),
+            96.0,
+            "Home Hero Plane 2 horizontal lead must stay clamped within ±96pt (m41=\(homeHoriz.plane2Transform.m41))"
         )
         let homeHorizGap: CGFloat = homeHoriz.plane0Transform.m41 - homeHoriz.plane2Transform.m41
         XCTAssertGreaterThan(
             homeHorizGap,
-            75.0,
-            "Home Hero horizontal differential gap (plane0.m41 - plane2.m41) must exceed 75.0pt (got \(homeHorizGap))"
+            60.0,
+            "Home Hero horizontal differential gap (plane0.m41 - plane2.m41) must exceed 60.0pt (got \(homeHorizGap))"
+        )
+
+        let homeSettled = try XCTUnwrap(
+            homeVC.simulateHeroParallaxForTesting(horizontalRel: 1.0, verticalOffset: 0),
+            "Visible HomeHeroSlideCell missing for centered resting snap verification"
+        )
+        XCTAssertEqual(
+            homeSettled.plane2Transform.m41,
+            0.0,
+            accuracy: 0.01,
+            "Home Hero Plane 2 must snap to m41 == 0 at resting offset (horizontalRel=1.0)"
+        )
+
+        let homeExtreme = try XCTUnwrap(
+            homeVC.simulateHeroParallaxForTesting(horizontalRel: 900, verticalOffset: 0),
+            "Visible HomeHeroSlideCell missing for extreme horizontal clamp verification"
+        )
+        XCTAssertLessThanOrEqual(
+            abs(homeExtreme.plane2Transform.m41),
+            96.01,
+            "Home Hero Plane 2 must clamp horizontal travel within ±96pt even at horizontalRel=900 (m41=\(homeExtreme.plane2Transform.m41))"
         )
 
         let homePull = try XCTUnwrap(
@@ -5072,6 +5140,643 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         XCTAssertTrue(localResolved.playableUrl.isFileURL)
         XCTAssertTrue(localResolved.subtitleUrls.contains(where: { $0.contains("SimLocalMovie.srt") }))
+    }
+
+    // MARK: - Sim Test 16: V14 iPad Top Capsule, UHD ClearLogo Clamp, Uniform Episode Pills, Netdisk Auth Overlay & iPhone Duo Postures
+
+    func testSim16_V14PadTopCapsuleUhdClearLogoEpisodePillsNetdiskAndDuoPostures() async throws {
+        let envPostureRaw = (ProcessInfo.processInfo.environment["MARCO_SIM_POSTURE"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        MarcoFormFactorPostureCoordinator.shared.clearSimulatedOverride()
+        defer {
+            MarcoFormFactorPostureCoordinator.shared.clearSimulatedOverride()
+        }
+
+        let (prefix, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+
+        let prevDemoMode = AppStateStore.shared.isSimulatorDemoMode
+        let prevThemeMode = MarcoThemeManager.shared.mode
+        let prevRoot = window.rootViewController
+        let prevFrame = window.frame
+        defer {
+            AppStateStore.shared.isSimulatorDemoMode = prevDemoMode
+            MarcoThemeManager.shared.apply(prevThemeMode, animated: false, persist: false)
+            AppStateStore.shared.reloadConfig()
+            window.rootViewController = prevRoot
+            window.frame = prevFrame
+            window.makeKeyAndVisible()
+        }
+
+        AppStateStore.shared.isSimulatorDemoMode = true
+        MarcoThemeManager.shared.apply(.dark, animated: false, persist: false)
+        AppStateStore.shared.reloadConfig()
+
+        let coordinator = RootNavigationCoordinator()
+        _ = await mountInWindow(
+            coordinator,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+
+        coordinator.presentDemoScreen("home")
+        await settle(seconds: 0.75)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+
+        let homeVC = try XCTUnwrap(
+            findDescendant(ofType: HomeViewController.self, in: coordinator),
+            "HomeViewController missing in testSim16"
+        )
+        homeVC.view.setNeedsLayout()
+        homeVC.view.layoutIfNeeded()
+        homeVC.collectionViewForTesting.layoutIfNeeded()
+
+        // 1. iPad Full-Screen Symmetric Top Capsule (zero UISplitViewController, .formSheet Settings, Detail push/pop hide/restore)
+        if isPad {
+            XCTAssertNil(
+                findDescendant(ofType: UISplitViewController.self, in: coordinator),
+                "V14 iPad must NEVER mount UISplitViewController"
+            )
+            XCTAssertEqual(
+                coordinator.currentShellModeDescriptionForTesting,
+                "padTopCapsule",
+                "V14 iPad must report padTopCapsule shell mode"
+            )
+            if let activeNav = coordinator.currentActiveNavigationController() {
+                XCTAssertEqual(
+                    activeNav.additionalSafeAreaInsets.left,
+                    0.0,
+                    accuracy: 0.01,
+                    "iPad active navigation controller must keep additionalSafeAreaInsets.left == 0"
+                )
+            }
+            XCTAssertEqual(
+                homeVC.additionalSafeAreaInsets.left,
+                0.0,
+                accuracy: 0.01,
+                "iPad HomeViewController must keep additionalSafeAreaInsets.left == 0"
+            )
+
+            let padNav = try XCTUnwrap(
+                coordinator.padTopTabBarViewForTesting,
+                "iPad must mount MarcoPadTopTabBarView"
+            )
+            XCTAssertFalse(padNav.isHidden, "iPad MarcoPadTopTabBarView must be visible on Home")
+            XCTAssertFalse(padNav.isVisuallyHiddenForTesting, "iPad MarcoPadTopTabBarView must not be visually hidden on Home")
+            let padNavFrame = padNav.convert(padNav.bounds, to: window)
+            XCTAssertEqual(
+                padNavFrame.midX,
+                window.bounds.midX,
+                accuracy: 16.0,
+                "iPad MarcoPadTopTabBarView must be centered horizontally within ±16pt of window.bounds.midX (frame=\(padNavFrame), midX=\(window.bounds.midX))"
+            )
+
+            // Tapping Settings button inside MarcoPadTopTabBarView opens centered .formSheet Settings without leaving .home
+            let settingsBtn = try XCTUnwrap(
+                padNav.tabButtonsForTesting[.settings],
+                "MarcoPadTopTabBarView settings button missing"
+            )
+            settingsBtn.sendActions(for: .touchUpInside)
+            await settle(seconds: 0.55)
+            let settingsVC = try XCTUnwrap(
+                findDescendant(ofType: SettingsSplitViewController.self, in: coordinator),
+                "Clicking Settings button in MarcoPadTopTabBarView must present SettingsSplitViewController"
+            )
+            try assertPadSettingsTwoColumnFormSheet(
+                settingsVC: settingsVC,
+                coordinator: coordinator,
+                window: window
+            )
+            XCTAssertEqual(
+                coordinator.activeSectionForTesting,
+                .home,
+                "Opening iPad Settings .formSheet must preserve activeSectionForTesting == .home"
+            )
+            settingsVC.navigationController?.dismiss(animated: false)
+            await settle(seconds: 0.30)
+
+            // Pushing Detail hides MarcoPadTopTabBarView; popping restores it
+            coordinator.presentDemoScreen("detail")
+            await settle(seconds: 0.55)
+            XCTAssertTrue(
+                padNav.isVisuallyHiddenForTesting,
+                "Pushing Detail on iPad must visually hide MarcoPadTopTabBarView"
+            )
+            coordinator.currentActiveNavigationController()?.popToRootViewController(animated: false)
+            await settle(seconds: 0.45)
+            XCTAssertFalse(
+                padNav.isVisuallyHiddenForTesting,
+                "Popping back to Home on iPad must restore MarcoPadTopTabBarView"
+            )
+        }
+
+        // 2. Home Hero Clipping & .groupPaging + CinemaDepthTitleView Plane 2 Resting Snap & ±96pt Clamp
+        XCTAssertTrue(
+            homeVC.heroSectionUsesGroupPagingForTesting,
+            "Home Hero orthogonal scrolling behavior must use .groupPaging"
+        )
+        let heroCell = try XCTUnwrap(
+            homeVC.activeHeroSlideCellForTesting,
+            "Expected visible HomeHeroSlideCell for clipping verification"
+        )
+        XCTAssertTrue(
+            heroCell.clipsToBounds,
+            "HomeHeroSlideCell must enable clipsToBounds = true"
+        )
+        XCTAssertTrue(
+            heroCell.contentView.clipsToBounds,
+            "HomeHeroSlideCell.contentView must enable clipsToBounds = true"
+        )
+
+        let titleProbe = CinemaDepthTitleView(frame: CGRect(x: 0, y: 0, width: 400, height: 80))
+        titleProbe.configure(
+            video: SimulatorDemoFixtures.featuredVideo,
+            maxWidth: 360,
+            maxHeight: 78,
+            alignment: .center
+        )
+        titleProbe.layoutIfNeeded()
+        let titleForeground = try XCTUnwrap(
+            titleProbe.subviews.first,
+            "CinemaDepthTitleView foregroundContainer subview missing"
+        )
+
+        titleProbe.applyPlane2Motion(
+            horizontalRelativeOffset: 1.0,
+            containerWidth: 400,
+            verticalScrollOffset: 0
+        )
+        XCTAssertEqual(
+            titleProbe.currentPlane2TransformForTesting.m41,
+            0.0,
+            accuracy: 0.01,
+            "CinemaDepthTitleView must snap centered (m41 == 0) at rest (horizontalRelativeOffset=1.0)"
+        )
+        XCTAssertEqual(
+            titleProbe.currentPlane2TransformForTesting.m34,
+            0.0,
+            accuracy: 0.0001,
+            "CinemaDepthTitleView must stay level (m34 == 0) at rest"
+        )
+        XCTAssertEqual(titleForeground.alpha, 1.0, accuracy: 0.01)
+
+        titleProbe.applyPlane2Motion(
+            horizontalRelativeOffset: 600,
+            containerWidth: 400,
+            verticalScrollOffset: 0
+        )
+        XCTAssertLessThanOrEqual(
+            abs(titleProbe.currentPlane2TransformForTesting.m41),
+            96.01,
+            "CinemaDepthTitleView horizontal parallax must clamp to ±96pt"
+        )
+        XCTAssertLessThanOrEqual(
+            titleForeground.alpha,
+            0.05,
+            "CinemaDepthTitleView foreground must fade out to alpha <= 0.05 when progress >= 0.75 (got \(titleForeground.alpha))"
+        )
+
+        // 3. Uniform Stadium Capsule Episode Number Pills + Separated Tap Interaction (Stage 1 & Stage 2) + Netdisk Auth Overlay
+        let detailNav = try XCTUnwrap(
+            coordinator.currentActiveNavigationController(),
+            "Active UINavigationController missing before pushing Stage 1 VideoDetailViewController"
+        )
+        detailNav.popToRootViewController(animated: false)
+        let detailVC = VideoDetailViewController(
+            store: AppStateStore.shared,
+            site: SimulatorDemoFixtures.demoSite,
+            video: SimulatorDemoFixtures.featuredVideo,
+            initialSources: [],
+            autoResumeHistory: nil
+        )
+        detailNav.pushViewController(detailVC, animated: false)
+        await settle(seconds: 0.65)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        detailVC.view.setNeedsLayout()
+        detailVC.view.layoutIfNeeded()
+
+        let expectedMargin: CGFloat = isPad ? (wantLandscape ? 36.0 : 28.0) : 16.0
+        XCTAssertEqual(
+            detailVC.currentHorizontalMarginForTesting,
+            expectedMargin,
+            accuracy: 0.5,
+            "Stage 1 Detail horizontal margin must match responsive form factor (\(expectedMargin)pt)"
+        )
+
+        let pillsCV = detailVC.pillsCollectionViewForTesting
+        let stillsCV = detailVC.stillsCollectionViewForTesting
+        pillsCV.reloadData()
+        stillsCV.reloadData()
+        pillsCV.layoutIfNeeded()
+        stillsCV.layoutIfNeeded()
+        await settle(seconds: 0.15)
+        pillsCV.layoutIfNeeded()
+        stillsCV.layoutIfNeeded()
+
+        let pillsFlow = try XCTUnwrap(pillsCV.collectionViewLayout as? UICollectionViewFlowLayout)
+        let stillsFlow = try XCTUnwrap(stillsCV.collectionViewLayout as? UICollectionViewFlowLayout)
+        XCTAssertEqual(
+            pillsFlow.sectionInset.left,
+            expectedMargin,
+            accuracy: 0.5,
+            "Stage 1 pillsFlow.sectionInset.left must match currentHorizontalMarginForTesting"
+        )
+        XCTAssertEqual(
+            stillsFlow.sectionInset.left,
+            expectedMargin,
+            accuracy: 0.5,
+            "Stage 1 stillsFlow.sectionInset.left must match currentHorizontalMarginForTesting"
+        )
+        XCTAssertGreaterThanOrEqual(
+            pillsCV.numberOfItems(inSection: 0),
+            5,
+            "Featured demo series must provide >= 5 episode pills"
+        )
+
+        let visiblePillCells = pillsCV.visibleCells
+        XCTAssertFalse(
+            visiblePillCells.isEmpty,
+            "Expected visible EpisodeIndexPillCell instances inside Stage 1 pillsCollectionView"
+        )
+        for cell in visiblePillCells {
+            cell.setNeedsLayout()
+            cell.layoutIfNeeded()
+            XCTAssertEqual(
+                cell.bounds.height,
+                34.0,
+                accuracy: 0.5,
+                "EpisodeIndexPillCell height must be uniform 34pt (got \(cell.bounds.height))"
+            )
+            XCTAssertGreaterThanOrEqual(
+                cell.bounds.width,
+                53.5,
+                "EpisodeIndexPillCell width must be >= 54pt (got \(cell.bounds.width))"
+            )
+            let pillSurface = try XCTUnwrap(
+                cell.contentView.subviews.first,
+                "EpisodeIndexPillCell pillView subview missing"
+            )
+            XCTAssertEqual(
+                pillSurface.layer.cornerCurve,
+                .continuous,
+                "EpisodeIndexPillCell pillView must use continuous capsule curve"
+            )
+            XCTAssertEqual(
+                pillSurface.layer.cornerRadius,
+                17.0,
+                accuracy: 0.5,
+                "EpisodeIndexPillCell pillView cornerRadius must be 17pt stadium capsule (got \(pillSurface.layer.cornerRadius))"
+            )
+        }
+
+        // Separated Tap Interaction (Stage 1): tapping pill #1 focuses ONLY and NEVER pushes Stage 2
+        detailVC.collectionView(pillsCV, didSelectItemAt: IndexPath(item: 1, section: 0))
+        await settle(seconds: 0.35)
+        XCTAssertEqual(
+            detailVC.focusedVisibleIndexForTesting,
+            1,
+            "Tapping Stage 1 episode pill item 1 must update focusedVisibleIndexForTesting to 1"
+        )
+        XCTAssertNil(
+            findDescendant(ofType: SplitMiniPlayerViewController.self, in: detailNav),
+            "Tapping Stage 1 episode pill MUST NOT push SplitMiniPlayerViewController"
+        )
+
+        // Tapping still card item 1 MUST push Stage 2 SplitMiniPlayerViewController
+        detailVC.collectionView(stillsCV, didSelectItemAt: IndexPath(item: 1, section: 0))
+        await settle(seconds: 0.85)
+        let miniVC = try XCTUnwrap(
+            findDescendant(ofType: SplitMiniPlayerViewController.self, in: detailNav),
+            "Tapping Stage 1 episode still card MUST push SplitMiniPlayerViewController"
+        )
+        miniVC.view.setNeedsLayout()
+        miniVC.view.layoutIfNeeded()
+
+        XCTAssertEqual(
+            miniVC.currentHorizontalMarginForTesting,
+            expectedMargin,
+            accuracy: 0.5,
+            "Stage 2 SplitMiniPlayerViewController horizontal margin must match Stage 1 (\(expectedMargin)pt)"
+        )
+        miniVC.pillsCollectionViewForTesting.reloadData()
+        miniVC.pillsCollectionViewForTesting.layoutIfNeeded()
+        miniVC.collectionView(miniVC.pillsCollectionViewForTesting, didSelectItemAt: IndexPath(item: 2, section: 0))
+        await settle(seconds: 0.25)
+        XCTAssertEqual(
+            miniVC.focusedVisibleIndexForTesting,
+            2,
+            "Tapping Stage 2 episode pill item 2 must update focusedVisibleIndexForTesting to 2 cleanly"
+        )
+
+        // Stage 2 Visual Netdisk Auth Recovery Overlay
+        miniVC.showNetdiskAuthOverlayForTesting(
+            driveKey: "quark",
+            isExpired: true,
+            message: "夸克网盘授权已过期"
+        )
+        await settle(seconds: 0.15)
+        XCTAssertFalse(
+            miniVC.netdiskAuthOverlayViewForTesting.isHidden,
+            "Stage 2 netdiskAuthOverlayViewForTesting must become visible after showNetdiskAuthOverlayForTesting"
+        )
+        let netdiskAuthBtn = miniVC.netdiskAuthButtonForTesting
+        XCTAssertEqual(
+            netdiskAuthBtn.accessibilityIdentifier,
+            "marco.stage2.netdisk_auth_button",
+            "Stage 2 netdisk auth button accessibilityIdentifier mismatch"
+        )
+        let netdiskAuthTitle = netdiskAuthBtn.title(for: .normal) ?? netdiskAuthBtn.currentTitle ?? ""
+        XCTAssertTrue(
+            netdiskAuthTitle.contains("扫码") || netdiskAuthTitle.contains("授权登录"),
+            "Stage 2 netdisk auth button title must guide user to scan/authorize login (got '\(netdiskAuthTitle)')"
+        )
+
+        detailNav.popToRootViewController(animated: false)
+        await settle(seconds: 0.25)
+
+        // 4. Deterministic iPhone Duo Book / Tabletop / Folded Posture Verification
+        let captureDuoShots = (!isPad && !wantLandscape) || prefix == "iphone_duo" || !envPostureRaw.isEmpty
+        let duoBookSize = CGSize(width: 780, height: 820)
+        let duoBookBounds = CGRect(origin: .zero, size: duoBookSize)
+        let duoPhoneTraits = UITraitCollection(traitsFrom: [
+            UITraitCollection(horizontalSizeClass: .regular),
+            UITraitCollection(verticalSizeClass: .regular),
+            UITraitCollection(userInterfaceIdiom: .phone),
+        ])
+
+        let duoWindow = UIWindow(windowScene: scene)
+        defer {
+            if let presented = duoWindow.rootViewController?.presentedViewController {
+                presented.dismiss(animated: false)
+            }
+            duoWindow.isHidden = true
+            duoWindow.rootViewController = nil
+            MarcoFormFactorPostureCoordinator.shared.clearSimulatedOverride()
+            window.makeKeyAndVisible()
+        }
+
+        // 4a. Duo Book (780 × 820) — Home + Top Capsule strictly in leading pane (zero hinge crossing)
+        MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.iphoneDuoBook)
+        let duoCoordinator = RootNavigationCoordinator()
+        let duoHost = SimHostContainerViewController(
+            embeddedController: duoCoordinator,
+            targetOrientations: .all,
+            overrideTraits: duoPhoneTraits
+        )
+        UIView.performWithoutAnimation {
+            duoWindow.windowLevel = .normal + 1
+            duoWindow.rootViewController = duoHost
+            duoWindow.makeKeyAndVisible()
+            duoWindow.frame = duoBookBounds
+            duoWindow.bounds = duoBookBounds
+            duoHost.view.frame = duoBookBounds
+            duoWindow.setNeedsLayout()
+            duoWindow.layoutIfNeeded()
+        }
+        duoCoordinator.presentDemoScreen("home")
+        await settle(seconds: 0.65)
+        UIView.performWithoutAnimation {
+            if duoWindow.bounds.size != duoBookSize {
+                duoWindow.frame = duoBookBounds
+                duoWindow.bounds = duoBookBounds
+            }
+            duoHost.view.frame = duoWindow.bounds
+            duoWindow.setNeedsLayout()
+            duoWindow.layoutIfNeeded()
+            duoWindow.setNeedsLayout()
+            duoWindow.layoutIfNeeded()
+        }
+
+        let persistentDuoTabController = try XCTUnwrap(
+            findChildDescendant(ofType: UITabBarController.self, in: duoCoordinator),
+            "Duo Book coordinator must mount persistent UITabBarController"
+        )
+        XCTAssertEqual(
+            duoCoordinator.currentShellModeDescriptionForTesting,
+            "duoBookTopCapsule",
+            "Duo Book posture must activate duoBookTopCapsule shell mode"
+        )
+        let duoBookSnapshot = duoCoordinator.currentPostureSnapshotForTesting
+        XCTAssertEqual(duoBookSnapshot.posture, .duoBookDualVertical)
+        XCTAssertGreaterThan(duoBookSnapshot.hingeOcclusionRect.width, 0)
+
+        let duoPadNav = try XCTUnwrap(
+            duoCoordinator.padTopTabBarViewForTesting,
+            "Duo Book must mount MarcoPadTopTabBarView"
+        )
+        XCTAssertFalse(duoPadNav.isHidden, "Duo Book top capsule must be visible on Home")
+        XCTAssertFalse(duoPadNav.isVisuallyHiddenForTesting, "Duo Book top capsule must not be visually hidden on Home")
+        let duoPadNavFrame = duoPadNav.convert(duoPadNav.bounds, to: duoWindow)
+        XCTAssertLessThanOrEqual(
+            duoPadNavFrame.maxX,
+            duoBookSnapshot.hingeOcclusionRect.minX + 4.0,
+            "Duo Book top capsule (\(duoPadNavFrame)) must stay strictly inside leading pane (hinge minX=\(duoBookSnapshot.hingeOcclusionRect.minX))"
+        )
+
+        let duoHomeVC = try XCTUnwrap(
+            findDescendant(ofType: HomeViewController.self, in: duoCoordinator),
+            "Duo Book HomeViewController missing"
+        )
+        XCTAssertEqual(
+            duoHomeVC.currentHomePostureForTesting,
+            .duoBookDualVertical,
+            "Duo Book HomeViewController must resolve .duoBookDualVertical posture"
+        )
+        if captureDuoShots {
+            try await captureWindow(duoWindow, filename: "\(prefix)_20_duo_book_home.png", settleSeconds: 0.35)
+        }
+
+        // 4b. Duo Book — Stage 1 Detail dual-pane layout
+        let duoNav = try XCTUnwrap(
+            duoCoordinator.currentActiveNavigationController(),
+            "Duo Book active navigation controller missing"
+        )
+        let duoDetailVC = VideoDetailViewController(
+            store: AppStateStore.shared,
+            site: SimulatorDemoFixtures.demoSite,
+            video: SimulatorDemoFixtures.featuredVideo,
+            initialSources: [],
+            autoResumeHistory: nil
+        )
+        duoNav.pushViewController(duoDetailVC, animated: false)
+        await settle(seconds: 0.65)
+        UIView.performWithoutAnimation {
+            if duoWindow.bounds.size != duoBookSize {
+                duoWindow.frame = duoBookBounds
+                duoWindow.bounds = duoBookBounds
+            }
+            duoHost.view.frame = duoWindow.bounds
+            duoWindow.setNeedsLayout()
+            duoWindow.layoutIfNeeded()
+            duoDetailVC.view.setNeedsLayout()
+            duoDetailVC.view.layoutIfNeeded()
+        }
+        XCTAssertTrue(
+            duoDetailVC.isDuoBookDualPaneActiveForTesting,
+            "VideoDetailViewController must activate dual-pane layout in Duo Book posture"
+        )
+        if captureDuoShots {
+            try await captureWindow(duoWindow, filename: "\(prefix)_21_duo_book_detail.png", settleSeconds: 0.35)
+        }
+
+        // 4c. Duo Book — PrivacyPinViewController strictly inside trailing pane (zero hinge crossing)
+        let duoPinVC = PrivacyPinViewController(
+            mode: .verify,
+            pinLength: 4,
+            allowsBiometrics: false,
+            autoPromptBiometrics: false,
+            verifyHandler: { _ in false },
+            onComplete: { _ in }
+        )
+        duoCoordinator.present(duoPinVC, animated: false)
+        await settle(seconds: 0.35)
+        UIView.performWithoutAnimation {
+            if duoWindow.bounds.size != duoBookSize {
+                duoWindow.frame = duoBookBounds
+                duoWindow.bounds = duoBookBounds
+            }
+            duoHost.view.frame = duoWindow.bounds
+            duoPinVC.view.frame = duoWindow.bounds
+            duoPinVC.view.setNeedsLayout()
+            duoPinVC.view.layoutIfNeeded()
+            duoPinVC.view.setNeedsLayout()
+            duoPinVC.view.layoutIfNeeded()
+        }
+        await settle(seconds: 0.15)
+        let pinSnapshot = MarcoFormFactorPostureCoordinator.shared.snapshot(for: duoPinVC)
+        XCTAssertEqual(pinSnapshot.posture, .duoBookDualVertical)
+        XCTAssertGreaterThan(pinSnapshot.hingeOcclusionRect.width, 0)
+        XCTAssertGreaterThanOrEqual(
+            duoPinVC.vaultContentFrameForTesting.minX,
+            pinSnapshot.hingeOcclusionRect.maxX - 4.0,
+            "Duo Book PrivacyPinViewController vault (\(duoPinVC.vaultContentFrameForTesting)) must stay strictly inside trailing pane (hinge maxX=\(pinSnapshot.hingeOcclusionRect.maxX))"
+        )
+        duoPinVC.dismiss(animated: false)
+        await settle(seconds: 0.30)
+
+        // 4d. Duo Tabletop — Stage 2 tabletop split + CinemaPlayer stage & subtitles strictly above horizontal crease
+        MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.iphoneDuoTabletop)
+        duoNav.popToRootViewController(animated: false)
+        let duoMiniVC = SplitMiniPlayerViewController(
+            store: AppStateStore.shared,
+            site: SimulatorDemoFixtures.sites.first ?? SimulatorDemoFixtures.demoSite,
+            video: SimulatorDemoFixtures.featuredVideo
+        )
+        duoNav.pushViewController(duoMiniVC, animated: false)
+        await settle(seconds: 0.55)
+        UIView.performWithoutAnimation {
+            if duoWindow.bounds.size != duoBookSize {
+                duoWindow.frame = duoBookBounds
+                duoWindow.bounds = duoBookBounds
+            }
+            duoHost.view.frame = duoWindow.bounds
+            duoWindow.setNeedsLayout()
+            duoWindow.layoutIfNeeded()
+            duoMiniVC.view.setNeedsLayout()
+            duoMiniVC.view.layoutIfNeeded()
+            duoMiniVC.view.setNeedsLayout()
+            duoMiniVC.view.layoutIfNeeded()
+        }
+        XCTAssertTrue(
+            duoMiniVC.isDuoTabletopActiveForTesting,
+            "SplitMiniPlayerViewController must activate tabletop layout under .iphoneDuoTabletop"
+        )
+
+        AppStateStore.shared.presentPlayer(
+            from: duoCoordinator,
+            video: SimulatorDemoFixtures.featuredVideo,
+            site: SimulatorDemoFixtures.demoSite,
+            lines: SimulatorDemoFixtures.featuredVideo.lines,
+            initialLineIndex: 0,
+            initialEpisodeIndex: 0,
+            startPositionMs: 185_000,
+            isLive: false,
+            demoPreviewMode: true
+        )
+        await settle(seconds: 0.85)
+        let duoPlayerVC = try XCTUnwrap(
+            findDescendant(ofType: CinemaPlayerViewController.self, in: duoHost),
+            "CinemaPlayerViewController was not presented in Duo Tabletop verification"
+        )
+        UIView.performWithoutAnimation {
+            if duoWindow.bounds.size != duoBookSize {
+                duoWindow.frame = duoBookBounds
+                duoWindow.bounds = duoBookBounds
+            }
+            duoHost.view.frame = duoWindow.bounds
+            duoPlayerVC.view.frame = duoWindow.bounds
+            duoWindow.setNeedsLayout()
+            duoWindow.layoutIfNeeded()
+            duoPlayerVC.view.setNeedsLayout()
+            duoPlayerVC.view.layoutIfNeeded()
+            duoPlayerVC.view.setNeedsLayout()
+            duoPlayerVC.view.layoutIfNeeded()
+        }
+        await settle(seconds: 0.20)
+        let playerSnapshot = MarcoFormFactorPostureCoordinator.shared.snapshot(for: duoPlayerVC)
+        XCTAssertEqual(
+            duoPlayerVC.currentPlayerPostureForTesting,
+            .duoTabletopHorizontal,
+            "CinemaPlayerViewController must resolve .duoTabletopHorizontal in Tabletop posture"
+        )
+        XCTAssertGreaterThan(playerSnapshot.hingeOcclusionRect.height, 0)
+        XCTAssertLessThanOrEqual(
+            duoPlayerVC.stageContainerFrameForTesting.maxY,
+            playerSnapshot.hingeOcclusionRect.minY + 4.0,
+            "Duo Tabletop stage container (\(duoPlayerVC.stageContainerFrameForTesting)) must stay strictly above horizontal crease (\(playerSnapshot.hingeOcclusionRect))"
+        )
+        XCTAssertLessThanOrEqual(
+            duoPlayerVC.subtitleBackdropFrameForTesting.maxY,
+            playerSnapshot.hingeOcclusionRect.minY + 4.0,
+            "Duo Tabletop subtitle backdrop (\(duoPlayerVC.subtitleBackdropFrameForTesting)) must stay strictly above horizontal crease (\(playerSnapshot.hingeOcclusionRect))"
+        )
+        if captureDuoShots {
+            try await captureWindow(duoWindow, filename: "\(prefix)_22_duo_tabletop_player.png", settleSeconds: 0.40)
+        }
+        duoPlayerVC.dismiss(animated: false)
+        await settle(seconds: 0.35)
+        duoNav.popToRootViewController(animated: false)
+        await settle(seconds: 0.20)
+
+        // 4e. Duo Folded — Seamless transition back to compactDock preserving the exact same UITabBarController (0 state loss)
+        MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.iphoneDuoFolded)
+        let foldedBounds = CGRect(origin: .zero, size: CGSize(width: 393, height: 852))
+        UIView.performWithoutAnimation {
+            duoWindow.frame = foldedBounds
+            duoWindow.bounds = foldedBounds
+            duoHost.view.frame = foldedBounds
+            duoWindow.setNeedsLayout()
+            duoWindow.layoutIfNeeded()
+        }
+        await settle(seconds: 0.30)
+        UIView.performWithoutAnimation {
+            duoWindow.setNeedsLayout()
+            duoWindow.layoutIfNeeded()
+        }
+        XCTAssertEqual(
+            duoCoordinator.currentShellModeDescriptionForTesting,
+            "compactDock",
+            "Folding Duo to .iphoneDuoFolded must transition shell cleanly to compactDock"
+        )
+        let foldedDock = try XCTUnwrap(
+            duoCoordinator.floatingDockViewForTesting,
+            "Floating bottom dock must exist in .iphoneDuoFolded compactDock mode"
+        )
+        XCTAssertFalse(foldedDock.isHidden, "Floating bottom dock must be visible in .iphoneDuoFolded")
+        XCTAssertGreaterThan(foldedDock.alpha, 0.9, "Floating bottom dock alpha must be visible in .iphoneDuoFolded")
+        let foldedTabController = try XCTUnwrap(
+            findChildDescendant(ofType: UITabBarController.self, in: duoCoordinator),
+            "Persistent UITabBarController missing after folding Duo"
+        )
+        XCTAssertTrue(
+            foldedTabController === persistentDuoTabController,
+            "Duo Book -> Tabletop -> Folded transition must preserve the exact same UITabBarController instance (0 state loss)"
+        )
     }
 }
 #endif

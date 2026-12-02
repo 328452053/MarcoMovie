@@ -2054,7 +2054,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         TmdbNetworkCoordinator.shared.resetCircuitBreakers()
         TmdbNetworkCoordinator.shared.setMirrorOverrides(apiMirror: "", imageMirror: "")
 
-        let stageATmdbLogoUrl = "https://image.tmdb.org/t/p/w500/v7_stage_a_zh.png"
+        let stageATmdbLogoUrl = "https://image.tmdb.org/t/p/w1280/v7_stage_a_zh.png"
         let fastBingPngUrl = "https://cdn.marco.test/logos/v7_race_bing.png"
         let fastBingHtml = """
         <a m="{&quot;murl&quot;:&quot;\(fastBingPngUrl)&quot;,&quot;t&quot;:&quot;星际远航 电影 透明 clearlogo&quot;,&quot;desc&quot;:&quot;科幻电影片名透明PNG&quot;}"></a>

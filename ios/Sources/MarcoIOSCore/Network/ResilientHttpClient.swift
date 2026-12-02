@@ -103,16 +103,35 @@ public enum CloudShareUrlNormalizer {
         guard !text.isEmpty else { return nil }
 
         if !strictClipboard {
-            if text.lowercased().hasPrefix("mmshare://") {
-                text = String(text.dropFirst("mmshare://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            } else if text.lowercased().hasPrefix("push://") {
-                text = String(text.dropFirst("push://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            for _ in 0..<4 {
                 let lowerText = text.lowercased()
-                if lowerText.hasPrefix("http%3a") || lowerText.hasPrefix("https%3a") {
-                    if let decoded = text.removingPercentEncoding {
-                        text = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+                if lowerText.hasPrefix("mmshare://") {
+                    let body = String(text.dropFirst("mmshare://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let decoded = Self.percentDecodeEmbeddedSchemeIfNeeded(body)
+                    if let unwrapped = Self.unwrapWrappedShareQueryUrl(scheme: "mmshare", body: decoded) {
+                        text = unwrapped
+                    } else {
+                        text = decoded
+                    }
+                    continue
+                }
+                if lowerText.hasPrefix("push://") {
+                    let body = String(text.dropFirst("push://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let decoded = Self.percentDecodeEmbeddedSchemeIfNeeded(body)
+                    if let unwrapped = Self.unwrapWrappedShareQueryUrl(scheme: "push", body: decoded) {
+                        text = unwrapped
+                    } else {
+                        text = decoded
+                    }
+                    continue
+                }
+                if lowerText.hasPrefix("mmquark://") {
+                    if let unwrapped = Self.unwrapMmQuarkUrl(text) {
+                        text = unwrapped
+                        continue
                     }
                 }
+                break
             }
         }
 
@@ -289,6 +308,113 @@ public enum CloudShareUrlNormalizer {
             normalized.fragment = nil
         }
         return normalized.url?.absoluteString
+    }
+
+    private static func percentDecodeEmbeddedSchemeIfNeeded(_ raw: String) -> String {
+        var current = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for _ in 0..<2 {
+            let lower = current.lowercased()
+            let looksEncodedScheme = lower.hasPrefix("http%3a")
+                || lower.hasPrefix("https%3a")
+                || lower.hasPrefix("mmwogg%3a")
+                || lower.hasPrefix("mmcloud%3a")
+                || lower.hasPrefix("mmquark%3a")
+                || lower.hasPrefix("mmshare%3a")
+                || lower.hasPrefix("push%3a")
+                || lower.contains("%3a%2f%2f")
+            guard looksEncodedScheme,
+                  let decoded = current.removingPercentEncoding?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !decoded.isEmpty,
+                  decoded != current
+            else {
+                break
+            }
+            current = decoded
+        }
+        return current
+    }
+
+    private static func unwrapWrappedShareQueryUrl(scheme: String, body: String) -> String? {
+        let lowerBody = body.lowercased()
+        if lowerBody.hasPrefix("http://") || lowerBody.hasPrefix("https://") {
+            return nil
+        }
+        guard let comps = URLComponents(string: "\(scheme)://\(body)"),
+              let items = comps.queryItems
+        else {
+            return nil
+        }
+        for key in ["share", "url"] {
+            if let rawVal = items.first(where: { $0.name.lowercased() == key })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawVal.isEmpty
+            {
+                let decoded = percentDecodeEmbeddedSchemeIfNeeded(rawVal)
+                if decoded.contains("://") {
+                    return decoded
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func unwrapMmQuarkUrl(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix("mmquark://") else { return nil }
+        let body = String(trimmed.dropFirst("mmquark://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let decodedBody = percentDecodeEmbeddedSchemeIfNeeded(body)
+        let lowerDecoded = decodedBody.lowercased()
+        if lowerDecoded.hasPrefix("http://")
+            || lowerDecoded.hasPrefix("https://")
+            || lowerDecoded.hasPrefix("mmshare://")
+            || lowerDecoded.hasPrefix("push://")
+            || lowerDecoded.hasPrefix("mmwogg://")
+            || lowerDecoded.hasPrefix("mmcloud://")
+        {
+            return decodedBody
+        }
+        guard let comps = URLComponents(string: trimmed) else { return nil }
+        let items = comps.queryItems ?? []
+        func qVal(_ names: [String]) -> String {
+            for name in names {
+                if let val = items.first(where: { $0.name.lowercased() == name })?.value?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   !val.isEmpty
+                {
+                    return val
+                }
+            }
+            return ""
+        }
+        let inner = qVal(["share", "url"])
+        if !inner.isEmpty {
+            let decodedInner = percentDecodeEmbeddedSchemeIfNeeded(inner)
+            if decodedInner.contains("://") {
+                return decodedInner
+            }
+        }
+        var pwdId = qVal(["pwd_id", "share_id", "id"])
+        if pwdId.isEmpty {
+            let parts = comps.path.split(separator: "/").map(String.init)
+            if let idx = parts.firstIndex(where: { ["s", "share"].contains($0.lowercased()) }), idx + 1 < parts.count {
+                pwdId = parts[idx + 1]
+            } else if let last = parts.last, !last.isEmpty {
+                pwdId = last
+            }
+        }
+        if pwdId.isEmpty, let host = comps.host, !host.isEmpty {
+            let lowerHost = host.lowercased()
+            if !["quark", "share", "play", "file"].contains(lowerHost) {
+                pwdId = host
+            }
+        }
+        guard matchesFull(pwdId, pattern: #"^[A-Za-z0-9_-]{1,128}$"#) else { return nil }
+        let passcode = qVal(["passcode", "pwd", "password", "code"])
+        var canonical = "https://pan.quark.cn/s/\(pwdId)"
+        if !passcode.isEmpty {
+            canonical += "?pwd=\(passcode)"
+        }
+        return canonical
     }
 
     private static func matchesFull(_ value: String, pattern: String) -> Bool {

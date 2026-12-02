@@ -78,34 +78,167 @@ public final class AliShareClient: @unchecked Sendable {
     }
 
     public static func supportsEpisode(_ rawUrl: String) -> Bool {
-        guard let comps = URLComponents(string: rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+        guard let comps = URLComponents(string: rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = comps.scheme?.lowercased()
+        else {
             return false
         }
-        return comps.scheme?.lowercased() == "mmcloud" && comps.host?.lowercased() == "ali"
+        return (scheme == "mmcloud" || scheme == "mmwogg") && comps.host?.lowercased() == "ali"
     }
 
     public static func parseShareUrl(_ rawUrl: String) -> ParsedAliShare? {
+        parseShareUrlInternal(rawUrl, depth: 0)
+    }
+
+    private static func percentDecodeUrlIfNeeded(_ raw: String) -> String {
+        var current = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for _ in 0..<2 {
+            let lower = current.lowercased()
+            let looksEncoded = lower.hasPrefix("http%3a")
+                || lower.hasPrefix("https%3a")
+                || lower.hasPrefix("mmwogg%3a")
+                || lower.hasPrefix("mmcloud%3a")
+                || lower.hasPrefix("mmshare%3a")
+                || lower.hasPrefix("push%3a")
+                || lower.contains("%3a%2f%2f")
+            guard looksEncoded,
+                  let decoded = current.removingPercentEncoding?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !decoded.isEmpty,
+                  decoded != current
+            else {
+                break
+            }
+            current = decoded
+        }
+        return current
+    }
+
+    private static func parseShareUrlInternal(_ rawUrl: String, depth: Int) -> ParsedAliShare? {
+        guard depth < 6 else { return nil }
         let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        // Handle mmcloud://ali?share=...&fid=...&name=...
-        if let comps = URLComponents(string: trimmed),
-           comps.scheme?.lowercased() == "mmcloud",
-           comps.host?.lowercased() == "ali"
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("mmquark://")
+            || lower.hasPrefix("mm115://")
+            || lower.hasPrefix("mmxunlei://")
+            || lower.hasPrefix("mmguangya://")
+            || lower.hasPrefix("mmtianyi://")
+            || lower.hasPrefix("mmyidong://")
+            || lower.hasPrefix("mmpan123://")
+            || lower.hasPrefix("mm123://")
+            || lower.hasPrefix("mmpikpak://")
         {
+            return nil
+        }
+
+        // 1. Unwrap mmshare:// and push:// wrappers
+        if lower.hasPrefix("mmshare://") || lower.hasPrefix("push://") {
+            let prefixLen = lower.hasPrefix("mmshare://") ? "mmshare://".count : "push://".count
+            let body = String(trimmed.dropFirst(prefixLen)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let decodedBody = percentDecodeUrlIfNeeded(body)
+
+            if let comps = URLComponents(string: trimmed),
+               let items = comps.queryItems,
+               !decodedBody.lowercased().hasPrefix("http://"),
+               !decodedBody.lowercased().hasPrefix("https://")
+            {
+                func qVal(_ names: [String]) -> String {
+                    for name in names {
+                        if let v = items.first(where: { $0.name.lowercased() == name })?.value?
+                            .trimmingCharacters(in: .whitespacesAndNewlines),
+                           !v.isEmpty
+                        {
+                            return v
+                        }
+                    }
+                    return ""
+                }
+                let inner = qVal(["share", "url"])
+                if !inner.isEmpty,
+                   let base = parseShareUrlInternal(percentDecodeUrlIfNeeded(inner), depth: depth + 1)
+                {
+                    let outerFid = qVal(["fid", "file_id"])
+                    let outerFolder = qVal(["pdir_fid", "folder_id", "folder", "parent", "parent_file_id"])
+                    let outerPass = qVal(["passcode", "pwd", "password", "share_pwd"])
+                    let effPass = outerPass.isEmpty ? base.passcode : outerPass
+                    let effFolder = isValidId(outerFolder) ? outerFolder : base.initialFolderId
+                    let effFid = isValidId(outerFid) ? outerFid : base.fid
+                    var canonical = "https://www.alipan.com/s/\(base.shareId)"
+                    if effFolder != "root" { canonical += "/folder/\(effFolder)" }
+                    if !effPass.isEmpty { canonical += "?pwd=\(effPass)" }
+                    return ParsedAliShare(
+                        shareId: base.shareId,
+                        initialFolderId: effFolder,
+                        passcode: effPass,
+                        fid: effFid,
+                        normalizedShareUrl: canonical
+                    )
+                }
+            }
+
+            if !decodedBody.isEmpty && decodedBody != trimmed {
+                return parseShareUrlInternal(decodedBody, depth: depth + 1)
+            }
+        }
+
+        // 2. Handle mmcloud://ali and mmwogg://ali
+        if let comps = URLComponents(string: trimmed),
+           let scheme = comps.scheme?.lowercased(),
+           (scheme == "mmcloud" || scheme == "mmwogg")
+        {
+            guard comps.host?.lowercased() == "ali" else { return nil }
             let q = comps.queryItems ?? []
-            let innerShare = q.first(where: { $0.name == "share" })?.value ?? ""
-            let fid = q.first(where: { $0.name == "fid" })?.value ?? ""
-            guard let base = parseShareUrl(innerShare) else { return nil }
+            func qVal(_ names: [String]) -> String {
+                for name in names {
+                    if let v = q.first(where: { $0.name.lowercased() == name })?.value?
+                        .trimmingCharacters(in: .whitespacesAndNewlines),
+                       !v.isEmpty
+                    {
+                        return v
+                    }
+                }
+                return ""
+            }
+            let outerFid = qVal(["fid", "file_id"])
+            let outerFolder = qVal(["pdir_fid", "folder_id", "folder", "parent", "parent_file_id"])
+            let outerPasscode = qVal(["passcode", "pwd", "password", "share_pwd"])
+            let innerShare = qVal(["share", "url"])
+
+            if !innerShare.isEmpty,
+               let base = parseShareUrlInternal(percentDecodeUrlIfNeeded(innerShare), depth: depth + 1)
+            {
+                let effPass = outerPasscode.isEmpty ? base.passcode : outerPasscode
+                let effFolder = isValidId(outerFolder) ? outerFolder : base.initialFolderId
+                let effFid = isValidId(outerFid) ? outerFid : base.fid
+                var canonical = "https://www.alipan.com/s/\(base.shareId)"
+                if effFolder != "root" { canonical += "/folder/\(effFolder)" }
+                if !effPass.isEmpty { canonical += "?pwd=\(effPass)" }
+                return ParsedAliShare(
+                    shareId: base.shareId,
+                    initialFolderId: effFolder,
+                    passcode: effPass,
+                    fid: effFid,
+                    normalizedShareUrl: canonical
+                )
+            }
+
+            let shareId = qVal(["share_id", "pwd_id", "id"])
+            guard isValidId(shareId) else { return nil }
+            let effFolder = isValidId(outerFolder) ? outerFolder : "root"
+            var canonical = "https://www.alipan.com/s/\(shareId)"
+            if effFolder != "root" { canonical += "/folder/\(effFolder)" }
+            if !outerPasscode.isEmpty { canonical += "?pwd=\(outerPasscode)" }
             return ParsedAliShare(
-                shareId: base.shareId,
-                initialFolderId: base.initialFolderId,
-                passcode: base.passcode,
-                fid: isValidId(fid) ? fid : "",
-                normalizedShareUrl: base.normalizedShareUrl
+                shareId: shareId,
+                initialFolderId: effFolder,
+                passcode: outerPasscode,
+                fid: isValidId(outerFid) ? outerFid : "",
+                normalizedShareUrl: canonical
             )
         }
 
+        // 3. Standard HTTP(S) Alipan / AliyunDrive share URL
         let cleaned = (try? CloudShareUrlNormalizer.normalizeCloudShareUrl(trimmed)) ?? trimmed
         guard let comps = URLComponents(string: cleaned),
               let scheme = comps.scheme?.lowercased(),
@@ -123,22 +256,27 @@ public final class AliShareClient: @unchecked Sendable {
         guard parts.count >= 2, parts[0] == "s", isValidId(parts[1]) else {
             return nil
         }
+        let q = comps.queryItems ?? []
         var folder = "root"
         if parts.count > 2 {
             guard parts.count == 4, parts[2] == "folder", isValidId(parts[3]) else {
                 return nil
             }
             folder = parts[3]
+        } else if let qFolder = q.first(where: { ["pdir_fid", "folder_id", "folder", "parent"].contains($0.name.lowercased()) })?.value,
+                  isValidId(qFolder)
+        {
+            folder = qFolder
         }
-        let q = comps.queryItems ?? []
-        let password = q.first(where: { ["pwd", "passcode", "password"].contains($0.name.lowercased()) })?.value ?? ""
+        let password = q.first(where: { ["pwd", "passcode", "password", "share_pwd"].contains($0.name.lowercased()) })?.value ?? ""
         guard password.count <= 64 else { return nil }
+        let queryFid = q.first(where: { ["fid", "file_id"].contains($0.name.lowercased()) })?.value ?? ""
 
         return ParsedAliShare(
             shareId: parts[1],
             initialFolderId: folder,
             passcode: password,
-            fid: "",
+            fid: isValidId(queryFid) ? queryFid : "",
             normalizedShareUrl: cleaned
         )
     }
@@ -277,6 +415,21 @@ public final class AliShareClient: @unchecked Sendable {
 
     // MARK: - 2. Authenticated Playback Resolution
 
+    private static let aliSessionExpiredMessage = "阿里云盘授权已过期，请重新扫码登录"
+
+    private static func isFatalAuthOrCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let marcoErr = error as? MarcoError {
+            switch marcoErr {
+            case .cancelled, .netdiskAuthRequired, .netdiskSessionExpired:
+                return true
+            default:
+                return false
+            }
+        }
+        return false
+    }
+
     public func resolvePlayback(
         shareUrl: String,
         fid: String,
@@ -289,11 +442,15 @@ public final class AliShareClient: @unchecked Sendable {
             throw MarcoError.invalidFormat("阿里播放引用无效")
         }
         guard let cleanRefresh = NetdiskSessionValidator.extractAliRefreshToken(from: refreshToken) else {
-            throw MarcoError.unsupportedSite("请先在网盘配置中登录阿里云盘")
+            throw MarcoError.netdiskAuthRequired(
+                driveKey: "ali",
+                message: "请先在「设置 -> 4K 网盘账号」登录我的阿狸（阿里云盘）"
+            )
         }
         let effectivePasscode = passcode.isEmpty ? parsed.passcode : passcode
         var targetFid = fid.isEmpty ? parsed.fid : fid
         var targetFileName = ""
+        var subtitleUrls: [String] = []
 
         // Step 1: Refresh OAuth token & persist rotated refresh_token
         let session = try await refreshAccountToken(
@@ -316,6 +473,7 @@ public final class AliShareClient: @unchecked Sendable {
             }
             targetFid = picked.fid
             targetFileName = picked.fileName
+            subtitleUrls = picked.subtitleUrls
         }
 
         // Step 3: Verify source file metadata via /v2/file/get
@@ -399,6 +557,7 @@ public final class AliShareClient: @unchecked Sendable {
                 originalUrl = u
             }
         } catch {
+            if Self.isFatalAuthOrCancellation(error) { throw error }
             mediaError = error
         }
 
@@ -437,7 +596,21 @@ public final class AliShareClient: @unchecked Sendable {
                 transcodes.append((height, template, badge, url))
             }
             transcodes.sort { $0.height > $1.height }
+
+            if let subTasks = info["live_transcoding_subtitle_task_list"] as? [[String: Any]] {
+                var seenSubs = Set(subtitleUrls)
+                for subTask in subTasks {
+                    let status = Self.str(subTask["status"]).lowercased()
+                    if !status.isEmpty && status != "finished" { continue }
+                    if let subUrl = Self.validHttpsMediaUrl(Self.str(subTask["url"]))?.absoluteString,
+                       seenSubs.insert(subUrl).inserted
+                    {
+                        subtitleUrls.append(subUrl)
+                    }
+                }
+            }
         } catch {
+            if Self.isFatalAuthOrCancellation(error) { throw error }
             if mediaError == nil { mediaError = error }
         }
 
@@ -462,6 +635,25 @@ public final class AliShareClient: @unchecked Sendable {
             throw mediaError ?? MarcoError.networkFailure("阿里未返回可播放地址，请检查分享及账号权限")
         }
 
+        let chosenAbsLower = chosenUrl.absoluteString.lowercased()
+        let isHlsUrl = chosenUrl.pathExtension.lowercased() == "m3u8"
+            || chosenAbsLower.contains(".m3u8")
+            || chosenAbsLower.contains("type=m3u8")
+            || chosenAbsLower.contains("format=m3u8")
+        let inferredContainer: String = {
+            if isHlsUrl { return "m3u8" }
+            if let ext = NetdiskRangeProxyServer.inferMediaContentTypeAndExtension(
+                contentTypeHint: nil,
+                upstreamContentType: nil,
+                contentDisposition: nil,
+                url: chosenUrl,
+                originalFileName: targetFileName.isEmpty ? nil : targetFileName
+            ).fileExtension {
+                return ext
+            }
+            return (targetFileName as NSString).pathExtension.lowercased()
+        }()
+
         // CDN media headers MUST ONLY carry Referer + User-Agent (NEVER Authorization!)
         return ResolvedPlayback(
             originalUrl: chosenUrl.absoluteString,
@@ -469,7 +661,9 @@ public final class AliShareClient: @unchecked Sendable {
             headers: Self.mediaHeaders,
             isProxied: false,
             kernelLabel: "阿里云盘原画",
-            resolutionBadge: chosenBadge
+            resolutionBadge: chosenBadge,
+            subtitleUrls: subtitleUrls,
+            containerHint: inferredContainer
         )
     }
 
@@ -508,7 +702,7 @@ public final class AliShareClient: @unchecked Sendable {
         let deviceId = Self.str(data["device_id"])
 
         guard !access.isEmpty, !driveId.isEmpty else {
-            throw MarcoError.unsupportedSite("阿里登录已失效，请重新登录")
+            throw MarcoError.netdiskSessionExpired(driveKey: "ali", message: Self.aliSessionExpiredMessage)
         }
 
         let rotated = Self.str(data["refresh_token"])
@@ -713,7 +907,7 @@ public final class AliShareClient: @unchecked Sendable {
             throw MarcoError.networkFailure("阿里响应过大")
         }
         if http.statusCode == 401 {
-            throw MarcoError.unsupportedSite("阿里登录已失效，请重新登录")
+            throw MarcoError.netdiskSessionExpired(driveKey: "ali", message: Self.aliSessionExpiredMessage)
         }
 
         let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -733,7 +927,7 @@ public final class AliShareClient: @unchecked Sendable {
                 throw MarcoError.networkFailure("原阿里分享链接已取消或已失效")
             }
             if errCode.contains("token") || errCode.contains("unauthorized") {
-                throw MarcoError.unsupportedSite("阿里登录已失效，请重新登录")
+                throw MarcoError.netdiskSessionExpired(driveKey: "ali", message: Self.aliSessionExpiredMessage)
             }
         }
         if http.statusCode == 404 {

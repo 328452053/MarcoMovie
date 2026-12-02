@@ -3,11 +3,12 @@
 import Foundation
 import Network
 
-/// Preferred TMDB image width buckets to avoid fetching massive `/original/` assets on mobile.
+/// Preferred TMDB image width buckets, including `.heroOriginal` (`original`) for true Retina iPad / UHD hero canvases.
 public enum TmdbImageSize: String, Sendable {
     case card = "w500"
     case still = "w780"
     case hero = "w1280"
+    case heroOriginal = "original"
 }
 
 /// Official TMDB host kinds tracked with independent reachability circuit breakers.
@@ -1037,9 +1038,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     /// Built-in read-only public `www.themoviedb.org` web fallback channel:
     /// - Step 1: Searches `www.themoviedb.org/search?query=<title>` with `Accept-Language: zh-CN,zh;q=0.9,en;q=0.8`
     ///   and picks the best `/movie/<id>` or `/tv/<id>` match (with DoH direct-IP recovery on direct failure).
-    /// - Step 2: Fetches `/images/logos` (and `/images/posters` when `includePosters == true`), parses official
-    ///   `/t/p/original/<file_path>` entries and language badges (`zh`, `en`, `No Language` -> `NSNull()`),
-    ///   synthesizing standard TMDB `/images` JSON (`{"logos": [...], "posters": [...]}`) into `imagesJsonCache`.
+    /// - Step 2: Fetches `/images/logos` (and `/images/posters` + `/images/backdrops` when `includePosters == true`),
+    ///   parses official `/t/p/original/<file_path>` entries and language badges (`zh`, `en`, `No Language` -> `NSNull()`),
+    ///   synthesizing standard TMDB `/images` JSON (`{"logos": [...], "posters": [...], "backdrops": [...]}`) into `imagesJsonCache`.
     public func fetchReadOnlyTmdbWebImagesJson(
         title: String,
         year: String? = nil,
@@ -1066,7 +1067,10 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         if let cachedData = readSharedImagesCache(forKey: cacheKey),
            let cachedRoot = (try? JSONSerialization.jsonObject(with: cachedData)) as? [String: Any]
         {
-            if !includePosters || !((cachedRoot["posters"] as? [[String: Any]]) ?? []).isEmpty {
+            if !includePosters
+                || !((cachedRoot["posters"] as? [[String: Any]]) ?? []).isEmpty
+                || !((cachedRoot["backdrops"] as? [[String: Any]]) ?? []).isEmpty
+            {
                 return cachedRoot
             }
         }
@@ -1429,8 +1433,13 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let postersUrl = includePosters
             ? Self.makeOfficialWebUrl(path: "/\(match.mediaType)/\(match.id)/images/posters")
             : nil
+        let backdropsUrl = includePosters
+            ? Self.makeOfficialWebUrl(path: "/\(match.mediaType)/\(match.id)/images/backdrops")
+            : nil
 
-        let (logosHtml, postersHtml): (String?, String?) = await withTaskGroup(of: (String, String?).self) { group in
+        let (logosHtml, postersHtml, backdropsHtml): (String?, String?, String?) = await withTaskGroup(
+            of: (String, String?).self
+        ) { group in
             if let lUrl = logosUrl {
                 group.addTask { [self] in
                     let html = await self.fetchReadOnlyWebHtml(url: lUrl, session: session)
@@ -1443,20 +1452,29 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                     return ("posters", html)
                 }
             }
+            if let bUrl = backdropsUrl {
+                group.addTask { [self] in
+                    let html = await self.fetchReadOnlyWebHtml(url: bUrl, session: session)
+                    return ("backdrops", html)
+                }
+            }
             var lRes: String?
             var pRes: String?
+            var bRes: String?
             for await (kind, html) in group {
                 if kind == "logos" { lRes = html }
                 if kind == "posters" { pRes = html }
+                if kind == "backdrops" { bRes = html }
             }
-            return (lRes, pRes)
+            return (lRes, pRes, bRes)
         }
 
         guard !Task.isCancelled else { return nil }
 
         let logos: [[String: Any]] = logosHtml.map { Self.parseReadOnlyTmdbImagesPage(html: $0, kind: "logos") } ?? []
         let posters: [[String: Any]] = postersHtml.map { Self.parseReadOnlyTmdbImagesPage(html: $0, kind: "posters") } ?? []
-        guard !logos.isEmpty || !posters.isEmpty else {
+        let backdrops: [[String: Any]] = backdropsHtml.map { Self.parseReadOnlyTmdbImagesPage(html: $0, kind: "backdrops") } ?? []
+        guard !logos.isEmpty || !posters.isEmpty || !backdrops.isEmpty else {
             return nil
         }
 
@@ -1464,7 +1482,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             "id": match.id,
             "logos": logos,
             "posters": posters,
-            "backdrops": [[String: Any]](),
+            "backdrops": backdrops,
         ]
         if !match.originalTitle.isEmpty {
             synthesized["_marco_original_title"] = match.originalTitle
@@ -1661,14 +1679,15 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         return (winner.mediaType, winner.id, winner.originalTitle)
     }
 
-    /// Parses a `www.themoviedb.org/{movie|tv}/{id}/images/{logos|posters}` HTML page and synthesizes
+    /// Parses a `www.themoviedb.org/{movie|tv}/{id}/images/{logos|posters|backdrops}` HTML page and synthesizes
     /// standard TMDB `/images` JSON entries (`file_path`, `iso_639_1`, optional `iso_3166_1`, `width`, `height`).
     public static func parseReadOnlyTmdbImagesPage(
         html: String,
         kind: String
     ) -> [[String: Any]] {
         guard !html.isEmpty else { return [] }
-        let isPosters = kind.lowercased() == "posters"
+        let kindLower = kind.lowercased()
+        let skipVectorAssets = (kindLower == "posters" || kindLower == "backdrops")
 
         let fullRange = NSRange(html.startIndex..., in: html)
         let rawMatches = webImageFilePathRegex.matches(in: html, range: fullRange)
@@ -1689,7 +1708,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             let sizeBucket = String(html[sizeRange]).lowercased()
             let fileName = String(html[fileRange])
             let normalizedPath = "/\(fileName)"
-            if isPosters && normalizedPath.lowercased().hasSuffix(".svg") {
+            if skipVectorAssets && normalizedPath.lowercased().hasSuffix(".svg") {
                 continue
             }
 
@@ -1978,15 +1997,15 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     }
 
     /// Pure, deterministic selector for clean textless TMDB key-art (`posters` & `backdrops`)
-    /// with strict portrait orientation gating:
+    /// with strict orientation gating:
     /// - When `preferPortrait == true && requirePureTextlessPortrait == true`: ONLY selects entries
     ///   in `posters[]` where `iso_639_1` is `nil`/`NSNull`/empty (pure textless) AND
     ///   `Double(height) >= Double(width) * 1.12` (never returns text-bearing posters or landscape stills).
     /// - When `preferPortrait == true && requirePureTextlessPortrait == false`: strictly selects portrait
     ///   posters (`textlessPosters` -> `taggedPosters` ordered by `zh`/`cn` -> `en` -> other), NEVER falling
     ///   back to horizontal backdrops.
-    /// - When `preferPortrait == false`: prefers landscape backdrops (`textlessBackdrops` ->
-    ///   `taggedBackdrops`), falling back to `textlessPosters` only if no backdrops exist.
+    /// - When `preferPortrait == false`: strictly selects landscape backdrops (`textlessBackdrops` ->
+    ///   `taggedBackdrops`), NEVER falling back to portrait posters.
     public static func selectBestTextlessKeyArtPath(
         fromImagesJson root: [String: Any],
         preferPortrait: Bool,
@@ -2022,16 +2041,13 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             if let best = pickBestTaggedCandidate(in: taggedBackdrops) {
                 return best.filePath
             }
-            if let best = pickHighestQualityCandidate(in: textlessPosters) {
-                return best.filePath
-            }
             return nil
         }
     }
 
     /// Queries TMDB `/3/search/multi` + `/3/{movie|tv}/{id}/images?include_image_language=zh,cn,null,en,ja`
     /// (or built-in read-only web fallback / keyless custom mirror when `apiKey` is empty)
-    /// via the shared `/images` cache and returns a `/t/p/w1280` clean textless key-art URL
+    /// via the shared `/images` cache and returns a `/t/p/<preferredImageSize>` clean textless key-art URL
     /// (mirror-rewritten when configured). Immediately returns `nil` in 0ms when either `.api`/`.image`
     /// circuit is open (and no custom mirror overrides it).
     public func fetchTmdbCleanTextlessKeyArtUrl(
@@ -2039,6 +2055,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         year: String? = nil,
         preferPortrait: Bool = true,
         requirePureTextlessPortrait: Bool = false,
+        preferredImageSize: TmdbImageSize = .hero,
         apiKey: String,
         session: URLSession,
         storage: IOSStorageManager = .shared
@@ -2071,10 +2088,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             return nil
         }
 
-        // Normalize strictly to `/t/p/w1280` (never `/original/`) + custom mirror rewrite
         let normalizedPath = filePath.hasPrefix("/") ? filePath : "/\(filePath)"
-        let rawHeroUrl = "\(Self.officialImageBaseUrl)/t/p/\(TmdbImageSize.hero.rawValue)\(normalizedPath)"
-        let normalizedUrl = normalizeTmdbImageUrl(rawHeroUrl, preferredSize: .hero, storage: storage)
+        let rawHeroUrl = "\(Self.officialImageBaseUrl)/t/p/\(preferredImageSize.rawValue)\(normalizedPath)"
+        let normalizedUrl = normalizeTmdbImageUrl(rawHeroUrl, preferredSize: preferredImageSize, storage: storage)
         return normalizedUrl.isEmpty ? nil : normalizedUrl
     }
 

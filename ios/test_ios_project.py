@@ -1352,6 +1352,151 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "SettingsSplitViewController must mount marco.privacy.import_outer_settings_button",
         )
 
+    def test_v14_pad_duo_uhd_episode_netdisk_guardrails(self) -> None:
+        pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
+        pbx = plistlib.loads(pbx_path.read_bytes())
+        objects = pbx["objects"]
+        referenced_paths = {
+            obj.get("path")
+            for obj in objects.values()
+            if isinstance(obj, dict) and obj.get("isa") == "PBXFileReference"
+        }
+
+        v14_required_sources = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "DuoPostureLayoutMath.swift",
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoDevicePosture.swift",
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoPadTopTabBarView.swift",
+        )
+        for v14_src in v14_required_sources:
+            self.assertTrue(v14_src.is_file(), f"Missing required V14 source file: {v14_src.relative_to(IOS_DIR)}")
+            rel_path = f"../{v14_src.relative_to(IOS_DIR).as_posix()}"
+            self.assertIn(rel_path, referenced_paths, f"{rel_path} missing from generated project.pbxproj")
+
+        duo_math_src = v14_required_sources[0].read_text(encoding="utf-8")
+        self.assertIsNone(
+            re.search(r"(?m)^\s*import\s+UIKit\b", duo_math_src),
+            "DuoPostureLayoutMath.swift must remain strictly UIKit-free for macOS swift test",
+        )
+
+        # V14 iPad Top Floating Liquid Glass Capsule (zero legacy sidebar / UISplitViewController)
+        root_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "App" / "RootNavigationCoordinator.swift"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn(
+            "SidebarNavigationViewController",
+            root_src,
+            "RootNavigationCoordinator must not reference removed SidebarNavigationViewController",
+        )
+        self.assertNotIn(
+            "UISplitViewController",
+            root_src,
+            "RootNavigationCoordinator must not mount legacy UISplitViewController sidebar",
+        )
+        self.assertIn(
+            "MarcoPadTopTabBarView",
+            root_src,
+            "RootNavigationCoordinator must mount MarcoPadTopTabBarView for iPad & Duo top navigation",
+        )
+
+        # V14 Home Hero clipping, clean .groupPaging, and zero sidebar toggle chrome
+        home_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "HomeViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn(
+            "sidebarToggleGlass",
+            home_src,
+            "HomeViewController must not retain removed sidebarToggleGlass button",
+        )
+        self.assertNotIn(
+            ".groupPagingCentered",
+            home_src,
+            "HomeViewController Hero section must use .groupPaging instead of .groupPagingCentered",
+        )
+        self.assertIn(
+            ".groupPaging",
+            home_src,
+            "HomeViewController Hero section must configure .groupPaging orthogonal scrolling",
+        )
+        self.assertIn(
+            "clipsToBounds = true",
+            home_src,
+            "HomeViewController Hero slide cell must clip bounds to prevent adjacent title/artwork bleed",
+        )
+
+        # V14 ClearLogo Plane 2 ±96pt clamp & 0.75 off-screen fade threshold
+        depth_title_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "CinemaDepthTitleView.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "max(-96",
+            depth_title_src,
+            "CinemaDepthTitleView must clamp horizontal Plane 2 travel within ±96pt",
+        )
+        self.assertIn(
+            "0.75",
+            depth_title_src,
+            "CinemaDepthTitleView must enforce 0.75 progress fade-out threshold",
+        )
+
+        # V14 Uniform stadium episode pills (>= 54pt width) & Stage 2 visual Netdisk auth recovery overlay
+        detail_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "VideoDetailViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "max(54",
+            detail_src,
+            "VideoDetailViewController episode pills must enforce minimum width max(54, ...)",
+        )
+        split_mini_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "SplitMiniPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "max(54",
+            split_mini_src,
+            "SplitMiniPlayerViewController episode pills must enforce minimum width max(54, ...)",
+        )
+        self.assertIn(
+            "marco.stage2.netdisk_auth_overlay",
+            split_mini_src,
+            "SplitMiniPlayerViewController must expose marco.stage2.netdisk_auth_overlay for visual netdisk recovery",
+        )
+
+        # V14 UHD Retina Hero original TMDB image tier & Netdisk third-party CDN/extension inference
+        tmdb_coord_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "TmdbNetworkCoordinator.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            'case heroOriginal = "original"',
+            tmdb_coord_src,
+            'TmdbNetworkCoordinator must define case heroOriginal = "original" for UHD Retina Hero posters',
+        )
+        range_proxy_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "NetdiskRangeProxyServer.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "thirdPartyCloudCdnDomains",
+            range_proxy_src,
+            "NetdiskRangeProxyServer must define thirdPartyCloudCdnDomains",
+        )
+        self.assertIn(
+            "inferMediaContentTypeAndExtension",
+            range_proxy_src,
+            "NetdiskRangeProxyServer must expose inferMediaContentTypeAndExtension",
+        )
+
+        # V14 Simulator verification runner must execute iPhone Duo posture pass
+        sim_runner_src = (IOS_DIR / "run_ios_simulator_verify.py").read_text(encoding="utf-8")
+        self.assertIn(
+            "iphone_duo",
+            sim_runner_src,
+            "run_ios_simulator_verify.py must include the iphone_duo posture verification pass",
+        )
+        self.assertIn(
+            "TEST_RUNNER_MARCO_SIM_POSTURE",
+            sim_runner_src,
+            "run_ios_simulator_verify.py must pass TEST_RUNNER_MARCO_SIM_POSTURE to xcodebuild",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

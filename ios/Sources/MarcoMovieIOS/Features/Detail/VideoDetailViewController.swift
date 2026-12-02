@@ -33,6 +33,10 @@ internal struct DetailSiblingSeasonItem: Hashable, Sendable {
 internal final class EpisodeIndexPillCell: UICollectionViewCell {
     static let reuseIdentifier = "EpisodeIndexPillCell"
 
+    static var titleFont: UIFont {
+        MarcoTypography.monospacedDigits(size: 13.5, weight: .semibold, textStyle: .footnote)
+    }
+
     private let pillView = UIView()
     private let label = UILabel()
     private let watchedDot = UIView()
@@ -49,11 +53,13 @@ internal final class EpisodeIndexPillCell: UICollectionViewCell {
 
     private func setup() {
         pillView.translatesAutoresizingMaskIntoConstraints = false
-        pillView.applyContinuousCorners(12)
+        pillView.clipsToBounds = true
+        pillView.layer.cornerCurve = .continuous
+        pillView.layer.cornerRadius = 17.0
         contentView.addSubview(pillView)
 
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.font = MarcoTypography.monospacedDigits(size: 13.5, weight: .semibold, textStyle: .footnote)
+        label.font = Self.titleFont
         label.textAlignment = .center
         label.lineBreakMode = .byTruncatingTail
         pillView.addSubview(label)
@@ -83,13 +89,17 @@ internal final class EpisodeIndexPillCell: UICollectionViewCell {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        contentView.layoutIfNeeded()
+        let h = pillView.bounds.height > 1.0 ? pillView.bounds.height : 34.0
         pillView.layer.cornerCurve = .continuous
-        pillView.layer.cornerRadius = pillView.bounds.height * 0.5
+        pillView.layer.cornerRadius = h * 0.5
+        pillView.clipsToBounds = true
     }
 
     func configure(text: String, isFocused: Bool, isWatched: Bool) {
         label.text = text
         watchedDot.isHidden = !isWatched
+        pillView.clipsToBounds = true
         if isFocused {
             pillView.backgroundColor = MarcoColors.accentTint
             label.textColor = .white
@@ -102,13 +112,14 @@ internal final class EpisodeIndexPillCell: UICollectionViewCell {
     }
 }
 
-// MARK: - Shared Rich 16:9 Episode Still Card Cell (Row 2, 220pt wide)
+// MARK: - Shared Rich 16:9 Episode Still Card Cell (Row 2, responsive 220pt iPhone / 256pt iPad / Duo 2-col)
 
 internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerInteractionDelegate {
     static let reuseIdentifier = "EpisodeStillCardCell"
 
     private let card = UIView()
     private let stillView = UIImageView()
+    private var stillHeightConstraint: NSLayoutConstraint?
     private let stillBottomScrimLayer = CAGradientLayer()
     private let focusedPlayBadge = UIView()
     private let focusedPlayIconView = UIImageView()
@@ -222,6 +233,9 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
         let pw = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: 0.01)
         progressWidthConstraint = pw
 
+        let stillH = stillView.heightAnchor.constraint(equalToConstant: 124)
+        stillHeightConstraint = stillH
+
         NSLayoutConstraint.activate([
             card.topAnchor.constraint(equalTo: contentView.topAnchor),
             card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
@@ -231,7 +245,7 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
             stillView.topAnchor.constraint(equalTo: card.topAnchor),
             stillView.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             stillView.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            stillView.heightAnchor.constraint(equalToConstant: 124),
+            stillH,
 
             focusedPlayBadge.centerXAnchor.constraint(equalTo: stillView.centerXAnchor),
             focusedPlayBadge.centerYAnchor.constraint(equalTo: stillView.centerYAnchor),
@@ -274,6 +288,18 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        let targetStillH: CGFloat
+        if bounds.width >= 244.0 {
+            targetStillH = 144.0
+        } else if bounds.width > 1.0 && bounds.width < 200.0 {
+            targetStillH = max(86.0, min(124.0, round(bounds.width * 9.0 / 16.0)))
+        } else {
+            targetStillH = 124.0
+        }
+        if let sh = stillHeightConstraint, abs(sh.constant - targetStillH) > 0.5 {
+            sh.constant = targetStillH
+        }
+        contentView.layoutIfNeeded()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let stillBounds = stillView.bounds
@@ -841,6 +867,7 @@ public final class VideoDetailViewController: UIViewController,
     private var episodeMetaByNumber: [Int: EpisodeRichMetadata] = [:]
     private var fallbackStillUrls: [String] = []
     private var currentPosterImage: UIImage?
+    private var currentRawHeroImage: UIImage?
     private var hasLoadedRealPosterImage: Bool = false
     private var activeSeriesOverride: SeriesScrapeOverride?
     private var activeEpisodeOverride: EpisodeScrapeOverride?
@@ -860,6 +887,11 @@ public final class VideoDetailViewController: UIViewController,
     private var currentPrimaryPlayButtonTitle: String = "播放"
     private var isHeroOverCinemaBackdrop: Bool = true
     private var currentHeroStageHeight: CGFloat = 620.0
+    private var currentHorizontalMargin: CGFloat = 16.0
+    private var isDuoBookLayoutActive: Bool = false
+    private var lastHeroTitleLayoutWidth: CGFloat = 0
+    private var lastHeroTitleIsPad: Bool = false
+    private var lastHeroCompositeStageSize: CGSize = .zero
 
     private var detailTask: Task<Void, Never>?
     private var firstPaintWatchdogTask: Task<Void, Never>?
@@ -867,16 +899,19 @@ public final class VideoDetailViewController: UIViewController,
     private var metadataScrapeTask: Task<Void, Never>?
     private var depotSwitchTask: Task<Void, Never>?
     private var depotSearchTask: Task<Void, Never>?
+    private var widescreenCompositeTask: Task<Void, Never>?
     private var posterToken: PosterImageLoadToken?
     private var textlessKeyArtToken: UUID?
     private var hasAppliedTextlessKeyArt = false
     private var artworkLoadGeneration: UInt64 = 0
     private var textlessKeyArtGeneration: UInt64 = 0
+    private var heroCompositeGeneration: UInt64 = 0
     private var currentTiltOffset: DeviceTiltParallaxDriver.TiltOffset = .zero
     private var currentDetailScrollY: CGFloat = 0
     private let tiltDriverId: String = "detail.hero.\(UUID().uuidString)"
     private var isRegisteredWithTiltDriver: Bool = false
     private var stateObserver: NSObjectProtocol?
+    private var postureObserver: NSObjectProtocol?
     private weak var previousPopGestureDelegate: UIGestureRecognizerDelegate?
 
     // MARK: - Layer 0 Full-Screen Dynamic Backdrop & Scroll Hierarchy
@@ -884,6 +919,20 @@ public final class VideoDetailViewController: UIViewController,
     private let ambientGlowView = AmbientGlowView()
     private let scrollView = UIScrollView()
     private let mainStack = UIStackView()
+    private var scrollViewLeadingConstraint: NSLayoutConstraint?
+    private var scrollViewTrailingConstraint: NSLayoutConstraint?
+
+    // Duo Book Trailing Pane (Route + Episodes 2-Column Grid)
+    private let duoTrailingScrollView = UIScrollView()
+    private let duoTrailingStack = UIStackView()
+    private var duoTrailingLeadingConstraint: NSLayoutConstraint?
+    private var duoTrailingTrailingConstraint: NSLayoutConstraint?
+
+    // Tracked Unified Horizontal Margin Constraints
+    private var marginLeadingConstraints: [NSLayoutConstraint] = []
+    private var marginTrailingConstraints: [NSLayoutConstraint] = []
+    private var floatingBackLeadingConstraint: NSLayoutConstraint?
+    private var topRightGlassTrailingConstraint: NSLayoutConstraint?
 
     // Floating Top Safe-Area Glass Controls (Left Back + Right Download & Favorite)
     private let floatingBackGlass = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
@@ -961,6 +1010,9 @@ public final class VideoDetailViewController: UIViewController,
     private let expandingEpisodesSpinner = UIActivityIndicatorView(style: .medium)
     private let expandingEpisodesLabel = UILabel()
     private var expandingPlaceholderWrapper: UIView?
+    private var pillsFlowLayout: UICollectionViewFlowLayout!
+    private var stillsFlowLayout: UICollectionViewFlowLayout!
+    private var stillsHeightConstraint: NSLayoutConstraint?
     private var pillsCollectionView: UICollectionView!
     private var stillsCollectionView: UICollectionView!
 
@@ -1057,12 +1109,14 @@ public final class VideoDetailViewController: UIViewController,
         metadataScrapeTask?.cancel()
         depotSwitchTask?.cancel()
         depotSearchTask?.cancel()
+        widescreenCompositeTask?.cancel()
         posterToken?.cancel()
         if let token = textlessKeyArtToken {
             PosterImageLoader.shared.cancelTextlessKeyArtLoad(token)
             textlessKeyArtToken = nil
         }
         textlessKeyArtGeneration &+= 1
+        heroCompositeGeneration &+= 1
         if isRegisteredWithTiltDriver {
             let driverId = tiltDriverId
             Task { @MainActor in
@@ -1070,6 +1124,9 @@ public final class VideoDetailViewController: UIViewController,
             }
         }
         if let observer = stateObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = postureObserver {
             NotificationCenter.default.removeObserver(observer)
         }
         if let orphaned = pendingLegacySharedSession, !hasHandedOffLegacySession {
@@ -1303,6 +1360,26 @@ public final class VideoDetailViewController: UIViewController,
         }
     }
 
+    public var pillsCollectionViewForTesting: UICollectionView {
+        pillsCollectionView
+    }
+
+    public var stillsCollectionViewForTesting: UICollectionView {
+        stillsCollectionView
+    }
+
+    public var focusedVisibleIndexForTesting: Int {
+        focusedVisibleIndex
+    }
+
+    public var currentHorizontalMarginForTesting: CGFloat {
+        currentHorizontalMargin
+    }
+
+    public var isDuoBookDualPaneActiveForTesting: Bool {
+        isDuoBookLayoutActive
+    }
+
     // MARK: - Stage 1 -> Stage 2 Navigation Trigger
 
     /// Pushes Stage 2 (`SplitMiniPlayerViewController`) onto `navigationController` using the
@@ -1421,6 +1498,23 @@ public final class VideoDetailViewController: UIViewController,
             }
         }
 
+        postureObserver = NotificationCenter.default.addObserver(
+            forName: .marcoDevicePostureDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isViewLoaded else { return }
+                self.syncHeroHeightForCurrentBounds()
+                self.updateScrollInsetsForCurrentTraits()
+                self.refreshHeroDepthTitleIfNeeded(force: true)
+                self.reapplyHeroWidescreenCompositeIfNeeded()
+                self.view.setNeedsLayout()
+                self.view.layoutIfNeeded()
+                self.updateHeroArtworkGeometry()
+            }
+        }
+
         loadScrapeOverrides()
         renderAllSections()
         startHydrationPipeline()
@@ -1496,19 +1590,20 @@ public final class VideoDetailViewController: UIViewController,
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self, self.isViewLoaded else { return }
             self.syncHeroHeightForCurrentBounds(targetSize: size)
-            self.updateScrollInsetsForCurrentTraits()
+            self.updateScrollInsetsForCurrentTraits(targetSize: size)
+            self.refreshHeroDepthTitleIfNeeded(targetSize: size, force: true)
             self.view.layoutIfNeeded()
             self.updateHeroArtworkGeometry()
+            self.reapplyHeroWidescreenCompositeIfNeeded()
         })
     }
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         syncHeroHeightForCurrentBounds()
-        let safeW = view.safeAreaLayoutGuide.layoutFrame.width > 1
-            ? view.safeAreaLayoutGuide.layoutFrame.width
-            : view.bounds.width
-        let maxLabelW = max(120, min(560, safeW - 40))
+        updateScrollInsetsForCurrentTraits()
+        let heroAvailW = effectiveHeroContainerWidth()
+        let maxLabelW = max(120, min(560, heroAvailW - 40))
         if abs(synopsisLabel.preferredMaxLayoutWidth - maxLabelW) > 0.5 {
             synopsisLabel.preferredMaxLayoutWidth = maxLabelW
         }
@@ -1518,8 +1613,9 @@ public final class VideoDetailViewController: UIViewController,
         if abs(matchedFileNameLabel.preferredMaxLayoutWidth - maxLabelW) > 0.5 {
             matchedFileNameLabel.preferredMaxLayoutWidth = maxLabelW
         }
+        refreshHeroDepthTitleIfNeeded()
         updateHeroArtworkGeometry()
-        updateScrollInsetsForCurrentTraits()
+        reapplyHeroWidescreenCompositeIfNeeded()
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -1531,6 +1627,7 @@ public final class VideoDetailViewController: UIViewController,
         {
             syncHeroHeightForCurrentBounds()
             updateScrollInsetsForCurrentTraits()
+            refreshHeroDepthTitleIfNeeded(force: true)
             updateAtmosphereInkForFadeProgress(ambientGlowView.currentBackdropFadeProgress, forceUpdate: true)
             view.setNeedsLayout()
         }
@@ -1551,12 +1648,49 @@ public final class VideoDetailViewController: UIViewController,
         return UIPointerStyle(effect: .lift(UITargetedPreview(view: floatingBackGlass)))
     }
 
-    // MARK: - Full-Bleed Hero Geometry & Smoothstep Alpha Mask
+    // MARK: - Form-Factor Posture & Full-Bleed Hero Geometry
+
+    private func currentPostureSnapshot(targetSize: CGSize? = nil) -> MarcoPostureSnapshot {
+        MarcoFormFactorPostureCoordinator.shared.snapshot(for: self, overrideSize: targetSize)
+    }
+
+    private func resolvedHorizontalMargin(for snapshot: MarcoPostureSnapshot) -> CGFloat {
+        switch snapshot.posture {
+        case .compactPhone:
+            return 16.0
+        case .padPortrait:
+            return 28.0
+        case .padLandscape:
+            return 36.0
+        case .duoBookDualVertical, .duoTabletopHorizontal:
+            return 20.0
+        }
+    }
+
+    private func effectiveHeroContainerWidth(targetSize: CGSize? = nil) -> CGFloat {
+        let snapshot = currentPostureSnapshot(targetSize: targetSize)
+        if snapshot.isDuoBook && snapshot.leadingPaneRect.width > 1 {
+            return snapshot.leadingPaneRect.width
+        }
+        if let target = targetSize, target.width > 1 {
+            return target.width
+        }
+        if heroContainer.bounds.width > 1 {
+            return heroContainer.bounds.width
+        }
+        let safeW = view.safeAreaLayoutGuide.layoutFrame.width
+        return safeW > 1 ? safeW : (view.bounds.width > 1 ? view.bounds.width : UIScreen.main.bounds.width)
+    }
 
     private func resolvedHeroHeight(for size: CGSize) -> CGFloat {
         let viewportH = size.height > 1 ? size.height : UIScreen.main.bounds.height
         let viewportW = size.width > 1 ? size.width : UIScreen.main.bounds.width
-        let isPadOrLandscape = UIDevice.current.userInterfaceIdiom == .pad
+        let snapshot = currentPostureSnapshot(targetSize: size)
+        if snapshot.isDuoBook {
+            return min(max(round(viewportH * 0.62), 380.0), 560.0)
+        }
+        let isPadOrLandscape = snapshot.isPad
+            || UIDevice.current.userInterfaceIdiom == .pad
             || traitCollection.verticalSizeClass == .compact
             || viewportW > viewportH
         if isPadOrLandscape {
@@ -1601,6 +1735,11 @@ public final class VideoDetailViewController: UIViewController,
 
     /// Unified portrait/landscape key rule matching Home Hero so Home -> Detail hits 0ms textless cache.
     private var isPortraitHeroLayout: Bool {
+        let heroW = effectiveHeroContainerWidth()
+        let heroH = max(currentHeroStageHeight, 1.0)
+        if heroW > 1 && heroH > 1 {
+            return heroW <= heroH
+        }
         let size = view.bounds.size
         if size.width > 1 && size.height > 1 {
             return size.width <= size.height
@@ -1609,8 +1748,18 @@ public final class VideoDetailViewController: UIViewController,
         return screen.width <= screen.height
     }
 
+    private func heroStageSizeForComposition() -> CGSize {
+        if heroArtworkContainer.bounds.width > 1 && heroArtworkContainer.bounds.height > 1 {
+            return heroArtworkContainer.bounds.size
+        }
+        return CGSize(
+            width: max(1.0, effectiveHeroContainerWidth()),
+            height: max(1.0, currentHeroStageHeight)
+        )
+    }
+
     private func updateHeroArtworkGeometry() {
-        let width = heroContainer.bounds.width > 1 ? heroContainer.bounds.width : view.bounds.width
+        let width = heroContainer.bounds.width > 1 ? heroContainer.bounds.width : effectiveHeroContainerWidth()
         let baseHeight = max(currentHeroStageHeight, 1.0)
         guard width > 1 else { return }
 
@@ -1647,7 +1796,7 @@ public final class VideoDetailViewController: UIViewController,
         verticalScrollOffset offsetY: CGFloat,
         tilt: DeviceTiltParallaxDriver.TiltOffset
     ) {
-        let containerWidth = max(1.0, view.bounds.width)
+        let containerWidth = max(1.0, effectiveHeroContainerWidth())
         let baseHeight = max(currentHeroStageHeight, 1.0)
 
         CATransaction.begin()
@@ -1711,16 +1860,196 @@ public final class VideoDetailViewController: UIViewController,
         )
     }
 
-    private func updateScrollInsetsForCurrentTraits() {
-        let isRegular = traitCollection.horizontalSizeClass == .regular
+    private func duoBookEpisodeCardSize(paneWidth: CGFloat, margin: CGFloat) -> CGSize {
+        let safePaneW = max(240.0, paneWidth)
+        let cardW = max(120.0, floor((safePaneW - margin * 2.0 - 10.0) / 2.0))
+        let stillH = max(86.0, min(144.0, round(cardW * 9.0 / 16.0)))
+        return CGSize(width: cardW, height: stillH + 84.0)
+    }
+
+    private func updateStillsCollectionLayout(for snapshot: MarcoPostureSnapshot, margin: CGFloat) {
+        guard let stillsFlow = stillsFlowLayout, let stillsCV = stillsCollectionView else { return }
+        if snapshot.isDuoBook {
+            let trailingW = snapshot.trailingPaneRect.width > 1
+                ? snapshot.trailingPaneRect.width
+                : max(280.0, view.bounds.width * 0.48)
+            let cardSize = duoBookEpisodeCardSize(paneWidth: trailingW, margin: margin)
+            let targetInset = UIEdgeInsets(top: 4, left: margin, bottom: 12, right: margin)
+            var needsInvalidate = false
+            if stillsFlow.scrollDirection != .vertical {
+                stillsFlow.scrollDirection = .vertical
+                needsInvalidate = true
+            }
+            if abs(stillsFlow.minimumInteritemSpacing - 10.0) > 0.5 {
+                stillsFlow.minimumInteritemSpacing = 10.0
+                needsInvalidate = true
+            }
+            if abs(stillsFlow.minimumLineSpacing - 12.0) > 0.5 {
+                stillsFlow.minimumLineSpacing = 12.0
+                needsInvalidate = true
+            }
+            if abs(stillsFlow.itemSize.width - cardSize.width) > 0.5 || abs(stillsFlow.itemSize.height - cardSize.height) > 0.5 {
+                stillsFlow.itemSize = cardSize
+                needsInvalidate = true
+            }
+            if stillsFlow.sectionInset != targetInset {
+                stillsFlow.sectionInset = targetInset
+                needsInvalidate = true
+            }
+            if stillsCV.isScrollEnabled {
+                stillsCV.isScrollEnabled = false
+            }
+            let itemCount = currentPageEpisodeIndices.count
+            let rows = max(1, (itemCount + 1) / 2)
+            let targetH: CGFloat = itemCount == 0
+                ? 0.0
+                : (CGFloat(rows) * cardSize.height + CGFloat(max(0, rows - 1)) * 12.0 + 16.0)
+            if let hc = stillsHeightConstraint, abs(hc.constant - targetH) > 0.5 {
+                hc.constant = targetH
+            }
+            if needsInvalidate {
+                stillsFlow.invalidateLayout()
+            }
+        } else {
+            let cardSize = snapshot.isPad ? CGSize(width: 256.0, height: 228.0) : CGSize(width: 220.0, height: 212.0)
+            let targetH: CGFloat = snapshot.isPad ? 232.0 : 216.0
+            let targetInset = UIEdgeInsets(top: 0, left: margin, bottom: 0, right: margin)
+            var needsInvalidate = false
+            if stillsFlow.scrollDirection != .horizontal {
+                stillsFlow.scrollDirection = .horizontal
+                needsInvalidate = true
+            }
+            if abs(stillsFlow.minimumLineSpacing - 12.0) > 0.5 {
+                stillsFlow.minimumLineSpacing = 12.0
+                needsInvalidate = true
+            }
+            if abs(stillsFlow.itemSize.width - cardSize.width) > 0.5 || abs(stillsFlow.itemSize.height - cardSize.height) > 0.5 {
+                stillsFlow.itemSize = cardSize
+                needsInvalidate = true
+            }
+            if stillsFlow.sectionInset != targetInset {
+                stillsFlow.sectionInset = targetInset
+                needsInvalidate = true
+            }
+            if !stillsCV.isScrollEnabled {
+                stillsCV.isScrollEnabled = true
+            }
+            if let hc = stillsHeightConstraint, abs(hc.constant - targetH) > 0.5 {
+                hc.constant = targetH
+            }
+            if needsInvalidate {
+                stillsFlow.invalidateLayout()
+            }
+        }
+    }
+
+    private func applyDuoBookPostureLayoutIfNeeded(for snapshot: MarcoPostureSnapshot) {
+        let wantDuoBook = snapshot.isDuoBook
+        let totalW = snapshot.bounds.width > 1 ? snapshot.bounds.width : max(view.bounds.width, 1.0)
+
+        if wantDuoBook {
+            let leadingRect = snapshot.leadingPaneRect
+            let trailingRect = snapshot.trailingPaneRect
+            let leftTrailingConstant = -max(0.0, totalW - leadingRect.maxX)
+            let rightTrailingConstant = -max(0.0, totalW - trailingRect.maxX)
+
+            if let c = scrollViewLeadingConstraint, abs(c.constant - leadingRect.minX) > 0.5 {
+                c.constant = leadingRect.minX
+            }
+            if let c = scrollViewTrailingConstraint, abs(c.constant - leftTrailingConstant) > 0.5 {
+                c.constant = leftTrailingConstant
+            }
+            if let c = duoTrailingLeadingConstraint, abs(c.constant - trailingRect.minX) > 0.5 {
+                c.constant = trailingRect.minX
+            }
+            if let c = duoTrailingTrailingConstraint, abs(c.constant - rightTrailingConstant) > 0.5 {
+                c.constant = rightTrailingConstant
+            }
+            duoTrailingScrollView.isHidden = false
+        } else {
+            if let c = scrollViewLeadingConstraint, abs(c.constant - 0.0) > 0.5 {
+                c.constant = 0.0
+            }
+            if let c = scrollViewTrailingConstraint, abs(c.constant - 0.0) > 0.5 {
+                c.constant = 0.0
+            }
+            duoTrailingScrollView.isHidden = true
+        }
+
+        guard wantDuoBook != isDuoBookLayoutActive else { return }
+        isDuoBookLayoutActive = wantDuoBook
+
+        if wantDuoBook {
+            // Move Route + Episodes cleanly into right-pane duoTrailingStack (strictly avoiding vertical hinge)
+            if let routeWrapper = routeCardWrapper {
+                mainStack.removeArrangedSubview(routeWrapper)
+                routeWrapper.removeFromSuperview()
+                duoTrailingStack.addArrangedSubview(routeWrapper)
+            }
+            mainStack.removeArrangedSubview(episodesSection)
+            episodesSection.removeFromSuperview()
+            duoTrailingStack.addArrangedSubview(episodesSection)
+        } else {
+            // Restore exact Stage 1 single-column order: [hero, status, notice, cast, route, episodes]
+            if let routeWrapper = routeCardWrapper {
+                duoTrailingStack.removeArrangedSubview(routeWrapper)
+                routeWrapper.removeFromSuperview()
+                mainStack.addArrangedSubview(routeWrapper)
+            }
+            duoTrailingStack.removeArrangedSubview(episodesSection)
+            episodesSection.removeFromSuperview()
+            mainStack.addArrangedSubview(episodesSection)
+        }
+    }
+
+    private func updateScrollInsetsForCurrentTraits(targetSize: CGSize? = nil) {
+        let snapshot = currentPostureSnapshot(targetSize: targetSize)
+        let margin = resolvedHorizontalMargin(for: snapshot)
+        currentHorizontalMargin = margin
+
+        applyDuoBookPostureLayoutIfNeeded(for: snapshot)
+
+        for leading in marginLeadingConstraints where abs(leading.constant - margin) > 0.5 {
+            leading.constant = margin
+        }
+        for trailing in marginTrailingConstraints where abs(trailing.constant - (-margin)) > 0.5 {
+            trailing.constant = -margin
+        }
+        if let backLeading = floatingBackLeadingConstraint, abs(backLeading.constant - margin) > 0.5 {
+            backLeading.constant = margin
+        }
+        if let rightTrailing = topRightGlassTrailingConstraint, abs(rightTrailing.constant - (-margin)) > 0.5 {
+            rightTrailing.constant = -margin
+        }
+
+        if let pillsFlow = pillsFlowLayout {
+            let targetPillInset = UIEdgeInsets(top: 0, left: margin, bottom: 0, right: margin)
+            if pillsFlow.sectionInset != targetPillInset {
+                pillsFlow.sectionInset = targetPillInset
+                pillsFlow.invalidateLayout()
+            }
+        }
+        updateStillsCollectionLayout(for: snapshot, margin: margin)
+
         let isCompactVertical = traitCollection.verticalSizeClass == .compact
-        let margin = MarcoSpacing.horizontalMargin(for: traitCollection)
-        let bottomPad: CGFloat = view.safeAreaInsets.bottom + (isRegular ? 44.0 : (isCompactVertical ? 24.0 : 34.0))
+        let bottomPad: CGFloat = view.safeAreaInsets.bottom + (snapshot.isPad ? 44.0 : (isCompactVertical ? 24.0 : 34.0))
         if abs(scrollView.contentInset.bottom - bottomPad) > 0.5 {
             scrollView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: bottomPad, right: 0)
             scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: bottomPad, right: 0)
         }
-        castSectionView.updateHorizontalInset(margin + max(view.safeAreaInsets.left, view.safeAreaInsets.right))
+
+        let trailingTopPad: CGFloat = view.safeAreaInsets.top + 56.0
+        if abs(duoTrailingScrollView.contentInset.top - trailingTopPad) > 0.5
+            || abs(duoTrailingScrollView.contentInset.bottom - bottomPad) > 0.5
+        {
+            duoTrailingScrollView.contentInset = UIEdgeInsets(top: trailingTopPad, left: 0, bottom: bottomPad, right: 0)
+            duoTrailingScrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: trailingTopPad, left: 0, bottom: bottomPad, right: 0)
+        }
+
+        let castInset = snapshot.isDuoBook
+            ? (margin + view.safeAreaInsets.left)
+            : (margin + max(view.safeAreaInsets.left, view.safeAreaInsets.right))
+        castSectionView.updateHorizontalInset(castInset)
     }
 
     private func updateAtmosphereInkForFadeProgress(_ fadeProgress: CGFloat, forceUpdate: Bool = false) {
@@ -1842,6 +2171,30 @@ public final class VideoDetailViewController: UIViewController,
         mainStack.alignment = .fill
         scrollView.addSubview(mainStack)
 
+        duoTrailingScrollView.translatesAutoresizingMaskIntoConstraints = false
+        duoTrailingScrollView.contentInsetAdjustmentBehavior = .never
+        duoTrailingScrollView.alwaysBounceVertical = true
+        duoTrailingScrollView.showsVerticalScrollIndicator = true
+        duoTrailingScrollView.backgroundColor = .clear
+        duoTrailingScrollView.isHidden = true
+        view.addSubview(duoTrailingScrollView)
+
+        duoTrailingStack.translatesAutoresizingMaskIntoConstraints = false
+        duoTrailingStack.axis = .vertical
+        duoTrailingStack.spacing = 14
+        duoTrailingStack.alignment = .fill
+        duoTrailingScrollView.addSubview(duoTrailingStack)
+
+        let leftLeading = scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        let leftTrailing = scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        scrollViewLeadingConstraint = leftLeading
+        scrollViewTrailingConstraint = leftTrailing
+
+        let rightLeading = duoTrailingScrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        let rightTrailing = duoTrailingScrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        duoTrailingLeadingConstraint = rightLeading
+        duoTrailingTrailingConstraint = rightTrailing
+
         NSLayoutConstraint.activate([
             ambientGlowView.topAnchor.constraint(equalTo: view.topAnchor),
             ambientGlowView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -1849,8 +2202,8 @@ public final class VideoDetailViewController: UIViewController,
             ambientGlowView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             scrollView.topAnchor.constraint(equalTo: view.topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            leftLeading,
+            leftTrailing,
             scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             mainStack.topAnchor.constraint(equalTo: scrollView.topAnchor),
@@ -1858,6 +2211,17 @@ public final class VideoDetailViewController: UIViewController,
             mainStack.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor),
             mainStack.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: -24),
             mainStack.widthAnchor.constraint(equalTo: scrollView.widthAnchor),
+
+            duoTrailingScrollView.topAnchor.constraint(equalTo: view.topAnchor),
+            rightLeading,
+            rightTrailing,
+            duoTrailingScrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            duoTrailingStack.topAnchor.constraint(equalTo: duoTrailingScrollView.contentLayoutGuide.topAnchor),
+            duoTrailingStack.leadingAnchor.constraint(equalTo: duoTrailingScrollView.contentLayoutGuide.leadingAnchor),
+            duoTrailingStack.trailingAnchor.constraint(equalTo: duoTrailingScrollView.contentLayoutGuide.trailingAnchor),
+            duoTrailingStack.bottomAnchor.constraint(equalTo: duoTrailingScrollView.contentLayoutGuide.bottomAnchor, constant: -24),
+            duoTrailingStack.widthAnchor.constraint(equalTo: duoTrailingScrollView.frameLayoutGuide.widthAnchor),
         ])
     }
 
@@ -2085,9 +2449,20 @@ public final class VideoDetailViewController: UIViewController,
         rightStack.spacing = 8
         topRightGlassContainer.contentView.addSubview(rightStack)
 
+        let backLeading = floatingBackGlass.leadingAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.leadingAnchor,
+            constant: currentHorizontalMargin
+        )
+        floatingBackLeadingConstraint = backLeading
+        let rightTrailing = topRightGlassContainer.trailingAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.trailingAnchor,
+            constant: -currentHorizontalMargin
+        )
+        topRightGlassTrailingConstraint = rightTrailing
+
         NSLayoutConstraint.activate([
             floatingBackGlass.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            floatingBackGlass.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            backLeading,
             floatingBackGlass.widthAnchor.constraint(equalToConstant: 40),
             floatingBackGlass.heightAnchor.constraint(equalToConstant: 40),
 
@@ -2097,7 +2472,7 @@ public final class VideoDetailViewController: UIViewController,
             floatingBackIconView.heightAnchor.constraint(equalToConstant: 18),
 
             topRightGlassContainer.centerYAnchor.constraint(equalTo: floatingBackGlass.centerYAnchor),
-            topRightGlassContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            rightTrailing,
 
             rightStack.topAnchor.constraint(equalTo: topRightGlassContainer.contentView.topAnchor),
             rightStack.bottomAnchor.constraint(equalTo: topRightGlassContainer.contentView.bottomAnchor),
@@ -2304,6 +2679,11 @@ public final class VideoDetailViewController: UIViewController,
         seasonStack.alignment = .center
         seasonScroll.addSubview(seasonStack)
 
+        let seasonLeading = seasonStack.leadingAnchor.constraint(equalTo: seasonScroll.leadingAnchor, constant: currentHorizontalMargin)
+        let seasonTrailing = seasonStack.trailingAnchor.constraint(equalTo: seasonScroll.trailingAnchor, constant: -currentHorizontalMargin)
+        marginLeadingConstraints.append(seasonLeading)
+        marginTrailingConstraints.append(seasonTrailing)
+
         NSLayoutConstraint.activate([
             seasonScroll.topAnchor.constraint(equalTo: seasonSection.topAnchor),
             seasonScroll.leadingAnchor.constraint(equalTo: seasonSection.leadingAnchor),
@@ -2313,8 +2693,8 @@ public final class VideoDetailViewController: UIViewController,
 
             seasonStack.topAnchor.constraint(equalTo: seasonScroll.topAnchor),
             seasonStack.bottomAnchor.constraint(equalTo: seasonScroll.bottomAnchor),
-            seasonStack.leadingAnchor.constraint(equalTo: seasonScroll.leadingAnchor, constant: 16),
-            seasonStack.trailingAnchor.constraint(equalTo: seasonScroll.trailingAnchor, constant: -16),
+            seasonLeading,
+            seasonTrailing,
             seasonStack.heightAnchor.constraint(equalTo: seasonScroll.heightAnchor),
         ])
 
@@ -2360,7 +2740,8 @@ public final class VideoDetailViewController: UIViewController,
         pillsFlow.scrollDirection = .horizontal
         pillsFlow.minimumInteritemSpacing = 8
         pillsFlow.minimumLineSpacing = 8
-        pillsFlow.sectionInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+        pillsFlow.sectionInset = UIEdgeInsets(top: 0, left: currentHorizontalMargin, bottom: 0, right: currentHorizontalMargin)
+        pillsFlowLayout = pillsFlow
 
         pillsCollectionView = UICollectionView(frame: .zero, collectionViewLayout: pillsFlow)
         pillsCollectionView.translatesAutoresizingMaskIntoConstraints = false
@@ -2370,12 +2751,13 @@ public final class VideoDetailViewController: UIViewController,
         pillsCollectionView.delegate = self
         pillsCollectionView.register(EpisodeIndexPillCell.self, forCellWithReuseIdentifier: EpisodeIndexPillCell.reuseIdentifier)
 
-        // Row 2: Rich 16:9 Horizontal Episode Still Cards
+        // Row 2: Rich 16:9 Horizontal Episode Still Cards (or 2-Column Grid in Duo Book)
         let stillsFlow = UICollectionViewFlowLayout()
         stillsFlow.scrollDirection = .horizontal
         stillsFlow.itemSize = CGSize(width: 220, height: 212)
         stillsFlow.minimumLineSpacing = 12
-        stillsFlow.sectionInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+        stillsFlow.sectionInset = UIEdgeInsets(top: 0, left: currentHorizontalMargin, bottom: 0, right: currentHorizontalMargin)
+        stillsFlowLayout = stillsFlow
 
         stillsCollectionView = UICollectionView(frame: .zero, collectionViewLayout: stillsFlow)
         stillsCollectionView.translatesAutoresizingMaskIntoConstraints = false
@@ -2398,16 +2780,24 @@ public final class VideoDetailViewController: UIViewController,
         stack.spacing = 10
         episodesSection.addSubview(stack)
 
+        let paginationLeading = paginationStack.leadingAnchor.constraint(equalTo: paginationScroll.leadingAnchor, constant: currentHorizontalMargin)
+        let paginationTrailing = paginationStack.trailingAnchor.constraint(equalTo: paginationScroll.trailingAnchor, constant: -currentHorizontalMargin)
+        marginLeadingConstraints.append(paginationLeading)
+        marginTrailingConstraints.append(paginationTrailing)
+
+        let stillsH = stillsCollectionView.heightAnchor.constraint(equalToConstant: 216)
+        stillsHeightConstraint = stillsH
+
         NSLayoutConstraint.activate([
             paginationScroll.heightAnchor.constraint(equalToConstant: 30),
             paginationStack.topAnchor.constraint(equalTo: paginationScroll.topAnchor),
             paginationStack.bottomAnchor.constraint(equalTo: paginationScroll.bottomAnchor),
-            paginationStack.leadingAnchor.constraint(equalTo: paginationScroll.leadingAnchor, constant: 16),
-            paginationStack.trailingAnchor.constraint(equalTo: paginationScroll.trailingAnchor, constant: -16),
+            paginationLeading,
+            paginationTrailing,
             paginationStack.heightAnchor.constraint(equalTo: paginationScroll.heightAnchor),
 
             pillsCollectionView.heightAnchor.constraint(equalToConstant: 38),
-            stillsCollectionView.heightAnchor.constraint(equalToConstant: 216),
+            stillsH,
 
             stack.topAnchor.constraint(equalTo: episodesSection.topAnchor),
             stack.leadingAnchor.constraint(equalTo: episodesSection.leadingAnchor),
@@ -2421,11 +2811,21 @@ public final class VideoDetailViewController: UIViewController,
         container.backgroundColor = .clear
         child.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(child)
+        let leading = child.leadingAnchor.constraint(
+            equalTo: container.safeAreaLayoutGuide.leadingAnchor,
+            constant: currentHorizontalMargin
+        )
+        let trailing = child.trailingAnchor.constraint(
+            equalTo: container.safeAreaLayoutGuide.trailingAnchor,
+            constant: -currentHorizontalMargin
+        )
+        marginLeadingConstraints.append(leading)
+        marginTrailingConstraints.append(trailing)
         NSLayoutConstraint.activate([
             child.topAnchor.constraint(equalTo: container.topAnchor),
             child.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            child.leadingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            child.trailingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            leading,
+            trailing,
         ])
         return container
     }
@@ -3035,6 +3435,7 @@ public final class VideoDetailViewController: UIViewController,
         guard !isLiveRoomDetail,
               let line = currentActiveLine,
               let ep = focusedEpisode(),
+              !ep.name.contains("正在展开"),
               !ep.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return }
 
@@ -3290,15 +3691,21 @@ public final class VideoDetailViewController: UIViewController,
         let displayVideo = effectiveVideoForDisplay
         let isPrivate = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
         let siteHeaders = activeSite.headers
+        let snapshot = currentPostureSnapshot()
+        let isPad = snapshot.isPad || UIDevice.current.userInterfaceIdiom == .pad
+        let heroMaxPixelDimension: CGFloat = isPad ? 2800 : 2600
 
         posterToken?.cancel()
         posterToken = nil
+        widescreenCompositeTask?.cancel()
+        widescreenCompositeTask = nil
         if let token = textlessKeyArtToken {
             PosterImageLoader.shared.cancelTextlessKeyArtLoad(token)
             textlessKeyArtToken = nil
         }
         artworkLoadGeneration &+= 1
         textlessKeyArtGeneration &+= 1
+        heroCompositeGeneration &+= 1
         let expectedGen = artworkLoadGeneration
         let expectedTextlessGen = textlessKeyArtGeneration
         hasAppliedTextlessKeyArt = false
@@ -3306,9 +3713,9 @@ public final class VideoDetailViewController: UIViewController,
         let posterUrl = displayVideo.poster.trimmingCharacters(in: .whitespacesAndNewlines)
         let backdropUrl = resolvedSeriesBackdropFallbackUrl
         let preferPortrait = isPortraitHeroLayout
-        let isLandscapeOrPad = UIDevice.current.userInterfaceIdiom == .pad
+        let isLandscapeOrPad = (!snapshot.isDuoBook && isPad)
             || traitCollection.verticalSizeClass == .compact
-            || (view.bounds.width > view.bounds.height && view.bounds.width > 1)
+            || !preferPortrait
         let primaryUrl: String = isLandscapeOrPad
             ? (!backdropUrl.isEmpty ? backdropUrl : posterUrl)
             : (!posterUrl.isEmpty ? posterUrl : backdropUrl)
@@ -3356,7 +3763,7 @@ public final class VideoDetailViewController: UIViewController,
             title: displayVideo.title,
             year: displayVideo.year,
             preferHighRes: true,
-            maxPixelDimension: 2400
+            maxPixelDimension: heroMaxPixelDimension
         ) {
             hasHeroUhdCached = true
             applyHeroPosterImage(cachedUhd, urlString: primaryUrl, headers: siteHeaders, isPrivate: isPrivate, animated: false)
@@ -3371,6 +3778,7 @@ public final class VideoDetailViewController: UIViewController,
         ) {
             applyHeroPosterImage(cachedPreview, urlString: primaryUrl, headers: siteHeaders, isPrivate: isPrivate, animated: false)
         } else {
+            currentRawHeroImage = nil
             heroPosterImageView.image = placeholder
             if currentPosterImage == nil {
                 currentPosterImage = placeholder
@@ -3403,7 +3811,7 @@ public final class VideoDetailViewController: UIViewController,
                 year: lookupYear,
                 preferPortrait: preferPortrait,
                 tmdbApiKey: tmdbApiKey,
-                maxPixelDimension: 2400,
+                maxPixelDimension: heroMaxPixelDimension,
                 videoId: displayVideo.id,
                 videoBackdropUrl: genuineBackdropUrl,
                 hasOriginalPoster: hasOriginalPoster
@@ -3438,8 +3846,9 @@ public final class VideoDetailViewController: UIViewController,
             title: displayVideo.title,
             year: displayVideo.year,
             preferHighRes: true,
-            maxPixelDimension: 2400,
+            maxPixelDimension: heroMaxPixelDimension,
             priority: .heroImmediate,
+            preferPortrait: preferPortrait,
             onHighResUpgrade: { [weak self] upgraded in
                 guard let self = self,
                       self.artworkLoadGeneration == expectedGen,
@@ -3450,7 +3859,8 @@ public final class VideoDetailViewController: UIViewController,
                     urlString: primaryUrl,
                     headers: siteHeaders,
                     isPrivate: isPrivate,
-                    animated: true
+                    animated: true,
+                    transitionDuration: 0.20
                 )
             }
         ) { [weak self] img in
@@ -3464,8 +3874,57 @@ public final class VideoDetailViewController: UIViewController,
                 urlString: primaryUrl,
                 headers: siteHeaders,
                 isPrivate: isPrivate,
-                animated: true
+                animated: true,
+                transitionDuration: 0.20
             )
+        }
+    }
+
+    private func setHeroPosterDisplayImage(_ image: UIImage, animated: Bool, duration: TimeInterval = 0.20) {
+        guard image !== heroPosterImageView.image else { return }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.transition(
+                with: heroPosterImageView,
+                duration: duration,
+                options: [.transitionCrossDissolve, .allowUserInteraction]
+            ) {
+                self.heroPosterImageView.image = image
+            }
+        } else {
+            heroPosterImageView.image = image
+        }
+    }
+
+    private func reapplyHeroWidescreenCompositeIfNeeded() {
+        guard let rawImage = currentRawHeroImage else { return }
+        let stageSize = heroStageSizeForComposition()
+        guard stageSize.width >= 32, stageSize.height >= 32 else { return }
+        if abs(lastHeroCompositeStageSize.width - stageSize.width) < 12.0
+            && abs(lastHeroCompositeStageSize.height - stageSize.height) < 12.0
+        {
+            return
+        }
+        lastHeroCompositeStageSize = stageSize
+        if PosterImageLoader.shouldUseWidescreenCinemaComposite(imageSize: rawImage.size, stageSize: stageSize) {
+            widescreenCompositeTask?.cancel()
+            heroCompositeGeneration &+= 1
+            let expectedCompGen = heroCompositeGeneration
+            widescreenCompositeTask = Task { [weak self] in
+                let composed = await PosterImageLoader.composeWidescreenCinemaImageAsync(
+                    portraitImage: rawImage,
+                    targetSize: stageSize
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self = self, self.heroCompositeGeneration == expectedCompGen else { return }
+                    self.setHeroPosterDisplayImage(composed, animated: true, duration: 0.20)
+                }
+            }
+        } else {
+            widescreenCompositeTask?.cancel()
+            widescreenCompositeTask = nil
+            heroCompositeGeneration &+= 1
+            setHeroPosterDisplayImage(rawImage, animated: false)
         }
     }
 
@@ -3475,23 +3934,39 @@ public final class VideoDetailViewController: UIViewController,
         headers: [String: String],
         isPrivate: Bool,
         animated: Bool,
-        transitionDuration: TimeInterval = 0.24,
+        transitionDuration: TimeInterval = 0.20,
         forceDirectColorExtraction: Bool = false
     ) {
+        currentRawHeroImage = image
         currentPosterImage = image
         hasLoadedRealPosterImage = true
-        if image !== heroPosterImageView.image {
-            if animated && !UIAccessibility.isReduceMotionEnabled {
-                UIView.transition(
-                    with: heroPosterImageView,
-                    duration: transitionDuration,
-                    options: [.transitionCrossDissolve, .allowUserInteraction]
-                ) {
-                    self.heroPosterImageView.image = image
-                }
-            } else {
+
+        let stageSize = heroStageSizeForComposition()
+        lastHeroCompositeStageSize = stageSize
+
+        if PosterImageLoader.shouldUseWidescreenCinemaComposite(imageSize: image.size, stageSize: stageSize) {
+            widescreenCompositeTask?.cancel()
+            heroCompositeGeneration &+= 1
+            let expectedCompGen = heroCompositeGeneration
+            if heroPosterImageView.image == nil {
                 heroPosterImageView.image = image
             }
+            widescreenCompositeTask = Task { [weak self] in
+                let composed = await PosterImageLoader.composeWidescreenCinemaImageAsync(
+                    portraitImage: image,
+                    targetSize: stageSize
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self = self, self.heroCompositeGeneration == expectedCompGen else { return }
+                    self.setHeroPosterDisplayImage(composed, animated: true, duration: 0.20)
+                }
+            }
+        } else {
+            widescreenCompositeTask?.cancel()
+            widescreenCompositeTask = nil
+            heroCompositeGeneration &+= 1
+            setHeroPosterDisplayImage(image, animated: animated, duration: transitionDuration)
         }
 
         if forceDirectColorExtraction {
@@ -3514,10 +3989,30 @@ public final class VideoDetailViewController: UIViewController,
         }
     }
 
-    private func renderHeroContent() {
+    private func refreshHeroDepthTitleIfNeeded(targetSize: CGSize? = nil, force: Bool = false) {
+        let snapshot = currentPostureSnapshot(targetSize: targetSize)
+        let isPadTitle = snapshot.isPad
+        let availableW = effectiveHeroContainerWidth(targetSize: targetSize)
+        guard availableW > 1 else { return }
+        if !force
+            && abs(lastHeroTitleLayoutWidth - availableW) <= 4.0
+            && lastHeroTitleIsPad == isPadTitle
+        {
+            return
+        }
+        lastHeroTitleLayoutWidth = availableW
+        lastHeroTitleIsPad = isPadTitle
+        configureHeroDepthTitle(availableWidth: availableW, isPad: isPadTitle)
+    }
+
+    private func configureHeroDepthTitle(availableWidth: CGFloat, isPad: Bool) {
         let displayVideo = effectiveVideoForDisplay
         let isPriv = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
-        let maxW = min(max(view.bounds.width - 44, 240), 360)
+        depthTitleView.preferredFallbackMaxFontSize = isPad ? 36.0 : 32.0
+        let maxW: CGFloat = isPad
+            ? min(max(availableWidth - currentHorizontalMargin * 2.0, 240.0), 560.0)
+            : min(max(availableWidth - 44.0, 220.0), 360.0)
+        let maxH: CGFloat = isPad ? 100.0 : 74.0
 
         depthTitleView.configure(
             video: displayVideo,
@@ -3526,9 +4021,18 @@ public final class VideoDetailViewController: UIViewController,
             tmdbApiKey: store.storage.tmdbApiKey(),
             isPrivate: isPriv,
             maxWidth: maxW,
-            maxHeight: 74,
+            maxHeight: maxH,
             alignment: .center
         )
+    }
+
+    private func renderHeroContent() {
+        let displayVideo = effectiveVideoForDisplay
+        let snapshot = currentPostureSnapshot()
+        let availableW = effectiveHeroContainerWidth()
+        lastHeroTitleLayoutWidth = availableW
+        lastHeroTitleIsPad = snapshot.isPad
+        configureHeroDepthTitle(availableWidth: availableW, isPad: snapshot.isPad)
 
         mediaBadgeRow.alignment = .center
         mediaBadgeRow.onDarkBackdrop = isHeroOverCinemaBackdrop
@@ -3800,6 +4304,7 @@ public final class VideoDetailViewController: UIViewController,
 
         pillsCollectionView.reloadData()
         stillsCollectionView.reloadData()
+        updateStillsCollectionLayout(for: currentPostureSnapshot(), margin: currentHorizontalMargin)
     }
 
     // MARK: - User Actions & Switching
@@ -4562,11 +5067,18 @@ public final class VideoDetailViewController: UIViewController,
         sizeForItemAt indexPath: IndexPath
     ) -> CGSize {
         if collectionView === stillsCollectionView {
-            return CGSize(width: 220, height: 212)
+            let snapshot = currentPostureSnapshot()
+            if snapshot.isDuoBook {
+                let trailingW = snapshot.trailingPaneRect.width > 1
+                    ? snapshot.trailingPaneRect.width
+                    : max(280.0, view.bounds.width * 0.48)
+                return duoBookEpisodeCardSize(paneWidth: trailingW, margin: currentHorizontalMargin)
+            }
+            return snapshot.isPad ? CGSize(width: 256, height: 228) : CGSize(width: 220, height: 212)
         }
         let pageIndices = currentPageEpisodeIndices
         guard let line = currentActiveLine, indexPath.item < pageIndices.count else {
-            return CGSize(width: 48, height: 34)
+            return CGSize(width: 54, height: 34)
         }
         let origIdx = pageIndices[indexPath.item]
         let scraped = scrapedLineResult.infoForOriginalIndex(origIdx)
@@ -4578,22 +5090,49 @@ public final class VideoDetailViewController: UIViewController,
             text = name.count <= 6 ? name : "\(origIdx + 1)"
         }
         let measured = (text as NSString).size(withAttributes: [
-            .font: MarcoTypography.monospacedDigits(size: 13.5, weight: .semibold),
+            .font: EpisodeIndexPillCell.titleFont,
         ]).width
-        return CGSize(width: max(46, ceil(measured) + 26), height: 34)
+        return CGSize(width: max(54, ceil(measured) + 28), height: 34)
     }
 
-    /// Tapping ANY episode pill or episode still card in Stage 1 enters Stage 2 (`SplitMiniPlayerViewController`) for that episode!
+    /// Separated Stage 1 interaction:
+    /// - Tapping an episode number pill focuses/scrolls/prewarms ONLY (NEVER enters Stage 2).
+    /// - Tapping an episode still card enters Stage 2 (`SplitMiniPlayerViewController`) for that episode.
     public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         let pageIndices = currentPageEpisodeIndices
         guard indexPath.item < pageIndices.count else { return }
         let origIdx = pageIndices[indexPath.item]
 
+        if collectionView === pillsCollectionView {
+            MarcoHaptics.selection()
+            focusedVisibleIndex = indexPath.item
+            pillsCollectionView.reloadData()
+            stillsCollectionView.reloadData()
+            pillsCollectionView.layoutIfNeeded()
+            stillsCollectionView.layoutIfNeeded()
+            if indexPath.item < pillsCollectionView.numberOfItems(inSection: 0) {
+                pillsCollectionView.scrollToItem(at: indexPath, at: .centeredHorizontally, animated: true)
+            }
+            if indexPath.item < stillsCollectionView.numberOfItems(inSection: 0) {
+                if !isDuoBookLayoutActive {
+                    stillsCollectionView.scrollToItem(at: indexPath, at: .centeredHorizontally, animated: true)
+                } else if let attrs = stillsCollectionView.layoutAttributesForItem(at: indexPath) {
+                    let targetRect = stillsCollectionView.convert(attrs.frame, to: duoTrailingScrollView)
+                    duoTrailingScrollView.scrollRectToVisible(targetRect.insetBy(dx: 0, dy: -24), animated: true)
+                }
+            }
+            renderHeroContent()
+            prewarmFocusedEpisode()
+            return
+        }
+
         focusedVisibleIndex = indexPath.item
         pillsCollectionView.reloadData()
         stillsCollectionView.reloadData()
         renderHeroContent()
-        enterStage2MiniPlayer(episodeIndex: origIdx, startPositionMs: 0, animated: true)
+        let hist = matchingWatchHistory()
+        let resumeMs: Int64 = (hist?.index == origIdx) ? Int64(max(0, hist?.resumePosition ?? 0)) : 0
+        enterStage2MiniPlayer(episodeIndex: origIdx, startPositionMs: resumeMs, animated: true)
     }
 
     public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
@@ -4607,7 +5146,7 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private func syncPillFocusFromStillsScroll(_ targetScroll: UIScrollView) {
-        guard targetScroll === stillsCollectionView else { return }
+        guard targetScroll === stillsCollectionView, !isDuoBookLayoutActive else { return }
         let centerPoint = CGPoint(
             x: stillsCollectionView.contentOffset.x + stillsCollectionView.bounds.width * 0.35,
             y: stillsCollectionView.bounds.midY

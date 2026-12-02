@@ -172,7 +172,8 @@ public final class CloudShareClient: @unchecked Sendable {
                 originalFileName: entry.fileName,
                 directoryPath: entry.directoryPath,
                 nameIsGenerated: false,
-                subtitleUrls: entry.subtitleUrls
+                subtitleUrls: entry.subtitleUrls,
+                containerHint: (entry.fileName as NSString).pathExtension.lowercased()
             )
         }
     }
@@ -272,7 +273,10 @@ public final class CloudShareClient: @unchecked Sendable {
         case "quark":
             let cookie = storage?.netdiskCredential(for: "quark") ?? ""
             guard NetdiskSessionValidator.isUsable(driveKey: "quark", credential: cookie) else {
-                throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录我的夸父（夸克网盘）")
+                throw MarcoError.netdiskAuthRequired(
+                    driveKey: "quark",
+                    message: "请先在「设置 -> 4K 网盘账号」登录我的夸父（夸克网盘）"
+                )
             }
             let parsed = QuarkDriveClient.parseShareUrl(trimmed)
             var resolvedShareUrl = parsed?.normalizedShareUrl ?? trimmed
@@ -319,7 +323,10 @@ public final class CloudShareClient: @unchecked Sendable {
         case "ali":
             let cred = storage?.netdiskCredential(for: "ali") ?? ""
             guard NetdiskSessionValidator.isUsable(driveKey: "ali", credential: cred) else {
-                throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录我的阿狸（阿里云盘）")
+                throw MarcoError.netdiskAuthRequired(
+                    driveKey: "ali",
+                    message: "请先在「设置 -> 4K 网盘账号」登录我的阿狸（阿里云盘）"
+                )
             }
             let parsed = AliShareClient.parseShareUrl(trimmed)
             var resolvedShareUrl = parsed?.normalizedShareUrl ?? trimmed
@@ -666,22 +673,31 @@ public final class CloudShareClient: @unchecked Sendable {
                     headers: headers,
                     isProxied: false,
                     kernelLabel: "UC 游客极速原画",
-                    resolutionBadge: badge.isEmpty ? "UC 原画" : badge
+                    resolutionBadge: badge.isEmpty ? "UC 原画" : badge,
+                    subtitleUrls: file.subtitleUrls,
+                    containerHint: Self.inferContainerHint(url: mediaUrl, fileName: file.fileName)
                 )
             }
         } catch {
+            if error is CancellationError { throw error }
             guestError = error
         }
 
-        // 2. Authenticated fallback: refresh __puus via /1/clouddrive/config then download
+        // 2. Authenticated fallback: refresh __puus via /1/clouddrive/config then download or transcode
         let rawCred = storage?.netdiskCredential(for: "uc") ?? ""
         let cleanCred = NetdiskSessionValidator.extractCookieHeader(driveKey: "uc", credential: rawCred)
         var cookies = NetdiskSessionValidator.parseCookiePairs(cleanCred).filter { $0.key == "__pus" || $0.key == "__puus" }
         guard !cookies.isEmpty else {
             if let guestError = guestError {
-                throw MarcoError.unsupportedSite("此 UC 视频需要已登录账号（游客直链不可用：\(guestError.localizedDescription)），请在设置中扫码登录")
+                throw MarcoError.netdiskAuthRequired(
+                    driveKey: "uc",
+                    message: "此 UC 视频需要已登录账号（游客直链不可用：\(guestError.localizedDescription)），请在设置中扫码登录"
+                )
             }
-            throw MarcoError.unsupportedSite("此 UC 视频需要已登录账号，请在「设置 -> 4K 网盘账号」登录优汐（UC 网盘）")
+            throw MarcoError.netdiskAuthRequired(
+                driveKey: "uc",
+                message: "此 UC 视频需要已登录账号，请在「设置 -> 4K 网盘账号」登录优汐（UC 网盘）"
+            )
         }
         if cookies["__pus"] != nil {
             cookies.removeValue(forKey: "__puus")
@@ -701,54 +717,137 @@ public final class CloudShareClient: @unchecked Sendable {
                 "Origin": "https://drive.uc.cn",
                 "Accept": "application/json",
                 "Cookie": Self.formatCookieMap(cookies),
-            ]
+            ],
+            driveKey: "uc"
         )
         try checkUcPayload(cfgObj)
         for (k, v) in Self.extractSetCookies(from: cfgHttp) where (k == "__pus" || k == "__puus") && !v.isEmpty {
             cookies[k] = v
         }
 
-        let (authObj, authHttp) = try await sendJsonRequest(
-            url: dlUrl,
-            method: "POST",
-            headers: [
-                "User-Agent": Self.ucMediaUA,
-                "Referer": "https://drive.uc.cn/",
-                "Origin": "https://drive.uc.cn",
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-                "Cookie": Self.formatCookieMap(cookies),
-                "Sec-Ch-Ua": "\"Not=A?Brand\";v=\"99\", \"Chromium\";v=\"100\", \"Google Chrome\";v=\"100\"",
-            ],
-            jsonBody: payload
-        )
-        try checkUcPayload(authObj)
-        for (k, v) in Self.extractSetCookies(from: authHttp) where (k == "__pus" || k == "__puus") && !v.isEmpty {
-            cookies[k] = v
-        }
-        guard let dataArr = authObj["data"] as? [[String: Any]],
-              let row = dataArr.first,
-              !Self.isUcDecoyDownloadRow(row, expectedFid: file.fid, expectedSize: file.size),
-              let mediaUrl = Self.validMediaUrl(Self.str(row["download_url"]))
-        else {
-            throw MarcoError.networkFailure("UC 登录后仍未返回原始文件，请检查账号权限")
+        var authDownloadError: Error?
+        do {
+            let (authObj, authHttp) = try await sendJsonRequest(
+                url: dlUrl,
+                method: "POST",
+                headers: [
+                    "User-Agent": Self.ucMediaUA,
+                    "Referer": "https://drive.uc.cn/",
+                    "Origin": "https://drive.uc.cn",
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                    "Cookie": Self.formatCookieMap(cookies),
+                    "Sec-Ch-Ua": "\"Not=A?Brand\";v=\"99\", \"Chromium\";v=\"100\", \"Google Chrome\";v=\"100\"",
+                ],
+                jsonBody: payload,
+                driveKey: "uc"
+            )
+            try checkUcPayload(authObj)
+            for (k, v) in Self.extractSetCookies(from: authHttp) where (k == "__pus" || k == "__puus") && !v.isEmpty {
+                cookies[k] = v
+            }
+            if let dataArr = authObj["data"] as? [[String: Any]],
+               let row = dataArr.first,
+               !Self.isUcDecoyDownloadRow(row, expectedFid: file.fid, expectedSize: file.size),
+               let mediaUrl = Self.validMediaUrl(Self.str(row["download_url"]))
+            {
+                let accountCookie = Self.formatCookieMap(cookies)
+                let badge = NetdiskShareResolver.inferResolutionBadge(from: file.fileName, fallbackQuality: "auto")
+                return ResolvedPlayback(
+                    originalUrl: mediaUrl.absoluteString,
+                    playableUrl: mediaUrl,
+                    headers: [
+                        "Cookie": accountCookie,
+                        "User-Agent": Self.ucMediaUA,
+                        "Referer": "https://drive.uc.cn/",
+                        "Origin": "https://drive.uc.cn",
+                    ],
+                    isProxied: false,
+                    kernelLabel: "UC 账号原画",
+                    resolutionBadge: badge.isEmpty ? "UC 原画" : badge,
+                    subtitleUrls: file.subtitleUrls,
+                    containerHint: Self.inferContainerHint(url: mediaUrl, fileName: file.fileName)
+                )
+            }
+        } catch {
+            if Self.isFatalAuthOrCancellation(error) { throw error }
+            authDownloadError = error
         }
 
-        let accountCookie = Self.formatCookieMap(cookies)
-        let badge = NetdiskShareResolver.inferResolutionBadge(from: file.fileName, fallbackQuality: "auto")
-        return ResolvedPlayback(
-            originalUrl: mediaUrl.absoluteString,
-            playableUrl: mediaUrl,
-            headers: [
-                "Cookie": accountCookie,
-                "User-Agent": Self.ucMediaUA,
-                "Referer": "https://drive.uc.cn/",
-                "Origin": "https://drive.uc.cn",
-            ],
-            isProxied: false,
-            kernelLabel: "UC 账号原画",
-            resolutionBadge: badge.isEmpty ? "UC 原画" : badge
+        // 3. UC transcode stream fallback (/1/clouddrive/file/v2/play)
+        let playUrl = try buildUrl(
+            base: ucApiBaseUrl,
+            path: "/1/clouddrive/file/v2/play",
+            query: ["pr": "UCBrowser", "fr": "pc"]
         )
+        do {
+            let (playObj, playHttp) = try await sendJsonRequest(
+                url: playUrl,
+                method: "POST",
+                headers: [
+                    "User-Agent": Self.ucMediaUA,
+                    "Referer": "https://drive.uc.cn/",
+                    "Origin": "https://drive.uc.cn",
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                    "Cookie": Self.formatCookieMap(cookies),
+                ],
+                jsonBody: [
+                    "fid": file.fid,
+                    "pwd_id": ctx.pwdId,
+                    "stoken": ctx.stoken,
+                    "share_fid_token": file.shareFidToken,
+                    "resolutions": "normal,low,high,super,2k,4k",
+                    "supports": "fmp4,m3u8",
+                ],
+                driveKey: "uc"
+            )
+            try checkUcPayload(playObj)
+            for (k, v) in Self.extractSetCookies(from: playHttp) where (k == "__pus" || k == "__puus") && !v.isEmpty {
+                cookies[k] = v
+            }
+            if let dataObj = playObj["data"] as? [String: Any],
+               let list = dataObj["video_list"] as? [[String: Any]]
+            {
+                let rankMap: [String: Int] = ["4k": 6, "2k": 5, "super": 4, "high": 3, "low": 2, "normal": 1]
+                let badgeMap: [String: String] = ["4k": "4K HDR", "2k": "2K", "super": "1080P", "high": "720P", "low": "标清", "normal": "流畅"]
+                var variants: [(rank: Int, badge: String, url: URL)] = []
+                for choice in list {
+                    if (choice["available"] as? Bool) == false { continue }
+                    guard let vInfo = choice["video_info"] as? [String: Any] else { continue }
+                    if (vInfo["available"] as? Bool) == false { continue }
+                    guard let streamUrl = Self.validMediaUrl(Self.str(vInfo["url"])) else { continue }
+                    let res = Self.str(choice["resolution"]).lowercased()
+                    let height = Self.intVal(vInfo["height"])
+                    let rank = rankMap[res] ?? (height / 360)
+                    let badge = badgeMap[res] ?? (height > 0 ? "\(height)P" : "UC 转码")
+                    variants.append((rank, badge, streamUrl))
+                }
+                variants.sort { $0.rank > $1.rank }
+                if let best = variants.first {
+                    let accountCookie = Self.formatCookieMap(cookies)
+                    return ResolvedPlayback(
+                        originalUrl: best.url.absoluteString,
+                        playableUrl: best.url,
+                        headers: [
+                            "Cookie": accountCookie,
+                            "User-Agent": Self.ucMediaUA,
+                            "Referer": "https://drive.uc.cn/",
+                            "Origin": "https://drive.uc.cn",
+                        ],
+                        isProxied: false,
+                        kernelLabel: "UC 转码播放",
+                        resolutionBadge: best.badge,
+                        subtitleUrls: file.subtitleUrls,
+                        containerHint: Self.inferContainerHint(url: best.url, fileName: file.fileName)
+                    )
+                }
+            }
+        } catch {
+            if Self.isFatalAuthOrCancellation(error) { throw error }
+        }
+
+        throw authDownloadError ?? MarcoError.networkFailure("UC 登录后仍未返回原始文件或转码地址，请检查账号权限")
     }
 
     // MARK: - Baidu Anonymous Listing & DLNA Playback Resolution
@@ -974,7 +1073,10 @@ public final class CloudShareClient: @unchecked Sendable {
         let rawCred = storage?.netdiskCredential(for: "baidu") ?? ""
         let accountCookies = Self.parseBaiduAccountCookies(rawCred)
         guard let bduss = accountCookies["BDUSS"], !bduss.isEmpty else {
-            throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录我的嘟嘟（百度网盘）")
+            throw MarcoError.netdiskAuthRequired(
+                driveKey: "baidu",
+                message: "请先在「设置 -> 4K 网盘账号」登录我的嘟嘟（百度网盘）"
+            )
         }
 
         let parsed = try parseBaiduDescriptor(rawUrl)
@@ -1016,13 +1118,17 @@ public final class CloudShareClient: @unchecked Sendable {
                 "User-Agent": Self.baiduInfoUA,
                 "Accept": "application/json",
                 "Cookie": Self.formatCookieMap(accountCookies),
-            ]
+            ],
+            driveKey: "baidu"
         )
         try checkBaiduPayload(infoObj)
         let fields = ((infoObj["data"] as? [String: Any])?["fields"] as? [String: Any]) ?? [:]
         let uid = Self.str(fields["uid"])
         guard !uid.isEmpty else {
-            throw MarcoError.unsupportedSite("百度登录会话已失效，请重新登录")
+            throw MarcoError.netdiskSessionExpired(
+                driveKey: "baidu",
+                message: "百度网盘登录会话已失效，请重新扫码登录"
+            )
         }
 
         // Step 2: Compute SHA1 rand signature and call /share/list?origin=dlna
@@ -1060,7 +1166,8 @@ public final class CloudShareClient: @unchecked Sendable {
                 "Referer": "https://pan.baidu.com/",
                 "Accept": "application/json",
                 "Cookie": Self.formatCookieMap(dlnaCookies),
-            ]
+            ],
+            driveKey: "baidu"
         )
         try checkBaiduPayload(dlnaObj)
         guard let list = dlnaObj["list"] as? [[String: Any]], !list.isEmpty else {
@@ -1082,7 +1189,9 @@ public final class CloudShareClient: @unchecked Sendable {
             ],
             isProxied: false,
             kernelLabel: "百度 DLNA 原画",
-            resolutionBadge: badge.isEmpty ? "蓝光" : badge
+            resolutionBadge: badge.isEmpty ? "蓝光" : badge,
+            subtitleUrls: file.subtitleUrls,
+            containerHint: Self.inferContainerHint(url: mediaUrl, fileName: file.fileName)
         )
     }
 
@@ -1243,7 +1352,10 @@ public final class CloudShareClient: @unchecked Sendable {
         let rawCred = storage?.netdiskCredential(for: "115") ?? ""
         let cookie = NetdiskSessionValidator.extractCookieHeader(driveKey: "115", credential: rawCred)
         guard NetdiskSessionValidator.isUsable(driveKey: "115", credential: cookie) else {
-            throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录我的 115（115 网盘）")
+            throw MarcoError.netdiskAuthRequired(
+                driveKey: "115",
+                message: "请先在「设置 -> 4K 网盘账号」登录我的 115（115 网盘）"
+            )
         }
 
         let parsed = try parse115Descriptor(rawUrl)
@@ -1269,8 +1381,8 @@ public final class CloudShareClient: @unchecked Sendable {
         }
 
         // 1. Try direct files/download with pickcode first
-        if let directUrl = await try115DownloadOrVideo(pickCode: file.fid, headers: headers) {
-            return make115Playback(url: directUrl, fileName: file.fileName, cookie: cookie)
+        if let directUrl = try await try115DownloadOrVideo(pickCode: file.fid, headers: headers) {
+            return make115Playback(url: directUrl, fileName: file.fileName, cookie: cookie, subtitleUrls: file.subtitleUrls)
         }
 
         // 2. Receive share file into `MarcoMovie分享播放`, then resolve owned pickcode
@@ -1283,12 +1395,14 @@ public final class CloudShareClient: @unchecked Sendable {
             "file_id": receiveFileId,
             "cid": targetCid,
         ])
-        let (_, _) = try await sendJsonRequest(
+        let (receiveObj, _) = try await sendJsonRequest(
             url: receiveUrl,
             method: "POST",
             headers: headers.merging(["Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"]) { _, new in new },
-            rawBody: Data(formBody.utf8)
+            rawBody: Data(formBody.utf8),
+            driveKey: "115"
         )
+        try check115AuthPayload(receiveObj)
 
         let listOwnedUrl = try buildUrl(
             base: drive115ApiBaseUrl,
@@ -1304,7 +1418,8 @@ public final class CloudShareClient: @unchecked Sendable {
                 "format": "json",
             ]
         )
-        let (ownedObj, _) = try await sendJsonRequest(url: listOwnedUrl, method: "GET", headers: headers)
+        let (ownedObj, _) = try await sendJsonRequest(url: listOwnedUrl, method: "GET", headers: headers, driveKey: "115")
+        try check115AuthPayload(ownedObj)
         let ownedRows = (ownedObj["data"] as? [[String: Any]]) ?? []
         let matchedRow = ownedRows.first(where: {
             (!file.sha1.isEmpty && Self.str($0["sha"]).lowercased() == file.sha1.lowercased())
@@ -1313,12 +1428,23 @@ public final class CloudShareClient: @unchecked Sendable {
 
         if let ownedPickCode = matchedRow.map({ Self.str($0["pc"]) }),
            !ownedPickCode.isEmpty,
-           let resolvedUrl = await try115DownloadOrVideo(pickCode: ownedPickCode, headers: headers)
+           let resolvedUrl = try await try115DownloadOrVideo(pickCode: ownedPickCode, headers: headers)
         {
-            return make115Playback(url: resolvedUrl, fileName: file.fileName, cookie: cookie)
+            return make115Playback(url: resolvedUrl, fileName: file.fileName, cookie: cookie, subtitleUrls: file.subtitleUrls)
         }
 
         throw MarcoError.networkFailure("115 未返回有效直链，请检查会话或 VIP 权限")
+    }
+
+    private func check115AuthPayload(_ obj: [String: Any]) throws {
+        let errno = Self.optInt(obj["errno"] ?? obj["errNo"])
+        let msg = Self.str(obj["error"] ?? obj["msg"]).lowercased()
+        if errno == 99 || msg.contains("重新登录") || msg.contains("登录失效") || msg.contains("未登录") {
+            throw MarcoError.netdiskSessionExpired(
+                driveKey: "115",
+                message: "115 网盘授权已过期，请重新扫码或更新 Cookie"
+            )
+        }
     }
 
     private func ensure115PlaybackFolder(headers: [String: String]) async throws -> String {
@@ -1327,7 +1453,8 @@ public final class CloudShareClient: @unchecked Sendable {
             path: "/files",
             query: ["aid": "1", "cid": "0", "offset": "0", "limit": "200", "show_dir": "1", "format": "json"]
         )
-        let (rootObj, _) = try await sendJsonRequest(url: listUrl, method: "GET", headers: headers)
+        let (rootObj, _) = try await sendJsonRequest(url: listUrl, method: "GET", headers: headers, driveKey: "115")
+        try check115AuthPayload(rootObj)
         let rows = (rootObj["data"] as? [[String: Any]]) ?? []
         for row in rows {
             if Self.str(row["fid"]).isEmpty && Self.str(row["n"]) == Self.playbackFolder115 {
@@ -1341,29 +1468,46 @@ public final class CloudShareClient: @unchecked Sendable {
             url: addUrl,
             method: "POST",
             headers: headers.merging(["Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"]) { _, new in new },
-            rawBody: Data(formBody.utf8)
+            rawBody: Data(formBody.utf8),
+            driveKey: "115"
         )
+        try check115AuthPayload(addObj)
         let newCid = Self.str(addObj["cid"]).isEmpty ? Self.str(addObj["file_id"]) : Self.str(addObj["cid"])
         return newCid.isEmpty ? "0" : newCid
     }
 
-    private func try115DownloadOrVideo(pickCode: String, headers: [String: String]) async -> URL? {
-        if let dlUrl = try? buildUrl(base: drive115ApiBaseUrl, path: "/files/download", query: ["pickcode": pickCode]),
-           let (dlObj, _) = try? await sendJsonRequest(url: dlUrl, method: "GET", headers: headers),
-           let direct = Self.validMediaUrl(Self.str(dlObj["file_url"]))
-        {
-            return direct
+    private func try115DownloadOrVideo(pickCode: String, headers: [String: String]) async throws -> URL? {
+        if let dlUrl = try? buildUrl(base: drive115ApiBaseUrl, path: "/files/download", query: ["pickcode": pickCode]) {
+            do {
+                let (dlObj, _) = try await sendJsonRequest(url: dlUrl, method: "GET", headers: headers, driveKey: "115")
+                try check115AuthPayload(dlObj)
+                if let direct = Self.validMediaUrl(Self.str(dlObj["file_url"])) {
+                    return direct
+                }
+            } catch {
+                if Self.isFatalAuthOrCancellation(error) { throw error }
+            }
         }
-        if let vidUrl = try? buildUrl(base: drive115ApiBaseUrl, path: "/files/video", query: ["pickcode": pickCode]),
-           let (vidObj, _) = try? await sendJsonRequest(url: vidUrl, method: "GET", headers: headers),
-           let videoStream = Self.validMediaUrl(Self.str(vidObj["video_url"]))
-        {
-            return videoStream
+        if let vidUrl = try? buildUrl(base: drive115ApiBaseUrl, path: "/files/video", query: ["pickcode": pickCode]) {
+            do {
+                let (vidObj, _) = try await sendJsonRequest(url: vidUrl, method: "GET", headers: headers, driveKey: "115")
+                try check115AuthPayload(vidObj)
+                if let videoStream = Self.validMediaUrl(Self.str(vidObj["video_url"])) {
+                    return videoStream
+                }
+            } catch {
+                if Self.isFatalAuthOrCancellation(error) { throw error }
+            }
         }
         return nil
     }
 
-    private func make115Playback(url: URL, fileName: String, cookie: String) -> ResolvedPlayback {
+    private func make115Playback(
+        url: URL,
+        fileName: String,
+        cookie: String,
+        subtitleUrls: [String] = []
+    ) -> ResolvedPlayback {
         let badge = NetdiskShareResolver.inferResolutionBadge(from: fileName, fallbackQuality: "auto")
         return ResolvedPlayback(
             originalUrl: url.absoluteString,
@@ -1376,7 +1520,9 @@ public final class CloudShareClient: @unchecked Sendable {
             ],
             isProxied: false,
             kernelLabel: "115 原画",
-            resolutionBadge: badge.isEmpty ? "115 原画" : badge
+            resolutionBadge: badge.isEmpty ? "115 原画" : badge,
+            subtitleUrls: subtitleUrls,
+            containerHint: Self.inferContainerHint(url: url, fileName: fileName)
         )
     }
 
@@ -1858,7 +2004,8 @@ public final class CloudShareClient: @unchecked Sendable {
         method: String,
         headers: [String: String],
         jsonBody: [String: Any]? = nil,
-        rawBody: Data? = nil
+        rawBody: Data? = nil,
+        driveKey: String? = nil
     ) async throws -> ([String: Any], HTTPURLResponse) {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         req.httpMethod = method
@@ -1873,13 +2020,43 @@ public final class CloudShareClient: @unchecked Sendable {
         guard data.count <= Self.maxResponseBytes else {
             throw MarcoError.networkFailure("网盘响应内容过大")
         }
+        let parsedObj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        if http.statusCode == 401 {
+            if let dk = driveKey, !dk.isEmpty {
+                let name = NetdiskProvider.fromKey(dk)?.displayName ?? dk
+                throw MarcoError.netdiskSessionExpired(
+                    driveKey: dk,
+                    message: "\(name)授权已过期，请重新扫码或授权登录"
+                )
+            }
+            throw MarcoError.networkFailure("网盘请求未授权（HTTP 401）")
+        }
+        if http.statusCode == 403, let dk = driveKey, !dk.isEmpty, let obj = parsedObj {
+            let errKey = Self.str(obj["error"] ?? obj["res_code"]).lowercased()
+            let errCode = Self.optInt(obj["error_code"] ?? obj["code"] ?? obj["status"])
+            let errno = Self.optInt(obj["errno"] ?? obj["errNo"])
+            if errKey == "unauthenticated"
+                || errKey == "invalidsessionkey"
+                || errKey == "userinvalidopentoken"
+                || errCode == 16
+                || errCode == 401
+                || errno == -6
+                || errno == 99
+            {
+                let name = NetdiskProvider.fromKey(dk)?.displayName ?? dk
+                throw MarcoError.netdiskSessionExpired(
+                    driveKey: dk,
+                    message: "\(name)授权已过期，请重新扫码或授权登录"
+                )
+            }
+        }
         if http.statusCode == 404 {
             throw MarcoError.networkFailure("原网盘分享链接已取消或已失效（HTTP 404）")
         }
         guard (200...299).contains(http.statusCode) else {
             throw MarcoError.networkFailure("网盘请求失败（HTTP \(http.statusCode)）")
         }
-        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+        guard let obj = parsedObj else {
             throw MarcoError.invalidFormat("网盘服务没有返回有效 JSON 数据")
         }
         return (obj, http)
@@ -1901,6 +2078,20 @@ public final class CloudShareClient: @unchecked Sendable {
     private func checkUcPayload(_ obj: [String: Any]) throws {
         let code = Self.optInt(obj["code"])
         let status = Self.optInt(obj["status"])
+        let msg = Self.str(obj["message"] ?? obj["msg"]).lowercased()
+        if status == 401
+            || (code.map { [31001, 31002, 40100, 40101, 41001].contains($0) } == true)
+            || msg.contains("未登录")
+            || msg.contains("登录失效")
+            || msg.contains("登录已过期")
+            || msg.contains("unauthorized")
+            || msg.contains("invalid token")
+        {
+            throw MarcoError.netdiskSessionExpired(
+                driveKey: "uc",
+                message: "UC 网盘授权已过期，请重新扫码或授权登录"
+            )
+        }
         if (code != nil && code != 0) || (status != nil && status != 200) {
             if (code.map { [41006, 41010, 41011, 41012].contains($0) } == true) || status == 404 {
                 throw MarcoError.networkFailure("原 UC 分享链接已取消或已失效")
@@ -1915,11 +2106,53 @@ public final class CloudShareClient: @unchecked Sendable {
     private func checkBaiduPayload(_ obj: [String: Any]) throws {
         guard let errno = Self.optInt(obj["errno"]) else { return }
         if errno != 0 {
+            if errno == -6 || errno == 111 {
+                throw MarcoError.netdiskSessionExpired(
+                    driveKey: "baidu",
+                    message: "百度网盘授权已过期，请重新登录更新 Cookie"
+                )
+            }
             if [-7, -9, -21, -144, -145].contains(errno) {
                 throw MarcoError.networkFailure("原百度分享链接已取消或已失效")
             }
             throw MarcoError.networkFailure("百度分享访问失败或登录已失效（errno=\(errno)），请检查提取码与登录状态")
         }
+    }
+
+    private static func inferContainerHint(url: URL, fileName: String) -> String {
+        let lowerPath = url.path.lowercased()
+        let lowerQuery = (url.query ?? "").lowercased()
+        if url.pathExtension.lowercased() == "m3u8"
+            || lowerPath.contains(".m3u8")
+            || lowerPath.contains("/m3u8")
+            || lowerQuery.contains("type=m3u8")
+            || lowerQuery.contains("format=m3u8")
+            || lowerQuery.contains("type=hls")
+            || lowerQuery.contains("format=hls")
+        {
+            return "m3u8"
+        }
+        let inferred = NetdiskRangeProxyServer.inferMediaContentTypeAndExtension(
+            contentTypeHint: nil,
+            upstreamContentType: nil,
+            contentDisposition: nil,
+            url: url,
+            originalFileName: fileName
+        )
+        return inferred.fileExtension ?? ""
+    }
+
+    private static func isFatalAuthOrCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let marco = error as? MarcoError {
+            switch marco {
+            case .netdiskAuthRequired, .netdiskSessionExpired:
+                return true
+            default:
+                return false
+            }
+        }
+        return false
     }
 
     private static func isUcDecoyDownloadRow(_ row: [String: Any], expectedFid: String, expectedSize: Int64) -> Bool {
@@ -2378,7 +2611,10 @@ public final class CloudShareClient: @unchecked Sendable {
     private func resolveXunleiPlayback(rawUrl: String, storage: IOSStorageManager?) async throws -> ResolvedPlayback {
         let rawCred = storage?.netdiskCredential(for: "xunlei") ?? ""
         guard NetdiskSessionValidator.isUsable(driveKey: "xunlei", credential: rawCred) else {
-            throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录我的迅雷（迅雷云盘）")
+            throw MarcoError.netdiskAuthRequired(
+                driveKey: "xunlei",
+                message: "请先在「设置 -> 4K 网盘账号」登录我的迅雷（迅雷云盘）"
+            )
         }
         let parsed = try parseGenericShareDescriptor(rawUrl, provider: "xunlei", defaultSharePrefix: "https://pan.xunlei.com/s/")
         var headers: [String: String] = [
@@ -2400,7 +2636,13 @@ public final class CloudShareClient: @unchecked Sendable {
         }
 
         let fileUrl = try buildUrl(base: "https://api-pan.xunlei.com", path: "/drive/v1/files/\(file.fid)", query: [:])
-        let (fileObj, _) = try await sendJsonRequest(url: fileUrl, method: "GET", headers: headers)
+        let (fileObj, _) = try await sendJsonRequest(url: fileUrl, method: "GET", headers: headers, driveKey: "xunlei")
+        if Self.str(fileObj["error"]).lowercased() == "unauthenticated" || Self.optInt(fileObj["error_code"]) == 16 {
+            throw MarcoError.netdiskSessionExpired(
+                driveKey: "xunlei",
+                message: "迅雷云盘授权已过期，请重新扫码或授权登录"
+            )
+        }
         let directUrl = Self.extractDirectLinkFromDriveFile(fileObj)
         guard let mediaUrl = directUrl else {
             throw MarcoError.networkFailure("迅雷云盘未返回有效直链，请检查登录会话状态")
@@ -2413,7 +2655,9 @@ public final class CloudShareClient: @unchecked Sendable {
             headers: headers,
             isProxied: false,
             kernelLabel: "迅雷原画",
-            resolutionBadge: badge.isEmpty ? "迅雷 4K" : badge
+            resolutionBadge: badge.isEmpty ? "迅雷 4K" : badge,
+            subtitleUrls: file.subtitleUrls,
+            containerHint: Self.inferContainerHint(url: mediaUrl, fileName: file.fileName)
         )
     }
 
@@ -2530,7 +2774,10 @@ public final class CloudShareClient: @unchecked Sendable {
     private func resolveGuangyaPlayback(rawUrl: String, storage: IOSStorageManager?) async throws -> ResolvedPlayback {
         let rawCred = storage?.netdiskCredential(for: "guangya") ?? ""
         guard NetdiskSessionValidator.isUsable(driveKey: "guangya", credential: rawCred) else {
-            throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录我的光鸭（光鸭云盘）")
+            throw MarcoError.netdiskAuthRequired(
+                driveKey: "guangya",
+                message: "请先在「设置 -> 4K 网盘账号」登录我的光鸭（光鸭云盘）"
+            )
         }
         let parsed = try parseGenericShareDescriptor(rawUrl, provider: "guangya", defaultSharePrefix: "https://pan.guangyapan.com/s/")
         var headers: [String: String] = [
@@ -2561,8 +2808,15 @@ public final class CloudShareClient: @unchecked Sendable {
                 "share_code": parsed.shareCode,
                 "file_id": file.fid,
                 "pwd": parsed.passcode,
-            ]
+            ],
+            driveKey: "guangya"
         )
+        if Self.optInt(respObj["code"]) == 401 {
+            throw MarcoError.netdiskSessionExpired(
+                driveKey: "guangya",
+                message: "光鸭云盘授权已过期，请重新登录"
+            )
+        }
         let dataObj = (respObj["data"] as? [String: Any]) ?? respObj
         let rawMedia = Self.str(dataObj["download_url"] ?? dataObj["url"])
         guard let mediaUrl = Self.validMediaUrl(rawMedia) else {
@@ -2576,7 +2830,9 @@ public final class CloudShareClient: @unchecked Sendable {
             headers: headers.filter { $0.key.lowercased() != "content-type" },
             isProxied: false,
             kernelLabel: "光鸭原画",
-            resolutionBadge: badge.isEmpty ? "光鸭 4K" : badge
+            resolutionBadge: badge.isEmpty ? "光鸭 4K" : badge,
+            subtitleUrls: file.subtitleUrls,
+            containerHint: Self.inferContainerHint(url: mediaUrl, fileName: file.fileName)
         )
     }
 
@@ -2783,7 +3039,10 @@ public final class CloudShareClient: @unchecked Sendable {
     private func resolveTianyiPlayback(rawUrl: String, storage: IOSStorageManager?) async throws -> ResolvedPlayback {
         let rawCred = storage?.netdiskCredential(for: "tianyi") ?? ""
         guard NetdiskSessionValidator.isUsable(driveKey: "tianyi", credential: rawCred) else {
-            throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录我的天翼（天翼云盘）")
+            throw MarcoError.netdiskAuthRequired(
+                driveKey: "tianyi",
+                message: "请先在「设置 -> 4K 网盘账号」登录我的天翼（天翼云盘）"
+            )
         }
         let parsed = try parseGenericShareDescriptor(rawUrl, provider: "tianyi", defaultSharePrefix: "https://cloud.189.cn/t/")
         var headers: [String: String] = [
@@ -2811,7 +3070,17 @@ public final class CloudShareClient: @unchecked Sendable {
             path: "/api/open/file/getFileDownloadUrl.action",
             query: dlQuery
         )
-        let (dlObj, _) = try await sendJsonRequest(url: dlUrl, method: "GET", headers: headers)
+        let (dlObj, _) = try await sendJsonRequest(url: dlUrl, method: "GET", headers: headers, driveKey: "tianyi")
+        let resCode = Self.str(dlObj["res_code"])
+        if resCode == "InvalidSessionKey"
+            || resCode == "UserInvalidOpenToken"
+            || Self.optInt(dlObj["res_code"]) == 401
+        {
+            throw MarcoError.netdiskSessionExpired(
+                driveKey: "tianyi",
+                message: "天翼云盘授权已过期，请重新登录更新会话"
+            )
+        }
         let rawMedia = Self.str(dlObj["fileDownloadUrl"])
         guard let mediaUrl = Self.validMediaUrl(rawMedia) else {
             throw MarcoError.networkFailure("天翼云盘未返回有效下载地址，请检查会话 Cookie")
@@ -2824,7 +3093,9 @@ public final class CloudShareClient: @unchecked Sendable {
             headers: headers,
             isProxied: false,
             kernelLabel: "天翼原画",
-            resolutionBadge: badge.isEmpty ? "天翼 4K" : badge
+            resolutionBadge: badge.isEmpty ? "天翼 4K" : badge,
+            subtitleUrls: file.subtitleUrls,
+            containerHint: Self.inferContainerHint(url: mediaUrl, fileName: file.fileName)
         )
     }
 
@@ -2967,7 +3238,10 @@ public final class CloudShareClient: @unchecked Sendable {
     private func resolveYidongPlayback(rawUrl: String, storage: IOSStorageManager?) async throws -> ResolvedPlayback {
         let rawCred = storage?.netdiskCredential(for: "yidong") ?? ""
         guard NetdiskSessionValidator.isUsable(driveKey: "yidong", credential: rawCred) else {
-            throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录我的移动（中国移动云盘）")
+            throw MarcoError.netdiskAuthRequired(
+                driveKey: "yidong",
+                message: "请先在「设置 -> 4K 网盘账号」登录我的移动（中国移动云盘）"
+            )
         }
         let parsed = try parseGenericShareDescriptor(rawUrl, provider: "yidong", defaultSharePrefix: "https://caiyun.139.com/w/i/")
         var headers: [String: String] = [
@@ -3006,7 +3280,20 @@ public final class CloudShareClient: @unchecked Sendable {
                 "accountType": 1,
             ],
         ]
-        let (respObj, _) = try await sendJsonRequest(url: dlUrl, method: "POST", headers: headers, jsonBody: payload)
+        let (respObj, _) = try await sendJsonRequest(
+            url: dlUrl,
+            method: "POST",
+            headers: headers,
+            jsonBody: payload,
+            driveKey: "yidong"
+        )
+        let resCode = Self.str(respObj["resultCode"] ?? respObj["code"])
+        if resCode == "401" || resCode == "100001" {
+            throw MarcoError.netdiskSessionExpired(
+                driveKey: "yidong",
+                message: "中国移动云盘授权已过期，请重新登录更新凭据"
+            )
+        }
         let dataObj = (respObj["data"] as? [String: Any]) ?? respObj
         let rawMedia = Self.str(dataObj["redrUrl"] ?? dataObj["cdnUrl"] ?? dataObj["url"])
         guard let mediaUrl = Self.validMediaUrl(rawMedia) else {
@@ -3020,7 +3307,9 @@ public final class CloudShareClient: @unchecked Sendable {
             headers: headers.filter { $0.key.lowercased() != "content-type" },
             isProxied: false,
             kernelLabel: "移动云盘原画",
-            resolutionBadge: badge.isEmpty ? "移动 4K" : badge
+            resolutionBadge: badge.isEmpty ? "移动 4K" : badge,
+            subtitleUrls: file.subtitleUrls,
+            containerHint: Self.inferContainerHint(url: mediaUrl, fileName: file.fileName)
         )
     }
 
@@ -3208,8 +3497,16 @@ public final class CloudShareClient: @unchecked Sendable {
                 "S3KeyFlag": file.shareFidToken,
                 "Size": file.size,
                 "Etag": file.sha1,
-            ]
+            ],
+            driveKey: rawCred.isEmpty ? nil : "pan123"
         )
+        let respCode = Self.optInt(respObj["code"])
+        if !rawCred.isEmpty && respCode == 401 {
+            throw MarcoError.netdiskSessionExpired(
+                driveKey: "pan123",
+                message: "123 云盘授权已过期，请重新登录更新凭据"
+            )
+        }
         let dataObj = (respObj["data"] as? [String: Any]) ?? [:]
         var rawDownload = Self.str(dataObj["DownloadURL"] ?? dataObj["DownloadUrl"])
         if let comps = URLComponents(string: rawDownload),
@@ -3221,7 +3518,13 @@ public final class CloudShareClient: @unchecked Sendable {
             rawDownload = decodedStr
         }
         guard let mediaUrl = Self.validMediaUrl(rawDownload) else {
-            throw MarcoError.unsupportedSite("123 云盘未返回有效直链，请在「设置 -> 4K 网盘账号」登录我的 123")
+            if rawCred.isEmpty {
+                throw MarcoError.netdiskAuthRequired(
+                    driveKey: "pan123",
+                    message: "123 云盘未返回有效直链，请在「设置 -> 4K 网盘账号」登录我的 123"
+                )
+            }
+            throw MarcoError.networkFailure("123 云盘未返回有效直链，请检查分享状态或登录状态")
         }
 
         let badge = NetdiskShareResolver.inferResolutionBadge(from: file.fileName, fallbackQuality: "auto")
@@ -3234,7 +3537,9 @@ public final class CloudShareClient: @unchecked Sendable {
             ],
             isProxied: false,
             kernelLabel: "123 云盘原画",
-            resolutionBadge: badge.isEmpty ? "123 原画" : badge
+            resolutionBadge: badge.isEmpty ? "123 原画" : badge,
+            subtitleUrls: file.subtitleUrls,
+            containerHint: Self.inferContainerHint(url: mediaUrl, fileName: file.fileName)
         )
     }
 
@@ -3371,7 +3676,10 @@ public final class CloudShareClient: @unchecked Sendable {
     private func resolvePikpakPlayback(rawUrl: String, storage: IOSStorageManager?) async throws -> ResolvedPlayback {
         let rawCred = storage?.netdiskCredential(for: "pikpak") ?? ""
         guard NetdiskSessionValidator.isUsable(driveKey: "pikpak", credential: rawCred) else {
-            throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录我的 PikPak")
+            throw MarcoError.netdiskAuthRequired(
+                driveKey: "pikpak",
+                message: "请先在「设置 -> 4K 网盘账号」登录我的 PikPak"
+            )
         }
         let parsed = try parseGenericShareDescriptor(rawUrl, provider: "pikpak", defaultSharePrefix: "https://mypikpak.com/s/")
         var headers: [String: String] = [
@@ -3414,7 +3722,13 @@ public final class CloudShareClient: @unchecked Sendable {
         }
 
         let fileUrl = try buildUrl(base: "https://api-drive.mypikpak.com", path: "/drive/v1/files/\(file.fid)", query: [:])
-        let (fileObj, _) = try await sendJsonRequest(url: fileUrl, method: "GET", headers: headers)
+        let (fileObj, _) = try await sendJsonRequest(url: fileUrl, method: "GET", headers: headers, driveKey: "pikpak")
+        if Self.str(fileObj["error"]).lowercased() == "unauthenticated" || Self.optInt(fileObj["error_code"]) == 16 {
+            throw MarcoError.netdiskSessionExpired(
+                driveKey: "pikpak",
+                message: "PikPak 授权已过期，请重新登录更新 Refresh Token"
+            )
+        }
         guard let mediaUrl = Self.extractDirectLinkFromDriveFile(fileObj) else {
             throw MarcoError.networkFailure("PikPak 未返回有效播放地址，请检查 Refresh Token / 登录状态")
         }
@@ -3429,7 +3743,9 @@ public final class CloudShareClient: @unchecked Sendable {
             ],
             isProxied: false,
             kernelLabel: "PikPak 原画",
-            resolutionBadge: badge.isEmpty ? "PikPak 4K" : badge
+            resolutionBadge: badge.isEmpty ? "PikPak 4K" : badge,
+            subtitleUrls: file.subtitleUrls,
+            containerHint: Self.inferContainerHint(url: mediaUrl, fileName: file.fileName)
         )
     }
 

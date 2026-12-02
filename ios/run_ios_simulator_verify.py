@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-"""Run real iOS/iPadOS Simulator build, hosted XCTest suite (iPhone Portrait + iPhone Landscape + iPad Portrait + iPad Landscape),
+"""Run real iOS/iPadOS Simulator build, hosted XCTest suite (iPhone Portrait + iPhone Landscape + iPhone Duo Posture + iPad Portrait + iPad Landscape),
 cold-start smoke launches, crash audit, and HD screenshot verification."""
 
 from __future__ import annotations
@@ -31,6 +31,12 @@ CAPTURED_SCREENS = (
     "05_live.png",
     "06_settings.png",
     "07_player.png",
+)
+
+DUO_CAPTURED_SCREENS = (
+    "20_duo_book_home.png",
+    "21_duo_book_detail.png",
+    "22_duo_tabletop_player.png",
 )
 
 
@@ -339,6 +345,7 @@ def _run_test_pass(
     prefix: str,
     orientation: str,
     only_testing: str | None = None,
+    posture: str | None = None,
 ) -> tuple[int, dict[str, object]]:
     if xcresult_path.exists():
         shutil.rmtree(xcresult_path)
@@ -346,6 +353,8 @@ def _run_test_pass(
     pass_env = base_env.copy()
     pass_env["TEST_RUNNER_MARCO_SIM_CAPTURE_PREFIX"] = prefix
     pass_env["TEST_RUNNER_MARCO_SIM_ORIENTATION"] = orientation
+    if posture:
+        pass_env["TEST_RUNNER_MARCO_SIM_POSTURE"] = posture
 
     cmd = [
         "xcodebuild",
@@ -469,6 +478,21 @@ def main() -> int:
     )
     iphone_land_extracted = _extract_container_screenshots(env, iphone_udid, "iphone_landscape", shots_dir)
 
+    # Step 2c: Pass 2c — iPhone Duo Posture Pass (Book + Tabletop + Folded)
+    time.sleep(1.5)
+    iphone_duo_rc, iphone_duo_summary = _run_test_pass(
+        base_env=env,
+        udid=iphone_udid,
+        derived_dir=derived_dir,
+        xcresult_path=out_dir / "MarcoMovieIOS-iPhone-Duo.xcresult",
+        log_path=out_dir / "xcodebuild-iphone-duo.log",
+        prefix="iphone_duo",
+        orientation="portrait",
+        posture="iphoneDuoBook",
+        only_testing="MarcoMovieIOSTests/IOSSimulatorVerificationTests/testSim16_V14PadTopCapsuleUhdClearLogoEpisodePillsNetdiskAndDuoPostures",
+    )
+    iphone_duo_extracted = _extract_container_screenshots(env, iphone_udid, "iphone_duo", shots_dir)
+
     # Clean iPhone cold-start 5s stability smoke & framebuffer screenshot
     iphone_cold = _run_cold_start_smoke(
         env,
@@ -525,6 +549,7 @@ def main() -> int:
         ["iphone_portrait_00_cold_start.png"]
         + [f"iphone_portrait_{s}" for s in CAPTURED_SCREENS]
         + [f"iphone_landscape_{s}" for s in CAPTURED_SCREENS]
+        + [f"iphone_duo_{s}" for s in DUO_CAPTURED_SCREENS]
         + ["ipad_portrait_00_cold_start.png"]
         + [f"ipad_portrait_{s}" for s in CAPTURED_SCREENS]
         + [f"ipad_landscape_{s}" for s in CAPTURED_SCREENS]
@@ -570,6 +595,11 @@ def main() -> int:
                 "test_summary": iphone_land_summary,
                 "extracted_screenshots": iphone_land_extracted,
             },
+            "iphone_duo": {
+                "returncode": iphone_duo_rc,
+                "test_summary": iphone_duo_summary,
+                "extracted_screenshots": iphone_duo_extracted,
+            },
             "ipad_portrait": {
                 "returncode": ipad_port_rc,
                 "test_summary": ipad_port_summary,
@@ -599,6 +629,8 @@ def main() -> int:
         failures.append(f"iPhone Portrait pass failed (rc={iphone_rc}, summary={iphone_summary})")
     if iphone_land_rc != 0 or iphone_land_summary["total_failed"] != 0 or int(iphone_land_summary["simulator_ui_tests_passed"]) < 2:
         failures.append(f"iPhone Landscape pass failed (rc={iphone_land_rc}, summary={iphone_land_summary})")
+    if iphone_duo_rc != 0 or iphone_duo_summary["total_failed"] != 0 or int(iphone_duo_summary["simulator_ui_tests_passed"]) < 1:
+        failures.append(f"iPhone Duo posture pass failed (rc={iphone_duo_rc}, summary={iphone_duo_summary})")
     if ipad_port_rc != 0 or ipad_port_summary["total_failed"] != 0 or int(ipad_port_summary["simulator_ui_tests_passed"]) < 2:
         failures.append(f"iPad Portrait pass failed (rc={ipad_port_rc}, summary={ipad_port_summary})")
     if ipad_land_rc != 0 or ipad_land_summary["total_failed"] != 0 or int(ipad_land_summary["simulator_ui_tests_passed"]) < 2:

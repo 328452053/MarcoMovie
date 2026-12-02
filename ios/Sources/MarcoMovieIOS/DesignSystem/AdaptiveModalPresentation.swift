@@ -72,6 +72,49 @@ public struct MarcoModalOptions {
     }
 }
 
+// MARK: - Duo Book Single-Pane Non-Adapting Popover Delegate
+
+private var marcoDuoPopoverDelegateAssocKey: UInt8 = 0
+
+/// Prevents UIKit from collapsing a Duo Book single-pane `.popover` into a full-width `.pageSheet`
+/// that would straddle the vertical center hinge when `horizontalSizeClass == .compact`, while
+/// forwarding all dismissal lifecycle callbacks to any caller-supplied delegate.
+private final class MarcoDuoNonAdaptingPopoverDelegate: NSObject, UIPopoverPresentationControllerDelegate {
+    private weak var wrappedDelegate: UIAdaptivePresentationControllerDelegate?
+
+    init(wrappedDelegate: UIAdaptivePresentationControllerDelegate?) {
+        self.wrappedDelegate = wrappedDelegate
+        super.init()
+    }
+
+    func adaptivePresentationStyle(for controller: UIPresentationController) -> UIModalPresentationStyle {
+        .none
+    }
+
+    func adaptivePresentationStyle(
+        for controller: UIPresentationController,
+        traitCollection: UITraitCollection
+    ) -> UIModalPresentationStyle {
+        .none
+    }
+
+    func presentationControllerShouldDismiss(_ presentationController: UIPresentationController) -> Bool {
+        wrappedDelegate?.presentationControllerShouldDismiss?(presentationController) ?? true
+    }
+
+    func presentationControllerWillDismiss(_ presentationController: UIPresentationController) {
+        wrappedDelegate?.presentationControllerWillDismiss?(presentationController)
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        wrappedDelegate?.presentationControllerDidDismiss?(presentationController)
+    }
+
+    func presentationControllerDidAttemptToDismiss(_ presentationController: UIPresentationController) {
+        wrappedDelegate?.presentationControllerDidAttemptToDismiss?(presentationController)
+    }
+}
+
 // MARK: - Adaptive Modal Presenter
 
 public enum MarcoModalPresenter {
@@ -82,6 +125,49 @@ public enum MarcoModalPresenter {
             current = presented
         }
         return current
+    }
+
+    /// Configures `target` as a non-adapting `.popover` anchored strictly inside a single Duo Book pane
+    /// (`modalRect`, typically `posture.singlePaneModalRect`) so modals never straddle the center hinge.
+    internal static func configureDuoBookSinglePanePopover(
+        for target: UIViewController,
+        in sourceView: UIView,
+        modalRect: CGRect,
+        preferredSize: CGSize? = nil,
+        forwardingDelegate: UIAdaptivePresentationControllerDelegate? = nil
+    ) {
+        let clampedW = max(180.0, modalRect.width)
+        let clampedH = max(240.0, modalRect.height)
+        let resolvedSize: CGSize
+        if let preferredSize {
+            resolvedSize = CGSize(
+                width: min(max(180.0, preferredSize.width), clampedW),
+                height: min(max(240.0, preferredSize.height), clampedH)
+            )
+        } else {
+            resolvedSize = CGSize(width: clampedW, height: clampedH)
+        }
+
+        target.modalPresentationStyle = .popover
+        target.preferredContentSize = resolvedSize
+        if let popover = target.popoverPresentationController {
+            popover.permittedArrowDirections = []
+            popover.sourceView = sourceView
+            popover.sourceRect = CGRect(
+                x: modalRect.midX,
+                y: modalRect.minY + 12.0,
+                width: 2.0,
+                height: 2.0
+            )
+            let delegateProxy = MarcoDuoNonAdaptingPopoverDelegate(wrappedDelegate: forwardingDelegate)
+            objc_setAssociatedObject(
+                target,
+                &marcoDuoPopoverDelegateAssocKey,
+                delegateProxy,
+                .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            )
+            popover.delegate = delegateProxy
+        }
     }
 
     /// Smoothly expands the enclosing iOS 15+ compact sheet to `.large` when navigating into
@@ -112,7 +198,11 @@ public enum MarcoModalPresenter {
         }
     }
 
-    /// Presents `viewController` with true iPhone vs iPadOS ergonomics:
+    /// Presents `viewController` with true iPhone, iPhone Duo, and iPadOS ergonomics:
+    /// - iPhone Duo Book (`.duoBookDualVertical`): single-pane `.popover` anchored strictly inside
+    ///   `posture.singlePaneModalRect` (`trailingPaneRect`) so modals never straddle the center hinge.
+    /// - iPhone Duo Tabletop (`.duoTabletopHorizontal`): bottom-deck `.pageSheet` clamped to
+    ///   `posture.bottomDeckPaneRect.height - 24` so sheets stay strictly below the horizontal crease.
     /// - iPad / `.regular`: anchored `UIPopoverPresentationController` (when anchor provided) or centered `.formSheet` (`540x620` default).
     /// - iPhone / `.compact`: iOS 15+ `UISheetPresentationController` with configurable detents (and iOS 16+ custom detents), falling back cleanly to `.pageSheet` on iOS 14.
     @discardableResult
@@ -141,7 +231,53 @@ public enum MarcoModalPresenter {
         } else {
             target.overrideUserInterfaceStyle = desiredStyle
         }
+
+        let posture = MainActor.assumeIsolated {
+            MarcoFormFactorPostureCoordinator.shared.snapshot(for: host)
+        }
         let isRegularWidth = host.traitCollection.horizontalSizeClass == .regular
+
+        if posture.isDuoBook, posture.singlePaneModalRect.width > 120, let hostView = host.view {
+            configureDuoBookSinglePanePopover(
+                for: target,
+                in: hostView,
+                modalRect: posture.singlePaneModalRect,
+                preferredSize: options.preferredFormSheetSize,
+                forwardingDelegate: options.presentationDelegate
+            )
+            host.present(target, animated: animated, completion: completion)
+            return target
+        }
+
+        if posture.isDuoTabletop, posture.bottomDeckPaneRect.height > 120 {
+            let maxBottomHeight = max(220.0, posture.bottomDeckPaneRect.height - 24.0)
+            target.modalPresentationStyle = .pageSheet
+            target.preferredContentSize = CGSize(
+                width: min(options.preferredFormSheetSize.width, max(260.0, posture.bottomDeckPaneRect.width - 24.0)),
+                height: maxBottomHeight
+            )
+            if #available(iOS 15.0, *), let sheet = target.sheetPresentationController {
+                if #available(iOS 16.0, *) {
+                    let id = UISheetPresentationController.Detent.Identifier("marco.duo.tabletop.\(Int(maxBottomHeight))")
+                    let clampedDetent = UISheetPresentationController.Detent.custom(identifier: id) { context in
+                        min(maxBottomHeight, context.maximumDetentValue)
+                    }
+                    sheet.detents = [clampedDetent]
+                    sheet.selectedDetentIdentifier = id
+                } else {
+                    sheet.detents = [.medium()]
+                    sheet.selectedDetentIdentifier = .medium
+                }
+                sheet.prefersGrabberVisible = options.prefersGrabberVisible
+                sheet.preferredCornerRadius = options.preferredCornerRadius
+                sheet.prefersScrollingExpandsWhenScrolledToEdge = false
+            }
+            if let delegate = options.presentationDelegate {
+                target.presentationController?.delegate = delegate
+            }
+            host.present(target, animated: animated, completion: completion)
+            return target
+        }
 
         if isRegularWidth {
             if options.barButtonItem != nil || options.sourceView != nil {

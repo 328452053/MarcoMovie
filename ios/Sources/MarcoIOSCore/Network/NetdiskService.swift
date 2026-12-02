@@ -37,7 +37,7 @@ public struct NetdiskDriveInfo: Hashable, Identifiable, Sendable {
             providerName: "夸克网盘",
             appHint: "请使用夸克 App 扫描二维码授权 4K 原画播放",
             linePrefix: "夸父4K",
-            trustedDomains: ["quark.cn"],
+            trustedDomains: ["quark.cn", "quark.com"],
             defaultOrigin: "https://pan.quark.cn"
         ),
         NetdiskDriveInfo(
@@ -46,7 +46,7 @@ public struct NetdiskDriveInfo: Hashable, Identifiable, Sendable {
             providerName: "UC网盘",
             appHint: "请使用 UC 浏览器 App 扫描二维码登录网盘",
             linePrefix: "优汐4K",
-            trustedDomains: ["uc.cn"],
+            trustedDomains: ["uc.cn", "ucweb.com"],
             defaultOrigin: "https://drive.uc.cn"
         ),
         NetdiskDriveInfo(
@@ -55,7 +55,7 @@ public struct NetdiskDriveInfo: Hashable, Identifiable, Sendable {
             providerName: "阿里云盘",
             appHint: "请使用阿里云盘 App 扫描二维码授权",
             linePrefix: "阿狸4K",
-            trustedDomains: ["alipan.com", "aliyundrive.com", "aliyundrive.net", "aliyunpds.com"],
+            trustedDomains: ["alipan.com", "aliyundrive.com", "aliyundrive.net", "aliyunpds.com", "alicloudccp.com"],
             defaultOrigin: "https://www.alipan.com"
         ),
         NetdiskDriveInfo(
@@ -73,7 +73,7 @@ public struct NetdiskDriveInfo: Hashable, Identifiable, Sendable {
             providerName: "115 网盘",
             appHint: "请使用 115 生活 App 扫描二维码或粘贴 UID/CID/SEID Cookie 授权",
             linePrefix: "115原画",
-            trustedDomains: ["115.com", "115cdn.com", "anxia.com"],
+            trustedDomains: ["115.com", "115cdn.com", "115cdn.net", "anxia.com"],
             defaultOrigin: "https://115.com"
         ),
         NetdiskDriveInfo(
@@ -82,7 +82,7 @@ public struct NetdiskDriveInfo: Hashable, Identifiable, Sendable {
             providerName: "迅雷云盘",
             appHint: "请使用网页登录迅雷云盘或粘贴会话 Cookie / Token 授权",
             linePrefix: "迅雷4K",
-            trustedDomains: ["xunlei.com", "sandai.net"],
+            trustedDomains: ["xunlei.com", "sandai.net", "xunleicdn.com"],
             defaultOrigin: "https://pan.xunlei.com"
         ),
         NetdiskDriveInfo(
@@ -118,7 +118,7 @@ public struct NetdiskDriveInfo: Hashable, Identifiable, Sendable {
             providerName: "123 云盘",
             appHint: "请使用网页登录 123 云盘或粘贴会话 Cookie / Bearer Token 授权",
             linePrefix: "123原画",
-            trustedDomains: ["123pan.com", "123pan.cn", "123684.com", "123865.com", "123912.com", "123592.com"],
+            trustedDomains: ["123pan.com", "123pan.cn", "123684.com", "123865.com", "123912.com", "123592.com", "cjjd19.com"],
             defaultOrigin: "https://www.123pan.com"
         ),
         NetdiskDriveInfo(
