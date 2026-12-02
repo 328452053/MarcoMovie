@@ -388,6 +388,58 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         return (image, pngData)
     }
 
+    @discardableResult
+    private func captureDuoSurface(
+        _ window: UIWindow,
+        filename: String,
+        settleSeconds: Double = 0.25
+    ) async throws -> (image: UIImage, pngData: Data) {
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        await settle(seconds: settleSeconds)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+
+        let renderSize = window.bounds.size
+        XCTAssertGreaterThan(renderSize.width, 200, "Duo surface width unexpectedly tiny for \(filename)")
+        XCTAssertGreaterThan(renderSize.height, 200, "Duo surface height unexpectedly tiny for \(filename)")
+
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = min(max(window.screen.scale, 1.0), 2.0)
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: renderSize, format: format)
+        // Use in-process layer.render(in:) rather than drawHierarchy(afterScreenUpdates: true)
+        // because synthetic Duo virtual windows (780x820) exceed physical iPhone simulator screen bounds
+        // (402x874) and stall CARenderServer IPC waits on secondary windows.
+        let image = renderer.image { ctx in
+            window.layer.render(in: ctx.cgContext)
+        }
+
+        let pngData = try XCTUnwrap(image.pngData(), "Failed to encode Duo screenshot \(filename)")
+        XCTAssertGreaterThan(
+            pngData.count,
+            8_000,
+            "Duo screenshot \(filename) unexpectedly small/blank (\(pngData.count) bytes)"
+        )
+        let nonBlack = countNonBlackPixels(image)
+        XCTAssertGreaterThan(
+            nonBlack,
+            100,
+            "Duo screenshot \(filename) appears blank/black (nonBlackPixels=\(nonBlack))"
+        )
+
+        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        let shotDir = cachesDir.appendingPathComponent("sim-screenshots", isDirectory: true)
+        try FileManager.default.createDirectory(at: shotDir, withIntermediateDirectories: true)
+        try pngData.write(to: shotDir.appendingPathComponent(filename), options: .atomic)
+
+        let attachment = XCTAttachment(image: image)
+        attachment.name = filename
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        return (image, pngData)
+    }
+
     private func popAllNavigationStacks(under root: UIViewController) {
         if let nav = root as? UINavigationController {
             nav.popToRootViewController(animated: false)
@@ -5588,7 +5640,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Duo Book HomeViewController must resolve .duoBookDualVertical posture"
         )
         if captureDuoShots {
-            try await captureWindow(duoWindow, filename: "\(prefix)_20_duo_book_home.png", settleSeconds: 0.35)
+            try await captureDuoSurface(duoWindow, filename: "\(prefix)_20_duo_book_home.png", settleSeconds: 0.35)
         }
 
         // 4b. Duo Book — Stage 1 Detail dual-pane layout
@@ -5621,7 +5673,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "VideoDetailViewController must activate dual-pane layout in Duo Book posture"
         )
         if captureDuoShots {
-            try await captureWindow(duoWindow, filename: "\(prefix)_21_duo_book_detail.png", settleSeconds: 0.35)
+            try await captureDuoSurface(duoWindow, filename: "\(prefix)_21_duo_book_detail.png", settleSeconds: 0.35)
         }
 
         // 4c. Duo Book — PrivacyPinViewController strictly inside trailing pane (zero hinge crossing)
@@ -5736,7 +5788,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Duo Tabletop subtitle backdrop (\(duoPlayerVC.subtitleBackdropFrameForTesting)) must stay strictly above horizontal crease (\(playerSnapshot.hingeOcclusionRect))"
         )
         if captureDuoShots {
-            try await captureWindow(duoWindow, filename: "\(prefix)_22_duo_tabletop_player.png", settleSeconds: 0.40)
+            try await captureDuoSurface(duoWindow, filename: "\(prefix)_22_duo_tabletop_player.png", settleSeconds: 0.40)
         }
         duoPlayerVC.dismiss(animated: false)
         await settle(seconds: 0.35)

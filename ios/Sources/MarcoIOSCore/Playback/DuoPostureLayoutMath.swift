@@ -263,6 +263,7 @@ public enum DuoPostureLayoutMath {
         let maxSide = max(w, h)
         let aspectRatio = maxSide > 0.0 ? (minSide / maxSide) : 0.0
         let isNaturalDuoBook = !isPadIdiom
+            && !verticalCompact
             && minSide >= duoBookMinShortSide
             && aspectRatio >= duoBookMinAspectRatio
 

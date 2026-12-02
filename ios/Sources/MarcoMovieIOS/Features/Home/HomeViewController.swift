@@ -569,8 +569,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private func resolvedPostureSnapshot() -> MarcoPostureSnapshot {
         let b = contentView.bounds
         let winSize = window?.bounds.size ?? UIScreen.main.bounds.size
-        let probeW = b.width > 1 ? b.width : max(winSize.width, 390)
-        let probeH = max(b.height, winSize.height, 600)
+        let probeW = winSize.width > 1 ? winSize.width : (b.width > 1 ? b.width : 390)
+        let probeH = winSize.height > 1 ? winSize.height : (b.height > 1 ? b.height : 844)
         return MarcoFormFactorPostureCoordinator.shared.snapshot(
             for: CGSize(width: probeW, height: probeH),
             traitCollection: traitCollection,

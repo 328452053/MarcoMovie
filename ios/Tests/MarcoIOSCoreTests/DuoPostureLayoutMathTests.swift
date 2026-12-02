@@ -94,6 +94,19 @@ final class DuoPostureLayoutMathTests: XCTestCase {
         XCTAssertEqual(folded.duoGridColumnsPerPane, 0)
         XCTAssertTrue(folded.usesBottomFloatingDock)
         XCTAssertFalse(folded.usesTopGlassCapsuleNav)
+
+        // 4. verticalCompact iPhone landscape must never misclassify as natural duoBookDualVertical
+        let compactVerticalPhone = DuoPostureLayoutMath.resolvePosture(
+            boundsWidth: 804.0,
+            boundsHeight: 600.0,
+            isPadIdiom: false,
+            horizontalRegular: true,
+            verticalCompact: true,
+            safeAreaTop: 0.0,
+            safeAreaBottom: 21.0
+        )
+        XCTAssertEqual(compactVerticalPhone.posture, .compactPhone)
+        XCTAssertEqual(compactVerticalPhone.hingeOcclusionRect, .zero)
     }
 
     // MARK: - iPhone Duo Book (Left-Right Dual Vertical Hinge)
