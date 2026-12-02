@@ -20,6 +20,7 @@ import time
 
 from PIL import Image, ImageChops
 from websockets.asyncio.client import connect
+from websockets.exceptions import WebSocketException
 
 
 def write_json(path, data):
@@ -38,6 +39,41 @@ def previewer_path(tools):
         if name.is_file() and os.access(name, os.X_OK):
             return name
     raise FileNotFoundError(f"No executable Previewer in {preview}")
+
+
+async def start_debug_ability(port, proc, trace):
+    """Release the SDK's debug-on-launch wait through its local Ark inspector."""
+    deadline = time.monotonic() + 35
+    while proc.returncode is None and time.monotonic() < deadline:
+        try:
+            ws = await connect(f"ws://127.0.0.1:{port}/", proxy=None, compression=None,
+                               open_timeout=2, ping_interval=None, max_size=8 * 1024 * 1024)
+            break
+        except (OSError, TimeoutError, WebSocketException):
+            await asyncio.sleep(.1)
+    else:
+        trace.append({"error": "Ark inspector did not accept a local connection"})
+        return
+
+    async with ws:
+        next_id = 0
+
+        async def send(method):
+            nonlocal next_id
+            next_id += 1
+            request = {"id": next_id, "method": method, "params": {}}
+            await ws.send(json.dumps(request))
+            trace.append({"sent": request})
+
+        for method in ("Runtime.enable", "Debugger.enable", "Runtime.runIfWaitingForDebugger"):
+            await send(method)
+        async for packet in ws:
+            message = json.loads(packet)
+            if "id" in message:
+                trace.append({"received": message})
+            elif message.get("method") == "Debugger.paused":
+                trace.append({"paused": message.get("params", {}).get("reason")})
+                await send("Debugger.resume")
 
 
 class ComponentSnapshots:
@@ -88,6 +124,7 @@ async def capture(workspace, tools, directory, device, width, height, mode):
     events = []
     native_actions = []
     materials = []
+    debugger_trace = []
     selected_in_tree = set()
     snapshots = ComponentSnapshots(directory)
     state = {"command": None, "branch": None, "error": None}
@@ -143,7 +180,8 @@ async def capture(workspace, tools, directory, device, width, height, mode):
                         if (kind, int(index)) not in native_actions:
                             native_actions.append((kind, int(index)))
                     materials.extend(re.findall(r"MARCO_DOCK_MATERIAL\s+(true|false|unavailable)", line))
-                    signal = re.search(r"\[JsEngine Crash\]Error: signal\s*:\s*(0x[0-9a-fA-F]+)", line)
+                    # Darwin appends stack-frame index zero without a newline.
+                    signal = re.search(r"\[JsEngine Crash\]Error: signal\s*:\s*(0x[0-9a-fA-F]+?)(?:0\s+Previewer\s|(?=/|\s|$))", line)
                     if signal:
                         state["error"] = f"SDK Previewer raised signal {signal[1]}"
                     if state["error"] and len(crash_bytes) < 32000:
@@ -212,6 +250,12 @@ async def capture(workspace, tools, directory, device, width, height, mode):
         state["command"].write(json.dumps(message).encode() + b"\0")
         await state["command"].drain()
 
+    async def inspect_tree():
+        request = {"version": "1.0.1", "command": "inspector", "type": "get", "args": {}}
+        events.append({"seconds": time.monotonic() - started, "sentToPreviewer": request})
+        state["command"].write(json.dumps(request).encode() + b"\0")
+        await state["command"].drain()
+
     server = await asyncio.start_unix_server(commands, str(pipe_path), limit=8 * 1024 * 1024)
     with tempfile.TemporaryDirectory(prefix="marco-preview-libs-") as libdir:
         env = os.environ.copy()
@@ -235,8 +279,9 @@ async def capture(workspace, tools, directory, device, width, height, mode):
             "-o", "portrait" if width < height else "landscape", "-cm", "dark", "-l", "zh_CN",
             "-shape", "rect", "-refresh", "full", "-cpm", "false",
         ]
-        if mode == "ability":
-            args.extend(["-d", "-p", str(available_port()), "-abp", "ets/entryability/EntryAbility.abc",
+        debug_port = available_port() if mode == "ability" else None
+        if debug_port is not None:
+            args.extend(["-d", "-p", str(debug_port), "-abp", "ets/entryability/EntryAbility.abc",
                          "-abn", "EntryAbility", "-ilt", "true"])
         proc = await asyncio.create_subprocess_exec(
             *args, cwd=previewer.parent, env=env, stdout=asyncio.subprocess.PIPE,
@@ -244,6 +289,8 @@ async def capture(workspace, tools, directory, device, width, height, mode):
         )
         logger = asyncio.create_task(log_output(proc))
         stream = asyncio.create_task(frame_stream(proc))
+        debugger = (asyncio.create_task(start_debug_ability(debug_port, proc, debugger_trace))
+                    if debug_port is not None else None)
         try:
             await wait_for(lambda: (received or 0 in snapshots.selections) and state["command"],
                            "native window frame or verified component PNG", 40)
@@ -251,6 +298,7 @@ async def capture(workspace, tools, directory, device, width, height, mode):
             report["imageSource"] = "ArkUI ComponentSnapshot" if state["componentOnly"] else "SDK window image stream"
             if not state["componentOnly"]:
                 await asyncio.sleep(.7)
+            await inspect_tree()
             previous = snapshot("home", 0)
             dock_width = 284 if width < 600 else 332
             region = (int((width - dock_width) / 2), height - 64,
@@ -276,15 +324,13 @@ async def capture(workspace, tools, directory, device, width, height, mode):
                     different = ImageChops.difference(first, last).getbbox()
                     if not different:
                         raise RuntimeError(f"Input on tab {index} produced no visible change in the Dock")
+                await inspect_tree()
                 await wait_for(
                     lambda: ("select", index) in native_actions or index in selected_in_tree,
                     f"ArkTS callback for tab {index} or its resulting state in the native inspector",
                 )
                 report["selections"].append({"tab": index, "changedDockPixelsBoundingBox": different})
                 previous = selected
-                request = {"version": "1.0.1", "command": "inspector", "type": "get", "args": {}}
-                state["command"].write(json.dumps(request).encode() + b"\0")
-                await state["command"].drain()
             await asyncio.sleep(.3)
             report["status"] = "passed"
         except Exception as error:
@@ -301,6 +347,15 @@ async def capture(workspace, tools, directory, device, width, height, mode):
             stream.cancel()
             with suppress(Exception, asyncio.CancelledError):
                 await stream
+            if debugger is not None:
+                debugger.cancel()
+                try:
+                    await debugger
+                except asyncio.CancelledError:
+                    pass
+                except Exception as error:
+                    debugger_trace.append({"error": str(error)})
+                write_json(directory / "ark-inspector.json", debugger_trace)
             await logger
             await proc.wait()
             server.close()

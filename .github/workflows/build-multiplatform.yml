@@ -18,6 +18,7 @@ on:
           - ios
           - appletv
           - harmonyos
+          - harmonyos-native-preview
   push:
     branches:
       - main
@@ -35,11 +36,12 @@ on:
       - "v*"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.target == 'harmonyos-native-preview' && '-native-preview' || '' }}
   cancel-in-progress: true
 
 jobs:
   verify-and-checks:
+    if: inputs.target != 'harmonyos-native-preview'
     name: Public Guardrails & Offline Java Checks
     runs-on: ubuntu-latest
     steps:
@@ -925,8 +927,8 @@ jobs:
 
   harmony-arkui-dock-preview:
     name: Capture native ArkUI Dock on the HarmonyOS SDK Previewer
-    if: github.event_name == 'workflow_dispatch' && inputs.target == 'harmonyos'
-    runs-on: macos-15
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'harmonyos-native-preview'
+    runs-on: macos-15-intel
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
