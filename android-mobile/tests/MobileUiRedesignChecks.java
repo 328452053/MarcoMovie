@@ -1666,9 +1666,9 @@ public final class MobileUiRedesignChecks {
                 PlaybackLoading.shouldSuppressCenterOverlay(true)
                         && !PlaybackLoading.shouldSuppressCenterOverlay(false)
                         && playbackLoadingSrc.contains("shouldSuppressCenterOverlay(")
-                        && playbackCtrlSrc.contains(
-                                "a.inlinePlayer != null && !a.inlinePlayer.isClosed()"),
-                "Pillar 8 polish guard: Center PlaybackLoading overlay is suppressed when top inline player is active");
+                        && playbackCtrlSrc.contains("boolean showOverlay = a.isTvDevice()")
+                        && playbackCtrlSrc.contains("if (showOverlay) {\n            a.root.addView(a.playbackLoading"),
+                "Pillar 8 polish guard: mobile playback never attaches the center loading overlay");
 
         // 2. CrashReportStore ignores background cached LMK reclaims & ImageLoader bounds Native
         // Heap
