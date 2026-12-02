@@ -177,9 +177,20 @@ final class MarcoCoreBridge {
 // MARK: - Zero-Flicker 120fps Poster ImageIO Cache (Strong 900-Entry LRU + 400MB Disk Cache)
 
 enum MarcoPosterDecodeTier: Int, Sendable, Hashable {
-  case card = 480
-  case landscape = 720
-  case hero = 1920
+  case card = 640
+  case landscape = 1280
+  case hero = 2560
+
+  var minLandscapeWidth: Int {
+    switch self {
+    case .card:
+      return 480
+    case .landscape:
+      return 720
+    case .hero:
+      return 960
+    }
+  }
 
   var largerOrEqualTiers: [MarcoPosterDecodeTier] {
     switch self {
@@ -482,6 +493,89 @@ final class MarcoPosterImageCache {
     return .card
   }
 
+  /// Upgrades known domestic & TMDB thumbnail URLs to full HD while preserving signed URLs.
+  nonisolated static func upgradeImageUrlToHd(
+    _ rawUrl: String,
+    preferLandscape: Bool = false
+  ) -> String {
+    var clean = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    if clean.isEmpty { return "" }
+    if clean.hasPrefix("//") {
+      clean = "https:" + clean
+    }
+    if clean.contains("doubanio.com") {
+      if clean.hasPrefix("http://") {
+        clean = "https://" + clean.dropFirst("http://".count)
+      }
+      if clean.contains("qnmob3-sign.doubanio.com") && clean.contains("/view/photo/large/public/") {
+        if let re = try? NSRegularExpression(pattern: #"/view/photo/large/public/(p\d+\.[a-zA-Z]+)"#, options: []),
+           let m = re.firstMatch(in: clean, range: NSRange(clean.startIndex..., in: clean)),
+           let r = Range(m.range(at: 1), in: clean) {
+          let photoFile = String(clean[r])
+          let segment = preferLandscape ? "l" : "l_ratio_poster"
+          clean = "https://img3.doubanio.com/view/photo/\(segment)/public/\(photoFile)"
+        }
+      }
+      clean = clean
+        .replacingOccurrences(of: "/s_ratio_poster/", with: "/l_ratio_poster/")
+        .replacingOccurrences(of: "/m_ratio_poster/", with: "/l_ratio_poster/")
+        .replacingOccurrences(of: "/view/photo/sqxs/", with: "/view/photo/l/")
+        .replacingOccurrences(of: "/view/photo/small/", with: "/view/photo/l/")
+        .replacingOccurrences(of: "/view/photo/medium/", with: "/view/photo/l/")
+        .replacingOccurrences(of: "/view/photo/s/", with: "/view/photo/l/")
+        .replacingOccurrences(of: "/view/photo/m/", with: "/view/photo/l/")
+        .replacingOccurrences(of: "/view/photo/spic/", with: "/view/photo/lpic/")
+        .replacingOccurrences(of: "/view/photo/mpic/", with: "/view/photo/lpic/")
+        .replacingOccurrences(of: "/view/subject/s/", with: "/view/subject/l/")
+        .replacingOccurrences(of: "/view/subject/m/", with: "/view/subject/l/")
+        .replacingOccurrences(of: "://img9.doubanio.com/", with: "://img3.doubanio.com/")
+      if !clean.contains("qnmob") && clean.lowercased().hasSuffix(".webp") {
+        clean = String(clean.dropLast(5)) + ".jpg"
+      }
+    } else if clean.contains("/t/p/w300/") || (preferLandscape && clean.contains("/t/p/w780/")) {
+      clean = clean
+        .replacingOccurrences(of: "/t/p/w300/", with: "/t/p/w1280/")
+        .replacingOccurrences(of: "/t/p/w780/", with: "/t/p/w1280/")
+    } else if clean.contains("hdslb.com") || clean.contains("biliimg.com") {
+      if clean.hasPrefix("http://") {
+        clean = "https://" + clean.dropFirst("http://".count)
+      }
+      if let atIdx = clean.range(of: "@") {
+        let suffix = clean[atIdx.lowerBound...]
+        if suffix.contains("w_") || suffix.contains("h_") || suffix.hasSuffix(".webp") || suffix.hasSuffix(".jpg") {
+          clean = String(clean[..<atIdx.lowerBound])
+        }
+      }
+    } else if clean.contains("puui.qpic.cn") || clean.contains("vpic.video.qq.com") {
+      clean = clean.replacingOccurrences(
+        of: #"/(?:160|220|260|332|350|496)(?=(?:\?|$))"#,
+        with: "/0",
+        options: .regularExpression
+      )
+    } else if clean.contains("iqiyipic.com") {
+      clean = clean.replacingOccurrences(
+        of: #"(?i)_\d{2,4}_\d{2,4}(?=\.(?:jpg|jpeg|webp|png)(?:\?|$))"#,
+        with: "",
+        options: .regularExpression
+      )
+    } else if let qIdx = clean.firstIndex(of: "?") {
+      let query = String(clean[clean.index(after: qIdx)...])
+      let lowerQ = query.lowercased()
+      let isResizeOnly = (lowerQ.contains("x-oss-process=image/resize")
+        || lowerQ.hasPrefix("imageview2/")
+        || lowerQ.hasPrefix("imagemogr2/"))
+        && !lowerQ.contains("signature")
+        && !lowerQ.contains("sign=")
+        && !lowerQ.contains("token=")
+        && !lowerQ.contains("expires=")
+        && !lowerQ.contains("ossaccesskeyid=")
+      if isResizeOnly {
+        clean = String(clean[..<qIdx])
+      }
+    }
+    return clean
+  }
+
   /// Strips TVBox inline header suffixes and normalizes CDN variants so card/detail/hero share cache hits.
   nonisolated static func normalizeUrlKey(_ rawUrl: String) -> String {
     var clean = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -495,29 +589,7 @@ final class MarcoPosterImageCache {
         break
       }
     }
-    if clean.contains("doubanio.com") {
-      if clean.hasPrefix("http://") {
-        clean = "https://" + clean.dropFirst("http://".count)
-      }
-      clean = clean
-        .replacingOccurrences(of: "/s_ratio_poster/", with: "/l_ratio_poster/")
-        .replacingOccurrences(of: "/m_ratio_poster/", with: "/l_ratio_poster/")
-        .replacingOccurrences(of: "://img9.doubanio.com/", with: "://img3.doubanio.com/")
-      if !clean.contains("qnmob") && clean.lowercased().hasSuffix(".webp") {
-        clean = String(clean.dropLast(5)) + ".jpg"
-      }
-    } else if clean.contains("hdslb.com") || clean.contains("biliimg.com") {
-      if clean.hasPrefix("http://") {
-        clean = "https://" + clean.dropFirst("http://".count)
-      }
-      if let atIdx = clean.range(of: "@") {
-        let suffix = clean[atIdx.lowerBound...]
-        if suffix.contains("w_") || suffix.contains("h_") || suffix.hasSuffix(".webp") || suffix.hasSuffix(".jpg") {
-          clean = String(clean[..<atIdx.lowerBound])
-        }
-      }
-    }
-    return clean
+    return upgradeImageUrlToHd(clean, preferLandscape: false)
   }
 
   nonisolated static func normalizedColorKey(
@@ -560,9 +632,9 @@ final class MarcoPosterImageCache {
     let y = year.trimmingCharacters(in: .whitespacesAndNewlines)
     if isLandscape {
       if !t.isEmpty {
-        return "backdrop|\(norm)|\(t)|\(y)"
+        return "backdrop_hd2|\(norm)|\(t)|\(y)"
       }
-      return norm.isEmpty ? "backdrop||\(t)|\(y)" : norm
+      return norm.isEmpty ? "backdrop_hd2||\(t)|\(y)" : "backdrop_hd2|\(norm)"
     }
     if !norm.isEmpty {
       return norm
@@ -595,9 +667,16 @@ final class MarcoPosterImageCache {
   }()
 
   private nonisolated static func isLikelyDirectLandscapeUrl(_ rawUrl: String) -> Bool {
-    let lower = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let lower = upgradeImageUrlToHd(rawUrl, preferLandscape: true).lowercased()
     guard !lower.isEmpty else { return false }
-    if lower.contains("image.tmdb.org") || lower.contains("/t/p/w1280/") || lower.contains("/t/p/w780/") || lower.contains("/t/p/original/") {
+    if lower.contains("image.tmdb.org")
+      || lower.contains("/t/p/w1280/")
+      || lower.contains("/t/p/w780/")
+      || lower.contains("/t/p/original/")
+      || lower.contains("/view/photo/l/public/")
+      || lower.contains("/view/photo/raw/public/")
+      || lower.contains("hdslb.com")
+      || lower.contains("biliimg.com") {
       return true
     }
     return lower.contains("backdrop") || lower.contains("fanart") || lower.contains("landscape")
@@ -994,7 +1073,8 @@ final class MarcoPosterImageCache {
 
   private func sanitizeAndUpgradeRequest(
     rawUrl: String,
-    extraHeaders: [String: String]
+    extraHeaders: [String: String],
+    preferLandscape: Bool = false
   ) -> (url: URL, headers: [String: String])? {
     var clean = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
     if clean.isEmpty { return nil }
@@ -1027,29 +1107,8 @@ final class MarcoPosterImageCache {
       }
     }
 
-    // Upgrade known domestic CDNs to crisp HTTPS HD
-    if clean.contains("doubanio.com") {
-      if clean.hasPrefix("http://") {
-        clean = "https://" + clean.dropFirst("http://".count)
-      }
-      clean = clean
-        .replacingOccurrences(of: "/s_ratio_poster/", with: "/l_ratio_poster/")
-        .replacingOccurrences(of: "/m_ratio_poster/", with: "/l_ratio_poster/")
-        .replacingOccurrences(of: "://img9.doubanio.com/", with: "://img3.doubanio.com/")
-      if !clean.contains("qnmob") && clean.lowercased().hasSuffix(".webp") {
-        clean = String(clean.dropLast(5)) + ".jpg"
-      }
-    } else if clean.contains("hdslb.com") || clean.contains("biliimg.com") {
-      if clean.hasPrefix("http://") {
-        clean = "https://" + clean.dropFirst("http://".count)
-      }
-      if let atIdx = clean.range(of: "@") {
-        let suffix = clean[atIdx.lowerBound...]
-        if suffix.contains("w_") || suffix.contains("h_") || suffix.hasSuffix(".webp") || suffix.hasSuffix(".jpg") {
-          clean = String(clean[..<atIdx.lowerBound])
-        }
-      }
-    }
+    // Upgrade known domestic & TMDB CDNs to crisp HTTPS HD
+    clean = Self.upgradeImageUrlToHd(clean, preferLandscape: preferLandscape)
 
     let resolvedUrl: URL? = URL(string: clean) ?? {
       if let encoded = clean.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) {
@@ -1304,8 +1363,13 @@ final class MarcoPosterImageCache {
     )
     let diskKey = slot.isEmpty ? key : slot
     let disk = self.diskCache
-    let directReq = sanitizeAndUpgradeRequest(rawUrl: trimmedUrl, extraHeaders: headers)
+    let directReq = sanitizeAndUpgradeRequest(
+      rawUrl: trimmedUrl,
+      extraHeaders: headers,
+      preferLandscape: isLandscape
+    )
     let maxPixels = resolvedTier.rawValue
+    let minWideWidth = resolvedTier.minLandscapeWidth
 
     let task = Task<NSImage?, Never> { @MainActor [weak self] in
       // 1. Fast path: persistent SHA-256 disk cache + off-main ImageIO thumbnail decode
@@ -1315,24 +1379,29 @@ final class MarcoPosterImageCache {
       }.value
 
       if let payload = diskPayload, let self = self {
-        return self.commitDecodedPoster(
-          payload,
-          slotKey: slot,
-          normalizedUrl: normUrl,
-          rawUrl: trimmedUrl,
-          resolvedUrl: directReq?.url.absoluteString,
-          siteKey: siteKey,
-          videoId: videoId,
-          title: trimmedTitle,
-          cacheKey: key,
-          tier: resolvedTier,
-          isLandscape: isLandscape
-        )
+        let diskMeetsLandscapeHd = !isLandscape
+          || (Double(payload.width) > Double(payload.height) * 1.15 && payload.width >= minWideWidth)
+        if diskMeetsLandscapeHd {
+          return self.commitDecodedPoster(
+            payload,
+            slotKey: slot,
+            normalizedUrl: normUrl,
+            rawUrl: trimmedUrl,
+            resolvedUrl: directReq?.url.absoluteString,
+            siteKey: siteKey,
+            videoId: videoId,
+            title: trimmedTitle,
+            cacheKey: key,
+            tier: resolvedTier,
+            isLandscape: isLandscape
+          )
+        }
       }
 
       guard let self = self else { return nil }
 
       if isLandscape {
+        var lowResDirectFallback: (payload: MarcoDecodedPosterPayload, resolved: String)? = nil
         if directReq != nil, Self.isLikelyDirectLandscapeUrl(trimmedUrl),
            let (directLandscape, resolved) = await self.fetchDirectDecoded(
              req: directReq,
@@ -1342,19 +1411,22 @@ final class MarcoPosterImageCache {
              isLandscape: true
            ),
            Double(directLandscape.width) > Double(directLandscape.height) * 1.15 {
-          return self.commitDecodedPoster(
-            directLandscape,
-            slotKey: slot,
-            normalizedUrl: normUrl,
-            rawUrl: trimmedUrl,
-            resolvedUrl: resolved,
-            siteKey: siteKey,
-            videoId: videoId,
-            title: trimmedTitle,
-            cacheKey: key,
-            tier: resolvedTier,
-            isLandscape: true
-          )
+          if directLandscape.width >= minWideWidth {
+            return self.commitDecodedPoster(
+              directLandscape,
+              slotKey: slot,
+              normalizedUrl: normUrl,
+              rawUrl: trimmedUrl,
+              resolvedUrl: resolved,
+              siteKey: siteKey,
+              videoId: videoId,
+              title: trimmedTitle,
+              cacheKey: key,
+              tier: resolvedTier,
+              isLandscape: true
+            )
+          }
+          lowResDirectFallback = (directLandscape, resolved)
         }
         if let landscapePayload = await self.fetchCoreDecoded(
           urlString: trimmedUrl,
@@ -1367,12 +1439,60 @@ final class MarcoPosterImageCache {
           maxPixels: maxPixels,
           diskKey: diskKey
         ) {
+          let coreIsLandscape = Double(landscapePayload.width) > Double(landscapePayload.height) * 1.15
+          let directPixels = lowResDirectFallback.map { $0.payload.width * $0.payload.height } ?? 0
+          let corePixels = landscapePayload.width * landscapePayload.height
+          if coreIsLandscape && (corePixels >= directPixels || landscapePayload.width >= minWideWidth) {
+            return self.commitDecodedPoster(
+              landscapePayload,
+              slotKey: slot,
+              normalizedUrl: normUrl,
+              rawUrl: trimmedUrl,
+              resolvedUrl: nil,
+              siteKey: siteKey,
+              videoId: videoId,
+              title: trimmedTitle,
+              cacheKey: key,
+              tier: resolvedTier,
+              isLandscape: true
+            )
+          }
+          if let lowRes = lowResDirectFallback {
+            return self.commitDecodedPoster(
+              lowRes.payload,
+              slotKey: slot,
+              normalizedUrl: normUrl,
+              rawUrl: trimmedUrl,
+              resolvedUrl: lowRes.resolved,
+              siteKey: siteKey,
+              videoId: videoId,
+              title: trimmedTitle,
+              cacheKey: key,
+              tier: resolvedTier,
+              isLandscape: true
+            )
+          }
           return self.commitDecodedPoster(
             landscapePayload,
             slotKey: slot,
             normalizedUrl: normUrl,
             rawUrl: trimmedUrl,
             resolvedUrl: nil,
+            siteKey: siteKey,
+            videoId: videoId,
+            title: trimmedTitle,
+            cacheKey: key,
+            tier: resolvedTier,
+            isLandscape: true
+          )
+        }
+        if let lowRes = lowResDirectFallback {
+          return self.commitDecodedPoster(
+            lowRes.payload,
+            slotKey: slot,
+            normalizedUrl: normUrl,
+            rawUrl: trimmedUrl,
+            resolvedUrl: lowRes.resolved,
             siteKey: siteKey,
             videoId: videoId,
             title: trimmedTitle,
@@ -1544,7 +1664,11 @@ final class MarcoPosterImageCache {
       if !alreadyWarm {
         Task(priority: .userInitiated) { @MainActor [weak self] in
           guard let self = self,
-                let req = self.sanitizeAndUpgradeRequest(rawUrl: cleanBackdrop, extraHeaders: backdropHeaders) else {
+                let req = self.sanitizeAndUpgradeRequest(
+                  rawUrl: cleanBackdrop,
+                  extraHeaders: backdropHeaders,
+                  preferLandscape: true
+                ) else {
             return
           }
           let diskKey = backdropSlot.isEmpty ? backdropNorm : backdropSlot
@@ -1561,8 +1685,9 @@ final class MarcoPosterImageCache {
             cgImage: payload.cgImage,
             size: NSSize(width: payload.width, height: payload.height)
           )
-          // Strictly validate true widescreen aspect ratio before committing into the Hero landscape slot.
-          guard candidateImage.size.width > candidateImage.size.height * 1.15 else {
+          // Strictly validate true HD widescreen dimensions before committing into the Hero landscape slot.
+          guard candidateImage.size.width > candidateImage.size.height * 1.15,
+                payload.width >= MarcoPosterDecodeTier.hero.minLandscapeWidth else {
             return
           }
           let cacheKey = self.cacheKey(
@@ -4532,8 +4657,16 @@ final class MarcoAppStore: ObservableObject {
       if matchedYear.isEmpty && !video.year.isEmpty {
         matchedYear = video.year
       }
+      let currentBackdrop = video.backdrop.trimmingCharacters(in: .whitespacesAndNewlines)
+      let currentBackdropLower = currentBackdrop.lowercased()
+      let currentBackdropLooksLowRes = currentBackdrop.isEmpty
+        || currentBackdropLower.contains("/view/photo/sqxs/")
+        || currentBackdropLower.contains("/view/photo/s/")
+        || currentBackdropLower.contains("/view/photo/m/")
+        || currentBackdropLower.contains("/t/p/w300/")
+        || currentBackdropLower.contains("tse1-mm.cn.bing.net/th/id/oip")
       let nextCleanBackdrop: String? = (!cleanBackdrop.isEmpty && cleanBackdrop != video.cleanBackdrop) ? cleanBackdrop : nil
-      let nextBackdrop: String? = (video.backdrop.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !cleanBackdrop.isEmpty) ? cleanBackdrop : nil
+      let nextBackdrop: String? = (currentBackdropLooksLowRes && !cleanBackdrop.isEmpty && cleanBackdrop != currentBackdrop) ? cleanBackdrop : nil
       let nextLogoPath: String? = (!clearLogoPath.isEmpty && clearLogoPath != video.clearLogoPath) ? clearLogoPath : nil
       let nextLogoUrl: String? = (!clearLogoUrl.isEmpty && clearLogoUrl != video.clearLogoUrl) ? clearLogoUrl : nil
       let nextLogoAspect: Double? = (clearLogoAspect > 0 && clearLogoAspect != video.clearLogoAspect) ? clearLogoAspect : nil

@@ -555,7 +555,10 @@ struct MarcoVideo: Codable, Identifiable, Hashable, Sendable {
 
   var preferredLandscapeUrl: String {
     let b = backdrop.trimmingCharacters(in: .whitespacesAndNewlines)
-    return b.isEmpty ? poster : b
+    if !b.isEmpty { return b }
+    let clean = cleanBackdrop.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !clean.isEmpty { return clean }
+    return poster
   }
 
   var preferredHeroCleanBackdropUrl: String {

@@ -285,6 +285,8 @@ class PosterLoader {
           .replaceFirst('/view/photo/spic/', '/view/photo/lpic/')
           .replaceFirst('/view/photo/mpic/', '/view/photo/lpic/')
           .replaceFirst('/view/photo/sqxs/', '/view/photo/l/')
+          .replaceFirst('/view/photo/small/', '/view/photo/l/')
+          .replaceFirst('/view/photo/medium/', '/view/photo/l/')
           .replaceFirst('/view/photo/s/', '/view/photo/l/')
           .replaceFirst('/view/photo/m/', '/view/photo/l/')
           .replaceFirst('/view/subject/s/', '/view/subject/l/')
@@ -292,6 +294,10 @@ class PosterLoader {
       if (u.endsWith('.webp')) {
         u = '${u.substring(0, u.length - 5)}.jpg';
       }
+    } else if (u.contains('/t/p/w300/') || u.contains('/t/p/w780/')) {
+      u = u
+          .replaceFirst('/t/p/w300/', '/t/p/w1280/')
+          .replaceFirst('/t/p/w780/', '/t/p/w1280/');
     } else if (u.contains('hdslb.com') || u.contains('biliimg.com')) {
       if (u.startsWith('http://')) {
         u = u.replaceFirst('http://', 'https://');
@@ -303,6 +309,16 @@ class PosterLoader {
       if (atResize != null) {
         u = u.substring(0, atResize.start);
       }
+    } else if (u.contains('puui.qpic.cn') || u.contains('vpic.video.qq.com')) {
+      u = u.replaceFirst(RegExp(r'/(?:160|220|260|332|350|496)(?=(?:\?|$))'), '/0');
+    } else if (u.contains('iqiyipic.com')) {
+      u = u.replaceFirst(
+        RegExp(
+          r'_\d{2,4}_\d{2,4}(?=\.(?:jpg|jpeg|webp|png)(?:\?|$))',
+          caseSensitive: false,
+        ),
+        '',
+      );
     } else if (u.contains('bkimg.cdn.bcebos.com/pic/') ||
         (u.contains('bcebos.com') && u.contains('x-bce-process='))) {
       final qIdx = u.indexOf('?');
@@ -1456,8 +1472,8 @@ class PosterLoader {
       return false;
     }
     final ratio = dims.width / dims.height;
-    final ok = dims.width >= 560 &&
-        dims.height >= 300 &&
+    final ok = dims.width >= 720 &&
+        dims.height >= 400 &&
         ratio >= 1.15 &&
         ratio <= 2.65;
     _landscapeDimensionCache[fp] = ok;
@@ -1815,8 +1831,8 @@ class PosterLoader {
     if (pending != null) return pending;
 
     final future = () async {
-      // 1. Check disk cache first.
-      final diskFile = await _diskFileFor(cacheKey);
+      // 1. Check disk cache first (hd2 namespace invalidates legacy low-res Bing/Douban thumbnails).
+      final diskFile = await _diskFileFor('hd2:$cacheKey');
       if (diskFile != null) {
         try {
           if (await diskFile.exists()) {
@@ -1875,6 +1891,7 @@ class PosterLoader {
         List<String> urls, {
         required int maxItems,
         required int fastWidthThreshold,
+        required int fastMinBytes,
       }) async {
         Uint8List? bestBytes;
         int bestPixels = 0;
@@ -1897,7 +1914,7 @@ class PosterLoader {
               }
               if (dims != null &&
                   dims.width >= fastWidthThreshold &&
-                  bytes.length >= 36 * 1024) {
+                  bytes.length >= fastMinBytes) {
                 return bytes;
               }
               break;
@@ -1911,7 +1928,8 @@ class PosterLoader {
       final officialBytes = await probeTier(
         tiered.officialUrls,
         maxItems: 10,
-        fastWidthThreshold: 800,
+        fastWidthThreshold: 1280,
+        fastMinBytes: 48 * 1024,
       );
       if (officialBytes != null) {
         _remember(cacheKey, officialBytes);
@@ -1922,7 +1940,8 @@ class PosterLoader {
       final bingBytes = await probeTier(
         tiered.fallbackUrls,
         maxItems: 10,
-        fastWidthThreshold: 960,
+        fastWidthThreshold: 1280,
+        fastMinBytes: 60 * 1024,
       );
       if (bingBytes != null) {
         _remember(cacheKey, bingBytes);
@@ -2162,7 +2181,7 @@ class PosterLoader {
           for (final kind in kinds) {
             final photoBody = await _getRatingTextUrl(
               Uri.parse(
-                'https://m.douban.com/rexxar/api/v2/$kind/${subject.id}/photos?type=S&start=0&count=8',
+                'https://m.douban.com/rexxar/api/v2/$kind/${subject.id}/photos?type=S&start=0&count=16',
               ),
               headers: {
                 'User-Agent': _mobileSafariUa,
@@ -2177,25 +2196,30 @@ class PosterLoader {
               final decoded = jsonDecode(photoBody);
               final photos = decoded is Map ? decoded['photos'] : null;
               if (photos is List) {
-                final wideCandidates = <({String url, int area})>[];
+                final wideCandidates = <({String url, int tier, int area})>[];
                 for (final p in photos.whereType<Map>()) {
                   final img = p['image'];
                   if (img is! Map) continue;
-                  final large = img['large'] ?? img['normal'];
-                  if (large is Map) {
-                    final w = (large['width'] as num?)?.toInt() ?? 0;
-                    final h = (large['height'] as num?)?.toInt() ?? 0;
-                    final u = (large['url'] ?? '').toString().trim();
+                  final targetImg = img['raw'] ?? img['large'] ?? img['normal'];
+                  if (targetImg is Map) {
+                    final w = (targetImg['width'] as num?)?.toInt() ?? 0;
+                    final h = (targetImg['height'] as num?)?.toInt() ?? 0;
+                    final u = (targetImg['url'] ?? '').toString().trim();
                     if (u.isNotEmpty &&
                         (w == 0 ||
                             (w > h &&
-                                w >= 640 &&
+                                w >= 720 &&
                                 (w / math.max(1, h)) <= 2.65))) {
-                      wideCandidates.add((url: u, area: w * h));
+                      final tier = w >= 1200 ? 2 : (w >= 960 ? 1 : 0);
+                      wideCandidates.add((url: u, tier: tier, area: w * h));
                     }
                   }
                 }
-                wideCandidates.sort((a, b) => b.area.compareTo(a.area));
+                wideCandidates.sort((a, b) {
+                  final tc = b.tier.compareTo(a.tier);
+                  if (tc != 0) return tc;
+                  return b.area.compareTo(a.area);
+                });
                 for (final entry in wideCandidates) {
                   addTo(doubanUrls, entry.url);
                 }
@@ -2353,24 +2377,18 @@ class PosterLoader {
                       _isNonEntertainmentBingCaption(cardJsonAttr)) {
                     continue;
                   }
+                  final wMatch = RegExp(r'&quot;w&quot;:(\d+)').firstMatch(cardJsonAttr);
+                  final hMatch = RegExp(r'&quot;h&quot;:(\d+)').firstMatch(cardJsonAttr);
+                  final candW = wMatch != null ? (int.tryParse(wMatch.group(1)!) ?? 0) : 0;
+                  final candH = hMatch != null ? (int.tryParse(hMatch.group(1)!) ?? 0) : 0;
+                  if (candW > 0 && candH > 0 && (candW < 900 || candW <= candH * 1.25)) {
+                    continue;
+                  }
                   if (rawMurl.isNotEmpty && !isPersonOrAvatarImageUrl(rawMurl)) {
                     if (_isFastDomesticHost(rawMurl)) {
                       addTo(bingPrimaryUrls, rawMurl);
                     } else {
                       addTo(bingSecondaryUrls, rawMurl);
-                    }
-                  }
-                  final oipMatch = RegExp(
-                    r'OIP(?:-C)?\.([A-Za-z0-9_-]+)',
-                  ).firstMatch(cardJsonAttr);
-                  if (oipMatch != null) {
-                    final fullId = oipMatch.group(0)!;
-                    final coreId = oipMatch.group(1)!;
-                    if (!RegExp(r'Ha[KNLMP][A-Za-z0-9]$').hasMatch(coreId)) {
-                      addTo(
-                        bingSecondaryUrls,
-                        'https://tse1-mm.cn.bing.net/th/id/$fullId?w=1280&h=720&c=7&r=0&o=5&pid=1.7',
-                      );
                     }
                   }
                 }

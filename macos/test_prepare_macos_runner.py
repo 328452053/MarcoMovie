@@ -543,6 +543,14 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         self.assertNotIn(".drawingGroup()", poster_view_section)
         self.assertIn("MarcoMetalCapabilities.supportsRenderBoxMetal", shell_swift)
         self.assertIn("struct MarcoSafeRadialGradient: View", shell_swift)
+        self.assertIn("exactInitialImg != nil ? idKey : \"\"", shell_swift)
+        bridge_swift = all_swift["MarcoCoreBridge.swift"]
+        self.assertIn("case landscape = 1280", bridge_swift)
+        self.assertIn("case hero = 2560", bridge_swift)
+        self.assertIn("var minLandscapeWidth: Int", bridge_swift)
+        self.assertIn("static func upgradeImageUrlToHd(", bridge_swift)
+        self.assertIn("/view/photo/sqxs/", bridge_swift)
+        self.assertIn("backdrop_hd2|", bridge_swift)
         video_card_section = shell_swift.split("struct MarcoVideoCardView: View", 1)[1].split(
             "struct MarcoEmptyStateCard: View", 1
         )[0]

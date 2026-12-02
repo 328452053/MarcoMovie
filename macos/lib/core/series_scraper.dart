@@ -2489,10 +2489,22 @@ class SeriesScraper {
     if (u.isEmpty) return '';
     if (u.startsWith('//')) u = 'https:$u';
     if (u.contains('doubanio.com')) {
+      if (u.startsWith('http://')) {
+        u = u.replaceFirst('http://', 'https://');
+      }
       u = u
           .replaceFirst('img9.doubanio.com', 'img3.doubanio.com')
           .replaceFirst('/s_ratio_poster/', '/l_ratio_poster/')
-          .replaceFirst('/m_ratio_poster/', '/l_ratio_poster/');
+          .replaceFirst('/m_ratio_poster/', '/l_ratio_poster/')
+          .replaceFirst('/view/photo/sqxs/', '/view/photo/l/')
+          .replaceFirst('/view/photo/s/', '/view/photo/l/')
+          .replaceFirst('/view/photo/m/', '/view/photo/l/')
+          .replaceFirst('/view/photo/small/', '/view/photo/l/')
+          .replaceFirst('/view/photo/medium/', '/view/photo/l/')
+          .replaceFirst('/view/photo/spic/', '/view/photo/lpic/')
+          .replaceFirst('/view/photo/mpic/', '/view/photo/lpic/')
+          .replaceFirst('/view/subject/s/', '/view/subject/l/')
+          .replaceFirst('/view/subject/m/', '/view/subject/l/');
       // Strip Rexxar `qnmob3-sign` small h/120 resize when unsigned, or normalize.
       if (u.contains('qnmob3-sign.doubanio.com') &&
           u.contains('/view/photo/large/public/')) {
@@ -2516,6 +2528,13 @@ class SeriesScraper {
       }
       final atIdx = u.indexOf('@');
       if (atIdx > 0) u = u.substring(0, atIdx);
+    } else if (u.contains('puui.qpic.cn') || u.contains('vpic.video.qq.com')) {
+      u = u.replaceFirst(RegExp(r'/(?:160|220|260|332|350|496)(?=(?:\?|$))'), '/0');
+    } else if (u.contains('iqiyipic.com')) {
+      u = u.replaceFirst(
+        RegExp(r'_\d{2,4}_\d{2,4}(?=\.(?:jpg|jpeg|webp|png)(?:\?|$))', caseSensitive: false),
+        '',
+      );
     }
     return u;
   }
@@ -2952,7 +2971,7 @@ class SeriesScraper {
       () async {
         final body = await _getText(
           Uri.parse(
-            'https://m.douban.com/rexxar/api/v2/$kind/${candidate.subjectId}/photos?type=S&start=0&count=8',
+            'https://m.douban.com/rexxar/api/v2/$kind/${candidate.subjectId}/photos?type=S&start=0&count=12',
           ),
           headers: {
             'User-Agent': _mobileUa,
@@ -2967,19 +2986,22 @@ class SeriesScraper {
           final photos = decoded is Map ? decoded['photos'] : null;
           if (photos is! List) return;
           String bestUrl = '';
+          int bestTier = -1;
           int bestArea = 0;
           for (final p in photos.whereType<Map>()) {
             final img = p['image'];
             if (img is! Map) continue;
-            final large = img['large'] ?? img['normal'];
+            final large = img['raw'] ?? img['large'] ?? img['normal'];
             if (large is! Map) continue;
             final w = (large['width'] as num?)?.toInt() ?? 0;
             final h = (large['height'] as num?)?.toInt() ?? 0;
-            final u = _upgradeCoverUrl((large['url'] ?? '').toString());
+            final u = normalizeDoubanStillUrl((large['url'] ?? '').toString());
             if (u.isEmpty) continue;
             if (w > h && w >= 640 && (w / math.max(1, h)) <= 2.65) {
+              final tier = w >= 1200 ? 2 : (w >= 960 ? 1 : 0);
               final area = w * h;
-              if (area > bestArea) {
+              if (tier > bestTier || (tier == bestTier && area > bestArea)) {
+                bestTier = tier;
                 bestArea = area;
                 bestUrl = u;
               }
@@ -2996,7 +3018,8 @@ class SeriesScraper {
   }
 
   /// Normalizes a Douban still image URL to HTTPS on whitelisted `doubanio.com`
-  /// hosts (rewriting `img9.doubanio.com` -> `img3.doubanio.com` and `.webp` ->
+  /// hosts (rewriting `img9.doubanio.com` -> `img3.doubanio.com`, thumbnail size
+  /// paths `/sqxs/`, `/s/`, `/m/`, `/small/`, `/medium/` -> `/l/`, and `.webp` ->
   /// `.jpg`) while preserving full-resolution horizontal still paths.
   static String normalizeDoubanStillUrl(String raw) {
     var u = raw.trim();
@@ -3006,7 +3029,17 @@ class SeriesScraper {
       u = u.replaceFirst('http://', 'https://');
     }
     if (u.contains('doubanio.com')) {
-      u = u.replaceFirst('img9.doubanio.com', 'img3.doubanio.com');
+      u = u
+          .replaceFirst('img9.doubanio.com', 'img3.doubanio.com')
+          .replaceFirst('/view/photo/sqxs/', '/view/photo/l/')
+          .replaceFirst('/view/photo/small/', '/view/photo/l/')
+          .replaceFirst('/view/photo/medium/', '/view/photo/l/')
+          .replaceFirst('/view/photo/s/', '/view/photo/l/')
+          .replaceFirst('/view/photo/m/', '/view/photo/l/')
+          .replaceFirst('/view/photo/spic/', '/view/photo/lpic/')
+          .replaceFirst('/view/photo/mpic/', '/view/photo/lpic/')
+          .replaceFirst('/view/subject/s/', '/view/subject/l/')
+          .replaceFirst('/view/subject/m/', '/view/subject/l/');
       if (u.contains('qnmob3-sign.doubanio.com') &&
           u.contains('/view/photo/large/public/')) {
         final match = RegExp(r'/view/photo/large/public/(p\d+\.[a-z]+)')
@@ -3268,12 +3301,12 @@ class SeriesScraper {
       final budgetForPhotos = remainingBudget();
       if (budgetForPhotos <= Duration.zero) return null;
 
-      // 2. Official widescreen stills gallery (`photos?type=S&start=0&count=12`)
+      // 2. Official widescreen stills gallery (`photos?type=S&start=0&count=16`)
       final kind = matchedIsTv ? 'tv' : 'movie';
       final photosUri = buildDoubanUri(
         'm.douban.com',
         '/rexxar/api/v2/$kind/$matchedId/photos',
-        const <String, String>{'type': 'S', 'start': '0', 'count': '12'},
+        const <String, String>{'type': 'S', 'start': '0', 'count': '16'},
       );
       final photosBody = await _fetchDoubanText(
         photosUri,
@@ -3293,7 +3326,7 @@ class SeriesScraper {
       if (photos is! List || photos.isEmpty) return null;
 
       String bestUrl = '';
-      bool bestIsHd = false;
+      int bestResTier = -1;
       bool bestIsLarge = false;
       bool bestNear16x9 = false;
       int bestArea = 0;
@@ -3301,10 +3334,13 @@ class SeriesScraper {
       for (final p in photos.whereType<Map>()) {
         final img = p['image'];
         if (img is! Map) continue;
+        final rawImg = img['raw'];
         final large = img['large'];
         final normal = img['normal'];
-        final isLarge = large is Map;
-        final targetPhoto = isLarge ? large : (normal is Map ? normal : null);
+        final isLarge = rawImg is Map || large is Map;
+        final targetPhoto = rawImg is Map
+            ? rawImg
+            : (large is Map ? large : (normal is Map ? normal : null));
         if (targetPhoto == null) continue;
 
         final w = (targetPhoto['width'] as num?)?.toInt() ?? 0;
@@ -3316,22 +3352,22 @@ class SeriesScraper {
         final u = normalizeDoubanStillUrl((targetPhoto['url'] ?? '').toString());
         if (u.isEmpty) continue;
 
-        final isHd = w >= 1000;
+        final resTier = w >= 1280 ? 2 : (w >= 960 ? 1 : 0);
         final near16x9 = ratio >= 1.50 && ratio <= 2.10;
         final area = w * h;
 
         bool isBetter = bestUrl.isEmpty;
-        if (!isBetter && isHd != bestIsHd) {
-          isBetter = isHd;
-        } else if (!isBetter && isHd == bestIsHd && isLarge != bestIsLarge) {
+        if (!isBetter && resTier != bestResTier) {
+          isBetter = resTier > bestResTier;
+        } else if (!isBetter && resTier == bestResTier && isLarge != bestIsLarge) {
           isBetter = isLarge;
         } else if (!isBetter &&
-            isHd == bestIsHd &&
+            resTier == bestResTier &&
             isLarge == bestIsLarge &&
             near16x9 != bestNear16x9) {
           isBetter = near16x9;
         } else if (!isBetter &&
-            isHd == bestIsHd &&
+            resTier == bestResTier &&
             isLarge == bestIsLarge &&
             near16x9 == bestNear16x9 &&
             area > bestArea) {
@@ -3340,7 +3376,7 @@ class SeriesScraper {
 
         if (isBetter) {
           bestUrl = u;
-          bestIsHd = isHd;
+          bestResTier = resTier;
           bestIsLarge = isLarge;
           bestNear16x9 = near16x9;
           bestArea = area;

@@ -2210,7 +2210,16 @@ struct MarcoPosterImageView: View {
     self.resolvedTier = computedTier
     self.resolvedIdentityKey = idKey
 
-    let initialImg = MarcoPosterImageCache.shared.cachedImageSync(
+    let exactInitialImg = MarcoPosterImageCache.shared.cachedImageSync(
+      rawUrl: urlString,
+      title: title,
+      year: year,
+      preferHd: preferHd,
+      isLandscape: isLandscape,
+      tier: computedTier,
+      allowSmallerFallback: false
+    )
+    let previewInitialImg = exactInitialImg ?? MarcoPosterImageCache.shared.cachedImageSync(
       rawUrl: urlString,
       title: title,
       year: year,
@@ -2219,8 +2228,8 @@ struct MarcoPosterImageView: View {
       tier: computedTier,
       allowSmallerFallback: true
     )
-    _loadedImage = State(initialValue: initialImg)
-    _loadedKey = State(initialValue: initialImg != nil ? idKey : "")
+    _loadedImage = State(initialValue: previewInitialImg)
+    _loadedKey = State(initialValue: exactInitialImg != nil ? idKey : "")
   }
 
   private var effectiveTier: MarcoPosterDecodeTier {

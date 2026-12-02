@@ -3366,13 +3366,57 @@ class MacosHeadlessCoreBridge {
     final effectivePoster =
         (ov != null && ov.posterUrl.trim().isNotEmpty) ? ov.posterUrl.trim() : rawUrl;
     String preferredBackdrop = ov?.backdropUrl.trim() ?? '';
+    if (preferredBackdrop.isEmpty && rawUrl.isNotEmpty) {
+      final lowerRaw = rawUrl.toLowerCase();
+      final looksLikeDirectBackdrop =
+          lowerRaw.contains('image.tmdb.org') ||
+              lowerRaw.contains('/t/p/w1280/') ||
+              lowerRaw.contains('/t/p/w780/') ||
+              lowerRaw.contains('/t/p/w300/') ||
+              lowerRaw.contains('/view/photo/l/public/') ||
+              lowerRaw.contains('/view/photo/m/public/') ||
+              lowerRaw.contains('/view/photo/s/public/') ||
+              lowerRaw.contains('/view/photo/sqxs/public/') ||
+              lowerRaw.contains('/view/photo/raw/public/') ||
+              lowerRaw.contains('backdrop') ||
+              lowerRaw.contains('fanart') ||
+              lowerRaw.contains('landscape') ||
+              lowerRaw.contains('horizontal_cover');
+      if (looksLikeDirectBackdrop) {
+        preferredBackdrop = PosterLoader.upgradeUrlToHd(rawUrl);
+      }
+    }
+    if (preferredBackdrop.isEmpty && effectiveTitle.isNotEmpty) {
+      final cachedStylized = StylizedClearLogoService.instance.peekCached(
+        title: effectiveTitle,
+        year: effectiveYear,
+      );
+      if (cachedStylized != null &&
+          cachedStylized.cleanBackdropUrl.trim().isNotEmpty) {
+        preferredBackdrop =
+            PosterLoader.upgradeUrlToHd(cachedStylized.cleanBackdropUrl);
+      }
+    }
+    if (preferredBackdrop.isEmpty && effectiveTitle.isNotEmpty) {
+      final cachedTmdb = TmdbArtworkService.instance.peekCachedArtwork(
+        title: effectiveTitle,
+        year: effectiveYear,
+      );
+      final tmdbWide = cachedTmdb?.effectiveLandscapeUrl.trim() ?? '';
+      if (tmdbWide.isNotEmpty) {
+        preferredBackdrop = PosterLoader.upgradeUrlToHd(tmdbWide);
+      }
+    }
     if (preferredBackdrop.isEmpty && videoId.isNotEmpty) {
       final curatedBackdrop = CuratedDiscoveryService.backdropFor(
         CmsVideo(id: videoId, title: effectiveTitle, poster: ''),
       );
       if (curatedBackdrop.isNotEmpty) {
-        preferredBackdrop = curatedBackdrop;
+        preferredBackdrop = PosterLoader.upgradeUrlToHd(curatedBackdrop);
       }
+    }
+    if (preferredBackdrop.isNotEmpty) {
+      preferredBackdrop = PosterLoader.upgradeUrlToHd(preferredBackdrop);
     }
     final preferredDoubanId =
         (ov != null && ov.source == 'douban') ? ov.subjectId.trim() : '';
@@ -3386,14 +3430,14 @@ class MacosHeadlessCoreBridge {
     final digest = sha256
         .convert(
           utf8.encode(
-            'hero|$preferredBackdrop|$preferredDoubanId|$effectivePoster|$effectiveTitle|$effectiveYear',
+            'hero_hd2|$preferredBackdrop|$preferredDoubanId|$effectivePoster|$effectiveTitle|$effectiveYear',
           ),
         )
         .toString()
         .substring(0, 32);
     final cacheDir = await _nativePosterCacheDir();
     final cachedFile = File(
-      '${cacheDir.path}${Platform.pathSeparator}hero_$digest.img',
+      '${cacheDir.path}${Platform.pathSeparator}hero_hd2_$digest.img',
     );
     try {
       if (await cachedFile.exists() && await cachedFile.length() > 128) {

@@ -2267,7 +2267,7 @@ private struct MarcoCollectionDetailSheet: View {
           onDominantColor: { detected in
             headerAccent = detected
           },
-          decodeTier: .landscape
+          decodeTier: .hero
         )
         .frame(maxWidth: .infinity)
         .frame(height: 232)
