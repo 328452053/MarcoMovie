@@ -463,7 +463,11 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
   @override
   Widget build(BuildContext context) {
     final isWin = defaultTargetPlatform == TargetPlatform.windows;
-    final primaryFont = OhosRuntime.isOhos ? 'HarmonyOS Sans' : isWin ? 'Microsoft YaHei UI' : null;
+    final primaryFont = OhosRuntime.isOhos
+        ? 'HarmonyOS Sans'
+        : isWin
+            ? 'Microsoft YaHei UI'
+            : null;
     final fontFallback = OhosRuntime.isOhos
         ? const ['HarmonyOS Sans SC', 'sans-serif']
         : MarcoMovieApp._cjkFontFallback;

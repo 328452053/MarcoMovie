@@ -88,7 +88,9 @@ class OhosRuntime {
       : _profile;
 
   static bool get supportsInteractiveMaterials =>
-      isOhos && deviceProfile.sdkApiVersion >= 26 && deviceProfile.supportsInteractiveMaterials;
+      isOhos &&
+      deviceProfile.sdkApiVersion >= 26 &&
+      deviceProfile.supportsInteractiveMaterials;
 
   static bool get isSmartScreenHardware => isOhos && deviceProfile.isTv;
 
@@ -135,14 +137,19 @@ class OhosRuntime {
       if (rawProfile != null) {
         reduceMotion.value = rawProfile['reduceMotion'] == true;
         final symbols = rawProfile['navigationSymbols'];
+        final navigationSymbols = <String, int>{};
+        if (symbols is Map) {
+          for (final name in ['home', 'live', 'library', 'settings']) {
+            final code = symbols[name];
+            if (code is int && code > 0 && code <= 0x10ffff &&
+                (code < 0xd800 || code > 0xdfff)) {
+              navigationSymbols[name] = code;
+            }
+          }
+        }
         _profile = OhosDeviceProfile(
           supportsInteractiveMaterials: rawProfile['interactiveMaterials'] == true,
-          navigationSymbols: {
-            if (symbols is Map)
-              for (final name in ['home', 'live', 'library', 'settings'])
-                if (symbols[name] is int && symbols[name] > 0 && symbols[name] <= 0x10ffff)
-                  name: symbols[name] as int,
-          },
+          navigationSymbols: Map.unmodifiable(navigationSymbols),
           deviceType: (rawProfile['deviceType']?.toString() ?? 'phone').trim(),
           osFullName: rawProfile['osFullName']?.toString() ?? '',
           sdkApiVersion: (rawProfile['sdkApiVersion'] is num)
