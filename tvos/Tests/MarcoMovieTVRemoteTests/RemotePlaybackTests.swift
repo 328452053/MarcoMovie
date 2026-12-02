@@ -38,6 +38,10 @@ final class RemotePlaybackTests: XCTestCase {
         XCTAssertGreaterThan(stillRequests, 0, artCounts)
         XCTAssertGreaterThan(titleRequests, 0, artCounts)
         XCTAssertTrue(app.images["movie.titleArt"].firstMatch.waitForExistence(timeout: 8), "Decoded ClearLogo should be visible")
+        let nextCard = app.buttons["discover.card.102"]
+        XCTAssertTrue(nextCard.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(card.frame.minX, 0, "The first poster extends off the screen")
+        XCTAssertLessThanOrEqual(card.frame.maxX, nextCard.frame.minX + 1, "Poster exceeds its grid column")
         attachScreen("remote-home")
         try await focus(card, in: app, initial: .down)
         remote.press(.select)
