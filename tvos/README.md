@@ -18,7 +18,7 @@ Native SwiftUI + AVKit + QuickJS-NG living-room application for Apple TV (`tvOS 
 
 Android 手机或盒子可提供 JAR/DEX 和 JNI 插件运行环境。在 Android 版 Marco Movie 打开「局域网蜘蛛网关」，在 Apple TV 输入设备显示的服务地址和令牌，选择「验证并配对」。导入含 CSP 入口和插件声明的订阅后，即可从 Apple TV 搜索和选集。CatPaw 需要先在 Android 设备安装同一包，再导入其生成的站点。JNI 插件的 ABI 必须与 Android 应用进程匹配，视频地址也须能从 Apple TV 访问。
 
-首页优先使用片源提供的同片高清剧照和透明片名图。也可在设置中填写自己的 TMDB 凭据查找缺失图片。无合适艺术字时直接显示影片标题。在详情选择集数开始播放，播放器的「切换线路」会保留匹配集数的播放位置。
+首页优先使用片源提供的同片高清剧照和透明片名图。也可在设置中填写自己的 TMDB 凭据查找缺失图片。无合适艺术字时直接显示影片标题。在详情选择集数开始播放，两条线路时，播放器会直接显示「切换至」及目标线路名称。更多线路可从「切换线路」中选择。切换后保留匹配集数的播放位置。
 
 ## Build & Verification Commands
 
@@ -63,3 +63,5 @@ python3 tvos/run_tvos_simulator_verify.py --output-dir tvos/sim-evidence
 ```
 
 The remote test generates its two timed H.264 fixtures locally. The report and screenshots are under `tvos/sim-evidence/`. The hosted Apple TV workflow publishes them alongside the unsigned IPA.
+
+[Apple TV 逐类片源验收、遥控器结果及首页与详情截图](../docs/appletv-acceptance-20261202/README.md)

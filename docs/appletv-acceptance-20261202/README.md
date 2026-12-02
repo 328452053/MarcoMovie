@@ -19,11 +19,15 @@
 | JAR / DEX | Android 蜘蛛网关执行 CSP 入口，Apple TV 使用搜索、详情与播放结果 | Android API 30 模拟器由生产网关实际加载自编 DEX/JAR，返回第 5 集 A、B 两条地址，核对两路媒体 | 手机或盒子原进程 ABI、同网配对联播 |
 | Android `.so` / JNI | DEX 插件装载匹配 Android 进程 ABI 的库并调用 JNI | `x86_64` 网关真实执行原生方法，验证主机在每条线路解码 12 个不同视频帧。tvOS AVPlayer 重放该网关的动作响应和原片，两线各输出 3 个不同视频帧 | `armeabi-v7a`、`arm64-v8a` 样本已编译，两种 ARM 真机和 Apple TV 同网联播待验 |
 
+## 构建与遥控器结果
+
+Release IPA 为 0.1.4（5），最低支持 tvOS 16。66 项 Swift 核心测试、9 项工程测试通过。tvOS 26.2 模拟器运行 76 项测试，75 项通过，常规作业跳过的 JNI 录制项已在专用作业通过。遥控器实际发出方向、确认和返回按键，第 5 集主线播放失败后原地重试，切到备用线后的画面时钟保留进度，连续返回后焦点依次落在备用线第 5 集和原首页卡片。另有重复确认只打开一次的模拟器回归。[构建、远程按键与截图记录](https://github.com/Pilipala9919/MarcoMovie/actions/runs/46883326797)
+
 ## 截图与复核
 
 [首页 · 推荐、继续观看与分类片墙](home.png) · [详情 · 第 5 集获得焦点](detail.png)
 
-两张 1920 × 1080 截图都来自模拟器测试，使用同一部自制测试片《星际漫游记》。首页与详情复用该片的无字横版剧照和透明片名。应用自己的深浅色横标及透明金属 M 来自仓库品牌包。图片缓存和片名回退另有快速切换影片的回归测试。[截图原始构建](https://github.com/Pilipala9919/MarcoMovie/actions/runs/46880756248) · [图片复用测试](../../tvos/Tests/MarcoMovieTVSimulatorTests/MovieArtworkImageTests.swift)
+两张 1920 × 1080 截图都来自模拟器测试，使用同一部自制测试片《星际漫游记》。首页与详情复用该片的无字横版剧照和透明片名。应用自己的深浅色横标及透明金属 M 来自仓库品牌包。图片缓存和片名回退另有快速切换影片的回归测试。[截图原始构建](https://github.com/Pilipala9919/MarcoMovie/actions/runs/46883326797) · [图片复用测试](../../tvos/Tests/MarcoMovieTVSimulatorTests/MovieArtworkImageTests.swift)
 
 全局搜索的回归样本包含 37 个站点，其中 35 个可搜索。默认搜索返回全部 35 个站点，包括末站。遥控器测试用两个颜色可区分且带画面时钟的 H.264 文件，逐次核对第 5 集请求、换线后的画面时间，以及返回详情和首页时的焦点。[搜索与片源测试](../../tvos/Tests/MarcoTVCoreTests/PlaybackAndMediaEntryTests.swift) · [遥控器端到端测试](../../tvos/Tests/MarcoMovieTVRemoteTests/RemotePlaybackTests.swift)
 
