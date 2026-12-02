@@ -7,13 +7,22 @@ public struct DiscoverView: View {
     @EnvironmentObject private var appModel: AppViewModel
 
     private enum DiscoverFocusTarget: Hashable {
-        case featuredPlay, featuredDetail
+        case featuredPlay
         case continueWatching(String)
         case poster(String)
     }
 
+    private struct ReturnPoint {
+        let target: DiscoverFocusTarget
+        let site: String
+        let videoID: String
+    }
+
+    private let homeFocusRequest: Int
+    private let onOpenNavigation: () -> Void
+    @State private var didFocusInitialFeature = false
     @State private var highlightedID: String?
-    @State private var lastOpenedFocus: DiscoverFocusTarget?
+    @State private var lastOpened: ReturnPoint?
     @FocusState private var focusedCard: DiscoverFocusTarget?
 
     private let posterColumns: [GridItem] = Array(
@@ -21,63 +30,86 @@ public struct DiscoverView: View {
         count: 6
     )
 
-    public init() {}
+    public init(homeFocusRequest: Int = 0, onOpenNavigation: @escaping () -> Void = {}) {
+        self.homeFocusRequest = homeFocusRequest
+        self.onOpenNavigation = onOpenNavigation
+    }
 
     public var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 30) {
-                    if let video = featuredVideo, let site = appModel.activeSite {
-                        featuredStage(site: site, video: video)
-                    } else {
-                        sourceButton
-                    }
-                    if !appModel.watchHistory.isEmpty {
-                        continueWatchingRail
-                    }
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("分类片库")
-                            .font(TvFont.sectionTitle)
-                            .foregroundColor(.white)
-                        categorySelector
-                        if appModel.isLoadingDiscover && appModel.discoverVideos.isEmpty {
-                            ProgressView("正在加载片单…")
-                                .padding(.vertical, 48)
-                        } else if let error = appModel.discoverError {
-                            Text(error)
-                                .font(TvFont.body)
-                                .foregroundColor(.orange)
-                            Button("重试") {
-                                Task { await appModel.selectCategory(appModel.selectedCategoryId) }
-                            }
-                            .buttonStyle(TvPillButtonStyle(prominent: true))
-                        } else if appModel.discoverVideos.isEmpty {
-                            Text("这个分类暂无影片")
-                                .font(TvFont.body)
-                                .foregroundColor(TvTheme.secondaryText)
-                        } else {
-                            posterGridWall
+        GeometryReader { screen in
+            let inset = max(36, screen.size.width * 0.06)
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let video = featuredVideo, let site = appModel.activeSite {
+                            featuredStage(site: site, video: video, inset: inset, proxy: proxy)
+                                .frame(width: screen.size.width, height: screen.size.height * 0.82)
+                                .background(MovieStillBackdrop(mode: .hero))
+                                .movieArtwork(site: site, summary: video)
+                                .id("discover.hero")
+                                .onAppear {
+                                    guard !didFocusInitialFeature, appModel.selectedTab == .discover else { return }
+                                    didFocusInitialFeature = true
+                                    focus(.featuredPlay, proxy: proxy)
+                                }
                         }
+                        VStack(alignment: .leading, spacing: 28) {
+                            if !appModel.watchHistory.isEmpty { continueWatchingRail }
+                            catalogSection
+                        }
+                        .padding(.horizontal, inset)
+                        .padding(.top, featuredVideo == nil ? 128 : 12)
+                        .padding(.bottom, 62)
                     }
                 }
-                .padding(.horizontal, 56)
-                .padding(.top, 12)
-                .padding(.bottom, 48)
-            }
-            .onChange(of: appModel.detailDismissalCount) { _ in
-                restoreLastOpenedCardFocus(proxy)
-            }
-            .onChange(of: focusedCard) { focus in
-                if case let .poster(id) = focus { highlightedID = id }
-            }
-            .onChange(of: appModel.activeSite?.key) { _ in
-                highlightedID = nil
-                lastOpenedFocus = nil
-            }
-            .task {
-                if appModel.discoverVideos.isEmpty && appModel.activeSite != nil {
-                    await appModel.loadHomeForActiveSite()
+                .onChange(of: homeFocusRequest) { _ in
+                    if featuredVideo != nil { focus(.featuredPlay, proxy: proxy) }
                 }
+                .onChange(of: appModel.detailDismissalCount) { _ in restoreLastOpenedCardFocus(proxy) }
+                .onChange(of: appModel.activeSite?.key) { _ in
+                    highlightedID = nil
+                    lastOpened = nil
+                }
+                .onChange(of: focusedCard) { target in
+                    if target == .featuredPlay { proxy.scrollTo("discover.hero", anchor: .top) }
+                }
+            }
+        }
+        .background(MovieStillBackdrop.heroFloor)
+        .task {
+            if appModel.discoverVideos.isEmpty && appModel.activeSite != nil {
+                await appModel.loadHomeForActiveSite()
+            }
+        }
+    }
+
+    private var catalogSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 38) {
+                Text("分类片库")
+                    .font(TvFont.sectionTitle)
+                    .foregroundColor(.white)
+                Spacer()
+                categorySelector
+                    .frame(maxWidth: 920)
+            }
+            if appModel.isLoadingDiscover && appModel.discoverVideos.isEmpty {
+                ProgressView("正在加载片单…")
+                    .padding(.vertical, 48)
+            } else if let error = appModel.discoverError {
+                Text(error)
+                    .font(TvFont.body)
+                    .foregroundColor(.orange)
+                Button("重试") {
+                    Task { await appModel.selectCategory(appModel.selectedCategoryId) }
+                }
+                .buttonStyle(TvPillButtonStyle(prominent: true))
+            } else if appModel.discoverVideos.isEmpty {
+                Text("这个分类暂无影片")
+                    .font(TvFont.body)
+                    .foregroundColor(TvTheme.secondaryText)
+            } else {
+                posterGridWall
             }
         }
     }
@@ -87,83 +119,103 @@ public struct DiscoverView: View {
     }
 
     private func restoreLastOpenedCardFocus(_ proxy: ScrollViewProxy) {
+        guard appModel.selectedTab == .discover, let origin = lastOpened else { return }
+        lastOpened = nil
+        switch origin.target {
+        case .featuredPlay, .poster:
+            guard origin.site == appModel.activeSite?.key,
+                  appModel.discoverVideos.contains(where: { $0.id == origin.videoID }) else { return }
+            if origin.target == .featuredPlay { highlightedID = origin.videoID }
+        case .continueWatching:
+            guard appModel.watchHistory.contains(where: { $0.site == origin.site && $0.id == origin.videoID }) else { return }
+        }
         var available: [DiscoverFocusTarget] = appModel.watchHistory.prefix(12).map { .continueWatching($0.key) }
         available.append(contentsOf: appModel.discoverVideos.map { .poster($0.id) })
-        if featuredVideo != nil { available.append(contentsOf: [.featuredPlay, .featuredDetail]) }
+        if featuredVideo != nil { available.append(.featuredPlay) }
         guard let target = FocusRestorationPlanner.resolvePosterCardReturn(
-            lastOpenedKey: lastOpenedFocus, availableKeys: available
+            lastOpenedKey: origin.target, availableKeys: available
         ) else { return }
-        lastOpenedFocus = nil
-        proxy.scrollTo(target, anchor: .center)
+        focus(target, proxy: proxy)
+    }
+
+    private func focus(_ target: DiscoverFocusTarget, proxy: ScrollViewProxy) {
+        if target == .featuredPlay {
+            proxy.scrollTo("discover.hero", anchor: .top)
+        } else {
+            proxy.scrollTo(target, anchor: .center)
+        }
         DispatchQueue.main.async { self.focusedCard = target }
     }
 
-    private func featuredStage(site: CmsSite, video: CmsVideo) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 14) {
-                Text("推荐影片")
-                    .font(TvFont.button)
-                    .foregroundColor(TvTheme.gold)
-                Text([video.year, video.area, video.remarks].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(TvFont.buttonSmall)
-                    .foregroundColor(TvTheme.secondaryText)
-            }
+    private func stepFeature(_ offset: Int) {
+        let videos = appModel.discoverVideos
+        guard videos.count > 1 else { return }
+        let current = videos.firstIndex { $0.id == highlightedID } ?? 0
+        highlightedID = videos[(current + offset + videos.count) % videos.count].id
+    }
+
+    private func featuredStage(site: CmsSite, video: CmsVideo, inset: CGFloat, proxy: ScrollViewProxy) -> some View {
+        let history = MediaEntryResolver.matchingHistory(for: site, videoId: video.id, in: appModel.watchHistory, config: appModel.config)
+        let playTitle = (history?.resumePosition ?? 0) > 0 ? "继续观看" : "播放"
+        return VStack(alignment: .leading, spacing: 13) {
+            Text("推荐影片")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundColor(.white.opacity(0.86))
             MovieTitleArt(title: video.title)
+            HStack(spacing: 12) {
+                let metadata = [video.year, video.area, video.remarks].filter { !$0.isEmpty }
+                if !metadata.isEmpty { Text(metadata.joined(separator: "  ·  ")) }
+                if let score = video.doubanScore { Text(String(format: "豆瓣 %.1f", score)) }
+            }
+            .font(.system(size: 23, weight: .medium))
+            .foregroundColor(.white.opacity(0.91))
             if !video.description.isEmpty {
                 Text(video.description)
                     .font(TvFont.body)
                     .lineLimit(2)
-                    .frame(maxWidth: 660, alignment: .leading)
-                    .foregroundColor(.white.opacity(0.85))
+                    .frame(maxWidth: 730, alignment: .leading)
+                    .foregroundColor(.white.opacity(0.84))
             }
-            HStack(spacing: 16) {
+            HStack(spacing: 20) {
                 Button {
-                    lastOpenedFocus = .featuredPlay
+                    lastOpened = ReturnPoint(target: .featuredPlay, site: site.key, videoID: video.id)
                     appModel.openDetail(site: site, video: video, autoPlay: true)
-                } label: { Label("播放", systemImage: "play.fill") }
+                } label: { Label(playTitle, systemImage: "play.fill") }
                 .buttonStyle(TvPillButtonStyle(prominent: true))
                 .focused($focusedCard, equals: .featuredPlay)
-                .id(DiscoverFocusTarget.featuredPlay)
                 .accessibilityIdentifier("discover.featured.play")
+                .accessibilityValue(video.title)
+                .onMoveCommand { direction in
+                    switch direction {
+                    case .left: stepFeature(-1)
+                    case .right: stepFeature(1)
+                    case .up: onOpenNavigation()
+                    case .down:
+                        if let item = appModel.watchHistory.first {
+                            focus(.continueWatching(item.key), proxy: proxy)
+                        } else if let first = appModel.discoverVideos.first {
+                            focus(.poster(first.id), proxy: proxy)
+                        }
+                    default: break
+                    }
+                }
 
-                Button {
-                    lastOpenedFocus = .featuredDetail
-                    appModel.openDetail(site: site, video: video)
-                } label: { Label("详情与选集", systemImage: "list.bullet") }
-                .buttonStyle(TvPillButtonStyle())
-                .focused($focusedCard, equals: .featuredDetail)
-                .id(DiscoverFocusTarget.featuredDetail)
-                .accessibilityIdentifier("discover.featured.detail")
-                sourceButton
+                if appModel.discoverVideos.count > 1 {
+                    HStack(spacing: 8) {
+                        Image(systemName: "chevron.left")
+                        Text("切换推荐")
+                        Image(systemName: "chevron.right")
+                    }
+                    .font(TvFont.buttonSmall)
+                    .foregroundColor(.white.opacity(0.8))
+                    .accessibilityHidden(true)
+                }
             }
             .padding(.top, 8)
         }
-        .padding(.horizontal, 48)
-        .padding(.vertical, 34)
-        .frame(maxWidth: .infinity, minHeight: 390, alignment: .leading)
-        .background(MovieStillBackdrop())
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(alignment: .bottomTrailing) {
-            if appModel.discoverVideos.count > 1 {
-                Button {
-                    let videos = appModel.discoverVideos
-                    if let index = videos.firstIndex(where: { $0.id == video.id }) {
-                        highlightedID = videos[(index + 1) % videos.count].id
-                    }
-                } label: { Label("下一部", systemImage: "chevron.right") }
-                .buttonStyle(TvPillButtonStyle(compact: true))
-                .padding(26)
-            }
-        }
-        .movieArtwork(site: site, summary: video)
-    }
-
-    private var sourceButton: some View {
-        Button { appModel.showSiteSwitcherSheet = true } label: {
-            Label("切换片源", systemImage: "arrow.triangle.2.circlepath")
-        }
-        .buttonStyle(TvPillButtonStyle())
-        .accessibilityIdentifier("discover.switchSource")
+        .padding(.horizontal, inset)
+        .padding(.bottom, 28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
     }
 
     private var categorySelector: some View {
@@ -201,7 +253,7 @@ public struct DiscoverView: View {
                 HStack(spacing: 24) {
                     ForEach(appModel.watchHistory.prefix(12), id: \.key) { item in
                         Button {
-                            lastOpenedFocus = .continueWatching(item.key)
+                            lastOpened = ReturnPoint(target: .continueWatching(item.key), site: item.site, videoID: item.id)
                             appModel.openWatchHistoryItem(item)
                         } label: {
                             ContinueWatchingCard(
@@ -212,6 +264,7 @@ public struct DiscoverView: View {
                         .tvCardButtonStyle()
                         .focused($focusedCard, equals: .continueWatching(item.key))
                         .id(DiscoverFocusTarget.continueWatching(item.key))
+                        .accessibilityIdentifier("discover.history.\(item.id)")
                     }
                 }
                 .padding(.horizontal, 6)
@@ -226,7 +279,7 @@ public struct DiscoverView: View {
                 ForEach(appModel.discoverVideos) { video in
                     Button {
                         if let site = appModel.activeSite {
-                            lastOpenedFocus = .poster(video.id)
+                            lastOpened = ReturnPoint(target: .poster(video.id), site: site.key, videoID: video.id)
                             appModel.openDetail(site: site, video: video)
                         }
                     } label: {

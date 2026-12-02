@@ -153,7 +153,7 @@ public struct MediaLibraryClient {
         let kind = parts[1]
         let tag = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "tag" }
         return try await request(account, path: "Items/\(parts[0])/Images/\(kind)" + (kind == "Backdrop" ? "/0" : ""),
-                                 query: [URLQueryItem(name: "maxWidth", value: kind == "Backdrop" ? "1920" : "780")] + [tag].compactMap { $0 })
+                                 query: [URLQueryItem(name: "maxWidth", value: kind == "Backdrop" ? "3840" : (kind == "Logo" ? "1080" : "780"))] + [tag].compactMap { $0 })
     }
 
     func home(_ site: CmsSite) async throws -> SiteHomePayload {

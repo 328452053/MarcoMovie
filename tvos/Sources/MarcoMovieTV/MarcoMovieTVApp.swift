@@ -15,7 +15,19 @@ public struct MarcoMovieTVApp: App {
             let storage = TvStorageManager(cachesDirectory: directory, keychain: InMemoryKeychainStore())
             let model = AppViewModel(storage: storage)
             _appModel = StateObject(wrappedValue: model)
-            Task { try await model.importSubscriptionFromUrl(raw, name: "模拟影院") }
+            Task {
+                try await model.importSubscriptionFromUrl(raw, name: "模拟影院")
+                guard ProcessInfo.processInfo.environment["MARCO_TEST_DISCOVER_HISTORY"] == "1",
+                      let site = model.activeSite else { return }
+                // Seed the isolated simulator profile with films from the same test subscription.
+                let home = try await model.cmsClient.fetchHome(site: site)
+                for video in home.listing.videos.prefix(3).reversed() {
+                    let line = video.lines.first
+                    model.recordPlaybackProgress(site: site, video: video,
+                                                 lineName: line?.name ?? "", episodeName: line?.episodes.first?.name ?? "正片",
+                                                 episodeIndex: 0, positionMs: 72_000, durationMs: 600_000)
+                }
+            }
             return
         }
         #endif
@@ -27,14 +39,18 @@ public struct MarcoMovieTVApp: App {
             LivingRoomShellView()
                 .environmentObject(appModel)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(
-                    TvAmbientSoftGlowBackground(
-                        themeId: appModel.preferences.ambientTheme,
-                        intensity: appModel.preferences.ambientIntensity,
-                        posterUrl: appModel.backdropPosterUrl,
-                        posterSync: appModel.preferences.ambientPosterSync
-                    )
-                )
+                .background {
+                    if appModel.selectedTab == .discover && appModel.hasConfiguredSources {
+                        Color.black.ignoresSafeArea()
+                    } else {
+                        TvAmbientSoftGlowBackground(
+                            themeId: appModel.preferences.ambientTheme,
+                            intensity: appModel.preferences.ambientIntensity,
+                            posterUrl: appModel.backdropPosterUrl,
+                            posterSync: appModel.preferences.ambientPosterSync
+                        )
+                    }
+                }
                 .preferredColorScheme(.dark)
         }
     }

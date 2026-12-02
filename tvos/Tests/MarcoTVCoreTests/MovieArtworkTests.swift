@@ -29,7 +29,25 @@ final class MovieArtworkTests: XCTestCase {
                 ["iso_639_1": "zh", "file_path": "/title.png"],
             ],
         ])
-        XCTAssertEqual(result.backdrop?.path, "/t/p/w1280/scene.jpg")
-        XCTAssertEqual(result.clearLogo?.path, "/t/p/w500/title.png")
+        XCTAssertEqual(result.backdrop?.path, "/t/p/original/scene.jpg")
+        XCTAssertEqual(result.clearLogo?.path, "/t/p/original/title.png")
     }
+    func testUHDSelectionRejectsCaptionedPortraitAndInvalidPathsBeforeRanking() {
+        let result = TmdbMovieArtwork.images([
+            "backdrops": [
+                ["iso_639_1": NSNull(), "width": 1920, "height": 1080, "file_path": "/hd.jpg"],
+                ["iso_639_1": "en", "width": 3840, "height": 2160, "file_path": "/caption.jpg"],
+                ["iso_639_1": NSNull(), "width": 3840, "height": 2160, "file_path": "/invalid path.jpg"],
+                ["iso_639_1": NSNull(), "width": 3840, "height": 2160, "file_path": "/first-uhd.jpg"],
+                ["iso_639_1": NSNull(), "width": 7680, "height": 4320, "file_path": "/another.jpg"],
+            ],
+            "logos": [
+                ["iso_639_1": "zh", "width": 240, "file_path": "/tiny.png"],
+                ["iso_639_1": "zh", "width": 1200, "file_path": "/title.png"],
+            ],
+        ])
+        XCTAssertEqual(result.backdrop?.path, "/t/p/original/first-uhd.jpg")
+        XCTAssertEqual(result.clearLogo?.path, "/t/p/original/title.png")
+    }
+
 }

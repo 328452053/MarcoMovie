@@ -18,6 +18,22 @@ struct ArtworkRequest: Hashable {
     var headers: [String: String] = [:]
     var role: ArtworkRole = .poster
     var film: ArtworkFilmID?
+    var maxPixelSize: Int?
+
+    var source: Self {
+        var key = self
+        key.maxPixelSize = nil
+        return key
+    }
+
+    func sized(for viewportWidth: CGFloat, displayScale: CGFloat) -> Self {
+        var request = self
+        // Group neighboring sizes to avoid re-decoding on minor geometry changes.
+        let maximum = role == .backdrop ? 3840 : 1280
+        let requested = max(1, min(CGFloat(maximum), viewportWidth * displayScale))
+        request.maxPixelSize = min(maximum, Int(ceil(requested / 64)) * 64)
+        return request
+    }
 }
 
 private final class ImageCacheKey: NSObject {
@@ -52,6 +68,12 @@ final class PosterImageLoader: ObservableObject {
         return URLSession(configuration: config, delegate: ImageRedirectDelegate(), delegateQueue: nil)
     }()
 
+    private var activeRequest: ArtworkRequest?
+    private let imageSession: URLSession
+    init(session: URLSession? = nil) {
+        imageSession = session ?? Self.session
+    }
+
     @Published private var current: (ArtworkRequest, CGImage)?
 
     func image(for request: ArtworkRequest) -> CGImage? {
@@ -60,6 +82,8 @@ final class PosterImageLoader: ObservableObject {
     }
 
     func load(_ key: ArtworkRequest) async {
+        activeRequest = key
+        if let (old, _) = current, old != key { current = nil }
         guard let url = key.url, image(for: key) == nil else { return }
         do {
             let data: Data
@@ -76,12 +100,13 @@ final class PosterImageLoader: ObservableObject {
                    let scheme = url.scheme, let host = url.host {
                     request.setValue("\(scheme)://\(host)/", forHTTPHeaderField: "Referer")
                 }
-                let (bytes, response) = try await Self.session.data(for: request)
+                let (bytes, response) = try await imageSession.data(for: request)
                 guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return }
                 data = bytes
             }
             try Task.checkCancellation()
-            guard let image = await Self.decode(data, role: key.role), !Task.isCancelled else { return }
+            guard let image = await Self.decode(data, role: key.role, maxPixelSize: key.maxPixelSize),
+                  !Task.isCancelled, activeRequest == key else { return }
             Self.decoded.setObject(image, forKey: ImageCacheKey(key), cost: image.bytesPerRow * image.height)
             current = (key, image)
         } catch {
@@ -89,8 +114,8 @@ final class PosterImageLoader: ObservableObject {
         }
     }
 
-    nonisolated static func decode(_ data: Data, role: ArtworkRole) async -> CGImage? {
-        guard data.count <= 16 * 1024 * 1024,
+    nonisolated static func decode(_ data: Data, role: ArtworkRole, maxPixelSize: Int? = nil) async -> CGImage? {
+        guard data.count <= 40 * 1024 * 1024,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
@@ -101,11 +126,12 @@ final class PosterImageLoader: ObservableObject {
         let maxSize: Int
         switch role {
         case .poster: maxSize = 1280
-        case .backdrop: maxSize = 1920
-        case .clearLogo: maxSize = 900
+        case .backdrop: maxSize = 3840
+        case .clearLogo: maxSize = 1280
         }
         let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: maxSize,
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: min(max(width, height), maxSize, max(1, maxPixelSize ?? maxSize)),
             kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true,
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
@@ -136,11 +162,16 @@ final class PosterImageLoader: ObservableObject {
 
 struct ArtworkImage<Content: View>: View {
     let request: ArtworkRequest
+    let placeholder: ArtworkRequest?
+    let onUnsuitable: ((ArtworkRequest) -> Void)?
     @ViewBuilder let content: (CGImage?) -> Content
     @StateObject private var loader = PosterImageLoader()
 
-    init(request: ArtworkRequest, @ViewBuilder content: @escaping (CGImage?) -> Content) {
+    init(request: ArtworkRequest, placeholder: ArtworkRequest? = nil,
+         onUnsuitable: ((ArtworkRequest) -> Void)? = nil, @ViewBuilder content: @escaping (CGImage?) -> Content) {
         self.request = request
+        self.placeholder = placeholder
+        self.onUnsuitable = onUnsuitable
         self.content = content
     }
 
@@ -149,8 +180,18 @@ struct ArtworkImage<Content: View>: View {
             // A missing image can produce an EmptyView. Keep a concrete view mounted so
             // the initial fetch and later changes of request always have a task owner.
             Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
-            content(loader.image(for: request))
+            content(loader.image(for: request) ?? placeholder.flatMap { loader.image(for: $0) })
         }
-        .task(id: request) { await loader.load(request) }
+        .task(id: request) {
+            await loader.load(request)
+            guard !Task.isCancelled, request.url != nil, let onUnsuitable else { return }
+            if let image = loader.image(for: request) {
+                if request.role == .backdrop, let limit = request.maxPixelSize, image.width + 63 < limit {
+                    onUnsuitable(request.source)
+                }
+            } else {
+                onUnsuitable(request.source)
+            }
+        }
     }
 }

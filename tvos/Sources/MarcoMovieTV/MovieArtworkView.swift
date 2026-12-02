@@ -14,6 +14,14 @@ struct MovieArtworkQuery: Hashable {
 @MainActor
 final class MovieArtworkCache {
     private var entries: [MovieArtworkQuery: MovieArtwork] = [:]
+    private var unsuitableSources: Set<ArtworkRequest> = []
+
+    func isUnsuitable(_ request: ArtworkRequest) -> Bool { unsuitableSources.contains(request) }
+
+    func recordUnsuitable(_ request: ArtworkRequest) {
+        if unsuitableSources.count >= 300, let first = unsuitableSources.first { unsuitableSources.remove(first) }
+        unsuitableSources.insert(request)
+    }
 
     subscript(key: MovieArtworkQuery) -> MovieArtwork? {
         get { entries[key] }
@@ -28,6 +36,8 @@ private struct FilmArt: EnvironmentKey {
     static let defaultValue = FilmArt()
     var backdrop = ArtworkRequest(url: nil, role: .backdrop)
     var logo = ArtworkRequest(url: nil, role: .clearLogo)
+    var nativeSizeStill: ArtworkRequest?
+    var onUnsuitable: ((ArtworkRequest) -> Void)?
 }
 
 private extension EnvironmentValues {
@@ -43,6 +53,7 @@ private struct MovieArtworkScope: ViewModifier {
     let summary: CmsVideo
     var detail: CmsVideo?
     @State private var resolved: (MovieArtworkQuery, MovieArtwork)?
+    @State private var lastUnsuitable: ArtworkRequest?
 
     init(site: CmsSite, summary: CmsVideo, detail: CmsVideo?) {
         self.site = site
@@ -60,24 +71,47 @@ private struct MovieArtworkScope: ViewModifier {
         let query = MovieArtworkQuery(site: site.key, videoID: summary.id, title: summary.title,
                                      year: summary.year.isEmpty ? detail?.year ?? "" : summary.year,
                                      reference: summary.tmdb ?? detail?.tmdb)
-        let sourceBackdrop = MovieArtwork.sourceURL(summary.backdrop ?? detail?.backdrop, base: site.api)
-        let sourceLogo = MovieArtwork.sourceURL(summary.clearLogo ?? detail?.clearLogo, base: site.api)
         let canLookUp = !appModel.artworkCredential.isEmpty && !site.isEffectivelyPrivate
-        let lookup = Lookup(query: query, credential: appModel.artworkCredential,
-                            needed: canLookUp && (sourceBackdrop == nil || sourceLogo == nil))
-        // Peek synchronously so opening the detail cover reuses both decoded images on its first frame.
-        let previous = resolved?.0 == query ? resolved?.1 : appModel.artworkCache[query]
-        let cached = lookup.needed ? previous : nil
-        // The detail response may add a year or a provider ID. The images already displayed for
-        // the same catalog item keep their identity through that metadata enrichment.
         let film = ArtworkFilmID(site: site.key, videoID: summary.id, title: summary.title)
-        let art = FilmArt(
-            backdrop: request(sourceBackdrop, fallback: cached?.backdrop, role: .backdrop, film: film),
-            logo: request(sourceLogo, fallback: cached?.clearLogo, role: .clearLogo, film: film)
-        )
+        func needsAlternative(_ source: ArtworkRequest) -> Bool {
+            source.url == nil || lastUnsuitable == source || appModel.artworkCache.isUnsuitable(source)
+        }
+        func catalogRequest(_ summaryURL: String?, _ detailURL: String?, role: ArtworkRole) -> ArtworkRequest {
+            let initial = request(MovieArtwork.sourceURL(summaryURL, base: site.api), role: role, film: film)
+            if needsAlternative(initial), let url = MovieArtwork.sourceURL(detailURL, base: site.api), url != initial.url {
+                return request(url, role: role, film: film)
+            }
+            return initial
+        }
+        let still = catalogRequest(summary.backdrop, detail?.backdrop, role: .backdrop)
+        let logo = catalogRequest(summary.clearLogo, detail?.clearLogo, role: .clearLogo)
+        let needsStill = needsAlternative(still)
+        let needsLogo = needsAlternative(logo)
+        let lookup = Lookup(query: query, credential: appModel.artworkCredential,
+                            needed: canLookUp && (needsStill || needsLogo))
+        // Reuse home artwork on entry even while the detail response enriches the year/provider ID.
+        let summaryQuery = MovieArtworkQuery(site: site.key, videoID: summary.id, title: summary.title,
+                                            year: summary.year, reference: summary.tmdb)
+        let exact = resolved?.0 == query ? resolved?.1 : appModel.artworkCache[query]
+        let cached = lookup.needed ? (exact ?? appModel.artworkCache[summaryQuery]) : nil
+        let hasNeededLayers = (!needsStill || cached?.backdrop != nil) && (!needsLogo || cached?.clearLogo != nil)
+        var art = FilmArt(backdrop: still, logo: logo)
+        if needsStill, let url = cached?.backdrop, url != still.url {
+            art.backdrop = ArtworkRequest(url: url, role: .backdrop, film: film)
+            art.nativeSizeStill = still.url == nil ? nil : still
+        }
+        if needsLogo, let url = cached?.clearLogo, url != logo.url {
+            art.logo = ArtworkRequest(url: url, role: .clearLogo, film: film)
+        }
+        art.onUnsuitable = { rejected in
+            guard rejected == still || rejected == logo,
+                  !appModel.artworkCache.isUnsuitable(rejected) else { return }
+            appModel.artworkCache.recordUnsuitable(rejected)
+            lastUnsuitable = rejected
+        }
         return content.environment(\.filmArt, art)
             .task(id: lookup) {
-                guard lookup.needed, cached == nil else { return }
+                guard lookup.needed, exact == nil, !hasNeededLayers else { return }
                 do {
                     // Suppress requests for cards crossed on the way to a distant poster.
                     try await Task.sleep(nanoseconds: 160_000_000)
@@ -91,9 +125,9 @@ private struct MovieArtworkScope: ViewModifier {
             }
     }
 
-    private func request(_ source: URL?, fallback: URL?, role: ArtworkRole, film: ArtworkFilmID) -> ArtworkRequest {
+    private func request(_ source: URL?, role: ArtworkRole, film: ArtworkFilmID) -> ArtworkRequest {
         guard let source, source.scheme != "mmemby-image" else {
-            return ArtworkRequest(url: source ?? fallback, role: role, film: film)
+            return ArtworkRequest(url: source, role: role, film: film)
         }
         let local = URL(string: site.api).map { MovieArtwork.sameOrigin(source, $0) } ?? false
         var headers = local ? site.headers : site.headers.filter { $0.key.lowercased() == "user-agent" }
@@ -118,13 +152,17 @@ extension View {
 
 struct MovieTitleArt: View {
     @Environment(\.filmArt) private var art
+    @Environment(\.displayScale) private var displayScale
     let title: String
+
     var body: some View {
-        ArtworkImage(request: art.logo) { image in
+        ArtworkImage(request: art.logo.sized(for: 540, displayScale: displayScale), onUnsuitable: art.onUnsuitable) { image in
             if let image {
                 Image(image, scale: 1, orientation: .up, label: Text(title))
-                    .resizable().scaledToFit()
-                    .frame(maxWidth: 540, maxHeight: 122, alignment: .leading)
+                    .renderingMode(.original)
+                    .resizable().interpolation(.high).scaledToFit()
+                    .frame(maxWidth: min(540, CGFloat(image.width) / displayScale),
+                           maxHeight: min(122, CGFloat(image.height) / displayScale), alignment: .leading)
                     .accessibilityIdentifier("movie.titleArt")
             } else {
                 Text(title)
@@ -138,35 +176,67 @@ struct MovieTitleArt: View {
 }
 
 struct MovieStillBackdrop: View {
+    enum Mode { case detail, hero }
+    static let heroFloor = Color(red: 0.045, green: 0.055, blue: 0.07)
+
     @Environment(\.filmArt) private var art
+    @Environment(\.displayScale) private var displayScale
     @EnvironmentObject private var appModel: AppViewModel
+    let mode: Mode
+
+    init(mode: Mode = .detail) { self.mode = mode }
+
+    // Wide stages crop below the upper third where faces tend to sit. A small
+    // still stays at native pixel density on the right, with ambient color around it.
+    static func stillFrame(pixels: CGSize, viewport: CGSize, displayScale: CGFloat) -> CGRect {
+        guard pixels.width > 0, pixels.height > 0, displayScale > 0 else { return .zero }
+        let scale = min(max(viewport.width / pixels.width, viewport.height / pixels.height), 1 / displayScale)
+        let size = CGSize(width: pixels.width * scale, height: pixels.height * scale)
+        let dx = viewport.width - size.width, dy = viewport.height - size.height
+        return CGRect(x: dx >= 0 ? dx : dx * 0.5, y: dy >= 0 ? dy * 0.4 : dy * 0.18,
+                      width: size.width, height: size.height)
+    }
+
     var body: some View {
         GeometryReader { geo in
-            ZStack(alignment: .trailing) {
+            let target = max(geo.size.width, geo.size.height * 16 / 9)
+            ZStack(alignment: .topLeading) {
                 TvAmbientSoftGlowBackground(themeId: appModel.preferences.ambientTheme,
                                             intensity: appModel.preferences.ambientIntensity,
                                             posterUrl: "", posterSync: false)
-                ArtworkImage(request: art.backdrop) { image in
+                ArtworkImage(request: art.backdrop.sized(for: target, displayScale: displayScale),
+                             placeholder: art.nativeSizeStill?.sized(for: target, displayScale: displayScale),
+                             onUnsuitable: art.onUnsuitable) { image in
                     if let image {
+                        let frame = Self.stillFrame(pixels: CGSize(width: image.width, height: image.height),
+                                                    viewport: geo.size, displayScale: displayScale)
                         Image(decorative: image, scale: 1, orientation: .up)
-                            .resizable().aspectRatio(16.0 / 9.0, contentMode: .fit)
+                            .renderingMode(.original)
+                            .resizable().interpolation(.high)
+                            .frame(width: frame.width, height: frame.height)
                             .mask {
                                 LinearGradient(stops: [
-                                    .init(color: .clear, location: 0),
-                                    .init(color: .white.opacity(0.32), location: 0.12),
-                                    .init(color: .white, location: 0.36),
+                                    .init(color: frame.minX > 1 ? .clear : .white, location: 0),
+                                    .init(color: .white, location: 0.18),
                                 ], startPoint: .leading, endPoint: .trailing)
                             }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                            .position(x: frame.midX, y: frame.midY)
                     }
                 }
                 LinearGradient(stops: [
-                    .init(color: .black.opacity(0.9), location: 0),
-                    .init(color: .black.opacity(0.75), location: 0.32),
-                    .init(color: .black.opacity(0.34), location: 0.53),
-                    .init(color: .clear, location: 0.77),
+                    .init(color: .black.opacity(mode == .hero ? 0.62 : 0.85), location: 0),
+                    .init(color: .black.opacity(mode == .hero ? 0.30 : 0.60), location: 0.36),
+                    .init(color: .clear, location: 0.76),
                 ], startPoint: .leading, endPoint: .trailing)
-                LinearGradient(colors: [.clear, .black.opacity(0.45)], startPoint: .center, endPoint: .bottom)
+                if mode == .hero {
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0.58),
+                        .init(color: Self.heroFloor.opacity(0.20), location: 0.76),
+                        .init(color: Self.heroFloor, location: 1),
+                    ], startPoint: .top, endPoint: .bottom)
+                } else {
+                    LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .center, endPoint: .bottom)
+                }
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()

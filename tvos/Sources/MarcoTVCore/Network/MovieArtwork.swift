@@ -87,15 +87,23 @@ public enum TmdbMovieArtwork {
             let height = $0["height"] as? Int ?? 0
             return $0["iso_639_1"] is NSNull && width >= 1280 && height >= 720
                 && abs(Double(width) / Double(height) - 16.0 / 9.0) < 0.035
+                && url($0, size: "original") != nil
         }
+        // Keep TMDB's editorial order within a resolution tier. A highly voted
+        // 720p image must not displace a clean UHD still of the same movie.
+        let still = [3840, 1920, 1280].lazy.compactMap { minimum in
+            backdrops.first { ($0["width"] as? Int ?? 0) >= minimum }
+        }.first
         let logos = (json["logos"] as? [[String: Any]] ?? []).filter {
             ($0["file_path"] as? String)?.lowercased().hasSuffix(".png") == true
+                && url($0, size: "original") != nil
         }
-        // TMDB returns candidates in vote order. Prefer a Chinese title, then language-neutral and English.
+        // Prefer the movie's Chinese lettering, then language-neutral and English.
         let logo = ["zh", "", "en"].lazy.compactMap { lang in
-            logos.first { ($0["iso_639_1"] as? String ?? "") == lang }
+            let localized = logos.filter { ($0["iso_639_1"] as? String ?? "") == lang }
+            return localized.first { ($0["width"] as? Int ?? 0) >= 1080 } ?? localized.first
         }.first ?? logos.first
-        return MovieArtwork(backdrop: url(backdrops.first, size: "w1280"), clearLogo: url(logo, size: "w500"))
+        return MovieArtwork(backdrop: url(still, size: "original"), clearLogo: url(logo, size: "original"))
     }
 
     public static func resolve(title: String, year: String, reference: TmdbReference?, credential: String) async throws -> MovieArtwork {
