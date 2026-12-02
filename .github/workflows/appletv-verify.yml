@@ -151,3 +151,36 @@ jobs:
           name: MarcoMovie-AppleTV-Review-Screenshots
           if-no-files-found: warn
           path: ${{ runner.temp }}/tv-screens/*.jpg
+
+  discover-showcase:
+    name: Full-HD Apple TV Discover screenshots and remote recording
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare tvOS project and video encoder
+        run: |
+          python3 tvos/prepare_tvos.py
+          command -v ffmpeg >/dev/null || brew install ffmpeg
+      - name: Record verified Siri Remote navigation
+        run: python3 tvos/record_discover_showcase.py --output-dir "$RUNNER_TEMP/discover-showcase"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MarcoMovie-AppleTV-Discover-1080p
+          path: |
+            ${{ runner.temp }}/discover-showcase/*.png
+            ${{ runner.temp }}/discover-showcase/film-credits.md
+            ${{ runner.temp }}/discover-showcase/capture.json
+            ${{ runner.temp }}/discover-showcase/xcodebuild.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MarcoMovie-AppleTV-Discover-Recording
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/discover-showcase/discover-remote.mp4
+            ${{ runner.temp }}/discover-showcase/film-credits.md

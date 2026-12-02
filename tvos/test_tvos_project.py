@@ -344,6 +344,13 @@ class TvOSWorkspaceTests(unittest.TestCase):
                               if objects[pid]["isa"] == "PBXResourcesBuildPhase")
         packaged = {objects[objects[fid]["fileRef"]]["path"] for fid in resource_phase["files"]}
         self.assertIn("../Sources/MarcoMovieTV/Brand.xcassets", packaged)
+        showcase = "../Tests/DiscoverShowcaseAssets"
+        self.assertNotIn(showcase, packaged)
+        remote_target = next(obj for obj in objects.values() if obj.get("isa") == "PBXNativeTarget"
+                             and obj.get("name") == "MarcoMovieTVRemoteTests")
+        remote_resources = next(objects[k] for k in remote_target["buildPhases"]
+                                if objects[k]["isa"] == "PBXResourcesBuildPhase")
+        self.assertIn(showcase, {objects[objects[f]["fileRef"]]["path"] for f in remote_resources["files"]})
         app_cfg_list = objects[app_target["buildConfigurationList"]]
         app_rel_cfg = next(
             objects[cid] for cid in app_cfg_list["buildConfigurations"] if objects[cid]["name"] == "Release"

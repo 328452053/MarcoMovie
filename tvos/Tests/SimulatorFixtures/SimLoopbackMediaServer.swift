@@ -4,6 +4,13 @@ import Foundation
 import Network
 import UIKit
 
+struct ShowcaseFilm: Decodable {
+    let id: String
+    let title: String
+    let year: String
+    let summary: String
+}
+
 final class SimLoopbackMediaServer: @unchecked Sendable {
     private let lock = NSLock()
     private var listener: NWListener?
@@ -16,6 +23,7 @@ final class SimLoopbackMediaServer: @unchecked Sendable {
 
     // Only the remote UI test bundle contains playable samples.
     var mediaDirectory: URL?
+    var showcaseFilms: [ShowcaseFilm] = []
 
     var baseUrl: String { "http://127.0.0.1:\(port)" }
 
@@ -133,8 +141,10 @@ final class SimLoopbackMediaServer: @unchecked Sendable {
                 sendResponse(conn: conn, status: "404 Not Found", contentType: "text/plain", body: Data())
                 return
             }
-            let sample = path.hasSuffix("_b.mp4") ? "timecode-b.mp4" : "timecode.mp4"
-            if let data = try? Data(contentsOf: mediaDirectory.appendingPathComponent(sample)) {
+            let fallback = path.hasSuffix("_b.mp4") ? "timecode-b.mp4" : "timecode.mp4"
+            let movie = mediaDirectory.appendingPathComponent((path as NSString).lastPathComponent)
+            let sample = FileManager.default.fileExists(atPath: movie.path) ? movie : mediaDirectory.appendingPathComponent(fallback)
+            if let data = try? Data(contentsOf: sample) {
                 var range = 0..<data.count
                 if let byteRange, byteRange.hasPrefix("bytes=") {
                     let bounds = byteRange.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
@@ -158,10 +168,28 @@ final class SimLoopbackMediaServer: @unchecked Sendable {
             posterHits[path, default: 0] += 1
             let png = posterBytesByPath[path] ?? Data()
             lock.unlock()
-            sendResponse(conn: conn, status: "200 OK", contentType: "image/png", body: png)
+            sendResponse(conn: conn, status: "200 OK", contentType: path.hasSuffix(".jpg") ? "image/jpeg" : "image/png", body: png)
             return
         }
 
+        if path == "/sub/showcase.json" {
+            sendJson(conn: conn, object: ["sites": [["key": "showcase", "name": "开放电影",
+                                                       "type": 1, "api": baseUrl + "/api/showcase"]]])
+            return
+        }
+        if path == "/api/showcase" {
+            let id = query["ids"] ?? ""
+            let rows: [[String: Any]] = showcaseFilms.filter { id.isEmpty || $0.id == id }.map { film in
+                let art = baseUrl + "/poster/" + film.id
+                return ["vod_id": film.id, "vod_name": film.title, "vod_year": film.year, "vod_content": film.summary,
+                        "vod_pic": art + "-poster.jpg", "vod_backdrop": art + "-backdrop.png",
+                        "vod_clearlogo": art + "-clearlogo.png", "vod_play_from": "样片线路",
+                        "vod_play_url": "正片$" + baseUrl + "/media/ep-" + film.id + ".mp4"]
+            }
+            sendJson(conn: conn, object: ["code": 1, "page": 1, "pagecount": 1,
+                                          "class": [["type_id": "1", "type_name": "动画电影"]], "list": rows])
+            return
+        }
         if path == "/sub/public.json" {
             let cfg: [String: Any] = [
                 "sites": [

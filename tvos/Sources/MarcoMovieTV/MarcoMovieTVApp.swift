@@ -25,7 +25,7 @@ public struct MarcoMovieTVApp: App {
                     let line = video.lines.first
                     model.recordPlaybackProgress(site: site, video: video,
                                                  lineName: line?.name ?? "", episodeName: line?.episodes.first?.name ?? "正片",
-                                                 episodeIndex: 0, positionMs: 72_000, durationMs: 600_000)
+                                                 episodeIndex: 0, positionMs: 1_000, durationMs: 8_000)
                 }
             }
             return

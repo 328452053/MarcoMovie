@@ -99,10 +99,16 @@ public enum TmdbMovieArtwork {
                 && url($0, size: "original") != nil
         }
         // Prefer the movie's Chinese lettering, then language-neutral and English.
-        let logo = ["zh", "", "en"].lazy.compactMap { lang in
-            let localized = logos.filter { ($0["iso_639_1"] as? String ?? "") == lang }
-            return localized.first { ($0["width"] as? Int ?? 0) >= 1080 } ?? localized.first
-        }.first ?? logos.first
+        func preferredLogo() -> [String: Any]? {
+            for language in ["zh", "", "en"] {
+                let localized = logos.filter { ($0["iso_639_1"] as? String ?? "") == language }
+                if let first = localized.first {
+                    return localized.first(where: { ($0["width"] as? Int ?? 0) >= 1080 }) ?? first
+                }
+            }
+            return logos.first
+        }
+        let logo = preferredLogo()
         return MovieArtwork(backdrop: url(still, size: "original"), clearLogo: url(logo, size: "original"))
     }
 

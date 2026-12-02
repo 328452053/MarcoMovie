@@ -159,7 +159,7 @@ def _parse_xcodebuild_test_summary(log_text: str) -> dict[str, object]:
     passed_cases = re.findall(r"Test Case '-\[([^\]]+)\]' passed \(([\d.]+) seconds\)", log_text)
     failed_cases = re.findall(r"Test Case '-\[([^\]]+)\]' failed \(([\d.]+) seconds\)", log_text)
     sim_cases = [c for c, _ in passed_cases if "TvOSSimulatorVerificationTests" in c]
-    remote_cases = [c for c, _ in passed_cases if "RemotePlaybackTests" in c]
+    remote_cases = [c for c, _ in passed_cases if "MarcoMovieTVRemoteTests." in c]
     core_cases = [c for c, _ in passed_cases if c not in sim_cases and c not in remote_cases]
     return {
         "total_passed": len(passed_cases),

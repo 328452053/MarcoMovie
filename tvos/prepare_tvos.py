@@ -711,6 +711,14 @@ def generate_xcodeproj() -> Path:
     test_build_files, test_file_refs = add_test_sources("tests", test_swift_sources)
     remote_build_files, remote_refs = add_test_sources("remoteTests", remote_sources + shared_test_sources)
 
+    showcase_ref = put(_pbx_id("fref:DiscoverShowcaseAssets"), {
+        "isa": "PBXFileReference", "lastKnownFileType": "folder", "name": "DiscoverShowcaseAssets",
+        "path": "../Tests/DiscoverShowcaseAssets", "sourceTree": "<group>",
+    })
+    remote_refs.append(showcase_ref)
+    showcase_build_file = put(_pbx_id("bfile:remoteTests:DiscoverShowcaseAssets"), {
+        "isa": "PBXBuildFile", "fileRef": showcase_ref,
+    })
     # Resource & product file references
     assets_fref = put(
         _pbx_id("fref:Assets.xcassets"),
@@ -1199,12 +1207,16 @@ def generate_xcodeproj() -> Path:
         "isa": "PBXSourcesBuildPhase", "buildActionMask": "2147483647",
         "files": remote_build_files, "runOnlyForDeploymentPostprocessing": "0",
     })
+    remote_resources_phase = put(_pbx_id("phase:resources:MarcoMovieTVRemoteTests"), {
+        "isa": "PBXResourcesBuildPhase", "buildActionMask": "2147483647",
+        "files": [showcase_build_file], "runOnlyForDeploymentPostprocessing": "0",
+    })
     remote_dependency = put(_pbx_id("dep:remoteTests->app"), {
         "isa": "PBXTargetDependency", "target": app_target_id, "targetProxy": proxy_tests_to_app,
     })
     put(remote_target_id, {
         "isa": "PBXNativeTarget", "buildConfigurationList": remote_cfg,
-        "buildPhases": [remote_sources_phase], "buildRules": [], "dependencies": [remote_dependency],
+        "buildPhases": [remote_sources_phase, remote_resources_phase], "buildRules": [], "dependencies": [remote_dependency],
         "name": "MarcoMovieTVRemoteTests", "productName": "MarcoMovieTVRemoteTests",
         "productReference": remote_prod_ref, "productType": "com.apple.product-type.bundle.ui-testing",
     })

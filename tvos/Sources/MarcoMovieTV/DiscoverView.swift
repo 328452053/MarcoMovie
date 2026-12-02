@@ -159,6 +159,7 @@ public struct DiscoverView: View {
         let playTitle = (history?.resumePosition ?? 0) > 0 ? "继续观看" : "播放"
         return VStack(alignment: .leading, spacing: 13) {
             Text("推荐影片")
+                .accessibilityIdentifier("discover.featured.film.\(video.id)")
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundColor(.white.opacity(0.86))
             MovieTitleArt(title: video.title)

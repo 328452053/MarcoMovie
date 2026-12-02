@@ -135,6 +135,10 @@ LAN_IP_TEST_FILES = {
 # Pinned interpreter dependencies and their primary documentation are reviewed
 # only for the isolated native experiment, never for imported source defaults.
 EXPERIMENT_HOSTS = {
+    # Sources and redistribution notices for Apple TV's licensed UI-test film stills.
+    '.github/scripts/appletv-film-presskit.py': {'mango.blender.org'},
+    'tvos/Tests/DiscoverShowcaseAssets/README.md': {'mango.blender.org', 'download.blender.org', 'studio.blender.org', 'creativecommons.org'},
+    'tvos/Tests/DiscoverShowcaseAssets/TEARS-OF-STEEL.md': {'mango.blender.org', 'download.blender.org', 'creativecommons.org'},
     'scripts/ios_cpython/run_cpython_probe.py': {'files.pythonhosted.org'},
     'scripts/ios_cpython/pure-dependencies.lock.json': {'files.pythonhosted.org', 'pypi.org'},
     'scripts/prepare_ios_python_runtime.py': {'files.pythonhosted.org'},
