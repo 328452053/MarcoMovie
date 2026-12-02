@@ -95,7 +95,7 @@ final class SourceController {
         return engine(a, s, null);
     }
 
-    static SourceEngine engine(MainActivity a, Cms.Site s, TvSearchContext context)
+    static SourceEngine engine(MainActivity a, Cms.Site requestedSite, TvSearchContext context)
             throws Exception {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         final Cms.Config snapshot;
@@ -103,10 +103,10 @@ final class SourceController {
         synchronized (a) {
             if (context != null && !context.matches(a.config, a.privateMode, a.engineEpoch))
                 throw new IOException("搜索上下文已失效");
-            SourceEngine existing = a.engines.get(s.key);
+            SourceEngine existing = a.engines.get(requestedSite.key);
             if (existing instanceof QueuedSourceEngine
                     && ((QueuedSourceEngine) existing).isWedged()) {
-                a.engines.remove(s.key);
+                a.engines.remove(requestedSite.key);
                 existing = null;
             }
             if (existing != null) return existing;
@@ -114,21 +114,24 @@ final class SourceController {
             epoch = a.engineEpoch;
         }
         return a.engineInitializations.get(
-                epoch + ":" + s.key,
+                epoch + ":" + requestedSite.key,
                 () -> {
                     synchronized (a) {
                         if (epoch != a.engineEpoch) throw new IOException("配置已更改，请重新选择来源");
                         if (context != null
                                 && !context.matches(a.config, a.privateMode, a.engineEpoch))
                             throw new IOException("搜索上下文已失效");
-                        SourceEngine existing = a.engines.get(s.key);
+                        SourceEngine existing = a.engines.get(requestedSite.key);
                         if (existing != null) return existing;
                     }
-                    if (!isSafeCrossDepotSite(snapshot, s)) {
+                    if (!isSafeCrossDepotSite(snapshot, requestedSite)) {
                         throw new IOException("跨仓库外置 JAR 插件已隔离，请切换至对应仓库后使用");
                     }
-                    final Cms.Config siteCfg = s.ownerConfig != null ? s.ownerConfig : snapshot;
-                    NetdiskCookieSync.restoreExplicitSiteSync(a, siteCfg, s);
+                    final Cms.Config siteCfg =
+                            requestedSite.ownerConfig != null
+                                    ? requestedSite.ownerConfig
+                                    : snapshot;
+                    final Cms.Site s = NetdiskCookieSync.siteForRuntime(a, siteCfg, requestedSite);
                     SourceEngine raw;
                     String api = s.api == null ? "" : s.api;
                     if (api.startsWith(MobileEmbyLibrary.PREFIX)) raw = new EmbyEngine(a, s);
@@ -308,6 +311,9 @@ final class SourceController {
         }
         final List<SourceEngine> evicted = new ArrayList<>();
         synchronized (a) {
+            // An initialization started with the old account must not repopulate the cache.
+            a.engineEpoch++;
+            a.engineAwaitingAccountRefresh = a.engines.get(playingKey);
             java.util.Iterator<java.util.Map.Entry<String, SourceEngine>> it =
                     a.engines.entrySet().iterator();
             while (it.hasNext()) {
@@ -344,6 +350,19 @@ final class SourceController {
         return evicted.size();
     }
 
+    static SourceEngine engineForPlayback(MainActivity a, Cms.Site site) throws Exception {
+        SourceEngine stale = null;
+        synchronized (a) {
+            if (a.engineAwaitingAccountRefresh != null
+                    && a.engineAwaitingAccountRefresh == a.engines.get(site.key)) {
+                stale = a.engines.remove(site.key);
+                a.engineAwaitingAccountRefresh = null;
+            }
+        }
+        if (stale != null) stale.close();
+        return engine(a, site);
+    }
+
     static void closeEngines(MainActivity a) {
         if (a.markerHost != null) a.markerHost.abort();
         GlobalSearchScreen.invalidateContext(a);
@@ -362,6 +381,7 @@ final class SourceController {
             a.engineEpoch++;
             old = new ArrayList<>(a.engines.values());
             a.engines.clear();
+            a.engineAwaitingAccountRefresh = null;
         }
         if (!old.isEmpty())
             new Thread(

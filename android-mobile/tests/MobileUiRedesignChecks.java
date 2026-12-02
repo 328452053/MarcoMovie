@@ -1184,11 +1184,23 @@ public final class MobileUiRedesignChecks {
         check(
                 homeSrc.contains("HomeScreen.Snapshot initialSnap = a.homeData.get(site.key);")
                         && homeSrc.contains("categories.addAll(initialSnap.categories)")
-                        && homeSrc.contains("R.drawable.logo_mark")
+                        && homeSrc.contains("R.drawable.brand_horizontal_for_dark")
+                        && homeSrc.contains("R.drawable.brand_horizontal_for_light")
                         && homeSrc.contains("\"home-brand\"")
                         && homeSrc.contains("\"Marco Movie\"")
                         && homeSrc.contains("buildImmersiveHeroBillboard("),
-                "Pillar 8 device guard: MobileHomePage renders iOS-style Marco Movie wordmark, immersive Hero billboard, and cached categories");
+                "MobileHomePage uses the brand kit lockup on both backgrounds and keeps the immersive hero and cached categories");
+        for (String background : new String[] {"dark", "light"}) {
+            Path master = root.resolve("docs/images/brand-horizontal-" + background + ".png");
+            Path resource =
+                    root.resolve(
+                            "android-mobile/src/main/res/drawable-xxxhdpi/brand_horizontal_for_"
+                                    + background
+                                    + ".png");
+            check(
+                    Arrays.equals(Files.readAllBytes(master), Files.readAllBytes(resource)),
+                    "Android brand artwork matches the " + background + " brand kit master");
+        }
         check(
                 MobileHomePage.computeImmersiveHeroHeightPx(3200, 1500, 1950) == 1792
                         && MobileHomePage.computeImmersiveHeroHeightPx(1600, 1200, 1950) == 1200
@@ -3269,8 +3281,8 @@ public final class MobileUiRedesignChecks {
 
         // 2. 11-drive multi-depot netdisk cookie sync & LocalProxy /file/ sandboxing
         check(
-                NetdiskCookieSync.SUPPORTED_DRIVES.length == 11,
-                "Pillar 14: NetdiskCookieSync covers all 11 netdisk drives");
+                NetdiskCookieSync.SUPPORTED_DRIVES.length == 12,
+                "Pillar 14: NetdiskCookieSync keeps 12 provider identities distinct");
         java.nio.file.Path tvSandbox = Files.createTempDirectory("mm-tv-sandbox-");
         try {
             java.io.File tvDir = tvSandbox.resolve("TV").toFile();
@@ -3282,7 +3294,7 @@ public final class MobileUiRedesignChecks {
                     java.net.URI.create(
                             String.valueOf(
                                     NetdiskCookieSync.rewriteSiteExtForRuntime(
-                                            "tokenm.json", "", "", dummy, 9980)));
+                                            "tokenm.json", "", "", dummy, 9980, "fixture")));
             String grant = link.getQuery().substring("grant=".length());
             check(
                     NetdiskCookieSync.hasFileGrant(link.getPath(), grant)

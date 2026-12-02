@@ -696,10 +696,8 @@ public final class DanmuSettingsPanel {
                 new FrameLayout(context) {
                     @Override
                     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-                        int capped =
-                                View.MeasureSpec.makeMeasureSpec(
-                                        maxDialogH, View.MeasureSpec.AT_MOST);
-                        super.onMeasure(widthMeasureSpec, capped);
+                        super.onMeasure(
+                                widthMeasureSpec, capHeightSpec(heightMeasureSpec, maxDialogH));
                     }
                 };
         bounded.setClipChildren(false);
@@ -757,6 +755,15 @@ public final class DanmuSettingsPanel {
     public static View createPanelView(
             final Context context, final boolean isTv, final OnConfigChangedListener listener) {
         return buildPanelView(context, isTv, listener, null, new View[1], 0);
+    }
+
+    private static int capHeightSpec(int parentSpec, int cap) {
+        if (cap <= 0) return parentSpec;
+        int available =
+                View.MeasureSpec.getMode(parentSpec) == View.MeasureSpec.UNSPECIFIED
+                        ? cap
+                        : Math.min(cap, View.MeasureSpec.getSize(parentSpec));
+        return View.MeasureSpec.makeMeasureSpec(available, View.MeasureSpec.AT_MOST);
     }
 
     private static View buildPanelView(
@@ -894,12 +901,9 @@ public final class DanmuSettingsPanel {
                 new ScrollView(context) {
                     @Override
                     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-                        int capped =
-                                maxScrollHeightPx > 0
-                                        ? View.MeasureSpec.makeMeasureSpec(
-                                                maxScrollHeightPx, View.MeasureSpec.AT_MOST)
-                                        : heightMeasureSpec;
-                        super.onMeasure(widthMeasureSpec, capped);
+                        super.onMeasure(
+                                widthMeasureSpec,
+                                capHeightSpec(heightMeasureSpec, maxScrollHeightPx));
                     }
 
                     @Override

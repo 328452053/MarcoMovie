@@ -47,15 +47,18 @@ import org.json.JSONObject;
  */
 final class NetdiskCookieSync {
     static final String VAULT_PREF_NAME = "marco_netdisk_vault";
+    static final String SCOPED_ACCOUNT_PATH = "/file/account/";
+    private static final String WEX_PREFS = "NewWexFnw_preferences";
     private static final String KEY_CRED_PREFIX = "cred_";
     private static final String KEY_TS_PREFIX = "ts_";
 
     static final String[] SUPPORTED_DRIVES = {
-        "quark", "uc", "ali", "baidu", "115", "pikpak", "thunder", "189", "139", "123", "bili"
+        "quark", "uc", "ali", "baidu", "115", "guangya", "pikpak", "thunder", "189", "139", "123",
+        "bili"
     };
 
     static final String[] EXTENDED_DRIVES = {
-        "115", "pikpak", "thunder", "189", "139", "123", "bili"
+        "115", "guangya", "pikpak", "thunder", "189", "139", "123", "bili"
     };
 
     private static final String[] UNIFIED_JSON_NAMES = {
@@ -125,6 +128,44 @@ final class NetdiskCookieSync {
 
     private NetdiskCookieSync() {}
 
+    // Earlier releases mirrored a single ambiguous account into both providers.
+    private static String vaultKey(String key) {
+        return "pikpak".equals(key) ? "cred_pikpak_independent" : KEY_CRED_PREFIX + key;
+    }
+
+    static void discardAmbiguousAccounts(Map<String, String> found, String oldDigest) {
+        String pikpak = found.get("pikpak"), guangya = found.get("guangya");
+        boolean duplicate = pikpak != null && pikpak.equals(guangya);
+        if (duplicate || (pikpak != null && sha256(pikpak).equals(oldDigest)))
+            found.remove("pikpak");
+        if (duplicate || (guangya != null && sha256(guangya).equals(oldDigest)))
+            found.remove("guangya");
+    }
+
+    private static String legacyDriveDigest(SharedPreferences vault) {
+        String oldKey = KEY_CRED_PREFIX + "pikpak";
+        String digestKey = "legacy_pikpak_guangya_digest";
+        String old = vault.getString(oldKey, "");
+        if (old.isEmpty()) return vault.getString(digestKey, "");
+        String digest = sha256(old);
+        vault.edit().remove(oldKey).putString(digestKey, digest).apply();
+        return digest;
+    }
+
+    static String readPluginAccount(Context ctx, String drive) {
+        Context app = ctx.getApplicationContext();
+        synchronized (SYNC_LOCK) {
+            Map<String, String> accounts =
+                    harvestDirectorySet(buildHarvestDirs(app), listSpiderPrefXmlFiles(app));
+            discardAmbiguousAccounts(
+                    accounts,
+                    legacyDriveDigest(
+                            app.getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE)));
+            String value = accounts.get(drive);
+            return value != null && isValidCredentialForDrive(drive, value) ? value : "";
+        }
+    }
+
     static String displayNameForDrive(String driveKey) {
         if (driveKey == null) return "";
         String k = driveKey.trim().toLowerCase(Locale.ROOT);
@@ -140,7 +181,9 @@ final class NetdiskCookieSync {
             case "115":
                 return "115 网盘";
             case "pikpak":
-                return "光鸭网盘 (PikPak)";
+                return "PikPak";
+            case "guangya":
+                return "光鸭盘";
             case "thunder":
                 return "迅雷云盘";
             case "189":
@@ -251,7 +294,7 @@ final class NetdiskCookieSync {
             SharedPreferences sp =
                     ctx.getApplicationContext()
                             .getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE);
-            String val = sp.getString(KEY_CRED_PREFIX + dk, "");
+            String val = sp.getString(vaultKey(dk), "");
             return isValidCredentialForDrive(dk, val);
         } catch (Throwable ignored) {
             return false;
@@ -268,7 +311,7 @@ final class NetdiskCookieSync {
         }
         try {
             SharedPreferences sp = app.getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE);
-            String val = sp.getString(KEY_CRED_PREFIX + dk, "");
+            String val = sp.getString(vaultKey(dk), "");
             return isValidCredentialForDrive(dk, val) ? val.trim() : "";
         } catch (Throwable ignored) {
             return "";
@@ -289,7 +332,7 @@ final class NetdiskCookieSync {
                     out.put(drive, ext);
                 }
             } else {
-                String val = vaultSp.getString(KEY_CRED_PREFIX + drive, "");
+                String val = vaultSp.getString(vaultKey(drive), "");
                 if (isValidCredentialForDrive(drive, val)) {
                     out.put(drive, val.trim());
                 }
@@ -318,7 +361,7 @@ final class NetdiskCookieSync {
         } else {
             app.getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE)
                     .edit()
-                    .putString(KEY_CRED_PREFIX + dk, val)
+                    .putString(vaultKey(dk), val)
                     .putLong(KEY_TS_PREFIX + dk, System.currentTimeMillis())
                     .apply();
         }
@@ -333,7 +376,7 @@ final class NetdiskCookieSync {
             ctx.getApplicationContext()
                     .getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE)
                     .edit()
-                    .remove(KEY_CRED_PREFIX + key)
+                    .remove(vaultKey(key))
                     .remove(KEY_TS_PREFIX + key)
                     .apply();
         } catch (Throwable ignored) {
@@ -386,13 +429,10 @@ final class NetdiskCookieSync {
                 };
             case "pikpak":
                 return new String[] {
-                    "pikpak.txt",
-                    ".pikpak",
-                    "pikpak_cookie.txt",
-                    "pikpak_token.txt",
-                    "guangya.txt",
-                    "guangya_cookie.txt"
+                    "pikpak.txt", ".pikpak", "pikpak_cookie.txt", "pikpak_token.txt"
                 };
+            case "guangya":
+                return new String[] {"guangya.txt", "guangya_cookie.txt"};
             case "189":
                 return new String[] {
                     "189.txt", "tianyi.txt", "cloud189.txt", "189_cookie.txt", "ty.txt"
@@ -427,7 +467,9 @@ final class NetdiskCookieSync {
             case "115":
                 return new String[] {"115.txt", "115_cookie.txt", ".115"};
             case "pikpak":
-                return new String[] {"pikpak.txt", "guangya.txt", ".pikpak"};
+                return new String[] {"pikpak.txt", ".pikpak"};
+            case "guangya":
+                return new String[] {"guangya.txt"};
             case "189":
                 return new String[] {"189.txt", "tianyi.txt"};
             case "139":
@@ -456,9 +498,9 @@ final class NetdiskCookieSync {
             case "115":
                 return new String[] {"115_cookie", "cookie_115", "pan115_cookie"};
             case "pikpak":
-                return new String[] {
-                    "pikpak_cookie", "pikpak_token", "pikpak", "guangya_cookie", "guangya"
-                };
+                return new String[] {"pikpak_cookie", "pikpak_token", "pikpak"};
+            case "guangya":
+                return new String[] {"guangya_cookie", "guangya"};
             case "189":
                 return new String[] {"189_cookie", "ty_auth", "tianyi_cookie"};
             case "139":
@@ -487,7 +529,8 @@ final class NetdiskCookieSync {
                 || k.startsWith("uc:")
                 || k.contains("uccookie")
                 || k.contains("ucpan")) return "uc";
-        if (k.contains("pikpak") || k.contains("guangya")) return "pikpak";
+        if (k.contains("pikpak")) return "pikpak";
+        if (k.contains("guangya")) return "guangya";
         if (k.contains("ali_token")
                 || k.contains("alitoken")
                 || k.contains("alipan")
@@ -963,15 +1006,20 @@ final class NetdiskCookieSync {
             String siteName,
             String siteApi,
             Map<String, String> vault,
-            int localProxyPort) {
-        if (rawExt == null || vault == null || vault.isEmpty()) return rawExt;
+            int localProxyPort,
+            String scope) {
+        if (vault == null || vault.isEmpty()) return rawExt;
+        if (rawExt == null && isWoggGuard(siteApi) && localProxyPort > 0 && !scope.isEmpty()
+                && hasCloudDriveAccount(vault)) rawExt = new JSONObject();
+        if (rawExt == null) return null;
         Object enriched = enrichExtObject(rawExt, siteName, siteApi, vault);
         if (localProxyPort <= 0) return enriched;
         if (enriched instanceof String) {
-            return rewriteExtStringForRuntime((String) enriched, localProxyPort);
+            return rewriteExtStringForRuntime((String) enriched, siteApi, localProxyPort, scope, vault);
         }
         if (enriched instanceof JSONObject) {
-            String rewritten = rewriteExtStringForRuntime(enriched.toString(), localProxyPort);
+            String rewritten =
+                    rewriteExtStringForRuntime(enriched.toString(), siteApi, localProxyPort, scope, vault);
             try {
                 return new JSONObject(rewritten);
             } catch (Throwable ignored) {
@@ -985,11 +1033,24 @@ final class NetdiskCookieSync {
         if (rawExt == null) return false;
         String lower = String.valueOf(rawExt).toLowerCase(Locale.ROOT);
         return lower.contains("/file/")
+                || lower.contains("file:")
+                || lower.contains("cloud-drive")
+                || lower.contains(".txt")
+                || lower.contains(".pg")
                 || lower.contains("tokenm.json")
                 || lower.contains("pan_config.json");
     }
 
-    private static String rewriteExtStringForRuntime(String raw, int localProxyPort) {
+    private static boolean isWoggGuard(String siteApi) {
+        return "csp_WoGGGuard".equalsIgnoreCase(siteApi);
+    }
+
+    private static boolean hasCloudDriveAccount(Map<String, String> vault) {
+        return vault.containsKey("quark") || vault.containsKey("uc") || vault.containsKey("ali");
+    }
+
+    private static String rewriteExtStringForRuntime(
+            String raw, String siteApi, int localProxyPort, String scope, Map<String, String> vault) {
         if (raw == null || localProxyPort <= 0) return raw;
         String trimmed = raw.trim();
         if (trimmed.isEmpty()) return raw;
@@ -1000,25 +1061,47 @@ final class NetdiskCookieSync {
                 Iterator<String> it = obj.keys();
                 List<String> keys = new ArrayList<>();
                 while (it.hasNext()) keys.add(it.next());
+                boolean hasAccountField = false;
                 for (String k : keys) {
                     Object v = obj.opt(k);
-                    if (!(v instanceof String)) continue;
-                    String s = (String) v;
-                    String mapped = mapTokenPointerUrl(s, localProxyPort);
+                    boolean accountField = "Cloud-drive".equalsIgnoreCase(k);
+                    hasAccountField |= accountField;
+                    if (!(v instanceof String) && !(accountField && isWoggGuard(siteApi))) continue;
+                    String s = v instanceof String ? (String) v : "";
+                    String mapped;
+                    if (accountField
+                            && !scope.isEmpty()
+                            && hasCloudDriveAccount(vault)) {
+                        mapped =
+                                grantUrl(
+                                        SCOPED_ACCOUNT_PATH + scope + "/cloud-drive.json",
+                                        localProxyPort);
+                    } else {
+                        mapped = mapTokenPointerUrl(s, localProxyPort, scope, vault);
+                    }
                     if (!s.equals(mapped)) {
                         obj.put(k, mapped);
                         changed = true;
                     }
+                }
+                // Some WoGGGuard subscription variants omit the optional login configuration.
+                // Supply it at runtime after consent so the spider can use the existing account.
+                if (isWoggGuard(siteApi) && !scope.isEmpty() && hasCloudDriveAccount(vault)
+                        && !hasAccountField) {
+                    obj.put("Cloud-drive", grantUrl(
+                            SCOPED_ACCOUNT_PATH + scope + "/cloud-drive.json", localProxyPort));
+                    changed = true;
                 }
                 return changed ? obj.toString() : raw;
             } catch (Throwable ignored) {
                 return raw;
             }
         }
-        return mapTokenPointerUrl(trimmed, localProxyPort);
+        return mapTokenPointerUrl(trimmed, localProxyPort, scope, vault);
     }
 
-    private static String mapTokenPointerUrl(String rawPointer, int localProxyPort) {
+    private static String mapTokenPointerUrl(
+            String rawPointer, int localProxyPort, String scope, Map<String, String> vault) {
         if (rawPointer == null || localProxyPort <= 0) return rawPointer;
         String s = rawPointer.trim();
         String lower = s.toLowerCase(Locale.ROOT);
@@ -1028,9 +1111,21 @@ final class NetdiskCookieSync {
                 lower.startsWith(prefix)
                         ? lower.substring(prefix.length())
                         : lower.startsWith(localhost) ? lower.substring(localhost.length()) : lower;
+        if (name.startsWith("file://tv/") || name.startsWith("file://tvbox/"))
+            name = name.substring(7);
         if (name.startsWith("tv/")) name = name.substring(3);
+        else if (name.startsWith("tvbox/")) name = name.substring(6);
         if (!isAccountFileName(name)) return rawPointer;
-        String path = "/file/TV/" + name;
+        for (String drive : SUPPORTED_DRIVES) {
+            if (java.util.Arrays.asList(exactFilesForDrive(drive)).contains(name)) {
+                if (scope.isEmpty() || !vault.containsKey(drive)) return rawPointer;
+                return grantUrl(SCOPED_ACCOUNT_PATH + scope + "/" + drive, localProxyPort);
+            }
+        }
+        return grantUrl("/file/TV/" + name, localProxyPort);
+    }
+
+    private static String grantUrl(String path, int localProxyPort) {
         synchronized (fileGrants) {
             String key = fileGrants.get(path);
             if (key == null) {
@@ -1065,6 +1160,16 @@ final class NetdiskCookieSync {
             JSONObject obj = new JSONObject(trimmed);
             boolean changed =
                     fillCredentialFields(obj, detectDriveHint(siteName, siteApi), vault, 0);
+            // The original multi-drive WoGG adapter calls its Quark slot simply "cookie".
+            if (("csp_Wogg".equalsIgnoreCase(siteApi) || "csp_Wobg".equalsIgnoreCase(siteApi))
+                    && obj.opt("cookie") instanceof String
+                    && isValidCredentialForDrive("quark", vault.get("quark"))) {
+                String old = obj.getString("cookie");
+                if (old.trim().isEmpty() || isValidCredentialForDrive("quark", old)) {
+                    obj.put("cookie", vault.get("quark"));
+                    changed = true;
+                }
+            }
             return changed ? obj.toString() : rawExt;
         } catch (Throwable ignored) {
             return rawExt;
@@ -1112,11 +1217,9 @@ final class NetdiskCookieSync {
         String api = NetdiskStore.detectDriveKeyFromLineName(siteApi);
         if (!core.isEmpty() && !api.isEmpty() && !api.equals(core)) return null;
         if (!core.isEmpty() || !api.isEmpty()) return core.isEmpty() ? api : core;
-        if (combined.contains("pikpak")
-                || combined.contains("guangya")
-                || combined.contains("光鸭")
-                || combined.contains("光雅")
-                || combined.contains("派克")) return "pikpak";
+        if (combined.contains("guangya") || combined.contains("光鸭") || combined.contains("光雅"))
+            return "guangya";
+        if (combined.contains("pikpak") || combined.contains("派克")) return "pikpak";
         if (combined.contains("115")) return "115";
         if (combined.contains("189") || combined.contains("天翼")) return "189";
         if (combined.contains("139") || combined.contains("移动云")) return "139";
@@ -1271,8 +1374,16 @@ final class NetdiskCookieSync {
         return xmls;
     }
 
+    static boolean matchesExtendedJsAccount(Cms.Site site, String drive) {
+        if (site == null || drive == null) return false;
+        if (AccountPanel.isLikelyConfigCenterSite(site)) return true;
+        if ("bili".equals(drive) && BiliPlayback.matches(site, null, null)) return true;
+        return drive.equals(detectDriveHint(site.name, site.api))
+                || drive.equals(detectDriveHint(site.key, ""));
+    }
+
     private static void writeJsSiteStorageForKey(
-            Context ctx, String siteKey, Map<String, String> vault) {
+            Context ctx, Cms.Site site, String siteKey, Map<String, String> vault) {
         if (ctx == null || siteKey == null || siteKey.isEmpty() || vault == null || vault.isEmpty())
             return;
         try {
@@ -1293,22 +1404,27 @@ final class NetdiskCookieSync {
                 String primaryField = "ali".equals(drive) ? "token" : "cookie";
 
                 String q1 = drive + "\n" + primaryField;
-                if (!cred.equals(qjsSp.getString(q1, ""))) {
+                String q2 = drive + "_cookie\n" + primaryField;
+                String w1 = drive + ":" + primaryField;
+                String w2 = drive + "_cookie:" + primaryField;
+                // New extended sessions belong to the selected provider. A multi-drive
+                // script can also declare its own slots separately in either engine.
+                boolean knownSite = isCoreDrive(drive) || matchesExtendedJsAccount(site, drive);
+                if ((knownSite || qjsSp.contains(q1) || qjsSp.contains(q2))
+                        && !cred.equals(qjsSp.getString(q1, ""))) {
                     qjsEd.putString(q1, cred);
                     qjsChanged = true;
                 }
-                String q2 = drive + "_cookie\n" + primaryField;
                 if (qjsSp.contains(q2) && !cred.equals(qjsSp.getString(q2, ""))) {
                     qjsEd.putString(q2, cred);
                     qjsChanged = true;
                 }
 
-                String w1 = drive + ":" + primaryField;
-                if (!cred.equals(wvSp.getString(w1, ""))) {
+                if ((knownSite || wvSp.contains(w1) || wvSp.contains(w2))
+                        && !cred.equals(wvSp.getString(w1, ""))) {
                     wvEd.putString(w1, cred);
                     wvChanged = true;
                 }
-                String w2 = drive + "_cookie:" + primaryField;
                 if (wvSp.contains(w2) && !cred.equals(wvSp.getString(w2, ""))) {
                     wvEd.putString(w2, cred);
                     wvChanged = true;
@@ -1330,12 +1446,12 @@ final class NetdiskCookieSync {
         for (Cms.Site s : config.sites) {
             if (s == null || s.key == null || s.key.isEmpty()) continue;
             if (!JsEngine.eligible(s)) continue;
-            writeJsSiteStorageForKey(ctx, s.key, vault);
+            writeJsSiteStorageForKey(ctx, s, s.key, vault);
             if (s.originalKey != null && !s.originalKey.isEmpty() && !s.originalKey.equals(s.key)) {
-                writeJsSiteStorageForKey(ctx, s.originalKey, vault);
+                writeJsSiteStorageForKey(ctx, s, s.originalKey, vault);
             }
             if (depotIdx >= 0) {
-                writeJsSiteStorageForKey(ctx, "d" + depotIdx + ":" + s.key, vault);
+                writeJsSiteStorageForKey(ctx, s, "d" + depotIdx + ":" + s.key, vault);
             }
         }
     }
@@ -1378,7 +1494,7 @@ final class NetdiskCookieSync {
      * Collects all subscription configs (active + {@link ConfigLibrary}) and all multi-depot
      * ({@code _marco_depots}) child configs, optionally fetching uncached HTTP(S) child depots.
      */
-    private static void collectAllSubscriptionsAndDepots(
+    private static Set<String> collectAllSubscriptionsAndDepots(
             final MainActivity a,
             final Cms.Config activeConfig,
             final boolean fetchUncachedDepots,
@@ -1499,6 +1615,38 @@ final class NetdiskCookieSync {
                 }
             }
         }
+        return allDepotUrls;
+    }
+
+    // An offline child of a still-subscribed depot can retain its exact previous grants.
+    // A removed depot, changed account or newly seen site must be evaluated again.
+    static Set<String> depotGrantRecords(Set<String> subscribed, Map<String, Cms.Config> loaded,
+            Set<String> previous, boolean sameAccounts, Set<String> allowed) {
+        Set<String> records = new LinkedHashSet<>();
+        Set<String> unavailable = new LinkedHashSet<>();
+        for (String address : subscribed) {
+            String depot = sha256(address);
+            Cms.Config cfg = loaded.get(address);
+            if (cfg == null) {
+                unavailable.add(depot);
+                continue;
+            }
+            for (Cms.Site site : cfg.sites) {
+                String scope = siteScope(cfg, site);
+                if (scope.isEmpty()) continue;
+                allowed.add(scope);
+                records.add(depot + "/" + scope);
+            }
+        }
+        if (sameAccounts) {
+            for (String record : previous) {
+                int split = record.indexOf('/');
+                if (split <= 0 || !unavailable.contains(record.substring(0, split))) continue;
+                allowed.add(record.substring(split + 1));
+                records.add(record);
+            }
+        }
+        return records;
     }
 
     static FullSyncReport syncAllSources(
@@ -1517,6 +1665,7 @@ final class NetdiskCookieSync {
             NetdiskStore.KeyValueStore coreStore = NetdiskStore.storeFor(app);
             SharedPreferences vaultSp =
                     app.getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE);
+            discardAmbiguousAccounts(diskBest, legacyDriveDigest(vaultSp));
             SharedPreferences.Editor vaultEd = vaultSp.edit();
             boolean vaultChanged = false;
 
@@ -1540,14 +1689,14 @@ final class NetdiskCookieSync {
                         unified.put(drive, coreVal);
                     }
                 } else {
-                    String stored = vaultSp.getString(KEY_CRED_PREFIX + drive, "");
+                    String stored = vaultSp.getString(vaultKey(drive), "");
                     long storedTs = vaultSp.getLong(KEY_TS_PREFIX + drive, 0L);
                     String diskVal = diskBest.get(drive);
                     if (isValidCredentialForDrive(drive, stored) && overwriteFromCoreStore) {
                         unified.put(drive, stored.trim());
                     } else if (isValidCredentialForDrive(drive, diskVal)) {
                         if (!diskVal.equals(stored)) {
-                            vaultEd.putString(KEY_CRED_PREFIX + drive, diskVal);
+                            vaultEd.putString(vaultKey(drive), diskVal);
                             vaultEd.putLong(
                                     KEY_TS_PREFIX + drive,
                                     Math.max(storedTs + 1L, System.currentTimeMillis()));
@@ -1566,8 +1715,9 @@ final class NetdiskCookieSync {
             List<Cms.Config> subscriptions = new ArrayList<>();
             Map<String, Cms.Config> depots = new LinkedHashMap<>();
             List<String> activeDepotOrderUrls = new ArrayList<>();
-            collectAllSubscriptionsAndDepots(
+            Set<String> subscribedDepots = collectAllSubscriptionsAndDepots(
                     a, config, fetchUncachedDepots, subscriptions, depots, activeDepotOrderUrls);
+            depots.keySet().retainAll(subscribedDepots);
 
             List<Cms.Config> allConfigs = new ArrayList<>(subscriptions);
             allConfigs.addAll(depots.values());
@@ -1603,24 +1753,30 @@ final class NetdiskCookieSync {
             }
 
             Set<String> allowed = new LinkedHashSet<>();
+            boolean hasWexSite = false;
             for (Cms.Config cfg : allConfigs) {
                 if (cfg == null) continue;
                 for (Cms.Site site : cfg.sites) {
                     if (site == null) continue;
                     String scope = siteScope(cfg, site);
                     if (!scope.isEmpty()) allowed.add(scope);
-                    site.ext =
-                            rewriteSiteExtForRuntime(
-                                    site.ext, site.name, site.api, unified, ProxyAddress.port);
+                    if (!scope.isEmpty() && usesWexPreferences(site)) {
+                        hasWexSite = true;
+                    }
                 }
             }
+            if (hasWexSite) seedWexQuark(app, unified, true);
             Set<String> accounts = new LinkedHashSet<>();
             for (Map.Entry<String, String> entry : unified.entrySet()) {
                 accounts.add(sha256(entry.getKey() + ":" + entry.getValue()));
             }
+            Set<String> depotRecords = depotGrantRecords(subscribedDepots, depots,
+                    vaultSp.getStringSet("shared_depot_scopes", Collections.emptySet()),
+                    accounts.equals(vaultSp.getStringSet("shared_accounts", Collections.emptySet())), allowed);
             vaultSp.edit()
                     .putStringSet("shared_sites", allowed)
                     .putStringSet("shared_accounts", accounts)
+                    .putStringSet("shared_depot_scopes", depotRecords)
                     .apply();
 
             // Also keep ConfigCenterBridge runtime files in sync for the 4 core drives
@@ -1658,6 +1814,7 @@ final class NetdiskCookieSync {
     }
 
     static String siteScope(Cms.Config cfg, Cms.Site site) {
+        if (site != null && site.ownerConfig != null) cfg = site.ownerConfig;
         if (cfg == null
                 || site == null
                 || cfg.origin == null
@@ -1675,16 +1832,29 @@ final class NetdiskCookieSync {
                         .toString());
     }
 
-    static void restoreExplicitSiteSync(MainActivity activity, Cms.Config cfg, Cms.Site site)
-            throws java.io.IOException {
-        if (site.ext == null || activity.privateMode) return;
-        SharedPreferences prefs =
-                activity.getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE);
+    static boolean usesWexPreferences(Cms.Site site) {
+        String api = site.api == null ? "" : site.api.toLowerCase(Locale.ROOT);
+        return api.startsWith("csp_wex") || api.startsWith("csp_ainew");
+    }
+
+    private static void seedWexQuark(Context ctx, Map<String, String> accounts, boolean overwrite) {
+        String cookie = accounts.get("quark");
+        if (!isValidCredentialForDrive("quark", cookie)) return;
+        SharedPreferences prefs = ctx.getSharedPreferences(WEX_PREFS, Context.MODE_PRIVATE);
+        String current = prefs.getString("Wex_quark_cookie", "");
+        if (!cookie.equals(current) && (overwrite || current.isEmpty())) {
+            prefs.edit().putString("Wex_quark_cookie", cookie).apply();
+        }
+    }
+
+    static Map<String, String> authorizedSiteAccounts(Context ctx, String scope) {
+        SharedPreferences prefs = ctx.getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE);
         Set<String> allowed = prefs.getStringSet("shared_sites", Collections.<String>emptySet());
-        if (allowed == null || !allowed.contains(siteScope(cfg, site))) return;
+        if (scope.isEmpty() || allowed == null || !allowed.contains(scope))
+            return Collections.emptyMap();
         Set<String> accounts =
                 prefs.getStringSet("shared_accounts", Collections.<String>emptySet());
-        Map<String, String> values = readUnifiedVaultMap(activity);
+        Map<String, String> values = readUnifiedVaultMap(ctx);
         Iterator<Map.Entry<String, String>> entries = values.entrySet().iterator();
         while (entries.hasNext()) {
             Map.Entry<String, String> entry = entries.next();
@@ -1692,10 +1862,44 @@ final class NetdiskCookieSync {
                     || !accounts.contains(sha256(entry.getKey() + ":" + entry.getValue())))
                 entries.remove();
         }
-        if (values.isEmpty()) return;
-        if (extNeedsLocalFileProxy(site.ext)) SourceController.ensureProxy(activity, cfg);
-        site.ext =
-                rewriteSiteExtForRuntime(site.ext, site.name, site.api, values, ProxyAddress.port);
+        return values;
+    }
+
+    static String scopedAccountPayload(String resource, Map<String, String> values)
+            throws org.json.JSONException {
+        if (values.isEmpty()) return null;
+        if ("cloud-drive.json".equals(resource)) {
+            JSONObject obj = new JSONObject();
+            if (values.containsKey("quark")) obj.put("quarkCookie", values.get("quark"));
+            if (values.containsKey("uc")) obj.put("ucCookie", values.get("uc"));
+            if (values.containsKey("ali")) obj.put("token", values.get("ali"));
+            return obj.length() == 0 ? null : obj.toString();
+        }
+        return values.get(resource);
+    }
+
+    static Cms.Site siteForRuntime(MainActivity activity, Cms.Config cfg, Cms.Site site)
+            throws java.io.IOException {
+        if (activity.privateMode || (site.ext == null && !usesWexPreferences(site))) return site;
+        String scope = siteScope(cfg, site);
+        Map<String, String> values = authorizedSiteAccounts(activity, scope);
+        if (values.isEmpty()) return site;
+        if (usesWexPreferences(site)) seedWexQuark(activity, values, false);
+        if (extNeedsLocalFileProxy(site.ext)
+                || (isWoggGuard(site.api) && hasCloudDriveAccount(values))) {
+            SourceController.ensureProxy(activity, cfg);
+        }
+        Object runtimeExt =
+                rewriteSiteExtForRuntime(
+                        site.ext, site.name, site.api, values, ProxyAddress.port, scope);
+        if (site.api != null && site.api.toLowerCase(Locale.ROOT).contains("wogg")) {
+            AppLog.i("CloudPlayback", "adapter=" + (site.api.matches("csp_[A-Za-z0-9_]{1,72}") ? site.api : "other")
+                    + " quarkShared=" + values.containsKey("quark")
+                    + " extShape=" + (site.ext instanceof JSONObject ? "object" : site.ext == null ? "none" : "text")
+                    + " accountFile=" + String.valueOf(runtimeExt).replace("\\/", "/").contains(SCOPED_ACCOUNT_PATH)
+                    + " wexPrefs=" + usesWexPreferences(site));
+        }
+        return runtimeExt == site.ext ? site : site.withRuntimeExt(runtimeExt);
     }
 
     static void syncAllSourcesAsync(
@@ -1775,6 +1979,11 @@ final class NetdiskCookieSync {
         String dk = driveKey.trim().toLowerCase(Locale.ROOT);
         synchronized (SYNC_LOCK) {
             clearDriveFromVault(app, dk);
+            if ("quark".equals(dk))
+                app.getSharedPreferences(WEX_PREFS, Context.MODE_PRIVATE)
+                        .edit()
+                        .remove("Wex_quark_cookie")
+                        .apply();
             if (isCoreDrive(dk)) {
                 NetdiskStore.clearCredential(app, dk);
             }

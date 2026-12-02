@@ -883,7 +883,7 @@ final class MobileBottomSheet {
         private Runnable onDismissRequest;
         private int touchSlop;
         private boolean tracking;
-        private boolean startedInScrollBody;
+        private ScrollView touchedScrollBody;
         private float downRawX;
         private float downRawY;
         private float startTranslation;
@@ -930,10 +930,21 @@ final class MobileBottomSheet {
             super.onDetachedFromWindow();
         }
 
-        private boolean isTouchInsideScrollBody(MotionEvent ev) {
-            if (scrollBody == null || scrollBody.getVisibility() != View.VISIBLE) return false;
-            float y = ev.getY();
-            return y >= scrollBody.getTop() && y <= scrollBody.getBottom();
+        // Some panels supply their own scroll view below a fixed header.
+        private ScrollView scrollBodyAt(View view, float x, float y) {
+            if (!(view instanceof ViewGroup)) return null;
+            ViewGroup group = (ViewGroup) view;
+            for (int i = group.getChildCount() - 1; i >= 0; i--) {
+                View child = group.getChildAt(i);
+                if (child.getVisibility() != View.VISIBLE) continue;
+                float cx = x + group.getScrollX() - child.getX();
+                float cy = y + group.getScrollY() - child.getY();
+                if (cx >= 0 && cy >= 0 && cx < child.getWidth() && cy < child.getHeight()) {
+                    ScrollView nested = scrollBodyAt(child, cx, cy);
+                    if (nested != null) return nested;
+                }
+            }
+            return view instanceof ScrollView ? (ScrollView) view : null;
         }
 
         private boolean hasScrollableHorizontalChild(View v, float localX, float localY) {
@@ -972,7 +983,7 @@ final class MobileBottomSheet {
                 tracking = false;
                 downRawX = ev.getRawX();
                 downRawY = ev.getRawY();
-                startedInScrollBody = isTouchInsideScrollBody(ev);
+                touchedScrollBody = scrollBodyAt(this, ev.getX(), ev.getY());
                 startTranslation = sideMode ? getTranslationX() : getTranslationY();
                 recycleVelocity();
                 velocityTracker = VelocityTracker.obtain();
@@ -1000,13 +1011,8 @@ final class MobileBottomSheet {
                     }
                 } else {
                     if (Math.abs(dy) > touchSlop && Math.abs(dy) > Math.abs(dx) * 1.25f) {
-                        if (!startedInScrollBody) {
-                            tracking = true;
-                            downRawY = ev.getRawY();
-                            startTranslation = getTranslationY();
-                            return true;
-                        }
-                        if (dy > 0f && scrollBody != null && scrollBody.getScrollY() <= 0) {
+                        if (touchedScrollBody == null
+                                || (dy > 0f && !touchedScrollBody.canScrollVertically(-1))) {
                             tracking = true;
                             downRawY = ev.getRawY();
                             startTranslation = getTranslationY();

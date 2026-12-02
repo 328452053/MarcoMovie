@@ -71,6 +71,12 @@ public final class LocalProxy implements Closeable {
 
     private final ScriptResolver scripts;
     private final SourceResolver sources;
+
+    interface SiteAccounts {
+        Map<String, String> authorized(String scope);
+    }
+
+    private final SiteAccounts siteAccounts;
     volatile DanmakuConsumer danmakuConsumer = CspEngine::onPluginDanmaku;
     volatile boolean closed;
 
@@ -89,11 +95,30 @@ public final class LocalProxy implements Closeable {
             ScriptResolver scripts,
             SourceResolver sources)
             throws IOException {
+        this(
+                application,
+                source,
+                scripts,
+                sources,
+                scope ->
+                        application == null
+                                ? Collections.emptyMap()
+                                : NetdiskCookieSync.authorizedSiteAccounts(application, scope));
+    }
+
+    LocalProxy(
+            Application application,
+            Cms.Config source,
+            ScriptResolver scripts,
+            SourceResolver sources,
+            SiteAccounts siteAccounts)
+            throws IOException {
         ProxyAddress.ensureLoopbackDirectProxySelector();
         app = application;
         config = source;
         this.scripts = scripts;
         this.sources = sources;
+        this.siteAccounts = siteAccounts;
         server = bind();
         ProxyAddress.port = server.getLocalPort();
         ProxyAddress.token = token;
@@ -416,6 +441,33 @@ public final class LocalProxy implements Closeable {
             simple(out, 403, "Forbidden");
             return false;
         }
+        if (path.startsWith(NetdiskCookieSync.SCOPED_ACCOUNT_PATH)) {
+            String[] parts =
+                    path.substring(NetdiskCookieSync.SCOPED_ACCOUNT_PATH.length()).split("/", -1);
+            String payload = null;
+            if (parts.length == 2) {
+                try {
+                    Map<String, String> accounts = siteAccounts.authorized(parts[0]);
+                    if ("cloud-drive.json".equals(parts[1])) {
+                        AppLog.i("CloudPlayback", "plugin read Cloud-drive, quarkShared="
+                                + accounts.containsKey("quark"));
+                    }
+                    payload =
+                            NetdiskCookieSync.scopedAccountPayload(
+                                    parts[1], accounts);
+                } catch (org.json.JSONException ignored) {
+                }
+            }
+            if (payload == null) {
+                simple(out, 403, "Account unavailable");
+                return false;
+            }
+            return sendAccountFile(
+                    method,
+                    out,
+                    payload.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    parts[1].endsWith(".json"));
+        }
         List<File> roots = new ArrayList<>();
         if (app != null) {
             if (app.getFilesDir() != null) roots.add(new File(app.getFilesDir(), "TV"));
@@ -438,16 +490,19 @@ public final class LocalProxy implements Closeable {
             }
             if (off < data.length) data = Arrays.copyOf(data, off);
         }
-        String contentType =
-                target.getName().toLowerCase(Locale.ROOT).endsWith(".json")
-                        ? "application/json; charset=utf-8"
-                        : "text/plain; charset=utf-8";
+        return sendAccountFile(
+                method, out, data, target.getName().toLowerCase(Locale.ROOT).endsWith(".json"));
+    }
+
+    private boolean sendAccountFile(String method, OutputStream out, byte[] data, boolean json)
+            throws IOException {
+        String contentType = json ? "application/json; charset=utf-8" : "text/plain; charset=utf-8";
         out.write(
                 ("HTTP/1.1 200 OK\r\nContent-Type: "
                                 + contentType
                                 + "\r\nContent-Length: "
                                 + data.length
-                                + "\r\nConnection: close\r\n\r\n")
+                                + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
                         .getBytes("US-ASCII"));
         if (!"HEAD".equalsIgnoreCase(method)) {
             out.write(data);
@@ -766,7 +821,11 @@ public final class LocalProxy implements Closeable {
             resolveParams = cleanDanmuParams;
         }
         try {
-            response = isJs ? scripts.resolve(params) : sources.resolve(app, config, resolveParams);
+            if (FtyBaiduStream.ACTION.equals(queryParams.get("do"))) {
+                response = FtyBaiduStream.resolve(queryParams.get("stream"), headers);
+            } else {
+                response = isJs ? scripts.resolve(params) : sources.resolve(app, config, resolveParams);
+            }
         } catch (Throwable e) {
             AppLog.w("LocalProxy", "source proxy failed", e);
             simple(out, 502, "Source proxy failed");

@@ -584,6 +584,7 @@ public final class MainActivity extends Activity {
             new java.util.concurrent.atomic.AtomicLong();
     static final int MAX_HOME_SNAPSHOTS = 8;
     final Map<String, SourceEngine> engines = new java.util.LinkedHashMap<>(32, 0.75f, true);
+    SourceEngine engineAwaitingAccountRefresh;
     final SingleFlight<SourceEngine> engineInitializations = new SingleFlight<>();
     final Map<String, HomeScreen.Snapshot> homeData =
             Collections.synchronizedMap(

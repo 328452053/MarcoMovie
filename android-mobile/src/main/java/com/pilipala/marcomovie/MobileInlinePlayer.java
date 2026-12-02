@@ -87,6 +87,9 @@ final class MobileInlinePlayer {
     private final BrandLogoLoaderView loadingSpinner;
     private final TextView statusLabel;
     private final LinearLayout retryBtn;
+    private final TextView retryLbl;
+    private String ucSharePage = "";
+    private boolean renewedDriveStream;
     private final FrameLayout centerPlayBtn;
     private final FrameLayout playPauseBtn;
     private final MobileIcons.IconView playPauseIcon;
@@ -347,7 +350,7 @@ final class MobileInlinePlayer {
                 new LinearLayout.LayoutParams(activity.dp(13), activity.dp(13));
         ricLp.rightMargin = activity.dp(5);
         retryBtn.addView(retryIc, ricLp);
-        TextView retryLbl = activity.text("点击重试", 11.5f, palette.accentOnFill);
+        retryLbl = activity.text("点击重试", 11.5f, palette.accentOnFill);
         retryLbl.setTypeface(null, Typeface.BOLD);
         retryLbl.setIncludeFontPadding(false);
         retryBtn.addView(retryLbl, new LinearLayout.LayoutParams(-2, -2));
@@ -711,12 +714,38 @@ final class MobileInlinePlayer {
 
     private void retryInlineLoad() {
         if (closed) return;
+        if (!ucSharePage.isEmpty()) {
+            PlaybackController.openUcSharePage(a, ucSharePage);
+            return;
+        }
+        if (resolvedEpisode != null && !streamDrive().isEmpty()) {
+            if (site != null && video != null && activeLine != null && rawEpisode != null) {
+                startEpisode(site, video, activeLine, rawEpisode, tmdbId, isTv, seasonNum, epNum);
+                return;
+            }
+        }
         if (resolvedEpisode != null) {
             startResolvedStream();
         } else if (site != null && video != null && activeLine != null && rawEpisode != null) {
             showInlineStatus("正在重新解析播放地址…", true);
             a.resolvePlayer(site, video, activeLine, rawEpisode);
         }
+    }
+
+    private boolean isBaiduDriveStream(Cms.Episode ep) {
+        return ep != null && ep.url != null && activeLine != null && site != null
+                && "csp_WoGGGuard".equalsIgnoreCase(site.api)
+                && (FtyBaiduStream.matches(activeLine.name, ep.url)
+                    || ep.url.startsWith("http://127.0.0.1:") && ep.url.contains("do=" + FtyBaiduStream.ACTION + "&"));
+    }
+
+    private String streamDrive() {
+        return activeLine == null ? "" : NetdiskStore.detectDriveKeyFromLineName(activeLine.rawName());
+    }
+
+    void offerUcSharePage(String page) {
+        ucSharePage = page;
+        retryLbl.setText("查看 UC 官方分享");
     }
 
     private void syncPlayPauseVisual(boolean playing) {
@@ -728,6 +757,8 @@ final class MobileInlinePlayer {
     }
 
     private void showInlineStatus(String message, boolean spinning) {
+        ucSharePage = "";
+        retryLbl.setText("点击重试");
         if (statusLabel != null) {
             statusLabel.setText(message);
         }
@@ -905,6 +936,7 @@ final class MobileInlinePlayer {
         this.activeLine = line;
         this.rawEpisode = ep;
         this.resolvedEpisode = null;
+        renewedDriveStream = false;
         this.tmdbId = tmdbId;
         this.isTv = isTv;
         this.seasonNum = Math.max(1, seasonNum);
@@ -1118,10 +1150,32 @@ final class MobileInlinePlayer {
                                                                 + " extra="
                                                                 + extra
                                                                 + " engine="
-                                                                + actualPlan.engineLabel
-                                                                + " url="
-                                                                + effective,
+                                                                + actualPlan.engineLabel,
                                                         null);
+                                                if (isBaiduDriveStream(ep) && what >= 2000 && what < 3000) {
+                                                    releaseInternalPlayer();
+                                                    showInlineStatus("百度线路未返回可播放的数据，点击重试或切换线路", false);
+                                                    return true;
+                                                }
+                                                if (!streamDrive().isEmpty() && what >= 2000 && what < 3000) {
+                                                    int position = captureResumePosition();
+                                                    if (position > 0) a.resumeAt = position;
+                                                    releaseInternalPlayer();
+                                                    if (!renewedDriveStream) {
+                                                        renewedDriveStream = true;
+                                                        showInlineStatus("网盘读取中断，正在重新获取本集播放地址…", true);
+                                                        a.resolvePlayer(site, video, activeLine, rawEpisode);
+                                                    } else if (actualPlan.engine == PlaybackController.ENGINE_MEDIA3
+                                                            && a.mobilePrefs().getBoolean(Prefs.AUTO_SWITCH_KERNEL, true)) {
+                                                        try { ep.media.put("_systemFallback", true); }
+                                                        catch (org.json.JSONException ignored) { }
+                                                        a.toast("网盘连接中断，正在用系统播放器重连");
+                                                        startResolvedStream();
+                                                    } else {
+                                                        showInlineStatus("网盘读取中断，点击重试或切换线路", false);
+                                                    }
+                                                    return true;
+                                                }
                                                 boolean autoSwitch =
                                                         a.mobilePrefs()
                                                                 .getBoolean(
@@ -1214,6 +1268,14 @@ final class MobileInlinePlayer {
                                                 return true;
                                             });
                                     mp.prepareAsync();
+                                    if (!streamDrive().isEmpty()) {
+                                        boolean baiduReader = isBaiduDriveStream(ep);
+                                        a.ui.postDelayed(() -> {
+                                            if (closed || prepared || serial != loadSerial || player != mp) return;
+                                            releaseInternalPlayer();
+                                            showInlineStatus("网盘线路加载超时，点击重试或切换线路", false);
+                                        }, baiduReader ? 30_000L : 90_000L);
+                                    }
                                     return mp;
                                 },
                                 e -> showInlineStatus("播放失败：" + a.message(e), false));

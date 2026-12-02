@@ -10,11 +10,7 @@ import android.graphics.Paint;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.text.SpannableStringBuilder;
-import android.text.Spanned;
 import android.text.TextUtils;
-import android.text.style.ForegroundColorSpan;
-import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
@@ -418,16 +414,8 @@ final class MobileHomePage {
             box.addView(banner, banLp);
         }
 
-        ImageView emblem = new ImageView(a);
-        emblem.setTag("home-brand");
-        emblem.setImageResource(R.drawable.logo_mark);
-        emblem.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        box.addView(emblem, new LinearLayout.LayoutParams(a.dp(60), a.dp(60)));
-        a.gap(box, 10);
-
-        TextView welcomeWordmark = buildWordmarkTextView(a, 20f, p.isDark, false);
-        welcomeWordmark.setGravity(Gravity.CENTER);
-        box.addView(welcomeWordmark);
+        ImageView welcomeBrand = buildBrandWordmark(a, p.isDark, null);
+        box.addView(welcomeBrand, new LinearLayout.LayoutParams(a.dp(160), a.dp(40)));
         a.gap(box, 14);
 
         TextView badge = a.text("纯净私享影院 · 随时开播", 12f, p.accent);
@@ -655,73 +643,28 @@ final class MobileHomePage {
         return Math.max(0, Math.min(pageCount - 1, target));
     }
 
-    /** Builds the iOS-style two-tone {@code Marco Movie} wordmark {@link TextView}. */
-    private static TextView buildWordmarkTextView(
-            MainActivity a, float sizeSp, boolean useLightInk, boolean withShadow) {
-        TextView tv = new TextView(a);
-        tv.setTextSize(sizeSp);
-        tv.setIncludeFontPadding(false);
-        tv.setSingleLine(true);
-        tv.setEllipsize(TextUtils.TruncateAt.END);
-        applyWordmarkInk(a, tv, useLightInk, withShadow);
-        return tv;
+    private static int brandArtwork(boolean darkBackground) {
+        return darkBackground
+                ? R.drawable.brand_horizontal_for_dark
+                : R.drawable.brand_horizontal_for_light;
     }
 
-    private static void applyWordmarkInk(
-            MainActivity a, TextView tv, boolean useLightInk, boolean withShadow) {
-        if (tv == null) return;
-        SpannableStringBuilder ssb = new SpannableStringBuilder("Marco Movie");
-        int primary = useLightInk ? 0xFFF8FAFC : 0xFF111114;
-        int secondary = useLightInk ? 0xFFD8E0EE : 0xFF63636C;
-        ssb.setSpan(new StyleSpan(Typeface.BOLD), 0, 5, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        ssb.setSpan(new ForegroundColorSpan(primary), 0, 5, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        ssb.setSpan(new ForegroundColorSpan(secondary), 5, 11, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        tv.setText(ssb);
-        if (withShadow) {
-            tv.setShadowLayer(a.dp(4.5f), 0f, a.dp(1.2f), 0x8C000000);
-        } else {
-            tv.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT);
-        }
-    }
-
-    /**
-     * Builds the authentic iOS-style {@code Marco Movie} brand lockup: direct metallic film-ribbon
-     * {@code R.drawable.logo_mark} + signature two-tone {@code Marco Movie} wordmark (zero square
-     * box wrapper).
-     */
-    private static LinearLayout buildBrandWordmark(
-            MainActivity a,
-            boolean useLightInk,
-            boolean withShadow,
-            TextView[] wordmarkOut,
-            Runnable onTap) {
-        LinearLayout row = a.row();
-        row.setTag("home-brand");
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(a.dp(36));
-
-        ImageView mark = new ImageView(a);
-        mark.setImageResource(R.drawable.logo_mark);
-        mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(a.dp(30), a.dp(30));
-        ml.rightMargin = a.dp(6);
-        row.addView(mark, ml);
-
-        TextView wordmark = buildWordmarkTextView(a, 17f, useLightInk, withShadow);
-        if (wordmarkOut != null && wordmarkOut.length > 0) {
-            wordmarkOut[0] = wordmark;
-        }
-        row.addView(wordmark, new LinearLayout.LayoutParams(-2, -2));
-
+    private static ImageView buildBrandWordmark(
+            MainActivity a, boolean darkBackground, Runnable onTap) {
+        ImageView brand = new ImageView(a);
+        brand.setTag("home-brand");
+        brand.setContentDescription("Marco Movie");
+        brand.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        brand.setImageResource(brandArtwork(darkBackground));
         if (onTap != null) {
-            MobileMotion.bindPress(row, 0.94f);
-            row.setOnClickListener(
+            MobileMotion.bindPress(brand, 0.94f);
+            brand.setOnClickListener(
                     v -> {
-                        MobileMotion.popBounce(row);
+                        MobileMotion.popBounce(brand);
                         onTap.run();
                     });
         }
-        return row;
+        return brand;
     }
 
     private static void renderSourceHome(
@@ -855,13 +798,10 @@ final class MobileHomePage {
         LinearLayout topRow = a.row();
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        final TextView[] brandWordmarkRef = {null};
-        LinearLayout brandLockup =
+        ImageView brandLockup =
                 buildBrandWordmark(
                         a,
                         p.isDark,
-                        false,
-                        brandWordmarkRef,
                         () -> {
                             if (sv.getScrollY() > a.dp(16)) {
                                 sv.smoothScrollTo(0, 0);
@@ -869,7 +809,7 @@ final class MobileHomePage {
                                 shell.showQuickSourceAndModeSheet();
                             }
                         });
-        LinearLayout.LayoutParams brandLp = new LinearLayout.LayoutParams(-2, -2);
+        LinearLayout.LayoutParams brandLp = new LinearLayout.LayoutParams(a.dp(124), a.dp(36));
         brandLp.rightMargin = a.dp(8);
         topRow.addView(brandLockup, brandLp);
 
@@ -1000,9 +940,9 @@ final class MobileHomePage {
                     }
                     lastOverHeroState[0] = overHero;
                     floatingTopBar.setBackground(null);
+                    brandLockup.setImageResource(brandArtwork(overHero || p.isDark));
                     if (overHero) {
                         a.applyMobileSystemBars(false, true);
-                        applyWordmarkInk(a, brandWordmarkRef[0], true, true);
                         GradientDrawable glassPill = a.bg(0x450E121C, 999);
                         glassPill.setStroke(MobileTheme.hairlinePx(a), 0x33FFFFFF);
                         srcPill.setBackground(glassPill);
@@ -1020,7 +960,6 @@ final class MobileHomePage {
                     } else {
                         a.applyMobileSystemBars(false, false);
                         if (!hasHero) {
-                            applyWordmarkInk(a, brandWordmarkRef[0], p.isDark, false);
                             GradientDrawable subBg = a.bg(p.bgSubtle, 999);
                             subBg.setStroke(
                                     MobileTheme.hairlinePx(a), p.isDark ? 0x1EFFFFFF : 0x12000000);
@@ -2852,13 +2791,10 @@ final class MobileHomePage {
         LinearLayout topRow = a.row();
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        final TextView[] brandWordmarkRef = {null};
-        LinearLayout brandLockup =
+        ImageView brandLockup =
                 buildBrandWordmark(
                         a,
                         showHero || p.isDark,
-                        showHero,
-                        brandWordmarkRef,
                         () -> {
                             if (sv.getScrollY() > a.dp(16)) {
                                 sv.smoothScrollTo(0, 0);
@@ -2866,7 +2802,7 @@ final class MobileHomePage {
                                 UiWidgets.showMobileImportDialog(a);
                             }
                         });
-        LinearLayout.LayoutParams tbLp = new LinearLayout.LayoutParams(-2, -2);
+        LinearLayout.LayoutParams tbLp = new LinearLayout.LayoutParams(a.dp(124), a.dp(36));
         tbLp.rightMargin = a.dp(8);
         topRow.addView(brandLockup, tbLp);
         topRow.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
@@ -2928,6 +2864,7 @@ final class MobileHomePage {
                     boolean overHero = scrollY < Math.round(heroHeightPx * 0.44f);
                     if (lastOverHeroState[0] != null && lastOverHeroState[0] == overHero) return;
                     lastOverHeroState[0] = overHero;
+                    brandLockup.setImageResource(brandArtwork(overHero || p.isDark));
                     a.applyMobileSystemBars(false, overHero);
                 };
         syncPolarity.run();

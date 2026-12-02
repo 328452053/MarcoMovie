@@ -43,10 +43,13 @@ final class NetdiskAuthService {
     static final String STATE_EXPIRED = "expired";
     static final String STATE_ERROR = "error";
 
-    private static final String DESKTOP_UA =
+    static final String DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
     static final class Endpoints {
+        String biliBase = "https://passport.bilibili.com";
+        String pan115Base = "https://qrcodeapi.115.com";
+        String pan123Base = "https://login.123pan.com";
         String quarkUopBase = "https://uop.quark.cn";
         String quarkSuBase = "https://su.quark.cn";
         String quarkPanBase = "https://pan.quark.cn";
@@ -72,6 +75,7 @@ final class NetdiskAuthService {
         final long createdAtMs;
         final Map<String, String> cookies = new ConcurrentHashMap<>();
         final AtomicReference<String> cachedTicket = new AtomicReference<>("");
+        final AtomicBoolean polling = new AtomicBoolean(false);
         final AtomicBoolean exchangingTicket = new AtomicBoolean(false);
         final AtomicReference<HttpURLConnection> activeLongPoll = new AtomicReference<>();
 
@@ -89,12 +93,18 @@ final class NetdiskAuthService {
         final String credential;
         final String ownerId;
         final String message;
+        final String quarkServiceTicket;
 
         PollResult(String state, String credential, String ownerId, String message) {
+            this(state, credential, ownerId, message, "");
+        }
+
+        PollResult(String state, String credential, String ownerId, String message, String quarkServiceTicket) {
             this.state = state;
             this.credential = credential == null ? "" : credential;
             this.ownerId = ownerId == null ? "" : ownerId;
             this.message = message == null ? "" : message;
+            this.quarkServiceTicket = quarkServiceTicket;
         }
 
         boolean isConfirmed() {
@@ -115,6 +125,7 @@ final class NetdiskAuthService {
 
     /** Returns native app deep-link candidates to open on the same Android device. */
     static List<String> buildSameDeviceDeepLinks(String driveKey, String qrUrl) {
+        if (ExtendedQrLogin.supports(driveKey)) return ExtendedQrLogin.appLinks(driveKey, qrUrl);
         String key = NetdiskStore.normalizeDriveKey(driveKey);
         List<String> links = new ArrayList<>();
         String encoded = "";
@@ -162,6 +173,8 @@ final class NetdiskAuthService {
     }
 
     QrSession startQrSession(String rawDriveKey) throws IOException {
+        if (ExtendedQrLogin.supports(rawDriveKey))
+            return ExtendedQrLogin.start(endpoints, rawDriveKey);
         String key = NetdiskStore.normalizeDriveKey(rawDriveKey);
         if (NetdiskStore.DRIVE_QUARK.equals(key)) return startQuarkQr();
         if (NetdiskStore.DRIVE_UC.equals(key)) return startUcQr();
@@ -173,6 +186,8 @@ final class NetdiskAuthService {
     PollResult pollQrSession(QrSession session) {
         if (session == null) return new PollResult(STATE_ERROR, "", "", "扫码会话为空");
         try {
+            if (ExtendedQrLogin.supports(session.driveKey))
+                return ExtendedQrLogin.poll(endpoints, session);
             if (NetdiskStore.DRIVE_QUARK.equals(session.driveKey)) return pollQuark(session);
             if (NetdiskStore.DRIVE_UC.equals(session.driveKey)) return pollUc(session);
             if (NetdiskStore.DRIVE_BAIDU.equals(session.driveKey)) return pollBaidu(session);
@@ -268,6 +283,8 @@ final class NetdiskAuthService {
             if (!NetdiskStore.isCredentialUsable(NetdiskStore.DRIVE_QUARK, cookieHeader)) {
                 throw new IOException("夸克登录未返回有效 Cookie");
             }
+            String mobileTicket = fetchQuarkMobileTicket(st, session.cookies, headers);
+            cookieHeader = formatCookieMap(session.cookies);
             // Validate session & absorb __puus / identity via member endpoint
             String memberUrl =
                     endpoints.quarkDriveBase
@@ -294,10 +311,32 @@ final class NetdiskAuthService {
             if (ownerId.isEmpty()) {
                 ownerId = NetdiskStore.deriveCookieAccountId(NetdiskStore.DRIVE_QUARK, finalCookie);
             }
-            return new PollResult(STATE_CONFIRMED, finalCookie, ownerId, "夸克网盘登录成功");
+            return new PollResult(STATE_CONFIRMED, finalCookie, ownerId, "夸克网盘登录成功", mobileTicket);
         } finally {
             session.exchangingTicket.set(false);
         }
+    }
+
+    private String fetchQuarkMobileTicket(String scanTicket, Map<String, String> cookies, Map<String, String> headers) {
+        Map<String, String> requestHeaders = new LinkedHashMap<>(headers);
+        for (String client : new String[] {"h5", "pc"}) {
+            try {
+                requestHeaders.put("Cookie", formatCookieMap(cookies));
+                HttpResult response = httpGet(
+                        endpoints.quarkPanBase + "/account/mobileinfo?pr=ucpro&fr=" + client
+                                + "&st=" + urlEncode(scanTicket), requestHeaders, 6500, cookies);
+                if (response.code != 200) continue;
+                JSONObject json = parseJson(response.body);
+                JSONObject data = json.optJSONObject("data");
+                if (json.optBoolean("success", false) && data != null) {
+                    String ticket = data.optString("serviceTicket", "").trim();
+                    if (NetdiskStore.validQuarkServiceTicket(ticket)) return ticket;
+                }
+            } catch (IOException ignored) {
+                // The web session is independently valid even if the mobile endpoint fails.
+            }
+        }
+        return "";
     }
 
     // ---- UC ----
@@ -672,7 +711,7 @@ final class NetdiskAuthService {
 
     // ---- HTTP & JSON helpers ----
 
-    private static final class HttpResult {
+    static final class HttpResult {
         final int code;
         final String body;
 
@@ -682,7 +721,7 @@ final class NetdiskAuthService {
         }
     }
 
-    private static HttpResult httpGet(
+    static HttpResult httpGet(
             String urlStr,
             Map<String, String> headers,
             int timeoutMs,
@@ -721,7 +760,7 @@ final class NetdiskAuthService {
         }
     }
 
-    private static HttpResult httpPostForm(
+    static HttpResult httpPostForm(
             String urlStr, Map<String, String> headers, String formBody, int timeoutMs)
             throws IOException {
         HttpURLConnection conn = ProxyAddress.openHttpConnection(new URL(urlStr));
@@ -803,7 +842,7 @@ final class NetdiskAuthService {
         }
     }
 
-    private static JSONObject parseJson(String body) throws IOException {
+    static JSONObject parseJson(String body) throws IOException {
         try {
             return new JSONObject(body == null ? "" : body.trim());
         } catch (Exception e) {
@@ -832,7 +871,7 @@ final class NetdiskAuthService {
         throw new IOException("无法解析 JSONP 响应");
     }
 
-    private static String urlEncode(String s) {
+    static String urlEncode(String s) {
         try {
             return URLEncoder.encode(s == null ? "" : s, "UTF-8");
         } catch (Exception e) {

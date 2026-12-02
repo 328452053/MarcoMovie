@@ -30,6 +30,7 @@ import org.json.JSONObject;
  * <p>Never mutates {@link Prefs#KEYS} so cross-device backup schema invariants stay intact.
  */
 final class NetdiskStore {
+    private static final String KEY_QUARK_TICKET = "quark_mobile_ticket_enc";
     static final String DRIVE_QUARK = "quark";
     static final String DRIVE_UC = "uc";
     static final String DRIVE_BAIDU = "baidu";
@@ -453,6 +454,17 @@ final class NetdiskStore {
 
     static boolean setCredential(
             KeyValueStore store, String driveKey, String rawValue, String explicitOwnerId) {
+        return setCredential(store, driveKey, rawValue, explicitOwnerId, "");
+    }
+
+    static boolean setQrCredential(Context context, String driveKey, NetdiskAuthService.PollResult result) {
+        return setCredential(storeFor(context), driveKey, result.credential, result.ownerId,
+                result.quarkServiceTicket);
+    }
+
+    private static synchronized boolean setCredential(
+            KeyValueStore store, String driveKey, String rawValue, String explicitOwnerId,
+            String quarkTicket) {
         String key = normalizeDriveKey(driveKey);
         if (store == null || key.isEmpty()) return false;
         if (rawValue == null || rawValue.trim().isEmpty()) {
@@ -499,15 +511,47 @@ final class NetdiskStore {
         }
         store.putString(KEY_ACCOUNT_ID_PREFIX + key, effectiveAccountId);
         store.putString(KEY_VERIFIED_AT_PREFIX + key, String.valueOf(System.currentTimeMillis()));
+        if (DRIVE_QUARK.equals(key)) {
+            if (validQuarkServiceTicket(quarkTicket)) {
+                String protectedTicket = encryptBestEffort(sha256Hex(normalized) + "\n" + quarkTicket);
+                if (protectedTicket.isEmpty()) store.remove(KEY_QUARK_TICKET);
+                else store.putString(KEY_QUARK_TICKET, protectedTicket);
+            } else if (!normalized.equals(prevCred)) {
+                store.remove(KEY_QUARK_TICKET);
+            }
+            if (!normalized.equals(prevCred) || validQuarkServiceTicket(quarkTicket)) {
+                FtyQuarkSession.clearRestoredAccounts();
+            }
+        }
         notifyChanged();
         return true;
     }
 
-    static void clearCredential(Context context, String driveKey) {
-        clearCredential(storeFor(context), driveKey);
+    static boolean validQuarkServiceTicket(String ticket) {
+        return ticket != null && ticket.length() >= 8 && ticket.length() <= 4096
+                && ticket.matches("[A-Za-z0-9._~+/=%-]+");
     }
 
-    static void clearCredential(KeyValueStore store, String driveKey) {
+    static String quarkServiceTicket(Context context, String authorizedCookie) {
+        KeyValueStore store = storeFor(context);
+        String saved = decryptBestEffort(store.getString(KEY_QUARK_TICKET, ""));
+        return boundQuarkServiceTicket(saved, authorizedCookie, getCredential(store, DRIVE_QUARK));
+    }
+
+    static String boundQuarkServiceTicket(String saved, String authorizedCookie, String currentCookie) {
+        if (saved.isEmpty() || authorizedCookie.isEmpty() || !authorizedCookie.equals(currentCookie)) return "";
+        String binding = sha256Hex(authorizedCookie) + "\n";
+        if (!saved.startsWith(binding)) return "";
+        String ticket = saved.substring(binding.length());
+        return validQuarkServiceTicket(ticket) ? ticket : "";
+    }
+
+    static void clearCredential(Context context, String driveKey) {
+        clearCredential(storeFor(context), driveKey);
+        if (DRIVE_BAIDU.equalsIgnoreCase(driveKey)) FtyBaiduSession.clear(context);
+    }
+
+    static synchronized void clearCredential(KeyValueStore store, String driveKey) {
         String key = normalizeDriveKey(driveKey);
         if (store == null || key.isEmpty()) return;
         store.remove(KEY_CRED_ENC_PREFIX + key);
@@ -516,6 +560,10 @@ final class NetdiskStore {
         store.remove(KEY_OWNER_ID_PREFIX + key);
         store.remove(KEY_VERIFIED_COOKIES_PREFIX + key);
         store.remove(KEY_VERIFIED_AT_PREFIX + key);
+        if (DRIVE_QUARK.equals(key)) {
+            store.remove(KEY_QUARK_TICKET);
+            FtyQuarkSession.clearRestoredAccounts();
+        }
         notifyChanged();
     }
 
@@ -729,6 +777,7 @@ final class NetdiskStore {
                 || WatchHistory.hostEqualsOrSubdomain(host, "123865.com")
                 || WatchHistory.hostEqualsOrSubdomain(host, "123912.com")
                 || WatchHistory.hostEqualsOrSubdomain(host, "pan.xunlei.com")
+                || WatchHistory.hostEqualsOrSubdomain(host, "guangyapan.com")
                 || WatchHistory.hostEqualsOrSubdomain(host, "mypikpak.com");
     }
 
@@ -746,6 +795,7 @@ final class NetdiskStore {
                 || WatchHistory.hostEqualsOrSubdomain(host, "123865.com")
                 || WatchHistory.hostEqualsOrSubdomain(host, "123912.com")
                 || WatchHistory.hostEqualsOrSubdomain(host, "pan.xunlei.com")
+                || WatchHistory.hostEqualsOrSubdomain(host, "guangyapan.com")
                 || WatchHistory.hostEqualsOrSubdomain(host, "mypikpak.com");
     }
 
@@ -919,7 +969,9 @@ final class NetdiskStore {
                 || combined.contains("pan123")
                 || combined.contains("迅雷")
                 || combined.contains("thunder")
-                || combined.contains("pikpak");
+                || combined.contains("pikpak")
+                || combined.contains("guangya")
+                || combined.contains("光鸭");
     }
 
     /**
