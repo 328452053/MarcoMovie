@@ -5134,14 +5134,19 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     const dockItems = _iosDockFallbackItems;
     final nativeDockItems = _buildIosNativeDockItems();
     final safeTabIndex = _tabIndex.clamp(0, dockItems.length - 1);
+    final bookPanes = OhosRuntime.isOhos && safeTabIndex == 2
+        ? OhosLibraryPanes.bookPanesFor(MediaQuery.of(context))
+        : null;
+    final wideLibrary = useSidebar || bookPanes != null;
     final selection = _ohosLibrarySelection;
     final detailVisible = safeTabIndex == 2 && OhosRuntime.isOhos && selection != null &&
         selection.$1.isEffectivelyPrivate == _privateSessionUnlocked;
-    final Widget activePage = switch (safeTabIndex) {
+    Widget buildPage(BuildContext context) => switch (safeTabIndex) {
       1 => _buildLiveTab(context, useSidebar: useSidebar),
       2 when OhosRuntime.isOhos => OhosLibraryPanes(
-          wide: useSidebar,
-          browser: (pane) => _buildFavoritesHistoryTab(pane, useSidebar: useSidebar),
+          wide: wideLibrary,
+          bookPanes: bookPanes,
+          browser: (pane) => _buildFavoritesHistoryTab(pane, useSidebar: wideLibrary),
           detail: detailVisible ? DetailScreen(
             key: ValueKey((selection.$1.historySourceId, selection.$2.id)),
             site: selection.$1, initialVideo: selection.$2,
@@ -5154,6 +5159,9 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       3 => _buildSettingsTab(context, useSidebar: useSidebar),
       _ => _buildHomeTab(context, useSidebar: useSidebar),
     };
+    // Read the floating bar's content inset from inside the Scaffold.
+    final activePage = OhosRuntime.isOhos ? Builder(builder: buildPage) : buildPage(context);
+    final hideDockForKeyboard = OhosRuntime.isOhos && MediaQuery.viewInsetsOf(context).bottom > 0;
     final ambientPoster = safeTabIndex == 0 && _homeVideos.isNotEmpty
         ? _homeVideos.first.poster
         : '';
@@ -5226,7 +5234,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         child: Scaffold(
       backgroundColor: ApplePalette.of(context).background,
       extendBody: true,
-      bottomNavigationBar: (_useRootNativeTabChrome || (detailVisible && !useSidebar) ||
+      bottomNavigationBar: (_useRootNativeTabChrome || hideDockForKeyboard || (detailVisible && !wideLibrary) ||
               (useSidebar && !OhosRuntime.isOhos))
           ? null
           : dock,
@@ -5369,6 +5377,9 @@ class _AdaptiveShellState extends State<AdaptiveShell>
               !CspBridge.isMyDriveSite(_activeSite!) &&
               heroCandidates.isNotEmpty;
           final compactHeader = constraints.maxWidth < 600;
+          final separateHomeFilters = compactHeader && showOhosHero &&
+              !_privateSessionUnlocked && widget.storage.showContinueWatching &&
+              history.any((entry) => entry.resumePosition > 0);
           final depotLabel = compactHeader
               ? ''
               : (widget.storage.activeDepotName.isEmpty
@@ -6140,17 +6151,31 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                 child: _buildMyDriveNetdiskBanner(_activeSite!),
                               ),
                             ],
-                            _buildHomeCategoryFilterSection(
-                              context,
-                              horizontalPad: horizontalPad,
-                              activeFilterCount: activeFilterCount,
-                              topSpacing: 18,
-                            ),
+                            if (!separateHomeFilters)
+                              _buildHomeCategoryFilterSection(
+                                context,
+                                horizontalPad: horizontalPad,
+                                activeFilterCount: activeFilterCount,
+                                topSpacing: 18,
+                              ),
                           ],
                         ],
                       ),
                     ),
                   ),
+                  if (separateHomeFilters)
+                    // Let the next section scroll in as a complete row. At
+                    // rest its buttons would otherwise peek around the Dock.
+                    SliverLayoutBuilder(builder: (context, sliver) {
+                      return SliverToBoxAdapter(
+                        child: _buildHomeCategoryFilterSection(
+                          context,
+                          horizontalPad: horizontalPad,
+                          activeFilterCount: activeFilterCount,
+                          topSpacing: math.max(6, maxH - sliver.precedingScrollExtent),
+                        ),
+                      );
+                    }),
                   if (_activeSite != null) ...[
                     if (showCuratedDiscovery) ...[
                       SliverToBoxAdapter(
@@ -6194,7 +6219,9 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                     ],
                     ...buildSourceCatalogSlivers(),
                     SliverToBoxAdapter(
-                      child: SizedBox(height: useSidebar && !OhosRuntime.isOhos ? 12 : 96),
+                      child: SizedBox(height: OhosRuntime.isOhos
+                          ? MediaQuery.paddingOf(context).bottom + 16
+                          : useSidebar ? 12 : 96),
                     ),
                   ] else if (!_privateSessionUnlocked &&
                       widget.storage.showCuratedDiscovery) ...[

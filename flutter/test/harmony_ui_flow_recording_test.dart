@@ -474,7 +474,29 @@ Future<void> _artworkFlow(
   });
   expect(heroId(), _filmId);
   await rec.snapshot('full-home');
-  if (scenario == 'artwork') return;
+  if (scenario == 'artwork') {
+    if (Platform.environment['MARCO_FLOW_CHECK_FILTER'] == '1') {
+      final filter = find.byKey(const ValueKey('home-filter-button'));
+      final window = MediaQuery.sizeOf(t.element(primary));
+      final resting = t.getRect(filter);
+      expect(resting.top, greaterThanOrEqualTo(window.height));
+      expect(filter.hitTestable(), findsNothing);
+      await t.dragFrom(Offset(window.width / 2, window.height * .75),
+          Offset(0, -window.height * .42));
+      await rec.frames(12);
+      final revealed = t.getRect(filter.hitTestable());
+      expect(find.text('多维片库筛选'), findsNothing);
+      await t.tap(filter.hitTestable());
+      await rec.frames(8);
+      expect(find.text('多维片库筛选'), findsOneWidget);
+      rec.note('phone filter opened after scrolling', {
+        'initialFilterBounds': resting.toString(),
+        'visibleFilterBounds': revealed.toString(),
+        'windowHeight': window.height,
+      });
+    }
+    return;
+  }
   Future<void> key(LogicalKeyboardKey key, {int frames = 2}) async {
     await t.sendKeyEvent(key);
     await rec.frames(frames);
@@ -558,6 +580,63 @@ Future<void> _artworkFlow(
   rec.note('remote returned home',
       {'focusVideo': focusedId(), 'heroVideo': heroId()});
   await rec.frames(8);
+}
+
+/// Change the host view metrics on one live app. Flutter receives the hinge as
+/// a display feature, as it would from a device engine supporting this signal.
+Future<void> _foldDockFlow(WidgetTester t, _Recorder rec) async {
+  final tab = find.byKey(const ValueKey('ohos-nav-2'));
+  await t.tap(tab);
+  await rec.frames(8);
+  expect(await _press(t, rec, 'select history', [find.text('观看历史')]), isTrue);
+
+  Future<void> capturePosture(String label, Size window, [Rect? hinge]) async {
+    t.view.physicalSize = window;
+    t.view.displayFeatures = [
+      if (hinge != null)
+        ui.DisplayFeature(
+          bounds: hinge,
+          type: ui.DisplayFeatureType.hinge,
+          state: ui.DisplayFeatureState.postureFlat,
+        ),
+    ];
+    await rec.frames(15);
+    final dock = find.byKey(const ValueKey('ohos-floating-dock'));
+    expect(dock, findsOneWidget);
+    expect(t.getSemantics(tab).flagsCollection.isSelected, ui.Tristate.isTrue);
+    expect(find.text('Tears of Steel'), findsWidgets);
+    final rect = t.getRect(dock);
+    final items = [
+      for (int i = 0; i < 4; i++)
+        t.getRect(find.byKey(ValueKey('ohos-nav-$i')).hitTestable()),
+    ];
+    final media = MediaQuery.of(t.element(tab));
+    if (hinge != null) {
+      expect(media.displayFeatures.any((feature) => feature.bounds == hinge),
+          isTrue,
+          reason: 'the hinge must reach the running application');
+      for (final item in items) {
+        expect(item.overlaps(hinge), isFalse,
+            reason: 'an actionable destination overlaps the hinge');
+      }
+    }
+    rec.note('retained library history', {
+      'posture': label,
+      'window': [window.width, window.height],
+      'simulatedHinge': hinge?.toString(),
+      'safeBottom': media.viewPadding.bottom,
+      'selectedTab': '片库',
+      'bookmarkFilm': 'Tears of Steel',
+      'dockBounds': rect.toString(),
+      'destinations': [for (final item in items) item.toString()],
+    });
+    await rec.snapshot(label);
+  }
+
+  await capturePosture('folded', const Size(390, 844));
+  await capturePosture('unfolded-hinge', const Size(960, 760),
+      const Rect.fromLTWH(472, 0, 16, 760));
+  await capturePosture('split-window', const Size(560, 760));
 }
 
 Future<void> _libraryFlow(WidgetTester t, _Recorder rec, _Channel channel,
@@ -812,7 +891,7 @@ void main() {
       int.tryParse(Platform.environment['MARCO_FLOW_API'] ?? '26') ?? 26;
   final theme = Platform.environment['MARCO_FLOW_THEME'] ?? 'dark';
   final scenario = Platform.environment['MARCO_FLOW_SCENE'] ?? 'resume';
-  final apple = scenario == 'artwork' || scenario == 'remote';
+  final apple = {'artwork', 'remote', 'fold-dock'}.contains(scenario);
   testWidgets('record episode 5 through the production HarmonyOS routes',
       (t) async {
     final size = device == 'tv'
@@ -827,6 +906,13 @@ void main() {
     t.view.physicalSize = size * pixelRatio;
     addTearDown(t.view.resetDevicePixelRatio);
     addTearDown(t.view.resetPhysicalSize);
+    if (scenario == 'fold-dock') {
+      t.view.padding = const FakeViewPadding(top: 28, bottom: 24);
+      t.view.viewPadding = t.view.padding;
+      addTearDown(t.view.resetPadding);
+      addTearDown(t.view.resetViewPadding);
+      addTearDown(t.view.resetDisplayFeatures);
+    }
     OhosRuntime.debugIsOhosOverride = true;
     OhosRuntime.debugDeviceTypeOverride = device;
     addTearDown(OhosRuntime.resetForTesting);
@@ -867,7 +953,7 @@ void main() {
         scenario == 'resume' || scenario == 'artwork'
             ? device
             : '$device-$scenario-$theme-api$api');
-    await rec.start(size);
+    await rec.start(scenario == 'fold-dock' ? const Size(960, 844) : size);
     final channel = _Channel(rec)..bind();
     final storage = await initTestStorage(initialPrefs: {
       StorageService.keyShowCuratedDiscovery: false,
@@ -954,6 +1040,9 @@ void main() {
         case 'artwork':
         case 'remote':
           await _artworkFlow(t, rec, scenario, hero);
+          break;
+        case 'fold-dock':
+          await _foldDockFlow(t, rec);
           break;
         case 'library-resize':
           await _libraryFlow(t, rec, channel, size, storage);

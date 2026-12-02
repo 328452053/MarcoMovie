@@ -168,7 +168,9 @@ jobs:
           flutter test --no-pub test/harmony_gateway_source_test.dart test/harmony_playback_identity_test.dart \
             test/ohos_brand_gateway_ui_test.dart test/ohos_hero_artwork_test.dart test/harmonyos_screenshots_test.dart \
             test/spider_extensions_test.dart test/detail_loading_test.dart test/emby_test.dart
-          flutter test --no-pub test/ohos_material_capability_test.dart test/ohos_mobile_controls_test.dart \
+          node --test test_ohos_fold_observer.mjs
+          flutter test --no-pub test/ohos_dock_layout_test.dart test/ohos_fold_geometry_test.dart \
+            test/ohos_material_capability_test.dart test/ohos_mobile_controls_test.dart \
             test/ohos_player_first_frame_test.dart test/ohos_poster_navigation_test.dart \
             test/ohos_playback_sheet_test.dart test/ohos_detail_playback_sheet_test.dart \
             test/ohos_library_panes_test.dart test/ohos_featured_resize_test.dart test/ohos_tv_focus_backdrop_test.dart \
@@ -891,6 +893,10 @@ jobs:
         with:
           ref: 6dd83b707cd20b105cca9189bdec30e2a5b51718
           path: baseline-ui
+      - uses: actions/checkout@v4
+        with:
+          ref: 649dc13b778fba4fa19d74206deae45f16dd0b53
+          path: baseline-dock
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -899,14 +905,15 @@ jobs:
         with:
           version: "26.0.0.821"
           cache: true
-      - name: Prepare both revisions and render identical device profiles
+      - name: Prepare playback and Dock baselines and render identical device profiles
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y ffmpeg fonts-noto-cjk
-          for project in flutter baseline-ui/flutter; do
+          for project in flutter baseline-ui/flutter baseline-dock/flutter; do
             (cd "$project" && python3 prepare_platform.py && flutter pub get)
           done
-          python3 scripts/record_harmony_ui.py --baseline-worktree baseline-ui \
+          python3 scripts/record_harmony_ui.py --only all --baseline-worktree baseline-ui \
+            --dock-baseline-worktree baseline-dock \
             --sdk-fonts "$HOS_SDK_HOME/default/hms/previewer/resources/fonts" \
             --cjk-font /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
       - uses: actions/upload-artifact@v4

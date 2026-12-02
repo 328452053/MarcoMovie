@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show PlatformDispatcher, PointerDeviceKind;
+import 'dart:ui' show DisplayFeatureType, PlatformDispatcher, PointerDeviceKind;
 import 'package:window_manager/window_manager.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
@@ -457,6 +457,10 @@ class MarcoMovieApp extends StatefulWidget {
 }
 
 class _MarcoMovieAppState extends State<MarcoMovieApp> {
+  late final _ohosWindowChanges = Listenable.merge([
+    OhosRuntime.reduceMotion,
+    OhosRuntime.foldGeometry,
+  ]);
   final IosRootTabNavigatorObserver _rootTabNavigatorObserver =
       IosRootTabNavigatorObserver();
 
@@ -597,13 +601,22 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
               ),
             );
             if (!OhosRuntime.isOhos) return content;
-            return ValueListenableBuilder<bool>(
-              valueListenable: OhosRuntime.reduceMotion,
+            return ListenableBuilder(
+              listenable: _ohosWindowChanges,
               child: content,
-              builder: (context, reduce, child) {
+              builder: (context, child) {
                 final media = MediaQuery.of(context);
+                final engineReportsFolds = media.displayFeatures.any((feature) =>
+                    feature.type == DisplayFeatureType.fold ||
+                    feature.type == DisplayFeatureType.hinge);
+                final folds = engineReportsFolds ? null : OhosRuntime.foldGeometry.value
+                    ?.featuresFor(media.size, media.devicePixelRatio);
                 return MediaQuery(
-                  data: media.copyWith(disableAnimations: reduce || media.disableAnimations),
+                  data: media.copyWith(
+                    disableAnimations: OhosRuntime.reduceMotion.value || media.disableAnimations,
+                    displayFeatures: folds != null && folds.isNotEmpty
+                        ? [...media.displayFeatures, ...folds] : null,
+                  ),
                   child: child!,
                 );
               },

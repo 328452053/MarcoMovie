@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +12,7 @@ import 'package:marco_movie/core/models.dart';
 import 'package:marco_movie/core/ohos_runtime.dart';
 import 'package:marco_movie/ui/adaptive_shell.dart';
 import 'package:marco_movie/ui/detail_screen.dart';
+import 'package:marco_movie/ui/ohos_library_panes.dart';
 import 'package:marco_movie/ui/onboarding/onboarding_prefs.dart';
 import 'package:marco_movie/ui/player_screen.dart';
 import 'test_storage_helper.dart';
@@ -29,8 +31,7 @@ void main() {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(1200, 820);
       addTearDown(OhosRuntime.resetForTesting);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.reset);
 
       await storage.saveConfig(jsonEncode({
         'sites': [
@@ -78,7 +79,7 @@ void main() {
                     'vod_play_from': '线路',
                     'vod_play_url': [
                       for (var i = 1; i <= 6; i++)
-                        '第${i}集\$https://localhost/$id/$i.mp4'
+                        '第$i集\$https://localhost/$id/$i.mp4'
                     ].join('#'),
                   },
               ],
@@ -143,6 +144,82 @@ void main() {
       await advance();
       expect(tester.getTopLeft(details).dx, greaterThan(200));
       expect(tester.state(find.byType(DetailScreen)), same(selected));
+      // A fold or a switch to the cover display must keep the same work
+      // selected in the library and preserve the episode and resume point.
+      tester.view.physicalSize = const Size(1200, 820);
+      const safe = FakeViewPadding(left: 24, top: 30, right: 16, bottom: 12);
+      tester.view.viewPadding = safe;
+      tester.view.padding = safe;
+      tester.view.systemGestureInsets =
+          const FakeViewPadding(left: 12, right: 14, bottom: 16);
+      tester.view.displayFeatures = const [
+        ui.DisplayFeature(
+            bounds: Rect.fromLTWH(592, 0, 16, 820),
+            type: ui.DisplayFeatureType.hinge,
+            state: ui.DisplayFeatureState.postureHalfOpened),
+        // The cutout spans the hinge and must be clipped to each pane.
+        ui.DisplayFeature(
+            bounds: Rect.fromLTWH(586, 0, 28, 14),
+            type: ui.DisplayFeatureType.cutout,
+            state: ui.DisplayFeatureState.unknown),
+        ui.DisplayFeature(
+            bounds: Rect.fromLTWH(660, 0, 22, 14),
+            type: ui.DisplayFeatureType.cutout,
+            state: ui.DisplayFeatureState.unknown),
+      ];
+      await advance();
+      final browser = find.byKey(const ValueKey('ohos-library-browser'));
+      expect(tester.getRect(browser), const Rect.fromLTWH(0, 0, 592, 820));
+      expect(tester.getRect(details), const Rect.fromLTWH(608, 0, 592, 820));
+      MediaQueryData paneMedia(Finder pane) => tester
+          .widget<MediaQuery>(find
+              .descendant(of: pane, matching: find.byType(MediaQuery))
+              .first)
+          .data;
+      final leftMedia = paneMedia(browser);
+      final rightMedia = paneMedia(details);
+      expect(leftMedia.size, const Size(592, 820));
+      expect(rightMedia.size, leftMedia.size);
+      expect(leftMedia.padding.left, 24);
+      expect(leftMedia.padding.right, 0);
+      expect(rightMedia.padding.left, 0);
+      expect(rightMedia.padding.right, 16);
+      final parentMedia =
+          MediaQuery.of(tester.element(find.byType(OhosLibraryPanes)));
+      expect(leftMedia.viewPadding,
+          EdgeInsets.fromLTRB(24, 30, 0, parentMedia.viewPadding.bottom));
+      expect(rightMedia.viewPadding,
+          EdgeInsets.fromLTRB(0, 30, 16, parentMedia.viewPadding.bottom));
+      expect(leftMedia.padding.bottom, parentMedia.padding.bottom);
+      expect(rightMedia.padding.bottom, parentMedia.padding.bottom);
+      expect(leftMedia.systemGestureInsets.right, 0);
+      expect(rightMedia.systemGestureInsets.left, 0);
+      expect(rightMedia.systemGestureInsets.right, 14);
+      expect(leftMedia.displayFeatures.map((f) => f.bounds),
+          [const Rect.fromLTWH(586, 0, 6, 14)]);
+      expect(rightMedia.displayFeatures.map((f) => f.bounds), [
+        const Rect.fromLTWH(0, 0, 6, 14),
+        const Rect.fromLTWH(52, 0, 22, 14)
+      ]);
+      expect(tester.state(find.byType(DetailScreen)), same(selected));
+
+      final dock = find.byKey(const ValueKey('ohos-floating-dock'));
+      expect(dock, findsOneWidget);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+      tester.view.padding = const FakeViewPadding(left: 24, top: 30, right: 16);
+      await advance();
+      expect(dock, findsNothing);
+      expect(tester.state(find.byType(DetailScreen)), same(selected));
+      tester.view.resetViewInsets();
+      tester.view.padding = safe;
+      await advance();
+      expect(dock, findsOneWidget);
+      expect(tester.state(find.byType(DetailScreen)), same(selected));
+      expect(
+          tester.getCenter(find.byKey(const ValueKey('ohos-nav-indicator'))).dx,
+          closeTo(tester.getCenter(find.byKey(const ValueKey('ohos-nav-2'))).dx,
+              1));
+      tester.view.displayFeatures = [];
       tester.view.physicalSize = const Size(485, 820);
       await advance();
       expect(tester.getTopLeft(details).dx, 0);

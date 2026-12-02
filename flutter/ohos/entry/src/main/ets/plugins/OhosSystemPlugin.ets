@@ -16,6 +16,7 @@ import { asset } from '@kit.AssetStoreKit';
 import { accessibility } from '@kit.AccessibilityKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { window } from '@kit.ArkUI';
+import { OhosFoldObserver } from './OhosFoldObserver';
 import { util } from '@kit.ArkTS';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import {
@@ -100,6 +101,10 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
   private appContext: common.Context | null = null;
   private abilityContext: common.UIAbilityContext | null = null;
   private remoteBoundContext: common.UIAbilityContext | null = null;
+  private readonly foldObserver: OhosFoldObserver = new OhosFoldObserver(
+    (value: Record<string, Object> | null): void => {
+      this.channel?.invokeMethod('foldGeometryChanged', value);
+    });
   private readonly secureEngine: OhosSecureCredentialEngine;
 
   constructor(context?: common.UIAbilityContext) {
@@ -147,6 +152,7 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
   }
 
   onDetachedFromEngine(_binding: FlutterPluginBinding): void {
+    this.foldObserver.detach();
     this.unbindRemoteEventHub();
     if (this.observingMotion) {
       try { accessibility.offAnimationReduceStateChange(this.motionChanged); } catch (_) {}
@@ -291,9 +297,11 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
   onAttachedToAbility(binding: AbilityPluginBinding): void {
     this.abilityContext = binding.getAbility().context as common.UIAbilityContext;
     this.bindRemoteEventHubIfReady();
+    this.foldObserver.bind(this.abilityContext);
   }
 
   onDetachedFromAbility(): void {
+    this.foldObserver.detach();
     this.unbindRemoteEventHub();
     this.abilityContext = null;
   }
@@ -305,6 +313,11 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
   private async dispatchAsync(call: MethodCall, result: MethodResult): Promise<void> {
     try {
       switch (call.method) {
+        case 'getFoldGeometry': {
+          this.foldObserver.bind(this.abilityContext);
+          result.success(this.foldObserver.snapshot());
+          return;
+        }
         case 'getDeviceProfile': {
           result.success(await this.handleGetDeviceProfile());
           return;

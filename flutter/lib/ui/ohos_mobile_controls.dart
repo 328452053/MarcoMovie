@@ -1,4 +1,5 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/material.dart';
 
 import '../core/models.dart';
 import '../core/ohos_runtime.dart';
+import 'ohos_dock_layout.dart';
 
 bool ohosInteractiveMaterials(BuildContext context) =>
     OhosRuntime.supportsInteractiveMaterials &&
@@ -49,106 +51,174 @@ class OhosMobileNavigation extends StatelessWidget {
     (Icons.settings_outlined, Icons.settings_rounded, '设置'),
   ];
 
+  /// Window coordinates shared with the shell's end-of-list clearance.
+  static Rect rectFor(MediaQueryData media, {double? width}) {
+    final window = Size(width ?? media.size.width, media.size.height);
+    final scaledLabel = media.textScaler.scale(12);
+    // All four localized destinations have two ideographs. Allow their
+    // actual text scale to grow the slots without stretching across a tablet.
+    final count = destinations.length;
+    final slot =
+        math.max(window.width < 600 ? 68.0 : 80.0, scaledLabel * 2 + 20);
+    return ohosDockRect(
+      window: window,
+      safePadding: media.padding,
+      displayFeatures: media.displayFeatures,
+      height: math.max(56, (40 + scaledLabel * 1.2).ceilToDouble()),
+      maxWidth: math.min(440, slot * count + 12),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final active = dark ? const Color(0xFFA5CCFF) : const Color(0xFF13569F);
-    final normal = dark ? const Color(0xFFB6BBC4) : const Color(0xFF49525D);
-    return Material(
-      color: dark ? const Color(0xFF14171D) : const Color(0xFFF7F8FA),
-      child: SafeArea(
-          top: false,
-          child: SizedBox(
-            height: (48 + MediaQuery.textScalerOf(context).scale(12))
-                .clamp(64, 100)
-                .toDouble(),
-            child: LayoutBuilder(builder: (context, box) {
-              final slot = box.maxWidth / destinations.length;
-              const pillWidth = 56.0;
-              return Stack(children: [
-                AnimatedPositionedDirectional(
-                  key: const ValueKey('ohos-nav-indicator'),
-                  start: selectedIndex * slot + (slot - pillWidth) / 2,
-                  top: 6,
-                  width: pillWidth,
-                  height: 29,
-                  duration: ohosInteractiveMaterials(context)
-                      ? const Duration(milliseconds: 240)
-                      : Duration.zero,
-                  curve: Curves.easeOutCubic,
-                  child: DecoratedBox(
-                      decoration: BoxDecoration(
-                          color: dark
-                              ? const Color(0xFF243C58)
-                              : const Color(0xFFD8E9FC),
-                          borderRadius: BorderRadius.circular(18))),
-                ),
-                Row(children: [
-                  for (final (index, item) in destinations.indexed)
-                    Expanded(
-                        child: Semantics(
-                      selected: index == selectedIndex,
-                      button: true,
-                      label: item.$3,
-                      child: InkWell(
-                        key: ValueKey('ohos-nav-$index'),
-                        splashFactory: ohosInteractiveMaterials(context)
-                            ? null
-                            : NoSplash.splashFactory,
-                        onTap: () {
-                          if (index == 0 && selectedIndex == 0) {
-                            onHomeReselect();
-                          } else {
-                            onSelect(index);
-                          }
-                        },
-                        onLongPress: onLongPress == null
-                            ? null
-                            : () => onLongPress!(index),
-                        borderRadius: BorderRadius.circular(14),
-                        child: ExcludeSemantics(
-                            child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                              if (OhosRuntime.deviceProfile
-                                      .navigationSymbols[_symbolKeys[index]]
-                                  case final int scalar)
-                                Text(String.fromCharCode(scalar),
-                                    style: TextStyle(
-                                        fontFamily: 'HM Symbol',
-                                        fontSize: 23,
-                                        height: 1,
-                                        color: index == selectedIndex
-                                            ? active
-                                            : normal))
-                              else
-                                Icon(index == selectedIndex ? item.$2 : item.$1,
-                                    size: 23,
+    final contrast = media.highContrast;
+    final dynamicMaterial = ohosInteractiveMaterials(context);
+    final active = contrast
+        ? (dark ? Colors.black : Colors.white)
+        : (dark ? const Color(0xFFB8DAFF) : const Color(0xFF124E89));
+    final normal = contrast
+        ? (dark ? Colors.white : Colors.black)
+        : (dark ? const Color(0xFFD0D6DE) : const Color(0xFF414C58));
+    final selection = contrast
+        ? (dark ? Colors.white : const Color(0xFF152538))
+        : (dark ? const Color(0xFF2D435B) : const Color(0xFFDDEAF8));
+    final base = dark ? const Color(0xFF1B2027) : const Color(0xFFF7F8FA);
+    final edge = contrast
+        ? (dark ? Colors.white : Colors.black)
+        : (dark ? const Color(0x55D8E4EF) : const Color(0x350F1A28));
+
+    return LayoutBuilder(builder: (context, box) {
+      final width = box.hasBoundedWidth ? box.maxWidth : media.size.width;
+      final rect = rectFor(media, width: width);
+      if (rect.isEmpty) return const SizedBox.shrink();
+      // Preserve 48dp targets in narrow foldable panes whenever the pane
+      // itself can accommodate four of them.
+      final inset = ((rect.width - destinations.length * 48) / 2)
+          .clamp(0.0, 6.0)
+          .toDouble();
+      final slot = (rect.width - 2 * inset) / destinations.length;
+      final shape = RoundedSuperellipseBorder(
+        borderRadius: BorderRadius.circular(rect.height / 2),
+        side: BorderSide(color: edge, width: contrast ? 1.5 : 1),
+      );
+      final deck = Material(
+        color:
+            dynamicMaterial ? base.withValues(alpha: dark ? .91 : .94) : base,
+        shape: shape,
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: inset),
+          child: Stack(fit: StackFit.expand, children: [
+            AnimatedPositionedDirectional(
+              key: const ValueKey('ohos-nav-indicator'),
+              start: selectedIndex * slot + 2,
+              top: 4,
+              bottom: 4,
+              width: math.max(0, slot - 4),
+              duration: dynamicMaterial
+                  ? const Duration(milliseconds: 240)
+                  : Duration.zero,
+              curve: Curves.easeOutCubic,
+              child: DecoratedBox(
+                  decoration: ShapeDecoration(
+                color: selection,
+                shape: RoundedSuperellipseBorder(
+                    borderRadius: BorderRadius.circular(rect.height / 2)),
+              )),
+            ),
+            Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              for (final (index, item) in destinations.indexed)
+                Expanded(
+                    child: Semantics(
+                  selected: index == selectedIndex,
+                  button: true,
+                  label: item.$3,
+                  child: InkWell(
+                    key: ValueKey('ohos-nav-$index'),
+                    customBorder: const StadiumBorder(),
+                    splashFactory:
+                        dynamicMaterial ? null : NoSplash.splashFactory,
+                    onTap: () {
+                      if (index == 0 && selectedIndex == 0) {
+                        onHomeReselect();
+                      } else {
+                        onSelect(index);
+                      }
+                    },
+                    onLongPress:
+                        onLongPress == null ? null : () => onLongPress!(index),
+                    child: ExcludeSemantics(
+                        child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (OhosRuntime.deviceProfile
+                                .navigationSymbols[_symbolKeys[index]]
+                            case final int scalar)
+                          Text(String.fromCharCode(scalar),
+                              textScaler: TextScaler.noScaling,
+                              style: TextStyle(
+                                  fontFamily: 'HM Symbol',
+                                  fontSize: 22,
+                                  height: 1,
+                                  color:
+                                      index == selectedIndex ? active : normal))
+                        else
+                          Icon(index == selectedIndex ? item.$2 : item.$1,
+                              size: 22,
+                              color: index == selectedIndex ? active : normal),
+                        const SizedBox(height: 2),
+                        Flexible(
+                            child: Text(item.$3,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    fontFamily: _harmonyFont,
+                                    fontFamilyFallback: _harmonyFallback,
+                                    fontSize: 12,
+                                    height: 1.2,
+                                    fontWeight: index == selectedIndex
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
                                     color: index == selectedIndex
                                         ? active
-                                        : normal),
-                              const SizedBox(height: 3),
-                              Text(item.$3,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                      fontFamily: _harmonyFont,
-                                      fontFamilyFallback: _harmonyFallback,
-                                      fontWeight: index == selectedIndex
-                                          ? FontWeight.w700
-                                          : FontWeight.w500,
-                                      fontSize: 12,
-                                      color: index == selectedIndex
-                                          ? active
-                                          : normal)),
-                            ])),
-                      ),
+                                        : normal))),
+                      ],
                     )),
-                ]),
-              ]);
-            }),
-          )),
-    );
+                  ),
+                )),
+            ]),
+          ]),
+        ),
+      );
+      // Only the clipped capsule participates in hit testing. The full-width
+      // positioning Stack and the gap above the system gesture area stay clear.
+      return SizedBox(
+        width: width,
+        height: media.size.height - rect.top,
+        child: Stack(children: [
+          Positioned(
+            left: rect.left,
+            bottom: media.size.height - rect.bottom,
+            width: rect.width,
+            height: rect.height,
+            child: PhysicalShape(
+              key: const ValueKey('ohos-floating-dock'),
+              clipper: ShapeBorderClipper(shape: shape),
+              clipBehavior: Clip.antiAlias,
+              elevation: contrast ? 0 : 3,
+              color: Colors.transparent,
+              shadowColor: dark ? Colors.black : const Color(0x88323C4B),
+              child: dynamicMaterial
+                  ? BackdropFilter(
+                      filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                      child: deck)
+                  : deck,
+            ),
+          ),
+        ]),
+      );
+    });
   }
 }
 

@@ -1391,17 +1391,21 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
               alignment: Alignment.centerLeft,
               child: MarcoBrandLogo(forceLightInk: true, iconSize: 42, fontSize: 23),
             ),
-            // Centered Apple TV-parity floating frosted-glass capsule tab bar
+            // An opaque Smart Screen dock keeps scrolling artwork and text
+            // from showing through the navigation labels.
             Container(
+              key: const ValueKey('tv-navigation-dock'),
               padding: const EdgeInsets.all(5),
               decoration: BoxDecoration(
-                color: const Color(0x880B1320),
+                color: OhosRuntime.isOhos
+                    ? const Color(0xFF151D28)
+                    : const Color(0x880B1320),
                 borderRadius: BorderRadius.circular(999),
                 border: Border.all(
                   color: Colors.white.withValues(alpha: 0.16),
                   width: 1.1,
                 ),
-                boxShadow: [
+                boxShadow: OhosRuntime.isOhos ? null : [
                   BoxShadow(
                     color: Colors.black.withValues(alpha: 0.34),
                     blurRadius: 24,
@@ -3594,7 +3598,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   }
 }
 
-/// Apple TV-parity floating capsule navigation tab inside the centered frosted dock.
+/// Focusable navigation tab inside the centered TV dock.
 class _TvFloatingNavTab extends StatefulWidget {
   final IconData icon;
   final String label;
@@ -3654,7 +3658,7 @@ class _TvFloatingNavTabState extends State<_TvFloatingNavTab> {
                 color: _focused ? TvAmbientColors.accent : Colors.transparent,
                 width: 3,
               ),
-              boxShadow: widget.selected || _focused
+              boxShadow: !OhosRuntime.isOhos && (widget.selected || _focused)
                   ? [
                       BoxShadow(
                         color: Colors.black.withValues(alpha: 0.28),

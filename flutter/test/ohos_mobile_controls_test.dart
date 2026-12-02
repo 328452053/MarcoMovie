@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 import 'dart:convert';
+import 'dart:ui' show SemanticsAction, Tristate;
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -10,7 +11,6 @@ import 'package:marco_movie/main.dart';
 import 'package:marco_movie/ui/onboarding/onboarding_prefs.dart';
 
 import 'test_storage_helper.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marco_movie/core/models.dart';
 import 'package:marco_movie/core/ohos_runtime.dart';
@@ -67,6 +67,7 @@ void main() {
     await profile(26, symbols: {'library': 0xE103});
     var index = 0;
     var homeReselects = 0;
+    final held = <int>[];
     await tester.pumpWidget(MaterialApp(
         home: Scaffold(
             body: Align(
@@ -77,6 +78,7 @@ void main() {
               builder: (_, setState) => OhosMobileNavigation(
                   selectedIndex: index,
                   onSelect: (i) => setState(() => index = i),
+                  onLongPress: held.add,
                   onHomeReselect: () => homeReselects++))),
     ))));
     final indicator = find.byKey(const ValueKey('ohos-nav-indicator'));
@@ -93,7 +95,141 @@ void main() {
     await tester.pump(const Duration(milliseconds: 241));
     expect(moving, greaterThan(initial));
     expect(moving, lessThan(tester.getCenter(indicator).dx));
-    expect(tester.getCenter(indicator).dx - initial, closeTo(192, 1));
+    final library = find.byKey(const ValueKey('ohos-nav-2'));
+    expect(tester.getCenter(indicator).dx,
+        closeTo(tester.getCenter(library).dx, 1));
+    for (final (i, destination) in OhosMobileNavigation.destinations.indexed) {
+      final tab = find.byKey(ValueKey('ohos-nav-$i'));
+      final data = tester.getSemantics(tab).getSemanticsData();
+      expect(data.label, destination.$3);
+      expect(data.flagsCollection.isButton, isTrue);
+      expect(data.flagsCollection.isSelected,
+          i == 2 ? Tristate.isTrue : Tristate.isFalse);
+      expect(data.hasAction(SemanticsAction.tap), isTrue);
+      expect(data.hasAction(SemanticsAction.longPress), isTrue);
+      await tester.longPress(tab);
+      await tester.pump();
+    }
+    expect(held, [0, 1, 2, 3]);
+    expect(index, 2);
+    expect(homeReselects, 1);
+  });
+
+  testWidgets(
+      'floating material and tab contrast survive both themes, API 12 and accessibility settings',
+      (tester) async {
+    const surfaceKey = ValueKey('ohos-floating-dock');
+    const indicatorKey = ValueKey('ohos-nav-indicator');
+    for (final brightness in Brightness.values) {
+      for (final (api, reduce, contrast, rich) in [
+        (26, false, false, true),
+        (12, false, false, false),
+        (26, true, false, false),
+        (26, false, true, false),
+      ]) {
+        await profile(api);
+        await tester.pumpWidget(MaterialApp(
+          theme: ThemeData(brightness: brightness),
+          home: Builder(
+              builder: (context) => MediaQuery(
+                    data: MediaQuery.of(context).copyWith(
+                        disableAnimations: reduce, highContrast: contrast),
+                    child: Scaffold(
+                        body: Align(
+                            alignment: Alignment.bottomCenter,
+                            child: OhosMobileNavigation(
+                                selectedIndex: 1,
+                                onSelect: (_) {},
+                                onHomeReselect: () {}))),
+                  )),
+        ));
+        final surface = find.byKey(surfaceKey);
+        final backdrops =
+            find.descendant(of: surface, matching: find.byType(BackdropFilter));
+        expect(backdrops, rich ? findsOneWidget : findsNothing);
+        final physical = tester.widget<PhysicalShape>(surface);
+        expect(physical.elevation, contrast ? 0 : 3);
+        final material = tester.widget<Material>(
+            find.descendant(of: surface, matching: find.byType(Material)));
+        final indicator = tester
+            .widget<AnimatedPositionedDirectional>(find.byKey(indicatorKey));
+        expect(indicator.duration == Duration.zero, !rich);
+        expect(material.color!.a, rich ? lessThan(1.0) : equals(1.0));
+        final active = (tester
+                .widget<DecoratedBox>(find.descendant(
+                    of: find.byKey(indicatorKey),
+                    matching: find.byType(DecoratedBox)))
+                .decoration as ShapeDecoration)
+            .color!;
+        final activeInk = tester
+            .widget<Text>(
+                find.descendant(of: surface, matching: find.text('直播')))
+            .style!
+            .color!;
+        final normalInk = tester
+            .widget<Text>(
+                find.descendant(of: surface, matching: find.text('首页')))
+            .style!
+            .color!;
+        double ratio(Color x, Color y) {
+          final values = [x.computeLuminance(), y.computeLuminance()]..sort();
+          return (values.last + .05) / (values.first + .05);
+        }
+
+        expect(ratio(activeInk, active), greaterThanOrEqualTo(4.5));
+        for (final art in [Colors.white, Colors.black]) {
+          expect(ratio(normalInk, Color.alphaBlend(material.color!, art)),
+              greaterThanOrEqualTo(4.5));
+        }
+        expect(tester.takeException(), isNull);
+      }
+    }
+  });
+
+  testWidgets(
+      'large text grows the floating capsule and retains four full touch targets',
+      (tester) async {
+    await profile(26);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    for (final size in [const Size(320, 568), const Size(1100, 760)]) {
+      tester.view.physicalSize = size;
+      for (final scale in [1.0, 2.5]) {
+        final media = MediaQueryData(
+            size: size,
+            textScaler: TextScaler.linear(scale),
+            padding: const EdgeInsets.only(bottom: 24));
+        await tester.pumpWidget(MaterialApp(
+            home: MediaQuery(
+          data: media,
+          child: Scaffold(
+              body: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: OhosMobileNavigation(
+                      selectedIndex: 0,
+                      onSelect: (_) {},
+                      onHomeReselect: () {}))),
+        )));
+        final capsule =
+            tester.getRect(find.byKey(const ValueKey('ohos-floating-dock')));
+        expect(capsule, OhosMobileNavigation.rectFor(media));
+        expect(capsule.width, lessThanOrEqualTo(440));
+        expect(capsule.bottom, lessThan(size.height - 24));
+        if (scale > 1) {
+          expect(capsule.height, greaterThan(56));
+        }
+        for (final (index, item) in OhosMobileNavigation.destinations.indexed) {
+          final slot = tester.getRect(find.byKey(ValueKey('ohos-nav-$index')));
+          final label = tester.getRect(find.text(item.$3));
+          expect(slot.width, greaterThanOrEqualTo(48));
+          expect(slot.height, greaterThanOrEqualTo(48));
+          expect(label.height, greaterThanOrEqualTo(12 * scale));
+          expect(label.bottom, lessThanOrEqualTo(capsule.bottom));
+        }
+        expect(tester.takeException(), isNull);
+      }
+    }
   });
 
   testWidgets(

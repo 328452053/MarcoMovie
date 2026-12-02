@@ -125,7 +125,38 @@ void main() {
         final stage = find.byKey(const ValueKey('ohos-immersive-hero-stage'));
         expect(
             tester.getRect(stage), const Rect.fromLTWH(0, 0, 1920, 1080 * .82));
-        expect(tester.getRect(find.text('发现')).center.dy, lessThan(100));
+        final dock = find.byKey(const ValueKey('tv-navigation-dock'));
+        expect(dock, findsOneWidget);
+        final surface =
+            tester.widget<Container>(dock).decoration as BoxDecoration;
+        expect(surface.color!.a, 1);
+        expect(surface.boxShadow, isNull);
+        Finder tab(String title) =>
+            find.descendant(of: dock, matching: find.text(title));
+        expect(tester.getRect(tab('发现')).center.dy, lessThan(100));
+        BoxDecoration pill(String title) => tester
+            .widget<Container>(find
+                .ancestor(of: tab(title), matching: find.byType(Container))
+                .first)
+            .decoration as BoxDecoration;
+        final live = tab('直播');
+        final liveText = tester.widget<Text>(live).style!;
+        final ink = Color.alphaBlend(liveText.color!, surface.color!);
+        expect(
+            (ink.computeLuminance() + .05) /
+                (surface.color!.computeLuminance() + .05),
+            greaterThanOrEqualTo(7));
+        Focus.of(tester.element(tab('发现'))).requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(Focus.of(tester.element(live)).hasPrimaryFocus, isTrue);
+        final focused = pill('直播');
+        final ring = (focused.border! as Border).top;
+        expect(ring.width, greaterThanOrEqualTo(3));
+        expect(ring.color.a, 1);
+        expect(focused.boxShadow, isNull);
+        expect(pill('发现').boxShadow, isNull);
         final firstCard = tester.getRect(card(0));
         expect(
             firstCard.top, greaterThanOrEqualTo(tester.getRect(stage).bottom));
