@@ -1,3 +1,11 @@
+## 2026-12-02 macOS 0.7.1 Retina 原画级横版海报升级、超分默认关闭防卡顿、播放画面卡住修复与艺术字精准核对（macOS 0.7.1）
+
+- [macOS 0.7.1](docs/releases/macos-v0.7.1.md)
+- **Retina 高清横版海报与无损解码升级**：首页巨幕与详情页横版底图升级至 TMDB 原画级 `/t/p/original/`（12 MB 上限 + 6s 超时自动回退 `w1280`）、竖版海报升级至 `w780`，原生 ImageIO 在尺寸允许时启用无损原像素直通解码并提升 Retina 档位（`hero 3840` / `landscape 1920` / `card 800`）；修复豆瓣剧照 `/view/photo/raw/` 触发 `HTTP 403` 改用 `/view/photo/l/`，升级缓存键至 `hd3` 自动替换旧模糊图。
+- **Anime4K 超分默认关闭与防卡顿**：新增 `0.7.1` 一次性升级迁移将旧版已开启超分重置为关闭，修复播放页 HUD 关闭超分未持久化写回 `off` 的问题并将临时开启改为仅当前会话生效，优化 `libmpv` 默认缩放与着色器缓存配置并在超分启用时禁用 `interpolation`。
+- **修复进入播放画面卡住不动（有声无画 / 拖动进度条画面不刷新）**：修复 `CAOpenGLLayer` / `CVDisplayLink` / `libmpv` 渲染循环中 `frameRequestInFlight` 丢失重绘永久卡死、未挂载误吞更新帧、非 VSync/Seek 路径漏调 `mpv_render_context_update`、`CVDisplayLink` 恢复及 SwiftUI 动画包裹视频层等 6 项根因。
+- **艺术字（ClearLogo）精准核对与防错配加固**：短/歧义片名禁用 Bing 兜底，拉黑维基百科/图库/图标域名及通用徽标词，强制卡片标题整词边界+影视线索校验与横向宽字标宽高比（`>= 1.45:1`），TMDB 与 B 站/Bangumi 补齐片名与年份核对并确立官方源绝对优先，升级缓存至 `marco_macos_clearlogos_v3` / `clearlogo_v2` 自动清理历史错配图标。
+
 ## 2026-12-02 macOS 0.7.0 纯原生 Spatial Cinema 重构、ClearLogo 与高清横版海报全链路升级及片源兼容性百倍提升（macOS 0.7.0）
 
 - [macOS 0.7.0](docs/releases/macos-v0.7.0.md)
