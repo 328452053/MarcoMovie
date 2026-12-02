@@ -239,8 +239,8 @@ void main() {
       for (final key in requiredKeys) {
         expect(snap.containsKey(key), isTrue, reason: 'Missing snapshot key $key');
       }
-      expect(snap['appVersion'], '0.7.0');
-      expect(snap['buildNumber'], '76');
+      expect(snap['appVersion'], '0.7.1');
+      expect(snap['buildNumber'], '77');
       expect(snap['officialNoticeAckVersion'], '');
       expect(snap['driveOrder'], [
         'quark',
@@ -295,9 +295,9 @@ void main() {
       }
 
       // ackOfficialNotice persists and reflects in subsequent bootstrap.
-      await rpcOk(bridge, 'ackOfficialNotice', {'version': '0.7.0'});
+      await rpcOk(bridge, 'ackOfficialNotice', {'version': '0.7.1'});
       final snap2 = await rpcOk(bridge, 'bootstrap') as Map<String, dynamic>;
-      expect(snap2['officialNoticeAckVersion'], '0.7.0');
+      expect(snap2['officialNoticeAckVersion'], '0.7.1');
     });
 
     test('defensive argument parsing and error envelopes', () async {
@@ -385,7 +385,7 @@ void main() {
           const StandardMethodCodec().decodeEnvelope(rawReply!) as String;
       final decoded = jsonDecode(replyStr) as Map<String, dynamic>;
       expect(decoded['ok'], isTrue);
-      expect((decoded['data'] as Map)['appVersion'], '0.7.0');
+      expect((decoded['data'] as Map)['appVersion'], '0.7.1');
     });
   });
 
@@ -1436,23 +1436,23 @@ http://127.0.0.1:18080/dead.m3u8
 
     test('settingsUpdate, cacheClear, updateCheck, updateDownload & diagnosticsExport',
         () async {
-      final payloadBytes = utf8.encode('fake-macos-zip-payload-v0.7.1');
+      final payloadBytes = utf8.encode('fake-macos-zip-payload-v0.7.2');
       final checksum = sha256.convert(payloadBytes).toString();
       final mockUpdateClient = MockClient((http.Request req) async {
         if (req.url.path.endsWith('/macos.json')) {
           return http.Response(
             jsonEncode({
               'platform': 'macos',
-              'versionName': '0.7.1',
+              'versionName': '0.7.2',
               'notes': '- 全新原生 SwiftUI 体验',
               'macos': {
                 'url':
-                    'https://github.com/Pilipala9919/MarcoMovie/releases/download/macos-v0.7.1/MarcoMovie-0.7.1-macos-desktop.zip',
+                    'https://github.com/Pilipala9919/MarcoMovie/releases/download/macos-v0.7.2/MarcoMovie-0.7.2-macos-desktop.zip',
                 'size': payloadBytes.length,
                 'sha256': checksum,
               },
               'releaseUrl':
-                  'https://github.com/Pilipala9919/MarcoMovie/releases/tag/macos-v0.7.1',
+                  'https://github.com/Pilipala9919/MarcoMovie/releases/tag/macos-v0.7.2',
             }),
             200,
             headers: const {'content-type': 'application/json; charset=utf-8'},
@@ -1502,8 +1502,8 @@ http://127.0.0.1:18080/dead.m3u8
 
       // updateCheck
       final up = await rpcOk(bridge, 'updateCheck') as Map<String, dynamic>;
-      expect(up['currentVersion'], '0.7.0');
-      expect(up['remoteVersion'], '0.7.1');
+      expect(up['currentVersion'], '0.7.1');
+      expect(up['remoteVersion'], '0.7.2');
       expect(up['hasUpdate'], isTrue);
       expect(up['isLocalNewer'], isFalse);
       expect(up['checksum'], checksum);
@@ -1939,7 +1939,7 @@ http://127.0.0.1:18080/dead.m3u8
 
       final snap = await rpcOk(bridge, 'bootstrap') as Map<String, dynamic>;
       expect(snap['officialNoticeAcknowledged'], isTrue);
-      expect(snap['officialNoticeAckVersion'], '0.7.0');
+      expect(snap['officialNoticeAckVersion'], '0.7.1');
 
       // Overwriting via acknowledgeOfficialNotice / ackOfficialNotice succeeds cleanly over prior int.
       final ackRes = await rpcOk(bridge, 'acknowledgeOfficialNotice', {

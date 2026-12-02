@@ -284,6 +284,7 @@ class PosterLoader {
           .replaceFirst('/m_ratio_poster/', '/l_ratio_poster/')
           .replaceFirst('/view/photo/spic/', '/view/photo/lpic/')
           .replaceFirst('/view/photo/mpic/', '/view/photo/lpic/')
+          .replaceFirst('/view/photo/raw/', '/view/photo/l/')
           .replaceFirst('/view/photo/sqxs/', '/view/photo/l/')
           .replaceFirst('/view/photo/small/', '/view/photo/l/')
           .replaceFirst('/view/photo/medium/', '/view/photo/l/')
@@ -1831,8 +1832,8 @@ class PosterLoader {
     if (pending != null) return pending;
 
     final future = () async {
-      // 1. Check disk cache first (hd2 namespace invalidates legacy low-res Bing/Douban thumbnails).
-      final diskFile = await _diskFileFor('hd2:$cacheKey');
+      // 1. Check disk cache first (hd3 namespace invalidates legacy low-res/w1280 thumbnails).
+      final diskFile = await _diskFileFor('hd3:$cacheKey');
       if (diskFile != null) {
         try {
           if (await diskFile.exists()) {
@@ -1846,21 +1847,29 @@ class PosterLoader {
         } catch (_) {}
       }
 
-      // 2. If user bound a specific backdrop URL, fetch it directly first.
+      // 2. If user bound a specific backdrop URL, fetch it directly first
+      // (with automatic TMDB /t/p/original/ -> /t/p/w1280/ fallback before secondary sources).
       if (prefBackdrop.isNotEmpty && !_isKnownDeadPosterHost(prefBackdrop)) {
-        for (final attempt in _attemptsFor(prefBackdrop).take(3)) {
-          try {
-            final bytes = await _fetch(
-              attempt.$1,
-              attempt.$2,
-              timeout: const Duration(milliseconds: 3800),
-            );
-            if (await isLandscapeHdPoster(bytes)) {
-              _remember(cacheKey, bytes);
-              if (diskFile != null) unawaited(_writeDisk(diskFile, bytes));
-              return bytes;
-            }
-          } catch (_) {}
+        final prefCandidates = <String>[
+          prefBackdrop,
+          if (prefBackdrop.contains('/t/p/original/'))
+            prefBackdrop.replaceFirst('/t/p/original/', '/t/p/w1280/'),
+        ];
+        for (final candidate in prefCandidates) {
+          for (final attempt in _attemptsFor(candidate).take(3)) {
+            try {
+              final bytes = await _fetch(
+                attempt.$1,
+                attempt.$2,
+                timeout: const Duration(milliseconds: 5200),
+              );
+              if (await isLandscapeHdPoster(bytes)) {
+                _remember(cacheKey, bytes);
+                if (diskFile != null) unawaited(_writeDisk(diskFile, bytes));
+                return bytes;
+              }
+            } catch (_) {}
+          }
         }
       }
 
@@ -1928,8 +1937,8 @@ class PosterLoader {
       final officialBytes = await probeTier(
         tiered.officialUrls,
         maxItems: 10,
-        fastWidthThreshold: 1280,
-        fastMinBytes: 48 * 1024,
+        fastWidthThreshold: 1600,
+        fastMinBytes: 64 * 1024,
       );
       if (officialBytes != null) {
         _remember(cacheKey, officialBytes);
@@ -1940,8 +1949,8 @@ class PosterLoader {
       final bingBytes = await probeTier(
         tiered.fallbackUrls,
         maxItems: 10,
-        fastWidthThreshold: 1280,
-        fastMinBytes: 60 * 1024,
+        fastWidthThreshold: 1600,
+        fastMinBytes: 72 * 1024,
       );
       if (bingBytes != null) {
         _remember(cacheKey, bingBytes);
@@ -2200,7 +2209,8 @@ class PosterLoader {
                 for (final p in photos.whereType<Map>()) {
                   final img = p['image'];
                   if (img is! Map) continue;
-                  final targetImg = img['raw'] ?? img['large'] ?? img['normal'];
+                  // Always prefer public `large` (`/view/photo/l/public/`) over login-gated `raw`.
+                  final targetImg = img['large'] ?? img['normal'];
                   if (targetImg is Map) {
                     final w = (targetImg['width'] as num?)?.toInt() ?? 0;
                     final h = (targetImg['height'] as num?)?.toInt() ?? 0;

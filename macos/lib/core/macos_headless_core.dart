@@ -138,8 +138,8 @@ class MacosHeadlessCoreBridge {
   static const String channelName = 'marco_movie/native_core';
   static const String keyOfficialNoticeAckVersion =
       'macos_official_notice_ack_version';
-  static const String fallbackAppVersion = '0.7.0';
-  static const String fallbackBuildNumber = '76';
+  static const String fallbackAppVersion = '0.7.1';
+  static const String fallbackBuildNumber = '77';
   static const String _seriesSeasonCalibrationKey = '__series_season__';
   static const String _defaultVodUserAgent =
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 '
@@ -3418,6 +3418,9 @@ class MacosHeadlessCoreBridge {
     if (preferredBackdrop.isNotEmpty) {
       preferredBackdrop = PosterLoader.upgradeUrlToHd(preferredBackdrop);
     }
+    final preferredOriginalBackdrop = preferredBackdrop.contains('/t/p/w1280/')
+        ? preferredBackdrop.replaceFirst('/t/p/w1280/', '/t/p/original/')
+        : preferredBackdrop;
     final preferredDoubanId =
         (ov != null && ov.source == 'douban') ? ov.subjectId.trim() : '';
 
@@ -3430,14 +3433,14 @@ class MacosHeadlessCoreBridge {
     final digest = sha256
         .convert(
           utf8.encode(
-            'hero_hd2|$preferredBackdrop|$preferredDoubanId|$effectivePoster|$effectiveTitle|$effectiveYear',
+            'hero_hd3|$preferredOriginalBackdrop|$preferredDoubanId|$effectivePoster|$effectiveTitle|$effectiveYear',
           ),
         )
         .toString()
         .substring(0, 32);
     final cacheDir = await _nativePosterCacheDir();
     final cachedFile = File(
-      '${cacheDir.path}${Platform.pathSeparator}hero_hd2_$digest.img',
+      '${cacheDir.path}${Platform.pathSeparator}hero_hd3_$digest.img',
     );
     try {
       if (await cachedFile.exists() && await cachedFile.length() > 128) {
@@ -3457,13 +3460,13 @@ class MacosHeadlessCoreBridge {
         isLandscape: true,
       );
     } else {
-      if (effectiveTitle.isNotEmpty || preferredBackdrop.isNotEmpty) {
+      if (effectiveTitle.isNotEmpty || preferredOriginalBackdrop.isNotEmpty) {
         try {
           bytes = await PosterLoader.loadLandscapeByTitle(
             effectiveTitle,
             year: effectiveYear,
             fallbackUrl: effectivePoster,
-            preferredBackdropUrl: preferredBackdrop,
+            preferredBackdropUrl: preferredOriginalBackdrop,
             preferredDoubanId: preferredDoubanId,
             preferredDoubanIsTv: ov?.isTv ?? true,
           );

@@ -545,12 +545,16 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         self.assertIn("struct MarcoSafeRadialGradient: View", shell_swift)
         self.assertIn("exactInitialImg != nil ? idKey : \"\"", shell_swift)
         bridge_swift = all_swift["MarcoCoreBridge.swift"]
-        self.assertIn("case landscape = 1280", bridge_swift)
-        self.assertIn("case hero = 2560", bridge_swift)
+        self.assertIn("case card = 800", bridge_swift)
+        self.assertIn("case landscape = 1920", bridge_swift)
+        self.assertIn("case hero = 3840", bridge_swift)
         self.assertIn("var minLandscapeWidth: Int", bridge_swift)
         self.assertIn("static func upgradeImageUrlToHd(", bridge_swift)
+        self.assertIn("/view/photo/raw/", bridge_swift)
         self.assertIn("/view/photo/sqxs/", bridge_swift)
-        self.assertIn("backdrop_hd2|", bridge_swift)
+        self.assertIn("/t/p/original/", bridge_swift)
+        self.assertIn("CGImageSourceCreateImageAtIndex", bridge_swift)
+        self.assertIn("backdrop_hd3|", bridge_swift)
         video_card_section = shell_swift.split("struct MarcoVideoCardView: View", 1)[1].split(
             "struct MarcoEmptyStateCard: View", 1
         )[0]

@@ -177,18 +177,18 @@ final class MarcoCoreBridge {
 // MARK: - Zero-Flicker 120fps Poster ImageIO Cache (Strong 900-Entry LRU + 400MB Disk Cache)
 
 enum MarcoPosterDecodeTier: Int, Sendable, Hashable {
-  case card = 640
-  case landscape = 1280
-  case hero = 2560
+  case card = 800
+  case landscape = 1920
+  case hero = 3840
 
   var minLandscapeWidth: Int {
     switch self {
     case .card:
       return 480
     case .landscape:
-      return 720
-    case .hero:
       return 960
+    case .hero:
+      return 1280
     }
   }
 
@@ -519,6 +519,7 @@ final class MarcoPosterImageCache {
       clean = clean
         .replacingOccurrences(of: "/s_ratio_poster/", with: "/l_ratio_poster/")
         .replacingOccurrences(of: "/m_ratio_poster/", with: "/l_ratio_poster/")
+        .replacingOccurrences(of: "/view/photo/raw/", with: "/view/photo/l/")
         .replacingOccurrences(of: "/view/photo/sqxs/", with: "/view/photo/l/")
         .replacingOccurrences(of: "/view/photo/small/", with: "/view/photo/l/")
         .replacingOccurrences(of: "/view/photo/medium/", with: "/view/photo/l/")
@@ -532,10 +533,21 @@ final class MarcoPosterImageCache {
       if !clean.contains("qnmob") && clean.lowercased().hasSuffix(".webp") {
         clean = String(clean.dropLast(5)) + ".jpg"
       }
-    } else if clean.contains("/t/p/w300/") || (preferLandscape && clean.contains("/t/p/w780/")) {
+    } else if preferLandscape
+      && (clean.contains("/t/p/w300/") || clean.contains("/t/p/w780/") || clean.contains("/t/p/w1280/")) {
+      // On Retina macOS (2880-5120px wide), TMDB w1280 (720p, often 32-100KB re-compressed)
+      // visibly blurs when scaled 2.5-3x into Hero/Detail banners. Request /t/p/original
+      // (typically 1920x1080 or 3840x2160) with a 12MB safety cap and automatic w1280 fallback.
       clean = clean
-        .replacingOccurrences(of: "/t/p/w300/", with: "/t/p/w1280/")
-        .replacingOccurrences(of: "/t/p/w780/", with: "/t/p/w1280/")
+        .replacingOccurrences(of: "/t/p/w300/", with: "/t/p/original/")
+        .replacingOccurrences(of: "/t/p/w780/", with: "/t/p/original/")
+        .replacingOccurrences(of: "/t/p/w1280/", with: "/t/p/original/")
+    } else if !preferLandscape
+      && (clean.contains("/t/p/w300/") || clean.contains("/t/p/w342/") || clean.contains("/t/p/w500/")) {
+      clean = clean
+        .replacingOccurrences(of: "/t/p/w300/", with: "/t/p/w780/")
+        .replacingOccurrences(of: "/t/p/w342/", with: "/t/p/w780/")
+        .replacingOccurrences(of: "/t/p/w500/", with: "/t/p/w780/")
     } else if clean.contains("hdslb.com") || clean.contains("biliimg.com") {
       if clean.hasPrefix("http://") {
         clean = "https://" + clean.dropFirst("http://".count)
@@ -632,9 +644,9 @@ final class MarcoPosterImageCache {
     let y = year.trimmingCharacters(in: .whitespacesAndNewlines)
     if isLandscape {
       if !t.isEmpty {
-        return "backdrop_hd2|\(norm)|\(t)|\(y)"
+        return "backdrop_hd3|\(norm)|\(t)|\(y)"
       }
-      return norm.isEmpty ? "backdrop_hd2||\(t)|\(y)" : "backdrop_hd2|\(norm)"
+      return norm.isEmpty ? "backdrop_hd3||\(t)|\(y)" : "backdrop_hd3|\(norm)"
     }
     if !norm.isEmpty {
       return norm
@@ -667,14 +679,21 @@ final class MarcoPosterImageCache {
   }()
 
   private nonisolated static func isLikelyDirectLandscapeUrl(_ rawUrl: String) -> Bool {
+    let rawLower = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !rawLower.isEmpty else { return false }
+    // Never treat portrait TMDB poster paths as direct landscape backdrops.
+    if rawLower.contains("/t/p/w500/")
+      || rawLower.contains("/t/p/w342/")
+      || rawLower.contains("/t/p/w185/")
+      || rawLower.contains("/t/p/w154/")
+      || rawLower.contains("/t/p/w92/") {
+      return false
+    }
     let lower = upgradeImageUrlToHd(rawUrl, preferLandscape: true).lowercased()
-    guard !lower.isEmpty else { return false }
-    if lower.contains("image.tmdb.org")
+    if lower.contains("/t/p/original/")
       || lower.contains("/t/p/w1280/")
       || lower.contains("/t/p/w780/")
-      || lower.contains("/t/p/original/")
       || lower.contains("/view/photo/l/public/")
-      || lower.contains("/view/photo/raw/public/")
       || lower.contains("hdslb.com")
       || lower.contains("biliimg.com") {
       return true
@@ -982,23 +1001,42 @@ final class MarcoPosterImageCache {
     guard let source = CGImageSourceCreateWithData(data as CFData, sourceOpts as CFDictionary) else {
       return nil
     }
-    let thumbOpts: [CFString: Any] = [
-      kCGImageSourceCreateThumbnailFromImageAlways: true,
-      kCGImageSourceShouldCacheImmediately: true,
-      kCGImageSourceCreateThumbnailWithTransform: true,
-      kCGImageSourceThumbnailMaxPixelSize: max(64, maxPixelSize),
-    ]
-    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) else {
+    let clampedMax = max(64, maxPixelSize)
+    var cgImage: CGImage?
+    if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+      let srcW = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+      let srcH = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+      let orientation = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+      let maxDim = max(srcW, srcH)
+      // Decode full native pixels directly without thumbnail resampler softening whenever
+      // the source already fits within the requested tier and needs no EXIF rotation.
+      if maxDim >= 32 && maxDim <= clampedMax && orientation == 1 {
+        let fullOpts: [CFString: Any] = [
+          kCGImageSourceShouldCacheImmediately: true,
+        ]
+        cgImage = CGImageSourceCreateImageAtIndex(source, 0, fullOpts as CFDictionary)
+      }
+    }
+    if cgImage == nil {
+      let thumbOpts: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: clampedMax,
+      ]
+      cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary)
+    }
+    guard let decodedImage = cgImage else {
       return nil
     }
-    if cgImage.width < 32 || cgImage.height < 32 {
+    if decodedImage.width < 32 || decodedImage.height < 32 {
       return nil
     }
-    let rgb = sampleDominantRgb(from: cgImage)
+    let rgb = sampleDominantRgb(from: decodedImage)
     return MarcoDecodedPosterPayload(
-      cgImage: cgImage,
-      width: cgImage.width,
-      height: cgImage.height,
+      cgImage: decodedImage,
+      width: decodedImage.width,
+      height: decodedImage.height,
       dominantRgb: rgb
     )
   }
@@ -1075,7 +1113,7 @@ final class MarcoPosterImageCache {
     rawUrl: String,
     extraHeaders: [String: String],
     preferLandscape: Bool = false
-  ) -> (url: URL, headers: [String: String])? {
+  ) -> (url: URL, headers: [String: String], fallbackUrl: URL?)? {
     var clean = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
     if clean.isEmpty { return nil }
     if clean.hasPrefix("//") {
@@ -1107,7 +1145,7 @@ final class MarcoPosterImageCache {
       }
     }
 
-    // Upgrade known domestic & TMDB CDNs to crisp HTTPS HD
+    // Upgrade known domestic & TMDB CDNs to crisp HTTPS HD (Retina /original for TMDB backdrops)
     clean = Self.upgradeImageUrlToHd(clean, preferLandscape: preferLandscape)
 
     let resolvedUrl: URL? = URL(string: clean) ?? {
@@ -1121,6 +1159,17 @@ final class MarcoPosterImageCache {
           scheme == "http" || scheme == "https" else {
       return nil
     }
+
+    let fallbackUrl: URL? = {
+      let abs = url.absoluteString
+      if preferLandscape && abs.contains("/t/p/original/") {
+        return URL(string: abs.replacingOccurrences(of: "/t/p/original/", with: "/t/p/w1280/"))
+      }
+      if !preferLandscape && abs.contains("/t/p/w780/") {
+        return URL(string: abs.replacingOccurrences(of: "/t/p/w780/", with: "/t/p/w500/"))
+      }
+      return nil
+    }()
 
     let host = url.host?.lowercased() ?? ""
     if host.hasSuffix("doubanio.com") || host.hasSuffix("douban.com") {
@@ -1142,14 +1191,16 @@ final class MarcoPosterImageCache {
       mergedHeaders["Referer"] = "\(scheme)://\(host)/"
     }
 
-    return (url, mergedHeaders)
+    return (url, mergedHeaders, fallbackUrl)
   }
 
   private nonisolated static func fetchDirectNetworkData(
     url: URL,
-    headers: [String: String]
+    headers: [String: String],
+    maxBytes: Int = 12 * 1024 * 1024,
+    timeoutInterval: TimeInterval = 10
   ) async -> Data? {
-    var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 10)
+    var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: timeoutInterval)
     request.setValue(
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15",
       forHTTPHeaderField: "User-Agent"
@@ -1160,10 +1211,15 @@ final class MarcoPosterImageCache {
     }
     do {
       let (data, response) = try await Self.imageSession.data(for: request)
-      if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-        return nil
+      if let http = response as? HTTPURLResponse {
+        if !(200...299).contains(http.statusCode) {
+          return nil
+        }
+        if http.expectedContentLength > Int64(maxBytes) {
+          return nil
+        }
       }
-      guard data.count > 256 else { return nil }
+      guard data.count > 256, data.count <= maxBytes else { return nil }
       return data
     } catch {
       return nil
@@ -1251,7 +1307,7 @@ final class MarcoPosterImageCache {
   }
 
   private func fetchDirectDecoded(
-    req: (url: URL, headers: [String: String])?,
+    req: (url: URL, headers: [String: String], fallbackUrl: URL?)?,
     maxPixels: Int,
     diskKey: String,
     normUrl: String,
@@ -1260,24 +1316,39 @@ final class MarcoPosterImageCache {
     guard let req = req else { return nil }
     let reqUrl = req.url
     let reqHeaders = req.headers
+    let reqFallback = req.fallbackUrl
     let disk = self.diskCache
-    let decoded: MarcoDecodedPosterPayload? = await Task.detached(priority: .userInitiated) {
-      guard let data = await Self.fetchDirectNetworkData(url: reqUrl, headers: reqHeaders) else {
-        return nil
+    let result: (MarcoDecodedPosterPayload, String)? = await Task.detached(priority: .userInitiated) {
+      let primaryTimeout: TimeInterval = reqFallback != nil ? 6.0 : 10.0
+      if let data = await Self.fetchDirectNetworkData(
+        url: reqUrl,
+        headers: reqHeaders,
+        maxBytes: 12 * 1024 * 1024,
+        timeoutInterval: primaryTimeout
+      ), let payload = Self.decodeThumbnailImageIO(data: data, maxPixelSize: maxPixels) {
+        disk.writeData(data, for: diskKey)
+        if !isLandscape && !normUrl.isEmpty && normUrl != diskKey {
+          disk.writeData(data, for: normUrl)
+        }
+        return (payload, reqUrl.absoluteString)
       }
-      guard let payload = Self.decodeThumbnailImageIO(data: data, maxPixelSize: maxPixels) else {
-        return nil
+      if let fallback = reqFallback,
+         let data = await Self.fetchDirectNetworkData(
+           url: fallback,
+           headers: reqHeaders,
+           maxBytes: 12 * 1024 * 1024,
+           timeoutInterval: 8.0
+         ),
+         let payload = Self.decodeThumbnailImageIO(data: data, maxPixelSize: maxPixels) {
+        disk.writeData(data, for: diskKey)
+        if !isLandscape && !normUrl.isEmpty && normUrl != diskKey {
+          disk.writeData(data, for: normUrl)
+        }
+        return (payload, fallback.absoluteString)
       }
-      disk.writeData(data, for: diskKey)
-      if !isLandscape && !normUrl.isEmpty && normUrl != diskKey {
-        disk.writeData(data, for: normUrl)
-      }
-      return payload
+      return nil
     }.value
-    if let decoded = decoded {
-      return (decoded, reqUrl.absoluteString)
-    }
-    return nil
+    return result
   }
 
   private func fetchCoreDecoded(
@@ -3951,8 +4022,8 @@ final class MarcoAppStore: ObservableObject {
   // Bootstrap & Meta
   @Published var isBootstrapped = false
   @Published var isLoadingBootstrap = false
-  @Published var appVersion = "0.7.0"
-  @Published var buildNumber = "76"
+  @Published var appVersion = "0.7.1"
+  @Published var buildNumber = "77"
   @Published var officialNoticeAckVersion = ""
   @Published var showOfficialNoticeSheet = false
 
