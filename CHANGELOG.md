@@ -1,13 +1,13 @@
+## 2026-12-02 macOS 0.7.0 纯原生 Spatial Cinema 重构、ClearLogo 与高清横版海报全链路升级及片源兼容性百倍提升（macOS 0.7.0）
+
+- [macOS 0.7.0](docs/releases/macos-v0.7.0.md)
+- **100% 纯原生 SwiftUI + AppKit 界面重构与流畅度升级**：彻底移除界面层 `FlutterView`，适配 Mac 刘海/挖孔与左上角窗口按钮避让，重构无框播放页顶栏与 8 入口专题页、沉浸式大海报详情页及顺滑 Apple TV+ 3D 卡片悬停动效，消除反复弹出系统钥匙串密码框的问题，并新增半虚拟化 macOS GPU RenderBox Metal 安全回退（`MarcoMetalCapabilities.supportsRenderBoxMetal`）。
+- **纯原生透明艺术字 ClearLogo + 16:9 高清横版海报清晰度全链路修复**：对齐 iPhone 体验，首页宽屏巨幕与详情页头图支持 TMDB / 国内直连双通道极速拉取 16:9 高清横版海报与官方透明艺术字 ClearLogo；全面提升 Retina 解码档位（`.card 640` / `.landscape 1280` / `.hero 2560`）、修复低档预览缓存锁死高清升级的缺陷、升级豆瓣/TMDB/主流视频站缩略图 URL 并移除伪放大缩略图路径、提高高清横图验收门槛并阻止低清上传图覆盖官方 1080p/4K 剧照。
+- **片源兼容性百倍提升、10 大网盘全源同步与一键核验清理**：升级 `.guard` XOR 多 DEX 深度静态解包（上限 48 MB、`fill-array-data` / `merge/*` 伴生类 / AES Key-IV）、原生支持 `AppGet` / `QiJi` / `App3Q` 加密与域名池、Guard 插件零死路静态兜底、HTTP 403 浏览器 UA 重试与 10 大网盘 Cookie 全订阅源自动同步；新增片源一键联通性核验（重源 4 并发限流防超时）与失效源一键清理，重构搜索页源栏排版消除重叠。
+
 ## 2026-12-02 Android 手机 / 平板 0.7.11
 
 - 横屏返回竖屏小窗续播，精简播放提示，改进网盘账号同步与大量搜索结果的内存占用，并修复插件返回首页时可能闪退的问题。[完整更新说明](docs/releases/android-mobile-v0.7.11.md)
-
-## 2026-12-02 macOS 0.6.3 纯原生 Spatial Cinema 重构、透明艺术字 ClearLogo 巨幕与全链路片源兼容性百倍升级（macOS 0.6.3）
-
-- [macOS 0.6.3](docs/releases/macos-v0.6.3.md)
-- **100% 纯原生 SwiftUI + AppKit 界面重构与流畅度升级**：彻底移除界面层 `FlutterView`，适配 Mac 刘海/挖孔与左上角窗口按钮避让，重构无框播放页顶栏与 8 入口专题页、沉浸式大海报详情页及顺滑 Apple TV+ 3D 卡片悬停动效，消除反复弹出系统钥匙串密码框的问题。
-- **纯原生透明艺术字 ClearLogo + 16:9 无字纯净横版海报引擎**：对齐 iPhone 体验，首页宽屏巨幕与详情页头图支持 TMDB / 国内直连双通道极速拉取 16:9 高清横版海报与官方透明艺术字 ClearLogo，零闪烁共享缓存并支持 3D 视差。
-- **片源兼容性百倍提升、10 大网盘全源同步与一键核验清理**：升级 `.guard` XOR 多 DEX 深度静态解包（上限 48 MB、`fill-array-data` / `merge/*` 伴生类 / AES Key-IV）、原生支持 `AppGet` / `QiJi` / `App3Q` 加密与域名池、Guard 插件零死路静态兜底、HTTP 403 浏览器 UA 重试与 10 大网盘 Cookie 全订阅源自动同步；新增片源一键联通性核验（重源 4 并发限流防超时）与失效源一键清理，重构搜索页源栏排版消除重叠。
 
 ## 2026-11-30 Android 手机 / 平板 0.7.10
 

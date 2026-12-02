@@ -1728,10 +1728,24 @@ class TmdbArtworkService {
     tier2.sort(_compareLandscapeCandidate);
     tier3.sort(_compareLandscapeCandidate);
 
-    final landscapePosterPath = tier1.isNotEmpty
-        ? tier1.first.filePath
-        : (tier2.isNotEmpty ? tier2.first.filePath : '');
-    final stillBackdropPath = tier3.isNotEmpty ? tier3.first.filePath : '';
+    final tier1Best = tier1.isNotEmpty ? tier1.first : null;
+    final tier2Best = tier2.isNotEmpty ? tier2.first : null;
+    final tier3Best = tier3.isNotEmpty ? tier3.first : null;
+    final hasHdTextless = tier3Best != null && tier3Best.width >= 1280;
+
+    // Never let a blurry sub-1280px localized fan upload override a crisp
+    // >=1280px official studio backdrop.
+    String landscapePosterPath = '';
+    if (tier1Best != null && (tier1Best.width >= 1280 || !hasHdTextless)) {
+      landscapePosterPath = tier1Best.filePath;
+    } else if (tier2Best != null && (tier2Best.width >= 1280 || !hasHdTextless)) {
+      landscapePosterPath = tier2Best.filePath;
+    } else if (tier1Best != null && tier3Best == null) {
+      landscapePosterPath = tier1Best.filePath;
+    } else if (tier2Best != null && tier3Best == null) {
+      landscapePosterPath = tier2Best.filePath;
+    }
+    final stillBackdropPath = tier3Best?.filePath ?? '';
     if (landscapePosterPath.isEmpty &&
         stillBackdropPath.isEmpty &&
         clearLogoPath.isEmpty) {
@@ -1748,9 +1762,9 @@ class TmdbArtworkService {
     _LandscapeCandidate a,
     _LandscapeCandidate b,
   ) {
-    final hdA = a.width >= 1280 ? 1 : 0;
-    final hdB = b.width >= 1280 ? 1 : 0;
-    if (hdA != hdB) return hdB.compareTo(hdA);
+    final resTierA = a.width >= 1920 ? 2 : (a.width >= 1280 ? 1 : 0);
+    final resTierB = b.width >= 1920 ? 2 : (b.width >= 1280 ? 1 : 0);
+    if (resTierA != resTierB) return resTierB.compareTo(resTierA);
     final avgCmp = b.voteAverage.compareTo(a.voteAverage);
     if (avgCmp != 0) return avgCmp;
     final cntCmp = b.voteCount.compareTo(a.voteCount);
@@ -1819,12 +1833,20 @@ class TmdbArtworkService {
       }
     }
 
+    textless.sort(_compareLandscapeCandidate);
+    localized.sort(_compareLandscapeCandidate);
+
     if (textless.isNotEmpty) {
-      textless.sort(_compareLandscapeCandidate);
+      // Only fall back to localized when textless is sub-HD (< 1280px) and
+      // localized has a crisp >= 1280px HD backdrop.
+      if (textless.first.width < 1280 &&
+          localized.isNotEmpty &&
+          localized.first.width >= 1280) {
+        return (filePath: localized.first.filePath, isStrictlyTextless: false);
+      }
       return (filePath: textless.first.filePath, isStrictlyTextless: true);
     }
     if (localized.isNotEmpty) {
-      localized.sort(_compareLandscapeCandidate);
       return (filePath: localized.first.filePath, isStrictlyTextless: false);
     }
     return null;
