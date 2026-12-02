@@ -1876,10 +1876,10 @@ public final class AddResourceLibraryViewController: UIViewController,
     // MARK: - Mounted Count Helpers
 
     public func badgeCountForTesting(kind: MediaLibraryKind) -> Int {
-        mountedCount(for: kind)
+        mountedCount(forKind: kind)
     }
 
-    private func mountedCount(for kind: MediaLibraryKind) -> Int {
+    private func mountedCount(forKind kind: MediaLibraryKind) -> Int {
         let isPriv = store.isPrivacySpaceUnlocked
         if kind == .emby {
             return store.storage.embyAccounts(isPrivate: isPriv).count
@@ -1888,15 +1888,15 @@ public final class AddResourceLibraryViewController: UIViewController,
         return store.storage.mediaLibraryAccounts(isPrivate: isPriv).filter { $0.kind == kind }.count
     }
 
-    private func mountedCount(for tileId: ResourceWizardTileId) -> Int {
+    private func mountedCount(forTile tileId: ResourceWizardTileId) -> Int {
         switch tileId {
-        case .emby: return mountedCount(for: .emby)
-        case .jellyfin: return mountedCount(for: .jellyfin)
-        case .plex: return mountedCount(for: .plex)
-        case .webdav: return mountedCount(for: .webdav)
-        case .smb: return mountedCount(for: .smb2)
-        case .alist: return mountedCount(for: .alist)
-        case .importLocalFile: return mountedCount(for: .local)
+        case .emby: return mountedCount(forKind: .emby)
+        case .jellyfin: return mountedCount(forKind: .jellyfin)
+        case .plex: return mountedCount(forKind: .plex)
+        case .webdav: return mountedCount(forKind: .webdav)
+        case .smb: return mountedCount(forKind: .smb2)
+        case .alist: return mountedCount(forKind: .alist)
+        case .importLocalFile: return mountedCount(forKind: .local)
         case .netdisk, .addSubscription, .lanQrTransfer: return 0
         }
     }
@@ -1923,7 +1923,7 @@ public final class AddResourceLibraryViewController: UIViewController,
             }
             return false
         }()
-        let count = mountedCount(for: spec.id)
+        let count = mountedCount(forTile: spec.id)
         cell.configure(spec: spec, showConnectedBadge: connected, mountedCount: count)
         return cell
     }
