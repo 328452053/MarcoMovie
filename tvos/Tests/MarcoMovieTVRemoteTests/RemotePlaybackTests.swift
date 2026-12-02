@@ -33,6 +33,12 @@ final class RemotePlaybackTests: XCTestCase {
         let fifth = app.buttons["detail.episode.0.4"]
         try await focus(fifth, in: app, initial: .down)
         attachScreen("remote-detail")
+        server.setMediaUnavailable(true)
+        remote.press(.select)
+        let retry = app.buttons["player.retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 30))
+        try await focus(retry, in: app, initial: .down)
+        server.setMediaUnavailable(false)
         remote.press(.select)
         let original = try await waitForDecodedClock(alternate: false, minimum: 8)
         attachScreen("remote-first-line")
@@ -48,6 +54,7 @@ final class RemotePlaybackTests: XCTestCase {
         remote.press(.select)
         let switched = try await waitForDecodedClock(alternate: true, minimum: 0)
         XCTAssertGreaterThanOrEqual(switched + 1, original, "The new stream restarted from zero")
+        XCTAssertEqual(server.requestedPlaybackPaths(), ["/media/ep5.mp4", "/media/ep5_b.mp4"])
         attachScreen("remote-switched-line")
 
         remote.press(.menu)
@@ -113,9 +120,9 @@ final class RemotePlaybackTests: XCTestCase {
     private func decodedClock(_ image: UIImage, alternate: Bool) -> Int? {
         guard let cg = image.cgImage else { return nil }
         let w = 80, h = 45
-        var pixels = [UInt8](repeating: 0, count: w * h * 4)
-        guard let ctx = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
         let sample = (h / 3 * w + w / 2) * 4
         let r = Int(pixels[sample]), g = Int(pixels[sample + 1]), b = Int(pixels[sample + 2])

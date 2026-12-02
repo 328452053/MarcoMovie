@@ -53,6 +53,11 @@ public final class JsSourceHost: @unchecked Sendable {
         initialized = true
     }
 
+    public func liveContent(url: String) async throws -> String {
+        try await initialize()
+        return try bridge.callGlobalFunction("__marcoCallSpider", arguments: ["liveContent", [url]])
+    }
+
     public func homeContent(filter: Bool = true) async throws -> SiteHomePayload {
         try await initialize()
         let rawHome = try bridge.callGlobalFunction("__marcoCallSpider", arguments: ["homeContent", [filter]])

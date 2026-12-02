@@ -10,6 +10,8 @@ final class SimLoopbackMediaServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "marco.sim.media.server")
     private(set) var port: UInt16 = 0
     private var posterHits: [String: Int] = [:]
+    private var playbackPaths = Set<String>()
+    private var failMediaRequests = false
     private var posterBytesByPath: [String: Data] = [:]
 
     // Only the remote UI test bundle contains playable samples.
@@ -33,6 +35,18 @@ final class SimLoopbackMediaServer: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return posterHits[path] ?? 0
+    }
+
+    func setMediaUnavailable(_ unavailable: Bool) {
+        lock.lock()
+        failMediaRequests = unavailable
+        lock.unlock()
+    }
+
+    func requestedPlaybackPaths() -> Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        return playbackPaths
     }
 
     func start() async throws {
@@ -111,6 +125,14 @@ final class SimLoopbackMediaServer: @unchecked Sendable {
         )
 
         if path.hasPrefix("/media/ep"), path.hasSuffix(".mp4"), let mediaDirectory {
+            lock.lock()
+            playbackPaths.insert(path)
+            let unavailable = failMediaRequests
+            lock.unlock()
+            if unavailable {
+                sendResponse(conn: conn, status: "404 Not Found", contentType: "text/plain", body: Data())
+                return
+            }
             let sample = path.hasSuffix("_b.mp4") ? "timecode-b.mp4" : "timecode.mp4"
             if let data = try? Data(contentsOf: mediaDirectory.appendingPathComponent(sample)) {
                 var range = 0..<data.count
@@ -118,7 +140,7 @@ final class SimLoopbackMediaServer: @unchecked Sendable {
                     let bounds = byteRange.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
                     if bounds.count == 2, let start = Int(bounds[0]), range.contains(start) {
                         let end = Int(bounds[1]) ?? (data.count - 1)
-                        range = start..<max(start, min(data.count, end + 1))
+                        range = start..<max(start, min(data.count - 1, end) + 1)
                     }
                 }
                 let partial = byteRange != nil && !range.isEmpty
@@ -309,7 +331,7 @@ final class SimLoopbackMediaServer: @unchecked Sendable {
     }
 }
 
-// All art is drawn for this fixture. The wordmark solicits the movie's own transparent
+// All art is drawn for this fixture. The wordmark exercises the movie's own transparent
 // ClearLogo; the backdrop has no burned-in title or application branding.
 extension SimLoopbackMediaServer {
     @MainActor func installMovieArtwork() {

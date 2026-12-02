@@ -9,7 +9,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-public final class MarCoJniFixture extends Spider {
+public final class MarcoJniFixture extends Spider {
     private static final String TITLE = "Marco JNI";
     private String mediaBase;
 

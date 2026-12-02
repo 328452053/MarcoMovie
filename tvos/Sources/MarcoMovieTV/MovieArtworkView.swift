@@ -69,8 +69,8 @@ private struct MovieArtworkScope: ViewModifier {
         let previous = resolved?.0 == query ? resolved?.1 : appModel.artworkCache[query]
         let cached = lookup.needed ? previous : nil
         let art = FilmArt(
-            backdrop: request(sourceBackdrop, fallback: cached?.backdrop, role: .backdrop),
-            logo: request(sourceLogo, fallback: cached?.clearLogo, role: .clearLogo)
+            backdrop: request(sourceBackdrop, fallback: cached?.backdrop, role: .backdrop, film: query),
+            logo: request(sourceLogo, fallback: cached?.clearLogo, role: .clearLogo, film: query)
         )
         return content.environment(\.filmArt, art)
             .task(id: lookup) {
@@ -88,13 +88,22 @@ private struct MovieArtworkScope: ViewModifier {
             }
     }
 
-    private func request(_ source: URL?, fallback: URL?, role: ArtworkRole) -> ArtworkRequest {
+    private func request(_ source: URL?, fallback: URL?, role: ArtworkRole, film: MovieArtworkQuery) -> ArtworkRequest {
         guard let source, source.scheme != "mmemby-image" else {
-            return ArtworkRequest(url: source ?? fallback, role: role)
+            return ArtworkRequest(url: source ?? fallback, role: role, film: film)
         }
         let local = URL(string: site.api).map { MovieArtwork.sameOrigin(source, $0) } ?? false
-        let headers = local ? site.headers : site.headers.filter { $0.key.lowercased() == "user-agent" }
-        return ArtworkRequest(url: source, headers: headers, role: role)
+        var headers = local ? site.headers : site.headers.filter { $0.key.lowercased() == "user-agent" }
+        if !local, let referer = site.headers.first(where: { $0.key.lowercased() == "referer" })?.value,
+           var origin = URLComponents(string: referer), origin.host != nil {
+            origin.user = nil
+            origin.password = nil
+            origin.path = "/"
+            origin.query = nil
+            origin.fragment = nil
+            headers["Referer"] = origin.string
+        }
+        return ArtworkRequest(url: source, headers: headers, role: role, film: film)
     }
 }
 

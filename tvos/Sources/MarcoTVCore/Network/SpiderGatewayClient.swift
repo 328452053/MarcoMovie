@@ -97,7 +97,12 @@ public final class SpiderGatewayClient: Sendable {
             "ext": ext, "jar": site.jar, "spider": site.spider, "playUrl": site.playUrl,
         ]
         let body: [String: Any] = ["protocol": Self.protocolID, "site": declaration, "action": action, "params": params]
-        let envelope = try await request(endpoint: paired.endpoint, token: paired.token, path: "invoke", body: body)
+        let envelope: [String: Any]
+        do {
+            envelope = try await request(endpoint: paired.endpoint, token: paired.token, path: "invoke", body: body)
+        } catch MarcoError.unsupportedSite where site.isCatPaw {
+            throw MarcoError.unsupportedSite("请在已配对的 Android 端安装并启用同一 CatPaw 站点，然后重试")
+        }
         if let string = envelope["data"] as? String { return string }
         guard let value = envelope["data"], JSONSerialization.isValidJSONObject(value) else {
             throw MarcoError.invalidFormat("Android 蜘蛛网关返回了无效的片源数据")
@@ -121,6 +126,7 @@ public final class SpiderGatewayClient: Sendable {
         if http.statusCode == 401 || http.statusCode == 403 {
             throw MarcoError.networkFailure("Android 蜘蛛网关鉴权失败，请核对设备上的令牌")
         }
+        if http.statusCode == 502 { throw MarcoError.unsupportedSite("Android 设备执行片源失败，请检查该设备上的插件、ABI 与订阅") }
         guard bytes.count <= 8 * 1024 * 1024 else { throw MarcoError.invalidFormat("蜘蛛网关响应超过 8 MB") }
         let envelope = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any]
         guard (200..<300).contains(http.statusCode), let envelope = envelope, envelope["ok"] as? Bool == true else {
@@ -168,6 +174,9 @@ struct GatewaySourceHost {
               let url = URL(string: value.trimmingCharacters(in: .whitespacesAndNewlines)),
               ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
             throw MarcoError.invalidFormat("Android 蜘蛛网关没有返回可播放的 HTTP(S) 地址")
+        }
+        if ["localhost", "::1", "[::1]"].contains(url.host?.lowercased() ?? "") || (url.host ?? "").hasPrefix("127.") {
+            throw MarcoError.unsupportedSite("Android 返回了仅限本机访问的流地址，请使用可经局域网访问的线路")
         }
         let parse = Int(String(describing: obj["parse"] ?? 0)) ?? 0
         let headers = LiveCatalogParser.headers(from: obj)

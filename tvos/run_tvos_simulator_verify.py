@@ -172,12 +172,7 @@ def _parse_xcodebuild_test_summary(log_text: str) -> dict[str, object]:
     }
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Verify MarcoMovieTV on real Apple TV Simulator.")
-    parser.add_argument("--output-dir", default=str(TVOS_DIR / "sim-evidence"))
-    args = parser.parse_args()
-
-    out_dir = Path(args.output_dir).resolve()
+def _verify(out_dir: Path, report: dict) -> int:
     shots_dir = out_dir / "screenshots"
     derived_dir = out_dir / "DerivedDataSim"
     xcresult_path = out_dir / "MarcoMovieTV-Simulator.xcresult"
@@ -195,6 +190,11 @@ def main() -> int:
     env["DEVELOPER_DIR"] = dev_dir
 
     udid, device_name = _select_or_create_appletv_device(env, runtime)
+    report.update({
+        "developer_dir": dev_dir, "xcode_version": xcode_ver,
+        "simulator_device": device_name, "simulator_udid": udid,
+        "simulator_runtime": runtime.get("name"), "simulator_runtime_id": runtime.get("identifier"),
+    })
     print(f"Selected Apple TV Simulator: {device_name} ({udid}) on {runtime['name']}", flush=True)
 
     # Boot simulator and wait for full readiness
@@ -256,6 +256,7 @@ def main() -> int:
     test_log_path.write_text(full_log, encoding="utf-8")
     test_summary = _parse_xcodebuild_test_summary(full_log)
 
+    report.update({"xcodebuild_test_returncode": test_rc, "test_summary": test_summary})
     # Pull screenshots rendered inside the hosted XCTest app container
     container_proc = _run(
         ["xcrun", "simctl", "get_app_container", udid, BUNDLE_ID, "data"],
@@ -290,7 +291,12 @@ def main() -> int:
     # Phase 2: Clean cold-start install + launch smoke test + simctl framebuffer screenshot
     app_path = derived_dir / "Build" / "Products" / "Debug-appletvsimulator" / "MarcoMovieTV.app"
     cold_start_info: dict[str, object] = {"executed": False}
-    if app_path.is_dir():
+    report["cold_start_smoke"] = cold_start_info
+    if test_rc != 0:
+        cold_start_info["reason"] = "xcodebuild test failed"
+    elif not (app_path / "MarcoMovieTV").is_file():
+        cold_start_info["reason"] = "missing MarcoMovieTV executable in simulator product"
+    else:
         _run(["xcrun", "simctl", "terminate", udid, BUNDLE_ID], env=env, check=False)
         _run(["xcrun", "simctl", "uninstall", udid, BUNDLE_ID], env=env, check=False)
         _run(["xcrun", "simctl", "install", udid, str(app_path)], env=env, check=True)
@@ -316,25 +322,7 @@ def main() -> int:
     new_crashes = sorted(crash_after - crash_before)
 
     screenshots_meta = [_png_info(p) for p in sorted(shots_dir.glob("*.png"))]
-    report = {
-        "host_arch": platform.machine(),
-        "macos_version": platform.mac_ver()[0],
-        "developer_dir": dev_dir,
-        "xcode_version": xcode_ver,
-        "simulator_device": device_name,
-        "simulator_udid": udid,
-        "simulator_runtime": runtime.get("name"),
-        "simulator_runtime_id": runtime.get("identifier"),
-        "xcodebuild_test_returncode": test_rc,
-        "test_summary": test_summary,
-        "cold_start_smoke": cold_start_info,
-        "new_crash_reports": new_crashes,
-        "screenshots": screenshots_meta,
-    }
-    report_path = out_dir / "simulator-report.json"
-    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print("\n=== tvOS Simulator Verification Report ===", flush=True)
-    print(json.dumps(report, indent=2, ensure_ascii=False), flush=True)
+    report.update({"cold_start_smoke": cold_start_info, "new_crash_reports": new_crashes, "screenshots": screenshots_meta})
 
     _run(["xcrun", "simctl", "shutdown", udid], env=env, check=False)
 
@@ -362,6 +350,28 @@ def main() -> int:
         print("ERROR: Expected all simulator UI/E2E tests to pass", file=sys.stderr)
         return 5
     return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify MarcoMovieTV on real Apple TV Simulator.")
+    parser.add_argument("--output-dir", default=str(TVOS_DIR / "sim-evidence"))
+    args = parser.parse_args()
+    out_dir = Path(args.output_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report = {"host_arch": platform.machine(), "macos_version": platform.mac_ver()[0]}
+    try:
+        result = _verify(out_dir, report)
+        report["exit_code"] = result
+        return result
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        report.update({"exit_code": 1, "error": str(error)})
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 1
+    finally:
+        report["screenshots"] = [_png_info(p) for p in sorted((out_dir / "screenshots").glob("*.png"))]
+        payload = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+        (out_dir / "simulator-report.json").write_text(payload, encoding="utf-8")
+        print(payload, flush=True)
 
 
 if __name__ == "__main__":

@@ -350,8 +350,10 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
     public internal(set) var gatewayPaired = false
 
     var androidGatewayEligible: Bool {
-        guard type == 3, rawKey != "mydrive", !isExtTooLarge, !isCatPaw else { return false }
-        if isPythonSource { return true }
+        guard rawKey != "mydrive", !isExtTooLarge else { return false }
+        if isCatPaw { return true }
+        guard type == 3 else { return false }
+        if isPythonSource || isGuardPortedSource { return true }
         return !hasQuickJsAdapter && api.range(of: #"^csp_[A-Za-z0-9_$.]+$"#, options: .regularExpression) != nil
     }
 
@@ -650,7 +652,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
             return Self.statusUnsupportedType
         }
         if isCatPaw {
-            return Self.statusCatPawNodeRequired
+            return usesAndroidGateway ? "android-gateway" : Self.statusCatPawNodeRequired
         }
         if (type == 3 || isScriptOrJarApi) && hasQuickJsAdapter {
             return Self.statusOk
@@ -683,7 +685,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         case statusOk:
             return "正常可用"
         case statusCatPawNodeRequired:
-            return "此线路依赖 Node.js CatPaw 本机服务包，Apple TV (tvOS) 暂不支持运行此类服务包"
+            return "请先在 Android 端安装 CatPaw 服务包，并在 Apple TV「订阅与片源」中配对该设备"
         case "android-gateway":
             return "已连接 Android 蜘蛛网关"
         case statusNeedsJar:
@@ -971,7 +973,7 @@ public struct LiveSource: Codable, Hashable, Identifiable, Sendable {
 
     public var supported: Bool {
         if !inlineContent.isEmpty { return true }
-        if let plugin = plugin { return plugin.hasQuickJsAdapter }
+        if let plugin = plugin { return plugin.hasQuickJsAdapter && !plugin.isDrpySource && !plugin.isGuardPortedSource && !plugin.isExtTooLarge }
         let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
         if u.isEmpty { return false }
         if u.hasPrefix("data:") { return u.contains("base64,") }

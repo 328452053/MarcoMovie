@@ -76,7 +76,7 @@ public enum CmsParser {
         if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
             return normalizeUrl(trimmed)
         }
-        if lower.hasPrefix("csp_") {
+        if lower.hasPrefix("csp_") || lower.hasPrefix("py_") || lower.hasPrefix("catpaw://") {
             return trimmed
         }
         let cleanBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -442,6 +442,10 @@ public enum CmsParser {
         let trimmedUnpacked = unpacked.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedUnpacked.isEmpty {
             throw MarcoError.emptyConfiguration
+        }
+
+        if !trimmedUnpacked.hasPrefix("{"), !trimmedUnpacked.hasPrefix("["), ConfigDecoder.isCatPawBundle(trimmedUnpacked) {
+            throw MarcoError.unsupportedSite("请在 Android 安装此 CatPaw 服务包，将安装后含 catpaw:// 站点的订阅导入 Apple TV，并配对该设备")
         }
 
         if ConfigDecoder.looksLikeScript(trimmedUnpacked) {

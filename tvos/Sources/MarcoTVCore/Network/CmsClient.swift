@@ -36,6 +36,11 @@ public final class CmsClient: @unchecked Sendable {
         case drpy(DrpySourceHost)
         case gateway(GatewaySourceHost)
 
+        var isGateway: Bool {
+            if case .gateway = self { return true }
+            return false
+        }
+
         func homeContent(filter: Bool = true) async throws -> SiteHomePayload {
             switch self {
             case .spider(let h): return try await h.homeContent(filter: filter)
@@ -85,7 +90,8 @@ public final class CmsClient: @unchecked Sendable {
     private let session: URLSession
     private let netdiskResolver: NetdiskShareResolver
     private let jsHostCacheLock = NSLock()
-    private var scriptHosts: [String: ScriptHostBackend] = [:]
+    private var scriptHosts: [CmsSite: ScriptHostBackend] = [:]
+    private var cachedSites: [CmsSite] = []
     private var jarCache: [String: Data] = [:]
 
     public init(
@@ -130,7 +136,7 @@ public final class CmsClient: @unchecked Sendable {
                 timeout: timeout
             )
         } catch {
-            if !hasExplicitUA {
+            if !hasExplicitUA && !Task.isCancelled {
                 return try await performGet(
                     url: url,
                     headers: headers,
@@ -171,9 +177,6 @@ public final class CmsClient: @unchecked Sendable {
         let cleanUrl = CmsParser.extractAndNormalizeUrl(urlString)
         let bytes = try await fetchRawBytes(url: cleanUrl, timeout: 18)
         let unpacked = try ConfigDecoder.decodeConfigDocument(bytes)
-        if ConfigDecoder.isCatPawBundle(unpacked) {
-            throw MarcoError.unsupportedSite("Apple TV (tvOS) 暂不支持运行 Node.js CatPaw 本机服务包，请导入标准 TVBox / DRPY 订阅，或在桌面端/iOS 端使用该订阅")
-        }
         let parsed = try CmsParser.parseConfig(unpacked, origin: cleanUrl, defaultName: defaultName)
         return (unpacked, parsed)
     }
@@ -185,6 +188,17 @@ public final class CmsClient: @unchecked Sendable {
     public func fetchLiveGroups(for source: LiveSource) async throws -> [LiveGroup] {
         if !source.inlineContent.isEmpty {
             return try CmsParser.parseLivePlaylist(source.inlineContent, origin: source.origin, headers: source.headers)
+        }
+        if let plugin = source.plugin {
+            let backend = try await resolveScriptHost(for: plugin)
+            guard case .spider(let host) = backend else {
+                throw MarcoError.unsupportedSite("该插件没有可用的直播目录接口")
+            }
+            let raw = try await host.liveContent(url: source.url)
+            let groups = try CmsParser.parseLivePlaylist(raw, origin: plugin.isHttpApi ? plugin.api : source.origin,
+                                                         headers: source.headers)
+            guard !groups.isEmpty else { throw MarcoError.invalidFormat("直播插件未返回频道") }
+            return groups
         }
         if source.url.lowercased().hasPrefix("data:"),
            let b64Range = source.url.range(of: "base64,")
@@ -448,25 +462,35 @@ public final class CmsClient: @unchecked Sendable {
         }
 
 
-        if site.usesAndroidGateway || (site.hasQuickJsAdapter && (site.isPythonSource || !episode.isDirectPlayable || episode.isScriptEpisode)) {
-            let result: JsResolvedPlayStream?
-            if episode.isNetdiskUrl && !site.usesAndroidGateway {
-                let host = try? await resolveScriptHost(for: site)
-                result = try? await host?.playerContent(flag: lineName, id: episode.url)
+        var gatewayResolved = false
+        if site.usesAndroidGateway || (site.hasQuickJsAdapter && (site.gatewayPaired || site.isPythonSource || !episode.isDirectPlayable || episode.isScriptEpisode)) {
+            let host: ScriptHostBackend?
+            if episode.isNetdiskUrl && !site.usesAndroidGateway && !site.isPythonSource {
+                host = try? await resolveScriptHost(for: site)
             } else {
-                let host = try await resolveScriptHost(for: site)
-                result = try await host.playerContent(flag: lineName, id: episode.url)
+                host = try await resolveScriptHost(for: site)
+            }
+            let result: JsResolvedPlayStream?
+            if host?.isGateway == true || site.isPythonSource {
+                result = try await host?.playerContent(flag: lineName, id: episode.url)
+            } else if episode.isNetdiskUrl {
+                result = try? await host?.playerContent(flag: lineName, id: episode.url)
+            } else if !episode.isDirectPlayable || episode.isScriptEpisode {
+                result = try await host?.playerContent(flag: lineName, id: episode.url)
+            } else {
+                result = nil
             }
             if let result = result, !result.url.isEmpty {
+                gatewayResolved = host?.isGateway == true
                 resolvedUrlString = result.url
-                if site.usesAndroidGateway {
+                if gatewayResolved {
                     mergedHeaders = LiveCatalogParser.mergeHeaders([
                         T4Client.forwardedHeaders(from: site, to: result.url), episode.headers, result.headers
                     ])
                 } else {
                     mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, result.headers])
                 }
-                if site.usesAndroidGateway || site.isPythonSource { streamRequiresParser = result.parse != 0 }
+                if gatewayResolved || site.isPythonSource { streamRequiresParser = result.parse != 0 }
             }
         }
 
@@ -503,7 +527,9 @@ public final class CmsClient: @unchecked Sendable {
             for parserBase in parserCandidates {
                 let encodedTarget = resolvedUrlString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? resolvedUrlString
                 let fullParseUrl = parserBase + encodedTarget
-                if let pBytes = try? await fetchRawBytes(url: fullParseUrl, headers: mergedHeaders, timeout: 10),
+                // A parser is a separate service. Gateway media headers belong to the stream origin.
+                let parserHeaders = gatewayResolved ? T4Client.forwardedHeaders(from: site, to: parserBase) : mergedHeaders
+                if let pBytes = try? await fetchRawBytes(url: fullParseUrl, headers: parserHeaders, timeout: 10),
                    let pText = try? ConfigDecoder.decodeTextDocument(pBytes),
                    let json = (try? JSONSerialization.jsonObject(with: Data(ConfigDecoder.stripJsonComments(pText).utf8))) as? [String: Any],
                    let parsedMediaUrl = (json["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -595,9 +621,10 @@ public final class CmsClient: @unchecked Sendable {
         do {
             return try await resolveJsHost(for: site)
         } catch let error as MarcoError {
-            guard site.gatewayPaired && site.isPythonSource && !Task.isCancelled else { throw error }
+            guard site.gatewayPaired && !Task.isCancelled else { throw error }
             switch error {
-            case .scriptExecutionFailed, .unsupportedSite:
+            case .scriptExecutionFailed where site.isPythonSource,
+                 .unsupportedSite where site.isPythonSource || site.isGuardPortedSource:
                 return .gateway(GatewaySourceHost(client: spiderGateway, site: site))
             default:
                 throw error
@@ -605,8 +632,19 @@ public final class CmsClient: @unchecked Sendable {
         }
     }
 
+    // An unbounded search can visit hundreds of QuickJS sites. Keep only a handful
+    // of idle engines. Active callers still own their engine until the operation ends.
+    private func cacheScriptHost(_ host: ScriptHostBackend, for site: CmsSite) {
+        withJsHostLock {
+            cachedSites.removeAll { $0 == site }
+            cachedSites.append(site)
+            if cachedSites.count > 4 { scriptHosts.removeValue(forKey: cachedSites.removeFirst()) }
+            scriptHosts[site] = host
+        }
+    }
+
     private func resolveJsHost(for site: CmsSite) async throws -> ScriptHostBackend {
-        if let cached = withJsHostLock({ scriptHosts[site.key] }) {
+        if let cached = withJsHostLock({ scriptHosts[site] }) {
             return cached
         }
 
@@ -641,7 +679,7 @@ public final class CmsClient: @unchecked Sendable {
             )
             try await drpyHost.initialize()
             let backend = ScriptHostBackend.drpy(drpyHost)
-            withJsHostLock { scriptHosts[site.key] = backend }
+            cacheScriptHost(backend, for: site)
             return backend
         }
 
@@ -692,14 +730,14 @@ public final class CmsClient: @unchecked Sendable {
             )
             try await drpyHost.initialize()
             let backend = ScriptHostBackend.drpy(drpyHost)
-            withJsHostLock { scriptHosts[site.key] = backend }
+            cacheScriptHost(backend, for: site)
             return backend
         }
 
         let host = try JsSourceHost(site: site, scriptSource: scriptCode, localModules: localModules)
         try await host.initialize()
         let backend = ScriptHostBackend.spider(host)
-        withJsHostLock { scriptHosts[site.key] = backend }
+        cacheScriptHost(backend, for: site)
         return backend
     }
 

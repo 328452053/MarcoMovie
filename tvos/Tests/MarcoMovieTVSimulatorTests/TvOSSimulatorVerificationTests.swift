@@ -684,6 +684,21 @@ final class TvOSSimulatorVerificationTests: XCTestCase {
         XCTAssertTrue(appA.favorites.isEmpty, "Unfavorite on Device B must propagate back to Device A")
     }
 
+    func testRepeatedConfirmationKeepsOneDetailAndOnePlayerSession() throws {
+        let storage = TvStorageManager(cachesDirectory: try makeTempDir("remote-debounce"), keychain: InMemoryKeychainStore())
+        let model = AppViewModel(storage: storage)
+        let site = CmsSite(key: "local", name: "本地", type: 1, api: "")
+        let episodes = (1...6).map { CmsEpisode(name: "第\($0)集", url: "/episode/\($0)") }
+        let video = CmsVideo(id: "101", title: "星际漫游记", lines: [CmsLine(name: "主线", episodes: episodes)])
+        model.openDetail(site: site, video: video)
+        model.openDetail(site: site, video: video, autoPlay: true)
+        XCTAssertEqual(model.selectedDetailContext?.autoPlay, false)
+        model.startVodPlayback(site: site, video: video, lineIndex: 0, episodeIndex: 4)
+        let first = try XCTUnwrap(model.activePlayback)
+        model.startVodPlayback(site: site, video: video, lineIndex: 0, episodeIndex: 4)
+        XCTAssertEqual(model.activePlayback?.id, first.id)
+    }
+
     // MARK: - Sim Test 3: Private Toggle Cold-Start Zero Poster Requests, Live Shift & LAN QR Scrub
 
     func testSim03_PrivateTransitionColdStartZeroPosterRequestsLiveShiftAndLanQrUI() async throws {

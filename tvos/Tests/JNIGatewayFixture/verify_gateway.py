@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
+"""Exercise search, detail and two playback lines on a paired Android gateway."""
+import argparse
+import getpass
+import hashlib
+import json
+import os
+from pathlib import Path
+from urllib.request import build_opener, HTTPRedirectHandler, Request
+
+from build_fixture import frame_hashes, TARGETS
+
+PROTOCOL = "marco-spider-gateway-v1"
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def check(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def verify(root, gateway, token, abi):
+    config = json.loads((root / "config.json").read_text())
+    site = config["sites"][0]
+    opener = build_opener(NoRedirect())
+    headers = {"Authorization": "Bearer " + token, "X-Marco-Gateway-Protocol": PROTOCOL,
+               "Content-Type": "application/json"}
+
+    def request(path, payload=None):
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = Request(gateway.rstrip("/") + "/marco-gateway/v1/" + path, data, headers)
+        with opener.open(req, timeout=60) as response:
+            reply = json.load(response)
+        check(reply.get("ok") is True, "Gateway rejected " + path)
+        return reply
+
+    def invoke(action, **params):
+        payload = {"protocol": PROTOCOL, "action": action, "site": site, "params": params}
+        return request("invoke", payload)["data"]
+
+    health = request("health")
+    check(health["protocol"] == PROTOCOL and health["engine"] == "android-csp" and health["supportsNativeSo"],
+          "Choose a Marco Movie Android companion with native CSP support")
+    results = invoke("search", wd="Marco JNI", pg=1)["list"]
+    check(len(results) == 1 and results[0]["vod_id"] == "jni-series", "Fixture search failed")
+    detail = invoke("detail", id=results[0]["vod_id"])["list"][0]
+    flags = detail["vod_play_from"].split("$$$")
+    lines = detail["vod_play_url"].split("$$$")
+    check(flags == ["A", "B"] and len(lines) == 2, "Fixture must publish two lines")
+    expected = frame_hashes(root / "episode-5.mp4")
+    check(len(expected) == 12 and len(set(expected)) > 1, "Local reference must contain 12 moving frames")
+    for flag, line in zip(flags, lines):
+        label, clip = line.split("#")[4].split("$", 1)
+        check((label, clip) == ("第5集", "clip-5"), "Wrong episode")
+        play = invoke("play", flag=flag, id=clip)
+        expected_url = f"{site['ext']['mediaBase']}/episode-5.mp4?abi={abi}&line={flag}"
+        check(play["url"] == expected_url, "JNI URL, loaded ABI, episode or line differs from expectation")
+        check(frame_hashes(play["url"]) == expected, "Decoded frames do not match the generated fifth episode")
+    return {"gatewayEngine": health["engine"], "nativeLibraryABI": abi, "search": results[0]["vod_id"],
+            "episode": 5, "lines": flags, "decodedFramesPerLine": len(expected), "distinctFrames": len(set(expected)),
+            "firstFrameSHA256": expected[0], "jarSHA256": hashlib.sha256((root / "fixture.jar").read_bytes()).hexdigest(),
+            "decoder": "ffmpeg on verifier host"}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, required=True, help="directory created by build_fixture.py")
+    parser.add_argument("--gateway", required=True, help="Android gateway origin")
+    parser.add_argument("--abi", required=True, choices=TARGETS)
+    args = parser.parse_args()
+    token = os.environ.get("MARCO_GATEWAY_TOKEN") or getpass.getpass("Android gateway token: ")
+    print(json.dumps(verify(args.output_dir, args.gateway, "".join(token.split()), args.abi), indent=2))

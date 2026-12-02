@@ -18,7 +18,7 @@ struct AndroidGatewaySettings: View {
             Text("在同一局域网的 Android 手机或盒子上打开 Marco Movie 的「局域网蜘蛛网关」，输入设备显示的地址和令牌。播放期间请保持网关开启。")
                 .font(TvFont.caption)
                 .foregroundColor(TvTheme.secondaryText)
-            TvGlassInputField(title: "网关地址", placeholder: "http://设备地址:端口", text: $address, systemImage: "network")
+            TvGlassInputField(title: "网关地址", placeholder: "输入设备显示的完整地址和端口", text: $address, systemImage: "network")
             TvGlassInputField(title: "设备令牌", placeholder: "Android 网关显示的访问令牌", text: $token, systemImage: "key", isSecure: true)
             HStack(spacing: 16) {
                 Button(pairing ? "正在验证…" : "验证并配对") {

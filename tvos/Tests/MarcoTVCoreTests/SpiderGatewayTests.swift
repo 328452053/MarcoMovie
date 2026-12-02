@@ -64,6 +64,33 @@ final class SpiderGatewayTests: XCTestCase {
         XCTAssertNil(gateway.pairing)
     }
 
+    func testInstalledCatPawDeclarationsUseThePairedAndroidSite() async throws {
+        let configText = #"{"sites":[{"key":"installed","name":"Installed","type":4,"api":"catpaw://owned/api/fixture"}]}"#
+        let parsed = try CmsParser.parseConfig(configText, origin: "https://subscription.invalid/source.json")
+        var site = try XCTUnwrap(parsed.sites.first)
+        XCTAssertEqual(site.api, "catpaw://owned/api/fixture")
+        XCTAssertFalse(site.supported)
+        site.gatewayPaired = true
+        XCTAssertTrue(site.usesAndroidGateway)
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [GatewayFixtureTransport.self]
+        let client = SpiderGatewayClient(keychain: InMemoryKeychainStore(), session: URLSession(configuration: cfg))
+        _ = try await client.pair(address: "http://gateway.invalid:9981", token: "aaaabbbbccccdddd")
+        let cms = CmsClient(spiderGateway: client)
+        let videos = try await cms.searchSite(site: site, keyword: "样片")
+        XCTAssertEqual(videos.first?.id, "matched")
+        site.api = "catpaw://missing/api/fixture"
+        do {
+            _ = try await cms.searchSite(site: site, keyword: "样片")
+            XCTFail("An uninstalled CatPaw package returned results")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("安装并启用"))
+        }
+        XCTAssertThrowsError(try CmsParser.parseConfig("exports.start=()=>{catServerFactory();catDartServerPort()}")) { error in
+            XCTAssertTrue(error.localizedDescription.contains("Android"))
+        }
+    }
+
     func testGatewayRequestsDeclineRedirects() throws {
         let url = try XCTUnwrap(URL(string: "http://gateway.invalid:9981/marco-gateway/v1/invoke"))
         let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 307, httpVersion: nil, headerFields: nil))
@@ -122,6 +149,14 @@ private final class GatewayFixtureTransport: URLProtocol {
         let payload = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any]
         XCTAssertEqual(payload?["protocol"] as? String, SpiderGatewayClient.protocolID)
         let site = payload?["site"] as? [String: Any]
+        if site?["api"] as? String == "catpaw://owned/api/fixture" {
+            reply(200, ["ok": true, "data": ["list": [["vod_id": "matched", "vod_name": "样片"]]]])
+            return
+        }
+        if site?["api"] as? String == "catpaw://missing/api/fixture" {
+            reply(502, ["ok": false, "error": "unsupported site"])
+            return
+        }
         XCTAssertEqual(site?["api"] as? String, "csp_Owned")
         XCTAssertEqual(site?["key"] as? String, "native")
         XCTAssertEqual(site?["spider"] as? String, "https://subscription.invalid/owned.jar")

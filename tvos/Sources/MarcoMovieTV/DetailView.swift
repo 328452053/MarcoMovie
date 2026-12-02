@@ -20,6 +20,7 @@ public struct DetailView: View {
     @State private var pendingAutoPlay: Bool
     @State private var didInitializeDetail = false
     @State private var didLoadDetail = false
+    @State private var detailLoadAttempt = 0
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var selectedLineIndex = 0
@@ -74,6 +75,10 @@ public struct DetailView: View {
     private var currentLine: CmsLine? {
         guard detailVideo.lines.indices.contains(safeLineIndex) else { return nil }
         return detailVideo.lines[safeLineIndex]
+    }
+
+    private var hasPlayableEpisodes: Bool {
+        detailVideo.lines.contains { !$0.episodes.isEmpty }
     }
 
     private var hasAnyNetdiskLine: Bool {
@@ -189,7 +194,7 @@ public struct DetailView: View {
                 .environmentObject(appModel)
         }
         #endif
-        .task(id: "\(site.key)\n\(summaryVideo.id)") {
+        .task(id: detailLoadAttempt) {
             if !didInitializeDetail {
                 didInitializeDetail = true
                 descending = appModel.preferences.episodesDescending
@@ -323,7 +328,7 @@ public struct DetailView: View {
                 .buttonStyle(TvPillButtonStyle(prominent: true))
                 .accessibilityIdentifier("detail.play")
                 .focused($activeFocus, equals: .play)
-                .disabled(detailVideo.lines.isEmpty)
+                .disabled(!hasPlayableEpisodes)
 
                 if !detailVideo.lines.isEmpty {
                     Button {
@@ -383,7 +388,7 @@ public struct DetailView: View {
 
     private var lowerCinemaDock: some View {
         VStack(alignment: .leading, spacing: 18) {
-            if isLoading && detailVideo.lines.isEmpty {
+            if isLoading && !hasPlayableEpisodes {
                 HStack(spacing: 14) {
                     ProgressView()
                     Text("正在解析选集与播放线路…")
@@ -392,23 +397,25 @@ public struct DetailView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 44)
-            } else if let err = errorMessage, detailVideo.lines.isEmpty {
+            } else if let err = errorMessage, !hasPlayableEpisodes {
                 HStack(spacing: 18) {
                     Text("详情加载失败：\(err)")
                         .font(TvFont.body)
                         .foregroundColor(.orange)
                     Spacer()
-                    Button("重试加载") {
-                        Task { await loadFullDetail() }
-                    }
-                    .buttonStyle(TvPillButtonStyle(compact: true))
+                    Button("重试加载", action: retryDetailLoad)
+                        .buttonStyle(TvPillButtonStyle(compact: true))
                 }
                 .padding(.vertical, 16)
-            } else if detailVideo.lines.isEmpty {
-                Text("暂无可播放线路")
-                    .font(TvFont.body)
-                    .foregroundColor(TvTheme.mutedText)
-                    .padding(.vertical, 16)
+            } else if !hasPlayableEpisodes {
+                HStack(spacing: 18) {
+                    Text("暂无可播放线路")
+                        .font(TvFont.body)
+                        .foregroundColor(TvTheme.mutedText)
+                    Button("重新获取详情", action: retryDetailLoad)
+                        .buttonStyle(TvPillButtonStyle(compact: true))
+                }
+                .padding(.vertical, 16)
             } else {
                 playLineBar
 
@@ -685,14 +692,22 @@ public struct DetailView: View {
             )
             return
         }
-        lastPlayedTarget = TargetEpisodeLocation(lineIndex: safeLineIndex, episodeIndex: 0)
-        appModel.startVodPlayback(site: site, video: detailVideo, lineIndex: safeLineIndex, episodeIndex: 0)
+        guard let firstPlayable = detailVideo.lines.firstIndex(where: { !$0.episodes.isEmpty }) else { return }
+        let line = currentLine?.episodes.isEmpty == false ? safeLineIndex : firstPlayable
+        lastPlayedTarget = TargetEpisodeLocation(lineIndex: line, episodeIndex: 0)
+        appModel.startVodPlayback(site: site, video: detailVideo, lineIndex: line, episodeIndex: 0)
+    }
+
+    private func retryDetailLoad() {
+        guard !isLoading else { return }
+        isLoading = true
+        didLoadDetail = false
+        detailLoadAttempt &+= 1
     }
 
     private func loadFullDetail() async {
-        guard !isLoading else { return }
         isLoading = true
-        defer { isLoading = false }
+        defer { if !Task.isCancelled { isLoading = false } }
         errorMessage = nil
         do {
             let loaded = try await appModel.cmsClient.fetchDetailWithSameSiteRecovery(site: site, video: summaryVideo)
@@ -717,8 +732,7 @@ public struct DetailView: View {
             guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
-        if pendingAutoPlay && !detailVideo.lines.isEmpty {
-            pendingAutoPlay = false
+        if pendingAutoPlay && hasPlayableEpisodes {
             playPrimaryAction()
         }
     }

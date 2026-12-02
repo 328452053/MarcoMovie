@@ -13,7 +13,7 @@
 #endif
 
 JNIEXPORT jstring JNICALL
-Java_com_github_catvod_spider_MarCoJniFixture_clipPath(JNIEnv *env, jclass type, jint episode, jboolean alternate) {
+Java_com_github_catvod_spider_MarcoJniFixture_clipPath(JNIEnv *env, jclass type, jint episode, jboolean alternate) {
     (void)type;
     if (episode < 1 || episode > 5) return NULL;
     char path[96];

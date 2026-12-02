@@ -11,6 +11,7 @@ struct ArtworkRequest: Hashable {
     let url: URL?
     var headers: [String: String] = [:]
     var role: ArtworkRole = .poster
+    var film: MovieArtworkQuery?
 }
 
 private final class ImageCacheKey: NSObject {
@@ -104,15 +105,24 @@ final class PosterImageLoader: ObservableObject {
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
         if role == .clearLogo {
             // Alpha metadata alone also describes fully opaque PNGs. Sample actual pixel coverage.
-            guard let ctx = CGContext(data: nil, width: 96, height: 48, bitsPerComponent: 8, bytesPerRow: 96,
-                                      space: nil, bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue),
+            let sampleWidth = 96
+            let sampleHeight = 48
+            let bounds = CGRect(x: 0, y: 0, width: sampleWidth, height: sampleHeight)
+            let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            guard let ctx = CGContext(data: nil, width: sampleWidth, height: sampleHeight, bitsPerComponent: 8,
+                                      bytesPerRow: sampleWidth * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: bitmapInfo),
                   let bytes = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
-            ctx.clear(CGRect(x: 0, y: 0, width: 96, height: 48))
-            ctx.draw(image, in: CGRect(x: 0, y: 0, width: 96, height: 48))
-            let pixels = UnsafeBufferPointer(start: bytes, count: 96 * 48)
-            let clear = pixels.filter { $0 < 24 }.count
-            let ink = pixels.filter { $0 > 96 }.count
-            guard clear > pixels.count / 50, ink > pixels.count / 100 else { return nil }
+            ctx.clear(bounds)
+            ctx.draw(image, in: bounds)
+            var clear = 0
+            var ink = 0
+            let pixelCount = sampleWidth * sampleHeight
+            for offset in stride(from: 3, to: pixelCount * 4, by: 4) {
+                if bytes[offset] < 24 { clear += 1 }
+                if bytes[offset] > 96 { ink += 1 }
+            }
+            guard clear > pixelCount / 50, ink > pixelCount / 100 else { return nil }
         }
         return image
     }

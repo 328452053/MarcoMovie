@@ -230,7 +230,7 @@ public enum GuardPluginExtractor {
         if let errCode = obj["error"] as? String {
             switch errCode {
             case "guard_artifact_unsupported":
-                throw MarcoError.scriptExecutionFailed("当前插件版本尚未完成本机移植（\(errCode)）")
+                throw MarcoError.unsupportedSite("当前插件版本尚未完成本机移植（\(errCode)）")
             case "guard_artifact_integrity":
                 throw MarcoError.scriptExecutionFailed("插件文件校验失败（\(errCode)）")
             default:

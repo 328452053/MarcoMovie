@@ -12,6 +12,14 @@ Native SwiftUI + AVKit + QuickJS-NG living-room application for Apple TV (`tvOS 
   - `Storage/`: tvOS-compliant dual-layer self-healing persistence (`TvStorageManager` combining `Security` Keychain Netdisk/WebDAV secrets + DEFLATE-compressed Keychain Anchor with `Library/Caches/MarcoMovie/` working JSON files, never exporting Netdisk credentials in backups), `WebDavSyncService` (`jianguoyun.com` auto-path normalization, recursive `MKCOL`, `ETag` `If-Match`, 3-way timestamp + tombstone merge), and `LanConfigServer` (QR-driven mobile web push console + `/api/netdisk` credential push + peer sync).
 - **`MarcoMovieTV` (`Sources/MarcoMovieTV/`)**: 10-foot Apple TV Focus Engine UI (`发现`, `直播`, `搜索`, `片库`, `设置`), `NetdiskAccountSheetView` (4-drive QR auto-polling authorization & quality/kernel picker), remote-friendly on-screen grid keyboard, 50-episode paged detail view with `4K 云盘` line badges, and `PlayerEngineProtocol` + `AVPlayerViewController` player with audio/subtitle track selection and active kernel/resolution HUD.
 
+## Apple TV 片源与播放
+
+在「设置 → 订阅与片源」导入自己的订阅。CMS JSON/XML、HTTP T4、M3U/TXT、QuickJS、DRPY、部分 Guard 和兼容 Skulpt 的 Python 片源在 Apple TV 上解析。全局搜索遍历所有已启用且允许搜索的公开站点，最多同时请求六个。Emby/Jellyfin 在同一设置页登录，填写服务器完整地址（包括反向代理的路径前缀）。账户令牌保存在本机钥匙串。
+
+Android 手机或盒子可提供 JAR/DEX 和 JNI 插件运行环境。在 Android 版 Marco Movie 打开「局域网蜘蛛网关」，在 Apple TV 输入设备显示的服务地址和令牌，选择「验证并配对」。导入含 CSP 入口和插件声明的订阅后，即可从 Apple TV 搜索和选集。CatPaw 需要先在 Android 设备安装同一包，再导入其生成的站点。JNI 插件的 ABI 必须与 Android 应用进程匹配，视频地址也须能从 Apple TV 访问。
+
+首页优先使用片源提供的同片高清剧照和透明片名图。也可在设置中填写自己的 TMDB 凭据查找缺失图片。无合适艺术字时直接显示影片标题。在详情选择集数开始播放，播放器的「切换线路」会保留匹配集数的播放位置。
+
 ## Build & Verification Commands
 
 ### 1. Prepare Vendor Sources, Layered Icons & Xcode Project
@@ -47,3 +55,11 @@ python3 tvos/patch_tvos_ipa.py \
   path/to/MarcoMovieTV.app \
   --ipa MarcoMovieTV-tvOS16.ipa
 ```
+
+### 5. Run the Apple TV simulator remote and screenshot tests on macOS
+
+```bash
+python3 tvos/run_tvos_simulator_verify.py --output-dir tvos/sim-evidence
+```
+
+The remote test generates its two timed H.264 fixtures locally. The report and screenshots are under `tvos/sim-evidence/`. The hosted Apple TV workflow publishes them alongside the unsigned IPA.
