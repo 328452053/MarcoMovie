@@ -168,6 +168,19 @@ public final class MobileIos077ParityChecks {
         NetdiskCookieSync.depotGrantRecords(subscribed, Collections.singletonMap(config.origin, new Cms.Config()),
                 grants, true, allowed);
         check(allowed.isEmpty(), "account change, removed depot and removed site discard old grants");
+        Map<String, String> baidu = Collections.singletonMap("baidu", "BDUSS=fixture_baidu; STOKEN=fixture_stoken");
+        JSONObject original = new JSONObject().put("mode", "origin");
+        JSONObject panExt = (JSONObject) NetdiskCookieSync.panBaiduExt(original, scope, baidu, 9981);
+        java.net.URI baiduFile = java.net.URI.create(panExt.getString("baidu"));
+        check("127.0.0.1".equals(baiduFile.getHost()) && baiduFile.getPort() == 9981
+                        && baiduFile.getPath().equals("/file/account/" + scope + "/baidu")
+                        && NetdiskCookieSync.hasFileGrant(baiduFile.getPath(), baiduFile.getQuery().substring(6))
+                        && !panExt.toString().contains("fixture_baidu") && panExt.getString("mode").equals("origin")
+                        && !original.has("baidu"), "Pan reads the approved Baidu file without changing the subscription");
+        check(NetdiskCookieSync.panBaiduExt(original, scope, Collections.emptyMap(), 9981) == original
+                        && NetdiskCookieSync.panBaiduExt(original, "", baidu, 9981) == original
+                        && NetdiskCookieSync.panBaiduExt("custom", scope, baidu, 9981).equals("custom"),
+                "unapproved sites and unsupported extensions retain the declared configuration");
         String cookie = "__pus=fixture_quark; __puus=fixture_session";
         Map<String, String> vault = Collections.singletonMap("quark", cookie);
         Map<String, String> uc = Collections.singletonMap("uc", "__pus=uc_fixture");

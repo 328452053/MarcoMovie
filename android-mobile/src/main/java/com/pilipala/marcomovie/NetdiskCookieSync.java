@@ -1029,6 +1029,30 @@ final class NetdiskCookieSync {
         return enriched;
     }
 
+    // This release of Pan reads the Baidu field as a file URL during spider.init().
+    private static final String PAN_FILE_ADAPTER_SHA256 =
+            "767edff08eb9cd63c69e3a82059cd5b4cbed082d5aa377370c9f857fe00de6dd";
+
+    static boolean isPanFileAdapter(String digest, Class<?> type) {
+        if (!PAN_FILE_ADAPTER_SHA256.equals(digest)) return false;
+        for (; type != null; type = type.getSuperclass()) {
+            if ("com.github.catvod.spider.Pan".equals(type.getName())) return true;
+        }
+        return false;
+    }
+
+    static Object panBaiduExt(Object ext, String scope, Map<String, String> authorized, int port) {
+        if (scope.isEmpty() || port <= 0 || !isValidCredentialForDrive("baidu", authorized.get("baidu"))) return ext;
+        try {
+            String raw = ext == null ? "" : ext.toString().trim();
+            JSONObject json = raw.isEmpty() ? new JSONObject() : new JSONObject(raw);
+            json.put("baidu", grantUrl(SCOPED_ACCOUNT_PATH + scope + "/baidu", port));
+            return json;
+        } catch (org.json.JSONException unsupported) {
+            return ext;
+        }
+    }
+
     static boolean extNeedsLocalFileProxy(Object rawExt) {
         if (rawExt == null) return false;
         String lower = String.valueOf(rawExt).toLowerCase(Locale.ROOT);

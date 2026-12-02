@@ -288,9 +288,13 @@ public final class CspEngine implements SourceEngine {
 
     public CspEngine(Application application, Cms.Config config, Cms.Site selected)
             throws Exception {
+        this(application, config, selected, null);
+    }
+
+    CspEngine(Application application, Cms.Config config, Cms.Site selected, Cms.Site declaration)
+            throws Exception {
         app = wrapPluginApplication(application);
         site = selected;
-        accountScope = NetdiskCookieSync.siteScope(config, selected);
         vipFlags =
                 config != null && config.flags != null
                         ? new ArrayList<>(config.flags)
@@ -301,10 +305,10 @@ public final class CspEngine implements SourceEngine {
                     selected.jar != null && !selected.jar.trim().isEmpty()
                             ? selected.jar
                             : config.spider;
+            String loadedJar = primaryJar;
             File artifact;
             try {
                 artifact = obtain(application, primaryJar);
-                activeJarDeclaration = primaryJar;
             } catch (Exception firstError) {
                 if (selected.jar != null
                         && !selected.jar.trim().isEmpty()
@@ -312,7 +316,7 @@ public final class CspEngine implements SourceEngine {
                         && !config.spider.trim().isEmpty()
                         && !selected.jar.equals(config.spider)) {
                     artifact = obtain(application, config.spider);
-                    activeJarDeclaration = config.spider;
+                    loadedJar = config.spider;
                 } else {
                     throw firstError;
                 }
@@ -325,21 +329,24 @@ public final class CspEngine implements SourceEngine {
                     if (resource == null) throw new IOException("插件类加载器无法读取原始资源");
                 }
             } catch (Throwable loadErr) {
-                evictCachedArtifact(application, activeJarDeclaration, artifact, resolvedSha);
-                artifact = obtain(application, activeJarDeclaration);
+                evictCachedArtifact(application, loadedJar, artifact, resolvedSha);
+                artifact = obtain(application, loadedJar);
                 resolvedSha = digest(artifact, "SHA-256");
                 loader = loader(app, artifact, resolvedSha);
                 try (InputStream resource = loader.getResourceAsStream("classes.dex")) {
                     if (resource == null) throw new IOException("插件类加载器无法读取原始资源");
                 }
             }
+            boolean requestedArtifact = primaryJar.equals(loadedJar);
+            accountScope = requestedArtifact ? NetdiskCookieSync.siteScope(config, selected) : "";
+            activeJarDeclaration = loadedJar;
             pluginSha256 = resolvedSha;
             pluginArtifact = artifact;
             activeProxyLoader = loader;
             pluginLock = new Object();
             String className = "com.github.catvod.spider." + site.api.substring(4);
             Class<?> spiderType = loader.loadClass(className);
-            FtyBaiduSession.restore(application, config, site, spiderType);
+            if (requestedArtifact) FtyBaiduSession.restore(application, config, site, spiderType);
             Object candidate = spiderType.getDeclaredConstructor().newInstance();
             if (!(candidate instanceof Spider)) throw new IOException("插件父接口与当前宿主不兼容");
             spider = (Spider) candidate;
@@ -353,7 +360,17 @@ public final class CspEngine implements SourceEngine {
                         spider.initApi(new com.github.catvod.crawler.SpiderApi());
                     } catch (Throwable ignored) {
                     }
-                    spider.init(spiderScopedApp, site.ext == null ? "" : site.ext.toString());
+                    Object initExt = site.ext;
+                    if (declaration != null && !requestedArtifact) {
+                        initExt = declaration.ext;
+                    } else if (declaration != null && NetdiskCookieSync.isPanFileAdapter(resolvedSha, spiderType)) {
+                        MainActivity activity = MainActivity.activeActivity;
+                        if (activity != null && !activity.privateMode) {
+                            initExt = NetdiskCookieSync.panBaiduExt(initExt, accountScope,
+                                    NetdiskCookieSync.authorizedSiteAccounts(application, accountScope), ProxyAddress.port);
+                        }
+                    }
+                    spider.init(spiderScopedApp, initExt == null ? "" : initExt.toString());
                     FtyQuarkSession.restore(application, accountScope, site, spider, artifact, resolvedSha);
                 }
                 publishSpiderInitLoaders(loader, spider, spiderScopedApp, app, beforeSpiderInit);
