@@ -1,3 +1,7 @@
+## 2026-12-02 Android 手机 / 平板 0.7.11
+
+- 横屏返回竖屏小窗续播，精简播放提示，改进网盘账号同步与大量搜索结果的内存占用，并修复插件返回首页时可能闪退的问题。[完整更新说明](docs/releases/android-mobile-v0.7.11.md)
+
 ## 2026-12-02 macOS 0.6.3 纯原生 Spatial Cinema 重构、透明艺术字 ClearLogo 巨幕与全链路片源兼容性百倍升级（macOS 0.6.3）
 
 - [macOS 0.6.3](docs/releases/macos-v0.6.3.md)
