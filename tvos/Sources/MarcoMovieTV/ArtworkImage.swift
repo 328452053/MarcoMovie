@@ -15,10 +15,60 @@ struct ArtworkFilmID: Hashable {
 
 struct ArtworkRequest: Hashable {
     let url: URL?
-    var headers: [String: String] = [:]
+    private let headers: [String: String]
     var role: ArtworkRole = .poster
     var film: ArtworkFilmID?
     var maxPixelSize: Int?
+
+    init(url: URL?, site: CmsSite? = nil, role: ArtworkRole = .poster, film: ArtworkFilmID? = nil) {
+        self.url = url
+        self.role = role
+        self.film = film
+        if let url, let site, let api = URL(string: site.api), MovieArtwork.sameOrigin(api, url),
+           Self.isHTTPImageURL(url) {
+            headers = site.headers
+        } else {
+            headers = [:]
+        }
+    }
+
+    init(poster: String, site: CmsSite?) {
+        self.init(url: MovieArtwork.sourceURL(poster, base: site?.api ?? ""), site: site)
+    }
+
+    private static func isHTTPImageURL(_ url: URL) -> Bool {
+        ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+            && url.host?.isEmpty == false && url.user == nil && url.password == nil
+    }
+
+    var httpRequest: URLRequest? {
+        guard let url, Self.isHTTPImageURL(url),
+              var origin = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        var request = URLRequest(url: url)
+        request.httpShouldHandleCookies = false
+        request.allHTTPHeaderFields = headers
+        if request.value(forHTTPHeaderField: "User-Agent") == nil {
+            request.setValue(CmsClient.defaultSafariUserAgent, forHTTPHeaderField: "User-Agent")
+        }
+        if request.value(forHTTPHeaderField: "Referer") == nil {
+            origin.path = "/"
+            origin.query = nil
+            origin.fragment = nil
+            request.setValue(origin.string, forHTTPHeaderField: "Referer")
+        }
+        return request
+    }
+
+    // Rebuild every hop from the last request actually approved for this task. A chain
+    // that leaves the site cannot regain its credentials by redirecting back to it.
+    static func redirect(_ lastRequest: URLRequest, _ response: HTTPURLResponse, _ proposed: URLRequest) -> URLRequest? {
+        guard let before = response.url, let after = proposed.url, let lastURL = lastRequest.url,
+              var next = ArtworkRequest(url: after).httpRequest else { return nil }
+        if MovieArtwork.sameOrigin(lastURL, before) && MovieArtwork.sameOrigin(before, after) {
+            next.allHTTPHeaderFields = lastRequest.allHTTPHeaderFields
+        }
+        return next
+    }
 
     var source: Self {
         var key = self
@@ -44,13 +94,15 @@ private final class ImageCacheKey: NSObject {
 }
 
 private final class ImageRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    private var approved: URLRequest
+
+    init(request: URLRequest) { approved = request }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        guard let before = response.url, let after = request.url,
-              ["https", "http"].contains(after.scheme?.lowercased() ?? "")
-        else { completionHandler(nil); return }
-        // A CDN redirect may cross origins. Construct a fresh request to avoid carrying site credentials.
-        completionHandler(MovieArtwork.sameOrigin(before, after) ? request : URLRequest(url: after))
+        let next = ArtworkRequest.redirect(approved, response, request)
+        if let next { approved = next }
+        completionHandler(next)
     }
 }
 
@@ -65,7 +117,10 @@ final class PosterImageLoader: ObservableObject {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.timeoutIntervalForRequest = 12
-        return URLSession(configuration: config, delegate: ImageRedirectDelegate(), delegateQueue: nil)
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        return URLSession(configuration: config)
     }()
 
     private var activeRequest: ArtworkRequest?
@@ -90,17 +145,8 @@ final class PosterImageLoader: ObservableObject {
             if url.scheme == "mmemby-image" {
                 data = try await MediaLibraryClient.imageData(for: url)
             } else {
-                guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
-                var request = URLRequest(url: url)
-                request.allHTTPHeaderFields = key.headers
-                if request.value(forHTTPHeaderField: "User-Agent") == nil {
-                    request.setValue(CmsClient.defaultSafariUserAgent, forHTTPHeaderField: "User-Agent")
-                }
-                if request.value(forHTTPHeaderField: "Referer") == nil,
-                   let scheme = url.scheme, let host = url.host {
-                    request.setValue("\(scheme)://\(host)/", forHTTPHeaderField: "Referer")
-                }
-                let (bytes, response) = try await imageSession.data(for: request)
+                guard let request = key.httpRequest else { return }
+                let (bytes, response) = try await imageSession.data(for: request, delegate: ImageRedirectDelegate(request: request))
                 guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return }
                 data = bytes
             }

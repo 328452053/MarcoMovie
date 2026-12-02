@@ -77,9 +77,9 @@ private struct MovieArtworkScope: ViewModifier {
             source.url == nil || lastUnsuitable == source || appModel.artworkCache.isUnsuitable(source)
         }
         func catalogRequest(_ summaryURL: String?, _ detailURL: String?, role: ArtworkRole) -> ArtworkRequest {
-            let initial = request(MovieArtwork.sourceURL(summaryURL, base: site.api), role: role, film: film)
+            let initial = ArtworkRequest(url: MovieArtwork.sourceURL(summaryURL, base: site.api), site: site, role: role, film: film)
             if needsAlternative(initial), let url = MovieArtwork.sourceURL(detailURL, base: site.api), url != initial.url {
-                return request(url, role: role, film: film)
+                return ArtworkRequest(url: url, site: site, role: role, film: film)
             }
             return initial
         }
@@ -125,23 +125,6 @@ private struct MovieArtworkScope: ViewModifier {
             }
     }
 
-    private func request(_ source: URL?, role: ArtworkRole, film: ArtworkFilmID) -> ArtworkRequest {
-        guard let source, source.scheme != "mmemby-image" else {
-            return ArtworkRequest(url: source, role: role, film: film)
-        }
-        let local = URL(string: site.api).map { MovieArtwork.sameOrigin(source, $0) } ?? false
-        var headers = local ? site.headers : site.headers.filter { $0.key.lowercased() == "user-agent" }
-        if !local, let referer = site.headers.first(where: { $0.key.lowercased() == "referer" })?.value,
-           var origin = URLComponents(string: referer), origin.host != nil {
-            origin.user = nil
-            origin.password = nil
-            origin.path = "/"
-            origin.query = nil
-            origin.fragment = nil
-            headers["Referer"] = origin.string
-        }
-        return ArtworkRequest(url: source, headers: headers, role: role, film: film)
-    }
 }
 
 extension View {

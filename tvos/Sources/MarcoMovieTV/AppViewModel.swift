@@ -746,6 +746,11 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
+    func artworkSite(for siteKey: String) -> CmsSite? {
+        guard case .available(let site) = MediaEntryResolver.lookupOriginSite(siteKey: siteKey, in: config) else { return nil }
+        return site
+    }
+
     public func originSourceDisplayName(for siteKey: String) -> String {
         MediaEntryResolver.sourceDisplayName(siteKey: siteKey, in: config)
     }

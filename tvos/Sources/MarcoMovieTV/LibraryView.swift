@@ -120,6 +120,7 @@ public struct LibraryView: View {
                                     poster: item.poster,
                                     remarks: item.episode.isEmpty ? "\(Int(item.progressFraction * 100))%" : "\(item.episode) · \(Int(item.progressFraction * 100))%"
                                 ),
+                                site: appModel.artworkSite(for: item.site),
                                 sourceBadge: appModel.originSourceDisplayName(for: item.site)
                             )
                         }
@@ -161,6 +162,7 @@ public struct LibraryView: View {
                                     poster: fav.poster,
                                     remarks: fav.remarks
                                 ),
+                                site: appModel.artworkSite(for: fav.site),
                                 sourceBadge: appModel.originSourceDisplayName(for: fav.site)
                             )
                         }

@@ -279,6 +279,7 @@ public struct DiscoverView: View {
                         } label: {
                             ContinueWatchingCard(
                                 item: item,
+                                site: appModel.artworkSite(for: item.site),
                                 sourceLabel: appModel.originSourceDisplayName(for: item.site)
                             )
                         }
@@ -306,7 +307,7 @@ public struct DiscoverView: View {
                     } label: {
                         PosterCardCell(
                             video: video,
-                            headers: appModel.activeSite?.headers ?? [:]
+                            site: appModel.activeSite
                         )
                     }
                     .tvCardButtonStyle()
@@ -334,12 +335,13 @@ public struct DiscoverView: View {
 private struct ContinueWatchingCard: View {
     @Environment(\.tvCardFocused) private var isFocused
     let item: WatchHistoryItem
+    let site: CmsSite?
     let sourceLabel: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             ZStack(alignment: .bottomLeading) {
-                RemotePosterView(url: item.poster, title: item.title, cornerRadius: 16)
+                RemotePosterView(url: item.poster, title: item.title, site: site, cornerRadius: 16)
                     .frame(width: 268, height: 150)
 
                 ZStack(alignment: .leading) {
@@ -387,12 +389,12 @@ private struct ContinueWatchingCard: View {
 public struct PosterCardCell: View {
     @Environment(\.tvCardFocused) private var isFocused
     public let video: CmsVideo
-    public let headers: [String: String]
+    public let site: CmsSite?
     public let sourceBadge: String?
 
-    public init(video: CmsVideo, headers: [String: String] = [:], sourceBadge: String? = nil) {
+    public init(video: CmsVideo, site: CmsSite? = nil, sourceBadge: String? = nil) {
         self.video = video
-        self.headers = headers
+        self.site = site
         self.sourceBadge = sourceBadge
     }
 
@@ -402,7 +404,7 @@ public struct PosterCardCell: View {
                 RemotePosterView(
                     url: video.poster,
                     title: video.title,
-                    headers: headers,
+                    site: site,
                     cornerRadius: 16
                 )
                 .aspectRatio(2.0 / 3.0, contentMode: .fit)

@@ -21,6 +21,25 @@ final class SimLoopbackMediaServer: @unchecked Sendable {
     private var failMediaRequests = false
     private var posterBytesByPath: [String: Data] = [:]
 
+    private struct PosterRoute {
+        var requiredHeaders: [String: String]
+        var redirect: String?
+        var lastRequestHeaders: [String: String]?
+    }
+    private var posterRoutes: [String: PosterRoute] = [:]
+
+    func configurePoster(_ path: String, requiredHeaders: [String: String] = [:], redirect: String? = nil) {
+        lock.lock()
+        defer { lock.unlock() }
+        posterRoutes[path] = PosterRoute(requiredHeaders: requiredHeaders, redirect: redirect)
+    }
+
+    func receivedPosterHeaders(at path: String) -> [String: String]? {
+        lock.lock()
+        defer { lock.unlock() }
+        return posterRoutes[path]?.lastRequestHeaders
+    }
+
     // Only the remote UI test bundle contains playable samples.
     var mediaDirectory: URL?
     var showcaseFilms: [ShowcaseFilm] = []
@@ -114,7 +133,7 @@ final class SimLoopbackMediaServer: @unchecked Sendable {
                 let range = headerText.components(separatedBy: "\r\n")
                     .first { $0.lowercased().hasPrefix("range:") }?
                     .components(separatedBy: ":").last?.trimmingCharacters(in: .whitespaces)
-                self.respond(conn: conn, rawTarget: rawTarget, byteRange: range, head: parts.first == "HEAD")
+                self.respond(conn: conn, rawTarget: rawTarget, byteRange: range, head: parts.first == "HEAD", headerText: headerText)
                 return
             }
             if isComplete {
@@ -125,7 +144,7 @@ final class SimLoopbackMediaServer: @unchecked Sendable {
         }
     }
 
-    private func respond(conn: NWConnection, rawTarget: String, byteRange: String?, head: Bool) {
+    private func respond(conn: NWConnection, rawTarget: String, byteRange: String?, head: Bool, headerText: String) {
         let comps = URLComponents(string: "http://127.0.0.1\(rawTarget)")
         let path = comps?.path ?? rawTarget
         let query = Dictionary(
@@ -167,7 +186,26 @@ final class SimLoopbackMediaServer: @unchecked Sendable {
             lock.lock()
             posterHits[path, default: 0] += 1
             let png = posterBytesByPath[path] ?? Data()
+            let route = posterRoutes[path]
+            var headers: [String: String] = [:]
+            if route != nil {
+                for line in headerText.components(separatedBy: "\r\n").dropFirst() {
+                    guard let colon = line.firstIndex(of: ":") else { continue }
+                    let name = line[..<colon].lowercased()
+                    headers[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                }
+                posterRoutes[path]?.lastRequestHeaders = headers
+            }
             lock.unlock()
+            if let route, !route.requiredHeaders.allSatisfy({ headers[$0.key.lowercased()] == $0.value }) {
+                sendResponse(conn: conn, status: "403 Forbidden", contentType: "text/plain", body: Data())
+                return
+            }
+            if let target = route?.redirect {
+                let response = "HTTP/1.1 302 Found\r\nLocation: \(target)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                conn.send(content: Data(response.utf8), completion: .contentProcessed { _ in conn.cancel() })
+                return
+            }
             sendResponse(conn: conn, status: "200 OK", contentType: path.hasSuffix(".jpg") ? "image/jpeg" : "image/png", body: png)
             return
         }

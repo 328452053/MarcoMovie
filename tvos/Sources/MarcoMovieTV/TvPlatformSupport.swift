@@ -187,22 +187,22 @@ public struct TvAmbientSoftGlowBackground: View {
 /// for immersive series detail and episode-selection views on Apple TV.
 public struct TvImmersiveArtworkBackdrop: View {
     public let posterUrl: String
-    public let headers: [String: String]
+    public let site: CmsSite?
     public let themeId: String
     public let intensity: String
     public let softened: Bool
 
-    private var request: ArtworkRequest { ArtworkRequest(url: URL(string: posterUrl), headers: headers) }
+    private var request: ArtworkRequest { ArtworkRequest(poster: posterUrl, site: site) }
 
     public init(
         posterUrl: String,
-        headers: [String: String] = [:],
+        site: CmsSite? = nil,
         themeId: String = "aurora",
         intensity: String = "standard",
         softened: Bool = false
     ) {
         self.posterUrl = posterUrl
-        self.headers = headers
+        self.site = site
         self.themeId = themeId
         self.intensity = intensity
         self.softened = softened
@@ -938,20 +938,20 @@ public struct QrCodeImageView: View {
 public struct RemotePosterView: View {
     public let url: String
     public let title: String
-    public let headers: [String: String]
+    public let site: CmsSite?
     public let cornerRadius: CGFloat
 
-    private var request: ArtworkRequest { ArtworkRequest(url: URL(string: url), headers: headers) }
+    private var request: ArtworkRequest { ArtworkRequest(poster: url, site: site) }
 
     public init(
         url: String,
         title: String,
-        headers: [String: String] = [:],
+        site: CmsSite? = nil,
         cornerRadius: CGFloat = 16
     ) {
         self.url = url
         self.title = title
-        self.headers = headers
+        self.site = site
         self.cornerRadius = cornerRadius
     }
 

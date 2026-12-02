@@ -303,7 +303,7 @@ public struct EpisodeSelectionView: View {
         .background(
             TvImmersiveArtworkBackdrop(
                 posterUrl: video.poster,
-                headers: site.headers,
+                site: site,
                 themeId: appModel.preferences.ambientTheme,
                 intensity: appModel.preferences.ambientIntensity,
                 softened: true
