@@ -7,11 +7,17 @@ import SwiftUI
 
 enum ArtworkRole: Hashable { case poster, backdrop, clearLogo }
 
+struct ArtworkFilmID: Hashable {
+    let site: String
+    let videoID: String
+    let title: String
+}
+
 struct ArtworkRequest: Hashable {
     let url: URL?
     var headers: [String: String] = [:]
     var role: ArtworkRole = .poster
-    var film: MovieArtworkQuery?
+    var film: ArtworkFilmID?
 }
 
 private final class ImageCacheKey: NSObject {
@@ -139,7 +145,12 @@ struct ArtworkImage<Content: View>: View {
     }
 
     var body: some View {
-        content(loader.image(for: request))
-            .task(id: request) { await loader.load(request) }
+        ZStack {
+            // A missing image can produce an EmptyView. Keep a concrete view mounted so
+            // the initial fetch and later changes of request always have a task owner.
+            Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+            content(loader.image(for: request))
+        }
+        .task(id: request) { await loader.load(request) }
     }
 }

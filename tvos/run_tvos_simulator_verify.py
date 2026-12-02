@@ -256,7 +256,10 @@ def _verify(out_dir: Path, report: dict) -> int:
     test_log_path.write_text(full_log, encoding="utf-8")
     test_summary = _parse_xcodebuild_test_summary(full_log)
 
-    report.update({"xcodebuild_test_returncode": test_rc, "test_summary": test_summary})
+    report.update({"xcodebuild_test_returncode": test_rc, "xcodebuild_log": test_log_path.name,
+                   "test_summary": test_summary})
+    if test_rc:
+        report["xcodebuild_errors"] = [line.strip() for line in full_log.splitlines() if "error:" in line][:10]
     # Pull screenshots rendered inside the hosted XCTest app container
     container_proc = _run(
         ["xcrun", "simctl", "get_app_container", udid, BUNDLE_ID, "data"],

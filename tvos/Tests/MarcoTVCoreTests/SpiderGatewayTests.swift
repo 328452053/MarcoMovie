@@ -91,19 +91,21 @@ final class SpiderGatewayTests: XCTestCase {
         }
     }
 
-    func testGatewayRequestsDeclineRedirects() throws {
-        let url = try XCTUnwrap(URL(string: "http://gateway.invalid:9981/marco-gateway/v1/invoke"))
-        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 307, httpVersion: nil, headerFields: nil))
-        let session = URLSession(configuration: .ephemeral)
-        defer { session.invalidateAndCancel() }
-        let redirected = URLRequest(url: URL(string: "https://elsewhere.invalid/")!)
-        var called = false
-        NoGatewayRedirect().urlSession(session, task: session.dataTask(with: url), willPerformHTTPRedirection: response,
-                                       newRequest: redirected) { request in
-            called = true
-            XCTAssertNil(request)
-        }
-        XCTAssertTrue(called)
+    func testGatewayRequestsDeclineRedirects() async throws {
+        let origin = LoopbackLargeNonRangeUpstreamServer(virtualSize: 16)
+        let destination = LoopbackLargeNonRangeUpstreamServer(virtualSize: 16)
+        defer { origin.stop(); destination.stop() }
+        let destinationPort = try await destination.start()
+        let port = try await origin.start()
+        origin.setRedirectLocation("http://127.0.0.1:\(destinationPort)/target", matchingPath: "/health")
+        let client = SpiderGatewayClient(keychain: InMemoryKeychainStore())
+        do {
+            _ = try await client.pair(address: "http://127.0.0.1:\(port)", token: "fixture-token")
+            XCTFail("Gateway accepted a redirect")
+        } catch {}
+        XCTAssertEqual(origin.snapshotStats().recordedAuthorizations, ["Bearer fixture-token"])
+        XCTAssertEqual(destination.snapshotStats().requestCount, 0)
+        XCTAssertNil(client.pairing)
     }
 }
 

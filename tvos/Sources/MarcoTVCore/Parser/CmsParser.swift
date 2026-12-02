@@ -69,6 +69,14 @@ public enum CmsParser {
         return "\(scheme)://\(userInfo)\(host)\(port)\(rest)"
     }
 
+    static func sameHTTPOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
+        guard let scheme = lhs.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = lhs.host?.lowercased(), !host.isEmpty else { return false }
+        let defaultPort = scheme == "https" ? 443 : 80
+        return scheme == rhs.scheme?.lowercased() && host == rhs.host?.lowercased()
+            && (lhs.port ?? defaultPort) == (rhs.port ?? defaultPort)
+    }
+
     public static func resolveUrl(base: String, relative: String) -> String {
         let trimmed = relative.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }

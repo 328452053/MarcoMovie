@@ -260,6 +260,7 @@ public struct CmsParse: Codable, Hashable, Identifiable, Sendable {
 
 public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
     public static let statusOk = "ok"
+    public static let statusAndroidGateway = "android-gateway"
     public static let statusNeedsJar = "needs-jar"
     public static let statusUnsupportedType = "unsupported-type"
     public static let statusAdapterMissing = "adapter-missing"
@@ -652,7 +653,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
             return Self.statusUnsupportedType
         }
         if isCatPaw {
-            return usesAndroidGateway ? "android-gateway" : Self.statusCatPawNodeRequired
+            return usesAndroidGateway ? Self.statusAndroidGateway : Self.statusCatPawNodeRequired
         }
         if (type == 3 || isScriptOrJarApi) && hasQuickJsAdapter {
             return Self.statusOk
@@ -660,7 +661,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         if isM3uVodApi || (type == 4 && isHttpApi) {
             return Self.statusOk
         }
-        if usesAndroidGateway { return "android-gateway" }
+        if usesAndroidGateway { return Self.statusAndroidGateway }
         if (type == 3 || isScriptOrJarApi) && isNetdiskSite {
             return Self.statusAdapterMissing
         }
@@ -677,7 +678,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var supported: Bool {
-        capabilityStatus == Self.statusOk || capabilityStatus == "android-gateway"
+        [Self.statusOk, Self.statusAndroidGateway].contains(capabilityStatus)
     }
 
     public static func capabilityReason(_ status: String) -> String {
@@ -686,7 +687,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
             return "正常可用"
         case statusCatPawNodeRequired:
             return "请先在 Android 端安装 CatPaw 服务包，并在 Apple TV「订阅与片源」中配对该设备"
-        case "android-gateway":
+        case statusAndroidGateway:
             return "已连接 Android 蜘蛛网关"
         case statusNeedsJar:
             return "Android JAR / 原生插件需要在设置的「订阅与片源」中配对 Android 蜘蛛网关"

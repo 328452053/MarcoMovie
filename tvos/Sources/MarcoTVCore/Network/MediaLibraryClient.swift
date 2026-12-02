@@ -29,11 +29,12 @@ public struct MediaLibraryClient {
     static let key = "media_library_account_v1"
     let keychain: KeychainStoreProtocol
     let session: URLSession
-    private static let redirects = MediaLibraryRedirects()
+    private static let defaultSession = URLSession(configuration: .ephemeral, delegate: MediaLibraryRedirects(), delegateQueue: nil)
 
-    public init(keychain: KeychainStoreProtocol = SystemKeychainStore(), session: URLSession = .shared) {
+    public init(keychain: KeychainStoreProtocol = SystemKeychainStore(), session: URLSession? = nil) {
         self.keychain = keychain
-        self.session = session
+        self.session = session.map { URLSession(configuration: $0.configuration, delegate: MediaLibraryRedirects(), delegateQueue: nil) }
+            ?? Self.defaultSession
     }
 
     func savedAccount() throws -> MediaLibraryAccount? {
@@ -101,7 +102,7 @@ public struct MediaLibraryClient {
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await session.data(for: req, delegate: Self.redirects)
+        let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             throw MarcoError.networkFailure("媒体库 HTTP \(code)，请检查服务器地址及账户权限")

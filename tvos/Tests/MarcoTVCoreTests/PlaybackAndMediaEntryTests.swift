@@ -919,6 +919,22 @@ extension PlaybackAndMediaEntryTests {
         XCTAssertEqual(playback.headers, ["Referer": "https://fixture.invalid/"])
     }
 
+    func testJavaScriptPlayerReceivesURLShapedEpisodeID() async throws {
+        let script = """
+        module.exports = {
+          playerContent(flag, id) {
+            if (flag !== "modum3u8" || id !== "https://episode.invalid/watch/42") throw Error("source ID changed");
+            return {url: "https://video.invalid/42.m3u8", header: {Referer: "https://episode.invalid/"}};
+          }
+        };
+        """
+        let site = try XCTUnwrap(CmsParser.parseConfig(script).sites.first)
+        let playback = try await CmsClient().resolvePlayback(site: site, lineName: "modum3u8",
+            episode: CmsEpisode(name: "5", url: "https://episode.invalid/watch/42"))
+        XCTAssertEqual(playback.playableUrl.absoluteString, "https://video.invalid/42.m3u8")
+        XCTAssertEqual(playback.headers["Referer"], "https://episode.invalid/")
+    }
+
     func testLocalPythonSpiderAndLivePlaylistUseSharedHost() async throws {
         let script = """
         from base.spider import Spider as Base

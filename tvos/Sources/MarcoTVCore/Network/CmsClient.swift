@@ -461,9 +461,8 @@ public final class CmsClient: @unchecked Sendable {
             ])
         }
 
-
         var gatewayResolved = false
-        if site.usesAndroidGateway || (site.hasQuickJsAdapter && (site.gatewayPaired || site.isPythonSource || !episode.isDirectPlayable || episode.isScriptEpisode)) {
+        if site.usesAndroidGateway || site.hasQuickJsAdapter {
             let host: ScriptHostBackend?
             if episode.isNetdiskUrl && !site.usesAndroidGateway && !site.isPythonSource {
                 host = try? await resolveScriptHost(for: site)
@@ -471,14 +470,11 @@ public final class CmsClient: @unchecked Sendable {
                 host = try await resolveScriptHost(for: site)
             }
             let result: JsResolvedPlayStream?
-            if host?.isGateway == true || site.isPythonSource {
-                result = try await host?.playerContent(flag: lineName, id: episode.url)
-            } else if episode.isNetdiskUrl {
+            if episode.isNetdiskUrl && host?.isGateway != true && !site.isPythonSource {
                 result = try? await host?.playerContent(flag: lineName, id: episode.url)
-            } else if !episode.isDirectPlayable || episode.isScriptEpisode {
-                result = try await host?.playerContent(flag: lineName, id: episode.url)
             } else {
-                result = nil
+                // A spider may return a URL-shaped episode ID that still needs signing or exchange.
+                result = try await host?.playerContent(flag: lineName, id: episode.url)
             }
             if let result = result, !result.url.isEmpty {
                 gatewayResolved = host?.isGateway == true
@@ -490,7 +486,7 @@ public final class CmsClient: @unchecked Sendable {
                 } else {
                     mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, result.headers])
                 }
-                if gatewayResolved || site.isPythonSource { streamRequiresParser = result.parse != 0 }
+                streamRequiresParser = result.parse != 0
             }
         }
 
@@ -734,7 +730,7 @@ public final class CmsClient: @unchecked Sendable {
             return backend
         }
 
-        let host = try JsSourceHost(site: site, scriptSource: scriptCode, localModules: localModules)
+        let host = try JsSourceHost(site: site, scriptSource: scriptCode, localModules: localModules, origin: scriptOrigin)
         try await host.initialize()
         let backend = ScriptHostBackend.spider(host)
         cacheScriptHost(backend, for: site)

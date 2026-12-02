@@ -1032,7 +1032,7 @@ public final class TvStorageManager: @unchecked Sendable {
             knownPrivateSubscriptionIds: privSubs,
             knownPrivateSiteKeys: privKeys,
             ambiguousLegacyRawKeys: ambigRaw,
-            gatewayPaired: (try? keychain.data(forAccount: SpiderGatewayClient.pairingAccount)) != nil
+            gatewayPaired: SpiderGatewayClient.loadPairing(from: keychain) != nil
         )
         if let site = MediaLibraryClient(keychain: keychain).site {
             config.siteOwners.append(SiteOwnershipRecord(canonicalKey: site.key, rawKey: site.rawKey,

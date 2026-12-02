@@ -68,9 +68,12 @@ private struct MovieArtworkScope: ViewModifier {
         // Peek synchronously so opening the detail cover reuses both decoded images on its first frame.
         let previous = resolved?.0 == query ? resolved?.1 : appModel.artworkCache[query]
         let cached = lookup.needed ? previous : nil
+        // The detail response may add a year or a provider ID. The images already displayed for
+        // the same catalog item keep their identity through that metadata enrichment.
+        let film = ArtworkFilmID(site: site.key, videoID: summary.id, title: summary.title)
         let art = FilmArt(
-            backdrop: request(sourceBackdrop, fallback: cached?.backdrop, role: .backdrop, film: query),
-            logo: request(sourceLogo, fallback: cached?.clearLogo, role: .clearLogo, film: query)
+            backdrop: request(sourceBackdrop, fallback: cached?.backdrop, role: .backdrop, film: film),
+            logo: request(sourceLogo, fallback: cached?.clearLogo, role: .clearLogo, film: film)
         )
         return content.environment(\.filmArt, art)
             .task(id: lookup) {
@@ -88,7 +91,7 @@ private struct MovieArtworkScope: ViewModifier {
             }
     }
 
-    private func request(_ source: URL?, fallback: URL?, role: ArtworkRole, film: MovieArtworkQuery) -> ArtworkRequest {
+    private func request(_ source: URL?, fallback: URL?, role: ArtworkRole, film: ArtworkFilmID) -> ArtworkRequest {
         guard let source, source.scheme != "mmemby-image" else {
             return ArtworkRequest(url: source ?? fallback, role: role, film: film)
         }
@@ -119,10 +122,10 @@ struct MovieTitleArt: View {
     var body: some View {
         ArtworkImage(request: art.logo) { image in
             if let image {
-                Image(decorative: image, scale: 1, orientation: .up)
+                Image(image, scale: 1, orientation: .up, label: Text(title))
                     .resizable().scaledToFit()
                     .frame(maxWidth: 540, maxHeight: 122, alignment: .leading)
-                    .accessibilityLabel(title)
+                    .accessibilityIdentifier("movie.titleArt")
             } else {
                 Text(title)
                     .font(TvFont.cinemaTitle)

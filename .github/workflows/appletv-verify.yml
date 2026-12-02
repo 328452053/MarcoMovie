@@ -134,3 +134,20 @@ jobs:
             tvos/sim-evidence/simulator-report.json
             tvos/sim-evidence/xcodebuild-simulator-test.log
             tvos/sim-evidence/screenshots/*.png
+      - name: Prepare home and detail screenshots for review
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/tv-screens"
+          for stem in 02_discover_configured 03_detail_resume_stage remote-home remote-detail; do
+            original="tvos/sim-evidence/screenshots/$stem.png"
+            if [[ -s "$original" ]]; then
+              sips --resampleHeightWidthMax 1920 --setProperty format jpeg --setProperty formatOptions 90 \
+                "$original" --out "$RUNNER_TEMP/tv-screens/$stem.jpg"
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MarcoMovie-AppleTV-Review-Screenshots
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/tv-screens/*.jpg

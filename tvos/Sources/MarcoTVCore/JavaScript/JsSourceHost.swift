@@ -27,12 +27,14 @@ public final class JsSourceHost: @unchecked Sendable {
         site: CmsSite,
         scriptSource: String,
         localModules: [String: String] = [:],
+        origin: String? = nil,
         httpTransport: JsHttpTransport? = nil
     ) throws {
         self.site = site
         self.scriptSource = scriptSource
         self.localModules = localModules
         self.bridge = try QuickJSBridge(httpTransport: httpTransport)
+        self.bridge.configureSourceContext(origin: origin ?? site.api, headers: site.headers, localModules: localModules)
         try loadBundledHostScriptsIfAvailable()
         try installSpiderAdapterHarness()
     }
@@ -149,10 +151,6 @@ public final class JsSourceHost: @unchecked Sendable {
             if let mainRes = Bundle.main.resourceURL {
                 dirs.append(mainRes.appendingPathComponent("js-host"))
             }
-            let sourceRoot = URL(fileURLWithPath: #filePath)
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-            dirs.append(sourceRoot.appendingPathComponent("Resources/js-host"))
             return dirs
         }()
 

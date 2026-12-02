@@ -527,6 +527,14 @@ final class TvOSSimulatorVerificationTests: XCTestCase {
                 "Missing bundled js-host/\(required) inside MarcoMovieTV.app on tvOS Simulator"
             )
         }
+        let script = """
+        from base.spider import Spider as Base
+        class Spider(Base):
+            def searchContent(self, word, quick): return {"list":[{"vod_id":"42","vod_name":word}]}
+        """
+        let site = try XCTUnwrap(CmsParser.parseConfig(script).sites.first)
+        let hits = try await CmsClient().searchSite(site: site, keyword: "Bundle Python")
+        XCTAssertEqual(hits.first?.title, "Bundle Python")
         let catpawManifest = resourceRoot
             .appendingPathComponent("catpaw", isDirectory: true)
             .appendingPathComponent("drpy-assets.json")

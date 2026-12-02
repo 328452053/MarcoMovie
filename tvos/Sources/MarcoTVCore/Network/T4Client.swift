@@ -8,16 +8,10 @@ struct T4Client {
 
     static func forwardedHeaders(from site: CmsSite, to target: String) -> [String: String] {
         guard let origin = URL(string: site.api), let destination = URL(string: target),
-              sameOrigin(origin, destination) else {
+              CmsParser.sameHTTPOrigin(origin, destination) else {
             return site.headers.filter { ["user-agent", "referer", "accept", "accept-language"].contains($0.key.lowercased()) }
         }
         return site.headers
-    }
-
-    fileprivate static func sameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
-        func port(_ url: URL) -> Int? { url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80) }
-        return lhs.scheme?.lowercased() == rhs.scheme?.lowercased()
-            && lhs.host?.lowercased() == rhs.host?.lowercased() && port(lhs) == port(rhs)
     }
 
     func request(_ site: CmsSite, _ parameters: [(String, String)]) async throws -> String {
@@ -86,7 +80,7 @@ struct T4Client {
 private final class T4RedirectPolicy: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        guard let from = response.url, let to = request.url, T4Client.sameOrigin(from, to) else {
+        guard let from = response.url, let to = request.url, CmsParser.sameHTTPOrigin(from, to) else {
             completionHandler(nil)
             return
         }

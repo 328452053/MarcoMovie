@@ -3,7 +3,7 @@
 import Foundation
 
 /// Only the endpoint and display name are exposed to the UI. The bearer stays in the Keychain.
-public struct PairedSpiderGateway: Codable, Sendable {
+public struct PairedSpiderGateway: Codable, Equatable, Sendable {
     public let endpoint: URL
     public let deviceName: String
     fileprivate let token: String
@@ -18,13 +18,20 @@ public final class SpiderGatewayClient: Sendable {
 
     public init(keychain: KeychainStoreProtocol = SystemKeychainStore(), session: URLSession? = nil) {
         self.keychain = keychain
-        self.session = session ?? URLSession(configuration: .ephemeral)
+        self.session = URLSession(configuration: session?.configuration ?? .ephemeral,
+                                  delegate: NoGatewayRedirect(), delegateQueue: nil)
     }
 
-    public var pairing: PairedSpiderGateway? {
-        guard let data = try? keychain.data(forAccount: Self.pairingAccount) else { return nil }
+    deinit {
+        session.invalidateAndCancel()
+    }
+
+    static func loadPairing(from keychain: KeychainStoreProtocol) -> PairedSpiderGateway? {
+        guard let data = try? keychain.data(forAccount: pairingAccount) else { return nil }
         return try? JSONDecoder().decode(PairedSpiderGateway.self, from: data)
     }
+
+    public var pairing: PairedSpiderGateway? { Self.loadPairing(from: keychain) }
 
     @discardableResult
     public func pair(address: String, token: String) async throws -> PairedSpiderGateway {
@@ -103,6 +110,7 @@ public final class SpiderGatewayClient: Sendable {
         } catch MarcoError.unsupportedSite where site.isCatPaw {
             throw MarcoError.unsupportedSite("请在已配对的 Android 端安装并启用同一 CatPaw 站点，然后重试")
         }
+        guard pairing == paired else { throw MarcoError.networkFailure("蜘蛛网关配对已更改，请重试") }
         if let string = envelope["data"] as? String { return string }
         guard let value = envelope["data"], JSONSerialization.isValidJSONObject(value) else {
             throw MarcoError.invalidFormat("Android 蜘蛛网关返回了无效的片源数据")
@@ -121,7 +129,7 @@ public final class SpiderGatewayClient: Sendable {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (bytes, response) = try await session.data(for: request, delegate: NoGatewayRedirect())
+        let (bytes, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw MarcoError.networkFailure("无法连接 Android 蜘蛛网关") }
         if http.statusCode == 401 || http.statusCode == 403 {
             throw MarcoError.networkFailure("Android 蜘蛛网关鉴权失败，请核对设备上的令牌")
@@ -137,7 +145,7 @@ public final class SpiderGatewayClient: Sendable {
     }
 }
 
-final class NoGatewayRedirect: NSObject, URLSessionTaskDelegate {
+private final class NoGatewayRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)

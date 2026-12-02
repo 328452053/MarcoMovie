@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import plistlib
+import shutil
 import struct
 import sys
 import tempfile
@@ -110,6 +111,9 @@ class TvOSWorkspaceTests(unittest.TestCase):
         expected_js_host = set(prepare_tvos.REQUIRED_SHARED_JS_HOST_FILES) | set(prepare_tvos.REQUIRED_CATPAW_JS_HOST_FILES)
         for script_name in sorted(expected_js_host):
             self.assertTrue((js_host_dir / script_name).is_file(), f"Missing js-host/{script_name}")
+        for name in patch_tvos_ipa.PYTHON_HOST_FILES:
+            source = prepare_tvos.SHARED_PYTHON_HOST_DIR / name
+            self.assertEqual((js_host_dir / "python-host" / name).read_bytes(), source.read_bytes())
         actual_js_host = {p.name for p in js_host_dir.iterdir() if p.is_file()}
         self.assertEqual(actual_js_host, expected_js_host)
 
@@ -477,6 +481,9 @@ class TvOSWorkspaceTests(unittest.TestCase):
             bin_path.write_bytes(mach_header + lc_build + b"\x00" * 64)
 
             ipa_out = tmp_path / "MarcoMovieTV.ipa"
+            with self.assertRaisesRegex(ValueError, "Packaged tvOS Python runtime missing"):
+                patch_tvos_ipa.pack_ipa(app_dir, ipa_out)
+            shutil.copytree(prepare_tvos.SHARED_PYTHON_HOST_DIR, app_dir / "js-host" / "python-host")
             patch_tvos_ipa.main([str(app_dir), "--skip-codesign", "--ipa", str(ipa_out)])
 
             self.assertFalse(dsym_dir.exists(), ".dSYM directory must be stripped")

@@ -26,7 +26,18 @@ final class RemotePlaybackTests: XCTestCase {
 
         let card = app.buttons["discover.card.101"]
         XCTAssertTrue(app.buttons["discover.featured.play"].waitForExistence(timeout: 20))
-        try await waitUntil { server.posterHitCount(forPath: "/poster/scene.png") > 0 && server.posterHitCount(forPath: "/poster/title.png") > 0 }
+        attachScreen("remote-home-loading")
+        let artDeadline = Date().addingTimeInterval(12)
+        while Date() < artDeadline && (server.posterHitCount(forPath: "/poster/scene.png") == 0
+                                    || server.posterHitCount(forPath: "/poster/title.png") == 0) {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let stillRequests = server.posterHitCount(forPath: "/poster/scene.png")
+        let titleRequests = server.posterHitCount(forPath: "/poster/title.png")
+        let artCounts = "Hero requests: still=\(stillRequests), ClearLogo=\(titleRequests)"
+        XCTAssertGreaterThan(stillRequests, 0, artCounts)
+        XCTAssertGreaterThan(titleRequests, 0, artCounts)
+        XCTAssertTrue(app.images["movie.titleArt"].firstMatch.waitForExistence(timeout: 8), "Decoded ClearLogo should be visible")
         attachScreen("remote-home")
         try await focus(card, in: app, initial: .down)
         remote.press(.select)

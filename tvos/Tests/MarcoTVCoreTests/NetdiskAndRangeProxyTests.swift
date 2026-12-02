@@ -1165,7 +1165,7 @@ final class NetdiskAndRangeProxyTests: XCTestCase {
 
 // MARK: - Controlled Virtual Large-File HTTP 200 (Range-Ignoring) Upstream Server
 
-private final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
+final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
     struct Stats {
         let requestCount: Int
         let totalBytesWritten: Int64
@@ -1188,6 +1188,7 @@ private final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
     private var recordedAuthorizations: [String] = []
     private var chunkDelayMs: Int = 0
     private var redirectLocation: String?
+    private var redirectPathMarker = "redirect"
 
     init(virtualSize: Int64, streamBlockSize: Int = 65_536) {
         self.virtualSize = virtualSize
@@ -1213,9 +1214,10 @@ private final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
         lock.unlock()
     }
 
-    func setRedirectLocation(_ location: String?) {
+    func setRedirectLocation(_ location: String?, matchingPath marker: String = "redirect") {
         lock.lock()
         redirectLocation = location
+        redirectPathMarker = marker
         lock.unlock()
     }
 
@@ -1333,7 +1335,7 @@ private final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
             requestCount += 1
             if let c = headers["cookie"], !c.isEmpty { recordedCookies.append(c) }
             if let a = headers["authorization"], !a.isEmpty { recordedAuthorizations.append(a) }
-            return path.contains("redirect") ? redirectLocation : nil
+            return path.contains(redirectPathMarker) ? redirectLocation : nil
         }()
 
         if let location = redirTarget {
