@@ -99,6 +99,7 @@ TEST_AUTHORITIES = {
     'shared/conformance/case_05_hex2423/expected.json': {'2423.example.com'},
     'shared/conformance/case_06_base64/meta.json': {'example.com'},
     'shared/conformance/case_06_base64/expected.json': {'base64.example.com'},
+    'ios/Tests/MarcoIOSCoreTests/EcosystemAndPrivacyTests.swift': {'10.0.2.15:18652'},
 }
 
 # Exact SHA-256 hashes of reviewed binary/text conformance inputs under shared/conformance/.
@@ -193,6 +194,31 @@ CLOUD_SHARE_HOSTS = {
     'macos/lib/core/netdisk_service.dart': {'auth.aliyundrive.com'},
     'macos/lib/core/cloud_share.dart': {'fast.uc.cn'},
     'macos/lib/core/doh_resolver.dart': {'dns.alidns.com', 'cloudflare-dns.com', 'dns.google'},
+    'ios/Sources/MarcoIOSCore/Network/DohResolver.swift': {'dns.alidns.com', 'cloudflare-dns.com', 'dns.google'},
+    'ios/Sources/MarcoIOSCore/Network/AliShareClient.swift': {'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
+    'ios/Sources/MarcoIOSCore/Network/CloudShareClient.swift': {
+        'pc-api.uc.cn', 'fast.uc.cn', 'mbd.baidu.com', '115.com', 'webapi.115.com',
+        'pan.xunlei.com', 'api-pan.xunlei.com', 'pan.guangyapan.com', 'cloud.189.cn',
+        'caiyun.139.com', 'share-kd-njs.yun.139.com', 'www.123pan.com',
+        'mypikpak.com', 'api-drive.mypikpak.com', 'user.mypikpak.com',
+    },
+    'ios/Sources/MarcoIOSCore/Network/NetdiskService.swift': {
+        '115.com', 'passportapi.115.com', 'qrcodeapi.115.com', 'auth.aliyundrive.com',
+        'pan.xunlei.com', 'pan.guangyapan.com', 'cloud.189.cn', 'caiyun.139.com',
+        'www.123pan.com', 'mypikpak.com',
+    },
+    'ios/Sources/MarcoIOSCore/Network/NetdiskShareResolver.swift': {'115.com', 'webapi.115.com', 'pc-api.uc.cn', 'fast.uc.cn', 'mbd.baidu.com', 'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
+    'ios/Sources/MarcoIOSCore/Network/PersonalNetdiskLibrary.swift': {
+        '115.com', 'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com',
+        'pc-api.uc.cn', 'd.pcs.baidu.com', 'webapi.115.com',
+        'pan.xunlei.com', 'api-pan.xunlei.com', 'pan.guangyapan.com', 'cloud.189.cn',
+        'caiyun.139.com', 'personal-kd-njs.yun.139.com', 'www.123pan.com',
+        'mypikpak.com', 'api-drive.mypikpak.com', 'user.mypikpak.com',
+    },
+    'ios/Sources/MarcoMovieIOS/NativeServices/NetdiskWebAuthViewController.swift': {
+        'pan.xunlei.com', 'pan.guangyapan.com', 'cloud.189.cn', 'yun.139.com',
+        'www.123pan.com', 'mypikpak.com',
+    },
     'shared/catpaw/drpy-http.cjs': {'223.5.5.5', '1.12.12.12', 'dns.alidns.com', 'cloudflare-dns.com'},
 }
 
