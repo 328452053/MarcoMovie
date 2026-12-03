@@ -23,6 +23,8 @@ UPSTREAM_TEXT = json.loads((ROOT/'scripts/upstream-text-sha256.json').read_text(
 # loopback origin. Never allow their apparent username-as-host globally, and do
 # not suppress any of the private-value checks above the URL review below.
 TEST_AUTHORITIES = {
+    # Placeholder in the Lite source engine's multi-quality array example.
+    'lite/src/main/java/com/pilipala/marcomovie/lite/LiteSourceEngine.java': {'...'},
     'flutter/test/fixtures/harmony_art/README.md': {'mango.blender.org'},
     'android-tv/tests/DrpyChecks.java': {'new:login@127.0.0.1:', 'user:p%2Bss@', 'user:pass@', 'user:p%2Bss@source.test', 'user:pass@source.test'},
     'android-tv/tests/GuardChecks.java': {'user:pass@media.test'},
@@ -158,6 +160,7 @@ CLOUD_SHARE_HOSTS = {
     # Public Bilibili login, watch and short links selected in the mobile player.
     'android-mobile/src/main/java/com/pilipala/marcomovie/BiliPlayback.java': {'b23.tv', 'passport.bilibili.com', 'player.bilibili.com'},
     'android-tv/src/main/java/com/github/catvod/crawler/Spider.java': {'223.5.5.5', '1.12.12.12'},
+    'lite/src/main/java/com/github/catvod/crawler/Spider.java': {'223.5.5.5', '1.12.12.12'},
     'android-tv/src/main/java/com/pilipala/marcomovie/Cms.java': {'223.5.5.5', '1.12.12.12'},
     'android-mobile/src/main/java/com/github/catvod/crawler/Spider.java': {'223.5.5.5', '1.12.12.12'},
     'android-mobile/src/main/java/com/pilipala/marcomovie/Cms.java': {'223.5.5.5', '1.12.12.12'},
