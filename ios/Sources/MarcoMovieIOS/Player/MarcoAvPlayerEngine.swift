@@ -1005,20 +1005,35 @@ public final class MarcoAvPlayerEngine: NSObject,
         }
     }
 
-    // MARK: - System Volume (MPVolumeView + AVAudioSession)
+    // MARK: - System Volume (MPVolumeView + AVAudioSession, with Apple Silicon Mac fallback)
+
+    private static var isRunningOnMac: Bool {
+        let info = ProcessInfo.processInfo
+        return info.isiOSAppOnMac || info.isMacCatalystApp
+    }
 
     public func currentSystemVolume() -> Float {
-        max(0.0, min(AVAudioSession.sharedInstance().outputVolume, 1.0))
+        if Self.isRunningOnMac {
+            return max(0.0, min(requestedVolume, 1.0))
+        }
+        return max(0.0, min(AVAudioSession.sharedInstance().outputVolume, 1.0))
     }
 
     @discardableResult
     public func setSystemVolume(_ volume: Float) -> Float {
         let clamped = max(0.0, min(volume, 1.0))
+        if Self.isRunningOnMac {
+            setVolume(clamped)
+            delegate?.avPlayerEngine(self, onSystemVolumeChanged: clamped)
+            return clamped
+        }
         let sessionReady = (audioSessionConfigured && audioSessionActive)
             ? true
             : configureAudioSession(forceActivate: true)
         guard sessionReady, let slider = ensureHiddenVolumeSlider() else {
-            return currentSystemVolume()
+            setVolume(clamped)
+            delegate?.avPlayerEngine(self, onSystemVolumeChanged: clamped)
+            return clamped
         }
         let before = currentSystemVolume()
         slider.setValue(clamped, animated: false)

@@ -3952,6 +3952,7 @@ public final class HomeViewController: UIViewController,
     private func realignVisibleHeroCellsAfterWidthChange(targetWidth: CGFloat, scrollToActiveSlide: Bool) {
         guard let cv = collectionView, targetWidth > 1.0 else { return }
         if scrollToActiveSlide,
+           cv.window != nil,
            hasActiveHero,
            let sections = dataSource?.snapshot().sectionIdentifiers,
            let heroSectionIdx = sections.firstIndex(of: .hero)
@@ -3960,11 +3961,13 @@ public final class HomeViewController: UIViewController,
             if count > 0 {
                 let safeIdx = min(max(activeHeroSlideIndex, 0), count - 1)
                 activeHeroSlideIndex = safeIdx
-                cv.scrollToItem(
-                    at: IndexPath(item: safeIdx, section: heroSectionIdx),
-                    at: .left,
-                    animated: false
-                )
+                if safeIdx > 0 {
+                    cv.scrollToItem(
+                        at: IndexPath(item: safeIdx, section: heroSectionIdx),
+                        at: .left,
+                        animated: false
+                    )
+                }
             }
         }
         for cell in cv.visibleCells {
@@ -6562,7 +6565,7 @@ public final class HomeViewController: UIViewController,
     }
 
     @objc private func handleDevicePostureDidChange() {
-        guard isViewLoaded else { return }
+        guard isViewLoaded, view.window != nil else { return }
         let width = max(view.bounds.width, 1.0)
         lastLayoutHeroHeight = heroHeightForCurrentTraits
         lastHeroPageWidth = width
@@ -6570,9 +6573,10 @@ public final class HomeViewController: UIViewController,
         updateCollectionInsets()
         updateBrandTitleVisibility()
         updateFloatingHeaderControls()
+        heroPageIndicatorView?.updateAlignment(alignsTrailing: currentHomePostureSnapshot().posture == .padLandscape)
         collectionView?.collectionViewLayout.invalidateLayout()
-        collectionView?.layoutIfNeeded()
-        realignVisibleHeroCellsAfterWidthChange(targetWidth: width, scrollToActiveSlide: true)
+        realignVisibleHeroCellsAfterWidthChange(targetWidth: width, scrollToActiveSlide: false)
+        view.setNeedsLayout()
     }
 
     @objc private func handleNetworkEnvironmentDidChange() {

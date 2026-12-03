@@ -153,6 +153,24 @@ def verify_macho_ios_arm64(binary_path: Path, max_min_ios: str = DEFAULT_MIN_IOS
         raise ValueError(f"{binary_path}: missing iOS deployment target load command or invalid command size")
 
 
+MAC_INCOMPATIBLE_DEVICE_CAPABILITIES = frozenset(
+    {
+        "telephony",
+        "sms",
+        "gps",
+        "location-services",
+        "camera-flash",
+        "gyroscope",
+        "magnetometer",
+        "accelerometer",
+        "nfc",
+        "arkit",
+        "healthkit",
+        "bluetooth-le",
+    }
+)
+
+
 def validate_info_plist(
     app_dir: Path,
     *,
@@ -161,7 +179,7 @@ def validate_info_plist(
     expected_build: str | None = None,
     expected_bundle_id: str = DEFAULT_BUNDLE_ID,
 ) -> dict:
-    """Strictly validate main Info.plist and nested framework Info.plists."""
+    """Strictly validate main Info.plist (including Apple Silicon Mac compatibility) and nested framework plists."""
     max_tuple, _ = parse_min_ios(max_min_ios)
     app_plist = app_dir / "Info.plist"
     if not app_plist.is_file():
@@ -203,7 +221,41 @@ def validate_info_plist(
         raise ValueError(f"{app_plist}: CADisableMinimumFrameDurationOnPhone must be True (120Hz ProMotion)")
 
     if meta.get("UIRequiresFullScreen") is not False:
-        raise ValueError(f"{app_plist}: UIRequiresFullScreen must be False (iPad multitasking / Stage Manager)")
+        raise ValueError(f"{app_plist}: UIRequiresFullScreen must be False (iPad multitasking / Apple Silicon Mac resizable window)")
+
+    if meta.get("UIApplicationSupportsIndirectInputEvents") is not True:
+        raise ValueError(
+            f"{app_plist}: UIApplicationSupportsIndirectInputEvents must be True (Apple Silicon Mac / iPad pointer & trackpad)"
+        )
+
+    app_category = str(meta.get("LSApplicationCategoryType") or "").strip()
+    if not app_category:
+        raise ValueError(
+            f"{app_plist}: LSApplicationCategoryType must be set for Apple Silicon Mac installation compatibility"
+        )
+
+    if "UISupportedDevices" in meta:
+        raise ValueError(
+            f"{app_plist}: UISupportedDevices must not be set (restricting devices blocks Apple Silicon Mac installation)"
+        )
+
+    req_caps = meta.get("UIRequiredDeviceCapabilities")
+    if isinstance(req_caps, list):
+        bad_caps = [str(c) for c in req_caps if str(c).strip().lower() in MAC_INCOMPATIBLE_DEVICE_CAPABILITIES]
+        if bad_caps:
+            raise ValueError(
+                f"{app_plist}: UIRequiredDeviceCapabilities contains Apple Silicon Mac-incompatible key(s): {bad_caps}"
+            )
+    elif isinstance(req_caps, dict):
+        bad_caps = [
+            str(k)
+            for k, v in req_caps.items()
+            if v is True and str(k).strip().lower() in MAC_INCOMPATIBLE_DEVICE_CAPABILITIES
+        ]
+        if bad_caps:
+            raise ValueError(
+                f"{app_plist}: UIRequiredDeviceCapabilities requires Apple Silicon Mac-incompatible key(s): {bad_caps}"
+            )
 
     # Validate nested framework Info.plist deployment targets as well (strict; never rewrites).
     for plist_path in sorted(app_dir.rglob("Info.plist")):
@@ -259,11 +311,16 @@ def validate_app(
 
 
 def build_trollstore_entitlements(bundle_id: str = DEFAULT_BUNDLE_ID) -> dict[str, object]:
+    """Return universal sideload-compatible entitlements (TrollStore, Sideloadly/Free Apple ID, PlayCover on Apple Silicon Mac).
+
+    Intentionally excludes Apple-restricted entitlements such as `com.apple.developer.networking.multicast`,
+    which cause free Apple ID provisioning failures in Sideloadly and AMFI rejections on Apple Silicon Macs.
+    LAN Cast discovery continues to operate via Bonjour (`NSBonjourServices`) and unicast SSDP probes.
+    """
     return {
         "application-identifier": f"TROLLSTORE.{bundle_id}",
         "com.apple.developer.team-identifier": "TROLLSTORE",
         "get-task-allow": True,
-        "com.apple.developer.networking.multicast": True,
     }
 
 
@@ -272,6 +329,24 @@ def codesign_bundle(app_dir: Path, bundle_id: str = DEFAULT_BUNDLE_ID) -> Path:
     if not codesign:
         raise RuntimeError("codesign utility not found on PATH")
 
+    # 1. Sign any standalone nested .dylib / .so Mach-O libraries deepest-first so Mac/iOS signers never see unsigned libs.
+    nested_libs: list[Path] = []
+    for candidate in app_dir.rglob("*"):
+        if candidate.is_symlink() or not candidate.is_file():
+            continue
+        if candidate.suffix not in (".dylib", ".so"):
+            continue
+        with candidate.open("rb") as stream:
+            magic = stream.read(4)
+        if magic == MH_MAGIC_64 or magic in FAT_MAGICS:
+            nested_libs.append(candidate)
+    for lib_path in sorted(nested_libs, key=lambda p: (-len(p.parts), p.as_posix())):
+        subprocess.run(
+            [codesign, "--force", "--sign", "-", "--timestamp=none", str(lib_path)],
+            check=True,
+        )
+
+    # 2. Sign embedded .framework bundles (and any top-level .dylibs in Frameworks/).
     fw_dir = app_dir / "Frameworks"
     if fw_dir.is_dir():
         for item in sorted(fw_dir.iterdir()):
@@ -303,13 +378,23 @@ def codesign_bundle(app_dir: Path, bundle_id: str = DEFAULT_BUNDLE_ID) -> Path:
 
 
 def pack_ipa(app_dir: Path, ipa_path: Path) -> Path:
-    """Package Payload/<App>.app into an .ipa archive with POSIX executable bits preserved."""
+    """Package Payload/<App>.app into an .ipa archive with explicit POSIX directory entries and executable bits."""
     ipa_path.parent.mkdir(parents=True, exist_ok=True)
     root_plist = plistlib.loads((app_dir / "Info.plist").read_bytes())
     main_exec = str(root_plist.get("CFBundleExecutable") or app_dir.stem)
     app_resolved = app_dir.resolve()
 
+    def write_dir_entry(zf: zipfile.ZipFile, arcname: str) -> None:
+        normalized = arcname.rstrip("/") + "/"
+        zinfo = zipfile.ZipInfo(normalized)
+        zinfo.create_system = 3
+        zinfo.compress_type = zipfile.ZIP_STORED
+        zinfo.external_attr = (0o040755 << 16) | 0x10
+        zf.writestr(zinfo, b"")
+
     with zipfile.ZipFile(ipa_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        write_dir_entry(zf, "Payload/")
+        write_dir_entry(zf, f"Payload/{app_dir.name}/")
         for item in sorted(app_dir.rglob("*")):
             rel = item.relative_to(app_dir).as_posix()
             arcname = f"Payload/{app_dir.name}/{rel}"
@@ -322,6 +407,9 @@ def pack_ipa(app_dir: Path, ipa_path: Path) -> Path:
                 zinfo.create_system = 3
                 zinfo.external_attr = (0o120755 << 16)
                 zf.writestr(zinfo, target_str.encode("utf-8"))
+                continue
+            if item.is_dir():
+                write_dir_entry(zf, arcname)
                 continue
             if not item.is_file():
                 continue

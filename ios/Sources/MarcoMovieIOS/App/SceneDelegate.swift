@@ -15,6 +15,16 @@ public final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     ) {
         guard let windowScene = scene as? UIWindowScene else { return }
 
+        let processInfo = ProcessInfo.processInfo
+        if processInfo.isiOSAppOnMac || processInfo.isMacCatalystApp {
+            windowScene.title = "Marco Movie"
+            windowScene.sizeRestrictions?.minimumSize = CGSize(width: 760, height: 540)
+            windowScene.sizeRestrictions?.maximumSize = CGSize(
+                width: CGFloat.greatestFiniteMagnitude,
+                height: CGFloat.greatestFiniteMagnitude
+            )
+        }
+
         let window = UIWindow(windowScene: windowScene)
         MarcoThemeManager.shared.apply(to: window)
         window.tintColor = MarcoColors.accentTint

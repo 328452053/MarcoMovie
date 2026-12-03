@@ -91,6 +91,14 @@ python3 ios/patch_ios_ipa.py \
   --ipa MarcoMovie-0.8.0-ios14-unsigned.ipa
 ```
 
+## Apple Silicon Mac (M-Series) Installation Compatibility
+
+The unsigned arm64 `.ipa` produced by `ios/patch_ios_ipa.py` is configured for native **"Designed for iPad"** execution on Apple Silicon Macs (M1/M2/M3/M4+):
+
+- `UIDeviceFamily = [1, 2]`, `UIRequiredDeviceCapabilities = ["arm64"]` (zero iPhone-only hardware blockers), `UIRequiresFullScreen = False` (freely resizable Mac window), `UIApplicationSupportsIndirectInputEvents = True` (Mac mouse/trackpad), `LSApplicationCategoryType = public.app-category.entertainment`, and `SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = YES`.
+- Ad-hoc sideload entitlements exclude Apple-restricted entitlements (`com.apple.developer.networking.multicast`) so installation succeeds cleanly via **Sideloadly** (Apple Silicon Mac sideloading with Free/Paid Apple ID), **PlayCover** (SIP enabled), **Xcode** (`My Mac (Designed for iPad)`), **AltStore / SideStore**, **LiveContainer**, and **TrollStore**.
+- `SystemKeychainStore` automatically falls back to an AES-256-GCM encrypted sandbox vault whenever Keychain returns `-34018` (`errSecMissingEntitlement`), and `OpenGLES` is weak-linked with clean AVPlayer fallback.
+
 ## Verification Commands
 
 ```bash

@@ -10,15 +10,38 @@ public protocol KeychainStoreProtocol: Sendable {
     func removeData(forAccount account: String) throws
 }
 
-/// System Keychain store backed by Apple Security (`kSecClassGenericPassword`).
-public final class SystemKeychainStore: KeychainStoreProtocol {
+/// System Keychain store backed by Apple Security (`kSecClassGenericPassword`), with an automatic
+/// AES-256-GCM encrypted container vault fallback when Keychain access lacks entitlements (`-34018`,
+/// e.g. Apple Silicon Mac PlayCover / ad-hoc sideload / LiveContainer environments).
+public final class SystemKeychainStore: KeychainStoreProtocol, @unchecked Sendable {
     public let service: String
+    private let fallbackDirectory: URL?
+    private let forceEncryptedFallback: Bool
+    private let fallbackLock = NSLock()
 
-    public init(service: String = "com.pilipala.marcomovie") {
+    /// `errSecMissingEntitlement` (-34018) and `errSecNotAvailable` (-25291) as portable `OSStatus` literals.
+    private static let statusMissingEntitlement: OSStatus = -34018
+    private static let statusNotAvailable: OSStatus = -25291
+
+    public init(
+        service: String = "com.pilipala.marcomovie",
+        fallbackDirectory: URL? = nil,
+        forceEncryptedFallback: Bool = false
+    ) {
         self.service = service
+        self.fallbackDirectory = fallbackDirectory
+        self.forceEncryptedFallback = forceEncryptedFallback
+    }
+
+    private static func shouldUseEncryptedFallback(for status: OSStatus) -> Bool {
+        status == statusMissingEntitlement || status == statusNotAvailable
     }
 
     public func setData(_ data: Data, forAccount account: String) throws {
+        if forceEncryptedFallback {
+            try setFallbackData(data, forAccount: account)
+            return
+        }
         let baseQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -32,19 +55,30 @@ public final class SystemKeychainStore: KeychainStoreProtocol {
         if updateStatus == errSecSuccess {
             return
         }
+        if Self.shouldUseEncryptedFallback(for: updateStatus) {
+            try setFallbackData(data, forAccount: account)
+            return
+        }
         if updateStatus == errSecItemNotFound {
             var insertQuery = baseQuery
             for (k, v) in attributesToUpdate { insertQuery[k] = v }
             let addStatus = SecItemAdd(insertQuery as CFDictionary, nil)
-            guard addStatus == errSecSuccess else {
-                throw MarcoError.storageError("Keychain write failed (\(addStatus))")
+            if addStatus == errSecSuccess {
+                return
             }
-            return
+            if Self.shouldUseEncryptedFallback(for: addStatus) {
+                try setFallbackData(data, forAccount: account)
+                return
+            }
+            throw MarcoError.storageError("Keychain write failed (\(addStatus))")
         }
         throw MarcoError.storageError("Keychain update failed (\(updateStatus))")
     }
 
     public func data(forAccount account: String) throws -> Data? {
+        if forceEncryptedFallback {
+            return try readFallbackData(forAccount: account)
+        }
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -59,25 +93,136 @@ public final class SystemKeychainStore: KeychainStoreProtocol {
             result = nil
             status = SecItemCopyMatching(query as CFDictionary, &result)
         }
+        if status == errSecSuccess {
+            return result as? Data
+        }
         if status == errSecItemNotFound {
+            if let fallback = try? readFallbackData(forAccount: account) {
+                return fallback
+            }
             return nil
         }
-        guard status == errSecSuccess else {
-            throw MarcoError.storageError("Keychain read failed (\(status))")
+        if Self.shouldUseEncryptedFallback(for: status) {
+            return try readFallbackData(forAccount: account)
         }
-        return result as? Data
+        throw MarcoError.storageError("Keychain read failed (\(status))")
     }
 
     public func removeData(forAccount account: String) throws {
+        if forceEncryptedFallback {
+            try removeFallbackData(forAccount: account)
+            return
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
         let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw MarcoError.storageError("Keychain delete failed (\(status))")
+        try? removeFallbackData(forAccount: account)
+        if status == errSecSuccess || status == errSecItemNotFound || Self.shouldUseEncryptedFallback(for: status) {
+            return
         }
+        throw MarcoError.storageError("Keychain delete failed (\(status))")
+    }
+
+    // MARK: - AES-256-GCM Local Vault Fallback (Apple Silicon Mac PlayCover / Ad-hoc / LiveContainer)
+
+    private func resolvedVaultDirectory() throws -> URL {
+        let dir: URL
+        if let explicit = fallbackDirectory {
+            dir = explicit
+        } else {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            dir = base.appendingPathComponent("MarcoMovie", isDirectory: true)
+        }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func sanitizedServiceSlug() -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
+        let cleaned = service.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
+        let slug = String(cleaned)
+        return slug.isEmpty ? "default" : slug
+    }
+
+    private func loadOrCreateVaultKeyLocked(in dir: URL) throws -> SymmetricKey {
+        let keyUrl = dir.appendingPathComponent(".vault-key-\(sanitizedServiceSlug()).bin", isDirectory: false)
+        if let existing = try? Data(contentsOf: keyUrl), existing.count == 32 {
+            return SymmetricKey(data: existing)
+        }
+        let generated = SymmetricKey(size: .bits256)
+        let raw = generated.withUnsafeBytes { Data($0) }
+        try raw.write(to: keyUrl, options: [.atomic])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyUrl.path)
+        return generated
+    }
+
+    private func vaultFileUrlLocked(in dir: URL) -> URL {
+        dir.appendingPathComponent(".keychain-fallback-\(sanitizedServiceSlug()).enc", isDirectory: false)
+    }
+
+    private func loadFallbackDictionaryLocked(in dir: URL, key: SymmetricKey) throws -> [String: String] {
+        let vaultUrl = vaultFileUrlLocked(in: dir)
+        guard FileManager.default.fileExists(atPath: vaultUrl.path) else {
+            return [:]
+        }
+        let ciphertext = try Data(contentsOf: vaultUrl)
+        guard !ciphertext.isEmpty else { return [:] }
+        let box = try AES.GCM.SealedBox(combined: ciphertext)
+        let plaintext = try AES.GCM.open(box, using: key)
+        return (try? JSONDecoder().decode([String: String].self, from: plaintext)) ?? [:]
+    }
+
+    private func saveFallbackDictionaryLocked(_ dict: [String: String], in dir: URL, key: SymmetricKey) throws {
+        let vaultUrl = vaultFileUrlLocked(in: dir)
+        let plaintext = try JSONEncoder().encode(dict)
+        let sealed = try AES.GCM.seal(plaintext, using: key)
+        guard let combined = sealed.combined else {
+            throw MarcoError.storageError("Failed to seal local keychain vault")
+        }
+        try combined.write(to: vaultUrl, options: [.atomic])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: vaultUrl.path)
+    }
+
+    private func setFallbackData(_ data: Data, forAccount account: String) throws {
+        fallbackLock.lock()
+        defer { fallbackLock.unlock() }
+        let dir = try resolvedVaultDirectory()
+        let key = try loadOrCreateVaultKeyLocked(in: dir)
+        var dict = (try? loadFallbackDictionaryLocked(in: dir, key: key)) ?? [:]
+        dict[account] = data.base64EncodedString()
+        try saveFallbackDictionaryLocked(dict, in: dir, key: key)
+    }
+
+    private func readFallbackData(forAccount account: String) throws -> Data? {
+        fallbackLock.lock()
+        defer { fallbackLock.unlock() }
+        let dir = try resolvedVaultDirectory()
+        let vaultUrl = vaultFileUrlLocked(in: dir)
+        guard FileManager.default.fileExists(atPath: vaultUrl.path) else {
+            return nil
+        }
+        let key = try loadOrCreateVaultKeyLocked(in: dir)
+        let dict = try loadFallbackDictionaryLocked(in: dir, key: key)
+        guard let encoded = dict[account] else { return nil }
+        return Data(base64Encoded: encoded)
+    }
+
+    private func removeFallbackData(forAccount account: String) throws {
+        fallbackLock.lock()
+        defer { fallbackLock.unlock() }
+        let dir = try resolvedVaultDirectory()
+        let vaultUrl = vaultFileUrlLocked(in: dir)
+        guard FileManager.default.fileExists(atPath: vaultUrl.path) else {
+            return
+        }
+        let key = try loadOrCreateVaultKeyLocked(in: dir)
+        var dict = (try? loadFallbackDictionaryLocked(in: dir, key: key)) ?? [:]
+        guard dict.removeValue(forKey: account) != nil else { return }
+        try saveFallbackDictionaryLocked(dict, in: dir, key: key)
     }
 }
 

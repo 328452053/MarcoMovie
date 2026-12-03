@@ -724,10 +724,10 @@ public final class PrivacyPinViewController: UIViewController,
     }
 
     @objc private func handleDevicePostureDidChange() {
+        guard isViewLoaded, view.window != nil else { return }
         lastPostureLayoutKey = ""
         applyPostureLayout(for: nil)
         view.setNeedsLayout()
-        view.layoutIfNeeded()
     }
 
     public override func viewDidAppear(_ animated: Bool) {

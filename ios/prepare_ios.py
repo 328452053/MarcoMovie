@@ -5688,6 +5688,7 @@ def generate_info_plist(min_ios: str = DEFAULT_MIN_IOS, runner_dir: Path = RUNNE
         "CFBundleShortVersionString": "$(MARKETING_VERSION)",
         "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",
         "LSRequiresIPhoneOS": True,
+        "LSApplicationCategoryType": "public.app-category.entertainment",
         "MinimumOSVersion": min_ios,
         "UIDeviceFamily": [1, 2],
         "UIRequiredDeviceCapabilities": ["arm64"],
@@ -6261,6 +6262,7 @@ def generate_xcodeproj(
         "MARKETING_VERSION": ios_ver,
         "SDKROOT": "iphoneos",
         "SUPPORTS_MACCATALYST": "NO",
+        "SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD": "YES",
         "SWIFT_VERSION": "5.0",
         "TARGETED_DEVICE_FAMILY": "1,2",
     }
@@ -6369,7 +6371,7 @@ def generate_xcodeproj(
     if "MARCO_HAS_MPV" in enabled_macros:
         app_extra_ldflags.extend(
             [
-                "-framework",
+                "-weak_framework",
                 "OpenGLES",
                 "-framework",
                 "CoreVideo",

@@ -336,4 +336,43 @@ final class NativeRefactorCoreTests: XCTestCase {
         XCTAssertEqual(matched?.detail.id, "good_2023")
         XCTAssertEqual(matched?.detail.lines.first?.episodes.first?.url, "https://stream.marco.test/santi_01.m3u8")
     }
+
+    func testSystemKeychainStoreEncryptedFallbackVaultRoundtrip() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("marco-keychain-fallback-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let storeA = SystemKeychainStore(
+            service: "com.pilipala.marcoMovie.macFallbackTest",
+            fallbackDirectory: tempDir,
+            forceEncryptedFallback: true
+        )
+
+        let secret = "quark_cookie_b-user-id=apple_silicon_mac_9981"
+        try storeA.setData(Data(secret.utf8), forAccount: "netdisk.quark")
+
+        // Verify persistence across a fresh store instance (app relaunch on Mac)
+        let storeB = SystemKeychainStore(
+            service: "com.pilipala.marcoMovie.macFallbackTest",
+            fallbackDirectory: tempDir,
+            forceEncryptedFallback: true
+        )
+        let loaded = try storeB.data(forAccount: "netdisk.quark")
+        XCTAssertEqual(loaded.flatMap { String(data: $0, encoding: .utf8) }, secret)
+
+        // Verify encrypted vault on disk never stores plaintext secret
+        let vaultFile = tempDir.appendingPathComponent(".keychain-fallback-com.pilipala.marcoMovie.macFallbackTest.enc")
+        let rawVaultBytes = try Data(contentsOf: vaultFile)
+        XCTAssertFalse(rawVaultBytes.isEmpty)
+        XCTAssertNil(String(data: rawVaultBytes, encoding: .utf8)?.range(of: "apple_silicon_mac_9981"))
+
+        // Verify overwrite & deletion
+        let updatedSecret = "quark_cookie_updated_7766"
+        try storeB.setData(Data(updatedSecret.utf8), forAccount: "netdisk.quark")
+        let reloaded = try storeA.data(forAccount: "netdisk.quark")
+        XCTAssertEqual(reloaded.flatMap { String(data: $0, encoding: .utf8) }, updatedSecret)
+
+        try storeA.removeData(forAccount: "netdisk.quark")
+        XCTAssertNil(try storeB.data(forAccount: "netdisk.quark"))
+    }
 }

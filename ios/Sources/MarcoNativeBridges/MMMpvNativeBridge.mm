@@ -143,6 +143,9 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 }
 
 - (BOOL)setupGLAndMpv {
+    if (![EAGLContext class] || glGenFramebuffers == NULL) {
+        return NO;
+    }
     _eaglContext = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
     if (!_eaglContext) {
         _eaglContext = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];

@@ -352,9 +352,9 @@ public final class RootNavigationCoordinator: UIViewController,
     }
 
     @objc private func handleDevicePostureDidChange() {
+        guard isViewLoaded, view.window != nil else { return }
         applyPostureChrome(overrideSize: nil, traits: traitCollection, animated: false, force: true)
         view.setNeedsLayout()
-        view.layoutIfNeeded()
     }
 
     // MARK: - Orientation Policy

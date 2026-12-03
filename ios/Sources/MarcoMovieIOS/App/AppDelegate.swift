@@ -44,6 +44,11 @@ public final class AppDelegate: UIResponder, UIApplicationDelegate {
         for rootViewController: UIViewController?,
         idiom: UIUserInterfaceIdiom = UIDevice.current.userInterfaceIdiom
     ) -> UIInterfaceOrientationMask {
+        let info = ProcessInfo.processInfo
+        if info.isiOSAppOnMac || info.isMacCatalystApp {
+            return .all
+        }
+
         guard let root = rootViewController else {
             return idiom == .pad ? .all : .portrait
         }

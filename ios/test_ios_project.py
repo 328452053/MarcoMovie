@@ -233,9 +233,12 @@ def _make_mock_ios_app(
         "CFBundleIdentifier": "com.pilipala.marcoMovie",
         "CFBundleShortVersionString": version,
         "CFBundleVersion": build,
+        "LSApplicationCategoryType": "public.app-category.entertainment",
         "MinimumOSVersion": min_ios,
         "UIDeviceFamily": [1, 2],
+        "UIRequiredDeviceCapabilities": ["arm64"],
         "CADisableMinimumFrameDurationOnPhone": True,
+        "UIApplicationSupportsIndirectInputEvents": True,
         "UIRequiresFullScreen": False,
     }
     (app_dir / "Info.plist").write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_XML))
@@ -669,6 +672,82 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             app_dir = _make_mock_ios_app(Path(tmp) / "MarcoMovieIOS.app", version="0.8.0", build="99")
             with self.assertRaisesRegex(ValueError, "CFBundleVersion"):
                 patch_ios_ipa.validate_app(app_dir, max_min_ios="15.0", expected_build="107")
+
+    def test_apple_silicon_mac_ipa_compatibility(self) -> None:
+        # 1. Generated Info.plist & project.pbxproj must explicitly enable Apple Silicon Mac (Designed for iPad)
+        info = plistlib.loads((prepare_ios.RUNNER_DIR / "Info.plist").read_bytes())
+        self.assertEqual(info["UIDeviceFamily"], [1, 2])
+        self.assertEqual(info["UIRequiredDeviceCapabilities"], ["arm64"])
+        self.assertFalse(info["UIRequiresFullScreen"])
+        self.assertTrue(info["UIApplicationSupportsIndirectInputEvents"])
+        self.assertEqual(info["LSApplicationCategoryType"], "public.app-category.entertainment")
+        self.assertNotIn("UISupportedDevices", info)
+
+        pbx = plistlib.loads((prepare_ios.XCODEPROJ_DIR / "project.pbxproj").read_bytes())
+        proj_obj = pbx["objects"][pbx["rootObject"]]
+        proj_cfg_list = pbx["objects"][proj_obj["buildConfigurationList"]]
+        proj_cfgs = {
+            pbx["objects"][cid]["name"]: pbx["objects"][cid]["buildSettings"]
+            for cid in proj_cfg_list["buildConfigurations"]
+        }
+        for cfg_name in ("Debug", "Release"):
+            self.assertEqual(proj_cfgs[cfg_name].get("SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD"), "YES")
+
+        # 2. Universal sideload entitlements must NOT contain Apple-restricted multicast entitlement
+        entitlements = patch_ios_ipa.build_trollstore_entitlements()
+        self.assertNotIn("com.apple.developer.networking.multicast", entitlements)
+        self.assertEqual(entitlements["application-identifier"], "TROLLSTORE.com.pilipala.marcoMovie")
+        self.assertTrue(entitlements["get-task-allow"])
+
+        # 3. IPA archive must include explicit Payload/ directory entries for strict Mac/iOS installers
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            app_dir = _make_mock_ios_app(tmp_path / "MarcoMovieIOS.app", include_dsym=False)
+            (app_dir / "Frameworks").mkdir(exist_ok=True)
+            ipa_out = tmp_path / "mac-compat.ipa"
+            patch_ios_ipa.pack_ipa(app_dir, ipa_out)
+            with zipfile.ZipFile(ipa_out, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("Payload/", names)
+                self.assertIn("Payload/MarcoMovieIOS.app/", names)
+                self.assertIn("Payload/MarcoMovieIOS.app/Frameworks/", names)
+
+        # 4. Negative checks: reject Mac-incompatible hardware capability, UISupportedDevices, missing category/pointer
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = _make_mock_ios_app(Path(tmp) / "BadCaps.app", include_dsym=False)
+            plist_path = app_dir / "Info.plist"
+            meta = plistlib.loads(plist_path.read_bytes())
+            meta["UIRequiredDeviceCapabilities"] = ["arm64", "telephony"]
+            plist_path.write_bytes(plistlib.dumps(meta, fmt=plistlib.FMT_XML))
+            with self.assertRaisesRegex(ValueError, "Mac-incompatible"):
+                patch_ios_ipa.validate_info_plist(app_dir)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = _make_mock_ios_app(Path(tmp) / "RestrictedDevices.app", include_dsym=False)
+            plist_path = app_dir / "Info.plist"
+            meta = plistlib.loads(plist_path.read_bytes())
+            meta["UISupportedDevices"] = ["iPhone15,2"]
+            plist_path.write_bytes(plistlib.dumps(meta, fmt=plistlib.FMT_XML))
+            with self.assertRaisesRegex(ValueError, "UISupportedDevices"):
+                patch_ios_ipa.validate_info_plist(app_dir)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = _make_mock_ios_app(Path(tmp) / "MissingCategory.app", include_dsym=False)
+            plist_path = app_dir / "Info.plist"
+            meta = plistlib.loads(plist_path.read_bytes())
+            del meta["LSApplicationCategoryType"]
+            plist_path.write_bytes(plistlib.dumps(meta, fmt=plistlib.FMT_XML))
+            with self.assertRaisesRegex(ValueError, "LSApplicationCategoryType"):
+                patch_ios_ipa.validate_info_plist(app_dir)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = _make_mock_ios_app(Path(tmp) / "NoIndirectInput.app", include_dsym=False)
+            plist_path = app_dir / "Info.plist"
+            meta = plistlib.loads(plist_path.read_bytes())
+            meta["UIApplicationSupportsIndirectInputEvents"] = False
+            plist_path.write_bytes(plistlib.dumps(meta, fmt=plistlib.FMT_XML))
+            with self.assertRaisesRegex(ValueError, "UIApplicationSupportsIndirectInputEvents"):
+                patch_ios_ipa.validate_info_plist(app_dir)
 
     def test_swift_delimiters_availability_and_isolation(self) -> None:
         swift_files = sorted(

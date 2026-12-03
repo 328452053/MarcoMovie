@@ -5700,20 +5700,23 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         }
 
         // 4a. Duo Outer Cover (440 × 600) — Right-edge vertical Liquid Glass dock + full-bleed backdrop
-        NSLog("[SIM16] 4a-duoOuter-mount")
+        NSLog("[SIM16] 4a-1-override")
         MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.duoOuter)
+        NSLog("[SIM16] 4a-2-init")
         let duoCoordinator = RootNavigationCoordinator()
         let duoHost = SimHostContainerViewController(
             embeddedController: duoCoordinator,
             targetOrientations: .all,
             overrideTraits: duoOuterTraits
         )
+        NSLog("[SIM16] 4a-3-rootVC")
         UIView.performWithoutAnimation {
             window.frame = duoOuterBounds
             window.bounds = duoOuterBounds
             window.rootViewController = duoHost
             window.makeKeyAndVisible()
             duoHost.view.frame = duoOuterBounds
+            NSLog("[SIM16] 4a-4-layoutIfNeeded")
             window.setNeedsLayout()
             window.layoutIfNeeded()
         }

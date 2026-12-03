@@ -1063,13 +1063,13 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     @objc private func handleDevicePostureDidChangeNotification(_ notification: Notification) {
-        guard !isDismissing, isViewLoaded else { return }
+        guard !isDismissing, isViewLoaded, view.window != nil else { return }
         if Thread.isMainThread {
-            applyPostureUpdate(overrideSize: nil, force: true, animated: view.window != nil)
+            applyPostureUpdate(overrideSize: nil, force: true, animated: true)
         } else {
             DispatchQueue.main.async { [weak self] in
-                guard let self = self, !self.isDismissing, self.isViewLoaded else { return }
-                self.applyPostureUpdate(overrideSize: nil, force: true, animated: self.view.window != nil)
+                guard let self = self, !self.isDismissing, self.isViewLoaded, self.view.window != nil else { return }
+                self.applyPostureUpdate(overrideSize: nil, force: true, animated: true)
             }
         }
     }
@@ -1161,6 +1161,10 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func requestDeviceOrientation(_ targetMask: UIInterfaceOrientationMask) {
+        let processInfo = ProcessInfo.processInfo
+        if processInfo.isiOSAppOnMac || processInfo.isMacCatalystApp {
+            return
+        }
         if #available(iOS 16.0, *) {
             setNeedsUpdateOfSupportedInterfaceOrientations()
             presentingViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
