@@ -578,6 +578,13 @@ public class Resources {
     }
 }
 """,
+    "android/os/Environment.java": """package android.os;
+public class Environment {
+    public static java.io.File getExternalStorageDirectory() {
+        return new java.io.File(System.getProperty("java.io.tmpdir"), "shared-storage");
+    }
+}
+""",
     "android/content/Context.java": """package android.content;
 
 import android.content.res.Resources;
@@ -618,8 +625,12 @@ public class Context {
         return new File(System.getProperty("java.io.tmpdir"), name);
     }
 
+    private final static java.util.Map<String, SharedPreferences> stores = new java.util.HashMap<>();
+    public static void setTestStore(String name, SharedPreferences prefs) {
+        stores.put(name, prefs);
+    }
     public SharedPreferences getSharedPreferences(String name, int mode) {
-        return null;
+        return stores.get(name);
     }
 }
 """,
@@ -1127,6 +1138,16 @@ public class View {
                 getResources().getDisplayMetrics().heightPixels);
     }
     public ViewPropertyAnimator animate() { return new ViewPropertyAnimator(); }
+}
+""",
+    "android/view/animation/DecelerateInterpolator.java": """package android.view.animation;
+public class DecelerateInterpolator implements Interpolator {
+    public float getInterpolation(float input) { return input; }
+}
+""",
+    "android/view/animation/AccelerateInterpolator.java": """package android.view.animation;
+public class AccelerateInterpolator implements Interpolator {
+    public float getInterpolation(float input) { return input; }
 }
 """,
     "android/view/ViewPropertyAnimator.java": """package android.view;

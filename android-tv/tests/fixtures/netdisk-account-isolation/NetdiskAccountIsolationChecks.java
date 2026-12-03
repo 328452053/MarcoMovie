@@ -10,6 +10,9 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 public final class NetdiskAccountIsolationChecks {
     private static final String DRIVE = "quark";
@@ -17,6 +20,150 @@ public final class NetdiskAccountIsolationChecks {
 
     private static void require(boolean ok, String message) {
         if (!ok) throw new AssertionError(message);
+    }
+
+    private static final class Interleave {
+        final CountDownLatch started = new CountDownLatch(1);
+        final CountDownLatch resume = new CountDownLatch(1);
+
+        void pause() {
+            started.countDown();
+            try {
+                if (!resume.await(10, TimeUnit.SECONDS))
+                    throw new AssertionError("worker could not resume");
+            } catch (InterruptedException error) {
+                throw new AssertionError(error);
+            }
+        }
+
+        void runDuring(Runnable worker, Runnable action) throws Exception {
+            FutureTask<Void> task = new FutureTask<>(worker, null);
+            new Thread(task, "controlled-account-worker").start();
+            try {
+                require(
+                        started.await(10, TimeUnit.SECONDS),
+                        "worker reached the expected I/O boundary");
+                action.run();
+            } finally {
+                resume.countDown();
+            }
+            task.get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private static void confirmAndShare(MainActivity a) {
+        NetdiskCookieSync.confirmSyncAllSources(a);
+        AppDialog.positive.onClick(null, -1);
+    }
+
+    private static void checkConcurrentWrites(MainActivity a, Cms.Site site) throws Exception {
+        final String diskLogin = "__pus=fixture-race-disk";
+        final String directLogin = "__pus=fixture-race-interactive";
+        Path pan =
+                Files.createDirectories(
+                                android.os.Environment.getExternalStorageDirectory()
+                                        .toPath()
+                                        .resolve("DuoDuo"))
+                        .resolve(".quark");
+        byte[] data =
+                new org.json.JSONObject()
+                        .put("user", new org.json.JSONObject().put("cookie", diskLogin))
+                        .toString()
+                        .getBytes(StandardCharsets.UTF_8);
+        for (boolean clear : new boolean[] {false, true}) {
+            NetdiskCookieSync.purgeDriveCredentialsEverywhere(a, DRIVE, null);
+            Files.write(pan, data);
+            Interleave race = new Interleave();
+            race.runDuring(
+                    () -> {
+                        android.os.Environment.beforeExternalRoot.set(race::pause);
+                        NetdiskCookieSync.restoreLegacyPanLogins(
+                                a, java.util.Collections.singletonList(DRIVE));
+                    },
+                    () -> {
+                        if (clear) NetdiskCookieSync.clearDriveFromVault(a, DRIVE);
+                        else
+                            require(
+                                    NetdiskCookieSync.saveDirectDriveCredential(
+                                            a, DRIVE, directLogin),
+                                    "interactive save");
+                    });
+            String expected = clear ? null : directLogin;
+            require(
+                    java.util.Objects.equals(
+                            expected, NetdiskCookieSync.readVaultMap(a).get(DRIVE)),
+                    "delayed legacy restore respects newer interactive save or clear");
+            confirmAndShare(a);
+            require(
+                    java.util.Objects.equals(
+                            expected,
+                            NetdiskCookieSync.approvedCredentials(a, a.config, site).get(DRIVE)),
+                    "subsequent grant matches the winning account");
+        }
+        Path copy =
+                Files.createDirectories(a.getFilesDir().toPath().resolve("TV"))
+                        .resolve("quark.txt");
+        Files.write(copy, diskLogin.getBytes(StandardCharsets.UTF_8));
+        Files.setLastModifiedTime(copy, FileTime.fromMillis(System.currentTimeMillis() + 120000));
+        Object originalExt = site.ext;
+        for (boolean duringMirror : new boolean[] {false, true}) {
+            Interleave race = new Interleave();
+            if (duringMirror)
+                require(
+                        NetdiskCookieSync.saveDirectDriveCredential(a, DRIVE, diskLogin),
+                        "fresh fixture A");
+            site.ext =
+                    new Object() {
+                        @Override
+                        public String toString() {
+                            if ("controlled-account-worker"
+                                    .equals(Thread.currentThread().getName())) {
+                                if (duringMirror)
+                                    android.content.Context.beforeFilesDir.set(race::pause);
+                                else race.pause();
+                            }
+                            return originalExt.toString();
+                        }
+                    };
+            try {
+                race.runDuring(
+                        () -> confirmAndShare(a),
+                        () ->
+                                require(
+                                        NetdiskCookieSync.saveDirectDriveCredential(
+                                                a, DRIVE, directLogin),
+                                        "interactive save proceeds while background work is held"));
+            } finally {
+                site.ext = originalExt;
+            }
+            require(
+                    directLogin.equals(NetdiskCookieSync.readVaultMap(a).get(DRIVE)),
+                    "vault retains newer interactive login");
+            require(
+                    !NetdiskCookieSync.approvedCredentials(a, a.config, site).containsKey(DRIVE),
+                    "an earlier sync cannot grant the newer login without another confirmation");
+            require(
+                    diskLogin.equals(new String(Files.readAllBytes(copy), StandardCharsets.UTF_8)),
+                    "a later login is not copied by an older confirmation");
+            Files.setLastModifiedTime(
+                    copy, FileTime.fromMillis(System.currentTimeMillis() + 120000));
+            confirmAndShare(a);
+            require(
+                    directLogin.equals(
+                                    NetdiskCookieSync.approvedCredentials(a, a.config, site)
+                                            .get(DRIVE))
+                            && directLogin.equals(
+                                    new String(Files.readAllBytes(copy), StandardCharsets.UTF_8)),
+                    "authorized grant, vault and physical copy agree after a concurrent change");
+        }
+        require(
+                NetdiskCookieSync.saveDirectDriveCredential(a, DRIVE, diskLogin)
+                        && NetdiskCookieSync.saveDirectDriveCredential(a, DRIVE, directLogin)
+                        && !NetdiskCookieSync.approvedCredentials(a, a.config, site)
+                                .containsKey(DRIVE),
+                "returning to an earlier account cannot resurrect its revoked grant");
+        System.out.println(
+                "PASS: concurrent legacy restore, interactive save, clear and authorized file mirror");
     }
 
     private static Cms.Site site(String id, String pointer) {
@@ -306,6 +453,7 @@ public final class NetdiskAccountIsolationChecks {
                 "a new vault login requires explicit confirmation before sharing");
         checkQrToPlayback(a, two);
         checkProviderMatrix(a, two);
+        checkConcurrentWrites(a, two);
         System.out.println("PASS: two source accounts are separate until confirmed sharing");
     }
 }

@@ -1285,7 +1285,7 @@ final class SourceController {
                 a.showLanProxyConfigQr(qrText, title);
                 return true;
             }
-            if (NetdiskQrBubble.tryShowForStructuredAction(a, title, msg, qrImgUrl, qrText)) {
+            if (NetdiskQrBubble.tryShowForStructuredAction(a, site, title, msg, qrImgUrl, qrText)) {
                 return true;
             }
             android.widget.LinearLayout box = a.vertical();

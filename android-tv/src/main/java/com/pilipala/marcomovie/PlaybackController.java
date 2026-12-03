@@ -727,6 +727,29 @@ final class PlaybackController {
         }
     }
 
+    private static final int MAX_BACKUP_LINES = 3;
+
+    static final class PlayerProbeBudget {
+        private final java.util.Set<List<String>> tried = new java.util.HashSet<>();
+        private int backups;
+
+        boolean remember(Cms.Site site, String flag, String id) {
+            if (id == null || id.trim().isEmpty()) return false;
+            return tried.add(
+                    java.util.Arrays.asList(site.key, flag == null ? "" : flag.trim(), id.trim()));
+        }
+
+        boolean hasBackup(boolean reserveSearch) {
+            return backups < MAX_BACKUP_LINES - (reserveSearch ? 1 : 0);
+        }
+
+        boolean takeBackup(Cms.Site site, String flag, String id, boolean reserveSearch) {
+            if (!hasBackup(reserveSearch) || !remember(site, flag, id)) return false;
+            backups++;
+            return true;
+        }
+    }
+
     static FreshOriginalTarget nextLineAfterPlaybackFailure(
             Cms.Site site,
             Cms.Video video,
@@ -739,7 +762,7 @@ final class PlaybackController {
                 || activeLine == null
                 || !video.lines.contains(activeLine)) return null;
         int hops = resolved.media.optInt("_lineHopCount", 0);
-        if (hops >= Math.min(3, video.lines.size() - 1)) return null;
+        if (hops >= Math.min(MAX_BACKUP_LINES, video.lines.size() - 1)) return null;
         java.util.Set<String> tried = readTriedLineNames(resolved, activeLine);
         List<Cms.Line> candidates = rankSiblingFallbackLines(site, activeLine, video.lines);
         for (int tier = 0; tier < 2; tier++) {
@@ -1490,6 +1513,8 @@ final class PlaybackController {
                                 JSONObject result = null;
                                 Cms.Episode resolvedCandidate = null;
                                 Exception primaryError = null;
+                                PlayerProbeBudget probes = new PlayerProbeBudget();
+                                probes.remember(targetSite, targetFlag, targetId);
                                 try {
                                     DanmuOwnership.RequestContext prevScope =
                                             DanmuOwnership.GLOBAL.bindThreadScope(resolveDanmuCtx);
@@ -1520,6 +1545,13 @@ final class PlaybackController {
                                                             .isEmpty()) {
                                                 Cms.Line pLine =
                                                         pushList.videos.get(0).lines.get(0);
+                                                if (!probes.remember(
+                                                        pushSite,
+                                                        pLine.name,
+                                                        pLine.episodes.get(0).url)) {
+                                                    throw new java.io.IOException(
+                                                            "此剧集的推送播放地址无效或重复");
+                                                }
                                                 JSONObject pushRes;
                                                 DanmuOwnership.RequestContext prevPushScope =
                                                         DanmuOwnership.GLOBAL.bindThreadScope(
@@ -1613,7 +1645,10 @@ final class PlaybackController {
                                             if (freshTarget != null
                                                     && freshTarget.line != null
                                                     && freshTarget.episode != null
-                                                    && freshTarget.episode.url != null) {
+                                                    && probes.remember(
+                                                            s,
+                                                            freshTarget.line.name,
+                                                            freshTarget.episode.url)) {
                                                 DanmuOwnership.RequestContext freshCtx =
                                                         beginDanmuContext(
                                                                 a,
@@ -1672,6 +1707,13 @@ final class PlaybackController {
                                         propagateLoginRequired(ignored);
                                     }
                                 }
+                                boolean canSearch =
+                                        s != null
+                                                && !"live".equals(s.key)
+                                                && s.searchable
+                                                && v != null
+                                                && v.title != null
+                                                && !v.title.trim().isEmpty();
                                 if (!primaryPlayable
                                         && v != null
                                         && v.lines != null
@@ -1683,6 +1725,7 @@ final class PlaybackController {
                                             rankSiblingFallbackLines(s, line, v.lines);
                                     for (int tier = 0; tier < 2 && !primaryPlayable; tier++) {
                                         for (Cms.Line altLine : rankedSibs) {
+                                            if (!probes.hasBackup(canSearch)) break;
                                             if (altLine == null
                                                     || altLine == line
                                                     || altLine == chosenLine
@@ -1703,7 +1746,10 @@ final class PlaybackController {
                                                                     s, line, altLine, altEp)
                                                             : canAutoHopCrossDriveFallback(
                                                                     s, line, altLine, altEp);
-                                            if (!allowed) continue;
+                                            if (!allowed
+                                                    || !probes.takeBackup(
+                                                            s, altLine.name, altEp.url, canSearch))
+                                                continue;
                                             if (!altName.isEmpty()) triedSibs.add(altName);
                                             try {
                                                 DanmuOwnership.RequestContext altCtx =
@@ -1754,13 +1800,7 @@ final class PlaybackController {
                                         }
                                     }
                                 }
-                                if (!primaryPlayable
-                                        && s != null
-                                        && !"live".equals(s.key)
-                                        && s.searchable
-                                        && v != null
-                                        && v.title != null
-                                        && !v.title.trim().isEmpty()) {
+                                if (!primaryPlayable && canSearch) {
                                     // Same-site search rebind: when history's saved vod_id rotated
                                     // or expired on the exact same site, searching by title gets
                                     // the fresh vod_id & playable URLs without leaving the site!
@@ -1799,6 +1839,7 @@ final class PlaybackController {
                                                 }
                                             }
                                             for (Cms.Line candLine : tryLines) {
+                                                if (!probes.hasBackup(false)) break;
                                                 if (candLine == null
                                                         || candLine.episodes == null
                                                         || candLine.episodes.isEmpty()) {
@@ -1811,7 +1852,12 @@ final class PlaybackController {
                                                                         candLine, line, chosenEp);
                                                 if (candEp == null
                                                         || candEp.url == null
-                                                        || isQrOrAuthPromptLine(candLine, candEp)) {
+                                                        || isQrOrAuthPromptLine(candLine, candEp)
+                                                        || !probes.takeBackup(
+                                                                s,
+                                                                candLine.name,
+                                                                candEp.url,
+                                                                false)) {
                                                     continue;
                                                 }
                                                 try {
@@ -2060,9 +2106,16 @@ final class PlaybackController {
     static Cms.Episode pluginEpisode(Cms.Site site, Cms.Episode original, JSONObject response)
             throws Exception {
         Cms.Episode resolved = MediaOptions.episode(site, original, response);
-        if (resolved.url == null || resolved.url.trim().isEmpty()) {
-            String message = MediaOptions.playerMessage(response);
-            if (PlaybackFailure.requiresNetdiskLogin(message)) throw new LoginRequired(message);
+        String message = MediaOptions.playerMessage(response);
+        if (PlaybackFailure.requiresNetdiskLogin(message)) {
+            String url = resolved.url == null ? "" : resolved.url.trim();
+            boolean canResolve =
+                    !url.isEmpty()
+                            && (response.optInt("parse", 0) != 0
+                                    || response.optInt("jx", 0) != 0
+                                    || MediaOptions.looksLikePlayableUrl(url)
+                                    || url.regionMatches(true, 0, "webview://", 0, 10));
+            if (!canResolve) throw new LoginRequired(message);
         }
         return resolved;
     }

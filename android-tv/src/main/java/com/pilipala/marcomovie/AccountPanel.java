@@ -429,9 +429,6 @@ final class AccountPanel {
             }
             ed.apply();
         }
-        if (!loggedIn && !hasNonEmptyCookieFile(a, key)) {
-            NetdiskCookieSync.clearDriveFromVault(a, key);
-        }
         Runnable refresh = activePageRefresh;
         if (refresh != null) {
             a.ui.post(refresh);
@@ -448,22 +445,12 @@ final class AccountPanel {
                     (v.title == null ? "" : v.title) + " " + (v.remarks == null ? "" : v.remarks);
             String key = PluginDialogStyler.detectDriveKeyFromLabel(combined);
             if (key == null) continue;
-            boolean loggedIn =
-                    combined.contains("已登录")
-                            || combined.contains("已绑定")
-                            || combined.contains("已授权")
-                            || combined.contains("已配置")
-                            || combined.contains("VIP")
-                            || combined.contains("会员");
-            boolean explicitlyOut = combined.contains("未登录") || combined.contains("未绑定");
-            if (loggedIn) {
-                Integer prev = LIVE_SPIDER_DRIVE_STATUS.put(scope + key, 1);
-                if (prev == null || prev != 1) changed = true;
-                if (a.prefs != null) {
-                    a.prefs.edit().putInt(PREF_LOGIN_PREFIX + scope + key, 1).apply();
-                }
-            } else if (explicitlyOut && !hasNonEmptyCookieFile(a, key)) {
-                LIVE_SPIDER_DRIVE_STATUS.put(scope + key, 0);
+            int status = sourceLoginStatus(combined);
+            if (status < 0) continue;
+            Integer prev = LIVE_SPIDER_DRIVE_STATUS.put(scope + key, status);
+            if (prev == null || prev != status) changed = true;
+            if (a.prefs != null && a.prefs.getInt(PREF_LOGIN_PREFIX + scope + key, -1) != status) {
+                a.prefs.edit().putInt(PREF_LOGIN_PREFIX + scope + key, status).apply();
             }
         }
         if (changed) {
@@ -472,28 +459,33 @@ final class AccountPanel {
         }
     }
 
+    private static int sourceLoginStatus(String text) {
+        if (text.contains("未登录")
+                || text.contains("未绑定")
+                || text.contains("未授权")
+                || text.contains("已退出")
+                || text.contains("已注销")
+                || text.contains("已解绑")
+                || text.contains("登录已过期")) return 0;
+        if (text.contains("已登录")
+                || text.contains("已绑定")
+                || text.contains("已配置")
+                || text.contains("已授权")) return 1;
+        return -1;
+    }
+
     static void recordObservedSpiderRow(MainActivity a, String accountLabel, String statusLabel) {
         if (a == null || a.prefs == null || accountLabel == null) return;
         String key = PluginDialogStyler.detectDriveKeyFromLabel(accountLabel);
         if (key == null) return;
 
-        boolean loggedIn =
-                accountLabel.contains("已登录")
-                        || accountLabel.contains("已绑定")
-                        || accountLabel.contains("已配置")
-                        || accountLabel.contains("已授权");
-        boolean explicitlyLoggedOut = accountLabel.contains("未登录") || accountLabel.contains("未绑定");
-        if (!loggedIn && !explicitlyLoggedOut) return;
-
-        // Never overwrite verified real credentials with a stale "未登录" snapshot!
-        if (!loggedIn && hasNonEmptyCookieFile(a, key)) {
-            loggedIn = true;
-        }
+        int nextLogin =
+                sourceLoginStatus(accountLabel + " " + (statusLabel == null ? "" : statusLabel));
+        if (nextLogin < 0) return;
 
         boolean enabled =
                 statusLabel != null && (statusLabel.contains("启用中") || statusLabel.contains("已启用"));
 
-        int nextLogin = loggedIn ? 1 : 0;
         int nextEnabled = enabled ? 1 : 0;
         String scope = configScopePrefix(a);
         String scopedLoginKey = PREF_LOGIN_PREFIX + scope + key;
@@ -517,9 +509,10 @@ final class AccountPanel {
         if (a == null || driveKey == null) return false;
         String key = driveKey.trim().toLowerCase(Locale.ROOT);
         String scope = configScopePrefix(a);
+        int scopedObs = a.prefs != null ? a.prefs.getInt(PREF_LOGIN_PREFIX + scope + key, -1) : -1;
+        if (scopedObs == 0) return false;
         boolean hasFile =
                 hasNonEmptyCookieFile(a, key) || NetdiskCookieSync.hasVaultCredential(a, key);
-        int scopedObs = a.prefs != null ? a.prefs.getInt(PREF_LOGIN_PREFIX + scope + key, -1) : -1;
         int globalObs =
                 a.prefs != null ? a.prefs.getInt(PREF_LOGIN_PREFIX + "global_" + key, -1) : -1;
         int obs = scopedObs != -1 ? scopedObs : globalObs;
@@ -527,16 +520,7 @@ final class AccountPanel {
         Integer liveObj = LIVE_SPIDER_DRIVE_STATUS.get(scope + key);
         if (liveObj == null) liveObj = LIVE_SPIDER_DRIVE_STATUS.get("global_" + key);
         int live = liveObj == null ? -1 : liveObj;
-        boolean effective = resolveEffectiveLoginState(obs, hasFile, live);
-        if (hasFile && (scopedObs != 1 || globalObs != 1) && a.prefs != null) {
-            // Auto-promote stale cached 0 once real credential evidence is present
-            a.prefs
-                    .edit()
-                    .putInt(PREF_LOGIN_PREFIX + scope + key, 1)
-                    .putInt(PREF_LOGIN_PREFIX + "global_" + key, 1)
-                    .apply();
-        }
-        return effective;
+        return resolveEffectiveLoginState(obs, hasFile, live);
     }
 
     static boolean isDriveEnabled(MainActivity a, String driveKey) {
@@ -1365,7 +1349,8 @@ final class AccountPanel {
                                                     currentEmbedVideos.add(item);
                                                 }
                                             }
-                                            harvestConfigCenterVideos(a, vids);
+                                            if (findConfigCenterSite(a) == cs)
+                                                harvestConfigCenterVideos(a, vids);
                                             if (refreshDriveStatesRef[0] != null) {
                                                 refreshDriveStatesRef[0].run();
                                             }
@@ -2150,6 +2135,7 @@ final class AccountPanel {
                         (d, idx) -> {
                             d.dismiss();
                             Cms.Site picked = centers.get(idx);
+                            NetdiskQrBubble.dismissActive(false);
                             if (a.prefs != null) {
                                 a.prefs
                                         .edit()

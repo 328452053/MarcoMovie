@@ -4848,6 +4848,46 @@ public final class TvPlaybackMultiSourceChecks {
         }
     }
 
+    private static void testPlaybackFallbackProbeLimit() {
+        Cms.Site site = new Cms.Site();
+        site.key = "multi";
+        for (int playRequest = 0; playRequest < 2; playRequest++) {
+            PlaybackController.PlayerProbeBudget budget =
+                    new PlaybackController.PlayerProbeBudget();
+            check(
+                    budget.remember(site, "原画", "old-id")
+                            && !budget.remember(site, "原画", "old-id")
+                            && budget.remember(site, "原画", "refreshed-id"),
+                    "a manual play request can resolve the primary and a changed detail ID once");
+            int siblingCalls = 0;
+            for (int i = 0; i < 80; i++) {
+                if (budget.takeBackup(site, "线路" + (i / 2), "id-" + (i / 2), true)) {
+                    siblingCalls++;
+                }
+            }
+            check(
+                    siblingCalls == 2 && !budget.hasBackup(true) && budget.hasBackup(false),
+                    "80 broken or duplicate siblings leave one call for the same-site search");
+            check(
+                    !budget.takeBackup(site, "原画", "old-id", false)
+                            && !budget.takeBackup(site, "原画", "refreshed-id", false)
+                            && !budget.takeBackup(site, "线路0", "id-0", false)
+                            && budget.takeBackup(site, "原画", "new-search-id", false),
+                    "search skips earlier targets and gets to probe its preferred new episode ID");
+            for (int i = 0; i < 80; i++) {
+                if (budget.takeBackup(site, "搜索结果" + i, "search-" + i, false)) {
+                    throw new AssertionError("search exceeded shared three-backup limit");
+                }
+            }
+        }
+        PlaybackController.PlayerProbeBudget local = new PlaybackController.PlayerProbeBudget();
+        int calls = 0;
+        for (int i = 0; i < 80; i++) {
+            if (local.takeBackup(site, "线路" + i, "failed-id-" + i, false)) calls++;
+        }
+        check(calls == 3, "nonsearchable sources can spend all three attempts on their siblings");
+    }
+
     private static void testExpiredPlaybackRecovery() throws Exception {
         Cms.Site site = new Cms.Site();
         site.api = "csp_test";
@@ -4886,6 +4926,15 @@ public final class TvPlaybackMultiSourceChecks {
                         && !resolved.media.has("_eofReconnectCount"),
                 "explicit replay with a cached episode gets a new retry budget");
         org.json.JSONObject auth = new org.json.JSONObject().put("tip", "请扫码登录");
+        try {
+            PlaybackController.pluginEpisode(
+                    site,
+                    fresh,
+                    new org.json.JSONObject().put("url", "episode-id").put("msg", "请先登录"));
+            throw new AssertionError("unresolved episode IDs must not trigger more login dialogs");
+        } catch (PlaybackController.LoginRequired expected) {
+            check("请先登录".equals(expected.getMessage()), "opaque ID cannot mask a login request");
+        }
         try {
             PlaybackController.pluginEpisode(site, fresh, auth);
             throw new AssertionError(
@@ -4962,6 +5011,7 @@ public final class TvPlaybackMultiSourceChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        testPlaybackFallbackProbeLimit();
         testExpiredPlaybackRecovery();
         File tmpRoot =
                 args.length > 0

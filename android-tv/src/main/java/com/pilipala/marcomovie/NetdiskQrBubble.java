@@ -80,8 +80,12 @@ final class NetdiskQrBubble {
         final String driveLabel;
         final Runnable onLoginSuccess;
         final Cms.Config config;
+        final Cms.Site panelCenter;
         final java.util.Set<String> baseline;
         boolean verifiedPanStore;
+        SourceEngine panEngine;
+        boolean exclusivePanStore;
+        boolean pluginWindowClosed;
         Cms.Site source;
         long confirmationAt;
         long lastCheckAt;
@@ -117,6 +121,7 @@ final class NetdiskQrBubble {
                 Runnable onLoginSuccess) {
             this.activityRef = new WeakReference<>(a);
             this.config = a.config;
+            this.panelCenter = AccountPanel.findConfigCenterSite(a);
             this.anchorRef = new WeakReference<>(anchor);
             this.driveKey = driveKey == null ? "" : driveKey;
             this.driveLabel =
@@ -296,9 +301,7 @@ final class NetdiskQrBubble {
             Runnable onLoginSuccess) {
         if (a == null || anchor == null || !anchor.isAttachedToWindow()) return;
         dismissActive(false);
-        java.util.Set<String> baseline =
-                new java.util.HashSet<>(
-                        NetdiskCookieSync.qrLoginRecords(a, driveKey, false).keySet());
+        java.util.Set<String> baseline = new java.util.HashSet<>();
         ActiveSession session =
                 new ActiveSession(a, anchor, driveKey, driveLabel, baseline, onLoginSuccess);
         active = session;
@@ -311,19 +314,58 @@ final class NetdiskQrBubble {
 
     static void bindSource(MainActivity a, Cms.Site source) {
         ActiveSession session = active;
-        if (session == null
-                || session.activityRef.get() != a
-                || a.config != session.config
-                || (session.capturedAtMs > 0 && session.source != source)) return;
-        if (session.source != source) session.verifiedPanStore = false;
+        if (session == null || session.activityRef.get() != a) return;
+        if (!hasCurrentCenter(a, session)
+                || (session.capturedAtMs > 0 && session.source != source)) {
+            dismissActive(false);
+            return;
+        }
+        if (session.source != source) {
+            session.verifiedPanStore = false;
+            session.panEngine = null;
+            session.baseline.clear();
+        }
         session.source = source;
-        if (source == null || session.verifiedPanStore) return;
+        if (source == null) return;
         synchronized (a) {
-            if (!AccountPanel.isVerifiedPanEngine(a.engines.get(source.key))) return;
+            SourceEngine engine = a.engines.get(source.key);
+            if (session.verifiedPanStore) {
+                if (engine != session.panEngine) {
+                    dismissActive(false);
+                    return;
+                }
+                if (session.exclusivePanStore) {
+                    session.exclusivePanStore = solePanEngine(a, engine);
+                }
+                return;
+            }
+            if (!AccountPanel.isVerifiedPanEngine(engine)) return;
+            session.panEngine = engine;
+            session.exclusivePanStore = solePanEngine(a, engine);
         }
         session.baseline.addAll(
                 NetdiskCookieSync.qrLoginRecords(a, session.driveKey, true).keySet());
         session.verifiedPanStore = true;
+    }
+
+    private static boolean hasCurrentCenter(MainActivity a, ActiveSession session) {
+        return a.config == session.config
+                && AccountPanel.findConfigCenterSite(a) == session.panelCenter;
+    }
+
+    private static boolean solePanEngine(MainActivity a, SourceEngine owner) {
+        for (SourceEngine engine : a.engines.values()) {
+            if (engine != owner && AccountPanel.isVerifiedPanEngine(engine)) return false;
+        }
+        return true;
+    }
+
+    private static boolean mayUsePanReceipt(ActiveSession session) {
+        return session.verifiedPanStore
+                && session.exclusivePanStore
+                && !session.userCancelled
+                && !isFailureStatusText(session.lastCapturedStatus)
+                && (isSuccessStatusText(session.lastCapturedStatus) || session.pluginWindowClosed);
     }
 
     /**
@@ -344,8 +386,10 @@ final class NetdiskQrBubble {
             return false;
         }
         bindSource(a, session.source);
+        if (active != session) return false;
         ViewGroup prevDecor =
                 session.capturedDecorRef != null ? session.capturedDecorRef.get() : null;
+        if (prevDecor != null && prevDecor != decor) return false;
         if (prevDecor == decor && session.popup != null && session.popup.isShowing()) {
             syncCapturedWindow(a, decor);
             return true;
@@ -371,10 +415,18 @@ final class NetdiskQrBubble {
      * type:"qrcode"} while a netdisk button is armed.
      */
     static boolean tryShowForStructuredAction(
-            MainActivity a, String title, String msg, String imageUrl, String qrText) {
+            MainActivity a,
+            Cms.Site source,
+            String title,
+            String msg,
+            String imageUrl,
+            String qrText) {
         ActiveSession session = active;
         if (session == null || session.closing || session.completed) return false;
+        // A late action from an earlier source must not open a second unbound QR dialog.
+        if (session.source != source) return true;
         bindSource(a, session.source);
+        if (active != session) return false;
         View anchor = session.anchorRef.get();
         if (anchor == null || !anchor.isAttachedToWindow()) return false;
         if (session.popup == null || !session.popup.isShowing()) {
@@ -385,6 +437,11 @@ final class NetdiskQrBubble {
         }
         if (session.statusView != null && msg != null && !msg.isEmpty()) {
             session.statusView.setText(msg);
+        }
+        if (msg != null && !msg.isEmpty()) {
+            session.lastCapturedStatus = msg;
+            if (isSuccessStatusText(msg) && session.confirmationAt == 0L)
+                session.confirmationAt = SystemClock.uptimeMillis();
         }
         if (session.qrView != null) {
             int sz = a.dp(188);
@@ -419,7 +476,7 @@ final class NetdiskQrBubble {
             return false;
         }
         dismissActive(false);
-        java.util.Set<String> baseline = java.util.Collections.emptySet();
+        java.util.Set<String> baseline = new java.util.HashSet<>();
         ActiveSession session =
                 new ActiveSession(a, anchor, driveKey, driveLabel, baseline, onLoginSuccess);
         active = session;
@@ -466,7 +523,7 @@ final class NetdiskQrBubble {
                                             () -> {
                                                 if (a.isFinishing()
                                                         || active != session
-                                                        || a.config != session.config) return;
+                                                        || !hasCurrentCenter(a, session)) return;
                                                 if (clear
                                                         || text == null
                                                         || text.trim().isEmpty()) {
@@ -703,16 +760,21 @@ final class NetdiskQrBubble {
 
     private static void checkPersistedLogin(MainActivity a, ActiveSession session) {
         long now = SystemClock.uptimeMillis();
-        if (session.checking || now - session.lastCheckAt < 650L) return;
+        if (session.confirmationAt == 0L || session.checking || now - session.lastCheckAt < 650L)
+            return;
+        if (!mayUsePanReceipt(session)) {
+            if (now - session.confirmationAt >= SAVE_GRACE_MS) finishWithoutCredential(a, session);
+            return;
+        }
+        final java.util.Set<String> baseline = new java.util.HashSet<>(session.baseline);
         session.checking = true;
         session.lastCheckAt = now;
         a.worker.execute(
                 () -> {
                     String changed =
                             NetdiskCookieSync.newQrLogin(
-                                    session.baseline,
-                                    NetdiskCookieSync.qrLoginRecords(
-                                            a, session.driveKey, session.verifiedPanStore));
+                                    baseline,
+                                    NetdiskCookieSync.qrLoginRecords(a, session.driveKey, true));
                     a.ui.post(
                             () -> {
                                 session.checking = false;
@@ -720,7 +782,9 @@ final class NetdiskQrBubble {
                                         || session.completed
                                         || session.closing
                                         || a.isFinishing()
-                                        || a.config != session.config) return;
+                                        || !hasCurrentCenter(a, session)) return;
+                                bindSource(a, session.source);
+                                if (active != session || !mayUsePanReceipt(session)) return;
                                 if (!changed.isEmpty()
                                         && NetdiskCookieSync.saveDirectDriveCredential(
                                                 a, session.driveKey, changed)) {
@@ -728,18 +792,17 @@ final class NetdiskQrBubble {
                                 } else if (session.confirmationAt > 0L
                                         && SystemClock.uptimeMillis() - session.confirmationAt
                                                 >= SAVE_GRACE_MS) {
-                                    boolean confirmed =
-                                            isSuccessStatusText(session.lastCapturedStatus);
-                                    a.toast(
-                                            confirmed
-                                                    ? "片源已确认登录，尚未检测到可同步的网盘凭据"
-                                                    : "扫码窗口已关闭，尚未确认网盘登录");
-                                    if (confirmed && session.onLoginSuccess != null)
-                                        session.onLoginSuccess.run();
-                                    dismissActive(true);
+                                    finishWithoutCredential(a, session);
                                 }
                             });
                 });
+    }
+
+    private static void finishWithoutCredential(MainActivity a, ActiveSession session) {
+        boolean confirmed = isSuccessStatusText(session.lastCapturedStatus);
+        a.toast(confirmed ? "片源已确认登录。如需共享已保存的凭据，可手动同步到全部源" : "扫码窗口已关闭，尚未确认网盘登录");
+        if (confirmed && session.onLoginSuccess != null) session.onLoginSuccess.run();
+        dismissActive(true);
     }
 
     private static void startPolling(final ActiveSession session) {
@@ -755,7 +818,7 @@ final class NetdiskQrBubble {
                         View anchor = session.anchorRef.get();
                         if (a == null
                                 || a.isFinishing()
-                                || a.config != session.config
+                                || !hasCurrentCenter(a, session)
                                 || anchor == null
                                 || !anchor.isAttachedToWindow()) {
                             dismissActive(false);
@@ -775,6 +838,7 @@ final class NetdiskQrBubble {
                                 return;
                             }
                             // Some plugins persist after closing their QR window.
+                            session.pluginWindowClosed = true;
                             if (session.confirmationAt == 0L)
                                 session.confirmationAt = SystemClock.uptimeMillis();
                         } else if (session.capturedAtMs == 0L
@@ -783,7 +847,8 @@ final class NetdiskQrBubble {
                             return;
                         }
                         if (session.capturedAtMs > 0L && session.lanInputServer == null) {
-                            if (!session.verifiedPanStore) bindSource(a, session.source);
+                            bindSource(a, session.source);
+                            if (active != session) return;
                             checkPersistedLogin(a, session);
                         }
 
