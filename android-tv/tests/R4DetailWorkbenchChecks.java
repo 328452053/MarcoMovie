@@ -747,7 +747,39 @@ public final class R4DetailWorkbenchChecks {
                 "TvInPlayerSourceSwitcher resolves preferred 4K line, aligns 第07集 on reversed list, and preserves 1,234,567ms timestamp");
     }
 
+    private static void testEpisodeFocusAfterAsyncRefresh() {
+        Cms.Site site = site("my-library", "My Library", 1, "");
+        Cms.Video before = new Cms.Video(), after = new Cms.Video();
+        before.id = after.id = "series";
+        Cms.Episode focused = ep("Episode 2", "old-address");
+        Cms.Line oldLine = line("route:1", ep("Episode 1", "1"), focused);
+        before.lines.add(oldLine);
+        Cms.Line nextLine = line("route:1", ep("Episode 2", "new-address"), ep("Episode 1", "1"));
+        after.lines.add(nextLine);
+        check("episode:route:1:0".equals(TvV17DetailScreen.refreshedEpisodeTag(
+                site, before, oldLine, focused, site, after)),
+                "A refreshed, reordered episode with a renewed URL retains its exact uniquely named focus");
+        nextLine.episodes.add(ep("Episode 2", "alternate"));
+        check(TvV17DetailScreen.refreshedEpisodeTag(site, before, oldLine, focused, site, after) == null,
+                "Refreshing an ambiguous label does not focus a different episode");
+        nextLine.episodes.get(2).url = focused.url;
+        check("episode:route:1:2".equals(TvV17DetailScreen.refreshedEpisodeTag(
+                site, before, oldLine, focused, site, after)),
+                "Matching the previous episode URL disambiguates duplicate labels");
+        Cms.Site otherSite = site("another", "Other", 1, "");
+        check(TvV17DetailScreen.refreshedEpisodeTag(site, before, oldLine, focused, otherSite, after) == null,
+                "Another source never inherits the old episode focus by coincidental name or URL");
+        after.id = "other-show";
+        check(TvV17DetailScreen.refreshedEpisodeTag(site, before, oldLine, focused, site, after) == null,
+                "A different show never inherits the grid focus");
+        check(!TvDetailHost.isPendingEntryFocusTag("episode:route:1:0")
+                        && !TvDetailHost.isPendingEntryFocusTag("detail-source:my-library")
+                        && TvDetailHost.isPendingEntryFocusTag("detail-favorite"),
+                "Ready-play promotion respects the currently focused episode or source");
+    }
+
     public static void main(String[] args) throws Exception {
+        testEpisodeFocusAfterAsyncRefresh();
         File storeDir =
                 args != null && args.length > 0
                         ? new File(args[0])

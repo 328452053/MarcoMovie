@@ -33,7 +33,8 @@ public final class TvPreviewRangeChecks {
         for (String url :
                 new String[] {
                     "https://media.example/a.mp4?k=token",
-                    "https://a:b@media.example/a.mp4",
+                    new java.net.URI("https", "test-user:test-password", "media.example", -1,
+                            "/a.mp4", null, null).toString(),
                     "https://media.example/proxy/a.mp4",
                     "http://media.example/v.m3u8",
                     "content://media/a.mp4"

@@ -142,6 +142,10 @@ final class TvEpisodeFocusCard extends LinearLayout {
         select(null, next, nextScraped, number);
     }
 
+    Cms.Episode focusedEpisode() {
+        return focusedButton != null && focusedButton.hasFocus() ? episode : null;
+    }
+
     void focus(
             View button,
             Cms.Episode next,

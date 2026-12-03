@@ -1636,6 +1636,46 @@ final class TvV17DetailScreen {
         renderTier3Episodes(focusTag);
     }
 
+    private String focusTagAfterRefresh(Cms.Site nextSite, Cms.Video nextVideo) {
+        Cms.Episode focused = episodePreview.focusedEpisode();
+        if (focused == null || video == null || activeInlineLineIdx < 0
+                || activeInlineLineIdx >= video.lines.size()) return null;
+        return refreshedEpisodeTag(site, video, video.lines.get(activeInlineLineIdx), focused,
+                nextSite, nextVideo);
+    }
+
+    // A resolved detail may reorder episodes or renew their signed URLs. Never reuse the old
+    // numeric grid tag across a source switch or when a repeated label is ambiguous.
+    static String refreshedEpisodeTag(Cms.Site previousSite, Cms.Video previous, Cms.Line oldLine,
+            Cms.Episode focused, Cms.Site nextSite, Cms.Video next) {
+        if (previousSite == null || nextSite == null || previous == null || next == null
+                || oldLine == null || focused == null) return null;
+        if (previousSite != nextSite && (previousSite.key == null || previousSite.key.isEmpty()
+                || !previousSite.key.equals(nextSite.key))) return null;
+        if (previous != next && (previous.id == null || previous.id.isEmpty()
+                || !previous.id.equals(next.id))) return null;
+        for (Cms.Line line : next.lines) {
+            if (line == null || !Objects.equals(line.name, oldLine.name)) continue;
+            String prefix = "episode:" + (line.name == null ? "" : line.name) + ":";
+            int labelMatches = 0, labelIndex = -1;
+            for (int i = 0; i < line.episodes.size(); i++) {
+                Cms.Episode episode = line.episodes.get(i);
+                if (episode == focused) return prefix + i;
+                if (episode == null || !Objects.equals(focused.name, episode.name)) continue;
+                if (focused.url != null && !focused.url.isEmpty() && focused.url.equals(episode.url))
+                    return prefix + i;
+                labelMatches++;
+                labelIndex = i;
+            }
+            if (labelMatches != 1 || focused.name == null || focused.name.isEmpty()) return null;
+            for (Cms.Episode old : oldLine.episodes) {
+                if (old != null && old != focused && focused.name.equals(old.name)) return null;
+            }
+            return prefix + labelIndex;
+        }
+        return null;
+    }
+
     private void renderTier2Lines() {
         tier2Row.removeAllViews();
         tier2Buttons.clear();
@@ -1804,6 +1844,14 @@ final class TvV17DetailScreen {
         final List<Integer> orderedIndices =
                 scrapedLine.orderedIndices(sortByScraped, hideSpecials, descending);
         final int totalEpisodes = orderedIndices.size();
+        if (focusTag != null && focusTag.startsWith("episode:")) {
+            for (int i = 0; i < totalEpisodes; i++) {
+                if (focusTag.equals("episode:" + safeLineName + ":" + orderedIndices.get(i))) {
+                    activeInlinePage = i / 50;
+                    break;
+                }
+            }
+        }
         final int safePage = EpisodeSelection.boundPage(activeInlinePage, totalEpisodes);
         activeInlinePage = safePage;
         if (host.current != null) {
@@ -2012,6 +2060,7 @@ final class TvV17DetailScreen {
                         if (focus) episodePreview.focus(button, episode, scrapedEp, cardParts[0]);
                         else episodePreview.blur(button);
                         if (focus && host.current != null) {
+                            host.current.focus = (String) button.getTag();
                             host.current.episodeFocus = originalIndex;
                             host.current.episodeFocusLine = safeLineName;
                         }
@@ -2256,9 +2305,10 @@ final class TvV17DetailScreen {
     }
 
     void setBookmark(WatchHistory.Entry bookmark) {
+        String focusTag = focusTagAfterRefresh(site, video);
         this.currentBookmark = bookmark;
         rebuildNameplateBadges();
-        renderTier3Episodes(null);
+        renderTier3Episodes(focusTag);
         wireWorkbenchFocusLinks();
     }
 
@@ -2320,6 +2370,8 @@ final class TvV17DetailScreen {
             String episodesButtonLabel,
             String episodeFileCaption,
             String historyCaption) {
+        String focusTag = focusTagAfterRefresh(
+                resolvedSite == null ? site : resolvedSite, resolvedVideo == null ? video : resolvedVideo);
         if (resolvedSite != null) this.site = resolvedSite;
         if (resolvedVideo != null) this.video = resolvedVideo;
         if (this.video != null) {
@@ -2383,7 +2435,7 @@ final class TvV17DetailScreen {
             cover.retryArtworkWithEnrichedMeta(
                     this.video, officialDetails, headerLogoUrl.isEmpty());
         }
-        rebuildInlineLineAndEpisodeTiers(null);
+        rebuildInlineLineAndEpisodeTiers(focusTag);
         refreshTier1Rail();
         rebuildNameplateBadges();
         wireWorkbenchFocusLinks();

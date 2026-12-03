@@ -1945,15 +1945,7 @@ final class TvDetailHost {
                     } else {
                         ui.setLoadingStatus("");
                         bindSeasonPopupDiscovery(a, site, resolved, ui);
-                        View curFocus = a.getCurrentFocus();
-                        if (curFocus == null
-                                || curFocus == ui.favorite
-                                || curFocus == ui.back
-                                || "detail-favorite".equals(screen.focus)
-                                || "detail-play".equals(screen.focus)) {
-                            screen.focus = "detail-play";
-                            ui.play.requestFocus();
-                        }
+                        focusReadyPlayIfAtEntry(a, screen, ui);
                     }
                 };
         bindInPlaceRef[0] = bindInPlace;
@@ -2536,9 +2528,18 @@ final class TvDetailHost {
                 true,
                 detailBound,
                 activeSourceRequestSerial,
-                () -> {
-                    screen.focus = "detail-play";
-                    ui.play.requestFocus();
-                });
+                () -> focusReadyPlayIfAtEntry(a, screen, ui));
+    }
+
+    private static void focusReadyPlayIfAtEntry(
+            MainActivity a, MainActivity.Screen screen, TvV17DetailScreen ui) {
+        View focused = a.getCurrentFocus();
+        if (focused != null && !isPendingEntryFocusTag(focused.getTag())) return;
+        screen.focus = "detail-play";
+        ui.play.requestFocus();
+    }
+
+    static boolean isPendingEntryFocusTag(Object tag) {
+        return "detail-play".equals(tag) || "detail-back".equals(tag) || "detail-favorite".equals(tag);
     }
 }

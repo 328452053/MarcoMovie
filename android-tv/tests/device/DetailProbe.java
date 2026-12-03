@@ -345,14 +345,17 @@ public final class DetailProbe extends Instrumentation {
                         && capture.startsWith("only-")
                         && !capture.substring(5).equals(name))) return;
         android.graphics.Bitmap image =
-                "view".equals(capture) ? previewViewBitmap() : getUiAutomation().takeScreenshot();
+                ("view".equals(capture) || "motion".equals(capture))
+                        ? previewViewBitmap() : getUiAutomation().takeScreenshot();
         if (image == null) throw new AssertionError("No screenshot for " + name);
         java.io.File dir =
                 new java.io.File(getTargetContext().getExternalFilesDir(null), "preview-evidence");
         if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException(dir.toString());
-        try (java.io.OutputStream output =
-                new java.io.FileOutputStream(new java.io.File(dir, name + ".png"))) {
-            image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output);
+        boolean motionFrame = name.startsWith("motion-");
+        try (java.io.OutputStream output = new java.io.FileOutputStream(
+                new java.io.File(dir, name + (motionFrame ? ".jpg" : ".png")))) {
+            image.compress(motionFrame ? android.graphics.Bitmap.CompressFormat.JPEG
+                    : android.graphics.Bitmap.CompressFormat.PNG, motionFrame ? 90 : 100, output);
         } finally {
             image.recycle();
         }
@@ -371,6 +374,17 @@ public final class DetailProbe extends Instrumentation {
             if (ui(ready)) return;
             SystemClock.sleep(100);
         }
+        ui(() -> {
+            View focused = a.getCurrentFocus();
+            report.put("focused_view", focused == null ? "none" : String.valueOf(focused.getTag()));
+            report.put("window_focus", a.hasWindowFocus());
+            report.put("reduced_motion", a.reduced);
+            report.put("detail_state", previewText("episode-preview-state"));
+            report.put("prepared", a.prepared);
+            report.put("playing", a.playing);
+            report.put("position", a.prepared && a.player != null ? a.player.getCurrentPosition() : -1);
+            return true;
+        });
         previewCapture("failed");
         throw new AssertionError("Timed out: " + what);
     }
@@ -416,7 +430,8 @@ public final class DetailProbe extends Instrumentation {
         runOnMainSync(() -> tag("episode:观测站:2").performClick());
         previewWait(
                 "HLS playback ready",
-                () -> a.prepared && a.player != null && a.player.getDuration() > 50000);
+                () -> a.prepared && a.player != null && a.playing && a.player.isPlaying()
+                        && a.player.getDuration() > 50000);
         long pause = SystemClock.uptimeMillis();
         previewKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, pause);
         previewKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, pause);
@@ -515,7 +530,9 @@ public final class DetailProbe extends Instrumentation {
                     a.engines.put(site.key, engine);
                     a.open(new MainActivity.Screen(() -> a.detail(site, show, show)), true);
                 });
-        previewWait("production detail", () -> tag("detail-episode-preview") != null);
+        previewWait("production detail", () -> a.hasWindowFocus() && tag("detail-episode-preview") != null);
+        // Let the initial detail focus restoration finish before emulating a viewer's first move.
+        SystemClock.sleep(1400);
         if ("storyboard".equals(args.getString("previewCase"))) {
             previewWait("HLS episode button", () -> tag("episode:观测站:2") != null);
             storyboardPreview(base);
@@ -548,7 +565,14 @@ public final class DetailProbe extends Instrumentation {
                 previewWait(
                         "silent clip " + idx,
                         () -> previewText("episode-preview-state").contains("片段"));
-                if (idx == 1) {
+                if ("motion".equals(args.getString("capture"))) {
+                    long start = SystemClock.uptimeMillis();
+                    while (SystemClock.uptimeMillis() - start < 3100
+                            && ui(() -> previewText("episode-preview-state").contains("片段"))) {
+                        previewCapture("motion-" + idx + "-" + (SystemClock.uptimeMillis() - start));
+                        SystemClock.sleep(90);
+                    }
+                } else if (idx == 1) {
                     previewCapture("episode-1-start");
                     SystemClock.sleep(1100);
                 }
@@ -574,7 +598,8 @@ public final class DetailProbe extends Instrumentation {
         runOnMainSync(() -> tag("episode:观测站:0").performClick());
         previewWait(
                 "playing full episode",
-                () -> a.prepared && a.player != null && a.player.getDuration() > 50000);
+                () -> a.prepared && a.player != null && a.playing && a.player.isPlaying()
+                        && a.player.getDuration() > 50000);
         long pause = SystemClock.uptimeMillis();
         previewKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, pause);
         previewKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, pause);

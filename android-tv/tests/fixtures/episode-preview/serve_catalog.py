@@ -7,7 +7,7 @@ import re
 import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 EPISODES = [
     (3, "末班渡船", "night", "夜航灯亮起后，最后一班帆船离开码头，驶入灯塔照不到的水域。"),
@@ -122,7 +122,7 @@ def main():
         addresses = sorted({x[4][0] for x in socket.getaddrinfo(socket.gethostname(),None,socket.AF_INET)
                             if not ipaddress.ip_address(x[4][0]).is_loopback})
     for addr in addresses:
-        print(f"http://{addr}:{args.port}/config.json",flush=True)
+        print(urlunsplit(("http", f"{addr}:{args.port}", "/config.json", "", "")), flush=True)
     ThreadingHTTPServer((args.bind,args.port),Handler).serve_forever()
 
 
