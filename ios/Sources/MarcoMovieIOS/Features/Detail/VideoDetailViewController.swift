@@ -2143,7 +2143,7 @@ public final class VideoDetailViewController: UIViewController,
             }
             heroContentLeadingPadConstraint?.isActive = true
             heroContentStack.alignment = .leading
-            mediaBadgeRow.alignment = .leading
+            mediaBadgeRow.alignment = .left
             heroMetaLabel.textAlignment = .left
             synopsisLabel.textAlignment = .left
             synopsisToggleHintLabel.textAlignment = .left
@@ -4280,7 +4280,7 @@ public final class VideoDetailViewController: UIViewController,
         updateHeroAlignmentForCurrentPosture(snapshot: snapshot)
         configureHeroDepthTitle(availableWidth: availableW, isPad: snapshot.isPad)
 
-        mediaBadgeRow.alignment = snapshot.isPad ? .leading : .center
+        mediaBadgeRow.alignment = snapshot.isPad ? .left : .center
         mediaBadgeRow.onDarkBackdrop = isHeroOverCinemaBackdrop
         mediaBadgeRow.configure(
             video: displayVideo,
