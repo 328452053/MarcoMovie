@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.concurrent.*;
 import org.json.JSONObject;
 
-/** API 23 regression against the real settings and player subtitle dialogs, using local media. */
+/** API 23 regression against the settings and player subtitle and danmu dialogs, using local media. */
 public final class SubtitleProbe extends Instrumentation {
     volatile MainActivity a;
     final JSONObject result = new JSONObject();
@@ -141,6 +141,58 @@ public final class SubtitleProbe extends Instrumentation {
         waitForIdleSync();
     }
 
+    void checkSettingsDanmuDialog() throws Exception {
+        String tag = "setting-danmu-panel";
+        View[] before = new View[1];
+        runOnMainSync(() -> before[0] = a.root.findViewWithTag(tag));
+        clickTag(tag);
+        await("settings_danmu_visible", () -> textVisible("弹幕设置"));
+        await("settings_danmu_done_focused", () -> focusText("完成"));
+        key(KeyEvent.KEYCODE_DPAD_CENTER);
+        await(
+                "settings_danmu_dismissed_and_refreshed",
+                () ->
+                        ui(
+                                () -> {
+                                    View row = a.root.findViewWithTag(tag);
+                                    return a.appDialog == null
+                                            && a.hasWindowFocus()
+                                            && row != null
+                                            && row.isShown()
+                                            && row != before[0];
+                                }));
+    }
+
+    void checkPlayerDanmuDialog() throws Exception {
+        runOnMainSync(
+                () -> {
+                    a.showControls(true);
+                    a.playbackControls.openDanmuSettingsPanel();
+                });
+        await(
+                "player_danmu_tracks_visible_dialog",
+                () ->
+                        ui(
+                                () ->
+                                        a.appDialog != null
+                                                && a.appDialog.isShowing()
+                                                && a.playbackControls.activeDialog == a.appDialog
+                                                && a.playbackControls.dialogOpen));
+        key(KeyEvent.KEYCODE_BACK);
+        await(
+                "player_danmu_back_restores_playback",
+                () ->
+                        ui(
+                                () ->
+                                        a.hasWindowFocus()
+                                                && a.appDialog == null
+                                                && a.playbackControls != null
+                                                && a.playbackControls.activeDialog == null
+                                                && !a.playbackControls.dialogOpen
+                                                && a.prepared
+                                                && a.player != null));
+    }
+
     void capture(String name) throws Exception {
         Bitmap screen = getUiAutomation().takeScreenshot();
         if (screen == null) throw new AssertionError("Screenshot unavailable: " + name);
@@ -251,7 +303,8 @@ public final class SubtitleProbe extends Instrumentation {
             await("landscape_ready", () -> ui(() -> a.root.getWidth() > a.root.getHeight()));
             check("tv_edition", ui(a::isTvDevice));
             runOnMainSync(() -> a.open(new MainActivity.Screen(a::settings), false));
-            clickTag("settings-playback");
+            clickTag("settings-subtitle-danmu");
+            checkSettingsDanmuDialog();
             clickTag("setting-" + Prefs.SUBTITLE_SIZE);
             adjust("settings");
             clickTag("setting-" + Prefs.SUBTITLE_SIZE);
@@ -279,6 +332,7 @@ public final class SubtitleProbe extends Instrumentation {
                                             a.prepared
                                                     && a.player != null
                                                     && a.player.getDuration() >= 59000));
+            checkPlayerDanmuDialog();
             runOnMainSync(() -> a.showControls(true));
             clickTag("more");
             await("player_more_menu_visible", () -> textVisible("字幕与显示"));

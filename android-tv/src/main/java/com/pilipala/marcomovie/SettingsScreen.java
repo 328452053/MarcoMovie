@@ -1225,8 +1225,10 @@ final class SettingsScreen {
     }
 
     private void openDanmuPanelFromSettings() {
-        android.app.AlertDialog dlg = DanmuSettingsPanel.showDialog(a, a.isTvDevice(), null);
-        dlg.setOnDismissListener(
+        DanmuSettingsPanel.showAppDialog(
+                a,
+                a.isTvDevice(),
+                null,
                 d -> {
                     if (!a.isFinishing()
                             && (android.os.Build.VERSION.SDK_INT < 17 || !a.isDestroyed())) {
@@ -3038,22 +3040,7 @@ final class SettingsScreen {
         toggle("自动加载来源弹幕", Prefs.DANMAKU_DEFAULT, true, null);
         DanmuSettingsPanel.DanmuConfig dmCfg = DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
         String dmSummary = DanmuSettingsPanel.formatConfigSummary(dmCfg);
-        link(
-                "弹幕设置",
-                dmSummary,
-                "setting-danmu-panel",
-                () -> {
-                    android.app.AlertDialog dlg =
-                            DanmuSettingsPanel.showDialog(a, a.isTvDevice(), null);
-                    dlg.setOnDismissListener(
-                            d -> {
-                                if (!a.isFinishing()
-                                        && (android.os.Build.VERSION.SDK_INT < 17
-                                                || !a.isDestroyed())) {
-                                    a.refresh();
-                                }
-                            });
-                });
+        link("弹幕设置", dmSummary, "setting-danmu-panel", this::openDanmuPanelFromSettings);
         ints(
                 "画面色彩",
                 Prefs.PICTURE_EFFECT,

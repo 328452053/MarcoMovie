@@ -1063,19 +1063,19 @@ final class MobileIosSettings {
                                     COLOR_TEAL,
                                     "弹幕设置",
                                     dmSummary,
-                                    () -> {
-                                        android.app.AlertDialog dlg =
-                                                DanmuSettingsPanel.showDialog(a, false, null);
-                                        dlg.setOnDismissListener(
-                                                d -> {
-                                                    if (!a.isFinishing()
-                                                            && (android.os.Build.VERSION.SDK_INT
-                                                                            < 17
-                                                                    || !a.isDestroyed())) {
-                                                        ctl.rerenderInPlace();
-                                                    }
-                                                });
-                                    });
+                                    () ->
+                                            DanmuSettingsPanel.showAppDialog(
+                                                    a,
+                                                    false,
+                                                    null,
+                                                    d -> {
+                                                        if (!a.isFinishing()
+                                                                && (android.os.Build.VERSION.SDK_INT
+                                                                                < 17
+                                                                        || !a.isDestroyed())) {
+                                                            ctl.rerenderInPlace();
+                                                        }
+                                                    }));
 
                             boolean alwaysClock =
                                     a.prefs.getBoolean(Prefs.PLAYER_ALWAYS_SHOW_CLOCK, false);
