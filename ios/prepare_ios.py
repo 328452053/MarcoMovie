@@ -2220,11 +2220,11 @@ function readFtyGuardArtifact(bytes, needDex = true) {
   let mask = 0;
   try {
     const candidate = zipMember(bytes, 'assets/ftyguard_v8.so', outerBudget);
-    const derived = deriveFtyNativeMask(candidate);
-    if (derived !== null) {
+    if (Buffer.isBuffer(candidate) && candidate.length > 0) {
       native = candidate;
       nativeSha = sha(candidate);
-      mask = derived;
+      const derived = deriveFtyNativeMask(candidate);
+      mask = derived !== null ? derived : 0;
     }
   } catch (_) {}
   const result = { native, nativeSha, mask };
@@ -3002,7 +3002,7 @@ function readFtyGuardArtifact(bytes, needDex = true) {
     text = _patch_replace_once(
         text,
         "module.exports = { extractKnownPlugin, zipMember, unwrapGuard, Dex, crc32, adler32, MAX, FTY_NATIVE_MASKS, readFtyGuardArtifact };",
-        "module.exports = { extractKnownPlugin, zipMember, unwrapGuard, unwrapWexGuardFallback, deriveFtyNativeMask, listZipEntryNames, readAllDexFromZip, mergeDexClasses, readMultiDexMerged, findClassAcrossDexes, Dex, MultiDex, crc32, adler32, MAX, FTY_NATIVE_MASKS, readFtyGuardArtifact };",
+        "module.exports = { extractKnownPlugin, zipMember, unwrapGuard, unwrapWexGuardFallback, readElfSliceSafe, deriveFtyNativeMask, listZipEntryNames, readAllDexFromZip, mergeDexClasses, readMultiDexMerged, findClassAcrossDexes, Dex, MultiDex, crc32, adler32, MAX, FTY_NATIVE_MASKS, readFtyGuardArtifact };",
         "drpy-guard-extractor exports",
     )
 
@@ -3016,11 +3016,11 @@ def _patch_ios_catpaw_fty_extractor(fty_path: Path) -> None:
     if _IOS_CATPAW_PATCH_MARKER in text:
         return
 
-    # 0. Import readMultiDexMerged for Multi-DEX support across classes*.dex
+    # 0. Import readMultiDexMerged and readElfSliceSafe for Multi-DEX & safe ELF key probing
     text = _patch_replace_once(
         text,
         "const { zipMember, unwrapGuard, Dex, readFtyGuardArtifact, MAX } = require('./drpy-guard-extractor.cjs');",
-        "const { zipMember, unwrapGuard, Dex, readFtyGuardArtifact, readMultiDexMerged, MAX } = require('./drpy-guard-extractor.cjs');",
+        "const { zipMember, unwrapGuard, Dex, readFtyGuardArtifact, readMultiDexMerged, readElfSliceSafe, MAX } = require('./drpy-guard-extractor.cjs');",
         "drpy-fty-extractor import readMultiDexMerged",
     )
 
@@ -3131,13 +3131,18 @@ function resolveOrigin(adapter, extracted, extText, extObj) {
 }"""
     text = _patch_replace_once(text, resolve_origin_anchor, resolve_origin_replacement, "drpy-fty-extractor resolveOrigin defaults")
 
-    # 2. Null/bounds guard around elfBytes(native, 0x19198, 13)
+    # 2. Null/bounds guard around elfBytes(native, 0x19198, 13) using readElfSliceSafe without hard length gate
     text = _patch_replace_once(
         text,
         "  const key = elfBytes(native, 0x19198, 13).map(v => v ^ mask);",
         "  let key = Buffer.alloc(13);\n"
-        "  if (native && native.length >= 0x191a5) {\n"
-        "    try { key = elfBytes(native, 0x19198, 13).map(v => v ^ mask); } catch (_) { key = Buffer.alloc(13); }\n"
+        "  if (Buffer.isBuffer(native) && native.length >= 13) {\n"
+        "    const rawSlice = readElfSliceSafe(native, 0x19198, 13);\n"
+        "    if (rawSlice && rawSlice.length === 13) {\n"
+        "      key = Buffer.from(rawSlice).map(v => v ^ mask);\n"
+        "    } else {\n"
+        "      try { key = elfBytes(native, 0x19198, 13).map(v => v ^ mask); } catch (_) { key = Buffer.alloc(13); }\n"
+        "    }\n"
         "  }",
         "drpy-fty-extractor elfBytes guard",
     )
@@ -3583,11 +3588,11 @@ def _patch_ios_catpaw_t4_extractor(t4_path: Path) -> None:
     if _IOS_CATPAW_PATCH_MARKER in text:
         return
 
-    # 1. Import readMultiDexMerged for Multi-DEX artifact probing
+    # 1. Import readMultiDexMerged, readElfSliceSafe, and deriveFtyNativeMask
     text = _patch_replace_once(
         text,
         "const { zipMember, readFtyGuardArtifact, MAX } = require('./drpy-guard-extractor.cjs');",
-        "const { zipMember, readFtyGuardArtifact, readMultiDexMerged, MAX } = require('./drpy-guard-extractor.cjs');",
+        "const { zipMember, readFtyGuardArtifact, readMultiDexMerged, readElfSliceSafe, deriveFtyNativeMask, MAX } = require('./drpy-guard-extractor.cjs');",
         "drpy-t4-extractor import readMultiDexMerged",
     )
 
@@ -3652,8 +3657,20 @@ def _patch_ios_catpaw_t4_extractor(t4_path: Path) -> None:
 }"""
     text = _patch_replace_once(text, norm_anchor, norm_replacement, "drpy-t4-extractor normalizeConfig")
 
-    # 3. Allow plain JSON / plain URL / plain base64 ext without RC4 failure when native is absent + guard native.length
-    decode_extract_anchor = r"""function decodeT4Ext(ext, key) {
+    # 3. Relax decodeShiftedExt (strip fty_0_0_, whitespace, URL-safe -/_, auto-pad =, up to 32768 chars,
+    #    no strict re-encode equality check), add dynamic ELF RC4 key scanner (resolveShiftedExtWithNativeScan),
+    #    and support plain JSON / URL / plain Base64 ext without native.length >= 0x191a5 restriction.
+    decode_extract_anchor = r"""function decodeShiftedExt(ext, key) {
+  if (typeof ext !== 'string' || !ext.length || ext.length > 16384 || ext.length % 4 !== 0 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(ext)) fail();
+  const bytes = Buffer.from(ext, 'base64');
+  if (bytes.toString('base64') !== ext) fail();
+  const shifted = decodeUtf8Fatal(rc4(bytes, key));
+  let plain = '';
+  // JNI's decrypted UTF-16 output subtracts two from each uint16, not each byte.
+  for (let i = 0; i < shifted.length; i++) plain += String.fromCharCode((shifted.charCodeAt(i) - 2) & 65535);
+  return plain;
+}
+function decodeT4Ext(ext, key) {
   const plain = decodeShiftedExt(ext, key);
   let parsed; try { parsed = JSON.parse(plain); } catch (_) { fail(); }
   return normalizeConfig(parsed);
@@ -3677,30 +3694,276 @@ function extractT4(bytes, ext) {
   // Reviewed ELF initializer decodes this region with the profile's XOR mask; it is data only.
   const key = elfBytes(native, 0x19198, 13).map(value => value ^ mask);
   return decodeT4Ext(ext, key);
-}"""
-    decode_extract_replacement = r"""function decodeT4Ext(ext, key, hasNativeKey = true) {
+}
+module.exports = { extractT4, decodeT4Ext, decodeShiftedExt, decodeUtf8Fatal, normalizeConfig, elfBytes, rc4 };"""
+    decode_extract_replacement = r"""function normalizeShiftedBase64(ext) {
+  if (typeof ext !== 'string') fail();
+  let s = ext.trim();
+  if (s.startsWith('fty_0_0_')) s = s.slice(8);
+  s = s.replace(/\s+/g, '');
+  if (!s.length || s.length > 32768) fail();
+  s = s.replace(/-/g, '+').replace(/_/g, '/');
+  const rem = s.length % 4;
+  if (rem === 1) fail();
+  if (rem > 0) s += '='.repeat(4 - rem);
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(s)) fail();
+  return s;
+}
+function decodeShiftedExt(ext, key) {
+  const norm = normalizeShiftedBase64(ext);
+  const bytes = Buffer.from(norm, 'base64');
+  if (!bytes.length) fail();
+  const shifted = decodeUtf8Fatal(rc4(bytes, key));
+  let plain = '';
+  // JNI's decrypted UTF-16 output subtracts two from each uint16, not each byte.
+  for (let i = 0; i < shifted.length; i++) plain += String.fromCharCode((shifted.charCodeAt(i) - 2) & 65535);
+  return plain;
+}
+function passesShiftedRc4Prefix(cipherPrefix, key) {
+  const dec = rc4(cipherPrefix, key);
+  let i = 0;
+  while (i < dec.length && (dec[i] === 0x22 || dec[i] === 0x0b || dec[i] === 0x0c || dec[i] === 0x0f)) i++;
+  if (i >= dec.length) return false;
+  const b0 = dec[i];
+  if (b0 === 0x7d || b0 === 0x5d) return true; // '{' + 2 or '[' + 2
+  if (i + 3 < dec.length) {
+    const b1 = dec[i + 1], b2 = dec[i + 2], b3 = dec[i + 3];
+    // Shifted 'http' / 'HTTP' => 'jvvr' / 'JVVR'
+    if ((b0 === 0x6a || b0 === 0x4a) && (b1 === 0x76 || b1 === 0x56) &&
+        (b2 === 0x76 || b2 === 0x56) && (b3 === 0x72 || b3 === 0x52)) {
+      return true;
+    }
+  }
+  return false;
+}
+function collectElfScanRanges(elf) {
+  const maxBytes = Math.min(elf.length, 512 * 1024);
+  const priority = [];
+  const secondary = [];
+  const addRange = (list, start, size) => {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(size) || size < 13) return;
+    const s = Math.max(0, start);
+    const e = Math.min(elf.length, s + size);
+    if (e - s >= 13) list.push([s, e]);
+  };
+  if (elf.length >= 0x19198 + 13) {
+    addRange(priority, Math.max(0, 0x19198 - 256), 512);
+  }
+  if (elf.length >= 64 && elf[0] === 0x7f && elf[1] === 0x45 && elf[2] === 0x4c && elf[3] === 0x46 && elf[4] === 2 && elf[5] === 1) {
+    const shoff = Number(elf.readBigUInt64LE(40));
+    const shentsize = elf.readUInt16LE(58);
+    const shnum = elf.readUInt16LE(60);
+    const shstrndx = elf.readUInt16LE(62);
+    if (shentsize >= 64 && shnum > 0 && shnum <= 256 && shoff > 0 && shoff + shentsize * shnum <= elf.length) {
+      let shstrOff = 0, shstrSize = 0;
+      if (shstrndx < shnum) {
+        const strHdr = shoff + shstrndx * shentsize;
+        shstrOff = Number(elf.readBigUInt64LE(strHdr + 24));
+        shstrSize = Number(elf.readBigUInt64LE(strHdr + 32));
+        if (shstrOff < 0 || shstrSize < 0 || shstrOff + shstrSize > elf.length) { shstrOff = 0; shstrSize = 0; }
+      }
+      const readName = nameOff => {
+        if (!shstrSize || nameOff >= shstrSize) return '';
+        let end = shstrOff + nameOff;
+        const lim = Math.min(shstrOff + shstrSize, end + 64);
+        while (end < lim && elf[end] !== 0) end++;
+        return elf.subarray(shstrOff + nameOff, end).toString('latin1');
+      };
+      for (let i = 0; i < shnum; i++) {
+        const hdr = shoff + i * shentsize;
+        const shType = elf.readUInt32LE(hdr + 4);
+        if (shType !== 1) continue; // SHT_PROGBITS
+        const shOffset = Number(elf.readBigUInt64LE(hdr + 24));
+        const shSize = Number(elf.readBigUInt64LE(hdr + 32));
+        const name = readName(elf.readUInt32LE(hdr));
+        if (name === '.rodata' || name === '.data' || name === '.data.rel.ro' || name.startsWith('.rodata.')) {
+          addRange(priority, shOffset, shSize);
+        } else if (name !== '.text' && name !== '.plt') {
+          addRange(secondary, shOffset, shSize);
+        }
+      }
+    }
+    const phoff = Number(elf.readBigUInt64LE(32));
+    const phentsize = elf.readUInt16LE(54);
+    const phnum = elf.readUInt16LE(56);
+    if (phentsize >= 56 && phnum > 0 && phnum <= 64 && phoff + phentsize * phnum <= elf.length) {
+      for (let i = 0; i < phnum; i++) {
+        const off = phoff + i * phentsize;
+        if (elf.readUInt32LE(off) !== 1) continue;
+        const pOff = Number(elf.readBigUInt64LE(off + 8));
+        const pFilesz = Number(elf.readBigUInt64LE(off + 32));
+        addRange(secondary, pOff, Math.min(pFilesz, maxBytes));
+      }
+    }
+  }
+  if (!priority.length && !secondary.length) {
+    addRange(secondary, 0, maxBytes);
+  }
+  return priority.concat(secondary);
+}
+function resolveShiftedExtWithNativeScan(native, mask, ext, parseCandidate) {
+  if (!Buffer.isBuffer(native) || native.length < 13 || typeof parseCandidate !== 'function') return null;
+  let norm;
+  try { norm = normalizeShiftedBase64(ext); } catch (_) { return null; }
+  const cipherBytes = Buffer.from(norm, 'base64');
+  if (!cipherBytes.length) return null;
+  const cipherPrefix = cipherBytes.subarray(0, Math.min(cipherBytes.length, 16));
+  const seenKeys = new Set();
+  const maxCandidates = 2048;
+  let attempts = 0;
+
+  const tryKey = (keyBuf, skipPrefix = false) => {
+    if (!Buffer.isBuffer(keyBuf) || keyBuf.length !== 13) return null;
+    let allZero = true;
+    for (let i = 0; i < 13; i++) { if (keyBuf[i] !== 0) { allZero = false; break; } }
+    if (allZero) return null;
+    const hex = keyBuf.toString('hex');
+    if (seenKeys.has(hex)) return null;
+    seenKeys.add(hex);
+    if (attempts >= maxCandidates) return null;
+    attempts++;
+    if (!skipPrefix && !passesShiftedRc4Prefix(cipherPrefix, keyBuf)) return null;
+    try {
+      const shifted = decodeUtf8Fatal(rc4(cipherBytes, keyBuf));
+      let plain = '';
+      for (let i = 0; i < shifted.length; i++) plain += String.fromCharCode((shifted.charCodeAt(i) - 2) & 65535);
+      const hit = parseCandidate(plain.trim());
+      if (hit !== null && hit !== undefined) return hit;
+    } catch (_) {}
+    return null;
+  };
+
+  // Phase 1: Fixed vaddr/offset 0x19198 via readElfSliceSafe (works regardless of native.length >= 0x191a5)
+  const fixedSlices = [];
+  const safeSlice = readElfSliceSafe(native, 0x19198, 13);
+  if (safeSlice && safeSlice.length === 13) fixedSlices.push(Buffer.from(safeSlice));
+  try {
+    const strictSlice = elfBytes(native, 0x19198, 13);
+    if (strictSlice && strictSlice.length === 13 && (!safeSlice || !strictSlice.equals(safeSlice))) {
+      fixedSlices.push(strictSlice);
+    }
+  } catch (_) {}
+  const derivedMask = deriveFtyNativeMask(native);
+  const priorityMasks = [...new Set([mask, 0, derivedMask, 0xb7, 0x15].filter(m => typeof m === 'number' && m >= 0 && m <= 255))];
+  for (const slice of fixedSlices) {
+    for (const m of priorityMasks) {
+      const cand = Buffer.allocUnsafe(13);
+      for (let i = 0; i < 13; i++) cand[i] = slice[i] ^ m;
+      const hit = tryKey(cand, true);
+      if (hit !== null) return hit;
+    }
+    for (let m = 0; m < 256; m++) {
+      if (priorityMasks.includes(m)) continue;
+      let ok = true;
+      const cand = Buffer.allocUnsafe(13);
+      for (let i = 0; i < 13; i++) {
+        const b = slice[i] ^ m;
+        if (b < 0x21 || b > 0x7e) { ok = false; break; }
+        cand[i] = b;
+      }
+      if (ok) {
+        const hit = tryKey(cand, false);
+        if (hit !== null) return hit;
+      }
+    }
+  }
+
+  // Phase 2: Dynamic ELF .rodata / .data / PT_LOAD scan for plaintext, known-mask, and unknown-mask NUL-terminated 13-byte keys
+  const isPrintableKeyByte = b => b >= 0x21 && b <= 0x7e;
+  const isStrictKeyByte = b =>
+    (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a) ||
+    b === 0x2b || b === 0x2f || b === 0x3d || b === 0x5f || b === 0x2d;
+  const knownMasks = [...new Set([mask, derivedMask, 0xb7, 0x15].filter(m => typeof m === 'number' && m > 0 && m <= 255))];
+  const ranges = collectElfScanRanges(native);
+  let totalScanned = 0;
+  const maxScanBytes = 512 * 1024;
+  const scratch = Buffer.allocUnsafe(13);
+
+  for (const [start, end] of ranges) {
+    if (attempts >= maxCandidates || totalScanned >= maxScanBytes) break;
+    const limit = Math.min(end, start + (maxScanBytes - totalScanned));
+    totalScanned += Math.max(0, limit - start);
+    for (let off = start; off + 13 <= limit && attempts < maxCandidates; off++) {
+      // 2a. Plaintext 13-byte ASCII key (exact 13-char token bounded by NUL / non-printable)
+      if (isPrintableKeyByte(native[off])) {
+        const leftBound = off === start || !isPrintableKeyByte(native[off - 1]);
+        const rightBound = off + 13 === limit || !isPrintableKeyByte(native[off + 13]);
+        if (leftBound && rightBound) {
+          let ok = true;
+          for (let i = 0; i < 13; i++) {
+            const b = native[off + i];
+            if (!isPrintableKeyByte(b)) { ok = false; break; }
+            scratch[i] = b;
+          }
+          if (ok) {
+            const hit = tryKey(Buffer.from(scratch), false);
+            if (hit !== null) return hit;
+          }
+        }
+      }
+      // 2b. Unknown XOR mask inferred from trailing NUL byte (0x00 ^ m === m at off + 13)
+      if (off + 13 < limit) {
+        const m = native[off + 13];
+        if (m !== 0) {
+          let ok = true;
+          for (let i = 0; i < 13; i++) {
+            const b = native[off + i] ^ m;
+            if (!isPrintableKeyByte(b)) { ok = false; break; }
+            scratch[i] = b;
+          }
+          if (ok) {
+            const hit = tryKey(Buffer.from(scratch), false);
+            if (hit !== null) return hit;
+          }
+        }
+      }
+      // 2c. Known non-zero masks without requiring trailing NUL
+      for (let mi = 0; mi < knownMasks.length && attempts < maxCandidates; mi++) {
+        const m = knownMasks[mi];
+        let ok = true;
+        for (let i = 0; i < 13; i++) {
+          const b = native[off + i] ^ m;
+          if (!isStrictKeyByte(b)) { ok = false; break; }
+          scratch[i] = b;
+        }
+        if (ok) {
+          const hit = tryKey(Buffer.from(scratch), false);
+          if (hit !== null) return hit;
+        }
+      }
+    }
+  }
+  return null;
+}
+function parseT4Plaintext(plain) {
+  const t = String(plain || '').trim();
+  if (!t) return null;
+  if (t.startsWith('{')) {
+    try { return normalizeConfig(JSON.parse(t)); } catch (_) { return null; }
+  }
+  if (/^https?:\/\//i.test(t)) {
+    try { return normalizeConfig({ siteUrl: t.split(/[|,;\s]+/)[0], type: 4 }); } catch (_) { return null; }
+  }
+  return null;
+}
+function decodeT4Ext(ext, key, hasNativeKey = true) {
   if (ext && typeof ext === 'object' && !Array.isArray(ext)) {
     return normalizeConfig(ext);
   }
   if (typeof ext !== 'string') fail();
   const trimmed = ext.trim();
   if (!trimmed || trimmed.length > 32768) fail();
-  if (trimmed.startsWith('{')) {
-    let parsed; try { parsed = JSON.parse(trimmed); } catch (_) { fail(); }
-    return normalizeConfig(parsed);
-  }
-  if (/^https?:\/\//i.test(trimmed)) {
-    const firstUrl = trimmed.split(/[|,;\s]+/)[0];
-    return normalizeConfig({ siteUrl: firstUrl, type: 4 });
-  }
+  const directHit = parseT4Plaintext(trimmed);
+  if (directHit) return directHit;
   const tryPlainBase64 = rawB64 => {
-    let norm = rawB64.replace(/-/g, '+').replace(/_/g, '/');
-    while (norm.length % 4 !== 0) norm += '=';
+    let norm = rawB64.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+    const rem = norm.length % 4;
+    if (rem === 1) return null;
+    if (rem > 0) norm += '='.repeat(4 - rem);
     if (!/^[A-Za-z0-9+/]+={0,2}$/.test(norm)) return null;
     try {
       const utf8 = decodeUtf8Fatal(Buffer.from(norm, 'base64')).trim();
-      if (utf8.startsWith('{')) return normalizeConfig(JSON.parse(utf8));
-      if (/^https?:\/\//i.test(utf8)) return normalizeConfig({ siteUrl: utf8.split(/[|,;\s]+/)[0], type: 4 });
+      return parseT4Plaintext(utf8);
     } catch (_) {}
     return null;
   };
@@ -3711,13 +3974,8 @@ function extractT4(bytes, ext) {
   }
   if (hasNativeKey && Buffer.isBuffer(key) && key.length > 0) {
     const plain = decodeShiftedExt(body, key).trim();
-    if (plain.startsWith('{')) {
-      let parsed; try { parsed = JSON.parse(plain); } catch (_) { fail(); }
-      return normalizeConfig(parsed);
-    }
-    if (/^https?:\/\//i.test(plain)) {
-      return normalizeConfig({ siteUrl: plain.split(/[|,;\s]+/)[0], type: 4 });
-    }
+    const hit = parseT4Plaintext(plain);
+    if (hit) return hit;
   }
   fail();
 }
@@ -3743,18 +4001,18 @@ function extractT4(bytes, ext) {
       }
     }
   }
-  let key = Buffer.alloc(13);
-  let hasNativeKey = false;
-  if (native && native.length >= 0x191a5) {
-    try {
-      key = elfBytes(native, 0x19198, 13).map(value => value ^ mask);
-      hasNativeKey = true;
-    } catch (_) {
-      key = Buffer.alloc(13);
-    }
+  // 1. Plaintext JSON / URL / plain Base64 (works even without native .so)
+  try {
+    return decodeT4Ext(ext, Buffer.alloc(0), false);
+  } catch (_) {}
+  // 2. Encrypted fty_0_0_ / shifted Base64 via readElfSliceSafe(0x19198) + dynamic ELF RC4 key scan
+  if (native && typeof ext === 'string') {
+    const scanned = resolveShiftedExtWithNativeScan(native, mask, ext, parseT4Plaintext);
+    if (scanned) return scanned;
   }
-  return decodeT4Ext(ext, key, hasNativeKey);
-}"""
+  fail();
+}
+module.exports = { extractT4, decodeT4Ext, decodeShiftedExt, decodeUtf8Fatal, normalizeConfig, elfBytes, rc4, resolveShiftedExtWithNativeScan };"""
     text = _patch_replace_once(text, decode_extract_anchor, decode_extract_replacement, "drpy-t4-extractor plain ext and native guard")
 
     t4_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
@@ -3935,13 +4193,13 @@ def _patch_ios_catpaw_apptt_extractor(apptt_path: Path) -> None:
     if _IOS_CATPAW_PATCH_MARKER in text:
         return
 
-    # 1. Import readMultiDexMerged and decodeUtf8Fatal
+    # 1. Import readMultiDexMerged, readElfSliceSafe, decodeUtf8Fatal, and resolveShiftedExtWithNativeScan
     text = _patch_replace_once(
         text,
         "const { zipMember, unwrapGuard, Dex, readFtyGuardArtifact, MAX } = require('./drpy-guard-extractor.cjs');\n"
         "const { elfBytes, decodeShiftedExt } = require('./drpy-t4-extractor.cjs');",
-        "const { zipMember, unwrapGuard, Dex, readFtyGuardArtifact, readMultiDexMerged, MAX } = require('./drpy-guard-extractor.cjs');\n"
-        "const { elfBytes, decodeShiftedExt, decodeUtf8Fatal } = require('./drpy-t4-extractor.cjs');",
+        "const { zipMember, unwrapGuard, Dex, readFtyGuardArtifact, readMultiDexMerged, readElfSliceSafe, MAX } = require('./drpy-guard-extractor.cjs');\n"
+        "const { elfBytes, decodeShiftedExt, decodeUtf8Fatal, resolveShiftedExtWithNativeScan } = require('./drpy-t4-extractor.cjs');",
         "drpy-apptt-extractor imports",
     )
 
@@ -4109,36 +4367,51 @@ def _patch_ios_catpaw_apptt_extractor(apptt_path: Path) -> None:
     }
     if (!userAgent) userAgent = 'okhttp/4.12.0';
   }
-  let key = Buffer.alloc(13);
-  let hasNativeKey = false;
-  if (native && native.length >= 0x191a5) {
-    try {
-      key = elfBytes(native, 0x19198, 13).map(value => value ^ mask);
-      hasNativeKey = true;
-    } catch (_) {
-      key = Buffer.alloc(13);
-    }
-  }
   let api = '';
   let extSignKey = '';
   let extUa = '';
-  const parseExtPlain = raw => {
+  const parseExtCandidate = raw => {
     const t = String(raw || '').trim();
-    if (!t) return;
+    if (!t) return null;
     if (/^https?:\/\//i.test(t)) {
-      api = t.split(/[|,;\s]+/)[0];
-      return;
+      const candidateApi = t.split(/[|,;\s]+/)[0];
+      try {
+        let cleanApi = candidateApi;
+        const qIdx = cleanApi.search(/[?#]/);
+        if (qIdx >= 0) cleanApi = cleanApi.slice(0, qIdx);
+        endpoint(cleanApi);
+        return { api: candidateApi, signKey: '', userAgent: '' };
+      } catch (_) {
+        return null;
+      }
     }
     if (t.startsWith('{')) {
       try {
         const obj = JSON.parse(t);
         if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
-          api = String(obj.api || obj.siteUrl || obj.url || obj.host || '').trim();
-          if (typeof obj.signKey === 'string' && obj.signKey.trim()) extSignKey = obj.signKey.trim();
-          if (typeof obj.userAgent === 'string' && obj.userAgent.trim()) extUa = obj.userAgent.trim();
+          const candidateApi = String(obj.api || obj.siteUrl || obj.url || obj.host || '').trim();
+          if (candidateApi) {
+            let cleanApi = candidateApi;
+            const qIdx = cleanApi.search(/[?#]/);
+            if (qIdx >= 0) cleanApi = cleanApi.slice(0, qIdx);
+            endpoint(cleanApi);
+            return {
+              api: candidateApi,
+              signKey: typeof obj.signKey === 'string' ? obj.signKey.trim() : '',
+              userAgent: typeof obj.userAgent === 'string' ? obj.userAgent.trim() : ''
+            };
+          }
         }
       } catch (_) {}
     }
+    return null;
+  };
+  const applyCandidate = hit => {
+    if (!hit) return false;
+    api = hit.api;
+    if (hit.signKey) extSignKey = hit.signKey;
+    if (hit.userAgent) extUa = hit.userAgent;
+    return Boolean(api);
   };
   if (ext && typeof ext === 'object' && !Array.isArray(ext)) {
     api = String(ext.api || ext.siteUrl || ext.url || ext.host || '').trim();
@@ -4146,18 +4419,22 @@ def _patch_ios_catpaw_apptt_extractor(apptt_path: Path) -> None:
     if (typeof ext.userAgent === 'string' && ext.userAgent.trim()) extUa = ext.userAgent.trim();
   } else if (typeof ext === 'string' && ext.trim()) {
     const trimmedExt = ext.trim();
-    parseExtPlain(trimmedExt);
+    applyCandidate(parseExtCandidate(trimmedExt));
     if (!api) {
       const b64Body = trimmedExt.startsWith('fty_0_0_') ? trimmedExt.slice(8) : trimmedExt;
       if (!trimmedExt.startsWith('fty_0_0_')) {
-        let norm = b64Body.replace(/-/g, '+').replace(/_/g, '/');
-        while (norm.length % 4 !== 0) norm += '=';
-        if (/^[A-Za-z0-9+/]+={0,2}$/.test(norm)) {
-          try { parseExtPlain(decodeUtf8Fatal(Buffer.from(norm, 'base64'))); } catch (_) {}
+        let norm = b64Body.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+        const rem = norm.length % 4;
+        if (rem !== 1) {
+          if (rem > 0) norm += '='.repeat(4 - rem);
+          if (/^[A-Za-z0-9+/]+={0,2}$/.test(norm)) {
+            try { applyCandidate(parseExtCandidate(decodeUtf8Fatal(Buffer.from(norm, 'base64')))); } catch (_) {}
+          }
         }
       }
-      if (!api && hasNativeKey) {
-        try { parseExtPlain(decodeShiftedExt(b64Body, key)); } catch (_) {}
+      if (!api && Buffer.isBuffer(native) && native.length >= 13) {
+        const scanned = resolveShiftedExtWithNativeScan(native, mask, trimmedExt, parseExtCandidate);
+        applyCandidate(scanned);
       }
     }
   }

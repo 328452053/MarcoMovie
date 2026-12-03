@@ -502,14 +502,21 @@ public final class NetdiskShareResolver: @unchecked Sendable {
                 url: resolvedTarget.streamUrl,
                 policy: resolvedTarget.policy,
                 contentTypeHint: inferredMime,
-                originalFileName: effectiveFileName.isEmpty ? nil : effectiveFileName
+                originalFileName: effectiveFileName.isEmpty ? nil : effectiveFileName,
+                driveKey: driveKey
+            )
+            let effectiveWorkers = NetdiskRangeProxyServer.recommendedMaxWorkers(
+                for: resolvedTarget.streamUrl,
+                policy: resolvedTarget.policy,
+                driveKey: driveKey,
+                configuredWorkers: rangeProxy.workers
             )
             return ResolvedPlayback(
                 originalUrl: resolvedTarget.streamUrl.absoluteString,
                 playableUrl: proxyUrl,
                 headers: [:],
                 isProxied: true,
-                kernelLabel: "\(rangeProxy.workers) 线程分片代理",
+                kernelLabel: "\(effectiveWorkers) 线程分片代理",
                 resolutionBadge: resolvedTarget.badge,
                 rangeProxyResourceId: resourceId,
                 subtitleUrls: resolvedTarget.subtitleUrls,

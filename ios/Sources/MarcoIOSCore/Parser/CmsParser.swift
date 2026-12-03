@@ -534,6 +534,10 @@ public enum CmsParser {
             throw MarcoError.emptyConfiguration
         }
 
+        if CatpawSourceHost.isBundle(trimmedUnpacked) || ConfigDecoder.isCatPawBundle(trimmedUnpacked) {
+            throw MarcoError.invalidFormat("检测到 CatPaw 服务包脚本，请通过在线订阅或自动安装通道展开本机线路后再导入")
+        }
+
         if ConfigDecoder.looksLikeScript(trimmedUnpacked) {
             let isPython = trimmedUnpacked.contains("class Spider")
             let apiName: String

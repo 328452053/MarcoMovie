@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 IOS_DIR = Path(__file__).resolve().parent
@@ -16,8 +17,6 @@ if str(IOS_DIR) not in sys.path:
     sys.path.insert(0, str(IOS_DIR))
 
 import prepare_ios  # noqa: E402
-
-CATPAW_DIR = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "catpaw"
 
 
 # Shared Node.js helpers to construct valid stored ZIP archives and minimal valid DEX binaries
@@ -460,16 +459,26 @@ function wrapMultiDexAsFtyGuardJar(dexList, extraEntries = []) {
 
 
 class V10CatPawPatchesNodeTests(unittest.TestCase):
+    _temp_dir: tempfile.TemporaryDirectory[str]
+    catpaw_dir: Path
+
     @classmethod
     def setUpClass(cls) -> None:
         if shutil.which("node") is None:
             raise unittest.SkipTest("node binary not available on PATH")
-        prepare_ios.sync_catpaw_assets()
+        cls._temp_dir = tempfile.TemporaryDirectory(prefix="marco_v10_catpaw_test_")
+        cls.catpaw_dir = Path(cls._temp_dir.name)
+        prepare_ios.sync_catpaw_assets(dst_dir=cls.catpaw_dir)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if getattr(cls, "_temp_dir", None) is not None:
+            cls._temp_dir.cleanup()
 
     def _run_node(self, script_body: str) -> dict:
         full_script = _NODE_COMMON_HELPERS + "\n" + script_body
         proc = subprocess.run(
-            ["node", "-e", full_script, str(CATPAW_DIR)],
+            ["node", "-e", full_script, str(self.catpaw_dir)],
             capture_output=True,
             text=True,
             timeout=30,
@@ -948,7 +957,7 @@ console.log(JSON.stringify({ ok: true, redirectHopsVerified: hopLog.length, sele
         self.assertEqual(res["selectorCasesVerified"], 4)
 
     def test_06_v11_host_reset_network_pool_patch(self) -> None:
-        host_js = CATPAW_DIR / "host.cjs"
+        host_js = self.catpaw_dir / "host.cjs"
         self.assertTrue(host_js.is_file(), f"Missing patched host.cjs at {host_js}")
         text = host_js.read_text(encoding="utf-8")
         for token in (
@@ -1572,8 +1581,8 @@ const net = require('node:net');
         self.assertEqual(res["drpyAttempts"], 2)
 
     def test_12_node_check_all_patched_cjs_files(self) -> None:
-        cjs_files = sorted(CATPAW_DIR.glob("*.cjs"))
-        self.assertGreaterEqual(len(cjs_files), 20, "Expected >= 20 synced .cjs files in Resources/catpaw/")
+        cjs_files = sorted(self.catpaw_dir.glob("*.cjs"))
+        self.assertGreaterEqual(len(cjs_files), 20, "Expected >= 20 synced .cjs files in staged catpaw dir")
         expected_patched = {
             "host.cjs",
             "drpy-http.cjs",
@@ -1604,6 +1613,176 @@ const net = require('node:net');
                     head,
                     f"{cjs.name} missing MARCO_IOS_CATPAW_PATCHED_V2 header marker",
                 )
+
+    def test_13_relaxed_shifted_ext_and_dynamic_elf_rc4_key_scan(self) -> None:
+        script = r"""
+const t4Ext = require(path.join(catpawDir, 'drpy-t4-extractor.cjs'));
+const appttExt = require(path.join(catpawDir, 'drpy-apptt-extractor.cjs'));
+
+// 0. Exports contract
+assert.equal(typeof guardMod.readElfSliceSafe, 'function', 'readElfSliceSafe must be exported');
+assert.equal(typeof t4Ext.resolveShiftedExtWithNativeScan, 'function', 'resolveShiftedExtWithNativeScan must be exported');
+
+function encodeShiftedExt(plain, keyBuf) {
+  let shifted = '';
+  for (let i = 0; i < plain.length; i++) {
+    shifted += String.fromCharCode((plain.charCodeAt(i) + 2) & 65535);
+  }
+  const cipher = t4Ext.rc4(Buffer.from(shifted, 'utf8'), keyBuf);
+  return cipher.toString('base64');
+}
+
+function buildCompactElfWithRodata(rodataBytes) {
+  // Compact ELF64 (< 0x191a5 bytes) with valid .shstrtab and .rodata section headers
+  const shstrtab = Buffer.from('\0.shstrtab\0.rodata\0', 'latin1');
+  const rodataOff = 0x200;
+  const shstrOff = rodataOff + Math.max(256, rodataBytes.length + 64);
+  const shoff = (shstrOff + shstrtab.length + 15) & ~15;
+  const totalSize = shoff + 3 * 64;
+  const elf = Buffer.alloc(totalSize, 0x00);
+
+  // ELF64 LE header (aarch64)
+  elf[0] = 0x7f; elf[1] = 0x45; elf[2] = 0x4c; elf[3] = 0x46;
+  elf[4] = 2; elf[5] = 1; elf[6] = 1;
+  elf.writeUInt16LE(183, 18); // EM_AARCH64
+  elf.writeBigUInt64LE(64n, 32); // e_phoff
+  elf.writeBigUInt64LE(BigInt(shoff), 40); // e_shoff
+  elf.writeUInt16LE(64, 52); // e_ehsize
+  elf.writeUInt16LE(56, 54); // e_phentsize
+  elf.writeUInt16LE(1, 56);  // e_phnum
+  elf.writeUInt16LE(64, 58); // e_shentsize
+  elf.writeUInt16LE(3, 60);  // e_shnum (NULL, .shstrtab, .rodata)
+  elf.writeUInt16LE(1, 62);  // e_shstrndx = 1
+
+  // Single PT_LOAD covering the compact ELF
+  elf.writeUInt32LE(1, 64);
+  elf.writeBigUInt64LE(0n, 64 + 8);
+  elf.writeBigUInt64LE(0n, 64 + 16);
+  elf.writeBigUInt64LE(BigInt(totalSize), 64 + 32);
+  elf.writeBigUInt64LE(BigInt(totalSize), 64 + 40);
+
+  rodataBytes.copy(elf, rodataOff);
+  shstrtab.copy(elf, shstrOff);
+
+  // Section 1: .shstrtab (SHT_STRTAB = 3)
+  const s1 = shoff + 64;
+  elf.writeUInt32LE(1, s1); // ".shstrtab"
+  elf.writeUInt32LE(3, s1 + 4);
+  elf.writeBigUInt64LE(BigInt(shstrOff), s1 + 24);
+  elf.writeBigUInt64LE(BigInt(shstrtab.length), s1 + 32);
+
+  // Section 2: .rodata (SHT_PROGBITS = 1)
+  const s2 = shoff + 128;
+  elf.writeUInt32LE(11, s2); // ".rodata"
+  elf.writeUInt32LE(1, s2 + 4);
+  elf.writeBigUInt64LE(BigInt(rodataOff), s2 + 24);
+  elf.writeBigUInt64LE(BigInt(rodataBytes.length), s2 + 32);
+
+  assert.ok(elf.length < 0x191a5, 'Compact ELF must be smaller than 0x191a5 to test non-fixed-offset scanning');
+  return elf;
+}
+
+// 1. Relaxed decodeShiftedExt: fty_0_0_ prefix, embedded whitespace/newlines, URL-safe -/_, missing '=' padding, non-canonical trailing bits
+const keyA = Buffer.from('RelocKey2026A', 'ascii');
+assert.equal(keyA.length, 13);
+const samplePlain = 'https://guangying.marco.test/api.php/app/';
+const canonicalB64 = encodeShiftedExt(samplePlain, keyA);
+const urlSafeNoPad = canonicalB64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const messyExt = '  fty_0_0_' + urlSafeNoPad.slice(0, 12) + '\r\n  ' + urlSafeNoPad.slice(12) + ' \n';
+assert.equal(t4Ext.decodeShiftedExt(messyExt, keyA), samplePlain, 'decodeShiftedExt must tolerate fty_0_0_, whitespace, URL-safe base64, and omitted padding');
+
+// Non-canonical trailing padding bits (flip a low padding bit on a 2-char remainder so canonical re-encode differs)
+const shortPlain = 'https://a.marco.test/v'; // length 22 -> 22 bytes -> mod 3 = 1 -> 2 base64 chars + '=='
+const shortCanon = encodeShiftedExt(shortPlain, keyA);
+assert.ok(shortCanon.endsWith('=='));
+const b64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const lastDataIdx = b64Alphabet.indexOf(shortCanon[shortCanon.length - 3]);
+const nonCanonChar = b64Alphabet[lastDataIdx ^ 1]; // flip unused LSB
+const nonCanonExt = shortCanon.slice(0, -3) + nonCanonChar + '==';
+assert.notEqual(Buffer.from(nonCanonExt, 'base64').toString('base64'), nonCanonExt);
+assert.equal(t4Ext.decodeShiftedExt(nonCanonExt, keyA), shortPlain, 'decodeShiftedExt must not reject non-canonical base64 padding bits');
+
+// 2. readFtyGuardArtifact retains native bytes even when compact ELF (< 0x191a5) makes deriveFtyNativeMask return null
+const rodataPlain = Buffer.alloc(128, 0x00);
+Buffer.from('RelocKey2026A', 'ascii').copy(rodataPlain, 40);
+const compactPlainElf = buildCompactElfWithRodata(rodataPlain);
+assert.equal(guardMod.deriveFtyNativeMask(compactPlainElf), null);
+
+const appttPack = packShortTable(8, [
+  { method: '<init>', value: 'okhttp/4.12.0', mask: 0x61 },
+  { method: 'sign', value: 'GuangYingSignSecretKey_0123456789ABCD', mask: 0x62 }
+]);
+const appttDex = buildSyntheticDex([
+  {
+    name: 'Lcom/github/catvod/spider/AppTT;',
+    shortValues: appttPack.values,
+    methods: [
+      { name: '<init>', xorCalls: appttPack.placements.filter(p => p.method === '<init>') },
+      { name: 'sign', xorCalls: appttPack.placements.filter(p => p.method === 'sign') }
+    ]
+  }
+]);
+
+const compactPlainJar = wrapDexAsFtyGuardJar(appttDex, [{ name: 'assets/ftyguard_v8.so', data: compactPlainElf }]);
+const artifactMeta = guardMod.readFtyGuardArtifact(compactPlainJar, false);
+assert.ok(Buffer.isBuffer(artifactMeta.native) && artifactMeta.native.length === compactPlainElf.length, 'readFtyGuardArtifact must retain compact native .so');
+
+// 3. Dynamic RC4 key scan in extractAppTT (plaintext relocated key in compact ELF .rodata + messy fty_0_0_ ext)
+const appttPlainScanCfg = appttExt.extractAppTT(compactPlainJar, messyExt);
+assert.equal(appttPlainScanCfg.origin, 'https://guangying.marco.test');
+assert.equal(appttPlainScanCfg.api, 'https://guangying.marco.test/api.php/app');
+assert.equal(appttPlainScanCfg.signKey, 'GuangYingSignSecretKey_0123456789ABCD');
+
+// 4. Dynamic RC4 key scan with UNKNOWN XOR mask (0x3d) + trailing NUL^0x3d in compact ELF .rodata for BOTH extractAppTT and extractT4
+const keyB = Buffer.from('MaskedKey9876', 'ascii');
+assert.equal(keyB.length, 13);
+const unknownMask = 0x3d;
+const rodataMasked = Buffer.alloc(160, 0x00);
+for (let i = 0; i < 13; i++) {
+  rodataMasked[64 + i] = keyB[i] ^ unknownMask;
+}
+rodataMasked[64 + 13] = 0x00 ^ unknownMask; // XOR-masked NUL terminator
+const compactMaskedElf = buildCompactElfWithRodata(rodataMasked);
+const compactMaskedJar = wrapDexAsFtyGuardJar(appttDex, [{ name: 'assets/ftyguard_v8.so', data: compactMaskedElf }]);
+
+const appttMaskedExt = 'fty_0_0_' + encodeShiftedExt('https://apptt-masked.marco.test/v1', keyB).replace(/=+$/, '');
+const appttMaskedCfg = appttExt.extractAppTT(compactMaskedJar, appttMaskedExt);
+assert.equal(appttMaskedCfg.origin, 'https://apptt-masked.marco.test');
+assert.equal(appttMaskedCfg.api, 'https://apptt-masked.marco.test/v1');
+
+const t4MaskedJson = JSON.stringify({ siteUrl: 'https://t4-masked.marco.test/api/vod', type: 4 });
+const t4MaskedExt = 'fty_0_0_' + encodeShiftedExt(t4MaskedJson, keyB).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const t4MaskedCfg = t4Ext.extractT4(compactMaskedJar, t4MaskedExt);
+assert.equal(t4MaskedCfg.origin, 'https://t4-masked.marco.test');
+assert.equal(t4MaskedCfg.api, 'https://t4-masked.marco.test/api/vod');
+
+// 5. Plaintext JSON / URL / plain Base64 fallback without any .so in extractAppTT and extractT4
+const noSoJar = wrapDexAsFtyGuardJar(appttDex);
+const plainB64AppTT = Buffer.from('https://b64-apptt.marco.test/api', 'utf8').toString('base64').replace(/=+$/, '');
+const appttB64Cfg = appttExt.extractAppTT(noSoJar, plainB64AppTT);
+assert.equal(appttB64Cfg.origin, 'https://b64-apptt.marco.test');
+assert.equal(appttB64Cfg.api, 'https://b64-apptt.marco.test/api');
+
+const plainB64T4 = Buffer.from(JSON.stringify({ siteUrl: 'https://b64-t4.marco.test/t4', type: 4 }), 'utf8').toString('base64').replace(/=+$/, '');
+const t4B64Cfg = t4Ext.extractT4(noSoJar, plainB64T4);
+assert.equal(t4B64Cfg.origin, 'https://b64-t4.marco.test');
+
+console.log(JSON.stringify({
+  ok: true,
+  appttPlainApi: appttPlainScanCfg.api,
+  appttMaskedApi: appttMaskedCfg.api,
+  t4MaskedApi: t4MaskedCfg.api,
+  appttB64Api: appttB64Cfg.api,
+  t4B64Api: t4B64Cfg.api
+}));
+"""
+        res = self._run_node(script)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["appttPlainApi"], "https://guangying.marco.test/api.php/app")
+        self.assertEqual(res["appttMaskedApi"], "https://apptt-masked.marco.test/v1")
+        self.assertEqual(res["t4MaskedApi"], "https://t4-masked.marco.test/api/vod")
+        self.assertEqual(res["appttB64Api"], "https://b64-apptt.marco.test/api")
+        self.assertEqual(res["t4B64Api"], "https://b64-t4.marco.test/t4")
 
 
 if __name__ == "__main__":

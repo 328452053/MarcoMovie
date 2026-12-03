@@ -226,6 +226,8 @@ public struct NetdiskProxyMetrics: Equatable, Sendable {
     public let upstreamChunkRequests: Int
     public let upstreamBytesRead: Int64
     public let cancelledUpstreamRequests: Int
+    public let effectiveWorkers: Int
+    public let singleConnectionDegradedCount: Int
 
     public init(
         currentBufferedBytes: Int,
@@ -233,7 +235,9 @@ public struct NetdiskProxyMetrics: Equatable, Sendable {
         preemptedWindowCount: Int,
         upstreamChunkRequests: Int,
         upstreamBytesRead: Int64 = 0,
-        cancelledUpstreamRequests: Int = 0
+        cancelledUpstreamRequests: Int = 0,
+        effectiveWorkers: Int = 0,
+        singleConnectionDegradedCount: Int = 0
     ) {
         self.currentBufferedBytes = currentBufferedBytes
         self.peakBufferedBytes = peakBufferedBytes
@@ -241,6 +245,8 @@ public struct NetdiskProxyMetrics: Equatable, Sendable {
         self.upstreamChunkRequests = upstreamChunkRequests
         self.upstreamBytesRead = upstreamBytesRead
         self.cancelledUpstreamRequests = cancelledUpstreamRequests
+        self.effectiveWorkers = effectiveWorkers
+        self.singleConnectionDegradedCount = singleConnectionDegradedCount
     }
 }
 
@@ -738,10 +744,16 @@ private typealias UpstreamStreamOpener = @Sendable (
     _ discardBodyImmediately: Bool
 ) async throws -> OpenedUpstreamResponse
 
+private enum ChunkThrottleAction: Sendable {
+    case dropSpeculative
+    case retrySingleConnection
+    case fallbackSequentialGet
+}
+
 private actor ResourceStreamCoordinator {
     let url: URL
     let policy: NetdiskHeaderPolicy
-    let workers: Int
+    private(set) var effectiveWorkers: Int
     let chunkSize: Int
     let contentTypeHint: String?
     let originalFileName: String?
@@ -752,6 +764,7 @@ private actor ResourceStreamCoordinator {
     private var generation: UInt64 = 0
     private var isRevoked: Bool = false
     private var activeWindowChunks: ClosedRange<Int>?
+    private var currentCursorChunk: Int = 0
     private var inFlightTasks: [Int: (task: Task<Data, Error>, reservedBytes: Int)] = [:]
     private var failedChunks: [Int: Error] = [:]
     private var readyChunks: [Int: BufferedChunkEntry] = [:]
@@ -760,6 +773,8 @@ private actor ResourceStreamCoordinator {
     private var activeServeCancels: [UUID: @Sendable () -> Void] = [:]
     private var preemptedWindows: Int = 0
     private var totalChunkRequests: Int = 0
+    private var degradedToSingleSequential: Bool = false
+    private var singleConnectionDegradedCount: Int = 0
 
     init(
         url: URL,
@@ -773,7 +788,7 @@ private actor ResourceStreamCoordinator {
     ) {
         self.url = url
         self.policy = policy
-        self.workers = workers
+        self.effectiveWorkers = max(1, workers)
         self.chunkSize = chunkSize
         self.contentTypeHint = contentTypeHint
         self.originalFileName = originalFileName
@@ -781,8 +796,59 @@ private actor ResourceStreamCoordinator {
         self.streamOpener = streamOpener
     }
 
-    func metricsSnapshot() -> (preempted: Int, chunkRequests: Int) {
-        (preemptedWindows, totalChunkRequests)
+    func currentEffectiveWorkers() -> Int {
+        effectiveWorkers
+    }
+
+    func isDegradedToSingleSequential() -> Bool {
+        degradedToSingleSequential
+    }
+
+    func metricsSnapshot() -> (preempted: Int, chunkRequests: Int, effectiveWorkers: Int, singleConnectionDegradedCount: Int) {
+        (preemptedWindows, totalChunkRequests, effectiveWorkers, singleConnectionDegradedCount)
+    }
+
+    private func degradeToSingleConnection(keepingChunkIndex keepChunk: Int? = nil) {
+        if !degradedToSingleSequential {
+            degradedToSingleSequential = true
+            singleConnectionDegradedCount += 1
+        }
+        effectiveWorkers = 1
+        let toCancelKeys = inFlightTasks.keys.filter { idx in
+            if let keep = keepChunk {
+                return idx != keep
+            }
+            return true
+        }
+        for idx in toCancelKeys {
+            if let entry = inFlightTasks.removeValue(forKey: idx) {
+                entry.task.cancel()
+            }
+        }
+        if let keep = keepChunk {
+            activeWindowChunks = keep...keep
+        }
+    }
+
+    private func handleChunkThrottleStatus(
+        chunkIndex: Int,
+        statusCode: Int,
+        expectedGen: UInt64,
+        attemptIndex: Int
+    ) -> ChunkThrottleAction {
+        guard !isRevoked, generation == expectedGen else {
+            return .dropSpeculative
+        }
+        let keepIndex = (chunkIndex == currentCursorChunk) ? chunkIndex : currentCursorChunk
+        degradeToSingleConnection(keepingChunkIndex: keepIndex)
+        if chunkIndex != currentCursorChunk {
+            inFlightTasks.removeValue(forKey: chunkIndex)
+            return .dropSpeculative
+        }
+        if attemptIndex == 0 {
+            return .retrySingleConnection
+        }
+        return .fallbackSequentialGet
     }
 
     func registerServeSession(id: UUID, onCancel: @escaping @Sendable () -> Void) {
@@ -915,8 +981,26 @@ private actor ResourceStreamCoordinator {
             cachedMetadata = meta
             return meta
         }
-        if probe.statusCode == 401 || probe.statusCode == 403 {
+        if probe.statusCode == 401 {
             throw MarcoError.networkFailure("上游媒体拒绝访问 (HTTP \(probe.statusCode))")
+        }
+        if probe.statusCode == 403 || probe.statusCode == 429 || probe.statusCode == 503 {
+            degradeToSingleConnection()
+            if probe.statusCode == 429 || probe.statusCode == 503 {
+                try await Task.sleep(nanoseconds: 200_000_000)
+                guard !isRevoked else { throw CancellationError() }
+            }
+            // Fall back directly to single-connection sequential GET without issuing HEAD.
+            let sequentialProbe = try await streamOpener(url, "GET", nil, policy, true)
+            guard !isRevoked else { throw CancellationError() }
+            if (200...299).contains(sequentialProbe.statusCode) {
+                let lenHeader = headerValue(sequentialProbe.headers, name: "content-length").flatMap { Int64($0) }
+                let ct = resolvedContentType(from: sequentialProbe.headers, finalUrl: sequentialProbe.finalUrl)
+                let meta = UpstreamMediaMetadata(totalSize: lenHeader ?? -1, contentType: ct, supportsRange: false)
+                cachedMetadata = meta
+                return meta
+            }
+            throw MarcoError.networkFailure("上游媒体拒绝访问 (HTTP \(sequentialProbe.statusCode))")
         }
 
         let headResp = try await streamOpener(url, "HEAD", nil, policy, true)
@@ -941,6 +1025,7 @@ private actor ResourceStreamCoordinator {
         let firstChunk = Int(startByte / Int64(chunkSize))
         let lastChunk = Int(endByte / Int64(chunkSize))
         let totalChunks = max(1, Int((totalSize + Int64(chunkSize) - 1) / Int64(chunkSize)))
+        currentCursorChunk = firstChunk
         failedChunks.removeAll()
 
         let isDisjointSeek: Bool = {
@@ -970,7 +1055,8 @@ private actor ResourceStreamCoordinator {
 
         guard !isRevoked else { throw CancellationError() }
         let currentGen = generation
-        let windowEnd = min(totalChunks - 1, max(lastChunk, firstChunk + workers - 1))
+        let workerBudget = max(1, effectiveWorkers)
+        let windowEnd = min(totalChunks - 1, max(lastChunk, firstChunk + workerBudget - 1))
         activeWindowChunks = firstChunk...windowEnd
         scheduleWindowUpTo(
             cursorChunk: firstChunk,
@@ -990,6 +1076,7 @@ private actor ResourceStreamCoordinator {
         guard !isRevoked, generation == expectedGen, !Task.isCancelled else {
             throw CancellationError()
         }
+        currentCursorChunk = chunkIndex
         if let failure = failedChunks.removeValue(forKey: chunkIndex) {
             throw failure
         }
@@ -1051,13 +1138,14 @@ private actor ResourceStreamCoordinator {
         expectedGen: UInt64
     ) {
         guard !isRevoked, generation == expectedGen, cursorChunk <= maxTargetChunk else { return }
-        let upper = min(maxTargetChunk, cursorChunk + workers - 1)
+        let workerLimit = max(1, effectiveWorkers)
+        let upper = min(maxTargetChunk, cursorChunk + workerLimit - 1)
         guard cursorChunk <= upper else { return }
         activeWindowChunks = cursorChunk...upper
 
         for cIdx in cursorChunk...upper {
             if readyChunks[cIdx] != nil || inFlightTasks[cIdx] != nil || failedChunks[cIdx] != nil { continue }
-            if inFlightTasks.count >= workers { break }
+            if inFlightTasks.count >= workerLimit { break }
             let cStart = Int64(cIdx) * Int64(chunkSize)
             let cEnd = min(totalSize - 1, cStart + Int64(chunkSize) - 1)
             let expectedLen = Int(cEnd - cStart + 1)
@@ -1079,72 +1167,95 @@ private actor ResourceStreamCoordinator {
                 }
                 do {
                     let rangeHdr = "bytes=\(cStart)-\(cEnd)"
-                    let opened = try await opener(mediaUrl, "GET", rangeHdr, hdrPolicy, false)
-                    let bodyStream = opened.bodyStream
-                    defer { bodyStream?.cancel() }
-                    try Task.checkCancellation()
-
-                    if opened.statusCode == 206 {
-                        guard let contentRangeRaw = opened.headers.first(where: { $0.key.lowercased() == "content-range" })?.value,
-                              let parsedCR = ResourceStreamCoordinator.parseByteContentRange(contentRangeRaw)
-                        else {
-                            bodyStream?.cancel()
-                            throw MarcoError.networkFailure("上游 206 响应缺少或包含非法 Content-Range")
-                        }
-                        guard parsedCR.start == cStart, parsedCR.end == cEnd else {
-                            bodyStream?.cancel()
-                            throw MarcoError.networkFailure("上游 206 区间不匹配")
-                        }
-                        if let reportedTotal = parsedCR.total, reportedTotal != totalSize {
-                            bodyStream?.cancel()
-                            throw MarcoError.networkFailure("上游 206 文件总长度变化")
-                        }
-                        if let clRaw = opened.headers.first(where: { $0.key.lowercased() == "content-length" })?.value
-                            .trimmingCharacters(in: .whitespacesAndNewlines),
-                           !clRaw.isEmpty
-                        {
-                            guard let clVal = Int64(clRaw), clVal == Int64(expectedLen) else {
-                                bodyStream?.cancel()
-                                throw MarcoError.networkFailure("上游 206 Content-Length 与分片长度不匹配")
-                            }
-                        }
-
-                        guard let stream = bodyStream else {
-                            throw MarcoError.networkFailure("上游 206 响应缺少正文流")
-                        }
-                        var payload = Data()
-                        payload.reserveCapacity(expectedLen)
-                        while payload.count < expectedLen {
-                            try Task.checkCancellation()
-                            guard let piece = try await stream.nextChunk() else { break }
-                            if piece.isEmpty { continue }
-                            let remaining = expectedLen - payload.count
-                            if piece.count > remaining {
-                                stream.cancel()
-                                throw MarcoError.networkFailure("上游 206 分片正文超出声明区间长度")
-                            }
-                            payload.append(piece)
-                        }
+                    var attemptIndex = 0
+                    while true {
                         try Task.checkCancellation()
-                        guard payload.count == expectedLen else {
-                            throw MarcoError.networkFailure("上游 206 分片正文提前结束 (\(payload.count)/\(expectedLen))")
+                        let opened = try await opener(mediaUrl, "GET", rangeHdr, hdrPolicy, false)
+                        let bodyStream = opened.bodyStream
+                        defer { bodyStream?.cancel() }
+                        try Task.checkCancellation()
+
+                        if opened.statusCode == 206 {
+                            guard let contentRangeRaw = opened.headers.first(where: { $0.key.lowercased() == "content-range" })?.value,
+                                  let parsedCR = ResourceStreamCoordinator.parseByteContentRange(contentRangeRaw)
+                            else {
+                                bodyStream?.cancel()
+                                throw MarcoError.networkFailure("上游 206 响应缺少或包含非法 Content-Range")
+                            }
+                            guard parsedCR.start == cStart, parsedCR.end == cEnd else {
+                                bodyStream?.cancel()
+                                throw MarcoError.networkFailure("上游 206 区间不匹配")
+                            }
+                            if let reportedTotal = parsedCR.total, reportedTotal != totalSize {
+                                bodyStream?.cancel()
+                                throw MarcoError.networkFailure("上游 206 文件总长度变化")
+                            }
+                            if let clRaw = opened.headers.first(where: { $0.key.lowercased() == "content-length" })?.value
+                                .trimmingCharacters(in: .whitespacesAndNewlines),
+                               !clRaw.isEmpty
+                            {
+                                guard let clVal = Int64(clRaw), clVal == Int64(expectedLen) else {
+                                    bodyStream?.cancel()
+                                    throw MarcoError.networkFailure("上游 206 Content-Length 与分片长度不匹配")
+                                }
+                            }
+
+                            guard let stream = bodyStream else {
+                                throw MarcoError.networkFailure("上游 206 响应缺少正文流")
+                            }
+                            var payload = Data()
+                            payload.reserveCapacity(expectedLen)
+                            while payload.count < expectedLen {
+                                try Task.checkCancellation()
+                                guard let piece = try await stream.nextChunk() else { break }
+                                if piece.isEmpty { continue }
+                                let remaining = expectedLen - payload.count
+                                if piece.count > remaining {
+                                    stream.cancel()
+                                    throw MarcoError.networkFailure("上游 206 分片正文超出声明区间长度")
+                                }
+                                payload.append(piece)
+                            }
+                            try Task.checkCancellation()
+                            guard payload.count == expectedLen else {
+                                throw MarcoError.networkFailure("上游 206 分片正文提前结束 (\(payload.count)/\(expectedLen))")
+                            }
+                            await coordinator.storeCompletedChunk(
+                                chunkIndex: cIdx,
+                                data: payload,
+                                reservedBytes: expectedLen,
+                                expectedGen: expectedGen
+                            )
+                            return payload
+                        } else if opened.statusCode == 200 {
+                            bodyStream?.cancel()
+                            let lenHint = opened.headers.first(where: { $0.key.lowercased() == "content-length" })
+                                .flatMap { Int64($0.value) }
+                            _ = await coordinator.markRangeUnsupported(totalSizeHint: lenHint)
+                            throw UpstreamRangeNotSupportedSignal(totalSizeHint: lenHint)
+                        } else if opened.statusCode == 403 || opened.statusCode == 429 || opened.statusCode == 503 {
+                            bodyStream?.cancel()
+                            let action = await coordinator.handleChunkThrottleStatus(
+                                chunkIndex: cIdx,
+                                statusCode: opened.statusCode,
+                                expectedGen: expectedGen,
+                                attemptIndex: attemptIndex
+                            )
+                            switch action {
+                            case .dropSpeculative:
+                                throw CancellationError()
+                            case .retrySingleConnection:
+                                attemptIndex += 1
+                                try await Task.sleep(nanoseconds: 200_000_000)
+                                continue
+                            case .fallbackSequentialGet:
+                                _ = await coordinator.markRangeUnsupported(totalSizeHint: totalSize)
+                                throw UpstreamRangeNotSupportedSignal(totalSizeHint: totalSize)
+                            }
+                        } else {
+                            bodyStream?.cancel()
+                            throw MarcoError.networkFailure("上游分片请求失败 (HTTP \(opened.statusCode))")
                         }
-                        await coordinator.storeCompletedChunk(
-                            chunkIndex: cIdx,
-                            data: payload,
-                            reservedBytes: expectedLen,
-                            expectedGen: expectedGen
-                        )
-                        return payload
-                    } else if opened.statusCode == 200 {
-                        bodyStream?.cancel()
-                        let lenHint = opened.headers.first(where: { $0.key.lowercased() == "content-length" })
-                            .flatMap { Int64($0.value) }
-                        _ = await coordinator.markRangeUnsupported(totalSizeHint: lenHint)
-                        throw UpstreamRangeNotSupportedSignal(totalSizeHint: lenHint)
-                    } else {
-                        bodyStream?.cancel()
-                        throw MarcoError.networkFailure("上游分片请求失败 (HTTP \(opened.statusCode))")
                     }
                 } catch {
                     await budget.release(bytes: expectedLen)
@@ -1235,6 +1346,60 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
     public static let defaultMaxNonRangeSkipBytes: Int64 = 8 * 1024 * 1024
     private static let maxRedirects = 8
 
+    private static let strictNetdiskDriveKeys: Set<String> = [
+        "quark",
+        "baidu",
+        "uc",
+        "ali",
+    ]
+
+    private static let strictNetdiskDomains: [String] = [
+        "quark.cn",
+        "quark.com",
+        "baidu.com",
+        "baidupcs.com",
+        "uc.cn",
+        "ucweb.com",
+        "alipan.com",
+        "aliyundrive.com",
+        "aliyundrive.net",
+        "aliyunpds.com",
+        "alicloudccp.com",
+    ]
+
+    public static func recommendedMaxWorkers(
+        for url: URL,
+        policy: NetdiskHeaderPolicy,
+        driveKey: String? = nil,
+        configuredWorkers: Int
+    ) -> Int {
+        let clampedConfigured = max(1, configuredWorkers)
+        if let rawDrive = driveKey?.trimmingCharacters(in: .whitespacesAndNewlines), !rawDrive.isEmpty {
+            let canonical = NetdiskProvider.fromKey(rawDrive)?.rawValue ?? rawDrive.lowercased()
+            if strictNetdiskDriveKeys.contains(canonical) {
+                return min(clampedConfigured, 2)
+            }
+        }
+        if matchesStrictNetdiskDomain(url.host) || matchesStrictNetdiskDomain(policy.originUrl.host) {
+            return min(clampedConfigured, 2)
+        }
+        if policy.cookieDomains.contains(where: { matchesStrictNetdiskDomain($0) }) {
+            return min(clampedConfigured, 2)
+        }
+        return clampedConfigured
+    }
+
+    private static func matchesStrictNetdiskDomain(_ rawHost: String?) -> Bool {
+        guard let rawHost = rawHost else { return false }
+        let host = rawHost
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n"))
+            .lowercased()
+        guard !host.isEmpty else { return false }
+        return strictNetdiskDomains.contains { domain in
+            host == domain || host.hasSuffix(".\(domain)")
+        }
+    }
+
     public let workers: Int
     public let chunkSize: Int
     public let memoryLimit: Int
@@ -1246,6 +1411,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
     private var resources: [String: ResourceStreamCoordinator] = [:]
     private var retiredPreemptedWindows: Int = 0
     private var retiredChunkRequests: Int = 0
+    private var retiredSingleConnectionDegradedCount: Int = 0
     private var listener: NWListener?
     private(set) public var port: UInt16 = 0
 
@@ -1371,6 +1537,16 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
     public func activeResourceCount() -> Int { withStateLock { resources.count } }
     public func hasActiveResource(_ resourceId: String) -> Bool { withStateLock { resources[resourceId] != nil } }
 
+    public func effectiveWorkers(forResourceId resourceId: String) async -> Int? {
+        guard let coord = withStateLock({ resources[resourceId] }) else { return nil }
+        return await coord.currentEffectiveWorkers()
+    }
+
+    public func isDegradedToSingleSequential(forResourceId resourceId: String) async -> Bool {
+        guard let coord = withStateLock({ resources[resourceId] }) else { return false }
+        return await coord.isDegradedToSingleSequential()
+    }
+
     public func revokeAll() async {
         let oldResources = withStateLock { () -> [ResourceStreamCoordinator] in
             serverToken = Self.randomHex(byteCount: 16)
@@ -1380,7 +1556,11 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         }
         for coord in oldResources {
             let snap = await coord.metricsSnapshot()
-            recordRetiredMetrics(preempted: snap.preempted, chunkRequests: snap.chunkRequests)
+            recordRetiredMetrics(
+                preempted: snap.preempted,
+                chunkRequests: snap.chunkRequests,
+                singleConnectionDegradedCount: snap.singleConnectionDegradedCount
+            )
             await coord.revokeAndPurgeAll()
         }
         await memoryBudget.resetAll()
@@ -1390,15 +1570,20 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         let removed = withStateLock { resources.removeValue(forKey: resourceId) }
         if let coord = removed {
             let snap = await coord.metricsSnapshot()
-            recordRetiredMetrics(preempted: snap.preempted, chunkRequests: snap.chunkRequests)
+            recordRetiredMetrics(
+                preempted: snap.preempted,
+                chunkRequests: snap.chunkRequests,
+                singleConnectionDegradedCount: snap.singleConnectionDegradedCount
+            )
             await coord.revokeAndPurgeAll()
         }
     }
 
-    private func recordRetiredMetrics(preempted: Int, chunkRequests: Int) {
+    private func recordRetiredMetrics(preempted: Int, chunkRequests: Int, singleConnectionDegradedCount: Int = 0) {
         withStateLock {
             retiredPreemptedWindows += preempted
             retiredChunkRequests += chunkRequests
+            retiredSingleConnectionDegradedCount += singleConnectionDegradedCount
         }
     }
 
@@ -1624,14 +1809,21 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         url: URL,
         policy: NetdiskHeaderPolicy,
         contentTypeHint: String? = nil,
-        originalFileName: String? = nil
+        originalFileName: String? = nil,
+        driveKey: String? = nil
     ) async throws -> (resourceId: String, proxyUrl: URL) {
         let activePort = try await startIfNeeded()
         let resourceId = Self.randomHex(byteCount: 12)
+        let throttledWorkers = Self.recommendedMaxWorkers(
+            for: url,
+            policy: policy,
+            driveKey: driveKey,
+            configuredWorkers: workers
+        )
         let coordinator = ResourceStreamCoordinator(
             url: url,
             policy: policy,
-            workers: workers,
+            workers: throttledWorkers,
             chunkSize: chunkSize,
             contentTypeHint: contentTypeHint,
             originalFileName: originalFileName,
@@ -1649,7 +1841,11 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         }
         if let evictedCoord = evictedCoord {
             let snap = await evictedCoord.metricsSnapshot()
-            recordRetiredMetrics(preempted: snap.preempted, chunkRequests: snap.chunkRequests)
+            recordRetiredMetrics(
+                preempted: snap.preempted,
+                chunkRequests: snap.chunkRequests,
+                singleConnectionDegradedCount: snap.singleConnectionDegradedCount
+            )
             await evictedCoord.revokeAndPurgeAll()
         }
 
@@ -1674,15 +1870,28 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
     }
 
     public func metrics() async -> NetdiskProxyMetrics {
-        let (coords, basePreempted, baseChunkReqs) = withStateLock {
-            (Array(resources.values), retiredPreemptedWindows, retiredChunkRequests)
+        let (coords, basePreempted, baseChunkReqs, baseDegraded) = withStateLock {
+            (
+                Array(resources.values),
+                retiredPreemptedWindows,
+                retiredChunkRequests,
+                retiredSingleConnectionDegradedCount
+            )
         }
         var totalPreempted = basePreempted
         var totalChunkReqs = baseChunkReqs
+        var totalDegraded = baseDegraded
+        var minActiveWorkers: Int?
         for c in coords {
             let snap = await c.metricsSnapshot()
             totalPreempted += snap.preempted
             totalChunkReqs += snap.chunkRequests
+            totalDegraded += snap.singleConnectionDegradedCount
+            if let existingMin = minActiveWorkers {
+                minActiveWorkers = min(existingMin, snap.effectiveWorkers)
+            } else {
+                minActiveWorkers = snap.effectiveWorkers
+            }
         }
         let mem = await memoryBudget.snapshot()
         let streamSnap = streamingDelegate.metricsSnapshot()
@@ -1692,8 +1901,14 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
             preemptedWindowCount: totalPreempted,
             upstreamChunkRequests: totalChunkReqs,
             upstreamBytesRead: streamSnap.bytesRead,
-            cancelledUpstreamRequests: streamSnap.cancelled
+            cancelledUpstreamRequests: streamSnap.cancelled,
+            effectiveWorkers: minActiveWorkers ?? workers,
+            singleConnectionDegradedCount: totalDegraded
         )
+    }
+
+    public func metricsSnapshot() async -> NetdiskProxyMetrics {
+        await metrics()
     }
 
     // MARK: - Redirect-Filtered Header-First Upstream Streamers (iOS 14.0+ Safe)

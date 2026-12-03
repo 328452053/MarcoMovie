@@ -1691,6 +1691,253 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "run_ios_simulator_verify.py must verify Duo Inner Landscape vertical dock screenshot",
         )
 
+    def test_v16_source_hero_kuaiying_hud_and_dolby_guardrails(self) -> None:
+        """V16 regression guardrails for CatPaw/Guard, Hero UHD & ClearLogo race, Kuaiying mini-player recovery, HUD zero-flicker, and Dolby Vision."""
+        # Version & Bundle ID invariance
+        ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
+        self.assertEqual(ed["ios"]["versionName"], "0.8.0")
+        self.assertEqual(ed["ios"]["buildNumber"], 107)
+
+        # Task 1: CatPaw sandbox migration, installer, self-heal, HTTP T4 GET, Guard aliases & probe timeout
+        catpaw_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Runtimes" / "CatpawSourceHost.swift"
+        ).read_text(encoding="utf-8")
+        for symbol in (
+            "func migrateLegacyBundlesIfNeeded(",
+            "static func isBundle(",
+            "func installBundle(",
+            "func healMissingBundleIfNeeded(",
+            "func resolveLocalProxyUrl(",
+            "inFlightHeals",
+        ):
+            self.assertIn(symbol, catpaw_src, f"CatpawSourceHost.swift missing {symbol}")
+
+        cms_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "CmsClient.swift"
+        ).read_text(encoding="utf-8")
+        for symbol in (
+            "isCatPawHttpT4Api",
+            "mmpaw://play?",
+            "deriveMd5CompanionScriptUrl",
+            "isGuardPortedSource",
+            "netdiskLinePlayabilityTier",
+            "isGuestPlayableNetdiskDrive",
+        ):
+            self.assertIn(symbol, cms_src, f"CmsClient.swift missing {symbol}")
+
+        parser_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Parser" / "CmsParser.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("CatpawSourceHost.isBundle", parser_src)
+
+        models_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "csp_hanmiguard",
+            "wexhanxiaoquan-v1",
+            "csp_yitingguard",
+            "yueting-v1",
+            "csp_ainewlibvioguard",
+            "csp_aipan1meguard",
+            "csp_embyguard",
+            "isExternalLibrarySite",
+            "mmpaw://play?",
+        ):
+            self.assertIn(token, models_src, f"MarcoModels.swift missing {token}")
+
+        csp_bridge_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Parser" / "CspBridge.swift"
+        ).read_text(encoding="utf-8")
+        for token in ("csp_newdoubanguard", "csp_biliysguard", "csp_biliguard", "isExternalLibrarySite"):
+            self.assertIn(token, csp_bridge_src, f"CspBridge.swift missing {token}")
+
+        html_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "MacCmsHtmlFallbackSource.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("guanying", html_src)
+        self.assertIn("ainewguanying", html_src)
+
+        netdisk_search_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "NetdiskSearchSource.swift"
+        ).read_text(encoding="utf-8")
+        for token in ("aipan1me", "wexaiyueyue", "soaipansoo"):
+            self.assertIn(token, netdisk_search_src, f"NetdiskSearchSource.swift missing {token}")
+
+        probe_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "SourceHealthProbeService.swift"
+        ).read_text(encoding="utf-8")
+        for token in ("defaultHeavyRuntimeTimeoutSeconds", "10.0", "effectiveProbeTimeout", "requiresManualVerification"):
+            self.assertIn(token, probe_src, f"SourceHealthProbeService.swift missing {token}")
+
+        prep_src = (IOS_DIR / "prepare_ios.py").read_text(encoding="utf-8")
+        self.assertIn("resolveShiftedExtWithNativeScan", prep_src)
+
+        # Task 2: Hero UHD domestic direct upgrade & ClearLogo < 450ms Hedged Parallel Race
+        poster_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "PosterImageLoader.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("/view/photo/l/public/", poster_src)
+        self.assertIn("https://movie.douban.com/", poster_src)
+        self.assertIn("v.qq.com", poster_src)
+        self.assertIn("baike.baidu.com", poster_src)
+        self.assertIn("cn.bing.com", poster_src)
+        self.assertIn("padMinUhdPixelWidth: Int = 1440", poster_src)
+
+        home_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "HomeViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("0.22", home_src)
+        self.assertIn("preferPortrait: self.isPortraitHeroLayout", home_src)
+
+        logo_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "StylizedTitleLogoService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "authoritativePriorityWindowSeconds: TimeInterval = 0.22",
+            "bingAuthoritativeGraceWaitSeconds: TimeInterval = 0.18",
+            "wikimediaHardTimeoutSeconds: TimeInterval = 1.6",
+            "raceClearLogoChannels",
+            "scheduleBackgroundTmdbCacheRefresh",
+            "isOverseasReachableForClearLogo",
+        ):
+            self.assertIn(token, logo_src, f"StylizedTitleLogoService.swift missing {token}")
+
+        tmdb_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "TmdbNetworkCoordinator.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("clearLogoHardTimeoutSeconds: TimeInterval = 1.6", tmdb_src)
+        self.assertIn("func isOverseasReachableForClearLogo(", tmdb_src)
+
+        # Task 3: Kuaiying mini-player smart routing, failover, isStreamLoaded, error UI & RangeProxy throttling
+        split_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "SplitMiniPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "findNextPlayableFailoverLineIndex",
+            "performSeamlessLineFailover",
+            "miniPlaybackErrorOverlayView",
+            "0.45",
+            "avPlayerEngineDidBecomeReady",
+            "mpvMetalViewDidLoadFile",
+            "mpvMetalViewDidRenderFirstFrame",
+            "presentTerminalMiniPlaybackError",
+        ):
+            self.assertIn(token, split_src, f"SplitMiniPlayerViewController.swift missing {token}")
+
+        detail_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "VideoDetailViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("netdiskLinePlayabilityTier", detail_src)
+        self.assertIn("bestPlayableLineIndex", detail_src)
+
+        shared_session_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoSharedPlaybackSession.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("mpvMetalView.requestRender()", shared_session_src)
+
+        range_proxy_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "NetdiskRangeProxyServer.swift"
+        ).read_text(encoding="utf-8")
+        for token in ("recommendedMaxWorkers", "singleConnectionDegradedCount", "isDegradedToSingleSequential"):
+            self.assertIn(token, range_proxy_src, f"NetdiskRangeProxyServer.swift missing {token}")
+
+        # Task 4: Cascading route sheet in-place update & scroll deferral + Cinema HUD lazy menus & auto-hide lock
+        sheet_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "CinemaCascadingRouteSheetController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "depotChipButtonsById",
+            "sourceChipButtonsById",
+            "lineRowViewsByIndex",
+            "UIView.performWithoutAnimation",
+            "UIScrollViewDelegate",
+            "isAnyScrollViewInteracting",
+            "0.35",
+            "scrollViewDidEndDragging",
+            "scrollViewDidEndDecelerating",
+        ):
+            self.assertIn(token, sheet_src, f"CinemaCascadingRouteSheetController.swift missing {token}")
+
+        cinema_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "CinemaPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "UIDeferredMenuElement.uncached",
+            "if #available(iOS 15.0, *)",
+            "isHudAutoHideSuspended",
+            "contextMenuInteraction(",
+            "onCommit",
+        ):
+            self.assertIn(token, cinema_src, f"CinemaPlayerViewController.swift missing {token}")
+        self.assertNotIn("rebuildMenus(", cinema_src, "CinemaPlayerViewController must remove high-frequency rebuildMenus() calls")
+
+        # Task 5: Dolby Vision AVPlayer EDR routing & libmpv Metal IPT-PQ-C2 shader + bridge observation + FBO self-heal
+        profiles_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "PlayerProfiles.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "struct DolbyVisionProfile5ColorMath",
+            "func iptPqC2ToLmsPq(",
+            "func pqEotf(",
+            "func linearLmsToRgb(",
+            "func toneMapHighlightKnee(",
+        ):
+            self.assertIn(token, profiles_src, f"PlayerProfiles.swift missing {token}")
+
+        av_engine_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoAvPlayerEngine.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("if #available(iOS 17.0, *)", av_engine_src)
+        self.assertIn("wantsExtendedDynamicRangeContent = true", av_engine_src)
+        self.assertIn("avPlayerEngineDidBecomeReady", av_engine_src)
+        self.assertIn("avPlayerEngineDidRenderFirstFrame", av_engine_src)
+
+        mpv_bridge_src = (
+            IOS_DIR / "Sources" / "MarcoNativeBridges" / "MMMpvNativeBridge.mm"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "current-tracks/video/dolby-vision-profile",
+            "current-tracks/video/codec",
+            "video-params/primaries",
+            "video-params/gamma",
+            "video-params/colorlevels",
+            "int flipY = 0;",
+        ):
+            self.assertIn(token, mpv_bridge_src, f"MMMpvNativeBridge.mm missing {token}")
+
+        mpv_view_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoMpvMetalView.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "isDolbyVisionProfile5",
+            "wantsExtendedDynamicRangeContent",
+            "MarcoMetalColorUniforms",
+            "0.097569",
+            "0.205226",
+            "0.676890",
+            "pendingDrawableRebuildAfterSmallBounds",
+            "func requestRender()",
+            "mpvMetalViewDidLoadFile",
+            "mpvMetalViewDidRenderFirstFrame",
+        ):
+            self.assertIn(token, mpv_view_src, f"MarcoMpvMetalView.swift missing {token}")
+
+        # V16 Swift regression test file presence & coverage
+        v16_test_path = (
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "V16SourceHeroKuaiyingHudAndDolbyTests.swift"
+        )
+        self.assertTrue(v16_test_path.is_file(), "V16SourceHeroKuaiyingHudAndDolbyTests.swift must exist")
+        v16_src = v16_test_path.read_text(encoding="utf-8")
+        for test_fn in (
+            "testCatPawMigrationBundleInstallMd5SelfHealAndHttpT4Protocol",
+            "testGuardRawExtensionPreservationAliasesAndHealthProbeBudget",
+            "testClearLogoHedgedParallelRaceSub500msAndWikimediaCircuitBreaker",
+            "testKuaiyingSmartLinePriorityAndRangeProxyConcurrencyDegradation",
+            "testDolbyVisionRoutingAndProfile5IptPqC2ShaderMathPrecision",
+        ):
+            self.assertIn(test_fn, v16_src, f"V16 test file missing {test_fn}")
+
 
 if __name__ == "__main__":
     unittest.main()

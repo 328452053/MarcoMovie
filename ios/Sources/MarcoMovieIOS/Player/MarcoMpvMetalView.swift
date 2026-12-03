@@ -39,6 +39,8 @@ public protocol MarcoMpvMetalViewDelegate: AnyObject {
     func mpvMetalView(_ view: MarcoMpvMetalView, onTracksUpdated snapshot: MarcoMpvTracksSnapshot)
     func mpvMetalView(_ view: MarcoMpvMetalView, onVideoSizeChanged size: CGSize)
     func mpvMetalView(_ view: MarcoMpvMetalView, onTrackSpecUpdated spec: MediaTrackSpec)
+    func mpvMetalViewDidLoadFile(_ view: MarcoMpvMetalView)
+    func mpvMetalViewDidRenderFirstFrame(_ view: MarcoMpvMetalView)
     func mpvMetalViewDidComplete(_ view: MarcoMpvMetalView)
     func mpvMetalView(_ view: MarcoMpvMetalView, onError message: String)
     func mpvMetalView(_ view: MarcoMpvMetalView, onUnavailable reason: String)
@@ -47,20 +49,34 @@ public protocol MarcoMpvMetalViewDelegate: AnyObject {
 public extension MarcoMpvMetalViewDelegate {
     func mpvMetalView(_ view: MarcoMpvMetalView, onVideoSizeChanged size: CGSize) {}
     func mpvMetalView(_ view: MarcoMpvMetalView, onTrackSpecUpdated spec: MediaTrackSpec) {}
+    func mpvMetalViewDidLoadFile(_ view: MarcoMpvMetalView) {}
+    func mpvMetalViewDidRenderFirstFrame(_ view: MarcoMpvMetalView) {}
 }
 
-// MARK: - Inline Metal Viewport Uniform
+// MARK: - Inline Metal Viewport & Color Uniforms
 
 private struct MarcoMetalViewportScale {
     var scaleX: Float
     var scaleY: Float
 }
 
+private struct MarcoMetalColorUniforms: Equatable {
+    var mode: Int32         // 0 = passthrough, 1 = DV Profile 5 IPT-PQ-C2 reconstruction
+    var colorLevels: Int32  // 0 = limited/tv, 1 = full/pc
+    var outputGamut: Int32  // 0 = Rec.709, 1 = Display P3
+    var edrHeadroom: Float  // clamped [1.0, 4.0]
+    var gammaMode: Float    // 0 = sRGB/2.2 inverse, 1 = PQ inverse, 2 = linear
+    var _pad0: Float = 0
+    var _pad1: Float = 0
+    var _pad2: Float = 0
+}
+
 // MARK: - Zero-Copy Metal + libmpv View
 
 /// Pure UIKit view backed directly by `CAMetalLayer` that blits IOSurface-backed `CVPixelBuffer`
 /// frames from `MMMpvNativeBridge` with zero CPU copies, Anime4K GLSL shader support, ASS styled
-/// subtitles, multi-track switching, HDR tone mapping, and FFmpeg `lavfi` vocal loudness filters.
+/// subtitles, multi-track switching, HDR tone mapping, Dolby Vision Profile 5 `IPT-PQ-C2` Metal
+/// color reconstruction, and FFmpeg `lavfi` vocal loudness filters.
 public final class MarcoMpvMetalView: UIView {
     public override class var layerClass: AnyClass {
         CAMetalLayer.self
@@ -87,6 +103,8 @@ public final class MarcoMpvMetalView: UIView {
     public private(set) var currentBufferedMs: Int64 = 0
     public private(set) var isPlaying: Bool = false
     public private(set) var isBuffering: Bool = false
+    public private(set) var hasRenderedFirstFrame: Bool = false
+    public private(set) var isDolbyVisionProfile5: Bool = false
     public private(set) var currentRate: Float = 1.0
     public private(set) var currentVolume: Float = 1.0
     public private(set) var videoSize: CGSize = .zero
@@ -122,6 +140,17 @@ public final class MarcoMpvMetalView: UIView {
     private var isDestroyed = false
     private var isLiveStream = false
     private var hasEmittedFatalErrorForCurrentLoad = false
+    private var lockedHasRenderedFirstFrame = false
+    private var currentLoadToken = 0
+    private var pendingDrawableRebuildAfterSmallBounds = false
+    private var lockedColorUniforms = MarcoMetalColorUniforms(
+        mode: 0,
+        colorLevels: 1,
+        outputGamut: 1,
+        edrHeadroom: 1.0,
+        gammaMode: 2.0
+    )
+    private var didOverrideTargetTrcForDv5 = false
     private var lastDrawableSize: CGSize = .zero
     private var latestPixelBuffer: CVPixelBuffer?
     private var cachedTracksSnapshot = MarcoMpvTracksSnapshot()
@@ -133,6 +162,11 @@ public final class MarcoMpvMetalView: UIView {
     private var rawVideoPrimaries: String = ""
     private var rawVideoGamma: String = ""
     private var rawVideoColormatrix: String = ""
+    private var rawDolbyVisionProfile: Int = 0
+    private var rawTrackVideoCodec: String = ""
+    private var rawVideoColorLevels: String = ""
+    private var rawVideoOutColormatrix: String = ""
+    private var rawVideoOutGamma: String = ""
     private var rawVideoSigPeak: Double = 0
     private var rawContainerFps: Double = 0
     private var rawEstimatedVfFps: Double = 0
@@ -156,10 +190,97 @@ public final class MarcoMpvMetalView: UIView {
         float scaleY;
     };
 
+    struct ColorUniforms {
+        int32_t mode;
+        int32_t colorLevels;
+        int32_t outputGamut;
+        float edrHeadroom;
+        float gammaMode;
+        float _pad0;
+        float _pad1;
+        float _pad2;
+    };
+
     struct VertexOut {
         float4 position [[position]];
         float2 texCoord;
     };
+
+    static inline float marcoSrgbEotfScalar(float v) {
+        float x = clamp(v, 0.0, 1.0);
+        return (x <= 0.04045) ? (x / 12.92) : pow((x + 0.055) / 1.055, 2.4);
+    }
+
+    static inline float3 marcoSrgbEotf(float3 c) {
+        return float3(
+            marcoSrgbEotfScalar(c.r),
+            marcoSrgbEotfScalar(c.g),
+            marcoSrgbEotfScalar(c.b)
+        );
+    }
+
+    static inline float marcoSrgbOetfScalar(float l) {
+        float x = clamp(l, 0.0, 1.0);
+        return (x <= 0.0031308) ? (12.92 * x) : (1.055 * pow(x, 1.0 / 2.4) - 0.055);
+    }
+
+    static inline float3 marcoSrgbOetf(float3 c) {
+        return float3(
+            marcoSrgbOetfScalar(c.r),
+            marcoSrgbOetfScalar(c.g),
+            marcoSrgbOetfScalar(c.b)
+        );
+    }
+
+    static inline float marcoPqEotfScalar(float v) {
+        constexpr float m1 = 2610.0 / 16384.0;
+        constexpr float m2 = (2523.0 / 4096.0) * 128.0;
+        constexpr float c1 = 3424.0 / 4096.0;
+        constexpr float c2 = (2413.0 / 4096.0) * 32.0;
+        constexpr float c3 = (2392.0 / 4096.0) * 32.0;
+        float x = clamp(v, 0.0, 1.0);
+        if (x <= 0.0) {
+            return 0.0;
+        }
+        float p = pow(x, 1.0 / m2);
+        float num = p - c1;
+        if (num <= 0.0) {
+            return 0.0;
+        }
+        float den = max(c2 - c3 * p, 1e-6);
+        return pow(num / den, 1.0 / m1);
+    }
+
+    static inline float3 marcoPqEotf(float3 c) {
+        return float3(
+            marcoPqEotfScalar(c.r),
+            marcoPqEotfScalar(c.g),
+            marcoPqEotfScalar(c.b)
+        );
+    }
+
+    static inline float marcoPqOetfScalar(float l) {
+        constexpr float m1 = 2610.0 / 16384.0;
+        constexpr float m2 = (2523.0 / 4096.0) * 128.0;
+        constexpr float c1 = 3424.0 / 4096.0;
+        constexpr float c2 = (2413.0 / 4096.0) * 32.0;
+        constexpr float c3 = (2392.0 / 4096.0) * 32.0;
+        float x = clamp(l, 0.0, 1.0);
+        if (x <= 0.0) {
+            return 0.0;
+        }
+        float y = pow(x, m1);
+        float ratio = (c1 + c2 * y) / max(1.0 + c3 * y, 1e-6);
+        return (ratio <= 0.0) ? 0.0 : pow(ratio, m2);
+    }
+
+    static inline float3 marcoPqOetf(float3 c) {
+        return float3(
+            marcoPqOetfScalar(c.r),
+            marcoPqOetfScalar(c.g),
+            marcoPqOetfScalar(c.b)
+        );
+    }
 
     vertex VertexOut marcoMpvVertex(
         uint vertexID [[vertex_id]],
@@ -186,14 +307,104 @@ public final class MarcoMpvMetalView: UIView {
 
     fragment float4 marcoMpvFragment(
         VertexOut in [[stage_in]],
-        texture2d<float, access::sample> colorTexture [[texture(0)]]
+        texture2d<float, access::sample> colorTexture [[texture(0)]],
+        constant ColorUniforms &uniforms [[buffer(0)]]
     ) {
         constexpr sampler linearSampler(
             mag_filter::linear,
             min_filter::linear,
             address::clamp_to_edge
         );
-        return colorTexture.sample(linearSampler, in.texCoord);
+        float4 sampled = colorTexture.sample(linearSampler, in.texCoord);
+        if (uniforms.mode == 0) {
+            return sampled;
+        }
+
+        // Step 1: Undo OpenGLES ra_gl display transfer and Rec.2020-NCL matrix to recover (I, Ct, Cp).
+        float3 rgb = clamp(sampled.rgb, 0.0, 1.0);
+        if (uniforms.gammaMode < 0.5) {
+            // sRGB / 2.2 inverse: undo display OETF and convert back to PQ code domain.
+            float3 linSdr = marcoSrgbEotf(rgb);
+            rgb = marcoPqOetf(linSdr * (203.0 / 10000.0));
+        } else if (uniforms.gammaMode < 1.5) {
+            // PQ inverse: re-encode linear-light samples back to PQ code domain.
+            rgb = marcoPqOetf(rgb);
+        }
+
+        constexpr float kr = 0.2627;
+        constexpr float kg = 0.6780;
+        constexpr float kb = 0.0593;
+        float yRec = kr * rgb.r + kg * rgb.g + kb * rgb.b;
+        float cbRec = (rgb.b - yRec) / (2.0 * (1.0 - kb));
+        float crRec = (rgb.r - yRec) / (2.0 * (1.0 - kr));
+
+        float I = yRec;
+        float Ct = cbRec;
+        float Cp = crRec;
+        if (uniforms.colorLevels == 0) {
+            // Undo limited/TV range expansion back to full-range IPT-PQ-C2.
+            I = yRec * (219.0 / 255.0) + (16.0 / 255.0);
+            Ct = cbRec * (224.0 / 255.0);
+            Cp = crRec * (224.0 / 255.0);
+        }
+        I = clamp(I, 0.0, 1.0);
+        Ct = clamp(Ct, -0.5, 0.5);
+        Cp = clamp(Cp, -0.5, 0.5);
+
+        // Step 2: Official Dolby Vision Profile 5 IPT-PQ-C2 -> LMS'
+        float3 lmsPq = float3(
+            I + 0.097569 * Ct + 0.205226 * Cp,
+            I - 0.113880 * Ct + 0.133217 * Cp,
+            I + 0.032615 * Ct - 0.676890 * Cp
+        );
+
+        // Step 3: ST.2084 PQ EOTF -> linear optical LMS
+        float3 lms = marcoPqEotf(lmsPq);
+
+        // Step 4: D65 Hunt-Pointer-Estevez LMS -> Linear Display P3 / Linear Rec.709
+        float3 linRgb;
+        float3 lumaWeights;
+        if (uniforms.outputGamut == 0) {
+            linRgb = float3(
+                 5.43254354 * lms.x - 4.67884778 * lms.y + 0.24630424 * lms.z,
+                -1.10515756 * lms.x + 2.31107418 * lms.y - 0.20591662 * lms.z,
+                 0.02810373 * lms.x - 0.19465099 * lms.y + 1.16654726 * lms.z
+            );
+            lumaWeights = float3(0.2126, 0.7152, 0.0722);
+        } else {
+            linRgb = float3(
+                 4.27185296 * lms.x - 3.43787080 * lms.y + 0.16601784 * lms.z,
+                -0.88814381 * lms.x + 2.07904932 * lms.y - 0.19090551 * lms.z,
+                 0.03838056 * lms.x - 0.08984477 * lms.y + 1.05146421 * lms.z
+            );
+            lumaWeights = float3(0.22897456, 0.69173852, 0.07928691);
+        }
+        linRgb *= (10000.0 / 203.0);
+
+        // Soft luminance-preserving gamut compression for any negative out-of-gamut component.
+        float minCh = min(linRgb.r, min(linRgb.g, linRgb.b));
+        if (minCh < 0.0) {
+            float lum = max(dot(linRgb, lumaWeights), 0.0);
+            float denom = max(lum - minCh, 1e-6);
+            float t = clamp(lum / denom, 0.0, 1.0);
+            linRgb = mix(float3(lum), linRgb, t);
+        }
+        linRgb = max(linRgb, float3(0.0));
+
+        // Step 5: Smooth C1 highlight knee roll-off tone mapping + Display P3 / sRGB OETF
+        float safeHeadroom = clamp(uniforms.edrHeadroom, 1.0, 4.0);
+        float knee = clamp(0.72 + 0.06 * log2(safeHeadroom), 0.72, 0.84);
+        float targetPeak = 1.0;
+        float peak = max(linRgb.r, max(linRgb.g, linRgb.b));
+        if (peak > knee && peak > 1e-6) {
+            float head = max(0.05, targetPeak - knee);
+            float excess = peak - knee;
+            float mappedPeak = knee + head * (excess / (head + excess));
+            linRgb *= (mappedPeak / peak);
+        }
+
+        float3 outRgb = marcoSrgbOetf(linRgb);
+        return float4(clamp(outRgb, 0.0, 1.0), 1.0);
     }
     """
 
@@ -231,6 +442,7 @@ public final class MarcoMpvMetalView: UIView {
         let layer = metalLayer
         layer.device = device
         layer.pixelFormat = .bgra8Unorm
+        layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         layer.framebufferOnly = true
         layer.isOpaque = true
         layer.backgroundColor = UIColor.black.cgColor
@@ -350,13 +562,44 @@ public final class MarcoMpvMetalView: UIView {
         super.didMoveToWindow()
         if let screen = window?.screen {
             metalLayer.contentsScale = screen.scale
+            updateDolbyVisionColorPipelineState()
         }
-        updateDrawableSizeIfNeeded()
+        let didResize = updateDrawableSizeIfNeeded()
+        if didResize && bounds.width >= 2 && bounds.height >= 2 {
+            requestRender()
+        }
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        updateDrawableSizeIfNeeded()
+        let didResize = updateDrawableSizeIfNeeded()
+        if didResize && bounds.width >= 2 && bounds.height >= 2 {
+            requestRender()
+        }
+    }
+
+    /// Synchronizes drawable dimensions when bounds are valid (`>= 2pt`), triggers an immediate
+    /// libmpv render pass, and re-blits the latest non-tiny frame onto `CAMetalLayer`.
+    public func requestRender() {
+        if bounds.width >= 2 && bounds.height >= 2 {
+            _ = updateDrawableSizeIfNeeded()
+        }
+        #if canImport(MarcoNativeBridges)
+        bridge?.renderIfNeeded()
+        #endif
+        var cachedBuffer: CVPixelBuffer?
+        stateLock.lock()
+        let blocked = isMetalPaused || isDestroyed
+        cachedBuffer = latestPixelBuffer
+        stateLock.unlock()
+        guard !blocked else { return }
+        if let buffer = cachedBuffer {
+            let bufW = CVPixelBufferGetWidth(buffer)
+            let bufH = CVPixelBufferGetHeight(buffer)
+            if bufW >= 64 && bufH >= 64 {
+                enqueueRender(pixelBuffer: buffer)
+            }
+        }
     }
 
     /// Proportionally clamps pixel drawable dimensions so the longest side never exceeds `maxDimension`
@@ -416,14 +659,20 @@ public final class MarcoMpvMetalView: UIView {
         return Self.proportionalPixelDrawableSize(boundsSize: bounds.size, scale: scale)
     }
 
-    private func updateDrawableSizeIfNeeded() {
-        guard bounds.width > 1 && bounds.height > 1 else { return }
-        let pixelSize = currentPixelDrawableSize()
-        guard abs(pixelSize.width - lastDrawableSize.width) >= 1.0
-            || abs(pixelSize.height - lastDrawableSize.height) >= 1.0
-        else {
-            return
+    @discardableResult
+    private func updateDrawableSizeIfNeeded(forceRebuild: Bool = false) -> Bool {
+        guard bounds.width >= 2 && bounds.height >= 2 else {
+            pendingDrawableRebuildAfterSmallBounds = true
+            return false
         }
+        let wasPendingSmallBounds = pendingDrawableRebuildAfterSmallBounds
+        let pixelSize = currentPixelDrawableSize()
+        let sizeChanged = abs(pixelSize.width - lastDrawableSize.width) >= 1.0
+            || abs(pixelSize.height - lastDrawableSize.height) >= 1.0
+        guard forceRebuild || wasPendingSmallBounds || sizeChanged else {
+            return false
+        }
+        pendingDrawableRebuildAfterSmallBounds = false
         lastDrawableSize = pixelSize
         metalLayer.drawableSize = pixelSize
 
@@ -435,9 +684,13 @@ public final class MarcoMpvMetalView: UIView {
         stateLock.lock()
         cachedBuffer = latestPixelBuffer
         stateLock.unlock()
-        if let buffer = cachedBuffer {
+        if let buffer = cachedBuffer,
+           CVPixelBufferGetWidth(buffer) >= 64,
+           CVPixelBufferGetHeight(buffer) >= 64
+        {
             enqueueRender(pixelBuffer: buffer)
         }
+        return true
     }
 
     // MARK: - Zero-Copy Metal Blit Pipeline
@@ -445,6 +698,7 @@ public final class MarcoMpvMetalView: UIView {
     private func enqueueRender(pixelBuffer: CVPixelBuffer) {
         stateLock.lock()
         let paused = isMetalPaused || isDestroyed
+        let loadToken = currentLoadToken
         if !isDestroyed {
             latestPixelBuffer = pixelBuffer
         }
@@ -452,14 +706,15 @@ public final class MarcoMpvMetalView: UIView {
         guard !paused else { return }
 
         metalRenderQueue.async { [weak self] in
-            self?.renderPixelBufferOnMetalQueue(pixelBuffer)
+            self?.renderPixelBufferOnMetalQueue(pixelBuffer, loadToken: loadToken)
         }
     }
 
-    private func renderPixelBufferOnMetalQueue(_ pixelBuffer: CVPixelBuffer) {
+    private func renderPixelBufferOnMetalQueue(_ pixelBuffer: CVPixelBuffer, loadToken: Int) {
         stateLock.lock()
         let blocked = isMetalPaused || isDestroyed
         let currentAspectMode = lockedAspectMode
+        var colorUniforms = lockedColorUniforms
         stateLock.unlock()
         guard !blocked else { return }
 
@@ -493,6 +748,7 @@ public final class MarcoMpvMetalView: UIView {
             return
         }
 
+        var didCommitValidFrame = false
         autoreleasepool {
             guard let drawable = metalLayer.nextDrawable() else {
                 return
@@ -527,6 +783,11 @@ public final class MarcoMpvMetalView: UIView {
             encoder.setRenderPipelineState(pipelineState)
             encoder.setVertexBytes(&scale, length: MemoryLayout<MarcoMetalViewportScale>.stride, index: 0)
             encoder.setFragmentTexture(texture, index: 0)
+            encoder.setFragmentBytes(
+                &colorUniforms,
+                length: MemoryLayout<MarcoMetalColorUniforms>.stride,
+                index: 0
+            )
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             encoder.endEncoding()
 
@@ -538,6 +799,28 @@ public final class MarcoMpvMetalView: UIView {
             commandBuffer.present(drawable)
             commandBuffer.commit()
             CVMetalTextureCacheFlush(cache, 0)
+            didCommitValidFrame = (bufWidth >= 64 && bufHeight >= 64)
+        }
+
+        if didCommitValidFrame {
+            var shouldNotifyFirstFrame = false
+            stateLock.lock()
+            if !isDestroyed && currentLoadToken == loadToken && !lockedHasRenderedFirstFrame {
+                lockedHasRenderedFirstFrame = true
+                shouldNotifyFirstFrame = true
+            }
+            stateLock.unlock()
+            if shouldNotifyFirstFrame {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    self.stateLock.lock()
+                    let stillValid = !self.isDestroyed && self.currentLoadToken == loadToken
+                    self.stateLock.unlock()
+                    guard stillValid else { return }
+                    self.hasRenderedFirstFrame = true
+                    self.delegate?.mpvMetalViewDidRenderFirstFrame(self)
+                }
+            }
         }
     }
 
@@ -553,7 +836,14 @@ public final class MarcoMpvMetalView: UIView {
             return nil
         }
 
-        let initialSize = currentPixelDrawableSize()
+        let initialSize: CGSize
+        if bounds.width < 2 || bounds.height < 2 {
+            initialSize = CGSize(width: 1280, height: 720)
+            pendingDrawableRebuildAfterSmallBounds = true
+        } else {
+            initialSize = currentPixelDrawableSize()
+            pendingDrawableRebuildAfterSmallBounds = false
+        }
         lastDrawableSize = initialSize
         metalLayer.drawableSize = initialSize
 
@@ -774,6 +1064,11 @@ public final class MarcoMpvMetalView: UIView {
         rawVideoPrimaries = ""
         rawVideoGamma = ""
         rawVideoColormatrix = ""
+        rawDolbyVisionProfile = 0
+        rawTrackVideoCodec = ""
+        rawVideoColorLevels = ""
+        rawVideoOutColormatrix = ""
+        rawVideoOutGamma = ""
         rawVideoSigPeak = 0
         rawContainerFps = 0
         rawEstimatedVfFps = 0
@@ -782,6 +1077,7 @@ public final class MarcoMpvMetalView: UIView {
         rawAudioChannelsDesc = ""
         currentHwdec = ""
         currentTrackSpec = MediaTrackSpec()
+        updateDolbyVisionColorPipelineState()
     }
 
     private var pendingExternalSubtitles: [ExternalSubtitleTrack] = []
@@ -802,6 +1098,12 @@ public final class MarcoMpvMetalView: UIView {
         }
         hasEmittedFatalErrorForCurrentLoad = false
         hasLoadedCurrentFile = false
+        hasRenderedFirstFrame = false
+        stateLock.lock()
+        currentLoadToken &+= 1
+        lockedHasRenderedFirstFrame = false
+        latestPixelBuffer = nil
+        stateLock.unlock()
         pendingExternalSubtitles = externalSubtitles
         guard Self.isRuntimeAvailable else {
             DispatchQueue.main.async { [weak self] in
@@ -1032,6 +1334,7 @@ public final class MarcoMpvMetalView: UIView {
 
     public func stop() {
         hasLoadedCurrentFile = false
+        hasRenderedFirstFrame = false
         pendingExternalSubtitles.removeAll()
         #if canImport(MarcoNativeBridges)
         bridge?.command(["stop"])
@@ -1041,10 +1344,12 @@ public final class MarcoMpvMetalView: UIView {
         currentPositionMs = 0
         currentDurationMs = 0
         currentBufferedMs = 0
-        resetDecodedTrackSpecState()
         stateLock.lock()
+        currentLoadToken &+= 1
+        lockedHasRenderedFirstFrame = false
         latestPixelBuffer = nil
         stateLock.unlock()
+        resetDecodedTrackSpecState()
     }
 
     public func destroy() {
@@ -1109,6 +1414,132 @@ public final class MarcoMpvMetalView: UIView {
         return paths.joined(separator: ":")
     }
 
+    // MARK: - Dolby Vision Profile 5 & Metal EDR Color Calibration
+
+    /// Pure detector identifying Dolby Vision Profile 5 (`IPT-PQ-C2` / `dvh1` without HDR10/HLG base layer)
+    /// while excluding Profiles 7/8 that carry BT.2020 HDR10 compatibility layers handled natively by libmpv.
+    public static func detectDolbyVisionProfile5(
+        dolbyVisionProfile: Int,
+        colormatrix: String,
+        trackVideoCodec: String,
+        videoCodec: String,
+        gamma: String,
+        primaries: String
+    ) -> Bool {
+        if dolbyVisionProfile == 5 {
+            return true
+        }
+        if dolbyVisionProfile == 7 || dolbyVisionProfile == 8 {
+            return false
+        }
+        let cmLower = colormatrix.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if cmLower == "dolbyvision" || cmLower.contains("dolbyvision") {
+            return true
+        }
+        let codecLower = "\(trackVideoCodec) \(videoCodec)".lowercased()
+        let isDvh1OrDvhe = codecLower.contains("dvh1") || codecLower.contains("dvhe")
+        if isDvh1OrDvhe && dolbyVisionProfile == 0 {
+            let gammaLower = gamma.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let primLower = primaries.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let hasHdrCompatLayer = (gammaLower == "pq"
+                || gammaLower == "hlg"
+                || gammaLower.contains("st2084")
+                || gammaLower.contains("smpte2084")
+                || gammaLower.contains("arib"))
+                || primLower.contains("bt.2020")
+            if !hasHdrCompatLayer {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func updateDolbyVisionColorPipelineState() {
+        let detectedDv5 = Self.detectDolbyVisionProfile5(
+            dolbyVisionProfile: rawDolbyVisionProfile,
+            colormatrix: rawVideoColormatrix,
+            trackVideoCodec: rawTrackVideoCodec,
+            videoCodec: rawVideoCodec,
+            gamma: rawVideoGamma,
+            primaries: rawVideoPrimaries
+        )
+        isDolbyVisionProfile5 = detectedDv5
+
+        let inGamma = rawVideoGamma.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let outGamma = rawVideoOutGamma.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let primLower = rawVideoPrimaries.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let inIsPq = inGamma == "pq" || inGamma.contains("st2084") || inGamma.contains("smpte2084")
+        let inIsHlg = inGamma == "hlg" || inGamma.contains("arib")
+        let isHdrSignal = detectedDv5 || inIsPq || inIsHlg || primLower.contains("bt.2020") || currentTrackSpec.isHdr
+
+        #if canImport(MarcoNativeBridges)
+        if let target = bridge {
+            if detectedDv5 && inIsPq && !didOverrideTargetTrcForDv5 {
+                target.setPropertyString("target-trc", value: "pq")
+                didOverrideTargetTrcForDv5 = true
+            } else if !detectedDv5 && didOverrideTargetTrcForDv5 {
+                target.setPropertyString("target-trc", value: "auto")
+                didOverrideTargetTrcForDv5 = false
+            }
+        }
+        #endif
+
+        let screen = window?.screen ?? UIScreen.main
+        let supportsP3 = screen.traitCollection.displayGamut == .P3
+        let targetColorSpaceName: CFString = (isHdrSignal && supportsP3)
+            ? CGColorSpace.displayP3
+            : CGColorSpace.sRGB
+        if let cs = CGColorSpace(name: targetColorSpaceName) {
+            metalLayer.colorspace = cs
+        }
+        if #available(iOS 16.0, *) {
+            metalLayer.wantsExtendedDynamicRangeContent = isHdrSignal
+        }
+
+        let levelsLower = rawVideoColorLevels.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let colorLevelsValue: Int32 = (levelsLower == "limited" || levelsLower == "tv") ? 0 : 1
+        let outputGamutValue: Int32 = supportsP3 ? 1 : 0
+        let rawHeadroom = Float(MarcoAvPlayerEngine.potentialEdrHeadroom())
+        let clampedHeadroom: Float = rawHeadroom.isFinite ? max(1.0, min(rawHeadroom, 4.0)) : 1.0
+
+        let outIsSdr = outGamma == "bt.1886" || outGamma == "srgb" || outGamma == "gamma2.2" || outGamma == "gamma2.4"
+        let outIsLinear = outGamma == "linear"
+        let gammaModeValue: Float
+        if inIsPq && outIsSdr {
+            gammaModeValue = 0.0
+        } else if inIsPq && outIsLinear {
+            gammaModeValue = 1.0
+        } else {
+            gammaModeValue = 2.0
+        }
+
+        let nextUniforms = MarcoMetalColorUniforms(
+            mode: detectedDv5 ? 1 : 0,
+            colorLevels: colorLevelsValue,
+            outputGamut: outputGamutValue,
+            edrHeadroom: clampedHeadroom,
+            gammaMode: gammaModeValue
+        )
+
+        var uniformsChanged = false
+        var cachedBuffer: CVPixelBuffer?
+        stateLock.lock()
+        if lockedColorUniforms != nextUniforms {
+            lockedColorUniforms = nextUniforms
+            uniformsChanged = true
+            cachedBuffer = latestPixelBuffer
+        }
+        stateLock.unlock()
+
+        if uniformsChanged,
+           let buffer = cachedBuffer,
+           CVPixelBufferGetWidth(buffer) >= 64,
+           CVPixelBufferGetHeight(buffer) >= 64
+        {
+            enqueueRender(pixelBuffer: buffer)
+        }
+    }
+
     // MARK: - Event Parsing
 
     #if canImport(MarcoNativeBridges)
@@ -1136,8 +1567,17 @@ public final class MarcoMpvMetalView: UIView {
             if anime4kEnabled {
                 setAnime4kEnabled(true)
             }
+            _ = updateDrawableSizeIfNeeded()
+            requestRender()
+            delegate?.mpvMetalViewDidLoadFile(self)
 
-        case "video-reconfig", "audio-reconfig":
+        case "video-reconfig":
+            syncTrackSpecPropertiesFromBridge()
+            if !hasRenderedFirstFrame {
+                requestRender()
+            }
+
+        case "audio-reconfig":
             syncTrackSpecPropertiesFromBridge()
 
         case "playback-restart":
@@ -1296,6 +1736,7 @@ public final class MarcoMpvMetalView: UIView {
 
         case "video-codec":
             rawVideoCodec = (value as? String) ?? ""
+            updateDolbyVisionColorPipelineState()
             rebuildAndEmitTrackSpec()
 
         case "video-format":
@@ -1304,15 +1745,40 @@ public final class MarcoMpvMetalView: UIView {
 
         case "video-params/primaries":
             rawVideoPrimaries = (value as? String) ?? ""
+            updateDolbyVisionColorPipelineState()
             rebuildAndEmitTrackSpec()
 
         case "video-params/gamma":
             rawVideoGamma = (value as? String) ?? ""
+            updateDolbyVisionColorPipelineState()
             rebuildAndEmitTrackSpec()
 
         case "video-params/colormatrix":
             rawVideoColormatrix = (value as? String) ?? ""
+            updateDolbyVisionColorPipelineState()
             rebuildAndEmitTrackSpec()
+
+        case "current-tracks/video/dolby-vision-profile":
+            rawDolbyVisionProfile = (value as? NSNumber)?.intValue ?? 0
+            updateDolbyVisionColorPipelineState()
+            rebuildAndEmitTrackSpec()
+
+        case "current-tracks/video/codec":
+            rawTrackVideoCodec = (value as? String) ?? ""
+            updateDolbyVisionColorPipelineState()
+            rebuildAndEmitTrackSpec()
+
+        case "video-params/colorlevels":
+            rawVideoColorLevels = (value as? String) ?? ""
+            updateDolbyVisionColorPipelineState()
+
+        case "video-out-params/colormatrix":
+            rawVideoOutColormatrix = (value as? String) ?? ""
+            updateDolbyVisionColorPipelineState()
+
+        case "video-out-params/gamma":
+            rawVideoOutGamma = (value as? String) ?? ""
+            updateDolbyVisionColorPipelineState()
 
         case "video-params/sig-peak":
             if let peak = (value as? NSNumber)?.doubleValue, peak.isFinite && peak >= 0 {
@@ -1393,6 +1859,20 @@ public final class MarcoMpvMetalView: UIView {
         if let prim = target.getPropertyString("video-params/primaries"), !prim.isEmpty { rawVideoPrimaries = prim }
         if let gamma = target.getPropertyString("video-params/gamma"), !gamma.isEmpty { rawVideoGamma = gamma }
         if let cm = target.getPropertyString("video-params/colormatrix"), !cm.isEmpty { rawVideoColormatrix = cm }
+        let dvProfile = Int(target.getPropertyInt64("current-tracks/video/dolby-vision-profile", defaultValue: Int64(rawDolbyVisionProfile)))
+        if dvProfile > 0 { rawDolbyVisionProfile = dvProfile }
+        if let trackCodec = target.getPropertyString("current-tracks/video/codec"), !trackCodec.isEmpty {
+            rawTrackVideoCodec = trackCodec
+        }
+        if let levels = target.getPropertyString("video-params/colorlevels"), !levels.isEmpty {
+            rawVideoColorLevels = levels
+        }
+        if let outCm = target.getPropertyString("video-out-params/colormatrix"), !outCm.isEmpty {
+            rawVideoOutColormatrix = outCm
+        }
+        if let outGamma = target.getPropertyString("video-out-params/gamma"), !outGamma.isEmpty {
+            rawVideoOutGamma = outGamma
+        }
         let sigPeak = target.getPropertyDouble("video-params/sig-peak", defaultValue: rawVideoSigPeak)
         if sigPeak.isFinite && sigPeak > 0 { rawVideoSigPeak = sigPeak }
 
@@ -1407,6 +1887,7 @@ public final class MarcoMpvMetalView: UIView {
         if let chDesc = target.getPropertyString("audio-params/channels"), !chDesc.isEmpty { rawAudioChannelsDesc = chDesc }
         if let hw = target.getPropertyString("hwdec-current"), !hw.isEmpty { currentHwdec = hw }
 
+        updateDolbyVisionColorPipelineState()
         rebuildAndEmitTrackSpec()
     }
 
@@ -1419,6 +1900,8 @@ public final class MarcoMpvMetalView: UIView {
             primariesRaw: rawVideoPrimaries,
             gammaRaw: rawVideoGamma,
             colormatrixRaw: rawVideoColormatrix,
+            dolbyVisionProfile: rawDolbyVisionProfile,
+            trackVideoCodecRaw: rawTrackVideoCodec,
             sigPeak: rawVideoSigPeak,
             containerFps: rawContainerFps,
             estimatedVfFps: rawEstimatedVfFps,
@@ -1441,6 +1924,8 @@ public final class MarcoMpvMetalView: UIView {
         primariesRaw: String,
         gammaRaw: String,
         colormatrixRaw: String,
+        dolbyVisionProfile: Int = 0,
+        trackVideoCodecRaw: String = "",
         sigPeak: Double,
         containerFps: Double,
         estimatedVfFps: Double,
@@ -1449,7 +1934,7 @@ public final class MarcoMpvMetalView: UIView {
         audioChannelsDesc: String,
         selectedAudioTrack: MarcoMediaTrack?
     ) -> MediaTrackSpec {
-        let vcCombined = "\(videoCodecRaw) \(videoFormatRaw)".lowercased()
+        let vcCombined = "\(videoCodecRaw) \(videoFormatRaw) \(trackVideoCodecRaw)".lowercased()
         let normalizedVideoCodec: String? = {
             if vcCombined.contains("hevc") || vcCombined.contains("h265") || vcCombined.contains("h.265")
                 || vcCombined.contains("hvc1") || vcCombined.contains("hev1")
@@ -1481,7 +1966,8 @@ public final class MarcoMpvMetalView: UIView {
         let gammaLower = gammaRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let primLower = primariesRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-        let isDolbyVision = cmLower == "dolbyvision"
+        let isDolbyVision = dolbyVisionProfile > 0
+            || cmLower == "dolbyvision"
             || cmLower.contains("dovi")
             || vcCombined.contains("dovi")
             || vcCombined.contains("dvh1")

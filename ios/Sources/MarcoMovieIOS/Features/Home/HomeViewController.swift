@@ -1371,7 +1371,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private func applyArtworkImage(
         _ rawImage: UIImage,
         animated: Bool,
-        duration: TimeInterval = 0.20,
+        duration: TimeInterval = 0.22,
         isPlaceholder: Bool = false
     ) {
         rawArtworkImage = rawImage
@@ -1396,12 +1396,13 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 stageSize: stageSize
             )
 
+        let unitRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
         if shouldComposite {
             isUsingWidescreenComposite = true
             lastWidescreenStageSize = stageSize
-            artworkView.layer.contentsRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
             if artworkView.image == nil {
                 artworkView.contentMode = .scaleAspectFill
+                artworkView.layer.contentsRect = unitRect
                 artworkView.image = rawImage
             }
             widescreenCompositeTask = Task { @MainActor [weak self] in
@@ -1415,35 +1416,47 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                       self.currentVideoId == expectedId
                 else { return }
                 self.widescreenCompositeTask = nil
-                self.artworkView.contentMode = .scaleAspectFill
-                self.artworkView.layer.contentsRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
+                let applyComposedState = {
+                    self.artworkView.contentMode = .scaleAspectFill
+                    if self.artworkView.layer.contentsRect != unitRect {
+                        self.artworkView.layer.contentsRect = unitRect
+                    }
+                    self.artworkView.image = composed
+                }
                 if composed !== self.artworkView.image {
                     if animated && !UIAccessibility.isReduceMotionEnabled {
                         UIView.transition(
                             with: self.artworkView,
                             duration: duration,
                             options: [.transitionCrossDissolve, .allowUserInteraction],
-                            animations: {
-                                self.artworkView.image = composed
-                            }
+                            animations: applyComposedState
                         )
                     } else {
-                        self.artworkView.image = composed
+                        applyComposedState()
+                    }
+                } else {
+                    self.artworkView.contentMode = .scaleAspectFill
+                    if self.artworkView.layer.contentsRect != unitRect {
+                        self.artworkView.layer.contentsRect = unitRect
                     }
                 }
             }
         } else {
             isUsingWidescreenComposite = false
             lastWidescreenStageSize = stageSize
-            if isPadLandscape {
-                PosterImageLoader.applyUpperThirdCinematicCrop(
-                    to: artworkView,
-                    image: rawImage,
-                    stageSize: stageSize
-                )
-            } else {
-                artworkView.contentMode = .scaleAspectFill
-                artworkView.layer.contentsRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
+            let applyCropAndMode = {
+                if isPadLandscape {
+                    PosterImageLoader.applyUpperThirdCinematicCrop(
+                        to: self.artworkView,
+                        image: rawImage,
+                        stageSize: stageSize
+                    )
+                } else {
+                    self.artworkView.contentMode = .scaleAspectFill
+                    if self.artworkView.layer.contentsRect != unitRect {
+                        self.artworkView.layer.contentsRect = unitRect
+                    }
+                }
             }
             if rawImage !== artworkView.image {
                 if animated && !UIAccessibility.isReduceMotionEnabled {
@@ -1452,12 +1465,16 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                         duration: duration,
                         options: [.transitionCrossDissolve, .allowUserInteraction],
                         animations: {
+                            applyCropAndMode()
                             self.artworkView.image = rawImage
                         }
                     )
                 } else {
+                    applyCropAndMode()
                     artworkView.image = rawImage
                 }
+            } else {
+                applyCropAndMode()
             }
         }
     }
@@ -1738,7 +1755,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 self.hasAppliedTextlessKeyArt = true
                 self.hasLoadedRealImage = true
                 self.needsArtworkReload = false
-                self.applyArtworkImage(cleanImage, animated: true, duration: 0.20, isPlaceholder: false)
+                self.applyArtworkImage(cleanImage, animated: true, duration: 0.22, isPlaceholder: false)
                 self.resolveCinemaBackdropColor(
                     for: cleanImage,
                     videoId: expectedId,
@@ -1764,7 +1781,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             title: video.title,
             year: video.year,
             preferHighRes: true,
-            maxPixelDimension: heroMaxPixelDim
+            maxPixelDimension: heroMaxPixelDim,
+            preferPortrait: preferPortrait
         ) {
             hasLoadedRealImage = true
             needsArtworkReload = false
@@ -1789,7 +1807,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             title: video.title,
             year: video.year,
             preferHighRes: false,
-            maxPixelDimension: 1280
+            maxPixelDimension: 1280,
+            preferPortrait: preferPortrait
         ) {
             hasLoadedRealImage = true
             needsArtworkReload = false
@@ -1845,7 +1864,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 else { return }
                 self.hasLoadedRealImage = true
                 self.needsArtworkReload = false
-                self.applyArtworkImage(upgraded, animated: true, duration: 0.20, isPlaceholder: false)
+                self.applyArtworkImage(upgraded, animated: true, duration: 0.22, isPlaceholder: false)
                 self.resolveCinemaBackdropColor(
                     for: upgraded,
                     videoId: expectedId,
@@ -1869,7 +1888,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 let wasPlaceholder = !self.hasLoadedRealImage
                 self.hasLoadedRealImage = true
                 self.needsArtworkReload = false
-                self.applyArtworkImage(loaded, animated: true, duration: wasPlaceholder ? 0.24 : 0.20, isPlaceholder: false)
+                self.applyArtworkImage(loaded, animated: true, duration: wasPlaceholder ? 0.24 : 0.22, isPlaceholder: false)
                 self.resolveCinemaBackdropColor(
                     for: loaded,
                     videoId: expectedId,
@@ -5976,7 +5995,8 @@ public final class HomeViewController: UIViewController,
                     title: video.title,
                     year: video.year,
                     preferHighRes: true,
-                    maxPixelDimension: heroPrefetchDim
+                    maxPixelDimension: heroPrefetchDim,
+                    preferPortrait: self.isPortraitHeroLayout
                 )
             case .history(let hist):
                 PosterImageLoader.shared.prefetch(
@@ -5993,7 +6013,8 @@ public final class HomeViewController: UIViewController,
                     isPrivate: false,
                     title: video.title,
                     year: video.year,
-                    maxPixelDimension: 960
+                    maxPixelDimension: 960,
+                    preferPortrait: false
                 )
             case .hotStreamVideo(_, let video):
                 PosterImageLoader.shared.prefetch(

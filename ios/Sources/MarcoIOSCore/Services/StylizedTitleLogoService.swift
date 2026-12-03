@@ -1355,13 +1355,17 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     public static let enWikipediaHost = "en.wikipedia.org"
     public static let wikimediaCommonsHost = "commons.wikimedia.org"
 
+    /// Hedged parallel race authoritative micro-preference window (220ms) and max Bing grace wait (180ms).
+    public static let authoritativePriorityWindowSeconds: TimeInterval = 0.22
+    public static let bingAuthoritativeGraceWaitSeconds: TimeInterval = 0.18
+
     private static let maxDownloadBytes = 3 * 1024 * 1024
     private static let maxMemoryEntries = 64
     private static let maxMemoryCostBytes = 16 * 1024 * 1024
     private static let maxBingCandidatesToProbe = 6
     private static let maxBilibiliCandidatesToProbe = 4
     private static let maxWikimediaCandidatesToProbe = 6
-    private static let candidateDownloadTimeoutSeconds: TimeInterval = 1.8
+    private static let candidateDownloadTimeoutSeconds: TimeInterval = 1.6
     private static let missCacheTtlSeconds: TimeInterval = 120
     private static let bilibiliBuvidCookie = "buvid3=MARCOMOVIE-IOS-CLIENT-BUVID3-INFOC;"
     private static let wikimediaUserAgent = "MarcoMovie/1.0 (iOS Media Client)"
@@ -1659,8 +1663,15 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     private let wikimediaBreaker = WikimediaCircuitBreaker()
     private var wikimediaResetGeneration: UInt64 = 0
 
+    private struct BackgroundTmdbRefreshEntry {
+        let id: UUID
+        let refreshTask: Task<Void, Never>
+        let tmdbTask: Task<StylizedLogoResolved?, Never>
+    }
+
     private var missCache: [String: Date] = [:]
     private var inFlightResolutions: [String: CoalescedLogoEntry] = [:]
+    private var backgroundTmdbRefreshTasks: [String: BackgroundTmdbRefreshEntry] = [:]
     private var hasWarmedBingCookie: Bool = false
     private var diskFilenameIndex: Set<String>?
     private var diskIndexGeneration: UInt64 = 0
@@ -1833,6 +1844,14 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         if let token = networkTransitionToken {
             NetworkPathTransitionCoordinator.shared.unregisterTransitionHandler(token)
         }
+        lock.lock()
+        let bgRefreshes = Array(backgroundTmdbRefreshTasks.values)
+        backgroundTmdbRefreshTasks.removeAll()
+        lock.unlock()
+        for entry in bgRefreshes {
+            entry.refreshTask.cancel()
+            entry.tmdbTask.cancel()
+        }
     }
 
     // MARK: - Cache Schema Migration & Management
@@ -1918,6 +1937,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         privateMemoryCache.removeAllObjects()
         var uniqueEntries: [CoalescedLogoEntry] = []
         var seenIds = Set<ObjectIdentifier>()
+        var bgRefreshes: [BackgroundTmdbRefreshEntry] = []
         lock.lock()
         missCache.removeAll()
         hasWarmedBingCookie = false
@@ -1931,6 +1951,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             }
         }
         inFlightResolutions.removeAll()
+        bgRefreshes = Array(backgroundTmdbRefreshTasks.values)
+        backgroundTmdbRefreshTasks.removeAll()
         lock.unlock()
 
         let breaker = wikimediaBreaker
@@ -1940,6 +1962,10 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
         for entry in uniqueEntries {
             entry.cancelAll()
+        }
+        for entry in bgRefreshes {
+            entry.refreshTask.cancel()
+            entry.tmdbTask.cancel()
         }
 
         if let dir = diskCacheDirectory {
@@ -2234,6 +2260,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let canUseTmdbChannel = !trimmedTmdbKey.isEmpty
             || coordinator.hasCustomApiMirror()
             || coordinator.supportsReadOnlyFallback
+        let bingSession = session ?? Self.sharedBingSession
 
         let fallbackOriginalTitle: String? = {
             let overrideTitle = override?.matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -2249,65 +2276,57 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }()
         let originalTitleBox = OriginalTitleBox()
 
-        // Stage A (Authoritative Sources — NO Bing/web scraper racing or cancelling TMDB!)
-        // - Tier 2A: TMDB `/images` `logos[]` (`original` with automatic `w500` fallback, user key / keyless mirror / read-only web)
-        // - Tier 2B: Bilibili PGC official explicit logo fields ONLY
-        // - Tier 2C: Wikimedia / Wikipedia transparent logo channel (zero-VPN authoritative rescue when 2A & 2B miss)
-        // Always try primary cleaned title first; fall back to stripped-subtitle/core candidates only on miss.
-        for candidate in stagedCandidates {
+        // Domestic-First Hedged Parallel Race:
+        // At t = 0ms, launch concurrently:
+        //   1. Bilibili PGC official transparent logo (`resolveFromBilibiliOfficialLogo`)
+        //   2. `cn.bing.com` transparent PNG filtered channel (`resolveFromBing`, strict pure-text alpha + OCR verified)
+        //   3. TMDB fast channel (`resolveFromTmdb`, hard timeout <= 1.6s via `clearLogoHardTimeoutSeconds`)
+        //   4. Wikimedia ONLY IF `coordinator.isOverseasReachableForClearLogo()` is true (hard timeout 1.6s);
+        //      otherwise strictly circuit-broken (0 requests to wikipedia.org / wikimedia.org).
+        // Authoritative micro-preference window (220ms window / max 180ms Bing grace wait) lets fast
+        // TMDB / Bilibili / Wikimedia win while keeping domestic no-VPN resolution < 450ms and allowing
+        // an in-flight TMDB task to silently refresh RAM + disk cache in the background when Bing wins first.
+        for (idx, candidate) in stagedCandidates.enumerated() {
             guard !Task.isCancelled else { return nil }
             let shouldQueryTmdb = canUseTmdbChannel
                 && coordinator.canAttemptApi()
                 && coordinator.isImageLikelyReachable()
+            let shouldQueryWikimedia = coordinator.isOverseasReachableForClearLogo()
             let candExpectsChinese = Self.expectsChineseScript(
                 title: candidate,
                 area: video.area,
                 tag: video.tag
             )
-            if let stageAResolved = await resolveStageAAuthoritative(
+            let effectiveOriginalTitle = originalTitleBox.value ?? fallbackOriginalTitle
+            let candidateOriginal: String? = (idx == 0)
+                ? effectiveOriginalTitle
+                : (effectiveOriginalTitle ?? (candidate.lowercased() != primaryCandidate.lowercased() ? primaryCandidate : nil))
+
+            let (winner, survivingTmdbTask) = await raceClearLogoChannels(
                 cleanedTitle: candidate,
-                fallbackOriginalTitle: fallbackOriginalTitle,
+                originalTitle: candidateOriginal,
                 year: effectiveYear,
                 videoArea: video.area,
                 videoTag: video.tag,
                 expectsChineseScript: candExpectsChinese,
                 tmdbApiKey: trimmedTmdbKey,
                 shouldQueryTmdb: shouldQueryTmdb,
+                shouldQueryWikimedia: shouldQueryWikimedia,
                 originalTitleBox: originalTitleBox,
-                apiSession: apiSession
-            ) {
-                await storeCacheAsync(stageAResolved, keys: keys, isPrivate: false)
-                clearMiss(missKey)
-                return stageAResolved
-            }
-        }
-
-        guard !Task.isCancelled else { return nil }
-
-        // Stage B (Controlled Fallback — ONLY executed when Stage A completes with `nil`!)
-        // 100% of Stage B candidates MUST pass `LogoTitleContentVerifier.verify(...)` OCR title verification.
-        let bingSession = session ?? Self.sharedBingSession
-        let effectiveOriginalTitle = originalTitleBox.value ?? fallbackOriginalTitle
-        for (idx, candidate) in stagedCandidates.enumerated() {
-            guard !Task.isCancelled else { return nil }
-            let candExpectsChinese = Self.expectsChineseScript(
-                title: candidate,
-                area: video.area,
-                tag: video.tag
-            )
-            let candidateOriginal: String? = (idx == 0)
-                ? effectiveOriginalTitle
-                : (effectiveOriginalTitle ?? (candidate.lowercased() != primaryCandidate.lowercased() ? primaryCandidate : nil))
-            if let stageBResolved = await resolveStageBControlledFallback(
-                cleanedTitle: candidate,
-                year: effectiveYear,
-                originalTitle: candidateOriginal,
-                expectsChineseScript: candExpectsChinese,
+                apiSession: apiSession,
                 bingSession: bingSession
-            ) {
-                await storeCacheAsync(stageBResolved, keys: keys, isPrivate: false)
+            )
+            if let resolved = winner {
+                await storeCacheAsync(resolved, keys: keys, isPrivate: false)
                 clearMiss(missKey)
-                return stageBResolved
+                if let inFlightTmdb = survivingTmdbTask, !keys.primaryKey.isEmpty {
+                    scheduleBackgroundTmdbCacheRefresh(
+                        tmdbTask: inFlightTmdb,
+                        keys: keys,
+                        missKey: missKey
+                    )
+                }
+                return resolved
             }
         }
 
@@ -2315,86 +2334,325 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         return nil
     }
 
-    /// Stage A: Runs authoritative official sources (TMDB Tier 2A + Bilibili PGC Official Explicit Logo Tier 2B)
-    /// concurrently without any web image scraper racing or cancelling them, followed by Stage A Tier 2C
-    /// Wikimedia / Wikipedia zero-VPN transparent logo rescue when both TMDB & Bilibili miss.
-    private func resolveStageAAuthoritative(
+    private enum LogoRaceChannel: Sendable {
+        case tmdb
+        case bilibili
+        case wikimedia
+        case bing
+
+        var isAuthoritative: Bool {
+            switch self {
+            case .tmdb, .bilibili, .wikimedia:
+                return true
+            case .bing:
+                return false
+            }
+        }
+    }
+
+    private enum LogoRaceEvent: Sendable {
+        case channelResult(LogoRaceChannel, StylizedLogoResolved?)
+        case graceTimeout
+    }
+
+    private final class LogoRaceTaskRegistry: @unchecked Sendable {
+        private let lock = NSLock()
+        private var tmdbTask: Task<StylizedLogoResolved?, Never>?
+        private var bilibiliTask: Task<StylizedLogoResolved?, Never>?
+        private var wikimediaTask: Task<StylizedLogoResolved?, Never>?
+        private var bingTask: Task<StylizedLogoResolved?, Never>?
+        private var graceTask: Task<Void, Never>?
+        private var continuation: AsyncStream<LogoRaceEvent>.Continuation?
+        private var finished = false
+
+        func bind(
+            continuation: AsyncStream<LogoRaceEvent>.Continuation,
+            tmdb: Task<StylizedLogoResolved?, Never>?,
+            bilibili: Task<StylizedLogoResolved?, Never>?,
+            wikimedia: Task<StylizedLogoResolved?, Never>?,
+            bing: Task<StylizedLogoResolved?, Never>?
+        ) {
+            lock.lock()
+            let alreadyFinished = finished
+            self.continuation = continuation
+            self.tmdbTask = tmdb
+            self.bilibiliTask = bilibili
+            self.wikimediaTask = wikimedia
+            self.bingTask = bing
+            lock.unlock()
+            if alreadyFinished {
+                tmdb?.cancel()
+                bilibili?.cancel()
+                wikimedia?.cancel()
+                bing?.cancel()
+                continuation.finish()
+            }
+        }
+
+        func setGraceTask(_ task: Task<Void, Never>) {
+            lock.lock()
+            let alreadyFinished = finished
+            let prev = graceTask
+            graceTask = alreadyFinished ? nil : task
+            lock.unlock()
+            prev?.cancel()
+            if alreadyFinished {
+                task.cancel()
+            }
+        }
+
+        func finishRace(preserveTmdb: Bool) -> Task<StylizedLogoResolved?, Never>? {
+            lock.lock()
+            finished = true
+            let tmdb = tmdbTask
+            let bili = bilibiliTask
+            let wiki = wikimediaTask
+            let bing = bingTask
+            let grace = graceTask
+            let cont = continuation
+            tmdbTask = nil
+            bilibiliTask = nil
+            wikimediaTask = nil
+            bingTask = nil
+            graceTask = nil
+            continuation = nil
+            lock.unlock()
+
+            grace?.cancel()
+            bili?.cancel()
+            wiki?.cancel()
+            bing?.cancel()
+            if !preserveTmdb {
+                tmdb?.cancel()
+            }
+            cont?.finish()
+            return preserveTmdb ? tmdb : nil
+        }
+    }
+
+    /// Computes the bounded grace wait before returning a fast verified Bing ClearLogo while
+    /// authoritative channels (TMDB / Bilibili / reachable Wikimedia) are still in-flight:
+    /// - Within the 220ms `authoritativePriorityWindowSeconds`: waits `min(remainingWindow, 180ms)`.
+    /// - After 220ms: waits at most `min(180ms, max(0, 450ms - elapsed))` so total wall-clock
+    ///   latency stays snappy (< 450ms fast-path).
+    public static func computeBingGraceWaitSeconds(elapsed: TimeInterval) -> TimeInterval {
+        let clampedElapsed = max(0.0, elapsed)
+        if clampedElapsed < authoritativePriorityWindowSeconds {
+            let remainingWindow = authoritativePriorityWindowSeconds - clampedElapsed
+            return min(remainingWindow, bingAuthoritativeGraceWaitSeconds)
+        }
+        let targetCap = authoritativePriorityWindowSeconds + bingAuthoritativeGraceWaitSeconds + 0.05
+        let remainingCap = max(0.0, targetCap - clampedElapsed)
+        return min(bingAuthoritativeGraceWaitSeconds, remainingCap)
+    }
+
+    /// Runs the Domestic-First Hedged Parallel Race for a single cleaned title candidate,
+    /// returning the winning logo and any still-running TMDB task handed off for silent background
+    /// cache refresh when Bing wins first.
+    private func raceClearLogoChannels(
         cleanedTitle: String,
-        fallbackOriginalTitle: String?,
+        originalTitle: String?,
         year: String,
         videoArea: String,
         videoTag: String,
         expectsChineseScript: Bool,
         tmdbApiKey: String,
         shouldQueryTmdb: Bool,
+        shouldQueryWikimedia: Bool,
         originalTitleBox: OriginalTitleBox,
-        apiSession: URLSession
-    ) async -> StylizedTitleLogoResult? {
-        let primaryAuthoritative: StylizedTitleLogoResult? = await withTaskGroup(of: StylizedTitleLogoResult?.self) { group in
-            if shouldQueryTmdb {
-                group.addTask { [self] in
-                    await self.resolveFromTmdb(
-                        cleanedTitle: cleanedTitle,
-                        year: year,
-                        videoArea: videoArea,
-                        videoTag: videoTag,
-                        apiKey: tmdbApiKey,
-                        originalTitleBox: originalTitleBox,
-                        session: apiSession
-                    )
-                }
-            }
+        apiSession: URLSession,
+        bingSession: URLSession
+    ) async -> (winner: StylizedLogoResolved?, survivingTmdbTask: Task<StylizedLogoResolved?, Never>?) {
+        if Task.isCancelled { return (nil, nil) }
 
-            group.addTask { [self] in
-                await self.resolveFromBilibiliOfficialLogo(
-                    cleanedTitle: cleanedTitle,
-                    year: year,
-                    expectsChineseScript: expectsChineseScript,
-                    session: apiSession
-                )
-            }
-
-            while let outcome = await group.next() {
-                if let resolved = outcome {
-                    group.cancelAll()
-                    return resolved
-                }
-            }
-            return nil
+        var capturedContinuation: AsyncStream<LogoRaceEvent>.Continuation?
+        let stream = AsyncStream<LogoRaceEvent> { continuation in
+            capturedContinuation = continuation
+        }
+        guard let streamContinuation = capturedContinuation else {
+            return (nil, nil)
         }
 
-        if let resolved = primaryAuthoritative {
-            return resolved
-        }
-        guard !Task.isCancelled else { return nil }
+        let raceStart = CFAbsoluteTimeGetCurrent()
+        let registry = LogoRaceTaskRegistry()
 
-        // Stage A Tier 2C: Wikimedia / Wikipedia transparent logo channel (strict transparency + OCR verified)
-        let effectiveOriginalTitle = originalTitleBox.value ?? fallbackOriginalTitle
-        return await resolveFromWikimediaLogo(
-            title: cleanedTitle,
-            originalTitle: effectiveOriginalTitle,
-            year: year,
-            expectsChineseScript: expectsChineseScript,
-            session: apiSession
+        let bilibiliTask = Task<StylizedLogoResolved?, Never> { [self] in
+            let res = await self.resolveFromBilibiliOfficialLogo(
+                cleanedTitle: cleanedTitle,
+                year: year,
+                expectsChineseScript: expectsChineseScript,
+                session: apiSession
+            )
+            streamContinuation.yield(.channelResult(.bilibili, res))
+            return res
+        }
+
+        let bingTask = Task<StylizedLogoResolved?, Never> { [self] in
+            let res = await self.resolveFromBing(
+                cleanedTitle: cleanedTitle,
+                year: year,
+                originalTitle: originalTitle,
+                expectsChineseScript: expectsChineseScript,
+                session: bingSession
+            )
+            streamContinuation.yield(.channelResult(.bing, res))
+            return res
+        }
+
+        let tmdbTask: Task<StylizedLogoResolved?, Never>? = shouldQueryTmdb ? Task<StylizedLogoResolved?, Never> { [self] in
+            let res = await self.resolveFromTmdb(
+                cleanedTitle: cleanedTitle,
+                year: year,
+                videoArea: videoArea,
+                videoTag: videoTag,
+                apiKey: tmdbApiKey,
+                originalTitleBox: originalTitleBox,
+                session: apiSession
+            )
+            streamContinuation.yield(.channelResult(.tmdb, res))
+            return res
+        } : nil
+
+        let wikimediaTask: Task<StylizedLogoResolved?, Never>? = shouldQueryWikimedia ? Task<StylizedLogoResolved?, Never> { [self] in
+            let res = await self.resolveFromWikimediaLogo(
+                title: cleanedTitle,
+                originalTitle: originalTitle,
+                year: year,
+                expectsChineseScript: expectsChineseScript,
+                session: apiSession
+            )
+            streamContinuation.yield(.channelResult(.wikimedia, res))
+            return res
+        } : nil
+
+        registry.bind(
+            continuation: streamContinuation,
+            tmdb: tmdbTask,
+            bilibili: bilibiliTask,
+            wikimedia: wikimediaTask,
+            bing: bingTask
         )
+
+        var remainingAuthoritative = 1 + (tmdbTask != nil ? 1 : 0) + (wikimediaTask != nil ? 1 : 0)
+        var remainingTotal = remainingAuthoritative + 1
+        let tmdbStarted = (tmdbTask != nil)
+        var tmdbCompleted = !tmdbStarted
+        var pendingBingWinner: StylizedLogoResolved?
+
+        return await withTaskCancellationHandler {
+            for await event in stream {
+                if Task.isCancelled {
+                    _ = registry.finishRace(preserveTmdb: false)
+                    return (nil, nil)
+                }
+
+                switch event {
+                case .channelResult(let channel, let resolved):
+                    if channel == .tmdb {
+                        tmdbCompleted = true
+                    }
+
+                    if channel.isAuthoritative {
+                        remainingAuthoritative -= 1
+                        remainingTotal -= 1
+
+                        if let authoritative = resolved {
+                            _ = registry.finishRace(preserveTmdb: false)
+                            return (authoritative, nil)
+                        }
+
+                        if let bingWin = pendingBingWinner, remainingAuthoritative <= 0 {
+                            _ = registry.finishRace(preserveTmdb: false)
+                            return (bingWin, nil)
+                        }
+                        if remainingTotal <= 0 {
+                            _ = registry.finishRace(preserveTmdb: false)
+                            return (nil, nil)
+                        }
+                    } else {
+                        // Bing channel completed
+                        remainingTotal -= 1
+                        if let bingResolved = resolved {
+                            if remainingAuthoritative <= 0 {
+                                _ = registry.finishRace(preserveTmdb: false)
+                                return (bingResolved, nil)
+                            }
+                            let elapsed = CFAbsoluteTimeGetCurrent() - raceStart
+                            let graceWait = Self.computeBingGraceWaitSeconds(elapsed: elapsed)
+                            if graceWait <= 0.005 {
+                                let preserveTmdb = tmdbStarted && !tmdbCompleted
+                                let surviving = registry.finishRace(preserveTmdb: preserveTmdb)
+                                return (bingResolved, surviving)
+                            }
+                            pendingBingWinner = bingResolved
+                            let graceNanos = UInt64(graceWait * 1_000_000_000)
+                            let timerTask = Task<Void, Never> {
+                                try? await Task.sleep(nanoseconds: graceNanos)
+                                guard !Task.isCancelled else { return }
+                                streamContinuation.yield(.graceTimeout)
+                            }
+                            registry.setGraceTask(timerTask)
+                        } else if remainingTotal <= 0 {
+                            _ = registry.finishRace(preserveTmdb: false)
+                            return (nil, nil)
+                        }
+                    }
+
+                case .graceTimeout:
+                    if let bingWin = pendingBingWinner {
+                        let preserveTmdb = tmdbStarted && !tmdbCompleted
+                        let surviving = registry.finishRace(preserveTmdb: preserveTmdb)
+                        return (bingWin, surviving)
+                    }
+                }
+            }
+
+            _ = registry.finishRace(preserveTmdb: false)
+            return (nil, nil)
+        } onCancel: {
+            _ = registry.finishRace(preserveTmdb: false)
+        }
     }
 
-    /// Stage B: Controlled fallback executed ONLY after Stage A returns `nil`.
-    /// Enforces `strict: true` transparency/aspect bounds AND mandatory `LogoTitleContentVerifier` OCR verification.
-    private func resolveStageBControlledFallback(
-        cleanedTitle: String,
-        year: String,
-        originalTitle: String?,
-        expectsChineseScript: Bool,
-        bingSession: URLSession
-    ) async -> StylizedTitleLogoResult? {
-        await resolveFromBing(
-            cleanedTitle: cleanedTitle,
-            year: year,
-            originalTitle: originalTitle,
-            expectsChineseScript: expectsChineseScript,
-            session: bingSession
+    private func scheduleBackgroundTmdbCacheRefresh(
+        tmdbTask: Task<StylizedLogoResolved?, Never>,
+        keys: CacheKeySet,
+        missKey: String
+    ) {
+        let key = keys.primaryKey
+        let refreshId = UUID()
+        var previous: BackgroundTmdbRefreshEntry?
+        lock.lock()
+        let refreshTask = Task.detached(priority: .utility) { [weak self] in
+            defer {
+                self?.removeBackgroundTmdbRefreshTask(forKey: key, id: refreshId)
+            }
+            guard let authoritative = await tmdbTask.value,
+                  !Task.isCancelled,
+                  let self = self
+            else {
+                return
+            }
+            await self.storeCacheAsync(authoritative, keys: keys, isPrivate: false)
+            self.clearMiss(missKey)
+        }
+        previous = backgroundTmdbRefreshTasks[key]
+        backgroundTmdbRefreshTasks[key] = BackgroundTmdbRefreshEntry(
+            id: refreshId,
+            refreshTask: refreshTask,
+            tmdbTask: tmdbTask
         )
+        lock.unlock()
+        previous?.refreshTask.cancel()
+        previous?.tmdbTask.cancel()
+    }
+
+    private func removeBackgroundTmdbRefreshTask(forKey key: String, id: UUID) {
+        lock.lock()
+        if backgroundTmdbRefreshTasks[key]?.id == id {
+            backgroundTmdbRefreshTasks.removeValue(forKey: key)
+        }
+        lock.unlock()
     }
 
     // MARK: - Pure Static Parsers & Language Gates (Deterministic & Testable)
@@ -3294,11 +3552,14 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             return nil
         }
 
+        let tmdbBudget = TmdbNetworkCoordinator.clearLogoHardTimeoutSeconds
+        let tmdbStart = CFAbsoluteTimeGetCurrent()
         guard let imagesRoot = await coordinator.fetchSharedImagesJson(
             title: cleanedTitle,
             year: year.isEmpty ? nil : year,
             apiKey: apiKey,
-            session: session
+            session: session,
+            overrideTimeoutSeconds: tmdbBudget
         ), !Task.isCancelled else {
             return nil
         }
@@ -3345,6 +3606,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let paths = Self.rankTmdbLogoFilePaths(from: logos, expectsChineseScript: expectsZh)
         for path in paths.prefix(5) {
             if Task.isCancelled { return nil }
+            let remainingForOrig = tmdbBudget - (CFAbsoluteTimeGetCurrent() - tmdbStart)
+            guard remainingForOrig >= 0.15 else { return nil }
             let cdnPath = Self.rewriteTmdbLogoPathForCdn(path)
             guard !cdnPath.isEmpty else { continue }
 
@@ -3357,7 +3620,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             if let (dataOrig, respOrig) = await coordinator.fetchImageData(
                 rawUrl: rawOriginalUrl,
                 preferredSize: .heroOriginal,
-                session: session
+                session: session,
+                overrideTimeoutSeconds: remainingForOrig
             ),
                !Task.isCancelled,
                let httpOrig = respOrig as? HTTPURLResponse,
@@ -3368,21 +3632,25 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 fetchedData = dataOrig
                 effectiveUrl = effectiveOriginalUrl
             } else if !Task.isCancelled, coordinator.isImageLikelyReachable() {
-                let rawW500Url = "https://image.tmdb.org/t/p/w500\(cdnPath)"
-                let effectiveW500Url = coordinator.normalizeTmdbImageUrl(rawW500Url, preferredSize: .card)
-                if let (data500, resp500) = await coordinator.fetchImageData(
-                    rawUrl: rawW500Url,
-                    preferredSize: .card,
-                    session: session
-                ),
-                   !Task.isCancelled,
-                   let http500 = resp500 as? HTTPURLResponse,
-                   (200...299).contains(http500.statusCode),
-                   !data500.isEmpty,
-                   data500.count <= Self.maxDownloadBytes
-                {
-                    fetchedData = data500
-                    effectiveUrl = effectiveW500Url
+                let remainingFor500 = tmdbBudget - (CFAbsoluteTimeGetCurrent() - tmdbStart)
+                if remainingFor500 >= 0.15 {
+                    let rawW500Url = "https://image.tmdb.org/t/p/w500\(cdnPath)"
+                    let effectiveW500Url = coordinator.normalizeTmdbImageUrl(rawW500Url, preferredSize: .card)
+                    if let (data500, resp500) = await coordinator.fetchImageData(
+                        rawUrl: rawW500Url,
+                        preferredSize: .card,
+                        session: session,
+                        overrideTimeoutSeconds: remainingFor500
+                    ),
+                       !Task.isCancelled,
+                       let http500 = resp500 as? HTTPURLResponse,
+                       (200...299).contains(http500.statusCode),
+                       !data500.isEmpty,
+                       data500.count <= Self.maxDownloadBytes
+                    {
+                        fetchedData = data500
+                        effectiveUrl = effectiveW500Url
+                    }
                 }
             }
 
@@ -3433,7 +3701,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         return nil
     }
 
-    private static let wikimediaHardTimeoutSeconds: TimeInterval = 2.5
+    public static let wikimediaHardTimeoutSeconds: TimeInterval = 1.6
 
     private enum WikimediaHardTimeoutError: Error, Sendable {
         case timedOut

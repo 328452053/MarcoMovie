@@ -17,6 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)setPropertyString:(NSString *)name value:(NSString *)value;
 - (void)setHttpHeaderFields:(NSArray<NSString *> *)fields;
 - (nullable NSString *)getPropertyString:(NSString *)name;
+- (int64_t)getPropertyInt64:(NSString *)name defaultValue:(int64_t)defaultValue;
 - (double)getPropertyDouble:(NSString *)name defaultValue:(double)defaultValue;
 - (BOOL)getPropertyFlag:(NSString *)name defaultValue:(BOOL)defaultValue;
 - (void)command:(NSArray<NSString *> *)args;

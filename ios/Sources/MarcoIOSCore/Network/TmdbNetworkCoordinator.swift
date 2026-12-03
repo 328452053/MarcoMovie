@@ -36,6 +36,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
     public static let coldStartProbeTimeoutSeconds: TimeInterval = 0.8
     public static let noVpnDirectProbeTimeoutSeconds: TimeInterval = 0.9
+    public static let clearLogoHardTimeoutSeconds: TimeInterval = 1.6
     public static let directProbeTimeoutSeconds: TimeInterval = 2.6
     public static let customMirrorTimeoutSeconds: TimeInterval = 3.0
     public static let circuitBreakerDurationSeconds: TimeInterval = 120.0
@@ -567,6 +568,23 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         return elapsed >= 0 && elapsed <= Self.recentApiSuccessWindowSeconds
     }
 
+    /// Returns `true` when overseas TMDB / Wikimedia endpoints are confirmed or likely reachable
+    /// for ClearLogo lookups (active VPN/proxy, recent TMDB API success, or custom TMDB API mirror)
+    /// and the `.api` circuit breaker is not currently open.
+    public func isOverseasReachableForClearLogo(
+        storage: IOSStorageManager? = nil,
+        now: Date = Date()
+    ) -> Bool {
+        guard !isCircuitOpen(for: .api, now: now) else {
+            return false
+        }
+        let resolvedStorage = storage ?? .shared
+        if hasCustomApiMirror(storage: resolvedStorage) {
+            return true
+        }
+        return networkCoordinator.isVpnOrProxyActive || hasRecentApiSuccess(now: now)
+    }
+
     private static func isReachableHttpClientStatus(_ statusCode: Int) -> Bool {
         (400..<500).contains(statusCode) && statusCode != 408 && statusCode != 429
     }
@@ -631,13 +649,15 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     public func fetchApiData(
         urlString: String,
         session: URLSession,
-        storage: IOSStorageManager = .shared
+        storage: IOSStorageManager = .shared,
+        overrideTimeoutSeconds: TimeInterval? = nil
     ) async -> Data? {
         await fetchApiData(
             urlString: urlString,
             bearerToken: nil,
             session: session,
-            storage: storage
+            storage: storage,
+            overrideTimeoutSeconds: overrideTimeoutSeconds
         )
     }
 
@@ -647,20 +667,24 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         urlString: String,
         bearerToken: String?,
         session: URLSession,
-        storage: IOSStorageManager = .shared
+        storage: IOSStorageManager = .shared,
+        overrideTimeoutSeconds: TimeInterval? = nil
     ) async -> Data? {
         if Task.isCancelled { return nil }
 
+        let clampedOverride = overrideTimeoutSeconds.map { max(0.1, $0) }
         let trimmedBearer = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let customMirror = hasCustomApiMirror(storage: storage)
         if customMirror {
             guard let mirrorUrl = rewriteApiUrl(urlString, storage: storage) else {
                 return nil
             }
+            let mirrorTimeout = clampedOverride.map { min(Self.customMirrorTimeoutSeconds, $0) }
+                ?? Self.customMirrorTimeoutSeconds
             var req = URLRequest(
                 url: mirrorUrl,
                 cachePolicy: .reloadIgnoringLocalCacheData,
-                timeoutInterval: Self.customMirrorTimeoutSeconds
+                timeoutInterval: mirrorTimeout
             )
             req.httpMethod = "GET"
             req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
@@ -673,7 +697,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 let (data, resp) = try await Self.performTimedRequest(
                     req,
                     session: session,
-                    timeoutSeconds: Self.customMirrorTimeoutSeconds
+                    timeoutSeconds: mirrorTimeout
                 )
                 if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
                     return data
@@ -693,7 +717,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             return nil
         }
         let vpnActive = networkCoordinator.isVpnOrProxyActive
-        let probeTimeout = vpnActive ? Self.directProbeTimeoutSeconds : Self.noVpnDirectProbeTimeoutSeconds
+        let baseProbeTimeout = vpnActive ? Self.directProbeTimeoutSeconds : Self.noVpnDirectProbeTimeoutSeconds
+        let probeTimeout = clampedOverride.map { min(baseProbeTimeout, $0) } ?? baseProbeTimeout
         let directStart = CFAbsoluteTimeGetCurrent()
         var req = URLRequest(
             url: directUrl,
@@ -728,19 +753,26 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             if Task.isCancelled { return nil }
 
             let directElapsed = CFAbsoluteTimeGetCurrent() - directStart
-            let allowSecondaryDoh = vpnActive || allowDohFallbackWithCustomProtocol
+            let remainingOverrideBudget = clampedOverride.map { $0 - directElapsed }
+            let hasOverrideBudget = remainingOverrideBudget.map { $0 >= 0.2 } ?? true
+            let allowSecondaryDoh = hasOverrideBudget && (vpnActive || allowDohFallbackWithCustomProtocol)
             let canUseDoh = allowSecondaryDoh && shouldAttemptDohFallback(for: session)
             let directHost = directUrl.host?.lowercased() ?? ""
             // When VPN is OFF: if the primary probe actually hung until ~0.9s, trip the breaker
             // immediately without stalling further; if it failed fast (<0.75s, e.g. instant RST or
             // offline mock), allow `api.tmdb.org` strictly within the remaining 0.9s budget.
             let remainingNoVpnBudget = probeTimeout - directElapsed
-            let canTryBackupApi: Bool = (directHost == TmdbHostKind.api.officialHost)
+            let canTryBackupApi: Bool = hasOverrideBudget
+                && (directHost == TmdbHostKind.api.officialHost)
                 && (vpnActive || allowDohFallbackWithCustomProtocol || remainingNoVpnBudget >= 0.2)
             let backupUrl: URL? = canTryBackupApi ? Self.makeBackupApiUrl(from: directUrl) : nil
-            let backupTimeout = vpnActive
+            let baseBackupTimeout = vpnActive
                 ? Self.directProbeTimeoutSeconds
                 : max(0.2, min(probeTimeout, remainingNoVpnBudget))
+            let backupTimeout = remainingOverrideBudget.map { max(0.2, min(baseBackupTimeout, $0)) }
+                ?? baseBackupTimeout
+            let dohTimeout = remainingOverrideBudget.map { max(0.2, min(Self.dohFallbackTimeoutSeconds, $0)) }
+                ?? Self.dohFallbackTimeoutSeconds
             let eligible = Self.isFallbackEligibleError(error) || allowDohFallbackWithCustomProtocol
 
             var sawReachableApiClientStatus = false
@@ -753,7 +785,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                             guard let (fallbackData, fallbackHttp) = await self.fetchViaDohFallback(
                                 request: directRequest,
                                 host: directHost,
-                                connectTimeoutSeconds: Self.dohFallbackTimeoutSeconds
+                                connectTimeoutSeconds: dohTimeout
                             ) else {
                                 return ApiFallbackOutcome(data: nil, sawReachableClientStatus: false)
                             }
@@ -806,7 +838,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                                 guard let (dohBackupData, dohBackupHttp) = await self.fetchViaDohFallback(
                                     request: backupReq,
                                     host: Self.officialApiBackupHost,
-                                    connectTimeoutSeconds: Self.dohFallbackTimeoutSeconds
+                                    connectTimeoutSeconds: dohTimeout
                                 ) else {
                                     return ApiFallbackOutcome(data: nil, sawReachableClientStatus: false)
                                 }
@@ -858,10 +890,12 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         rawUrl: String,
         preferredSize: TmdbImageSize,
         session: URLSession,
-        storage: IOSStorageManager = .shared
+        storage: IOSStorageManager = .shared,
+        overrideTimeoutSeconds: TimeInterval? = nil
     ) async -> (Data, URLResponse)? {
         if Task.isCancelled { return nil }
 
+        let clampedOverride = overrideTimeoutSeconds.map { max(0.1, $0) }
         let normalized = normalizeTmdbImageUrl(rawUrl, preferredSize: preferredSize, storage: storage)
         guard let url = URL(string: normalized),
               let host = url.host?.lowercased(),
@@ -876,10 +910,12 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let isOfficialImageHost = host == TmdbHostKind.image.officialHost
 
         if isUsingCustomMirror {
+            let mirrorTimeout = clampedOverride.map { min(Self.customMirrorTimeoutSeconds, $0) }
+                ?? Self.customMirrorTimeoutSeconds
             var req = URLRequest(
                 url: url,
                 cachePolicy: .reloadIgnoringLocalCacheData,
-                timeoutInterval: Self.customMirrorTimeoutSeconds
+                timeoutInterval: mirrorTimeout
             )
             req.httpMethod = "GET"
             req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
@@ -888,7 +924,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 let (data, resp) = try await Self.performTimedRequest(
                     req,
                     session: session,
-                    timeoutSeconds: Self.customMirrorTimeoutSeconds
+                    timeoutSeconds: mirrorTimeout
                 )
                 if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty {
                     return (data, resp)
@@ -907,9 +943,10 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
             let vpnActive = networkCoordinator.isVpnOrProxyActive
             let recentApiSuccess = hasRecentApiSuccess()
-            let probeTimeout = (vpnActive || recentApiSuccess)
+            let baseProbeTimeout = (vpnActive || recentApiSuccess)
                 ? Self.directProbeTimeoutSeconds
                 : Self.noVpnDirectProbeTimeoutSeconds
+            let probeTimeout = clampedOverride.map { min(baseProbeTimeout, $0) } ?? baseProbeTimeout
             let directStart = CFAbsoluteTimeGetCurrent()
             var req = URLRequest(
                 url: url,
@@ -943,24 +980,31 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
                 let directElapsed = CFAbsoluteTimeGetCurrent() - directStart
                 let remainingNoVpnBudget = probeTimeout - directElapsed
+                let remainingOverrideBudget = clampedOverride.map { $0 - directElapsed }
+                let hasOverrideBudget = remainingOverrideBudget.map { $0 >= 0.2 } ?? true
                 // Allow concurrent `media.themoviedb.org` + DoH fallback whenever:
                 // 1) VPN/proxy is active, OR
                 // 2) `.api` succeeded recently (LiveContainer / transparent router VPN where
                 //    `isVpnOrProxyActive` reads false), OR
                 // 3) Direct probe failed fast with a network/DNS/TLS error leaving >= 0.25s budget
                 //    (whereas a slow blackholed hang with VPN off & no API success trips breaker in ~0.9s).
-                let allowSecondaryFallback = vpnActive
-                    || recentApiSuccess
-                    || allowDohFallbackWithCustomProtocol
-                    || remainingNoVpnBudget >= 0.25
+                let allowSecondaryFallback = hasOverrideBudget
+                    && (vpnActive
+                        || recentApiSuccess
+                        || allowDohFallbackWithCustomProtocol
+                        || remainingNoVpnBudget >= 0.25)
                 let canUseDoh = allowSecondaryFallback && shouldAttemptDohFallback(for: session)
                 let backupImageUrl = allowSecondaryFallback ? Self.makeBackupImageUrl(from: url) : nil
-                let backupTimeout: TimeInterval = (vpnActive || recentApiSuccess)
+                let baseBackupTimeout: TimeInterval = (vpnActive || recentApiSuccess)
                     ? Self.directProbeTimeoutSeconds
                     : max(0.25, min(Self.directProbeTimeoutSeconds, remainingNoVpnBudget))
-                let dohTimeout: TimeInterval = (vpnActive || recentApiSuccess)
+                let baseDohTimeout: TimeInterval = (vpnActive || recentApiSuccess)
                     ? Self.dohFallbackTimeoutSeconds
                     : max(0.25, min(Self.dohFallbackTimeoutSeconds, remainingNoVpnBudget))
+                let backupTimeout: TimeInterval = remainingOverrideBudget.map { max(0.2, min(baseBackupTimeout, $0)) }
+                    ?? baseBackupTimeout
+                let dohTimeout: TimeInterval = remainingOverrideBudget.map { max(0.2, min(baseDohTimeout, $0)) }
+                    ?? baseDohTimeout
                 let eligible = Self.isFallbackEligibleError(error) || allowDohFallbackWithCustomProtocol
 
                 var sawReachableHttpClientStatus = false
@@ -1076,12 +1120,13 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         }
 
         // Non-TMDB image URL fallback
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6.0)
+        let nonTmdbTimeout = clampedOverride.map { min(6.0, $0) } ?? 6.0
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: nonTmdbTimeout)
         req.httpMethod = "GET"
         req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("image/png,image/webp,image/*;q=0.8", forHTTPHeaderField: "Accept")
         do {
-            let (data, resp) = try await Self.performTimedRequest(req, session: session, timeoutSeconds: 6.0)
+            let (data, resp) = try await Self.performTimedRequest(req, session: session, timeoutSeconds: nonTmdbTimeout)
             if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty {
                 return (data, resp)
             }
@@ -1135,7 +1180,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         year: String? = nil,
         apiKey: String,
         session: URLSession,
-        storage: IOSStorageManager = .shared
+        storage: IOSStorageManager = .shared,
+        overrideTimeoutSeconds: TimeInterval? = nil
     ) async -> [String: Any]? {
         await fetchSharedImagesJsonInternal(
             title: title,
@@ -1143,7 +1189,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             apiKey: apiKey,
             session: session,
             storage: storage,
-            includeImageLanguage: Self.sharedIncludeImageLanguage
+            includeImageLanguage: Self.sharedIncludeImageLanguage,
+            overrideTimeoutSeconds: overrideTimeoutSeconds
         )
     }
 
@@ -1157,7 +1204,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         title: String,
         year: String? = nil,
         includePosters: Bool = true,
-        session: URLSession
+        session: URLSession,
+        overrideTimeoutSeconds: TimeInterval? = nil
     ) async -> [String: Any]? {
         if Task.isCancelled { return nil }
         guard supportsReadOnlyFallback,
@@ -1166,6 +1214,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             return nil
         }
 
+        let clampedOverride = overrideTimeoutSeconds.map { max(0.1, $0) }
+        let deadline: CFAbsoluteTime? = clampedOverride.map { CFAbsoluteTimeGetCurrent() + $0 }
         let cleaned = EpisodeScraperService.cleanSeriesTitle(title)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveTitle = cleaned.isEmpty ? title.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
@@ -1213,7 +1263,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                         queryTitle: queryTitle,
                         year: queryYear,
                         includePosters: includePosters,
-                        session: session
+                        session: session,
+                        deadline: deadline
                     )
                 }
                 guard let dataToStore = resolved else { return nil }
@@ -1222,9 +1273,24 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             }
         }
 
-        let resolvedData = await sharedEntry.wait()
+        let resolvedData: Data?
+        if let cap = clampedOverride {
+            resolvedData = (try? await marcoWithHardTimeout(
+                seconds: cap,
+                timeoutError: { URLError(.timedOut) }
+            ) { () async throws -> Data? in
+                await sharedEntry.wait()
+            }) ?? nil
+        } else {
+            resolvedData = await sharedEntry.wait()
+        }
         guard !Task.isCancelled, let data = resolvedData else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    private static func remainingTimeoutSeconds(until deadline: CFAbsoluteTime?) -> TimeInterval? {
+        guard let deadline = deadline else { return nil }
+        return max(0.0, deadline - CFAbsoluteTimeGetCurrent())
     }
 
     private func fetchSharedImagesJsonInternal(
@@ -1233,9 +1299,12 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         apiKey: String,
         session: URLSession,
         storage: IOSStorageManager,
-        includeImageLanguage: String
+        includeImageLanguage: String,
+        overrideTimeoutSeconds: TimeInterval? = nil
     ) async -> [String: Any]? {
         if Task.isCancelled { return nil }
+        let clampedOverride = overrideTimeoutSeconds.map { max(0.1, $0) }
+        let deadline: CFAbsoluteTime? = clampedOverride.map { CFAbsoluteTimeGetCurrent() + $0 }
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasCustomMirror = hasCustomApiMirror(storage: storage)
         let allowReadOnly = supportsReadOnlyFallback
@@ -1301,7 +1370,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                             apiKey: trimmedKey,
                             session: session,
                             storage: storage,
-                            includeImageLanguage: includeImageLanguage
+                            includeImageLanguage: includeImageLanguage,
+                            deadline: deadline
                         )
                     }
                 } else if hasCustomMirror {
@@ -1316,7 +1386,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                             apiKey: "",
                             session: session,
                             storage: storage,
-                            includeImageLanguage: includeImageLanguage
+                            includeImageLanguage: includeImageLanguage,
+                            deadline: deadline
                         )
                     }
                     // If keyless custom mirror returned no data, fall back to built-in read-only web channel
@@ -1333,7 +1404,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                                 queryTitle: queryTitle,
                                 year: queryYear,
                                 includePosters: true,
-                                session: session
+                                session: session,
+                                deadline: deadline
                             )
                         }
                     }
@@ -1346,7 +1418,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                             queryTitle: queryTitle,
                             year: queryYear,
                             includePosters: true,
-                            session: session
+                            session: session,
+                            deadline: deadline
                         )
                     }
                 }
@@ -1357,7 +1430,17 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             }
         }
 
-        let resolvedData = await sharedEntry.wait()
+        let resolvedData: Data?
+        if let cap = clampedOverride {
+            resolvedData = (try? await marcoWithHardTimeout(
+                seconds: cap,
+                timeoutError: { URLError(.timedOut) }
+            ) { () async throws -> Data? in
+                await sharedEntry.wait()
+            }) ?? nil
+        } else {
+            resolvedData = await sharedEntry.wait()
+        }
         guard !Task.isCancelled, let data = resolvedData else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
@@ -1442,11 +1525,17 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         apiKey: String,
         session: URLSession,
         storage: IOSStorageManager,
-        includeImageLanguage: String
+        includeImageLanguage: String,
+        deadline: CFAbsoluteTime? = nil
     ) async -> Data? {
         guard !Task.isCancelled,
               var searchComps = URLComponents(string: "\(Self.officialApiBaseUrl)/3/search/multi")
         else {
+            return nil
+        }
+
+        let searchTimeout = Self.remainingTimeoutSeconds(until: deadline)
+        if let rem = searchTimeout, rem <= 0.08 {
             return nil
         }
 
@@ -1469,7 +1558,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             urlString: searchUrlString,
             bearerToken: bearerToken,
             session: session,
-            storage: storage
+            storage: storage,
+            overrideTimeoutSeconds: searchTimeout
         ), !Task.isCancelled else {
             return nil
         }
@@ -1479,6 +1569,11 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             title: queryTitle,
             year: year
         ) else {
+            return nil
+        }
+
+        let imagesTimeout = Self.remainingTimeoutSeconds(until: deadline)
+        if let rem = imagesTimeout, rem <= 0.08 {
             return nil
         }
 
@@ -1499,7 +1594,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             urlString: imagesUrlString,
             bearerToken: bearerToken,
             session: session,
-            storage: storage
+            storage: storage,
+            overrideTimeoutSeconds: imagesTimeout
         ), !Task.isCancelled else {
             return nil
         }
@@ -1531,9 +1627,15 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         queryTitle: String,
         year: String?,
         includePosters: Bool,
-        session: URLSession
+        session: URLSession,
+        deadline: CFAbsoluteTime? = nil
     ) async -> Data? {
         guard !Task.isCancelled, canAttemptDirect(host: .api) else { return nil }
+
+        let searchTimeout = Self.remainingTimeoutSeconds(until: deadline)
+        if let rem = searchTimeout, rem <= 0.08 {
+            return nil
+        }
 
         guard let searchUrl = Self.makeOfficialWebUrl(
             path: "/search",
@@ -1542,9 +1644,11 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             return nil
         }
 
-        guard let searchHtml = await fetchReadOnlyWebHtml(url: searchUrl, session: session),
-              !Task.isCancelled
-        else {
+        guard let searchHtml = await fetchReadOnlyWebHtml(
+            url: searchUrl,
+            session: session,
+            overrideTimeoutSeconds: searchTimeout
+        ), !Task.isCancelled else {
             return nil
         }
 
@@ -1553,6 +1657,11 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             title: queryTitle,
             year: year
         ) else {
+            return nil
+        }
+
+        let imagesTimeout = Self.remainingTimeoutSeconds(until: deadline)
+        if let rem = imagesTimeout, rem <= 0.08 {
             return nil
         }
 
@@ -1569,19 +1678,31 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         ) { group in
             if let lUrl = logosUrl {
                 group.addTask { [self] in
-                    let html = await self.fetchReadOnlyWebHtml(url: lUrl, session: session)
+                    let html = await self.fetchReadOnlyWebHtml(
+                        url: lUrl,
+                        session: session,
+                        overrideTimeoutSeconds: imagesTimeout
+                    )
                     return ("logos", html)
                 }
             }
             if let pUrl = postersUrl {
                 group.addTask { [self] in
-                    let html = await self.fetchReadOnlyWebHtml(url: pUrl, session: session)
+                    let html = await self.fetchReadOnlyWebHtml(
+                        url: pUrl,
+                        session: session,
+                        overrideTimeoutSeconds: imagesTimeout
+                    )
                     return ("posters", html)
                 }
             }
             if let bUrl = backdropsUrl {
                 group.addTask { [self] in
-                    let html = await self.fetchReadOnlyWebHtml(url: bUrl, session: session)
+                    let html = await self.fetchReadOnlyWebHtml(
+                        url: bUrl,
+                        session: session,
+                        overrideTimeoutSeconds: imagesTimeout
+                    )
                     return ("backdrops", html)
                 }
             }
@@ -1602,9 +1723,15 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let posters: [[String: Any]] = postersHtml.map { Self.parseReadOnlyTmdbImagesPage(html: $0, kind: "posters") } ?? []
         var backdrops: [[String: Any]] = backdropsHtml.map { Self.parseReadOnlyTmdbImagesPage(html: $0, kind: "backdrops") } ?? []
 
-        if includePosters && backdrops.isEmpty && !Task.isCancelled {
+        let detailTimeout = Self.remainingTimeoutSeconds(until: deadline)
+        let hasDetailBudget = detailTimeout.map { $0 > 0.1 } ?? true
+        if includePosters && backdrops.isEmpty && !Task.isCancelled && hasDetailBudget {
             if let detailUrl = Self.makeOfficialWebUrl(path: "/\(match.mediaType)/\(match.id)"),
-               let detailHtml = await self.fetchReadOnlyWebHtml(url: detailUrl, session: session),
+               let detailHtml = await self.fetchReadOnlyWebHtml(
+                   url: detailUrl,
+                   session: session,
+                   overrideTimeoutSeconds: detailTimeout
+               ),
                !Task.isCancelled
             {
                 backdrops = Self.parseReadOnlyTmdbDetailPageBackdrops(html: detailHtml)
@@ -1629,14 +1756,18 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
     private func fetchReadOnlyWebHtml(
         url: URL,
-        session: URLSession
+        session: URLSession,
+        overrideTimeoutSeconds: TimeInterval? = nil
     ) async -> String? {
         if Task.isCancelled { return nil }
         guard canAttemptDirect(host: .api) else { return nil }
         ensurePathMonitorStarted()
 
+        let clampedOverride = overrideTimeoutSeconds.map { max(0.1, $0) }
         let vpnActive = networkCoordinator.isVpnOrProxyActive
-        let probeTimeout = vpnActive ? Self.directProbeTimeoutSeconds : Self.noVpnDirectProbeTimeoutSeconds
+        let baseProbeTimeout = vpnActive ? Self.directProbeTimeoutSeconds : Self.noVpnDirectProbeTimeoutSeconds
+        let probeTimeout = clampedOverride.map { min(baseProbeTimeout, $0) } ?? baseProbeTimeout
+        let directStart = CFAbsoluteTimeGetCurrent()
         var req = URLRequest(
             url: url,
             cachePolicy: .reloadIgnoringLocalCacheData,
@@ -1666,13 +1797,18 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         } catch {
             if Task.isCancelled { return nil }
 
-            let allowSecondaryFallback = vpnActive || allowDohFallbackWithCustomProtocol
+            let directElapsed = CFAbsoluteTimeGetCurrent() - directStart
+            let remainingOverrideBudget = clampedOverride.map { $0 - directElapsed }
+            let hasOverrideBudget = remainingOverrideBudget.map { $0 >= 0.2 } ?? true
+            let allowSecondaryFallback = hasOverrideBudget && (vpnActive || allowDohFallbackWithCustomProtocol)
             let eligible = Self.isFallbackEligibleError(error) || allowDohFallbackWithCustomProtocol
+            let dohTimeout = remainingOverrideBudget.map { max(0.2, min(Self.dohFallbackTimeoutSeconds, $0)) }
+                ?? Self.dohFallbackTimeoutSeconds
             if allowSecondaryFallback && eligible && shouldAttemptDohFallback(for: session) {
                 if let (fallbackData, fallbackHttp) = await fetchViaDohFallback(
                     request: req,
                     host: Self.officialWebHost,
-                    connectTimeoutSeconds: Self.dohFallbackTimeoutSeconds
+                    connectTimeoutSeconds: dohTimeout
                 ), (200...299).contains(fallbackHttp.statusCode), !fallbackData.isEmpty {
                     recordSuccess(for: .api)
                     return String(decoding: fallbackData, as: UTF8.self)

@@ -104,7 +104,8 @@ private enum CinemaSleepTimerMode: Equatable {
 public final class CinemaPlayerViewController: UIViewController,
     MarcoAvPlayerEngineDelegate,
     MarcoMpvMetalViewDelegate,
-    UIGestureRecognizerDelegate
+    UIGestureRecognizerDelegate,
+    UIPopoverPresentationControllerDelegate
 {
     // MARK: Dependencies & Context
 
@@ -235,6 +236,32 @@ public final class CinemaPlayerViewController: UIViewController,
     private var isHudVisible = true
     private var isScreenLocked = false
     private var hudAutoHideWorkItem: DispatchWorkItem?
+    private var activePresentedMenuCount: Int = 0
+    private var isHudAutoHideSuspended: Bool {
+        presentedViewController != nil || activePresentedMenuCount > 0
+    }
+    private var hasBoundStaticLazyMenus: Bool = false
+
+    private struct LegacyMenuCategory: OptionSet {
+        let rawValue: Int
+        static let cast = LegacyMenuCategory(rawValue: 1 << 0)
+        static let decoderTier = LegacyMenuCategory(rawValue: 1 << 1)
+        static let speed = LegacyMenuCategory(rawValue: 1 << 2)
+        static let lines = LegacyMenuCategory(rawValue: 1 << 3)
+        static let danmuSubtitle = LegacyMenuCategory(rawValue: 1 << 4)
+        static let aspect = LegacyMenuCategory(rawValue: 1 << 5)
+        static let audio = LegacyMenuCategory(rawValue: 1 << 6)
+        static let skip = LegacyMenuCategory(rawValue: 1 << 7)
+        static let loudness = LegacyMenuCategory(rawValue: 1 << 8)
+        static let sleep = LegacyMenuCategory(rawValue: 1 << 9)
+        static let more = LegacyMenuCategory(rawValue: 1 << 10)
+        static let all: LegacyMenuCategory = [
+            .cast, .decoderTier, .speed, .lines, .danmuSubtitle,
+            .aspect, .audio, .skip, .loudness, .sleep, .more,
+        ]
+    }
+    private var pendingLegacyMenuCategories: LegacyMenuCategory = []
+    private var legacyMenuRebuildScheduled: Bool = false
     private var toastHideWorkItem: DispatchWorkItem?
     public private(set) var preferredOrientationMask: UIInterfaceOrientationMask = .landscape
 
@@ -536,6 +563,10 @@ public final class CinemaPlayerViewController: UIViewController,
         context.activeDepotIdentifier
     }
 
+    public var isHudAutoHideSuspendedForTesting: Bool {
+        isHudAutoHideSuspended
+    }
+
     // MARK: - Initializer
 
     public init(
@@ -730,7 +761,8 @@ public final class CinemaPlayerViewController: UIViewController,
         _ = resolvedPostureSnapshot()
         refreshFavoriteButtonAppearance()
         refreshMetadataLabels()
-        rebuildMenus()
+        bindLazyMenusOnceIfSupported(rebindVodToolbar: !context.isLive)
+        refreshHudButtonLabelsOnly()
         updateResponsiveHudMetrics(force: true)
         applyPresentationModeAppearance(animated: false)
         loadPosterArtworkForNowPlaying()
@@ -755,6 +787,23 @@ public final class CinemaPlayerViewController: UIViewController,
         if UIDevice.current.userInterfaceIdiom == .phone && !context.demoPreviewMode {
             requestDeviceOrientation(preferredOrientationMask)
         }
+        if isHudVisible && !isHudAutoHideSuspended {
+            scheduleHudAutoHide()
+        }
+    }
+
+    public override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
+        let hadPresentedModal = (presentedViewController != nil)
+        super.dismiss(animated: flag) { [weak self] in
+            completion?()
+            if hadPresentedModal {
+                self?.handlePresentedModalDidDismiss()
+            }
+        }
+    }
+
+    public func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        handlePresentedModalDidDismiss()
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -945,9 +994,13 @@ public final class CinemaPlayerViewController: UIViewController,
         updateScrubberUI()
         refreshMetadataLabels()
         updateSpecBadgesUI()
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded(.all)
         _ = playbackSession.refreshNaturalVideoSize()
         updateStageLayoutForPresentationMode(force: true)
+        if activeEngineMode == .mpv {
+            mpvMetalView.requestRender()
+        }
 
         if !context.isLive && danmuSettings.enabled {
             fetchDanmakuForCurrentEpisode()
@@ -1734,6 +1787,8 @@ public final class CinemaPlayerViewController: UIViewController,
         topCastButton.accessibilityIdentifier = "marco.player.top.cast"
         topCastButton.accessibilityLabel = "投屏"
         topCastButton.showsMenuAsPrimaryAction = true
+        topCastButton.onMenuWillDisplay = { [weak self] in self?.handleHudMenuWillDisplay() }
+        topCastButton.onMenuWillEnd = { [weak self] in self?.handleHudMenuWillEnd() }
 
         topRightControlsStack.translatesAutoresizingMaskIntoConstraints = false
         topRightControlsStack.axis = .horizontal
@@ -1767,6 +1822,8 @@ public final class CinemaPlayerViewController: UIViewController,
         dolbyBadgePill.accessibilityIdentifier = "marco.player.dolby_badge"
         strategyBadgeButton.accessibilityIdentifier = "marco.player.strategy_badge"
         strategyBadgeButton.showsMenuAsPrimaryAction = true
+        strategyBadgeButton.onMenuWillDisplay = { [weak self] in self?.handleHudMenuWillDisplay() }
+        strategyBadgeButton.onMenuWillEnd = { [weak self] in self?.handleHudMenuWillEnd() }
 
         livePulseBadgeView.isHidden = !context.isLive
         resolutionBadgePill.isHidden = true
@@ -2090,11 +2147,15 @@ public final class CinemaPlayerViewController: UIViewController,
         nextEpisodeButton.addTarget(self, action: #selector(handleNextEpisodeTapped), for: .touchUpInside)
 
         linesButton.showsMenuAsPrimaryAction = true
+        linesButton.onMenuWillDisplay = { [weak self] in self?.handleHudMenuWillDisplay() }
+        linesButton.onMenuWillEnd = { [weak self] in self?.handleHudMenuWillEnd() }
         prevChannelButton.addTarget(self, action: #selector(handlePrevLiveChannelTapped), for: .touchUpInside)
         nextChannelButton.addTarget(self, action: #selector(handleNextLiveChannelTapped), for: .touchUpInside)
         channelListButton.addTarget(self, action: #selector(handleOpenLiveChannelPickerTapped), for: .touchUpInside)
         liveEpgSheetButton.addTarget(self, action: #selector(handleOpenLiveEpgSheetTapped), for: .touchUpInside)
         liveAspectButton.showsMenuAsPrimaryAction = true
+        liveAspectButton.onMenuWillDisplay = { [weak self] in self?.handleHudMenuWillDisplay() }
+        liveAspectButton.onMenuWillEnd = { [weak self] in self?.handleHudMenuWillEnd() }
         orientationButton.addTarget(self, action: #selector(handleOrientationToggleTapped), for: .touchUpInside)
 
         bottomActionsScroll.translatesAutoresizingMaskIntoConstraints = false
@@ -2462,7 +2523,8 @@ public final class CinemaPlayerViewController: UIViewController,
 
         refreshEpisodeNavigationVisibility()
         refreshDanmakuButtonAppearance()
-        rebuildMenus()
+        bindLazyMenusOnceIfSupported(rebindVodToolbar: true)
+        refreshHudButtonLabelsOnly()
     }
 
     private func makeVodToolbarButton(for id: String, compact: Bool) -> CinemaHudPillButton {
@@ -2507,8 +2569,9 @@ public final class CinemaPlayerViewController: UIViewController,
             initialTitle = sleepTimerMode.isActive ? "定时 开" : "定时关闭"
             initialSymbol = "moon.zzz.fill"
         case "pip":
-            initialTitle = "画中画"
-            initialSymbol = "pip"
+            let isPip = avEngine.state.isPipActive
+            initialTitle = isPip ? "退出画中画" : "画中画"
+            initialSymbol = isPip ? "pip.exit" : "pip"
         default:
             initialTitle = meta.title
             initialSymbol = meta.symbolName
@@ -2519,6 +2582,8 @@ public final class CinemaPlayerViewController: UIViewController,
         button.setCompactMode(compact)
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
         button.setContentHuggingPriority(.required, for: .horizontal)
+        button.onMenuWillDisplay = { [weak self] in self?.handleHudMenuWillDisplay() }
+        button.onMenuWillEnd = { [weak self] in self?.handleHudMenuWillEnd() }
 
         switch id {
         case "episodes":
@@ -2914,7 +2979,7 @@ public final class CinemaPlayerViewController: UIViewController,
             danmuSettings.enabled = nextEnabled
             storage.saveDanmuSettings(danmuSettings)
             refreshDanmakuButtonAppearance()
-            rebuildMenus()
+            scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
             if nextEnabled && !context.demoPreviewMode {
                 fetchDanmakuForCurrentEpisode()
             }
@@ -3176,7 +3241,8 @@ public final class CinemaPlayerViewController: UIViewController,
         updateSpecBadgesUI()
         refreshEpisodeNavigationVisibility()
         refreshLiveChannelControlsAvailability()
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.lines, .audio, .danmuSubtitle, .skip, .more])
         if !context.isLive && !context.demoPreviewMode {
             fetchEpisodeExternalSubtitlesIfNeeded()
         }
@@ -3578,7 +3644,8 @@ public final class CinemaPlayerViewController: UIViewController,
                 episodeIndex: self.currentEpisodeIndex,
                 episodeUrl: epUrl
             )
-            self.playbackSession.isStreamLoaded = true
+            // Keep `isStreamLoaded = false` until the active engine reports ready/file-loaded/first-frame.
+            self.playbackSession.isStreamLoaded = false
             self.playbackSession.configureEmbyReporter(
                 for: resolvedPlayback?.embyPlaybackSession,
                 startPositionMs: startPositionMs
@@ -3911,7 +3978,8 @@ public final class CinemaPlayerViewController: UIViewController,
         if !context.isLive && nextToolbar != renderedVodToolbarItemIds {
             rebuildCustomizableBottomToolbar()
         } else {
-            rebuildMenus()
+            refreshHudButtonLabelsOnly()
+            scheduleLegacyMenuUpdateIfNeeded([.decoderTier, .more])
         }
         if alwaysShowClock != prefs.playerAlwaysShowClock {
             startClockTimerIfNeeded()
@@ -4091,7 +4159,8 @@ public final class CinemaPlayerViewController: UIViewController,
             )
         }
         syncStateToSharedSession()
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.decoderTier, .more])
     }
 
     /// Silent zero-toast escalation along the 4-tier ladder (< 80ms transition, NEVER emits user toast).
@@ -4225,7 +4294,8 @@ public final class CinemaPlayerViewController: UIViewController,
             if context.demoPreviewMode {
                 activeEngineMode = explicitTier.engineMode
                 updateEngineBadge(animated: true)
-                rebuildMenus()
+                refreshHudButtonLabelsOnly()
+                scheduleLegacyMenuUpdateIfNeeded([.decoderTier, .more])
                 return
             }
             if explicitTier == .avPlayerProxyWash {
@@ -4284,7 +4354,8 @@ public final class CinemaPlayerViewController: UIViewController,
                 activeEngineMode = .avplayer
                 activeAdaptivePlan = buildAdaptivePlan(for: streamRef, tierOverride: nil)
                 updateEngineBadge(animated: true)
-                rebuildMenus()
+                refreshHudButtonLabelsOnly()
+                scheduleLegacyMenuUpdateIfNeeded([.decoderTier, .more])
                 return
             }
             guard let unwrapped = unwrappedTargetForDirectOrMpv() else { return }
@@ -4336,7 +4407,8 @@ public final class CinemaPlayerViewController: UIViewController,
         if context.demoPreviewMode {
             activeEngineMode = target
             updateEngineBadge(animated: true)
-            rebuildMenus()
+            refreshHudButtonLabelsOnly()
+            scheduleLegacyMenuUpdateIfNeeded([.decoderTier, .more])
             return
         }
 
@@ -4357,7 +4429,8 @@ public final class CinemaPlayerViewController: UIViewController,
         guard let targetPair = resolvedTarget else {
             activeEngineMode = target
             updateEngineBadge(animated: true)
-            rebuildMenus()
+            refreshHudButtonLabelsOnly()
+            scheduleLegacyMenuUpdateIfNeeded([.decoderTier, .more])
             return
         }
 
@@ -4560,7 +4633,8 @@ public final class CinemaPlayerViewController: UIViewController,
         if persist {
             storage.updatePreferences { $0.playSpeed = Double(clamped) }
         }
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.speed])
     }
 
     private func applyAspectMode(_ mode: MarcoVideoAspectMode, showBannerToast: Bool = true) {
@@ -4571,13 +4645,17 @@ public final class CinemaPlayerViewController: UIViewController,
         if showBannerToast {
             showToast("画面比例：\(mode.displayTitle)")
         }
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.aspect, .more])
         updateStageLayoutForPresentationMode(force: true)
         view.layoutIfNeeded()
         avLayerView.setNeedsLayout()
         avLayerView.layoutIfNeeded()
         mpvMetalView.setNeedsLayout()
         mpvMetalView.layoutIfNeeded()
+        if activeEngineMode == .mpv {
+            mpvMetalView.requestRender()
+        }
     }
 
     private func applyVocalLoudness(_ preset: VocalLoudnessPreset) {
@@ -4586,7 +4664,8 @@ public final class CinemaPlayerViewController: UIViewController,
         mpvMetalView.setVocalLoudness(preset)
         storage.updatePreferences { $0.vocalLoudness = preset }
         showToast("人声增强：\(preset.labelZh)")
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.loudness, .more])
     }
 
     private func applyHdrToneMapping(_ mode: IosHdrToneMappingMode) {
@@ -4594,7 +4673,8 @@ public final class CinemaPlayerViewController: UIViewController,
         mpvMetalView.setHdrToneMapping(mode)
         storage.updatePreferences { $0.hdrToneMapping = mode }
         showToast("HDR 色调映射：\(mode.labelZh)")
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.more])
     }
 
     private func toggleAnime4k() {
@@ -4608,7 +4688,8 @@ public final class CinemaPlayerViewController: UIViewController,
         } else {
             showToast(anime4kEnabled ? "Anime4K 轻量超分已开启" : "Anime4K 超分已关闭")
         }
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.more])
     }
 
     // MARK: - Unified Position, Skip Intro/Outro & Sleep Timer Evaluation
@@ -4776,7 +4857,8 @@ public final class CinemaPlayerViewController: UIViewController,
                 self?.tickSleepTimer()
             }
         }
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.sleep, .more])
     }
 
     private func tickSleepTimer() {
@@ -4789,7 +4871,8 @@ public final class CinemaPlayerViewController: UIViewController,
             sleepBannerSurface.isHidden = true
             pausePlayback()
             showToast("睡眠定时已结束，已暂停播放")
-            rebuildMenus()
+            refreshHudButtonLabelsOnly()
+            scheduleLegacyMenuUpdateIfNeeded([.sleep, .more])
             return
         }
         sleepTimerMode = .countdown(remainingSeconds: next)
@@ -4838,7 +4921,8 @@ public final class CinemaPlayerViewController: UIViewController,
             sleepTimerMode = .off
             pausePlayback()
             showToast("本集已播完，睡眠定时已暂停播放")
-            rebuildMenus()
+            refreshHudButtonLabelsOnly()
+            scheduleLegacyMenuUpdateIfNeeded([.sleep, .more])
             return
         }
         guard hasNextEpisode() else {
@@ -4966,33 +5050,144 @@ public final class CinemaPlayerViewController: UIViewController,
         }
     }
 
-    // MARK: - Modular HUD Actions & Menus (Xcode 16 Type-Checker Safe)
+    // MARK: - Modular HUD Actions & Menus (Lazy Deferred iOS 15+ / Coalesced Targeted iOS 14)
 
-    private func rebuildMenus() {
-        // Top-right unified Cast menu (AirPlay 2 + DLNA)
-        topCastButton.menu = makeUnifiedCastMenu()
+    @available(iOS 15.0, *)
+    private func makeLazyDeferredMenu(
+        title: String,
+        image: UIImage? = nil,
+        provider: @escaping () -> [UIMenuElement]
+    ) -> UIMenu {
+        let deferred = UIDeferredMenuElement.uncached { completion in
+            completion(provider())
+        }
+        return UIMenu(title: title, image: image, children: [deferred])
+    }
 
-        // Row 2 strategy pill -> 4-tier manual decoder selector + Auto
-        strategyBadgeButton.menu = makeDecoderTierMenu()
+    private func bindLazyMenusOnceIfSupported(rebindVodToolbar: Bool = false) {
+        if #available(iOS 15.0, *) {
+            if !hasBoundStaticLazyMenus {
+                hasBoundStaticLazyMenus = true
+                // Top-right unified Cast menu (AirPlay 2 + DLNA)
+                topCastButton.menu = makeLazyDeferredMenu(title: "投屏播放") { [weak self] in
+                    self?.makeUnifiedCastMenu().children ?? []
+                }
+                // Row 2 strategy pill -> 4-tier manual decoder selector + Auto
+                strategyBadgeButton.menu = makeLazyDeferredMenu(
+                    title: "解码引擎（四档切换）",
+                    image: MarcoSymbols.image("play.rectangle.fill", pointSize: 14)
+                ) { [weak self] in
+                    self?.makeDecoderTierMenu().children ?? []
+                }
+                // Live TV bottom bar controls
+                liveAspectButton.menu = makeLazyDeferredMenu(
+                    title: "画面比例",
+                    image: MarcoSymbols.image("slider.horizontal.3", pointSize: 14)
+                ) { [weak self] in
+                    self?.makeAspectMenu().children ?? []
+                }
+                linesButton.menu = makeLazyDeferredMenu(title: "多线秒切") { [weak self] in
+                    self?.makeLiveLinesMenu().children ?? []
+                }
+            }
 
-        // Aspect menu for Live TV bar
-        let aspectMenu = makeAspectMenu()
-        liveAspectButton.menu = aspectMenu
+            if rebindVodToolbar && !context.isLive {
+                bindLazyVodToolbarMenus()
+            }
+        } else {
+            // iOS 14 fallback: UIDeferredMenuElement.uncached is unavailable, so bind eager UIMenus
+            // on initial setup / toolbar rebuild and coalesce incremental updates thereafter.
+            applyLegacyEagerMenus(for: .all)
+        }
+    }
+
+    @available(iOS 15.0, *)
+    private func bindLazyVodToolbarMenus() {
+        if let speedBtn = vodToolbarButtonsById["speed"] {
+            speedBtn.menu = makeLazyDeferredMenu(title: "播放倍速") { [weak self] in
+                self?.makeSpeedMenu().children ?? []
+            }
+        }
+        if let vodLinesBtn = vodToolbarButtonsById["lines"] {
+            vodLinesBtn.menu = makeLazyDeferredMenu(title: "切换播放线路") { [weak self] in
+                self?.makeVodLinesMenu().children ?? []
+            }
+        }
+        if let engineBtn = vodToolbarButtonsById["engine"] {
+            engineBtn.menu = makeLazyDeferredMenu(
+                title: "解码引擎（四档切换）",
+                image: MarcoSymbols.image("play.rectangle.fill", pointSize: 14)
+            ) { [weak self] in
+                self?.makeDecoderTierMenu().children ?? []
+            }
+        }
+        if let danmuSubBtn = vodToolbarButtonsById["danmu_subtitle"] {
+            danmuSubBtn.menu = makeLazyDeferredMenu(title: "弹幕与字幕") { [weak self] in
+                self?.makeDanmuSubtitleMenu().children ?? []
+            }
+        }
+        if let aspectBtn = vodToolbarButtonsById["aspect"] {
+            aspectBtn.menu = makeLazyDeferredMenu(
+                title: "画面比例",
+                image: MarcoSymbols.image("slider.horizontal.3", pointSize: 14)
+            ) { [weak self] in
+                self?.makeAspectMenu().children ?? []
+            }
+        }
+        if let audioBtn = vodToolbarButtonsById["audio"] {
+            audioBtn.menu = makeLazyDeferredMenu(
+                title: "音轨选择",
+                image: MarcoSymbols.image("speaker.wave.2.fill", pointSize: 14)
+            ) { [weak self] in
+                self?.makeAudioTrackMenu().children ?? []
+            }
+        }
+        if let skipBtn = vodToolbarButtonsById["skip_intro_outro"] {
+            skipBtn.menu = makeLazyDeferredMenu(
+                title: "片头 / 片尾跳过",
+                image: MarcoSymbols.image("forward.end.alt.fill", pointSize: 14)
+            ) { [weak self] in
+                self?.makeSkipMenu().children ?? []
+            }
+        }
+        if let loudnessBtn = vodToolbarButtonsById["loudness"] {
+            loudnessBtn.menu = makeLazyDeferredMenu(
+                title: "影院人声增强",
+                image: MarcoSymbols.image("waveform.path.ecg", pointSize: 14)
+            ) { [weak self] in
+                self?.makeLoudnessMenu().children ?? []
+            }
+        }
+        if let sleepBtn = vodToolbarButtonsById["sleep_timer"] {
+            sleepBtn.menu = makeLazyDeferredMenu(
+                title: "睡眠定时",
+                image: MarcoSymbols.image("moon.zzz.fill", pointSize: 14)
+            ) { [weak self] in
+                self?.makeSleepMenu().children ?? []
+            }
+        }
+        if let moreBtn = vodToolbarButtonsById["more"] {
+            moreBtn.menu = makeLazyDeferredMenu(title: "更多播放设置") { [weak self] in
+                self?.makeMoreMenu().children ?? []
+            }
+        }
+    }
+
+    /// Lightweight, idempotent HUD pill label/symbol sync. Fast-exits per button via
+    /// `CinemaHudPillButton.setContent` guard and NEVER reassigns `button.menu`.
+    private func refreshHudButtonLabelsOnly() {
         liveAspectButton.setContent(title: aspectMode.displayTitle, symbolName: "slider.horizontal.3")
 
         if context.isLive {
-            configureLiveLinesMenu()
+            refreshLiveLinesButtonLabel()
             return
         }
 
-        // Bind menus & live labels onto each active dynamic VOD bottom toolbar button
         if let speedBtn = vodToolbarButtonsById["speed"] {
-            speedBtn.menu = makeSpeedMenu()
             speedBtn.setContent(title: Self.formatRate(currentRate), symbolName: "speedometer")
         }
 
         if let vodLinesBtn = vodToolbarButtonsById["lines"] {
-            vodLinesBtn.menu = makeVodLinesMenu()
             let lineTitle = currentLine()?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             vodLinesBtn.setContent(
                 title: lineTitle.isEmpty ? "线路" : lineTitle,
@@ -5002,12 +5197,10 @@ public final class CinemaPlayerViewController: UIViewController,
         }
 
         if let engineBtn = vodToolbarButtonsById["engine"] {
-            engineBtn.menu = makeDecoderTierMenu()
             engineBtn.setContent(title: activeDecoderTier.shortLabel, symbolName: "play.rectangle.fill")
         }
 
         if let danmuSubBtn = vodToolbarButtonsById["danmu_subtitle"] {
-            danmuSubBtn.menu = makeDanmuSubtitleMenu()
             let on = danmakuView.isDanmakuEnabled
             danmuSubBtn.setContent(
                 title: on ? "弹幕/字幕" : "弹幕关",
@@ -5016,7 +5209,6 @@ public final class CinemaPlayerViewController: UIViewController,
         }
 
         if let aspectBtn = vodToolbarButtonsById["aspect"] {
-            aspectBtn.menu = aspectMenu
             aspectBtn.setContent(title: aspectMode.displayTitle, symbolName: "slider.horizontal.3")
         }
 
@@ -5028,16 +5220,7 @@ public final class CinemaPlayerViewController: UIViewController,
             )
         }
 
-        if let audioBtn = vodToolbarButtonsById["audio"] {
-            audioBtn.menu = makeAudioTrackMenu()
-        }
-
-        if let skipBtn = vodToolbarButtonsById["skip_intro_outro"] {
-            skipBtn.menu = makeSkipMenu()
-        }
-
         if let loudnessBtn = vodToolbarButtonsById["loudness"] {
-            loudnessBtn.menu = makeLoudnessMenu()
             loudnessBtn.setContent(
                 title: vocalLoudness == .off ? "人声响度" : vocalLoudness.labelZh,
                 symbolName: "waveform.path.ecg"
@@ -5052,7 +5235,6 @@ public final class CinemaPlayerViewController: UIViewController,
         }
 
         if let sleepBtn = vodToolbarButtonsById["sleep_timer"] {
-            sleepBtn.menu = makeSleepMenu()
             sleepBtn.setContent(
                 title: sleepTimerMode.isActive ? "定时 开" : "定时关闭",
                 symbolName: "moon.zzz.fill"
@@ -5061,10 +5243,77 @@ public final class CinemaPlayerViewController: UIViewController,
 
         if let pipBtn = vodToolbarButtonsById["pip"] {
             let isPip = avEngine.state.isPipActive
-            pipBtn.setContent(title: isPip ? "退出画中画" : "画中画", symbolName: "pip")
+            pipBtn.setContent(
+                title: isPip ? "退出画中画" : "画中画",
+                symbolName: isPip ? "pip.exit" : "pip"
+            )
         }
+    }
 
-        if let moreBtn = vodToolbarButtonsById["more"] {
+    /// iOS 14 fallback (where `UIDeferredMenuElement.uncached` is unavailable): coalesces targeted
+    /// menu assignments onto the next main runloop tick so burst updates collapse into one pass.
+    private func scheduleLegacyMenuUpdateIfNeeded(_ categories: LegacyMenuCategory) {
+        if #available(iOS 15.0, *) {
+            return
+        }
+        pendingLegacyMenuCategories.formUnion(categories)
+        guard !legacyMenuRebuildScheduled else { return }
+        legacyMenuRebuildScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.isDismissing else { return }
+            self.legacyMenuRebuildScheduled = false
+            let batch = self.pendingLegacyMenuCategories
+            self.pendingLegacyMenuCategories = []
+            guard !batch.isEmpty else { return }
+            self.applyLegacyEagerMenus(for: batch)
+        }
+    }
+
+    private func applyLegacyEagerMenus(for categories: LegacyMenuCategory) {
+        if categories.contains(.cast) {
+            topCastButton.menu = makeUnifiedCastMenu()
+        }
+        if categories.contains(.decoderTier) {
+            strategyBadgeButton.menu = makeDecoderTierMenu()
+        }
+        if categories.contains(.aspect) {
+            let aspectMenu = makeAspectMenu()
+            liveAspectButton.menu = aspectMenu
+            if !context.isLive, let aspectBtn = vodToolbarButtonsById["aspect"] {
+                aspectBtn.menu = aspectMenu
+            }
+        }
+        if context.isLive {
+            if categories.contains(.lines) {
+                linesButton.menu = makeLiveLinesMenu()
+            }
+            return
+        }
+        if categories.contains(.speed), let speedBtn = vodToolbarButtonsById["speed"] {
+            speedBtn.menu = makeSpeedMenu()
+        }
+        if categories.contains(.lines), let vodLinesBtn = vodToolbarButtonsById["lines"] {
+            vodLinesBtn.menu = makeVodLinesMenu()
+        }
+        if categories.contains(.decoderTier), let engineBtn = vodToolbarButtonsById["engine"] {
+            engineBtn.menu = makeDecoderTierMenu()
+        }
+        if categories.contains(.danmuSubtitle), let danmuSubBtn = vodToolbarButtonsById["danmu_subtitle"] {
+            danmuSubBtn.menu = makeDanmuSubtitleMenu()
+        }
+        if categories.contains(.audio), let audioBtn = vodToolbarButtonsById["audio"] {
+            audioBtn.menu = makeAudioTrackMenu()
+        }
+        if categories.contains(.skip), let skipBtn = vodToolbarButtonsById["skip_intro_outro"] {
+            skipBtn.menu = makeSkipMenu()
+        }
+        if categories.contains(.loudness), let loudnessBtn = vodToolbarButtonsById["loudness"] {
+            loudnessBtn.menu = makeLoudnessMenu()
+        }
+        if categories.contains(.sleep), let sleepBtn = vodToolbarButtonsById["sleep_timer"] {
+            sleepBtn.menu = makeSleepMenu()
+        }
+        if categories.contains(.more), let moreBtn = vodToolbarButtonsById["more"] {
             moreBtn.menu = makeMoreMenu()
         }
     }
@@ -5116,11 +5365,10 @@ public final class CinemaPlayerViewController: UIViewController,
         return UIMenu(title: "切换播放线路", children: actions)
     }
 
-    private func configureLiveLinesMenu() {
+    private func makeLiveLinesMenu() -> UIMenu {
         let multiLines = lines.count > 1
         let epStreams = lines.first?.episodes ?? []
         if multiLines {
-            linesButton.isHidden = false
             let lineActions = lines.enumerated().map { idx, line in
                 UIAction(
                     title: line.name.isEmpty ? "线路 \(idx + 1)" : line.name,
@@ -5129,13 +5377,8 @@ public final class CinemaPlayerViewController: UIViewController,
                     self?.switchToLine(index: idx)
                 }
             }
-            linesButton.menu = UIMenu(title: "多线秒切", children: lineActions)
-            linesButton.setContent(
-                title: "线路 \(currentLineIndex + 1)/\(lines.count)",
-                symbolName: "square.3.stack.3d"
-            )
+            return UIMenu(title: "多线秒切", children: lineActions)
         } else if epStreams.count > 1 {
-            linesButton.isHidden = false
             let streamActions = epStreams.enumerated().map { idx, ep in
                 let label = ep.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? "线路 \(idx + 1)"
@@ -5149,7 +5392,24 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.switchToEpisode(index: idx, startPositionMs: 0)
                 }
             }
-            linesButton.menu = UIMenu(title: "多线秒切", children: streamActions)
+            return UIMenu(title: "多线秒切", children: streamActions)
+        } else {
+            let emptyAction = UIAction(title: "当前仅有一条线路", attributes: .disabled) { _ in }
+            return UIMenu(title: "多线秒切", children: [emptyAction])
+        }
+    }
+
+    private func refreshLiveLinesButtonLabel() {
+        let multiLines = lines.count > 1
+        let epStreams = lines.first?.episodes ?? []
+        if multiLines {
+            linesButton.isHidden = false
+            linesButton.setContent(
+                title: "线路 \(currentLineIndex + 1)/\(lines.count)",
+                symbolName: "square.3.stack.3d"
+            )
+        } else if epStreams.count > 1 {
+            linesButton.isHidden = false
             linesButton.setContent(
                 title: "线路 \(currentEpisodeIndex + 1)/\(epStreams.count)",
                 symbolName: "square.3.stack.3d"
@@ -5392,7 +5652,8 @@ public final class CinemaPlayerViewController: UIViewController,
                 let sec = min(600, max(0, Int(self.currentPositionMs / 1000)))
                 self.saveSkipRecord(intro: sec, outro: nil)
                 self.showToast("已设置跳过片头：\(sec) 秒" + (self.context.isPrivate ? "（仅本次内存生效）" : ""))
-                self.rebuildMenus()
+                self.refreshHudButtonLabelsOnly()
+                self.scheduleLegacyMenuUpdateIfNeeded([.skip, .more])
             },
             UIAction(title: "将剩余时长设为片尾（当前 \(skip.outro)s）") { [weak self] _ in
                 guard let self = self else { return }
@@ -5402,12 +5663,14 @@ public final class CinemaPlayerViewController: UIViewController,
                 let sec = min(600, max(0, rem))
                 self.saveSkipRecord(intro: nil, outro: sec)
                 self.showToast("已设置跳过片尾：\(sec) 秒" + (self.context.isPrivate ? "（仅本次内存生效）" : ""))
-                self.rebuildMenus()
+                self.refreshHudButtonLabelsOnly()
+                self.scheduleLegacyMenuUpdateIfNeeded([.skip, .more])
             },
             UIAction(title: "清除本片跳过设置", attributes: .destructive) { [weak self] _ in
                 self?.clearSkipRecord()
                 self?.showToast("已清除本片跳过设置")
-                self?.rebuildMenus()
+                self?.refreshHudButtonLabelsOnly()
+                self?.scheduleLegacyMenuUpdateIfNeeded([.skip, .more])
             },
         ]
         return UIMenu(
@@ -5484,7 +5747,8 @@ public final class CinemaPlayerViewController: UIViewController,
             }
         }
         NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.more])
         showToast("\(zone.menuTitle)：\(action.title)")
     }
 
@@ -5498,7 +5762,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         let pipAction = UIAction(
             title: avEngine.state.isPipActive ? "退出画中画" : "画中画小窗",
-            image: MarcoSymbols.image("pip", pointSize: 14)
+            image: MarcoSymbols.image(avEngine.state.isPipActive ? "pip.exit" : "pip", pointSize: 14)
         ) { [weak self] _ in
             self?.handlePipTapped()
         }
@@ -5575,7 +5839,8 @@ public final class CinemaPlayerViewController: UIViewController,
         } else {
             mpvMetalView.selectSubtitleTrack(id: id)
         }
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
         if showBannerToast {
             showToast(id == nil ? "已关闭字幕" : "已切换字幕")
         }
@@ -5610,7 +5875,8 @@ public final class CinemaPlayerViewController: UIViewController,
         isUsingAiRefinedSubtitle = true
         isAiSubtitleOverwritingIncomplete = overwriteIncomplete
         isSubtitleVisible = true
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
         renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
     }
 
@@ -5667,7 +5933,8 @@ public final class CinemaPlayerViewController: UIViewController,
                 self.originalExternalSubtitleRaw = text
                 self.originalSubtitleCues = cues
                 self.activeSubtitleReport = report
-                self.rebuildMenus()
+                self.refreshHudButtonLabelsOnly()
+                self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
                 self.renderTimeSyncedExternalOrAiSubtitle(at: self.currentPositionMs)
 
                 let aiCfg = self.storage.aiConfig()
@@ -5704,7 +5971,8 @@ public final class CinemaPlayerViewController: UIViewController,
         // If external SRT/VTT/ASS cues are loaded, run full-document batch AI 精译 & direct overwrite
         if !originalExternalSubtitleRaw.isEmpty && !originalSubtitleCues.isEmpty {
             isRefiningSubtitles = true
-            rebuildMenus()
+            refreshHudButtonLabelsOnly()
+            scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
             if showIntroToast {
                 showToast(isOverwrite ? "AI 精译正在覆盖残缺字幕…" : "AI 精译正在生成替换字幕…")
             }
@@ -5741,7 +6009,8 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.aiRefinedSubtitleCues = result.cues
                     self.activeSubtitleReport = result.report
                     self.isRefiningSubtitles = false
-                    self.rebuildMenus()
+                    self.refreshHudButtonLabelsOnly()
+                    self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
                     self.renderTimeSyncedExternalOrAiSubtitle(at: self.currentPositionMs)
                     self.applyAiRefinedSrtToMpvIfActive(cues: result.cues)
                     if result.overwroteIncomplete {
@@ -5754,7 +6023,8 @@ public final class CinemaPlayerViewController: UIViewController,
                 } catch {
                     if Task.isCancelled { return }
                     self.isRefiningSubtitles = false
-                    self.rebuildMenus()
+                    self.refreshHudButtonLabelsOnly()
+                    self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
                     self.showToast("AI 精译失败：\(error.localizedDescription)")
                 }
             }
@@ -5762,7 +6032,8 @@ public final class CinemaPlayerViewController: UIViewController,
         }
 
         // Embedded / live-streamed subtitle track mode: activate real-time AI 精译 overlay replacement
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
         if showIntroToast {
             showToast(isOverwrite ? "已开启 AI 残缺字幕实时覆盖" : "已切换至 AI 实时精译替换模式")
         }
@@ -5778,7 +6049,8 @@ public final class CinemaPlayerViewController: UIViewController,
         if activeEngineMode == .mpv, let savedId = lastSelectedSubtitleTrackId {
             mpvMetalView.selectSubtitleTrack(id: savedId)
         }
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
         renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
         showToast("已恢复原始匹配字幕")
     }
@@ -5789,7 +6061,8 @@ public final class CinemaPlayerViewController: UIViewController,
         next.subtitleDisplayStyle = style
         storage.saveAiConfig(next)
         NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
         if isUsingAiRefinedSubtitle && !aiRefinedSubtitleCues.isEmpty {
             applyAiRefinedSrtToMpvIfActive(cues: aiRefinedSubtitleCues)
         }
@@ -5921,9 +6194,13 @@ public final class CinemaPlayerViewController: UIViewController,
             return
         }
         MarcoHaptics.selection()
+        cancelHudAutoHide()
         let sheet = CinemaLiveChannelPickerSheetController(
             channels: liveFlatChannels,
-            selectedIndex: currentLiveChannelIndex
+            selectedIndex: currentLiveChannelIndex,
+            onDismiss: { [weak self] in
+                self?.handlePresentedModalDidDismiss()
+            }
         ) { [weak self] idx in
             self?.switchToLiveChannel(at: idx)
         }
@@ -5942,10 +6219,14 @@ public final class CinemaPlayerViewController: UIViewController,
     @objc private func handleOpenLiveEpgSheetTapped() {
         guard let ch = activeLiveChannel() else { return }
         MarcoHaptics.selection()
+        cancelHudAutoHide()
         let sheet = CinemaLiveEpgSheetController(
             channel: ch,
             epgUrls: liveEpgUrls,
-            initialSchedule: currentLiveEpgSchedule
+            initialSchedule: currentLiveEpgSchedule,
+            onDismiss: { [weak self] in
+                self?.handlePresentedModalDidDismiss()
+            }
         )
         MarcoModalPresenter.present(
             sheet,
@@ -6329,12 +6610,14 @@ public final class CinemaPlayerViewController: UIViewController,
 
     @objc private func handleOpenToolbarCustomizerTapped() {
         MarcoHaptics.selection()
+        cancelHudAutoHide()
         PlayerToolbarCustomizerViewController.presentSheet(
             from: self,
             store: AppStateStore.shared
         ) { [weak self] _ in
             self?.rebuildCustomizableBottomToolbar()
         }
+        attachExternalModalDismissDelegateIfNeeded()
     }
 
     @objc private func handlePipTapped() {
@@ -6386,7 +6669,8 @@ public final class CinemaPlayerViewController: UIViewController,
                         sourceView: anchor,
                         sourceRect: anchor.bounds,
                         permittedArrowDirections: [.up, .down],
-                        wrapInNavigationController: wrapInNavigationController
+                        wrapInNavigationController: wrapInNavigationController,
+                        presentationDelegate: self
                     )
                 }
             }
@@ -6402,7 +6686,8 @@ public final class CinemaPlayerViewController: UIViewController,
                 sourceView: view,
                 sourceRect: safeAnchorRect,
                 permittedArrowDirections: [],
-                wrapInNavigationController: wrapInNavigationController
+                wrapInNavigationController: wrapInNavigationController,
+                presentationDelegate: self
             )
         }
 
@@ -6421,7 +6706,8 @@ public final class CinemaPlayerViewController: UIViewController,
                 sourceView: view,
                 sourceRect: modalRect,
                 permittedArrowDirections: [],
-                wrapInNavigationController: wrapInNavigationController
+                wrapInNavigationController: wrapInNavigationController,
+                presentationDelegate: self
             )
         }
 
@@ -6429,16 +6715,21 @@ public final class CinemaPlayerViewController: UIViewController,
             detents: detents,
             preferredFormSheetSize: preferredFormSheetSize,
             sourceView: sourceView,
-            wrapInNavigationController: wrapInNavigationController
+            wrapInNavigationController: wrapInNavigationController,
+            presentationDelegate: self
         )
     }
 
     @objc private func handleDlnaCastTapped() {
         MarcoHaptics.selection()
+        cancelHudAutoHide()
         let sheet = CinemaDlnaCastSheetController(
             castService: castService,
             mediaURL: resolveNonLoopbackCastURL(),
-            mediaTitle: effectiveDisplayTitle()
+            mediaTitle: effectiveDisplayTitle(),
+            onDismiss: { [weak self] in
+                self?.handlePresentedModalDidDismiss()
+            }
         )
         MarcoModalPresenter.present(
             sheet,
@@ -6458,6 +6749,7 @@ public final class CinemaPlayerViewController: UIViewController,
             showToast("当前片源暂无剧集列表")
             return
         }
+        cancelHudAutoHide()
         let sheet = CinemaEpisodesSheetController(
             lineName: line.name,
             episodes: line.episodes,
@@ -6468,6 +6760,9 @@ public final class CinemaPlayerViewController: UIViewController,
             },
             onSelectEpisode: { [weak self] idx in
                 self?.switchToEpisode(index: idx, startPositionMs: 0)
+            },
+            onDismiss: { [weak self] in
+                self?.handlePresentedModalDidDismiss()
             }
         )
         MarcoModalPresenter.present(
@@ -6489,6 +6784,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     @discardableResult
     public func openCascadingRouteSheet(animated: Bool = true) -> CinemaCascadingRouteSheetController {
+        cancelHudAutoHide()
         let sheet = CinemaCascadingRouteSheetController(
             store: AppStateStore.shared,
             cmsClient: cmsClient,
@@ -6499,7 +6795,10 @@ public final class CinemaPlayerViewController: UIViewController,
             currentLineIndex: currentLineIndex,
             aggregatedSources: context.aggregatedSources,
             activeDepotIdentifier: context.activeDepotIdentifier,
-            demoPreviewMode: context.demoPreviewMode
+            demoPreviewMode: context.demoPreviewMode,
+            onDismiss: { [weak self] in
+                self?.handlePresentedModalDidDismiss()
+            }
         ) { [weak self] selection in
             self?.applyCascadingRouteSelection(selection)
         }
@@ -6555,7 +6854,8 @@ public final class CinemaPlayerViewController: UIViewController,
         syncStateToSharedSession()
         refreshFavoriteButtonAppearance()
         refreshMetadataLabels()
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.lines, .audio, .danmuSubtitle, .skip, .more])
         loadPosterArtworkForNowPlaying()
 
         let lineName = currentLine()?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? "默认线路"
@@ -6570,7 +6870,7 @@ public final class CinemaPlayerViewController: UIViewController,
         danmuSettings.enabled = nextEnabled
         storage.saveDanmuSettings(danmuSettings)
         refreshDanmakuButtonAppearance()
-        rebuildMenus()
+        scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
         if nextEnabled && !context.demoPreviewMode {
             fetchDanmakuForCurrentEpisode()
         }
@@ -6579,6 +6879,8 @@ public final class CinemaPlayerViewController: UIViewController,
 
     @objc private func handleDanmakuSettingsTapped() {
         MarcoHaptics.selection()
+        cancelHudAutoHide()
+        var lastCommittedEnabled = danmuSettings.enabled
         let sheet = CinemaDanmakuSettingsSheetController(
             settings: danmuSettings,
             onChange: { [weak self] updated in
@@ -6586,9 +6888,25 @@ public final class CinemaPlayerViewController: UIViewController,
                 self.danmuSettings = updated
                 self.danmakuView.applySettings(updated)
                 self.danmakuView.isDanmakuEnabled = updated.enabled
-                self.storage.saveDanmuSettings(updated)
-                self.refreshDanmakuButtonAppearance()
-                self.rebuildMenus()
+            },
+            onCommit: { [weak self] committed in
+                guard let self = self else { return }
+                let enabledChanged = (lastCommittedEnabled != committed.enabled)
+                lastCommittedEnabled = committed.enabled
+                self.danmuSettings = committed
+                self.danmakuView.applySettings(committed)
+                self.danmakuView.isDanmakuEnabled = committed.enabled
+                self.storage.saveDanmuSettings(committed)
+                if enabledChanged {
+                    self.refreshDanmakuButtonAppearance()
+                    self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+                    if committed.enabled && !self.context.demoPreviewMode {
+                        self.fetchDanmakuForCurrentEpisode()
+                    }
+                }
+            },
+            onDismiss: { [weak self] in
+                self?.handlePresentedModalDidDismiss()
             }
         )
         MarcoModalPresenter.present(
@@ -6632,8 +6950,10 @@ public final class CinemaPlayerViewController: UIViewController,
 
     @objc private func handleErrorAuthActionTapped() {
         MarcoHaptics.selection()
+        cancelHudAutoHide()
         guard let issue = pendingNetdiskAuthIssue else {
             ConfigCenterViewController.presentSheet(from: self, store: AppStateStore.shared)
+            attachExternalModalDismissDelegateIfNeeded()
             return
         }
         let canonicalKey = NetdiskService.canonicalDriveKey(issue.driveKey)
@@ -6644,6 +6964,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 store: AppStateStore.shared,
                 initialDriveFilter: provider
             )
+            attachExternalModalDismissDelegateIfNeeded()
             return
         }
         let driveName = NetdiskDriveInfo.info(for: canonicalKey)?.providerName ?? driveKind.displayName
@@ -6654,9 +6975,14 @@ public final class CinemaPlayerViewController: UIViewController,
             urlString: nil,
             qrUrlString: ""
         ) { [weak self] result in
-            guard let self = self, let result = result else { return }
+            guard let self = self else { return }
+            guard let result = result else {
+                self.handlePresentedModalDidDismiss()
+                return
+            }
             switch result {
             case .credential(let raw):
+                self.handlePresentedModalDidDismiss()
                 self.saveNetdiskAuthCredentialAndRetry(
                     rawCredential: raw,
                     driveKey: driveKind.providerKey,
@@ -6664,6 +6990,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 )
             case .bizExt(let biz):
                 if let refreshToken = NetdiskService.extractAliRefreshTokenFromBizExt(biz) {
+                    self.handlePresentedModalDidDismiss()
                     self.saveNetdiskAuthCredentialAndRetry(
                         rawCredential: "ali_token=\(refreshToken)",
                         driveKey: driveKind.providerKey,
@@ -6671,18 +6998,22 @@ public final class CinemaPlayerViewController: UIViewController,
                     )
                 } else {
                     self.showToast("未能解析\(driveName)网页回调，请使用扫码登录")
+                    self.cancelHudAutoHide()
                     ConfigCenterViewController.presentSheet(
                         from: self,
                         store: AppStateStore.shared,
                         initialDriveFilter: provider
                     )
+                    self.attachExternalModalDismissDelegateIfNeeded()
                 }
             case .openScanApp:
+                self.cancelHudAutoHide()
                 ConfigCenterViewController.presentSheet(
                     from: self,
                     store: AppStateStore.shared,
                     initialDriveFilter: provider
                 )
+                self.attachExternalModalDismissDelegateIfNeeded()
             }
         }
     }
@@ -6950,9 +7281,16 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func scheduleHudAutoHide() {
         cancelHudAutoHide()
-        guard isPlaying, !isScrubbing, !context.demoPreviewMode else { return }
+        guard isPlaying, !isScrubbing, !context.demoPreviewMode, !isHudAutoHideSuspended else { return }
         let work = DispatchWorkItem { [weak self] in
-            guard let self = self, self.isPlaying, !self.isScrubbing else { return }
+            guard let self = self,
+                  self.isPlaying,
+                  !self.isScrubbing,
+                  !self.context.demoPreviewMode,
+                  !self.isHudAutoHideSuspended
+            else {
+                return
+            }
             self.setHudVisible(false, animated: true)
         }
         hudAutoHideWorkItem = work
@@ -6962,6 +7300,38 @@ public final class CinemaPlayerViewController: UIViewController,
     private func cancelHudAutoHide() {
         hudAutoHideWorkItem?.cancel()
         hudAutoHideWorkItem = nil
+    }
+
+    private func handleHudMenuWillDisplay() {
+        activePresentedMenuCount += 1
+        cancelHudAutoHide()
+        if !isHudVisible {
+            setHudVisible(true, animated: false)
+        }
+    }
+
+    private func handleHudMenuWillEnd() {
+        activePresentedMenuCount = max(0, activePresentedMenuCount - 1)
+        if !isHudAutoHideSuspended && isHudVisible {
+            scheduleHudAutoHide()
+        }
+    }
+
+    private func handlePresentedModalDidDismiss() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.isDismissing else { return }
+            if self.isHudVisible && !self.isHudAutoHideSuspended {
+                self.scheduleHudAutoHide()
+            }
+        }
+    }
+
+    private func attachExternalModalDismissDelegateIfNeeded() {
+        if let presented = presentedViewController,
+           presented.presentationController?.delegate == nil
+        {
+            presented.presentationController?.delegate = self
+        }
     }
 
     private func showToast(_ message: String) {
@@ -7386,12 +7756,23 @@ public final class CinemaPlayerViewController: UIViewController,
         updateStageLayoutForPresentationMode()
     }
 
+    public func avPlayerEngineDidBecomeReady(_ engine: MarcoAvPlayerEngine) {
+        guard activeEngineMode == .avplayer else { return }
+        playbackSession.isStreamLoaded = true
+    }
+
+    public func avPlayerEngineDidRenderFirstFrame(_ engine: MarcoAvPlayerEngine) {
+        guard activeEngineMode == .avplayer else { return }
+        playbackSession.isStreamLoaded = true
+    }
+
     public func avPlayerEngine(
         _ engine: MarcoAvPlayerEngine,
         onTracksUpdated audioTracks: [MarcoMediaTrack],
         subtitleTracks: [MarcoMediaTrack]
     ) {
         guard activeEngineMode == .avplayer else { return }
+        guard self.audioTracks != audioTracks || self.subtitleTracks != subtitleTracks else { return }
         self.audioTracks = audioTracks
         self.subtitleTracks = subtitleTracks
         if let activeSub = subtitleTracks.first(where: { $0.isSelected }) {
@@ -7400,7 +7781,8 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         playbackSession.audioTracks = audioTracks
         playbackSession.subtitleTracks = subtitleTracks
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.audio, .danmuSubtitle, .more])
     }
 
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onSubtitleCue lines: [String], hasNativeSamples: Bool) {
@@ -7479,7 +7861,7 @@ public final class CinemaPlayerViewController: UIViewController,
             title: isActive ? "退出画中画" : "画中画",
             symbolName: isActive ? "pip.exit" : "pip"
         )
-        rebuildMenus()
+        scheduleLegacyMenuUpdateIfNeeded([.more])
         if isActive {
             subtitleBackdropView.isHidden = true
         }
@@ -7532,6 +7914,16 @@ public final class CinemaPlayerViewController: UIViewController,
 
     // MARK: - MarcoMpvMetalViewDelegate
 
+    public func mpvMetalViewDidLoadFile(_ view: MarcoMpvMetalView) {
+        guard activeEngineMode == .mpv else { return }
+        playbackSession.isStreamLoaded = true
+    }
+
+    public func mpvMetalViewDidRenderFirstFrame(_ view: MarcoMpvMetalView) {
+        guard activeEngineMode == .mpv else { return }
+        playbackSession.isStreamLoaded = true
+    }
+
     public func mpvMetalView(
         _ view: MarcoMpvMetalView,
         onPositionUpdate positionMs: Int64,
@@ -7565,6 +7957,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onTracksUpdated snapshot: MarcoMpvTracksSnapshot) {
         guard activeEngineMode == .mpv else { return }
+        guard self.audioTracks != snapshot.audioTracks || self.subtitleTracks != snapshot.subtitleTracks else { return }
         audioTracks = snapshot.audioTracks
         subtitleTracks = snapshot.subtitleTracks
         if let activeSub = snapshot.subtitleTracks.first(where: { $0.isSelected }) {
@@ -7573,7 +7966,8 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         playbackSession.audioTracks = snapshot.audioTracks
         playbackSession.subtitleTracks = snapshot.subtitleTracks
-        rebuildMenus()
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.audio, .danmuSubtitle, .more])
     }
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onTrackSpecUpdated spec: MediaTrackSpec) {
@@ -7653,6 +8047,7 @@ public final class CinemaPlayerViewController: UIViewController,
         clockUpdateTimer = nil
         liveEpgTimer?.invalidate()
         liveEpgTimer = nil
+        activePresentedMenuCount = 0
         cancelHudAutoHide()
         toastHideWorkItem?.cancel()
         toastHideWorkItem = nil
@@ -7731,6 +8126,10 @@ private final class CinemaHudPassthroughView: UIView {
 
 private final class CinemaHudButton: UIButton, UIPointerInteractionDelegate {
     private let diameter: CGFloat
+    private var currentSymbolName: String?
+    private var currentPointSize: CGFloat = 0
+    var onMenuWillDisplay: (() -> Void)?
+    var onMenuWillEnd: (() -> Void)?
 
     init(symbolName: String, pointSize: CGFloat, diameter: CGFloat = 36) {
         self.diameter = diameter
@@ -7757,8 +8156,31 @@ private final class CinemaHudButton: UIButton, UIPointerInteractionDelegate {
     }
 
     func setSymbol(_ name: String, pointSize: CGFloat) {
+        guard currentSymbolName != name || abs(currentPointSize - pointSize) > 0.01 else {
+            return
+        }
+        currentSymbolName = name
+        currentPointSize = pointSize
         let img = MarcoSymbols.image(name, pointSize: pointSize, weight: .semibold)
         setImage(img, for: .normal)
+    }
+
+    override func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willDisplayMenuFor configuration: UIContextMenuConfiguration,
+        animator: UIContextMenuInteractionAnimating?
+    ) {
+        super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+        onMenuWillDisplay?()
+    }
+
+    override func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willEndFor configuration: UIContextMenuConfiguration,
+        animator: UIContextMenuInteractionAnimating?
+    ) {
+        super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+        onMenuWillEnd?()
     }
 
     override func layoutSubviews() {
@@ -7786,6 +8208,8 @@ private final class CinemaHudButton: UIButton, UIPointerInteractionDelegate {
 }
 
 private final class CinemaCenterPlayButton: UIButton, UIPointerInteractionDelegate {
+    private var currentPlaying: Bool?
+
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -7811,6 +8235,8 @@ private final class CinemaCenterPlayButton: UIButton, UIPointerInteractionDelega
     }
 
     func setPlaying(_ playing: Bool) {
+        guard currentPlaying != playing else { return }
+        currentPlaying = playing
         let symbol = playing ? "pause.fill" : "play.fill"
         setImage(MarcoSymbols.image(symbol, pointSize: 26, weight: .bold), for: .normal)
     }
@@ -7845,7 +8271,10 @@ private final class CinemaCenterPlayButton: UIButton, UIPointerInteractionDelega
 private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate {
     private var currentTitleText: String
     private var currentSymbolName: String?
+    private var isAccent = false
     private var isCompact = false
+    var onMenuWillDisplay: (() -> Void)?
+    var onMenuWillEnd: (() -> Void)?
 
     var iconView: UIImageView? {
         imageView
@@ -7870,9 +8299,23 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
         fatalError("init(coder:) has not been implemented")
     }
 
-    func setContent(title: String, symbolName: String? = nil) {
+    func setContent(title: String, symbolName: String? = nil, isAccent: Bool? = nil) {
+        let resolvedAccent = isAccent ?? self.isAccent
+        guard currentTitleText != title
+            || currentSymbolName != symbolName
+            || self.isAccent != resolvedAccent
+        else {
+            return
+        }
         currentTitleText = title
         currentSymbolName = symbolName
+        self.isAccent = resolvedAccent
+        rebuildAppearance()
+    }
+
+    func setAccent(_ accent: Bool) {
+        guard isAccent != accent else { return }
+        isAccent = accent
         rebuildAppearance()
     }
 
@@ -7880,6 +8323,24 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
         guard isCompact != compact else { return }
         isCompact = compact
         rebuildAppearance()
+    }
+
+    override func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willDisplayMenuFor configuration: UIContextMenuConfiguration,
+        animator: UIContextMenuInteractionAnimating?
+    ) {
+        super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+        onMenuWillDisplay?()
+    }
+
+    override func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willEndFor configuration: UIContextMenuConfiguration,
+        animator: UIContextMenuInteractionAnimating?
+    ) {
+        super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+        onMenuWillEnd?()
     }
 
     override func layoutSubviews() {
@@ -7901,6 +8362,12 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
         let labelFont: UIFont = isCompact
             ? MarcoTypography.badge
             : UIFont.systemFont(ofSize: 12.0, weight: .semibold)
+        let fillTint: UIColor = isAccent
+            ? MarcoColors.accentTint.withAlphaComponent(0.32)
+            : UIColor.white.withAlphaComponent(0.14)
+        let strokeTint: UIColor = isAccent
+            ? MarcoColors.accentTint.withAlphaComponent(0.75)
+            : UIColor.white.withAlphaComponent(0.16)
 
         if #available(iOS 15.0, *) {
             var attr = AttributedString(currentTitleText)
@@ -7915,7 +8382,7 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
                 cfg.image = symbol
                 cfg.imagePadding = imagePadding
                 cfg.baseForegroundColor = .white
-                cfg.baseBackgroundColor = UIColor.white.withAlphaComponent(0.14)
+                cfg.baseBackgroundColor = fillTint
                 cfg.cornerStyle = .capsule
                 cfg.contentInsets = NSDirectionalEdgeInsets(
                     top: 6,
@@ -7936,8 +8403,8 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
             cfg.image = symbol
             cfg.imagePadding = imagePadding
             cfg.baseForegroundColor = .white
-            cfg.baseBackgroundColor = UIColor.white.withAlphaComponent(0.14)
-            cfg.background.strokeColor = UIColor.white.withAlphaComponent(0.16)
+            cfg.baseBackgroundColor = fillTint
+            cfg.background.strokeColor = strokeTint
             cfg.background.strokeWidth = 0.5
             cfg.cornerStyle = .capsule
             cfg.contentInsets = NSDirectionalEdgeInsets(
@@ -7948,9 +8415,9 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
             )
             self.configuration = cfg
         } else {
-            backgroundColor = UIColor.white.withAlphaComponent(0.16)
+            backgroundColor = isAccent ? fillTint : UIColor.white.withAlphaComponent(0.16)
             layer.borderWidth = 0.5
-            layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
+            layer.borderColor = strokeTint.cgColor
             tintColor = .white
             setTitleColor(.white, for: .normal)
             setTitle(currentTitleText, for: .normal)
@@ -8084,6 +8551,8 @@ private final class CinemaEpisodesSheetController: UIViewController,
     private var descending: Bool
     private let onToggleOrder: (Bool) -> Void
     private let onSelectEpisode: (Int) -> Void
+    private let onDismiss: (() -> Void)?
+    private var didNotifyDismiss = false
 
     private lazy var collectionView: UICollectionView = {
         let layout = UICollectionViewFlowLayout()
@@ -8105,7 +8574,8 @@ private final class CinemaEpisodesSheetController: UIViewController,
         selectedIndex: Int,
         descending: Bool,
         onToggleOrder: @escaping (Bool) -> Void,
-        onSelectEpisode: @escaping (Int) -> Void
+        onSelectEpisode: @escaping (Int) -> Void,
+        onDismiss: (() -> Void)? = nil
     ) {
         self.lineName = lineName
         self.episodes = episodes
@@ -8113,6 +8583,7 @@ private final class CinemaEpisodesSheetController: UIViewController,
         self.descending = descending
         self.onToggleOrder = onToggleOrder
         self.onSelectEpisode = onSelectEpisode
+        self.onDismiss = onDismiss
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -8147,6 +8618,14 @@ private final class CinemaEpisodesSheetController: UIViewController,
             collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if (isBeingDismissed || (navigationController?.isBeingDismissed ?? false)) && !didNotifyDismiss {
+            didNotifyDismiss = true
+            onDismiss?()
+        }
     }
 
     private func actualIndex(for row: Int) -> Int {
@@ -8237,7 +8716,11 @@ private final class CinemaEpisodesSheetController: UIViewController,
 
 private final class CinemaDanmakuSettingsSheetController: UIViewController {
     private var settings: DanmuSettings
+    private var lastCommittedSettings: DanmuSettings
     private let onChange: (DanmuSettings) -> Void
+    private let onCommit: ((DanmuSettings) -> Void)?
+    private let onDismiss: (() -> Void)?
+    private var didNotifyDismiss = false
 
     private let enableSwitch = UISwitch()
     private let opacitySlider = UISlider()
@@ -8253,9 +8736,17 @@ private final class CinemaDanmakuSettingsSheetController: UIViewController {
     private let areaValueLabel = UILabel()
     private let speedValueLabel = UILabel()
 
-    init(settings: DanmuSettings, onChange: @escaping (DanmuSettings) -> Void) {
+    init(
+        settings: DanmuSettings,
+        onChange: @escaping (DanmuSettings) -> Void,
+        onCommit: ((DanmuSettings) -> Void)? = nil,
+        onDismiss: (() -> Void)? = nil
+    ) {
         self.settings = settings
+        self.lastCommittedSettings = settings
         self.onChange = onChange
+        self.onCommit = onCommit
+        self.onDismiss = onDismiss
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -8294,45 +8785,64 @@ private final class CinemaDanmakuSettingsSheetController: UIViewController {
         ])
 
         enableSwitch.isOn = settings.enabled
-        enableSwitch.addTarget(self, action: #selector(handleAnyChange), for: .valueChanged)
+        enableSwitch.addTarget(self, action: #selector(handleToggleChange), for: .valueChanged)
         stack.addArrangedSubview(makeSwitchRow(title: "开启弹幕叠加", toggle: enableSwitch))
 
         opacitySlider.minimumValue = 0.2
         opacitySlider.maximumValue = 1.0
         opacitySlider.value = Float(settings.opacity)
-        opacitySlider.addTarget(self, action: #selector(handleAnyChange), for: .valueChanged)
+        opacitySlider.addTarget(self, action: #selector(handleSliderPreviewChange), for: .valueChanged)
+        opacitySlider.addTarget(self, action: #selector(handleCommitSettings), for: [.touchUpInside, .touchUpOutside, .touchCancel])
         stack.addArrangedSubview(makeSliderRow(title: "不透明度", slider: opacitySlider, valueLabel: opacityValueLabel))
 
         fontSlider.minimumValue = 14
         fontSlider.maximumValue = 30
         fontSlider.value = Float(settings.fontSize)
-        fontSlider.addTarget(self, action: #selector(handleAnyChange), for: .valueChanged)
+        fontSlider.addTarget(self, action: #selector(handleSliderPreviewChange), for: .valueChanged)
+        fontSlider.addTarget(self, action: #selector(handleCommitSettings), for: [.touchUpInside, .touchUpOutside, .touchCancel])
         stack.addArrangedSubview(makeSliderRow(title: "字体大小", slider: fontSlider, valueLabel: fontValueLabel))
 
         areaSlider.minimumValue = 0.25
         areaSlider.maximumValue = 1.0
         areaSlider.value = Float(settings.displayArea)
-        areaSlider.addTarget(self, action: #selector(handleAnyChange), for: .valueChanged)
+        areaSlider.addTarget(self, action: #selector(handleSliderPreviewChange), for: .valueChanged)
+        areaSlider.addTarget(self, action: #selector(handleCommitSettings), for: [.touchUpInside, .touchUpOutside, .touchCancel])
         stack.addArrangedSubview(makeSliderRow(title: "显示区域", slider: areaSlider, valueLabel: areaValueLabel))
 
         speedSlider.minimumValue = 0.75
         speedSlider.maximumValue = 1.5
         speedSlider.value = Float(settings.speedMultiplier)
-        speedSlider.addTarget(self, action: #selector(handleAnyChange), for: .valueChanged)
+        speedSlider.addTarget(self, action: #selector(handleSliderPreviewChange), for: .valueChanged)
+        speedSlider.addTarget(self, action: #selector(handleCommitSettings), for: [.touchUpInside, .touchUpOutside, .touchCancel])
         stack.addArrangedSubview(makeSliderRow(title: "弹幕流速", slider: speedSlider, valueLabel: speedValueLabel))
 
         scrollSwitch.isOn = settings.showScroll
-        scrollSwitch.addTarget(self, action: #selector(handleAnyChange), for: .valueChanged)
+        scrollSwitch.addTarget(self, action: #selector(handleToggleChange), for: .valueChanged)
         topSwitch.isOn = settings.showTop
-        topSwitch.addTarget(self, action: #selector(handleAnyChange), for: .valueChanged)
+        topSwitch.addTarget(self, action: #selector(handleToggleChange), for: .valueChanged)
         bottomSwitch.isOn = settings.showBottom
-        bottomSwitch.addTarget(self, action: #selector(handleAnyChange), for: .valueChanged)
+        bottomSwitch.addTarget(self, action: #selector(handleToggleChange), for: .valueChanged)
 
         stack.addArrangedSubview(makeSwitchRow(title: "滚动弹幕", toggle: scrollSwitch))
         stack.addArrangedSubview(makeSwitchRow(title: "顶部固定弹幕", toggle: topSwitch))
         stack.addArrangedSubview(makeSwitchRow(title: "底部固定弹幕", toggle: bottomSwitch))
 
         refreshLabels()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if isBeingDismissed || (navigationController?.isBeingDismissed ?? false) {
+            commitSettingsIfNeeded()
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if (isBeingDismissed || (navigationController?.isBeingDismissed ?? false)) && !didNotifyDismiss {
+            didNotifyDismiss = true
+            onDismiss?()
+        }
     }
 
     private func makeSwitchRow(title: String, toggle: UISwitch) -> UIView {
@@ -8371,8 +8881,7 @@ private final class CinemaDanmakuSettingsSheetController: UIViewController {
         speedValueLabel.text = String(format: "%.2fx", speedSlider.value)
     }
 
-    @objc private func handleAnyChange() {
-        refreshLabels()
+    private func captureCurrentControlValues() {
         settings.enabled = enableSwitch.isOn
         settings.opacity = Double(opacitySlider.value)
         settings.fontSize = Double(fontSlider.value.rounded())
@@ -8381,10 +8890,35 @@ private final class CinemaDanmakuSettingsSheetController: UIViewController {
         settings.showScroll = scrollSwitch.isOn
         settings.showTop = topSwitch.isOn
         settings.showBottom = bottomSwitch.isOn
+    }
+
+    private func commitSettingsIfNeeded() {
+        captureCurrentControlValues()
+        guard settings != lastCommittedSettings else { return }
+        lastCommittedSettings = settings
+        onCommit?(settings)
+    }
+
+    @objc private func handleSliderPreviewChange() {
+        refreshLabels()
+        captureCurrentControlValues()
         onChange(settings)
     }
 
+    @objc private func handleToggleChange() {
+        refreshLabels()
+        captureCurrentControlValues()
+        onChange(settings)
+        commitSettingsIfNeeded()
+    }
+
+    @objc private func handleCommitSettings() {
+        refreshLabels()
+        commitSettingsIfNeeded()
+    }
+
     @objc private func handleClose() {
+        commitSettingsIfNeeded()
         dismiss(animated: true)
     }
 }
@@ -8395,6 +8929,8 @@ private final class CinemaDlnaCastSheetController: UIViewController, UITableView
     private let castService: CastService
     private let mediaURL: URL?
     private let mediaTitle: String
+    private let onDismiss: (() -> Void)?
+    private var didNotifyDismiss = false
 
     private var discoveredDevices: [CastDevice] = []
     private var activeDevice: CastDevice?
@@ -8404,10 +8940,16 @@ private final class CinemaDlnaCastSheetController: UIViewController, UITableView
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
     private let remoteControlsStack = UIStackView()
 
-    init(castService: CastService, mediaURL: URL?, mediaTitle: String) {
+    init(
+        castService: CastService,
+        mediaURL: URL?,
+        mediaTitle: String,
+        onDismiss: (() -> Void)? = nil
+    ) {
         self.castService = castService
         self.mediaURL = mediaURL
         self.mediaTitle = mediaTitle
+        self.onDismiss = onDismiss
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -8486,6 +9028,14 @@ private final class CinemaDlnaCastSheetController: UIViewController, UITableView
         ])
 
         startSsdpDiscovery()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if (isBeingDismissed || (navigationController?.isBeingDismissed ?? false)) && !didNotifyDismiss {
+            didNotifyDismiss = true
+            onDismiss?()
+        }
     }
 
     @objc private func handleRescan() {
@@ -8754,6 +9304,8 @@ private final class CinemaStrategyBadgeButton: UIButton, UIPointerInteractionDel
     private var currentTitleText: String = "智能·AV硬解"
     private var currentSymbolName: String = "tv"
     private var isThermalWarning: Bool = false
+    var onMenuWillDisplay: (() -> Void)?
+    var onMenuWillEnd: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -8787,6 +9339,24 @@ private final class CinemaStrategyBadgeButton: UIButton, UIPointerInteractionDel
         currentSymbolName = symbolName
         self.isThermalWarning = isThermalWarning
         applyAppearance()
+    }
+
+    override func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willDisplayMenuFor configuration: UIContextMenuConfiguration,
+        animator: UIContextMenuInteractionAnimating?
+    ) {
+        super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+        onMenuWillDisplay?()
+    }
+
+    override func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willEndFor configuration: UIContextMenuConfiguration,
+        animator: UIContextMenuInteractionAnimating?
+    ) {
+        super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+        onMenuWillEnd?()
     }
 
     override var isHighlighted: Bool {
@@ -8857,10 +9427,18 @@ private final class CinemaLiveChannelPickerSheetController: UITableViewControlle
     private let channels: [LiveChannel]
     private let selectedIndex: Int
     private let onSelect: (Int) -> Void
+    private let onDismiss: (() -> Void)?
+    private var didNotifyDismiss = false
 
-    init(channels: [LiveChannel], selectedIndex: Int, onSelect: @escaping (Int) -> Void) {
+    init(
+        channels: [LiveChannel],
+        selectedIndex: Int,
+        onDismiss: (() -> Void)? = nil,
+        onSelect: @escaping (Int) -> Void
+    ) {
         self.channels = channels
         self.selectedIndex = selectedIndex
+        self.onDismiss = onDismiss
         self.onSelect = onSelect
         super.init(style: .insetGrouped)
         title = "频道列表（\(channels.count)）"
@@ -8892,6 +9470,14 @@ private final class CinemaLiveChannelPickerSheetController: UITableViewControlle
                     animated: false
                 )
             }
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if (isBeingDismissed || (navigationController?.isBeingDismissed ?? false)) && !didNotifyDismiss {
+            didNotifyDismiss = true
+            onDismiss?()
         }
     }
 
@@ -8987,6 +9573,8 @@ private final class CinemaLiveEpgSheetController: UITableViewController {
     private let channel: LiveChannel
     private let epgUrls: [String]
     private var schedule: EpgChannelSchedule?
+    private let onDismiss: (() -> Void)?
+    private var didNotifyDismiss = false
     private var isLoading = false
 
     private static let timeFormatter: DateFormatter = {
@@ -8995,10 +9583,16 @@ private final class CinemaLiveEpgSheetController: UITableViewController {
         return df
     }()
 
-    init(channel: LiveChannel, epgUrls: [String], initialSchedule: EpgChannelSchedule?) {
+    init(
+        channel: LiveChannel,
+        epgUrls: [String],
+        initialSchedule: EpgChannelSchedule?,
+        onDismiss: (() -> Void)? = nil
+    ) {
         self.channel = channel
         self.epgUrls = epgUrls
         self.schedule = initialSchedule
+        self.onDismiss = onDismiss
         super.init(style: .insetGrouped)
         title = "\(channel.name) · 节目单"
     }
@@ -9028,6 +9622,14 @@ private final class CinemaLiveEpgSheetController: UITableViewController {
             loadSchedule(forceRefresh: false)
         } else {
             scrollToCurrentProgramme()
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if (isBeingDismissed || (navigationController?.isBeingDismissed ?? false)) && !didNotifyDismiss {
+            didNotifyDismiss = true
+            onDismiss?()
         }
     }
 

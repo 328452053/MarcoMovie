@@ -1012,6 +1012,25 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         return prefixes.contains { lower.hasPrefix($0) }
     }
 
+    /// True when `site` is either a configured native external media library (`emby://account/...`,
+    /// `alist://account/...`, `webdavlib://account/...`, etc.) OR a TVBox CSP external media library
+    /// marker (`csp_Emby`, `csp_EmbyGuard`, `csp_AList`, `csp_AListGuard`, `csp_WebDAV`, `csp_WebDAVGuard`).
+    public var isExternalLibrarySite: Bool {
+        if isExternalMediaLibrary { return true }
+        let candidates = Self.cspVariantCandidates(api)
+        return candidates.contains { cand in
+            cand == "csp_emby"
+                || cand == "csp_alist"
+                || cand == "csp_webdav"
+                || cand == "csp_embyguard"
+                || cand == "csp_alistguard"
+                || cand == "csp_webdavguard"
+                || cand.hasPrefix("csp_emby")
+                || cand.hasPrefix("csp_alist")
+                || cand.hasPrefix("csp_webdav")
+        }
+    }
+
     private var cleanApiPath: String {
         let trimmed = api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let noFragment = trimmed.components(separatedBy: "#").first ?? trimmed
@@ -1139,6 +1158,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         !pluginReference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && (type == 3 || isScriptOrJarApi)
             && !isPureP2PMagnetApi
+            && !isExternalLibrarySite
     }
 
     public var isCspBridgeBuiltin: Bool {
@@ -1206,12 +1226,22 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         "csp_tingshu275": "tingshu275-v1",
         "csp_yuetingguard": "yueting-v1",
         "csp_yueting": "yueting-v1",
+        "csp_yitingguard": "yueting-v1",
+        "csp_yiting": "yueting-v1",
+        "csp_wexyitingguard": "yueting-v1",
+        "csp_wexyiting": "yueting-v1",
         "csp_seedhubguard": "seedhub-v1",
         "csp_seedhub": "seedhub-v1",
         "csp_s_zpsguard": "szps-v1",
         "csp_s_zps": "szps-v1",
         "csp_ypansoguard": "ypanso-v1",
         "csp_ypanso": "ypanso-v1",
+        "csp_aipan1meguard": "ypanso-v1",
+        "csp_aipan1me": "ypanso-v1",
+        "csp_wexaiyueyueguard": "ypanso-v1",
+        "csp_wexaiyueyue": "ypanso-v1",
+        "csp_soaipansooguard": "ypanso-v1",
+        "csp_soaipansoo": "ypanso-v1",
         "csp_bpansoguard": "bpanso-v1",
         "csp_bpanso": "bpanso-v1",
         "csp_kkssguard": "kkss-v1",
@@ -1248,6 +1278,14 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         "csp_ainewyiys": "wexyiys-v1",
         "csp_wexaihanxiaoquanguard": "wexhanxiaoquan-v1",
         "csp_wexaihanxiaoquan": "wexhanxiaoquan-v1",
+        "csp_hanxiaoquanguard": "wexhanxiaoquan-v1",
+        "csp_hanxiaoquan": "wexhanxiaoquan-v1",
+        "csp_hanmiguard": "wexhanxiaoquan-v1",
+        "csp_hanmi": "wexhanxiaoquan-v1",
+        "csp_hxqguard": "wexhanxiaoquan-v1",
+        "csp_hxq": "wexhanxiaoquan-v1",
+        "csp_ainewlibvioguard": "libvio-v1",
+        "csp_ainewlibvio": "libvio-v1",
         "csp_ainewduoduoguard": "wexduoduo-v1",
         "csp_ainewduoduo": "wexduoduo-v1",
         "csp_ainewhubanguard": "wexhuban-v1",
@@ -1732,6 +1770,7 @@ public struct CmsEpisode: Codable, Hashable, Identifiable, Sendable {
             || url.hasPrefix("mmcsp://play?")
             || url.hasPrefix("mmt4://play?")
             || url.hasPrefix("mmgw://play?")
+            || url.hasPrefix("mmpaw://play?")
     }
 
     public var isExternalLibraryUrl: Bool {
@@ -1758,6 +1797,9 @@ public struct CmsEpisode: Codable, Hashable, Identifiable, Sendable {
         }
         let lower = trimmed.lowercased()
         if lower.hasPrefix("mmquark://")
+            || lower.hasPrefix("mmuc://")
+            || lower.hasPrefix("mmali://")
+            || lower.hasPrefix("mmbaidu://")
             || lower.hasPrefix("mmwogg://")
             || lower.hasPrefix("mmcloud://")
             || lower.hasPrefix("mmshare://")
@@ -1880,19 +1922,19 @@ public struct CmsLine: Codable, Hashable, Identifiable, Sendable {
         {
             return "quark"
         }
-        if firstUrl.hasPrefix("mmwogg://uc") || firstUrl.hasPrefix("mmcloud://uc")
+        if firstUrl.hasPrefix("mmuc://") || firstUrl.hasPrefix("mmwogg://uc") || firstUrl.hasPrefix("mmcloud://uc")
             || firstUrl.contains("drive.uc.cn") || firstUrl.contains("fast.uc.cn")
             || lowerName.contains("优汐") || lowerName.contains("uc网盘") || lowerName.contains("uc原画") || lowerName.contains("uc ") || lowerName == "uc"
         {
             return "uc"
         }
-        if firstUrl.hasPrefix("mmwogg://baidu") || firstUrl.hasPrefix("mmcloud://baidu")
+        if firstUrl.hasPrefix("mmbaidu://") || firstUrl.hasPrefix("mmwogg://baidu") || firstUrl.hasPrefix("mmcloud://baidu")
             || firstUrl.contains("pan.baidu.com")
             || lowerName.contains("嘟嘟") || lowerName.contains("百度") || lowerName.contains("baidu")
         {
             return "baidu"
         }
-        if firstUrl.hasPrefix("mmwogg://ali") || firstUrl.hasPrefix("mmcloud://ali")
+        if firstUrl.hasPrefix("mmali://") || firstUrl.hasPrefix("mmwogg://ali") || firstUrl.hasPrefix("mmcloud://ali")
             || firstUrl.contains("alipan.com") || firstUrl.contains("aliyundrive.com")
             || lowerName.contains("阿狸") || lowerName.contains("阿里") || lowerName.contains("alipan") || lowerName.contains("aliyundrive")
         {

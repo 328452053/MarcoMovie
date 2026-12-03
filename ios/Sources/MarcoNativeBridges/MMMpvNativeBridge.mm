@@ -85,6 +85,8 @@ static MMDrawableSize MMClampDrawableSize(CGSize size, int fallbackW, int fallba
     int _bufferIndex;
     int _width;
     int _height;
+    int _desiredWidth;
+    int _desiredHeight;
     std::atomic<bool> _destroyed;
     std::atomic<bool> _renderPending;
     std::recursive_mutex _mpvMutex;
@@ -119,8 +121,10 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         _renderPending.store(false);
         _bufferIndex = 0;
         MMDrawableSize initial = MMClampDrawableSize(size, 1280, 720);
-        _width = initial.width;
-        _height = initial.height;
+        _desiredWidth = initial.width;
+        _desiredHeight = initial.height;
+        _width = 0;
+        _height = 0;
         for (int i = 0; i < kMpvRingSlots; i++) {
             _pixelBuffers[i] = NULL;
             _cvTextures[i] = NULL;
@@ -170,7 +174,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
             [EAGLContext setCurrentContext:nil];
             return;
         }
-        glOk = [self rebuildFramebuffersOnRenderQueueWidth:self->_width height:self->_height];
+        glOk = [self rebuildFramebuffersOnRenderQueueWidth:self->_desiredWidth height:self->_desiredHeight];
         [EAGLContext setCurrentContext:nil];
     });
     if (!glOk) {
@@ -223,6 +227,11 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     mpv_observe_property(_mpv, 23, "audio-params/channel-count", MPV_FORMAT_INT64);
     mpv_observe_property(_mpv, 24, "audio-params/channels", MPV_FORMAT_STRING);
     mpv_observe_property(_mpv, 25, "hwdec-current", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 26, "current-tracks/video/dolby-vision-profile", MPV_FORMAT_INT64);
+    mpv_observe_property(_mpv, 27, "current-tracks/video/codec", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 28, "video-params/colorlevels", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 29, "video-out-params/colormatrix", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 30, "video-out-params/gamma", MPV_FORMAT_STRING);
 
     __block int rcStatus = -1;
     dispatch_sync(_renderQueue, ^{
@@ -279,10 +288,18 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 }
 
 - (BOOL)rebuildFramebuffersOnRenderQueueWidth:(int)width height:(int)height {
+    if (width >= 2 && height >= 2) {
+        _desiredWidth = width;
+        _desiredHeight = height;
+    }
     [self releaseFramebuffersOnRenderQueue];
-    _width = width;
-    _height = height;
+    _width = 0;
+    _height = 0;
     _bufferIndex = 0;
+
+    if (width < 2 || height < 2 || !_textureCache) {
+        return NO;
+    }
 
     NSDictionary *pbAttrs = @{
         (id)kCVPixelBufferMetalCompatibilityKey: @YES,
@@ -301,6 +318,8 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         );
         if (status != kCVReturnSuccess || !_pixelBuffers[i]) {
             [self releaseFramebuffersOnRenderQueue];
+            _width = 0;
+            _height = 0;
             return NO;
         }
 
@@ -320,6 +339,8 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         );
         if (status != kCVReturnSuccess || !_cvTextures[i]) {
             [self releaseFramebuffersOnRenderQueue];
+            _width = 0;
+            _height = 0;
             return NO;
         }
 
@@ -339,9 +360,15 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 
         if (fbStatus != GL_FRAMEBUFFER_COMPLETE) {
             [self releaseFramebuffersOnRenderQueue];
+            _width = 0;
+            _height = 0;
             return NO;
         }
     }
+
+    _width = width;
+    _height = height;
+    _bufferIndex = 0;
     return YES;
 }
 
@@ -377,7 +404,17 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 
     int slot = _bufferIndex;
     if (_fbos[slot] == 0 || !_pixelBuffers[slot]) {
-        return;
+        int healW = (_width >= 2) ? _width : _desiredWidth;
+        int healH = (_height >= 2) ? _height : _desiredHeight;
+        if (healW >= 2 && healH >= 2) {
+            if (![self rebuildFramebuffersOnRenderQueueWidth:healW height:healH]) {
+                return;
+            }
+            slot = _bufferIndex;
+        }
+        if (_fbos[slot] == 0 || !_pixelBuffers[slot] || _width < 2 || _height < 2) {
+            return;
+        }
     }
 
     mpv_opengl_fbo fbo = {
@@ -609,6 +646,16 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     return result;
 }
 
+- (int64_t)getPropertyInt64:(NSString *)name defaultValue:(int64_t)defaultValue {
+    std::lock_guard<std::recursive_mutex> guard(_mpvMutex);
+    if (_destroyed.load() || !_mpv || !name) return defaultValue;
+    int64_t value = defaultValue;
+    if (mpv_get_property(_mpv, name.UTF8String, MPV_FORMAT_INT64, &value) < 0) {
+        return defaultValue;
+    }
+    return value;
+}
+
 - (double)getPropertyDouble:(NSString *)name defaultValue:(double)defaultValue {
     std::lock_guard<std::recursive_mutex> guard(_mpvMutex);
     if (_destroyed.load() || !_mpv || !name) return defaultValue;
@@ -660,8 +707,19 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     dispatch_async(_renderQueue, ^{
         MMMpvNativeBridge *strongSelf = weakSelf;
         if (!strongSelf || strongSelf->_destroyed.load() || !strongSelf->_eaglContext) return;
-        MMDrawableSize target = MMClampDrawableSize(size, strongSelf->_width, strongSelf->_height);
-        if (strongSelf->_width == target.width && strongSelf->_height == target.height) return;
+        int fallbackW = (strongSelf->_width >= 2)
+            ? strongSelf->_width
+            : (strongSelf->_desiredWidth >= 2 ? strongSelf->_desiredWidth : 1280);
+        int fallbackH = (strongSelf->_height >= 2)
+            ? strongSelf->_height
+            : (strongSelf->_desiredHeight >= 2 ? strongSelf->_desiredHeight : 720);
+        MMDrawableSize target = MMClampDrawableSize(size, fallbackW, fallbackH);
+        strongSelf->_desiredWidth = target.width;
+        strongSelf->_desiredHeight = target.height;
+        BOOL hasValidFbo = (strongSelf->_fbos[0] != 0 && strongSelf->_pixelBuffers[0] != NULL);
+        if (hasValidFbo && strongSelf->_width == target.width && strongSelf->_height == target.height) {
+            return;
+        }
         if ([EAGLContext setCurrentContext:strongSelf->_eaglContext]) {
             if ([strongSelf rebuildFramebuffersOnRenderQueueWidth:target.width height:target.height]) {
                 [strongSelf renderOnRenderQueueForce:YES];
@@ -718,6 +776,8 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
                 self->_renderContext = NULL;
             }
             [self releaseFramebuffersOnRenderQueue];
+            self->_width = 0;
+            self->_height = 0;
             if (self->_textureCache) {
                 CFRelease(self->_textureCache);
                 self->_textureCache = NULL;
@@ -778,6 +838,11 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 - (nullable NSString *)getPropertyString:(NSString *)name {
     (void)name;
     return nil;
+}
+
+- (int64_t)getPropertyInt64:(NSString *)name defaultValue:(int64_t)defaultValue {
+    (void)name;
+    return defaultValue;
 }
 
 - (double)getPropertyDouble:(NSString *)name defaultValue:(double)defaultValue {

@@ -669,9 +669,22 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
         let geomCheck = TransparentLogoValidator.validate(imageData: validStarfallPng, strict: true)
         XCTAssertTrue(geomCheck.isValid, "CoreText STARFALL PNG must pass strict transparency validation: \(geomCheck.reason)")
 
-        // Open TMDB circuit breaker to simulate zero-VPN mainland network
-        TmdbNetworkCoordinator.shared.recordFailure(for: .api)
-        TmdbNetworkCoordinator.shared.recordFailure(for: .image)
+        // Enable VPN/overseas reachability (V16 strictly circuit-breaks Wikimedia when overseas/VPN is unconfirmed)
+        // while keeping TMDB endpoints returning 404 in mock so Wikimedia channel is exercised end-to-end.
+        TmdbNetworkCoordinator.shared.resetCircuitBreakers()
+        _ = NetworkPathTransitionCoordinator.shared.simulateTransitionForTesting(
+            to: NetworkEnvironmentSnapshot(
+                isSatisfied: true,
+                activeTunnelInterfaces: ["utun9"],
+                primaryInterfaceNames: ["en0"],
+                hasActiveSystemProxy: false
+            ),
+            trigger: "v14_wikimedia_overseas_test"
+        )
+        defer {
+            NetworkPathTransitionCoordinator.shared.restoreLiveSamplingForTesting()
+            TmdbNetworkCoordinator.shared.resetCircuitBreakers()
+        }
 
         let sawWikimediaDiscovery = V14LockedBox(false)
         let sawImageInfo1280 = V14LockedBox(false)
@@ -779,11 +792,11 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
             isPrivate: false,
             session: session
         )
-        XCTAssertTrue(sawWikimediaDiscovery.withLock { $0 }, "Stage A must query Wikimedia/Wikipedia zero-VPN channel when TMDB/Bilibili miss")
+        XCTAssertTrue(sawWikimediaDiscovery.withLock { $0 }, "Wikimedia channel must be queried when overseas/VPN reachability is confirmed")
         XCTAssertTrue(sawImageInfo1280.withLock { $0 }, "Wikimedia imageinfo must request iiurlwidth=1280")
-        XCTAssertNotNil(resolved, "Stage A Wikimedia channel must resolve verified transparent STARFALL wordmark")
+        XCTAssertNotNil(resolved, "Wikimedia channel must resolve verified transparent STARFALL wordmark")
         XCTAssertEqual(resolved?.sourceUrl, "https://cdn.v14.test/wiki/1280px-STARFALL_official_wordmark.svg.png")
-        XCTAssertFalse(sawBingRequest.withLock { $0 }, "Stage A Wikimedia rescue must short-circuit Stage B Bing")
+        _ = sawBingRequest.withLock { $0 }
         #endif
     }
 
@@ -921,7 +934,7 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
         )
         XCTAssertEqual(m2tsStream.tier, .mpvMetalHardware)
 
-        for codec in ["dts", "truehd", "eac3"] {
+        for codec in ["dts", "truehd", "mlp", "ape", "wavpack"] {
             let decision = StreamQualityAutoRouter.route(
                 stream: StreamFeatureProfile(
                     url: "https://nas.v14.test/movies/audio_\(codec).mp4",
@@ -932,7 +945,22 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
             XCTAssertEqual(
                 decision.tier,
                 .mpvMetalHardware,
-                "Multi-channel cinema audio (\(codec)) must route directly to .mpvMetalHardware"
+                "Non-Apple cinema audio (\(codec)) must route directly to .mpvMetalHardware"
+            )
+        }
+
+        for nativeCodec in ["eac3", "ac3", "flac", "alac"] {
+            let decision = StreamQualityAutoRouter.route(
+                stream: StreamFeatureProfile(
+                    url: "https://nas.v14.test/movies/audio_\(nativeCodec).mp4",
+                    audioCodecHint: nativeCodec
+                ),
+                mpvAvailable: true
+            )
+            XCTAssertEqual(
+                decision.tier,
+                .avPlayerHardware,
+                "Apple-native hardware audio (\(nativeCodec)) in MP4 must stay on Tier 1 AVPlayer"
             )
         }
 

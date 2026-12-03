@@ -218,6 +218,8 @@ public protocol MarcoAvPlayerEngineDelegate: AnyObject {
     func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onThermalStateChanged state: ProcessInfo.ThermalState)
     func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onSystemVolumeChanged volume: Float)
     func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onTrackSpecUpdated spec: MediaTrackSpec)
+    func avPlayerEngineDidBecomeReady(_ engine: MarcoAvPlayerEngine)
+    func avPlayerEngineDidRenderFirstFrame(_ engine: MarcoAvPlayerEngine)
 }
 
 public extension MarcoAvPlayerEngineDelegate {
@@ -227,6 +229,8 @@ public extension MarcoAvPlayerEngineDelegate {
     func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onThermalStateChanged state: ProcessInfo.ThermalState) {}
     func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onSystemVolumeChanged volume: Float) {}
     func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onTrackSpecUpdated spec: MediaTrackSpec) {}
+    func avPlayerEngineDidBecomeReady(_ engine: MarcoAvPlayerEngine) {}
+    func avPlayerEngineDidRenderFirstFrame(_ engine: MarcoAvPlayerEngine) {}
 }
 
 // MARK: - AVPlayerLayer Host View
@@ -252,6 +256,9 @@ public final class MarcoAvPlayerLayerView: UIView {
         isOpaque = true
         playerLayer.videoGravity = .resizeAspect
         playerLayer.needsDisplayOnBoundsChange = true
+        if #available(iOS 17.0, *) {
+            playerLayer.wantsExtendedDynamicRangeContent = true
+        }
         layer.addSublayer(playerLayer)
     }
 
@@ -281,6 +288,7 @@ public final class MarcoAvPlayerEngine: NSObject,
 {
     public weak var delegate: MarcoAvPlayerEngineDelegate?
     public private(set) var state = MarcoAvPlayerState()
+    public var hasRenderedFirstFrameForDisplay: Bool { hasRenderedFirstFrame }
 
     private enum LegibleTrackFormatKind {
         case text
@@ -508,6 +516,9 @@ public final class MarcoAvPlayerEngine: NSObject,
             // with zero playback interruption and zero pause.
             CATransaction.begin()
             CATransaction.setDisableActions(true)
+            if #available(iOS 17.0, *) {
+                layer.wantsExtendedDynamicRangeContent = true
+            }
             if layer.player !== player {
                 layer.player = player
             }
@@ -654,6 +665,9 @@ public final class MarcoAvPlayerEngine: NSObject,
             player.volume = self.effectivePlayerVolume()
             player.isMuted = self.requestedMuted
             if let layer = self.visiblePlayerLayer {
+                if #available(iOS 17.0, *) {
+                    layer.wantsExtendedDynamicRangeContent = true
+                }
                 if layer.player !== player {
                     layer.player = player
                 }
@@ -1124,6 +1138,7 @@ public final class MarcoAvPlayerEngine: NSObject,
             let wasActivePip = self.pipController?.isPictureInPictureActive == true
             self.pipStarting = false
             self.currentSessionId += 1
+            self.hasRenderedFirstFrame = false
             self.lastProgressPositionMs = -1
             self.lastProgressBufferedMs = -1
             self.lastProgressPlaying = false
@@ -1677,6 +1692,7 @@ public final class MarcoAvPlayerEngine: NSObject,
                     self.state.positionMs = self.currentPositionMs()
                     self.state.videoSize = observedItem.presentationSize
                     self.state.potentialEdrHeadroom = Self.potentialEdrHeadroom()
+                    self.delegate?.avPlayerEngineDidBecomeReady(self)
                     if observedItem.presentationSize.width > 0 || self.queuePlayer?.timeControlStatus == .playing {
                         self.promoteSteadyStateForwardBufferIfNeeded(for: observedItem)
                     }
@@ -1865,6 +1881,7 @@ public final class MarcoAvPlayerEngine: NSObject,
             hasRenderedFirstFrame = true
             cancelFirstFrameWatchdog()
             promoteSteadyStateForwardBufferIfNeeded(for: item)
+            delegate?.avPlayerEngineDidRenderFirstFrame(self)
         }
     }
 

@@ -873,6 +873,7 @@ public final class VideoDetailViewController: UIViewController,
 
     private var sourceDetailCache: [String: CmsVideo] = [:]
     private var selectedLineIndex: Int = 0
+    private var hasUserExplicitlySelectedLine: Bool = false
     private var isDescending: Bool = false
     private var isSynopsisExpanded: Bool = false
     private var selectedInLineSeasonNumber: Int?
@@ -1264,6 +1265,18 @@ public final class VideoDetailViewController: UIViewController,
         isLoadingSelectedSourceLines
     }
 
+    public var selectedLineIndexForTesting: Int {
+        selectedLineIndex
+    }
+
+    public var selectedLineNameForTesting: String {
+        currentActiveLine?.name ?? ""
+    }
+
+    public var orderedLineNamesForTesting: [String] {
+        video.lines.map(\.name)
+    }
+
     public var sourcesForCurrentDepotForTesting: [WorkSourceRef] {
         sourcesBelongingToSelectedDepot()
     }
@@ -1547,6 +1560,9 @@ public final class VideoDetailViewController: UIViewController,
         }
 
         loadScrapeOverrides()
+        if !video.lines.isEmpty {
+            applyLineSortingAndScrape()
+        }
         renderAllSections()
         startHydrationPipeline()
     }
@@ -3403,19 +3419,36 @@ public final class VideoDetailViewController: UIViewController,
             driveOrder: prefs.netdiskDriveOrder,
             loggedInDrives: loggedIn,
             prioritizeLoggedIn: prefs.prioritizeLoggedInDrives,
-            preferredQuality: prefs.preferredQuality
+            preferredQuality: prefs.netdiskQuality
         )
 
-        if let prevId = prevLineId, !prevId.isEmpty,
-           let preserved = video.lines.firstIndex(where: { $0.id == prevId })
-        {
-            selectedLineIndex = preserved
-        } else if let prevName = prevLineName, !prevName.isEmpty,
-                  let preserved = video.lines.firstIndex(where: { $0.name == prevName })
-        {
-            selectedLineIndex = preserved
+        let preservedIndex: Int? = {
+            if let prevId = prevLineId, !prevId.isEmpty,
+               let preserved = video.lines.firstIndex(where: { $0.id == prevId })
+            {
+                return preserved
+            }
+            if let prevName = prevLineName, !prevName.isEmpty,
+               let preserved = video.lines.firstIndex(where: { $0.name == prevName })
+            {
+                return preserved
+            }
+            return nil
+        }()
+
+        if let preserved = preservedIndex {
+            let preservedLine = video.lines[preserved]
+            let preservedTier = CmsClient.netdiskLinePlayabilityTier(preservedLine, loggedInDrives: loggedIn)
+            let bestIdx = bestPlayableLineIndex(in: video.lines, loggedInDrives: loggedIn)
+            let bestTier = video.lines.indices.contains(bestIdx)
+                ? CmsClient.netdiskLinePlayabilityTier(video.lines[bestIdx], loggedInDrives: loggedIn)
+                : 3
+            let shouldUpgradeToPlayable = !hasUserExplicitlySelectedLine
+                && ((preservedTier >= 3 && bestTier < 3)
+                    || (preservedLine.episodes.isEmpty && video.lines.indices.contains(bestIdx) && !video.lines[bestIdx].episodes.isEmpty))
+            selectedLineIndex = shouldUpgradeToPlayable ? bestIdx : preserved
         } else {
-            selectedLineIndex = min(max(0, selectedLineIndex), max(0, video.lines.count - 1))
+            selectPreferredLineIndex()
         }
 
         rebuildEpisodeOrderingForCurrentLine()
@@ -3692,10 +3725,27 @@ public final class VideoDetailViewController: UIViewController,
             driveOrder: prefs.netdiskDriveOrder,
             loggedInDrives: loggedIn,
             prioritizeLoggedIn: prefs.prioritizeLoggedInDrives,
-            preferredQuality: prefs.preferredQuality
+            preferredQuality: prefs.netdiskQuality
         )
         selectPreferredLineIndex()
         rebuildEpisodeOrderingForCurrentLine()
+    }
+
+    private func bestPlayableLineIndex(in lines: [CmsLine], loggedInDrives: Set<String>) -> Int {
+        guard !lines.isEmpty else { return 0 }
+        let nonEmptyIndices = lines.indices.filter { !lines[$0].episodes.isEmpty }
+        let candidates = nonEmptyIndices.isEmpty ? Array(lines.indices) : nonEmptyIndices
+        var bestIndex = candidates[0]
+        var bestTier = CmsClient.netdiskLinePlayabilityTier(lines[bestIndex], loggedInDrives: loggedInDrives)
+        for idx in candidates.dropFirst() {
+            let tier = CmsClient.netdiskLinePlayabilityTier(lines[idx], loggedInDrives: loggedInDrives)
+            if tier < bestTier {
+                bestTier = tier
+                bestIndex = idx
+                if bestTier == 0 { break }
+            }
+        }
+        return bestIndex
     }
 
     private func selectPreferredLineIndex() {
@@ -3703,20 +3753,41 @@ public final class VideoDetailViewController: UIViewController,
             selectedLineIndex = 0
             return
         }
+        let loggedIn = Set(store.storage.loggedInNetdiskDrives().map { $0.lowercased() })
+        let bestIdx = bestPlayableLineIndex(in: video.lines, loggedInDrives: loggedIn)
+        let bestTier = CmsClient.netdiskLinePlayabilityTier(video.lines[bestIdx], loggedInDrives: loggedIn)
+        let anyNonEmpty = video.lines.contains(where: { !$0.episodes.isEmpty })
+
         if let hist = matchingWatchHistory(),
            let matched = video.lines.firstIndex(where: {
                (!hist.lineId.isEmpty && $0.id == hist.lineId) || (!hist.line.isEmpty && $0.name == hist.line)
            })
         {
-            selectedLineIndex = matched
-            return
+            let matchedLine = video.lines[matched]
+            if !matchedLine.episodes.isEmpty || !anyNonEmpty {
+                selectedLineIndex = matched
+                return
+            }
         }
         let prefLine = store.storage.preferences().preferredLine.trimmingCharacters(in: .whitespacesAndNewlines)
         if !prefLine.isEmpty, let idx = video.lines.firstIndex(where: { $0.name == prefLine }) {
-            selectedLineIndex = idx
-            return
+            let candidateLine = video.lines[idx]
+            let candidateTier = CmsClient.netdiskLinePlayabilityTier(candidateLine, loggedInDrives: loggedIn)
+            let isUnloggedAuthRequiredWithBetter = candidateTier >= 3 && bestTier < 3
+            let isEmptyWithNonEmptyAvailable = candidateLine.episodes.isEmpty && anyNonEmpty
+            if !isUnloggedAuthRequiredWithBetter && !isEmptyWithNonEmptyAvailable {
+                selectedLineIndex = idx
+                return
+            }
         }
-        selectedLineIndex = min(max(0, selectedLineIndex), video.lines.count - 1)
+        if hasUserExplicitlySelectedLine, video.lines.indices.contains(selectedLineIndex) {
+            let currentLine = video.lines[selectedLineIndex]
+            let currentTier = CmsClient.netdiskLinePlayabilityTier(currentLine, loggedInDrives: loggedIn)
+            if !(currentTier >= 3 && bestTier < 3) && !(currentLine.episodes.isEmpty && anyNonEmpty) {
+                return
+            }
+        }
+        selectedLineIndex = bestIdx
     }
 
     private func rebuildEpisodeOrderingForCurrentLine() {
@@ -5083,6 +5154,7 @@ public final class VideoDetailViewController: UIViewController,
         isLoadingSelectedSourceLines = !hasReadyLines
         loadingSourceName = hasReadyLines ? nil : ref.sourceLabel
         selectedLineIndex = 0
+        hasUserExplicitlySelectedLine = false
         selectedPage = 0
         focusedVisibleIndex = 0
         loadScrapeOverrides()
@@ -5106,6 +5178,7 @@ public final class VideoDetailViewController: UIViewController,
         isLoadingSelectedSourceLines = item.video.lines.isEmpty
         loadingSourceName = item.video.lines.isEmpty ? ref.sourceLabel : nil
         selectedLineIndex = 0
+        hasUserExplicitlySelectedLine = false
         selectedPage = 0
         focusedVisibleIndex = 0
         episodeMetaByNumber.removeAll()
@@ -5118,6 +5191,7 @@ public final class VideoDetailViewController: UIViewController,
     private func selectLine(at index: Int) {
         guard index >= 0 && index < video.lines.count else { return }
         MarcoHaptics.selection()
+        hasUserExplicitlySelectedLine = true
         selectedLineIndex = index
         selectedPage = 0
         focusedVisibleIndex = 0
