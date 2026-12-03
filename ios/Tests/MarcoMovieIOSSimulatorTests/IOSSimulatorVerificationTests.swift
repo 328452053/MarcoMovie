@@ -5600,7 +5600,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Stage 2 netdisk auth button title must guide user to scan/authorize login (got '\(netdiskAuthTitle)')"
         )
 
-        // CinemaPlayer .fill / .stretch Fullscreen Canvas Unlock Verification (zero 3.25:1 thin-strip regression)
+        // 3c. CinemaPlayer .fill / .stretch Fullscreen Canvas Unlock Verification (zero 3.25:1 thin-strip regression)
+        NSLog("[SIM16] 3c-player-present")
         UIView.performWithoutAnimation {
             AppStateStore.shared.presentPlayer(
                 from: coordinator,
@@ -5651,6 +5652,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                     "iPad / Landscape viewport must NEVER shrink into portrait horizontal deck thin strip"
                 )
             }
+            NSLog("[SIM16] 3c-player-dismiss")
             aspectPlayerVC.dismiss(animated: false)
             await settle(seconds: 0.30)
         }
@@ -5662,6 +5664,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         //    (duoOuter -> duoInnerLandscape -> duoInnerPortrait -> duoBookFolded -> duoTabletop -> compactPhone)
         // Detach the prior phone/pad coordinator BEFORE flipping the simulated posture override
         // so the previous narrow-canvas hierarchy is never re-laid out under Duo before disposal.
+        NSLog("[SIM16] 4-detach-prior")
         UIView.performWithoutAnimation {
             window.rootViewController = UIViewController()
             window.layoutIfNeeded()
@@ -5697,6 +5700,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         }
 
         // 4a. Duo Outer Cover (440 × 600) — Right-edge vertical Liquid Glass dock + full-bleed backdrop
+        NSLog("[SIM16] 4a-duoOuter-mount")
         MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.duoOuter)
         let duoCoordinator = RootNavigationCoordinator()
         let duoHost = SimHostContainerViewController(
@@ -5713,8 +5717,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             window.setNeedsLayout()
             window.layoutIfNeeded()
         }
+        NSLog("[SIM16] 4a-duoOuter-presentHome")
         duoCoordinator.presentDemoScreen("home")
         await settle(seconds: 0.60)
+        NSLog("[SIM16] 4a-duoOuter-relayout")
         UIView.performWithoutAnimation {
             if window.bounds.size != duoOuterSize {
                 window.frame = duoOuterBounds
@@ -5727,6 +5733,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             window.layoutIfNeeded()
         }
 
+        NSLog("[SIM16] 4a-duoOuter-assert")
         let persistentDuoTabController = try XCTUnwrap(
             findChildDescendant(ofType: UITabBarController.self, in: duoCoordinator),
             "Duo coordinator must mount persistent UITabBarController"
@@ -5776,17 +5783,21 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             )
         }
         if captureDuoShots {
+            NSLog("[SIM16] 4a-duoOuter-capture")
             try await captureWindow(window, filename: "\(prefix)_23_duo_outer_vertical_dock.png", settleSeconds: 0.35)
         }
 
         // 4b. Duo Inner Landscape (820 × 740) — Apple HIG keeps right-edge vertical dock + full-bleed dual cabin
+        NSLog("[SIM16] 4b-duoInnerLandscape-resize")
         UIView.performWithoutAnimation {
             window.frame = duoInnerLandscapeBounds
             window.bounds = duoInnerLandscapeBounds
             duoHost.view.frame = duoInnerLandscapeBounds
             duoHost.setOverrideTraitCollection(duoPhoneTraits, forChild: duoCoordinator)
         }
+        NSLog("[SIM16] 4b-duoInnerLandscape-override")
         MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.duoInnerLandscape)
+        NSLog("[SIM16] 4b-duoInnerLandscape-layout")
         UIView.performWithoutAnimation {
             window.setNeedsLayout()
             window.layoutIfNeeded()
@@ -5801,6 +5812,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             window.setNeedsLayout()
             window.layoutIfNeeded()
         }
+        NSLog("[SIM16] 4b-duoInnerLandscape-assert")
         XCTAssertEqual(
             duoCoordinator.currentShellModeDescriptionForTesting,
             "duoInnerLandscapeVerticalDock",
@@ -5813,10 +5825,12 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Duo Outer -> Inner Landscape must preserve exact same UITabBarController instance"
         )
         if captureDuoShots {
+            NSLog("[SIM16] 4b-duoInnerLandscape-capture")
             try await captureWindow(window, filename: "\(prefix)_24_duo_inner_landscape_vertical_dock.png", settleSeconds: 0.35)
         }
 
         // 4c. Duo Inner Portrait (780 × 820) — Apple HIG smoothly switches back to bottom horizontal floating capsule
+        NSLog("[SIM16] 4c-duoInnerPortrait")
         MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.duoInnerPortrait)
         UIView.performWithoutAnimation {
             window.frame = duoBookBounds
@@ -5843,6 +5857,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
 
         // 4d. Duo Book Folded (780 × 820) — Home + Top Capsule strictly in leading pane (wider center hinge avoidance)
+        NSLog("[SIM16] 4d-duoBook")
         MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.duoBookFolded)
         UIView.performWithoutAnimation {
             window.frame = duoBookBounds
@@ -5907,6 +5922,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         }
 
         // 4e. Duo Book Folded — Stage 1 Detail dual-pane layout
+        NSLog("[SIM16] 4e-duoBookDetail")
         let duoNav = try XCTUnwrap(
             duoCoordinator.currentActiveNavigationController(),
             "Duo Book active navigation controller missing"
@@ -5940,6 +5956,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         }
 
         // 4f. Duo Book Folded — PrivacyPinViewController strictly inside trailing pane (zero hinge crossing)
+        NSLog("[SIM16] 4f-duoBookPin")
         let duoPinVC = PrivacyPinViewController(
             mode: .verify,
             pinLength: 4,
@@ -5976,6 +5993,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         await settle(seconds: 0.30)
 
         // 4g. Duo Tabletop — Stage 2 tabletop split + CinemaPlayer pure top stage, safe subtitles & bottom route/episode console
+        NSLog("[SIM16] 4g-duoTabletop")
         MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.duoTabletop)
         duoNav.popToRootViewController(animated: false)
         let duoMiniVC = SplitMiniPlayerViewController(
@@ -6072,6 +6090,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         await settle(seconds: 0.20)
 
         // 4h. Standard Compact Phone — Seamless transition back to compactDock preserving the exact same UITabBarController (0 state loss)
+        NSLog("[SIM16] 4h-compactPhone")
         let foldedBounds = CGRect(origin: .zero, size: CGSize(width: 393, height: 852))
         UIView.performWithoutAnimation {
             window.frame = foldedBounds
@@ -6108,6 +6127,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             foldedTabController === persistentDuoTabController,
             "Duo Outer -> Inner Landscape -> Inner Portrait -> Book -> Tabletop -> Compact transition must preserve the exact same UITabBarController instance (0 state loss)"
         )
+        NSLog("[SIM16] DONE")
     }
 }
 #endif

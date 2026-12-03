@@ -304,20 +304,44 @@ public final class MarcoBrandHeaderView: UIView {
 
     public func refreshState() {
         let unlocked = AppStateStore.shared.isPrivacySpaceUnlocked
-        privacyPillView.isHidden = !unlocked
+        let targetPrivacyHidden = !unlocked
+        var layoutChanged = false
+        if privacyPillView.isHidden != targetPrivacyHidden {
+            privacyPillView.isHidden = targetPrivacyHidden
+            layoutChanged = true
+        }
+        let prevAsset = activeBrandAssetName
+        let prevLockupHidden = brandLockupImageView.isHidden
+        let prevLogoHidden = logoImageView.isHidden
         applyInkAppearance()
-        invalidateIntrinsicContentSize()
+        if prevAsset != activeBrandAssetName
+            || prevLockupHidden != brandLockupImageView.isHidden
+            || prevLogoHidden != logoImageView.isHidden
+        {
+            layoutChanged = true
+        }
+        if layoutChanged {
+            invalidateIntrinsicContentSize()
+        }
     }
 
     private func applySizeMetrics() {
         let lockupHeight: CGFloat = compact ? 36 : 42
         let lockupWidth: CGFloat = round(lockupHeight * 4.6)
-        brandLockupHeightConstraint.constant = lockupHeight
-        brandLockupWidthConstraint.constant = lockupWidth
+        if abs(brandLockupHeightConstraint.constant - lockupHeight) > 0.1 {
+            brandLockupHeightConstraint.constant = lockupHeight
+        }
+        if abs(brandLockupWidthConstraint.constant - lockupWidth) > 0.1 {
+            brandLockupWidthConstraint.constant = lockupWidth
+        }
 
         let iconDimension: CGFloat = compact ? 38 : 44
-        logoWidthConstraint.constant = iconDimension
-        logoHeightConstraint.constant = iconDimension
+        if abs(logoWidthConstraint.constant - iconDimension) > 0.1 {
+            logoWidthConstraint.constant = iconDimension
+        }
+        if abs(logoHeightConstraint.constant - iconDimension) > 0.1 {
+            logoHeightConstraint.constant = iconDimension
+        }
         applyInkAppearance()
     }
 
@@ -328,26 +352,40 @@ public final class MarcoBrandHeaderView: UIView {
         let assetName = useLight ? "BrandHorizontalDark" : "BrandHorizontalLight"
 
         if wantsHorizontalLockup, let lockupImage = UIImage(named: assetName)?.withRenderingMode(.alwaysOriginal) {
-            brandLockupImageView.image = lockupImage
-            brandLockupImageView.isHidden = false
-            logoImageView.isHidden = true
+            if activeBrandAssetName != assetName || brandLockupImageView.image == nil {
+                brandLockupImageView.image = lockupImage
+            }
+            if brandLockupImageView.isHidden {
+                brandLockupImageView.isHidden = false
+            }
+            if !logoImageView.isHidden {
+                logoImageView.isHidden = true
+            }
             activeBrandAssetName = assetName
         } else {
-            brandLockupImageView.isHidden = true
-            logoImageView.isHidden = false
+            if !brandLockupImageView.isHidden {
+                brandLockupImageView.isHidden = true
+            }
+            if logoImageView.isHidden {
+                logoImageView.isHidden = false
+            }
             activeBrandAssetName = "BrandLogoMark"
         }
 
         if forceLightInk {
-            brandLockupImageView.layer.shadowColor = UIColor.black.cgColor
-            brandLockupImageView.layer.shadowOpacity = 0.52
-            brandLockupImageView.layer.shadowRadius = 7
-            brandLockupImageView.layer.shadowOffset = CGSize(width: 0, height: 1)
+            if brandLockupImageView.layer.shadowOpacity < 0.50 {
+                brandLockupImageView.layer.shadowColor = UIColor.black.cgColor
+                brandLockupImageView.layer.shadowOpacity = 0.52
+                brandLockupImageView.layer.shadowRadius = 7
+                brandLockupImageView.layer.shadowOffset = CGSize(width: 0, height: 1)
+            }
         } else {
-            brandLockupImageView.layer.shadowColor = nil
-            brandLockupImageView.layer.shadowOpacity = 0
-            brandLockupImageView.layer.shadowRadius = 0
-            brandLockupImageView.layer.shadowOffset = .zero
+            if brandLockupImageView.layer.shadowOpacity > 0.001 {
+                brandLockupImageView.layer.shadowColor = nil
+                brandLockupImageView.layer.shadowOpacity = 0
+                brandLockupImageView.layer.shadowRadius = 0
+                brandLockupImageView.layer.shadowOffset = .zero
+            }
         }
     }
 

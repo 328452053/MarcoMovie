@@ -267,6 +267,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private var isPadSpatialHeroMounted: Bool = false
     private var currentIsFavorite: Bool = false
     private var lastAppliedTitleAlignment: NSTextAlignment = .center
+    private var lastEditorialSpacingKey: String = ""
 
     private var editorialCenterXConstraint: NSLayoutConstraint?
     private var editorialLeadingConstraint: NSLayoutConstraint?
@@ -1146,12 +1147,18 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             editorialStack.spacing = targetSpacing
         }
 
-        overviewLabel.numberOfLines = isCompactVertical ? 1 : 2
+        let targetLines = isCompactVertical ? 1 : 2
+        if overviewLabel.numberOfLines != targetLines {
+            overviewLabel.numberOfLines = targetLines
+        }
         updateEditorialCustomSpacing()
     }
 
     private func updateEditorialCustomSpacing() {
         let isCompactVertical = traitCollection.verticalSizeClass == .compact
+        let key = "\(isCompactVertical ? 1 : 0)|\(isPadSpatialHeroMounted ? 1 : 0)"
+        guard key != lastEditorialSpacingKey else { return }
+        lastEditorialSpacingKey = key
         editorialStack.setCustomSpacing(isCompactVertical ? 4 : 6, after: badgeRow)
         editorialStack.setCustomSpacing(isCompactVertical ? 6 : 9, after: depthTitleView)
         editorialStack.setCustomSpacing(isCompactVertical ? 3 : 5, after: metaLabel)
@@ -3757,6 +3764,7 @@ public final class HomeViewController: UIViewController,
     private var lastAppliedTopFeatherProgress: CGFloat = -1.0
     private var lastSafeAreaTop: CGFloat = 0
     private var lastSafeAreaRight: CGFloat = 0
+    private var lastAppliedRightIndicatorInset: CGFloat = -1
     private var lastLayoutHeroHeight: CGFloat = 0
     private var lastLayoutBoundsWidth: CGFloat = 0
     private var lastAppliedGridDensity: String = ""
@@ -4101,7 +4109,7 @@ public final class HomeViewController: UIViewController,
                 || traitCollection.verticalSizeClass == .compact
                 || isPadPortraitNarrow
                 || snapshot.isDuoOuter)
-            brandHeaderView.showsWordmark = (effectiveContentW <= 0 || effectiveContentW >= 340)
+            brandHeaderView.showsWordmark = (effectiveContentW <= 0 || effectiveContentW >= 380)
             let topSafeConstant: CGFloat
             if needsSecondRowBelowPadCapsule {
                 topSafeConstant = 60.0
@@ -4673,23 +4681,26 @@ public final class HomeViewController: UIViewController,
         let bottomInset: CGFloat = isCompact
             ? (112 + view.safeAreaInsets.bottom)
             : (36 + view.safeAreaInsets.bottom)
-        let rightIndicatorInset: CGFloat = snapshot.usesVerticalSideDock
-            ? max(view.safeAreaInsets.right, snapshot.contentRightInsetForVerticalDock)
-            : view.safeAreaInsets.right
+        let extraRightIndicatorInset: CGFloat = snapshot.usesVerticalSideDock
+            ? max(0.0, snapshot.contentRightInsetForVerticalDock - view.safeAreaInsets.right)
+            : 0.0
         let oldTop = collectionView.contentInset.top
-        if abs(oldTop - topInset) > 0.5
+        let contentInsetsChanged = abs(oldTop - topInset) > 0.5
             || abs(collectionView.contentInset.bottom - bottomInset) > 0.5
-            || abs(collectionView.scrollIndicatorInsets.right - rightIndicatorInset) > 0.5
-        {
+        let indicatorChanged = abs(lastAppliedRightIndicatorInset - extraRightIndicatorInset) > 0.5
+        if contentInsetsChanged || indicatorChanged {
+            lastAppliedRightIndicatorInset = extraRightIndicatorInset
             let wasAtTop = collectionView.contentOffset.y <= -oldTop + 4
-            collectionView.contentInset = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
-            collectionView.scrollIndicatorInsets = UIEdgeInsets(
+            if contentInsetsChanged {
+                collectionView.contentInset = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
+            }
+            collectionView.verticalScrollIndicatorInsets = UIEdgeInsets(
                 top: view.safeAreaInsets.top + 56,
                 left: 0,
                 bottom: bottomInset,
-                right: rightIndicatorInset
+                right: extraRightIndicatorInset
             )
-            if wasAtTop {
+            if contentInsetsChanged && wasAtTop {
                 collectionView.contentOffset = CGPoint(x: 0, y: -topInset)
             }
         }
