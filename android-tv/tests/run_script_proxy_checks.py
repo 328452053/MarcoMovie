@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory(prefix='script-proxy-check-') as temporary:
         'android/text/TextUtils.java': 'package android.text; public final class TextUtils { public static String join(CharSequence d,Iterable<?> values){StringBuilder s=new StringBuilder();for(Object v:values){if(s.length()>0)s.append(d);s.append(v);}return s.toString();} }',
         'com/pilipala/marcomovie/CspEngine.java': 'package com.pilipala.marcomovie; final class CspEngine {static Object[] proxy(android.app.Application app,Cms.Config config,java.util.Map<String,String> p){throw new AssertionError("script request reached JAR fallback");} static void onPluginDanmaku(String path){throw new AssertionError("script request reached JAR danmaku callback");} static void onPluginSubtitle(String path){throw new AssertionError("script request reached JAR subtitle callback");}}',
         'com/pilipala/marcomovie/AppLog.java': 'package com.pilipala.marcomovie; final class AppLog {static void w(String tag,String message,Throwable error){}}',
+        'com/pilipala/marcomovie/MoviePlayer.java': 'package com.pilipala.marcomovie; final class MoviePlayer {static okhttp3.OkHttpClient mediaHttpClient(){return new okhttp3.OkHttpClient();}}',
     }
     shim_files = []
     for relative, text in shims.items():

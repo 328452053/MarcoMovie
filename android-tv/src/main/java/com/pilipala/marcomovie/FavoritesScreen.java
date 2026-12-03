@@ -1,5 +1,7 @@
 package com.pilipala.marcomovie;
 
+import android.graphics.Typeface;
+import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
 
@@ -8,57 +10,122 @@ import java.util.*;
 final class FavoritesScreen {
     final MainActivity a;
 
+    static final class CardLayout {
+        final int columns;
+        final int posterWidthPx;
+        final int posterHeightPx;
+        final int cardPadHPx;
+        final int cellMarginHPx;
+
+        CardLayout(
+                int columns,
+                int posterWidthPx,
+                int posterHeightPx,
+                int cardPadHPx,
+                int cellMarginHPx) {
+            this.columns = columns;
+            this.posterWidthPx = posterWidthPx;
+            this.posterHeightPx = posterHeightPx;
+            this.cardPadHPx = cardPadHPx;
+            this.cellMarginHPx = cellMarginHPx;
+        }
+    }
+
+    /**
+     * Pure-JVM responsive grid calculator ensuring total row width never overflows at 100%, 110%,
+     * or 120% UI_SCALE_PERCENT across 720p/1080p/4K displays.
+     */
+    static CardLayout computeCardLayout(
+            int windowWidthPx, float density, int bodyHorizontalPadPx, int requestedColumns) {
+        float safeDensity = Math.max(0.5f, density);
+        int availPx = Math.max(1, windowWidthPx - Math.max(0, bodyHorizontalPadPx));
+        int columns = Math.max(4, Math.min(6, requestedColumns));
+        int minCellPx = Math.round(122f * safeDensity);
+        while (columns > 4 && (availPx / columns) < minCellPx) {
+            columns--;
+        }
+        int cellMarginH = Math.max(1, Math.round(5f * safeDensity));
+        int cardPadH = Math.max(1, Math.round(5f * safeDensity));
+        int posterWPx = Math.max(1, (availPx / columns) - cellMarginH * 2 - cardPadH * 2);
+        int posterHPx = Math.round(posterWPx * 1.5f);
+        return new CardLayout(columns, posterWPx, posterHPx, cardPadH, cellMarginH);
+    }
+
     FavoritesScreen(MainActivity a) {
         this.a = a;
     }
 
     void show() {
-        a.renderPage("我的收藏", "YOUR COLLECTION");
+        a.renderPage("", "");
+        int padHPx = a.dp(48);
+        a.body.setPadding(padHPx, a.dp(24), padHPx, a.dp(36));
+        a.body.setClipChildren(false);
+        a.body.setClipToPadding(false);
+
         List<Favorites.Entry> entries = Favorites.read(a.prefs.getString(Prefs.FAVORITES, "[]"));
+        LinearLayout header = a.row();
+        header.setTag("favorites-modern-header");
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setClipChildren(false);
+        header.setClipToPadding(false);
+
+        TextView heading = a.text("我的收藏", 28, TvV17Theme.TEXT);
+        heading.setTypeface(null, Typeface.BOLD);
+        header.addView(heading, new LinearLayout.LayoutParams(-2, -2));
+
+        TextView countPill =
+                a.text(entries.isEmpty() ? "暂无片单" : entries.size() + " 部", 12, 0xccebebf5);
+        countPill.setTypeface(null, Typeface.BOLD);
+        countPill.setSingleLine(true);
+        countPill.setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(5));
+        countPill.setBackground(TvV17Surface.rounded(0x22ffffff, a.dp(999), 0, 0));
+        LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(-2, -2);
+        pillLp.leftMargin = a.dp(14);
+        header.addView(countPill, pillLp);
+
+        header.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        if (!a.privateMode) {
+            Button syncBtn =
+                    a.navButton(
+                            "多端云同步",
+                            "favorites-cloud-sync",
+                            () -> CloudSyncDialog.show(a, a::refresh));
+            syncBtn.setMinHeight(a.dp(38));
+            syncBtn.setMinimumHeight(a.dp(38));
+            syncBtn.setPadding(a.dp(16), 0, a.dp(16), 0);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-2, a.dp(38));
+            slp.rightMargin = a.dp(10);
+            header.addView(syncBtn, slp);
+        }
+        Button backBtn = a.navButton("‹ 返回", "favorites-back", a::onBackPressed);
+        backBtn.setMinHeight(a.dp(38));
+        backBtn.setMinimumHeight(a.dp(38));
+        backBtn.setPadding(a.dp(16), 0, a.dp(16), 0);
+        header.addView(backBtn, new LinearLayout.LayoutParams(-2, a.dp(38)));
+        a.body.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(a.body, 14);
+
         if (entries.isEmpty()) {
             a.paragraph("把喜欢的内容留在这里。打开影片详情，选择“加入收藏”。");
-            if (!a.privateMode) {
-                a.addButton(
-                        a.body,
-                        a.navButton(
-                                "多端云同步",
-                                "favorites-cloud-sync",
-                                () -> CloudSyncDialog.show(a, a::refresh)));
-            }
             return;
         }
-        if (a.isTvDevice()) {
-            LinearLayout topBar = a.row();
-            topBar.setClipChildren(false);
-            topBar.setClipToPadding(false);
-            topBar.setGravity(Gravity.CENTER_VERTICAL);
-            TextView summary =
-                    a.text(entries.size() + " 部收藏 · 确认打开详情，长按确认或按菜单键管理", 13, MainActivity.MUTED);
-            topBar.addView(summary, new LinearLayout.LayoutParams(0, -2, 1));
-            if (!a.privateMode) {
-                Button syncBtn =
-                        a.navButton(
-                                "多端云同步",
-                                "favorites-cloud-sync",
-                                () -> CloudSyncDialog.show(a, a::refresh));
-                topBar.addView(syncBtn, new LinearLayout.LayoutParams(-2, a.dp(36)));
-            }
-            a.body.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
-            a.gap(a.body, 10);
-        } else {
-            a.paragraph(entries.size() + " 部收藏 · 确认打开详情，长按确认或按菜单键管理");
-            if (!a.privateMode) {
-                a.addButton(
-                        a.body,
-                        a.navButton(
-                                "多端云同步",
-                                "favorites-cloud-sync",
-                                () -> CloudSyncDialog.show(a, a::refresh)));
-            }
-        }
-        float screen = a.windowWidth() / a.getResources().getDisplayMetrics().density;
-        int columns = Math.max(4, Math.min(6, a.prefs.getInt(Prefs.HOME_COLUMNS, 6)));
-        int width = (int) ((screen - 92) / columns) - 20;
+        TextView summary =
+                a.text(
+                        entries.size() + " 部收藏 · 确认打开详情，长按确认或按菜单键管理",
+                        13,
+                        TvV17Theme.MUTED);
+        a.body.addView(summary, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(a.body, 14);
+
+        float scaledDensity = a.dp(100) / 100f;
+        CardLayout layout =
+                computeCardLayout(
+                        a.windowWidth(),
+                        scaledDensity,
+                        padHPx * 2,
+                        a.prefs.getInt(Prefs.HOME_COLUMNS, 6));
+        int columns = layout.columns;
         LinearLayout row = null;
         for (int i = 0; i < entries.size(); i++) {
             Favorites.Entry e = entries.get(i);
@@ -70,7 +137,7 @@ final class FavoritesScreen {
                 a.body.addView(row);
             }
             LinearLayout card = a.vertical();
-            card.setPadding(a.dp(5), a.dp(5), a.dp(5), a.dp(8));
+            card.setPadding(layout.cardPadHPx, a.dp(5), layout.cardPadHPx, a.dp(8));
             card.setGravity(Gravity.CENTER_HORIZONTAL);
             card.setClipChildren(false);
             card.setClipToPadding(false);
@@ -79,15 +146,17 @@ final class FavoritesScreen {
             card.setFocusable(a.isTvDevice());
             card.setFocusableInTouchMode(a.isTvDevice());
             card.setClickable(true);
+            UiCompat.setDefaultFocusHighlightEnabled(card, false);
             ImageView poster = new ImageView(a);
-            poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            poster.setBackground(a.bg(0xff29292e, 10));
-            poster.setClipToOutline(true);
-            card.addView(poster, new LinearLayout.LayoutParams(a.dp(width), a.dp(width * 1.5f)));
+            TvV17PosterCard.artwork(a, poster);
+            card.addView(
+                    poster,
+                    new LinearLayout.LayoutParams(layout.posterWidthPx, layout.posterHeightPx));
             a.poster(e.poster, poster);
-            TextView title = a.text(e.title, 13, MainActivity.WHITE);
+            TextView title = a.text(e.title, 13, TvV17Theme.TEXT);
+            title.setTypeface(null, Typeface.BOLD);
             title.setSingleLine(true);
-            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            title.setEllipsize(TextUtils.TruncateAt.END);
             title.setPadding(0, a.dp(9), 0, 0);
             card.addView(title, new LinearLayout.LayoutParams(-1, a.dp(30)));
             card.setOnClickListener(v -> open(e));
@@ -106,19 +175,19 @@ final class FavoritesScreen {
                         return false;
                     });
             if (a.isTvDevice()) {
-                TvV17PosterCard.focus(a, card, title, false, 10);
+                TvV17PosterCard.focus(a, card, title, false, 12);
             }
             card.setOnFocusChangeListener(
                     (v, f) -> {
                         if (a.isTvDevice()) {
-                            TvV17PosterCard.focus(a, card, title, f, 10);
+                            TvV17PosterCard.focus(a, card, title, f, 12);
                         } else {
                             FocusMotion.style(
                                     a,
                                     card,
                                     f,
                                     0,
-                                    0xff29292f,
+                                    TvV17Theme.SURFACE_CARD,
                                     16,
                                     MainActivity.WHITE,
                                     MainActivity.WHITE,
@@ -127,14 +196,21 @@ final class FavoritesScreen {
                         }
                     });
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 1);
-            size.setMargins(a.dp(4), a.dp(5), a.dp(4), a.dp(16));
+            size.setMargins(layout.cellMarginHPx, a.dp(5), layout.cellMarginHPx, a.dp(16));
             row.addView(card, size);
-            if (i == 0 && a.current != null && a.current.focus == null)
-                a.ui.post(card::requestFocus);
+            if (i == 0) {
+                a.tvInitialFocus = card;
+                if (a.current != null && a.current.focus == null) {
+                    a.ui.post(card::requestFocus);
+                }
+            }
         }
         if (row != null)
-            for (int i = entries.size() % columns; i > 0 && i < columns; i++)
-                row.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1));
+            for (int i = entries.size() % columns; i > 0 && i < columns; i++) {
+                LinearLayout.LayoutParams blank = new LinearLayout.LayoutParams(0, 1, 1);
+                blank.setMargins(layout.cellMarginHPx, a.dp(5), layout.cellMarginHPx, a.dp(16));
+                row.addView(new View(a), blank);
+            }
     }
 
     void open(Favorites.Entry e) {

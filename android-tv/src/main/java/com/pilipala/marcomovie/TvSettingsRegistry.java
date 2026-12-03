@@ -176,6 +176,7 @@ final class TvSettingsRegistry {
                 new String[] {
                     "settings-import",
                     "settings-source-manager",
+                    "settings-qr-remote-console",
                     "settings-refresh-subs",
                     "settings-live-import",
                     "settings-live-epg",
@@ -184,6 +185,7 @@ final class TvSettingsRegistry {
                     "settings-accounts",
                     "settings-alist-mount",
                     "settings-storage-permission",
+                    "settings-tmdb-artwork",
                     "setting-" + Prefs.SEARCH_THREADS,
                     "setting-" + Prefs.SEARCH_TIMEOUT,
                     "setting-" + Prefs.NATIVE_PYTHON_ENABLED,
@@ -268,6 +270,7 @@ final class TvSettingsRegistry {
                     "settings-cloud-sync",
                     "settings-backup",
                     "settings-restore",
+                    "settings-cache-manager",
                     "settings-clear-images",
                     "settings-clear-history",
                     "settings-reset-history",

@@ -218,14 +218,14 @@ public final class Tv063Batch2Checks {
 
     private static void checkItem4InfiniteTopNavLoop() throws Exception {
         check(
-                HomeDock.wrapHorizontalIndex(0, 8, true) == 7,
-                "Item4 pressing LEFT on first top-nav tab wraps seamlessly to last tab (0 -> 7)");
+                HomeDock.wrapHorizontalIndex(0, 9, true) == 8,
+                "Item4 pressing LEFT on first top-nav tab wraps seamlessly to last tab (0 -> 8)");
         check(
-                HomeDock.wrapHorizontalIndex(7, 8, false) == 0,
-                "Item4 pressing RIGHT on last top-nav tab wraps seamlessly to first tab (7 -> 0)");
+                HomeDock.wrapHorizontalIndex(8, 9, false) == 0,
+                "Item4 pressing RIGHT on last top-nav tab wraps seamlessly to first tab (8 -> 0)");
         check(
-                HomeDock.wrapHorizontalIndex(3, 8, true) == 2
-                        && HomeDock.wrapHorizontalIndex(3, 8, false) == 4,
+                HomeDock.wrapHorizontalIndex(3, 9, true) == 2
+                        && HomeDock.wrapHorizontalIndex(3, 9, false) == 4,
                 "Item4 middle top-nav steps move cleanly left and right");
 
         String dockSrc =
@@ -242,10 +242,10 @@ public final class Tv063Batch2Checks {
     private static void checkItem5CustomNavAndLanQrServer() throws Exception {
         List<TvNavConfig.Module> defs = TvNavConfig.defaultModules();
         check(
-                defs.size() == 8 && "nav-home".equals(defs.get(0).key),
-                "Item5 TvNavConfig has 8 canonical modules");
+                defs.size() == 9 && "nav-home".equals(defs.get(0).key),
+                "Item5 TvNavConfig has 9 canonical modules");
 
-        List<TvNavConfig.Module> moved = TvNavConfig.move(defs, 7, 0);
+        List<TvNavConfig.Module> moved = TvNavConfig.move(defs, 8, 0);
         check(
                 "nav-settings".equals(moved.get(0).key) && "nav-home".equals(moved.get(1).key),
                 "Item5 TvNavConfig.move reorders modules cleanly");
@@ -254,7 +254,7 @@ public final class Tv063Batch2Checks {
         String json = TvNavConfig.toJson(renamed);
         List<TvNavConfig.Module> parsed = TvNavConfig.parseJson(json);
         check(
-                parsed.size() == 8
+                parsed.size() == 9
                         && "nav-settings".equals(parsed.get(0).key)
                         && "云盘中心".equals(findByKey(parsed, "nav-accounts").label),
                 "Item5 TvNavConfig JSON roundtrips custom order and custom display names");
@@ -264,7 +264,7 @@ public final class Tv063Batch2Checks {
                 TvNavConfig.parseJson(
                         "{\"items\":[{\"key\":\"nav-live\",\"label\":\"电视直播\"},{\"key\":\"nav-live\",\"label\":\"重复\"},{\"key\":\"bogus\",\"label\":\"坏数据\"}]}");
         check(
-                repaired.size() == 8
+                repaired.size() == 9
                         && "nav-live".equals(repaired.get(0).key)
                         && "电视直播".equals(repaired.get(0).label)
                         && findByKey(repaired, "nav-settings") != null,

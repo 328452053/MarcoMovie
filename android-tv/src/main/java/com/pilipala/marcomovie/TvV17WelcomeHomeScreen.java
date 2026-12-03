@@ -69,7 +69,7 @@ final class TvV17WelcomeHomeScreen {
         heroCard.setClipToPadding(false);
         heroCard.setPadding(a.dp(32), a.dp(30), a.dp(32), a.dp(28));
         heroCard.setBackground(
-                glassSurface(a.privateMode ? 0x6b221b14 : 0x66141a28, 24, 0x2cffffff));
+                glassSurface(a.privateMode ? 0x6b221b14 : 0x5c161c26, 24, 0x16ffffff));
         UiCompat.setElevation(heroCard, a.dp(12));
 
         // Status badge pill
@@ -111,7 +111,7 @@ final class TvV17WelcomeHomeScreen {
         TextView badge = a.text(badgeText, 12f, badgeColor);
         badge.setTypeface(null, Typeface.BOLD);
         badge.setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(5));
-        badge.setBackground(TvV17Surface.rounded(badgeBg, a.dp(999), 0x26ffffff, a.dp(1)));
+        badge.setBackground(TvV17Surface.rounded(badgeBg, a.dp(999), 0, 0));
         heroCard.addView(badge, new LinearLayout.LayoutParams(-2, -2));
         a.gap(heroCard, 18);
 
@@ -183,24 +183,24 @@ final class TvV17WelcomeHomeScreen {
         utilityRow.setGravity(Gravity.CENTER_VERTICAL);
         utilityRow.setClipChildren(false);
         utilityRow.setClipToPadding(false);
+        View firstUtility = null;
         if (!a.privateMode) {
-            addPill(
-                    utilityRow,
+            firstUtility =
                     buildActionPill(
                             "多端同步",
                             "cloud-sync-open",
                             false,
-                            () -> CloudSyncDialog.show(a, a::refresh)),
-                    false);
+                            () -> CloudSyncDialog.show(a, a::refresh));
+            addPill(utilityRow, firstUtility, false);
         }
-        addPill(
-                utilityRow,
+        View histPill =
                 buildActionPill(
                         "观看历史",
                         "history-open",
                         false,
-                        () -> a.open(new MainActivity.Screen(a::historyPage), true)),
-                !a.privateMode);
+                        () -> a.open(new MainActivity.Screen(a::historyPage), true));
+        if (firstUtility == null) firstUtility = histPill;
+        addPill(utilityRow, histPill, !a.privateMode);
         addPill(
                 utilityRow,
                 buildActionPill(
@@ -210,6 +210,11 @@ final class TvV17WelcomeHomeScreen {
                         () -> a.open(new MainActivity.Screen(a::settings), true)),
                 true);
         heroCard.addView(utilityRow, new LinearLayout.LayoutParams(-1, -2));
+
+        if (a.homeDock != null && a.homeDock.tvLeft) {
+            a.homeDock.leftEdge(firstPrimary, false);
+            a.homeDock.leftEdge(firstUtility, false);
+        }
 
         LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(0, -2, 1.24f);
         heroLp.rightMargin = a.dp(22);
@@ -249,7 +254,7 @@ final class TvV17WelcomeHomeScreen {
         LinearLayout footer = a.row();
         footer.setGravity(Gravity.CENTER_VERTICAL);
         footer.setPadding(a.dp(18), a.dp(11), a.dp(18), a.dp(11));
-        footer.setBackground(glassSurface(0x3a121622, 14, 0x1affffff));
+        footer.setBackground(glassSurface(0x42161c26, 14, 0));
         TextView note = a.text(MainActivity.FIRST_RUN_DECLARATION, 12f, 0x8cebebf5);
         note.setLineSpacing(a.dp(3), 1f);
         footer.addView(note, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -310,7 +315,7 @@ final class TvV17WelcomeHomeScreen {
                             && (primary
                                     || "welcome-live".equals(tag)
                                     || "welcome-add-source".equals(tag))) {
-                        a.homeDock.items[0].requestFocus();
+                        a.homeDock.revealTopBarFromUp();
                         return true;
                     }
                     return false;
@@ -320,13 +325,13 @@ final class TvV17WelcomeHomeScreen {
 
     private void styleActionPill(LinearLayout pill, TextView tv, boolean primary, boolean focused) {
         if (focused) {
-            pill.setBackground(TvV17Surface.rounded(0xf8ffffff, a.dp(999), 0xffffffff, a.dp(1)));
-            tv.setTextColor(0xff0b0e14);
+            pill.setBackground(TvV17Surface.focusPill(a.dp(999)));
+            tv.setTextColor(TvV17Theme.FOCUS_TEXT);
         } else if (primary) {
-            pill.setBackground(TvV17Surface.rounded(0xdc0a84ff, a.dp(999), 0x667cb8ff, a.dp(1)));
-            tv.setTextColor(Color.WHITE);
+            pill.setBackground(TvV17Surface.rounded(0x44f5f5f7, a.dp(999), 0x48ffffff, a.dp(1)));
+            tv.setTextColor(TvV17Theme.TEXT);
         } else {
-            pill.setBackground(TvV17Surface.rounded(0x22ffffff, a.dp(999), 0x2effffff, a.dp(1)));
+            pill.setBackground(TvV17Surface.rounded(0x22ffffff, a.dp(999), 0, 0));
             tv.setTextColor(0xebffffff);
         }
     }
@@ -341,12 +346,12 @@ final class TvV17WelcomeHomeScreen {
         LinearLayout card = a.row();
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(a.dp(18), a.dp(16), a.dp(18), a.dp(16));
-        card.setBackground(glassSurface(0x54141a28, 18, 0x22ffffff));
+        card.setBackground(glassSurface(0x52161c26, 18, 0));
 
         FrameLayout iconWrap = new FrameLayout(a);
         iconWrap.setBackground(
                 TvV17Surface.rounded(
-                        (accentColor & 0x00ffffff) | 0x24000000, a.dp(13), 0x22ffffff, a.dp(1)));
+                        (accentColor & 0x00ffffff) | 0x24000000, a.dp(13), 0, 0));
         WelcomeGlyph glyph = new WelcomeGlyph(a, glyphKind, accentColor);
         iconWrap.addView(glyph, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(a.dp(44), a.dp(44));

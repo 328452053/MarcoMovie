@@ -484,6 +484,7 @@ final class Prefs {
                                     "danmaku",
                                     "speed",
                                     "tracks",
+                                    "aspect",
                                     "epg",
                                     "decoder",
                                     "sleep_timer",

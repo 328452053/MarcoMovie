@@ -1724,14 +1724,32 @@ final class TvMultiSourceStore {
             target.enabled = true;
             target.lastUpdated = Math.max(1L, updatedAt);
             target.lastError = "";
-            target.totalSiteCount = verifiedParsed.sites.size();
-            if (!verifiedParsed.sites.isEmpty()
-                    && verifiedParsed.sites.get(0) != null
-                    && !verifiedParsed.sites.get(0).key.isEmpty()) {
-                String rawFirst = stripOwnStableSuffix(target.id, verifiedParsed.sites.get(0).key);
-                st.currentSubscriptionId = target.id;
-                st.currentRawSiteKey = rawFirst;
-                st.currentStableSiteKey = stableSiteKey(target.id, rawFirst);
+            int realVodSiteCount = 0;
+            String firstEnabledRawKey = "";
+            for (Cms.Site site : verifiedParsed.sites) {
+                if (site == null || site.key == null || site.key.isEmpty()) continue;
+                if ("live-only-placeholder".equals(site.key)
+                        || "csp_LivePlaceholder".equals(site.api)) {
+                    continue;
+                }
+                realVodSiteCount++;
+                String rawKey = stripOwnStableSuffix(target.id, site.key);
+                if (target.disabledSiteKeys.contains(rawKey)
+                        || target.disabledSiteKeys.contains(site.key)) {
+                    continue;
+                }
+                if (firstEnabledRawKey.isEmpty()) {
+                    firstEnabledRawKey = rawKey;
+                }
+            }
+            target.totalSiteCount = realVodSiteCount;
+            st.currentSubscriptionId = target.id;
+            if (!firstEnabledRawKey.isEmpty()) {
+                st.currentRawSiteKey = firstEnabledRawKey;
+                st.currentStableSiteKey = stableSiteKey(target.id, firstEnabledRawKey);
+            } else {
+                st.currentRawSiteKey = "";
+                st.currentStableSiteKey = "";
             }
             st.initialized = true;
             st.revision++;
@@ -2353,6 +2371,17 @@ final class TvMultiSourceStore {
                 chosenSub = mapGet(keyToSub, chosenKey, "");
             }
         }
+        if (chosenKey.isEmpty() && !st.currentSubscriptionId.isEmpty()) {
+            for (Cms.Site s : built.sites) {
+                if (s != null
+                        && st.currentSubscriptionId.equals(mapGet(keyToSub, s.key, ""))
+                        && (availability == null || availability.isAvailable(built, s))) {
+                    chosenKey = s.key;
+                    chosenSub = st.currentSubscriptionId;
+                    break;
+                }
+            }
+        }
         if (chosenKey.isEmpty()) {
             for (Cms.Site s : built.sites) {
                 if (s != null && (availability == null || availability.isAvailable(built, s))) {
@@ -2367,6 +2396,7 @@ final class TvMultiSourceStore {
         // this build was running, NEVER write back stale state (which would revert toggles or
         // regress revision). Only update derived counts/selection when revision still matches.
         boolean staleBuild = false;
+        String effectiveReturnedSub = chosenSub;
         if (persistDerivedState) {
             synchronized (LOCK) {
                 State latest = readState();
@@ -2385,13 +2415,40 @@ final class TvMultiSourceStore {
                             }
                         }
                     }
+                    SubscriptionRecord curLatestSub =
+                            latest.currentSubscriptionId == null
+                                            || latest.currentSubscriptionId.isEmpty()
+                                    ? null
+                                    : latest.findById(latest.currentSubscriptionId);
+                    boolean curLatestHasAvailableSites =
+                            curLatestSub != null
+                                    && hasAvailableSiteForSub(
+                                            built, keyToSub, curLatestSub.id, availability);
+                    boolean preserveCurrentSub =
+                            curLatestSub != null
+                                    && curLatestSub.enabled
+                                    && (chosenSub.isEmpty()
+                                            || (!curLatestHasAvailableSites
+                                                    && !chosenSub.equals(
+                                                            latest.currentSubscriptionId)));
+                    effectiveReturnedSub =
+                            preserveCurrentSub ? latest.currentSubscriptionId : chosenSub;
+                    String persistedStableKey =
+                            preserveCurrentSub && !chosenSub.equals(effectiveReturnedSub)
+                                    ? ""
+                                    : chosenKey;
+                    String persistedRawKey =
+                            persistedStableKey.isEmpty()
+                                    ? ""
+                                    : mapGet(keyToRaw, persistedStableKey, "");
                     boolean selectionChanged =
-                            !chosenKey.equals(latest.currentStableSiteKey)
-                                    || !chosenSub.equals(latest.currentSubscriptionId);
+                            !persistedStableKey.equals(latest.currentStableSiteKey)
+                                    || !persistedRawKey.equals(latest.currentRawSiteKey)
+                                    || !effectiveReturnedSub.equals(latest.currentSubscriptionId);
                     if (selectionChanged) {
-                        latest.currentStableSiteKey = chosenKey;
-                        latest.currentSubscriptionId = chosenSub;
-                        latest.currentRawSiteKey = mapGet(keyToRaw, chosenKey, "");
+                        latest.currentStableSiteKey = persistedStableKey;
+                        latest.currentSubscriptionId = effectiveReturnedSub;
+                        latest.currentRawSiteKey = persistedRawKey;
                     }
                     if (selectionChanged || countsChanged) {
                         try {
@@ -2409,16 +2466,38 @@ final class TvMultiSourceStore {
                     cur.loadedSiteCount = ls.rec.loadedSiteCount;
                 }
             }
-            st.currentStableSiteKey = chosenKey;
-            st.currentSubscriptionId = chosenSub;
-            st.currentRawSiteKey = mapGet(keyToRaw, chosenKey, "");
+            SubscriptionRecord curStSub =
+                    st.currentSubscriptionId == null || st.currentSubscriptionId.isEmpty()
+                            ? null
+                            : st.findById(st.currentSubscriptionId);
+            boolean curStHasAvailableSites =
+                    curStSub != null
+                            && hasAvailableSiteForSub(
+                                    built, keyToSub, curStSub.id, availability);
+            boolean preserveStSub =
+                    curStSub != null
+                            && curStSub.enabled
+                            && (chosenSub.isEmpty()
+                                    || (!curStHasAvailableSites
+                                            && !chosenSub.equals(st.currentSubscriptionId)));
+            effectiveReturnedSub = preserveStSub ? st.currentSubscriptionId : chosenSub;
+            String persistedStableKey =
+                    preserveStSub && !chosenSub.equals(effectiveReturnedSub)
+                            ? ""
+                            : chosenKey;
+            st.currentStableSiteKey = persistedStableKey;
+            st.currentSubscriptionId = effectiveReturnedSub;
+            st.currentRawSiteKey =
+                    persistedStableKey.isEmpty()
+                            ? ""
+                            : mapGet(keyToRaw, persistedStableKey, "");
         }
 
         return new EffectiveBuild(
                 built,
                 effectiveOrigin,
                 chosenKey,
-                chosenSub,
+                effectiveReturnedSub,
                 enabledSubs.size(),
                 st.subscriptions.size(),
                 startRevision,
@@ -2696,6 +2775,321 @@ final class TvMultiSourceStore {
         } catch (Throwable ignored) {
             return Collections.emptyList();
         }
+    }
+
+    static final class WarehouseOption {
+        static final int KIND_SUBSCRIPTION = 0;
+        static final int KIND_DEPOT = 1;
+
+        final int kind;
+        final String subscriptionId;
+        final String subscriptionName;
+        final String warehouseRoot;
+        final String depotName;
+        final String depotUrl;
+        final boolean current;
+        final boolean enabled;
+        final int siteCount;
+
+        WarehouseOption(
+                int kind,
+                String subscriptionId,
+                String subscriptionName,
+                String warehouseRoot,
+                String depotName,
+                String depotUrl,
+                boolean current,
+                boolean enabled,
+                int siteCount) {
+            this.kind = kind;
+            this.subscriptionId = subscriptionId == null ? "" : subscriptionId;
+            this.subscriptionName = subscriptionName == null ? "" : subscriptionName;
+            this.warehouseRoot = warehouseRoot == null ? "" : warehouseRoot;
+            this.depotName = depotName == null ? "" : depotName;
+            this.depotUrl = depotUrl == null ? "" : depotUrl;
+            this.current = current;
+            this.enabled = enabled;
+            this.siteCount = Math.max(0, siteCount);
+        }
+
+        String displayLabel() {
+            if (kind == KIND_DEPOT) {
+                String d = depotName.isEmpty() ? depotUrl : depotName;
+                if (!subscriptionName.isEmpty() && !subscriptionName.equals(d)) {
+                    return subscriptionName + " · " + d;
+                }
+                return d;
+            }
+            return subscriptionName.isEmpty() ? subscriptionId : subscriptionName;
+        }
+    }
+
+    List<WarehouseOption> listSwitchableWarehouses(
+            ConfigLibrary library, Cms.Config activeConfig) {
+        List<WarehouseOption> out = new ArrayList<>();
+        State st = readState();
+        if (st.initialized && !st.subscriptions.isEmpty()) {
+            List<ConfigLibrary.Entry> libEntries = Collections.emptyList();
+            if (library != null) {
+                try {
+                    libEntries = library.entries();
+                } catch (Throwable ignored) {
+                }
+            }
+            String activeSubId = st.currentSubscriptionId;
+            if (activeSubId == null || activeSubId.isEmpty()) {
+                for (SubscriptionRecord r : st.subscriptions) {
+                    if (r.enabled) {
+                        activeSubId = r.id;
+                        break;
+                    }
+                }
+            }
+            for (SubscriptionRecord rec : st.subscriptions) {
+                if (rec == null) continue;
+                boolean isCurrentSub = rec.enabled && rec.id.equals(activeSubId);
+                ConfigLibrary.Entry entry = findLibraryEntry(libEntries, rec);
+                JSONObject rawRoot = new JSONObject();
+                if (entry != null && library != null) {
+                    try {
+                        rawRoot = parseRootOrEmpty(library.raw(entry));
+                    } catch (Throwable ignored) {
+                    }
+                }
+                String leafOrigin =
+                        rawRoot.optString(com.pilipala.source.Warehouse.ORIGIN, "").trim();
+                String warehouseRoot =
+                        rawRoot.optString(com.pilipala.source.Warehouse.ROOT, rec.origin).trim();
+                JSONArray depots = rawRoot.optJSONArray(com.pilipala.source.Warehouse.DEPOTS);
+                out.add(
+                        new WarehouseOption(
+                                WarehouseOption.KIND_SUBSCRIPTION,
+                                rec.id,
+                                rec.name,
+                                warehouseRoot,
+                                "",
+                                rec.origin,
+                                isCurrentSub,
+                                rec.enabled,
+                                rec.totalSiteCount));
+                if (depots != null && depots.length() > 0) {
+                    for (int i = 0; i < depots.length(); i++) {
+                        JSONObject dep = depots.optJSONObject(i);
+                        if (dep == null) continue;
+                        String dUrl = dep.optString("url", "").trim();
+                        if (dUrl.isEmpty()) continue;
+                        String dName = dep.optString("name", "").trim();
+                        if (dName.isEmpty()) dName = "子仓库 " + (i + 1);
+                        boolean isCurrentDepot = rec.enabled && dUrl.equals(leafOrigin);
+                        out.add(
+                                new WarehouseOption(
+                                        WarehouseOption.KIND_DEPOT,
+                                        rec.id,
+                                        rec.name,
+                                        warehouseRoot,
+                                        dName,
+                                        dUrl,
+                                        isCurrentDepot,
+                                        rec.enabled,
+                                        rec.totalSiteCount));
+                    }
+                }
+            }
+            return out;
+        }
+        if (activeConfig != null
+                && activeConfig.depots != null
+                && activeConfig.depots.length() > 0) {
+            String curOrigin = activeConfig.origin == null ? "" : activeConfig.origin.trim();
+            for (int i = 0; i < activeConfig.depots.length(); i++) {
+                JSONObject dep = activeConfig.depots.optJSONObject(i);
+                if (dep == null) continue;
+                String dUrl = dep.optString("url", "").trim();
+                if (dUrl.isEmpty()) continue;
+                String dName = dep.optString("name", "").trim();
+                if (dName.isEmpty()) dName = "子仓库 " + (i + 1);
+                String subId = dep.optString("_subId", "").trim();
+                String root = dep.optString("_warehouseRoot", activeConfig.warehouse).trim();
+                out.add(
+                        new WarehouseOption(
+                                WarehouseOption.KIND_DEPOT,
+                                subId,
+                                "",
+                                root,
+                                dName,
+                                dUrl,
+                                dUrl.equals(curOrigin),
+                                true,
+                                activeConfig.sites == null ? 0 : activeConfig.sites.size()));
+            }
+        }
+        return out;
+    }
+
+    String resolveActiveWarehouseLabel(ConfigLibrary library, Cms.Config activeConfig) {
+        State st = readState();
+        if (st.initialized && !st.subscriptions.isEmpty()) {
+            SubscriptionRecord active = st.findById(st.currentSubscriptionId);
+            if (active == null || !active.enabled) {
+                for (SubscriptionRecord r : st.subscriptions) {
+                    if (r.enabled) {
+                        active = r;
+                        break;
+                    }
+                }
+            }
+            if (active != null) {
+                if (library != null) {
+                    try {
+                        ConfigLibrary.Entry entry = findLibraryEntry(library.entries(), active);
+                        if (entry != null) {
+                            JSONObject rawRoot = parseRootOrEmpty(library.raw(entry));
+                            String leafOrigin =
+                                    rawRoot.optString(
+                                                    com.pilipala.source.Warehouse.ORIGIN, "")
+                                            .trim();
+                            JSONArray depots =
+                                    rawRoot.optJSONArray(com.pilipala.source.Warehouse.DEPOTS);
+                            if (depots != null && !leafOrigin.isEmpty()) {
+                                for (int i = 0; i < depots.length(); i++) {
+                                    JSONObject dep = depots.optJSONObject(i);
+                                    if (dep == null) continue;
+                                    if (leafOrigin.equals(dep.optString("url", "").trim())) {
+                                        String dName = dep.optString("name", "").trim();
+                                        if (!dName.isEmpty()) {
+                                            return active.name.isEmpty() || active.name.equals(dName)
+                                                    ? dName
+                                                    : (active.name + " · " + dName);
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (active.name != null && !active.name.trim().isEmpty()) {
+                    return active.name.trim();
+                }
+            }
+        }
+        if (activeConfig != null) {
+            if (activeConfig.depots != null && activeConfig.origin != null) {
+                String curOrigin = activeConfig.origin.trim();
+                for (int i = 0; i < activeConfig.depots.length(); i++) {
+                    JSONObject dep = activeConfig.depots.optJSONObject(i);
+                    if (dep != null && curOrigin.equals(dep.optString("url", "").trim())) {
+                        String dName = dep.optString("name", "").trim();
+                        if (!dName.isEmpty()) return dName;
+                    }
+                }
+            }
+            String derived =
+                    SubscriptionManager.deriveGroupName(
+                            "", activeConfig.origin, activeConfig, 1, null);
+            if (derived != null && !derived.trim().isEmpty()) return derived.trim();
+        }
+        return "默认片库";
+    }
+
+    EffectiveBuild activateSubscriptionAndBuild(
+            ConfigLibrary library,
+            String subscriptionId,
+            String preferredSiteKey,
+            SiteAvailability availability)
+            throws Exception {
+        setSubscriptionEnabled(subscriptionId, true);
+        State st = readState();
+        SubscriptionRecord rec = st.findById(subscriptionId);
+        if (rec != null) {
+            List<Cms.Site> sites = listSitesInSubscription(library, rec);
+            Cms.Config subCfg = null;
+            if (availability != null && library != null) {
+                try {
+                    ConfigLibrary.Entry entry = findLibraryEntry(library.entries(), rec);
+                    if (entry != null) {
+                        subCfg = Cms.parseConfig(library.raw(entry), rec.origin);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            Cms.Site pick = null;
+            for (Cms.Site s : sites) {
+                if (s != null
+                        && s.key != null
+                        && !rec.disabledSiteKeys.contains(s.key)
+                        && (availability == null || availability.isAvailable(subCfg, s))) {
+                    pick = s;
+                    break;
+                }
+            }
+            if (pick != null) {
+                setCurrentSite(stableSiteKey(rec.id, pick.key), rec.id, pick.key);
+            } else {
+                setCurrentSite("", rec.id, "");
+            }
+        }
+        return buildEffectiveConfig(library, preferredSiteKey, availability);
+    }
+
+    private static boolean hasAvailableSiteForSub(
+            Cms.Config built,
+            Map<String, String> keyToSub,
+            String subId,
+            SiteAvailability availability) {
+        if (built == null || built.sites == null || subId == null || subId.isEmpty()) {
+            return false;
+        }
+        for (Cms.Site s : built.sites) {
+            if (s != null
+                    && s.key != null
+                    && subId.equals(mapGet(keyToSub, s.key, ""))
+                    && (availability == null || availability.isAvailable(built, s))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    EffectiveBuild switchDepotAndBuild(
+            ConfigLibrary library,
+            String subId,
+            String warehouseRoot,
+            Cms.Config selectedLeaf,
+            String preferredSiteKey,
+            SiteAvailability availability,
+            long updatedAt)
+            throws Exception {
+        SubscriptionRecord rec =
+                switchSubscriptionDepot(library, subId, warehouseRoot, selectedLeaf, updatedAt);
+        if (rec != null && availability != null && library != null) {
+            List<Cms.Site> sites = listSitesInSubscription(library, rec);
+            Cms.Config subCfg = null;
+            try {
+                ConfigLibrary.Entry entry = findLibraryEntry(library.entries(), rec);
+                if (entry != null) {
+                    subCfg = Cms.parseConfig(library.raw(entry), rec.origin);
+                }
+            } catch (Throwable ignored) {
+            }
+            Cms.Site pick = null;
+            for (Cms.Site s : sites) {
+                if (s != null
+                        && s.key != null
+                        && !rec.disabledSiteKeys.contains(s.key)
+                        && availability.isAvailable(subCfg, s)) {
+                    pick = s;
+                    break;
+                }
+            }
+            if (pick != null) {
+                setCurrentSite(stableSiteKey(rec.id, pick.key), rec.id, pick.key);
+            } else {
+                setCurrentSite("", rec.id, "");
+            }
+        }
+        return buildEffectiveConfig(library, preferredSiteKey, availability);
     }
 
     private static String findSubIdForStableKey(State st, String stableKey) {

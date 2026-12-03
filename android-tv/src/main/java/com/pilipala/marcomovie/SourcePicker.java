@@ -242,7 +242,11 @@ final class SourcePicker {
                                 showSiteActionMenu(a, config, site, null);
                             }
                         })
-                .setNegativeButton("返回", (d, w) -> show(a))
+                .setNegativeButton(
+                        "返回",
+                        (d, w) -> {
+                            if (!refreshVisibleShellInPlace(a)) show(a);
+                        })
                 .show();
     }
 
@@ -324,8 +328,10 @@ final class SourcePicker {
                                         .setNegativeButton(
                                                 "取消",
                                                 (c, w) -> {
-                                                    if (returnGroup != null) show(a, returnGroup);
-                                                    else manage(a);
+                                                    if (returnGroup != null) {
+                                                        if (!refreshVisibleShellInPlace(a))
+                                                            show(a, returnGroup);
+                                                    } else manage(a);
                                                 })
                                         .setPositiveButton(
                                                 "删除",
@@ -337,8 +343,9 @@ final class SourcePicker {
                 .setNegativeButton(
                         "返回",
                         (d, w) -> {
-                            if (returnGroup != null) show(a, returnGroup);
-                            else manage(a);
+                            if (returnGroup != null) {
+                                if (!refreshVisibleShellInPlace(a)) show(a, returnGroup);
+                            } else manage(a);
                         })
                 .show();
     }
@@ -373,8 +380,9 @@ final class SourcePicker {
                 .setNegativeButton(
                         "取消",
                         (d, w) -> {
-                            if (returnGroup != null) show(a, returnGroup);
-                            else manage(a);
+                            if (returnGroup != null) {
+                                if (!refreshVisibleShellInPlace(a)) show(a, returnGroup);
+                            } else manage(a);
                         })
                 .show();
     }
@@ -437,8 +445,9 @@ final class SourcePicker {
             saved.put("overrides", overrides);
             a.prefs.edit().putString(key, saved.toString()).apply();
             a.toast("已移至分组：" + clean);
-            if (returnGroup != null) show(a, clean);
-            else manage(a);
+            if (returnGroup != null) {
+                if (!refreshVisibleShellInPlace(a)) show(a, clean);
+            } else manage(a);
         } catch (org.json.JSONException e) {
             a.notice("分组未能保存");
         }
@@ -702,8 +711,9 @@ final class SourcePicker {
                 .setNegativeButton(
                         "取消",
                         (d, w) -> {
-                            if (returnGroup != null) show(a, returnGroup);
-                            else manage(a);
+                            if (returnGroup != null) {
+                                if (!refreshVisibleShellInPlace(a)) show(a, returnGroup);
+                            } else manage(a);
                         })
                 .setPositiveButton(
                         "选择分组",
@@ -875,6 +885,297 @@ final class SourcePicker {
         } catch (org.json.JSONException e) {
             a.notice("无法保存线路顺序");
         }
+    }
+
+    static boolean isSiteOverridden(MainActivity a, Cms.Config config, Cms.Site site) {
+        return a != null && config != null && site != null && hasSiteOverride(a, config, site);
+    }
+
+    static java.util.Set<String> overriddenSiteIds(MainActivity a, Cms.Config config) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        if (a == null || config == null) return out;
+        try {
+            org.json.JSONObject overrides = loadSavedProfile(a, config).optJSONObject("overrides");
+            if (overrides != null) {
+                java.util.Iterator<String> keys = overrides.keys();
+                while (keys.hasNext()) {
+                    out.add(keys.next());
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    static java.util.List<String> collectGroupsForAdmin(Cms.Config config) {
+        return collectGroups(config, true);
+    }
+
+    private static Cms.Site findSiteByKeyOrId(Cms.Config config, String keyOrId) {
+        if (config == null || config.sites == null || keyOrId == null || keyOrId.trim().isEmpty()) {
+            return null;
+        }
+        String clean = keyOrId.trim();
+        for (Cms.Site s : config.sites) {
+            if (s != null && (clean.equals(s.key) || clean.equals(s.siteId()))) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    static boolean selectSiteProgrammatic(MainActivity a, String siteKey) {
+        if (a == null || a.config == null) return false;
+        Cms.Site site = findSiteByKeyOrId(a.config, siteKey);
+        if (site == null || !a.available(site)) return false;
+        invalidatePickerCache();
+        saveSelectedSiteOnly(a, site.key);
+        if (a.current != null && a.current.home && a.current.retainedHome != null) {
+            int sy = a.scroll != null ? a.scroll.getScrollY() : 0;
+            a.current.retainedHome.switchSiteInPlace(site, 0, sy);
+        }
+        return true;
+    }
+
+    static boolean togglePreferredSiteProgrammatic(MainActivity a, String siteKey) {
+        if (a == null || a.config == null || a.prefs == null) return false;
+        Cms.Site site = findSiteByKeyOrId(a.config, siteKey);
+        if (site == null || !a.available(site)) return false;
+        boolean wasPref = SourcePreferences.isPreferred(a, site);
+        a.prefs
+                .edit()
+                .putString(Prefs.PREFERRED_SITE, wasPref ? "" : SourcePreferences.identity(site))
+                .apply();
+        invalidatePickerCache();
+        return !wasPref;
+    }
+
+    static boolean moveSiteProgrammatic(MainActivity a, String siteKey, String direction) {
+        if (a == null || a.config == null || a.prefs == null) return false;
+        Cms.Config config = a.config;
+        Cms.Site site = findSiteByKeyOrId(config, siteKey);
+        if (site == null) return false;
+        int index = config.sites.indexOf(site);
+        if (index < 0) return false;
+        int target = index;
+        if ("top".equals(direction)) target = 0;
+        else if ("up".equals(direction)) target = Math.max(0, index - 1);
+        else if ("down".equals(direction)) target = Math.min(config.sites.size() - 1, index + 1);
+        if (target == index) return true;
+        try {
+            String key = activeProfileKey(a, config);
+            org.json.JSONObject saved = loadSavedProfile(a, config);
+            java.util.List<Cms.Site> sites = new java.util.ArrayList<>(config.sites);
+            sites.remove(site);
+            sites.add(target, site);
+            org.json.JSONArray order = new org.json.JSONArray();
+            for (Cms.Site s : sites) order.put(s.siteId());
+            saved.put("order", order);
+            a.prefs.edit().putString(key, saved.toString()).apply();
+            config.sites.clear();
+            config.sites.addAll(sites);
+            invalidatePickerCache();
+            GlobalSearchScreen.invalidateContext(a);
+            return true;
+        } catch (org.json.JSONException ignored) {
+            return false;
+        }
+    }
+
+    static int setSiteGroupProgrammatic(
+            MainActivity a, java.util.List<String> siteKeys, String newGroup) {
+        if (a == null || a.config == null || a.prefs == null || siteKeys == null) return 0;
+        String clean = newGroup == null ? "" : newGroup.trim();
+        if (clean.isEmpty()) clean = DEFAULT_GROUP;
+        Cms.Config config = a.config;
+        try {
+            String key = activeProfileKey(a, config);
+            org.json.JSONObject saved = loadSavedProfile(a, config);
+            org.json.JSONObject overrides = saved.optJSONObject("overrides");
+            if (overrides == null) overrides = new org.json.JSONObject();
+            int updated = 0;
+            for (String sk : siteKeys) {
+                Cms.Site s = findSiteByKeyOrId(config, sk);
+                if (s == null) continue;
+                String id = s.siteId();
+                org.json.JSONObject ov = overrides.optJSONObject(id);
+                if (ov == null) ov = new org.json.JSONObject();
+                ov.put("group", clean);
+                overrides.put(id, ov);
+                s.group = clean;
+                updated++;
+            }
+            if (updated > 0) {
+                saved.put("overrides", overrides);
+                a.prefs.edit().putString(key, saved.toString()).apply();
+                invalidatePickerCache();
+            }
+            return updated;
+        } catch (org.json.JSONException ignored) {
+            return 0;
+        }
+    }
+
+    static boolean editSiteProgrammatic(
+            MainActivity a,
+            String siteKey,
+            String newName,
+            String newGroup,
+            String newApi,
+            String newPlayUrl,
+            String newExt,
+            boolean searchable) {
+        if (a == null || a.config == null || a.prefs == null) return false;
+        Cms.Config config = a.config;
+        Cms.Site site = findSiteByKeyOrId(config, siteKey);
+        if (site == null) return false;
+        String cleanName = newName == null ? "" : newName.trim();
+        String cleanApi = newApi == null ? "" : newApi.trim();
+        String cleanGroup = newGroup == null || newGroup.trim().isEmpty() ? DEFAULT_GROUP : newGroup.trim();
+        if (cleanName.isEmpty() || cleanApi.isEmpty()) return false;
+        try {
+            String key = activeProfileKey(a, config);
+            org.json.JSONObject saved = loadSavedProfile(a, config);
+            org.json.JSONObject overrides = saved.optJSONObject("overrides");
+            if (overrides == null) overrides = new org.json.JSONObject();
+            org.json.JSONObject ov = new org.json.JSONObject();
+            ov.put("name", cleanName);
+            ov.put("group", cleanGroup);
+            ov.put("api", cleanApi);
+            ov.put("playUrl", newPlayUrl == null ? "" : newPlayUrl.trim());
+            ov.put("ext", newExt == null ? "" : newExt);
+            ov.put("searchable", searchable);
+            overrides.put(site.siteId(), ov);
+            saved.put("overrides", overrides);
+            a.prefs.edit().putString(key, saved.toString()).apply();
+            applySiteOverride(site, ov);
+            synchronized (a) {
+                SourceEngine old = a.engines.remove(site.key);
+                if (old != null) {
+                    a.worker.execute(
+                            () -> {
+                                try {
+                                    old.close();
+                                } catch (Exception ignored) {
+                                }
+                            });
+                }
+            }
+            invalidatePickerCache();
+            GlobalSearchScreen.invalidateContext(a);
+            return true;
+        } catch (org.json.JSONException ignored) {
+            return false;
+        }
+    }
+
+    static int removeSitesProgrammatic(MainActivity a, java.util.List<String> siteKeys) {
+        if (a == null || a.config == null || a.prefs == null || siteKeys == null || siteKeys.isEmpty()) {
+            return 0;
+        }
+        Cms.Config config = a.config;
+        java.util.List<Cms.Site> toRemove = new java.util.ArrayList<>();
+        for (String sk : siteKeys) {
+            Cms.Site s = findSiteByKeyOrId(config, sk);
+            if (s != null && !toRemove.contains(s)) toRemove.add(s);
+        }
+        if (toRemove.isEmpty()) return 0;
+        try {
+            String key = activeProfileKey(a, config);
+            org.json.JSONObject saved = loadSavedProfile(a, config);
+            org.json.JSONArray hidden = saved.optJSONArray("removed");
+            if (hidden == null) hidden = new org.json.JSONArray();
+            java.util.Set<String> hiddenSet = new java.util.LinkedHashSet<>();
+            for (int i = 0; i < hidden.length(); i++) {
+                String v = hidden.optString(i);
+                if (!v.isEmpty()) hiddenSet.add(v);
+            }
+            for (Cms.Site s : toRemove) {
+                hiddenSet.add(s.siteId());
+                config.sites.remove(s);
+            }
+            org.json.JSONArray nextHidden = new org.json.JSONArray();
+            for (String id : hiddenSet) nextHidden.put(id);
+            saved.put("removed", nextHidden);
+            org.json.JSONArray order = new org.json.JSONArray();
+            for (Cms.Site s : config.sites) order.put(s.siteId());
+            saved.put("order", order);
+            a.prefs.edit().putString(key, saved.toString()).apply();
+            ensureValidSelectedSite(a, config);
+            invalidatePickerCache();
+            GlobalSearchScreen.invalidateContext(a);
+            return toRemove.size();
+        } catch (org.json.JSONException ignored) {
+            return 0;
+        }
+    }
+
+    static java.util.List<String[]> listRemovedSitesProgrammatic(MainActivity a) {
+        java.util.List<String[]> out = new java.util.ArrayList<>();
+        if (a == null || a.config == null || a.prefs == null) return out;
+        Cms.Config config = a.config;
+        org.json.JSONObject saved = loadSavedProfile(a, config);
+        org.json.JSONArray removed = saved.optJSONArray("removed");
+        if (removed == null || removed.length() == 0) return out;
+        java.util.Map<String, String> nameById = new java.util.LinkedHashMap<>();
+        if (config.raw != null && !config.raw.isEmpty()) {
+            try {
+                String origin = !config.origin.isEmpty() ? config.origin : a.configOrigin;
+                Cms.Config rawParsed = Cms.parseConfig(config.raw, origin);
+                for (Cms.Site s : rawParsed.sites) nameById.put(s.siteId(), s.name);
+            } catch (Exception ignored) {
+            }
+        }
+        for (int i = 0; i < removed.length(); i++) {
+            String id = removed.optString(i, "").trim();
+            if (id.isEmpty()) continue;
+            String title = nameById.containsKey(id) ? nameById.get(id) : id;
+            out.add(new String[] {id, title});
+        }
+        return out;
+    }
+
+    static int restoreSitesProgrammatic(MainActivity a, String siteIdOrNullForAll) {
+        if (a == null || a.config == null || a.prefs == null) return 0;
+        Cms.Config config = a.config;
+        org.json.JSONObject saved = loadSavedProfile(a, config);
+        org.json.JSONArray removed = saved.optJSONArray("removed");
+        if (removed == null || removed.length() == 0) return 0;
+        String key = activeProfileKey(a, config);
+        int restoredCount = 0;
+        if (siteIdOrNullForAll == null || siteIdOrNullForAll.trim().isEmpty()) {
+            restoredCount = removed.length();
+            saved.remove("removed");
+        } else {
+            String target = siteIdOrNullForAll.trim();
+            org.json.JSONArray next = new org.json.JSONArray();
+            for (int i = 0; i < removed.length(); i++) {
+                String id = removed.optString(i, "").trim();
+                if (id.isEmpty()) continue;
+                if (id.equals(target)) restoredCount++;
+                else next.put(id);
+            }
+            try {
+                saved.put("removed", next);
+            } catch (org.json.JSONException ignored) {
+            }
+        }
+        if (restoredCount <= 0) return 0;
+        a.prefs.edit().putString(key, saved.toString()).apply();
+        String origin = !config.origin.isEmpty() ? config.origin : a.configOrigin;
+        if (config.raw != null && !config.raw.isEmpty()) {
+            try {
+                Cms.Config fresh = Cms.parseConfig(config.raw, origin);
+                applyEdits(a, fresh, origin);
+                a.closeEngines();
+                a.config = fresh;
+                ensureValidSelectedSite(a, fresh);
+            } catch (Exception ignored) {
+            }
+        }
+        invalidatePickerCache();
+        GlobalSearchScreen.invalidateContext(a);
+        return restoredCount;
     }
 
     private static void commitSelectedSiteForCrashGuard(MainActivity a, String siteKey) {
@@ -1870,6 +2171,7 @@ final class SourcePicker {
         final int cardGap;
         final int dialogHeightPx;
         int prewarmedHolders;
+        final Button topQrBtn;
         final Button btnManageSubs;
         final java.util.List<Button> groupPillButtons = new java.util.ArrayList<>();
         final java.util.Map<Button, FocusMotion.SpringHandle> groupPillSprings =
@@ -1893,12 +2195,17 @@ final class SourcePicker {
         String focusSubIdAfterReload = "";
         PickerSnapshot snap;
         Origin origin;
+        TvDialogFocusCoordinator.Token focusToken;
         boolean handingOff;
+        boolean defaultFocusQrOnShow;
+        boolean skipSubsAutoFocusOnce;
         int pendingFocusSitePos = -1;
         boolean drawRecorded;
         OpenProfile activeProfile;
         Runnable pendingPrewarmTask;
         ViewTreeObserver.OnDrawListener activeFirstDrawListener;
+        HorizontalScrollView topToolsScroll;
+        FocusMotion.SpringHandle topQrSpring;
 
         PickerShell(
                 final MainActivity a,
@@ -1935,9 +2242,12 @@ final class SourcePicker {
                     d -> {
                         a.markUserInteraction();
                         pendingFocusSitePos = -1;
+                        defaultFocusQrOnShow = false;
+                        skipSubsAutoFocusOnce = false;
                         cancelPendingPrewarm();
                         detachFirstDrawListener();
                         if (a.sourceDialog == dialog) a.sourceDialog = null;
+                        TvDialogFocusCoordinator.onDismiss(a, dialog, focusToken, handingOff);
                         if (!handingOff) {
                             if (a.activePickerOrigin == origin) {
                                 a.activePickerOrigin = null;
@@ -1992,11 +2302,7 @@ final class SourcePicker {
                     a.navButton(
                             "默认偏好源",
                             "source-preferred",
-                            () -> {
-                                handingOff = true;
-                                dialog.dismiss();
-                                SourcePreferences.choose(a);
-                            });
+                            () -> SourcePreferences.choose(a));
             prefBtn.setId(View.generateViewId());
             prefBtn.setTextSize(12.5f);
             prefBtn.setPadding(a.dp(12), a.dp(4), a.dp(12), a.dp(4));
@@ -2056,21 +2362,226 @@ final class SourcePicker {
             tabSubs.setNextFocusRightId(prefBtn.getId());
             prefBtn.setNextFocusLeftId(tabSubs.getId());
 
+            // Pinned TV-first quick management bar directly beneath top tabs so management actions
+            // (QR console, one-click verify, one-click clean, manage lines, add source) are always
+            // reachable in 1 click — even when the user has 100+ sources!
+            final HorizontalScrollView topToolsScroll = new HorizontalScrollView(a);
+            this.topToolsScroll = topToolsScroll;
+            topToolsScroll.setTag("source-top-toolbar-scroll");
+            topToolsScroll.setHorizontalScrollBarEnabled(false);
+            topToolsScroll.setClipChildren(false);
+            topToolsScroll.setClipToPadding(false);
+            final LinearLayout topToolsRow = a.row();
+            topToolsRow.setTag("source-top-toolbar");
+            topToolsRow.setGravity(Gravity.CENTER_VERTICAL);
+            topToolsRow.setClipChildren(false);
+            topToolsRow.setClipToPadding(false);
+            topToolsRow.setPadding(a.dp(6), a.dp(6), a.dp(6), a.dp(6));
+            topToolsScroll.addView(topToolsRow, new HorizontalScrollView.LayoutParams(-2, -2));
+
+            final java.util.List<Button> topToolButtons = new java.util.ArrayList<>();
+            final java.util.List<String> topToolPreviews = new java.util.ArrayList<>();
+            final Button btnQrConsole =
+                    createLightweightPillButton(
+                            a, "📱 手机扫码管理", "source-qr-console", tv ? 13.5f : 12.5f, true, 15, 6, 36);
+            this.topQrBtn = btnQrConsole;
+            btnQrConsole.setOnClickListener(
+                    v ->
+                            TvRemoteConfigDialog.show(
+                                    a,
+                                    () -> {
+                                        invalidatePickerCache();
+                                        a.refresh();
+                                        refreshVisibleShellInPlace(a);
+                                    }));
+            topToolButtons.add(btnQrConsole);
+            topToolPreviews.add("当前聚焦：📱 手机扫码管理  ·  按确认键扫码管理全部片源与设置  ·  ↓ 选择片源线路");
+
+            final Button btnQuickVerify =
+                    createLightweightPillButton(
+                            a, "⚡ 一键核验", "source-quick-verify", tv ? 13f : 12f, false, 13, 6, 36);
+            btnQuickVerify.setOnClickListener(
+                    v ->
+                            TvSourceHealthTools.showVerifyDialog(
+                                    a,
+                                    () -> {
+                                        invalidatePickerCache();
+                                        refreshVisibleShellInPlace(a);
+                                    }));
+            topToolButtons.add(btnQuickVerify);
+            topToolPreviews.add("当前聚焦：⚡ 一键核验  ·  并发检测全部片源连通性与响应耗时");
+
+            final Button btnQuickClean =
+                    createLightweightPillButton(
+                            a, "🧹 一键清理", "source-quick-clean", tv ? 13f : 12f, false, 13, 6, 36);
+            btnQuickClean.setOnClickListener(
+                    v ->
+                            TvSourceHealthTools.showCleanDialog(
+                                    a,
+                                    () -> {
+                                        invalidatePickerCache();
+                                        refreshVisibleShellInPlace(a);
+                                    }));
+            topToolButtons.add(btnQuickClean);
+            topToolPreviews.add("当前聚焦：🧹 一键清理  ·  清理失效线路、应用缓存或搜索历史");
+
+            final Button btnManageTop =
+                    createLightweightPillButton(
+                            a, "管理线路", "source-manage-top", tv ? 13f : 12f, false, 13, 6, 36);
+            btnManageTop.setOnClickListener(
+                    v -> {
+                        if (a.config == null || a.config.sites.isEmpty()) {
+                            a.toast("暂无可管理的已启用线路");
+                            return;
+                        }
+                        manage(a);
+                    });
+            topToolButtons.add(btnManageTop);
+            topToolPreviews.add("当前聚焦：管理线路  ·  批量分组、排序、编辑或恢复已删线路");
+
+            final Button btnAddTop =
+                    createLightweightPillButton(
+                            a, "添加新源", "source-add-top", tv ? 13f : 12f, false, 13, 6, 36);
+            btnAddTop.setOnClickListener(v -> a.importDialog());
+            topToolButtons.add(btnAddTop);
+            topToolPreviews.add("当前聚焦：添加新源  ·  扫码、遥控输入或导入新片源订阅");
+
+            if (a.config != null && a.config.depots != null && a.config.depots.length() > 0) {
+                final Button btnDepotTop =
+                        createLightweightPillButton(
+                                a,
+                                "子仓库 (" + a.config.depots.length() + ")",
+                                "source-depots-top",
+                                tv ? 13f : 12f,
+                                false,
+                                13,
+                                6,
+                                36);
+                btnDepotTop.setOnClickListener(v -> showWarehouses(a));
+                topToolButtons.add(btnDepotTop);
+                topToolPreviews.add("当前聚焦：子仓库  ·  切换或合并多仓订阅中的其他子仓库");
+            }
+
+            final int qrStrokeRestPx = Math.max(1, a.dp(1.25f));
+            final int qrStrokeFocusPx = Math.max(2, a.dp(2.5f));
+            final int toolStrokeFocusPx = Math.max(1, a.dp(1.5f));
+            for (int ti = 0; ti < topToolButtons.size(); ti++) {
+                final int idx = ti;
+                final Button tb = topToolButtons.get(ti);
+                final String previewMsg = topToolPreviews.get(ti);
+                final boolean accent = (ti == 0);
+                final int baseBg = accent ? 0xff1e4e8c : 0x28ffffff;
+                final int baseStroke = accent ? 0x997dd3fc : 0x34ffffff;
+                final int focusStroke = accent ? 0xff7dd3fc : 0xffffffff;
+                final float focusScale = accent ? 1.085f : 1.06f;
+                final float focusElev = a.dp(accent ? 10 : 6);
+                tb.setId(View.generateViewId());
+                tb.setBackground(
+                        makeCardDrawable(
+                                a, baseBg, baseStroke, accent ? qrStrokeRestPx : 1, accent ? 12 : 10));
+                final FocusMotion.SpringHandle tbSpring =
+                        FocusMotion.bindCustomSpring(
+                                a,
+                                tb,
+                                focusScale,
+                                p -> {
+                                    if (!(tb.getBackground() instanceof GradientDrawable)) {
+                                        tb.setBackground(
+                                                makeCardDrawable(
+                                                        a,
+                                                        baseBg,
+                                                        baseStroke,
+                                                        accent ? qrStrokeRestPx : 1,
+                                                        accent ? 12 : 10));
+                                    }
+                                    GradientDrawable gd = (GradientDrawable) tb.getBackground();
+                                    gd.setColor(
+                                            FocusMotion.lerpColor(
+                                                    baseBg, MainActivity.WHITE, p));
+                                    int strokeW =
+                                            accent
+                                                    ? Math.round(
+                                                            qrStrokeRestPx
+                                                                    + (qrStrokeFocusPx
+                                                                                    - qrStrokeRestPx)
+                                                                            * p)
+                                                    : (p > 0.25f ? toolStrokeFocusPx : 1);
+                                    gd.setStroke(
+                                            Math.max(1, strokeW),
+                                            FocusMotion.lerpColor(baseStroke, focusStroke, p));
+                                    tb.setTextColor(
+                                            FocusMotion.lerpColor(
+                                                    MainActivity.WHITE, 0xff080c14, p));
+                                    if (Build.VERSION.SDK_INT >= 21) {
+                                        tb.setElevation(focusElev * p);
+                                    }
+                                });
+                if (accent) this.topQrSpring = tbSpring;
+                tb.setOnFocusChangeListener(
+                        (v, f) -> {
+                            tbSpring.setFocused(f);
+                            if (f) {
+                                if (!previewMsg.equals(lastPreview)) {
+                                    lastPreview = previewMsg;
+                                    if (PickerShell.this.focusPreview != null) {
+                                        PickerShell.this.focusPreview.setText(previewMsg);
+                                    }
+                                }
+                                if (topToolsScroll.getWidth() > 0) {
+                                    topToolsScroll.smoothScrollTo(
+                                            Math.max(
+                                                    0,
+                                                    v.getLeft()
+                                                            - (topToolsScroll.getWidth()
+                                                                            - v.getWidth())
+                                                                    / 2),
+                                            0);
+                                }
+                            }
+                        });
+                tb.setOnKeyListener(
+                        (v, keyCode, ev) -> {
+                            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                                    && ev.getAction() == KeyEvent.ACTION_DOWN) {
+                                return focusContentFromTopToolbar();
+                            }
+                            return false;
+                        });
+                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-2, a.dp(36));
+                if (idx > 0) tlp.leftMargin = a.dp(9);
+                topToolsRow.addView(tb, tlp);
+            }
+            for (int ti = 0; ti < topToolButtons.size(); ti++) {
+                Button tb = topToolButtons.get(ti);
+                tb.setNextFocusLeftId(ti > 0 ? topToolButtons.get(ti - 1).getId() : tb.getId());
+                tb.setNextFocusRightId(
+                        ti + 1 < topToolButtons.size()
+                                ? topToolButtons.get(ti + 1).getId()
+                                : tb.getId());
+                tb.setNextFocusUpId(tabLines.getId());
+            }
+            tabLines.setNextFocusDownId(btnQrConsole.getId());
+            tabSubs.setNextFocusDownId(btnQrConsole.getId());
+            prefBtn.setNextFocusDownId(btnQrConsole.getId());
+            LinearLayout.LayoutParams ttLp = new LinearLayout.LayoutParams(innerWidth, a.dp(48));
+            ttLp.topMargin = a.dp(4);
+            panel.addView(topToolsScroll, ttLp);
+
             // Fixed exact pixel width + height eliminates WRAP_CONTENT re-measure +
             // WindowManager.relayoutWindow stalls when rapid DPAD_DOWN bursts update the preview.
-            this.focusPreview = a.text("", 13f, 0xffe8f0f8);
+            this.focusPreview = a.text("", 12.5f, 0xffe8f0f8);
             focusPreview.setTag("source-focus-preview");
             focusPreview.setFocusable(false);
             focusPreview.setMaxLines(2);
             focusPreview.setEllipsize(android.text.TextUtils.TruncateAt.END);
             focusPreview.setGravity(Gravity.CENTER_VERTICAL);
-            focusPreview.setLineSpacing(a.dp(1), 1.08f);
+            focusPreview.setLineSpacing(a.dp(1), 1.06f);
             applyFastTextProps(focusPreview);
-            focusPreview.setPadding(a.dp(12), a.dp(4), a.dp(12), a.dp(4));
+            focusPreview.setPadding(a.dp(12), a.dp(3), a.dp(12), a.dp(3));
             focusPreview.setBackground(a.bg(0xff1e2a38, 10));
             LinearLayout.LayoutParams fpLp =
-                    new LinearLayout.LayoutParams(innerWidth, a.dp(tv ? 48 : 42));
-            fpLp.topMargin = a.dp(8);
+                    new LinearLayout.LayoutParams(innerWidth, a.dp(tv ? 42 : 38));
+            fpLp.topMargin = a.dp(6);
             panel.addView(focusPreview, fpLp);
 
             this.linesPane = a.vertical();
@@ -2119,14 +2630,14 @@ final class SourcePicker {
             subsPane.setClipChildren(true);
             subsPane.setClipToPadding(true);
 
-            int chromeBudget = a.dp(tv ? 225 : 205);
+            int chromeBudget = a.dp(tv ? 266 : 244);
             int listHeightPx =
-                    Math.max(a.dp(140), Math.min(a.dp(tv ? 330 : 300), maxDialogH - chromeBudget));
+                    Math.max(a.dp(136), Math.min(a.dp(tv ? 310 : 284), maxDialogH - chromeBudget));
             int tabStackHeightPx =
                     Math.min(
-                            Math.max(a.dp(180), maxDialogH - a.dp(tv ? 210 : 190)),
-                            listHeightPx + a.dp(tv ? 54 : 46));
-            int sitesRvHeightPx = Math.max(a.dp(120), tabStackHeightPx - a.dp(tv ? 46 : 42));
+                            Math.max(a.dp(172), maxDialogH - a.dp(tv ? 250 : 228)),
+                            listHeightPx + a.dp(tv ? 50 : 44));
+            int sitesRvHeightPx = Math.max(a.dp(116), tabStackHeightPx - a.dp(tv ? 46 : 42));
             linesPane.addView(sitesRv, new LinearLayout.LayoutParams(innerWidth, sitesRvHeightPx));
 
             FrameLayout tabStack = new FrameLayout(a);
@@ -2147,19 +2658,13 @@ final class SourcePicker {
                                     a.toast("暂无可管理的已启用线路");
                                     return;
                                 }
-                                handingOff = true;
-                                dialog.dismiss();
                                 manage(a);
                             });
             final Button btnAddSource =
                     a.navButton(
                             tv ? "添加新源" : "更新配置",
                             "source-update",
-                            () -> {
-                                handingOff = true;
-                                dialog.dismiss();
-                                a.importDialog();
-                            });
+                            a::importDialog);
             final Button btnDone = a.navButton("完成", "source-close", dialog::dismiss);
             final java.util.List<Button> footerBtns = new java.util.ArrayList<>();
             footerBtns.add(btnManageSubs);
@@ -2169,11 +2674,7 @@ final class SourcePicker {
                         a.navButton(
                                 "切换子仓库 (" + a.config.depots.length() + ")",
                                 "warehouse-switch",
-                                () -> {
-                                    handingOff = true;
-                                    dialog.dismiss();
-                                    showWarehouses(a);
-                                });
+                                () -> showWarehouses(a));
                 footerBtns.add(btnWarehouses);
             }
             if (CatPawSettings.available(a)) {
@@ -2181,11 +2682,7 @@ final class SourcePicker {
                         a.navButton(
                                 "CatPaw 配置",
                                 "catpaw-settings",
-                                () -> {
-                                    handingOff = true;
-                                    dialog.dismiss();
-                                    CatPawSettings.choose(a);
-                                });
+                                () -> CatPawSettings.choose(a));
                 footerBtns.add(btnCatPaw);
             }
             footerBtns.add(btnAddSource);
@@ -2241,7 +2738,8 @@ final class SourcePicker {
                     padTop
                             + padBottom
                             + a.dp(tv ? 46 : 42)
-                            + a.dp(tv ? 56 : 50)
+                            + a.dp(52)
+                            + a.dp(tv ? 48 : 44)
                             + a.dp(8)
                             + footerH;
             this.dialogHeightPx = Math.min(maxDialogH, fixedOverhead + tabStackHeightPx);
@@ -2267,7 +2765,10 @@ final class SourcePicker {
                                 @Override
                                 public void onFocus(SiteRow row, int position) {
                                     lastFocusedSiteKey = row.key;
-                                    String text = "当前聚焦：" + row.previewLine;
+                                    String text =
+                                            "当前聚焦："
+                                                    + row.previewLine
+                                                    + (tv ? "  ·  ← 直达顶部管理栏 · 菜单键管此源" : "");
                                     if (!text.equals(lastPreview)) {
                                         lastPreview = text;
                                         focusPreview.setText(text);
@@ -2283,8 +2784,6 @@ final class SourcePicker {
 
                                 @Override
                                 public void onMenu(SiteRow row) {
-                                    handingOff = true;
-                                    dialog.dismiss();
                                     showSiteActionMenu(a, a.config, row.site, activeGroup);
                                 }
 
@@ -2295,6 +2794,16 @@ final class SourcePicker {
                                             && ev.getAction() == KeyEvent.ACTION_DOWN
                                             && ev.getRepeatCount() == 0) {
                                         onMenu(row);
+                                        return true;
+                                    }
+                                    // Zero-scroll shortcut for large source lists: pressing LEFT on
+                                    // any left-column card jumps immediately to the pinned top
+                                    // management bar instead of scrolling past 50+ rows.
+                                    if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                                            && ev.getAction() == KeyEvent.ACTION_DOWN
+                                            && position >= 0
+                                            && (columns <= 1 || position % columns == 0)) {
+                                        topQrBtn.requestFocus();
                                         return true;
                                     }
                                     if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN
@@ -2312,7 +2821,7 @@ final class SourcePicker {
                                         if (!groupPillButtons.isEmpty()) {
                                             groupPillButtons.get(0).requestFocus();
                                         } else {
-                                            tabLines.requestFocus();
+                                            topQrBtn.requestFocus();
                                         }
                                         return true;
                                     }
@@ -2447,6 +2956,7 @@ final class SourcePicker {
                                     LinearLayout.LayoutParams plp =
                                             new LinearLayout.LayoutParams(-2, -2);
                                     if (gi > 0) plp.leftMargin = a.dp(7);
+                                    pill.setNextFocusUpId(topQrBtn.getId());
                                     grpRow.addView(pill, plp);
                                     groupPillButtons.add(pill);
                                 }
@@ -2493,11 +3003,7 @@ final class SourcePicker {
                                                     });
                                     groupPillSprings.put(batchBtn, batchSpring);
                                     batchBtn.setOnClickListener(
-                                            v -> {
-                                                handingOff = true;
-                                                dialog.dismiss();
-                                                showBatchGroupDialog(a, a.config, activeGroup);
-                                            });
+                                            v -> showBatchGroupDialog(a, a.config, activeGroup));
                                     batchBtn.setOnFocusChangeListener(
                                             (v, f) -> batchSpring.setFocused(f));
                                     LinearLayout.LayoutParams blp =
@@ -2626,6 +3132,11 @@ final class SourcePicker {
                                                             finalSt.currentSubscriptionId);
                                                     if (currentTab == TAB_SUBSCRIPTIONS
                                                             && total > 0) {
+                                                        boolean keepQrFocus = skipSubsAutoFocusOnce;
+                                                        skipSubsAutoFocusOnce = false;
+                                                        if (keepQrFocus && topQrBtn != null) {
+                                                            return;
+                                                        }
                                                         int idx =
                                                                 subsAdapter.indexOfId(
                                                                         focusSubIdAfterReload);
@@ -2704,6 +3215,8 @@ final class SourcePicker {
 
             tabLines.setOnClickListener(
                     v -> {
+                        defaultFocusQrOnShow = false;
+                        skipSubsAutoFocusOnce = false;
                         currentTab = TAB_LINES;
                         lastManageBtnText = "管理订阅源";
                         btnManageSubs.setText(lastManageBtnText);
@@ -2711,6 +3224,8 @@ final class SourcePicker {
                     });
             tabSubs.setOnClickListener(
                     v -> {
+                        defaultFocusQrOnShow = false;
+                        skipSubsAutoFocusOnce = false;
                         currentTab = TAB_SUBSCRIPTIONS;
                         lastManageBtnText = "返回选线路";
                         btnManageSubs.setText(lastManageBtnText);
@@ -2718,6 +3233,8 @@ final class SourcePicker {
                     });
             btnManageSubs.setOnClickListener(
                     v -> {
+                        defaultFocusQrOnShow = false;
+                        skipSubsAutoFocusOnce = false;
                         currentTab =
                                 currentTab == TAB_SUBSCRIPTIONS ? TAB_LINES : TAB_SUBSCRIPTIONS;
                         lastManageBtnText = currentTab == TAB_SUBSCRIPTIONS ? "返回选线路" : "管理订阅源";
@@ -2742,6 +3259,24 @@ final class SourcePicker {
             }
             dialog.setOnShowListener(
                     d -> {
+                        if (defaultFocusQrOnShow && topQrBtn != null) {
+                            focusTopQrConsole(true);
+                            panel.post(
+                                    () -> {
+                                        if (dialog.isShowing()
+                                                && defaultFocusQrOnShow
+                                                && !topQrBtn.hasFocus()) {
+                                            focusTopQrConsole(false);
+                                        }
+                                    });
+                            if (currentTab == TAB_SUBSCRIPTIONS) {
+                                skipSubsAutoFocusOnce = true;
+                                reloadSubsTab.run();
+                            } else if (siteAdapter.getItemCount() > 0) {
+                                scheduleDeferredPoolTopUp(6, 500L);
+                            }
+                            return;
+                        }
                         if (currentTab == TAB_SUBSCRIPTIONS) {
                             reloadSubsTab.run();
                         } else if (siteAdapter.getItemCount() > 0) {
@@ -2842,6 +3377,13 @@ final class SourcePicker {
                                         int pos,
                                         int keyCode,
                                         KeyEvent ev) {
+                                    if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                                            && ev.getAction() == KeyEvent.ACTION_DOWN
+                                            && pos >= 0
+                                            && (columns <= 1 || pos % columns == 0)) {
+                                        topQrBtn.requestFocus();
+                                        return true;
+                                    }
                                     if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN
                                             && ev.getAction() == KeyEvent.ACTION_DOWN) {
                                         int total = subsAdapter.getItemCount();
@@ -2854,7 +3396,7 @@ final class SourcePicker {
                                             && ev.getAction() == KeyEvent.ACTION_DOWN
                                             && pos >= 0
                                             && pos < columns) {
-                                        tabSubs.requestFocus();
+                                        topQrBtn.requestFocus();
                                         return true;
                                     }
                                     return false;
@@ -2900,7 +3442,13 @@ final class SourcePicker {
                                 }
                             } catch (Throwable ignored) {
                             }
-                            tryFocusPendingSiteCard();
+                            if (defaultFocusQrOnShow && topQrBtn != null) {
+                                if (!topQrBtn.hasFocus()) {
+                                    focusTopQrConsole(false);
+                                }
+                            } else {
+                                tryFocusPendingSiteCard();
+                            }
                             return true;
                         }
                     });
@@ -3023,6 +3571,86 @@ final class SourcePicker {
             b.setTextColor(focused ? MainActivity.DARK : MainActivity.WHITE);
         }
 
+        void focusTopQrConsole(boolean animateEntrance) {
+            if (topQrBtn == null) return;
+            if (topToolsScroll != null) topToolsScroll.scrollTo(0, 0);
+            topQrBtn.requestFocus();
+            if (topQrSpring != null) topQrSpring.setFocused(true);
+            String preview =
+                    "当前聚焦：📱 手机扫码管理  ·  按确认键扫码管理全部片源与设置  ·  ↓ 选择片源线路";
+            if (!preview.equals(lastPreview)) {
+                lastPreview = preview;
+                focusPreview.setText(preview);
+            }
+            if (animateEntrance && !activity.reduced) {
+                topQrBtn.animate().cancel();
+                topQrBtn.setScaleX(0.94f);
+                topQrBtn.setScaleY(0.94f);
+                topQrBtn.animate()
+                        .scaleX(1.085f)
+                        .scaleY(1.085f)
+                        .setDuration(210L)
+                        .setInterpolator(FocusMotion.tvSpringCurve())
+                        .start();
+            }
+            OpenProfile prof = activeProfile;
+            if (prof != null && prof.selectedFocusedMs < 0.0) {
+                prof.selectedFocusedMs =
+                        round3(
+                                (android.os.SystemClock.elapsedRealtimeNanos() - prof.enterNs)
+                                        / 1e6);
+                prof.focusedTag = "source-qr-console";
+            }
+        }
+
+        boolean focusContentFromTopToolbar() {
+            defaultFocusQrOnShow = false;
+            if (currentTab == TAB_LINES) {
+                if (grpScroll != null
+                        && grpScroll.getVisibility() == View.VISIBLE
+                        && !groupPillButtons.isEmpty()) {
+                    for (Button pill : groupPillButtons) {
+                        if (("source-group:" + activeGroup).equals(pill.getTag())) {
+                            pill.requestFocus();
+                            return true;
+                        }
+                    }
+                    groupPillButtons.get(0).requestFocus();
+                    return true;
+                }
+                if (sitesRv != null && siteAdapter != null && siteAdapter.getItemCount() > 0) {
+                    int pos = Math.max(0, sitesLm.findFirstVisibleItemPosition());
+                    RecyclerView.ViewHolder vh = sitesRv.findViewHolderForAdapterPosition(pos);
+                    if (vh instanceof SiteViewHolder) {
+                        ((SiteViewHolder) vh).card.requestFocus();
+                        return true;
+                    }
+                }
+                if (btnManageSubs != null) {
+                    btnManageSubs.requestFocus();
+                    return true;
+                }
+                return false;
+            }
+            if (btnEnableAllSubs != null && btnEnableAllSubs.getVisibility() == View.VISIBLE) {
+                btnEnableAllSubs.requestFocus();
+                return true;
+            }
+            if (subsRv != null && subsAdapter != null && subsAdapter.getItemCount() > 0) {
+                int pos = Math.max(0, subsLm.findFirstVisibleItemPosition());
+                RecyclerView.ViewHolder vh = subsRv.findViewHolderForAdapterPosition(pos);
+                if (vh instanceof SubscriptionViewHolder) {
+                    ((SubscriptionViewHolder) vh).card.requestFocus();
+                    return true;
+                }
+            }
+            if (btnManageSubs != null) {
+                btnManageSubs.requestFocus();
+                return true;
+            }
+            return false;
+        }
+
         boolean tryFocusPendingSiteCard() {
             int pos = pendingFocusSitePos;
             if (pos < 0 || currentTab != TAB_LINES) return false;
@@ -3057,6 +3685,23 @@ final class SourcePicker {
     }
 
     private static PickerShell cachedPickerShell;
+
+    static boolean shouldDefaultFocusQrConsole(boolean tv) {
+        return tv;
+    }
+
+    static boolean refreshVisibleShellInPlace(MainActivity a) {
+        PickerShell s = cachedPickerShell;
+        if (s == null || s.activity != a || s.dialog == null || !s.dialog.isShowing()) {
+            return false;
+        }
+        invalidatePickerCache();
+        s.bindLinesTab.run();
+        if (s.currentTab == TAB_SUBSCRIPTIONS) {
+            s.reloadSubsTab.run();
+        }
+        return true;
+    }
 
     static void clearCachedShell(MainActivity a) {
         PickerShell s = cachedPickerShell;
@@ -3187,6 +3832,8 @@ final class SourcePicker {
         shell.activeProfile = prof;
         shell.drawRecorded = false;
         shell.handingOff = false;
+        shell.defaultFocusQrOnShow = shouldDefaultFocusQrConsole(shell.tv);
+        shell.skipSubsAutoFocusOnce = shell.defaultFocusQrOnShow;
         shell.origin = origin;
         shell.currentTab = initialTab;
         shell.activeGroup = requestedGroup == null ? "全部" : requestedGroup;
@@ -3229,7 +3876,7 @@ final class SourcePicker {
             int targetIdx = shell.siteAdapter.indexOfKey(shell.snap.selectedKey);
             if (targetIdx < 0) targetIdx = 0;
             prof.targetPos = targetIdx;
-            shell.pendingFocusSitePos = targetIdx;
+            shell.pendingFocusSitePos = shell.defaultFocusQrOnShow ? -1 : targetIdx;
             boolean alreadyVisible =
                     reused
                             && shell.sitesRv.findViewHolderForAdapterPosition(targetIdx) != null
@@ -3246,6 +3893,14 @@ final class SourcePicker {
         long tScrollEndNs = android.os.SystemClock.elapsedRealtimeNanos();
         prof.preScrollMs = round3((tScrollEndNs - tScrollStartNs) / 1e6);
 
+        View originTrigger =
+                origin != null && origin.triggerViewRef != null ? origin.triggerViewRef.get() : null;
+        shell.focusToken =
+                TvDialogFocusCoordinator.captureAndRegister(
+                        a,
+                        shell.dialog,
+                        originTrigger,
+                        origin != null ? origin.returnFocusTag : null);
         long tShowStartNs = android.os.SystemClock.elapsedRealtimeNanos();
         shell.dialog.show();
         shell.armFirstDrawAndFocusProbe(prof);
@@ -4087,6 +4742,16 @@ final class SourcePicker {
                                                             if (a.isFinishing() || built.stale) {
                                                                 return;
                                                             }
+                                                            if (a.sourceDialog != null
+                                                                    && a.sourceDialog.isShowing()) {
+                                                                if (cachedPickerShell != null
+                                                                        && cachedPickerShell.dialog
+                                                                                == a.sourceDialog) {
+                                                                    cachedPickerShell.handingOff =
+                                                                            true;
+                                                                }
+                                                                a.sourceDialog.dismiss();
+                                                            }
                                                             a.applyMultiSourceEffectiveBuild(
                                                                     built,
                                                                     false,
@@ -4114,6 +4779,16 @@ final class SourcePicker {
                                                         if (a.isFinishing() || a.config != previous)
                                                             return;
                                                         try {
+                                                            if (a.sourceDialog != null
+                                                                    && a.sourceDialog.isShowing()) {
+                                                                if (cachedPickerShell != null
+                                                                        && cachedPickerShell.dialog
+                                                                                == a.sourceDialog) {
+                                                                    cachedPickerShell.handingOff =
+                                                                            true;
+                                                                }
+                                                                a.sourceDialog.dismiss();
+                                                            }
                                                             SourceController.saveConfig(
                                                                     a, ready, ready.origin);
                                                         } catch (Exception e) {
@@ -4129,6 +4804,7 @@ final class SourcePicker {
                                         }
                                     });
                         })
+                .setNegativeButton("取消", null)
                 .show();
     }
 

@@ -39,8 +39,17 @@ final class TvArtworkLoaderChecks {
     static final List<String> fetched = new ArrayList<>();
     static final Map<String, Runnable> onFetchHooks = new HashMap<>();
 
+    static class ViewPropertyAnimator {
+        ViewPropertyAnimator cancel() { return this; }
+        ViewPropertyAnimator alpha(float a) { return this; }
+        ViewPropertyAnimator setDuration(long d) { return this; }
+        void start() {}
+    }
+
     static class ImageView {
         Object tag;
+        float alpha = 1f;
+        final ViewPropertyAnimator anim = new ViewPropertyAnimator();
         void setImageBitmap(Bitmap b) {}
         void setImageDrawable(Object d) {}
         Object getTag() { return tag; }
@@ -49,6 +58,9 @@ final class TvArtworkLoaderChecks {
         void setTag(int k, Object v) {}
         boolean isAttachedToWindow() { return true; }
         Object getParent() { return this; }
+        ViewPropertyAnimator animate() { return anim; }
+        void setAlpha(float a) { alpha = a; }
+        float getAlpha() { return alpha; }
     }
 
     static class Bitmap {
@@ -111,6 +123,7 @@ final class TvArtworkLoaderChecks {
 
     static class MainActivity {
         int generation = 1;
+        boolean reduced = false;
         HeldExecutor artwork = new HeldExecutor();
         List<Future<?>> artworkRequests = new ArrayList<>();
         Dispatcher ui = new Dispatcher();
@@ -120,6 +133,10 @@ final class TvArtworkLoaderChecks {
 
     interface BitmapCallback { void onBitmap(Bitmap bitmap); }
 
+    static final ExecutorService DISK_DECODE_POOL = new HeldExecutor();
+    static void ensureArtworkPoolCapacity(ExecutorService pool) {}
+    static void ensurePosterDiskIndexAsync(Object ctx) {}
+    static boolean hasFreshDiskCachedPoster(MainActivity a, String s, boolean detail) { return false; }
     static String normalizeArtworkAddress(String s) { return s; }
     static boolean isLocalArtworkAddress(String s) { return false; }
     static Bitmap cachedPosterBitmap(MainActivity a, String s, int w, int h) { return null; }

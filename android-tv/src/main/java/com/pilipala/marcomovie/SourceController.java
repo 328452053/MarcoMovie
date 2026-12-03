@@ -416,13 +416,19 @@ final class SourceController {
         if ((api.contains("mydrive") || key.contains("mydrive")) && id.startsWith("{")) {
             return false;
         }
+        String title = v.title == null ? "" : v.title.trim();
+        String remarks = v.remarks == null ? "" : v.remarks.trim();
+        // Never hijack real media files inside personal cloud drives (我的夸克 / 我的UC / 我的百度
+        // / 我的阿里 / 我的115 / 我的云盘) as config action cards.
+        if (looksLikePersonalNetdiskMediaFile(title, remarks, id)) {
+            return false;
+        }
         if (isDedicatedConfigSite(site)
                 && !id.contains("/")
                 && !id.startsWith("http://")
                 && !id.startsWith("https://")) {
             return true;
         }
-        String title = v.title == null ? "" : v.title;
         if (title.contains("登入")
                 || title.contains("登录")
                 || title.contains("清除")
@@ -456,6 +462,50 @@ final class SourceController {
                 || lowerId.contains("clear")
                 || lowerId.contains("manual")
                 || lowerId.contains("register");
+    }
+
+    static boolean looksLikePersonalNetdiskMediaFile(String title, String remarks, String id) {
+        String tLower = title == null ? "" : title.trim().toLowerCase(java.util.Locale.ROOT);
+        if (tLower.endsWith(".mp4")
+                || tLower.endsWith(".mkv")
+                || tLower.endsWith(".avi")
+                || tLower.endsWith(".mov")
+                || tLower.endsWith(".ts")
+                || tLower.endsWith(".m2ts")
+                || tLower.endsWith(".flv")
+                || tLower.endsWith(".rmvb")
+                || tLower.endsWith(".wmv")
+                || tLower.endsWith(".webm")
+                || tLower.endsWith(".m4v")
+                || tLower.endsWith(".iso")) {
+            return true;
+        }
+        String remUpper = remarks == null ? "" : remarks.trim().toUpperCase(java.util.Locale.ROOT);
+        if (remUpper.matches(".*\\b\\d+(?:\\.\\d+)?\\s*(?:GB|MB|KB|TB)\\b.*")) {
+            return true;
+        }
+        String trimId = id == null ? "" : id.trim();
+        if (trimId.startsWith("{")) {
+            String low = trimId.toLowerCase(java.util.Locale.ROOT);
+            boolean hasActionCue =
+                    low.contains("\"actionid\"")
+                            || low.contains("\"cookie\"")
+                            || low.contains("\"login\"")
+                            || low.contains("\"qrcode\"");
+            boolean hasFileCue =
+                    low.contains("\"fid\"")
+                            || low.contains("\"file_id\"")
+                            || low.contains("\"fs_id\"")
+                            || low.contains("\"pick_code\"")
+                            || low.contains("\"pwd_id\"")
+                            || low.contains("\"share_id\"")
+                            || low.contains("\"path\"")
+                            || low.contains("\"vod_id\"");
+            if (hasFileCue && !hasActionCue) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static final long DETAIL_DISK_TTL_MS = 15L * 60L * 1000L;

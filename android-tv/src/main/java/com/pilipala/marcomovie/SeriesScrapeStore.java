@@ -27,6 +27,7 @@ final class SeriesScrapeStore {
         String subjectId = "";
         String posterUrl = "";
         String backdropUrl = "";
+        String logoUrl = "";
         String synopsis = "";
         String year = "";
         double doubanScore;
@@ -48,6 +49,7 @@ final class SeriesScrapeStore {
             return matchedTitle.isEmpty()
                     && posterUrl.isEmpty()
                     && backdropUrl.isEmpty()
+                    && logoUrl.isEmpty()
                     && synopsis.isEmpty()
                     && episodeOffset == 0
                     && !sortPreferenceExplicit
@@ -68,6 +70,7 @@ final class SeriesScrapeStore {
             c.subjectId = subjectId;
             c.posterUrl = posterUrl;
             c.backdropUrl = backdropUrl;
+            c.logoUrl = logoUrl;
             c.synopsis = synopsis;
             c.year = year;
             c.doubanScore = doubanScore;
@@ -95,6 +98,7 @@ final class SeriesScrapeStore {
             if (!subjectId.isEmpty()) obj.put("subjectId", subjectId);
             if (!posterUrl.isEmpty()) obj.put("posterUrl", posterUrl);
             if (!backdropUrl.isEmpty()) obj.put("backdropUrl", backdropUrl);
+            if (!logoUrl.isEmpty()) obj.put("logoUrl", logoUrl);
             if (!synopsis.isEmpty()) obj.put("synopsis", synopsis);
             if (!year.isEmpty()) obj.put("year", year);
             if (doubanScore > 0) obj.put("doubanScore", doubanScore);
@@ -143,6 +147,7 @@ final class SeriesScrapeStore {
             r.subjectId = safeStr(obj, "subjectId", "");
             r.posterUrl = safeStr(obj, "posterUrl", "");
             r.backdropUrl = safeStr(obj, "backdropUrl", "");
+            r.logoUrl = safeStr(obj, "logoUrl", "");
             r.synopsis = safeStr(obj, "synopsis", "");
             r.year = safeStr(obj, "year", "");
             r.doubanScore = obj.optDouble("doubanScore", 0.0);
@@ -227,6 +232,22 @@ final class SeriesScrapeStore {
             String pk = primaryKey(siteKey, videoId);
             OverrideRecord found = pk.isEmpty() ? null : cache.get(pk);
             if (found != null) return found.copy();
+            String cleanSite = siteKey == null ? "" : siteKey.trim();
+            String cleanVid = videoId == null ? "" : videoId.trim();
+            if (cleanSite.isEmpty() && !cleanVid.isEmpty()) {
+                String suffix = "::" + cleanVid;
+                OverrideRecord byId = null;
+                for (Map.Entry<String, OverrideRecord> e : cache.entrySet()) {
+                    String k = e.getKey();
+                    if (k != null
+                            && k.startsWith("item:")
+                            && k.endsWith(suffix)
+                            && e.getValue() != null) {
+                        byId = e.getValue();
+                    }
+                }
+                if (byId != null) return byId.copy();
+            }
             String tk = titleKey(title);
             found = tk.isEmpty() ? null : cache.get(tk);
             return found != null ? found.copy() : null;
@@ -237,39 +258,191 @@ final class SeriesScrapeStore {
             Context context, String siteKey, String videoId, String title, OverrideRecord record) {
         if (context == null || record == null) return;
         String pk = primaryKey(siteKey, videoId);
-        if (pk.isEmpty()) pk = titleKey(title);
+        String tk = titleKey(title);
+        if (pk.isEmpty()) pk = tk;
         if (pk.isEmpty()) return;
+        boolean backdropChanged = false;
+        String prevMatchedTitle = "";
+        String prevYear = "";
         synchronized (LOCK) {
             ensureLoadedLocked(context);
+            OverrideRecord prev = cache.get(pk);
+            if (prev != null) {
+                prevMatchedTitle = prev.matchedTitle;
+                prevYear = prev.year;
+            }
             if (record.isEmpty()) {
+                backdropChanged = prev != null && !prev.backdropUrl.isEmpty();
                 cache.remove(pk);
+                if (!tk.isEmpty() && !tk.equals(pk)) cache.remove(tk);
+                String prevMtk = titleKey(prevMatchedTitle);
+                if (!prevMtk.isEmpty() && !prevMtk.equals(pk)) cache.remove(prevMtk);
             } else {
                 OverrideRecord copy = record.copy();
                 copy.key = pk;
                 copy.updatedAt = System.currentTimeMillis();
-                cache.remove(pk);
-                cache.put(pk, copy);
-                while (cache.size() > MAX_ENTRIES) {
-                    Iterator<String> it = cache.keySet().iterator();
-                    if (!it.hasNext()) break;
-                    it.next();
-                    it.remove();
+                backdropChanged =
+                        prev == null
+                                ? !copy.backdropUrl.isEmpty()
+                                : !prev.backdropUrl.equals(copy.backdropUrl);
+                putLocked(pk, copy);
+                if (!pk.startsWith("title:")) {
+                    if (!copy.backdropUrl.isEmpty() || !copy.logoUrl.isEmpty()) {
+                        syncTitleArtworkLocked(tk, copy);
+                        syncTitleArtworkLocked(titleKey(copy.matchedTitle), copy);
+                    } else if (prev != null
+                            && (!prev.backdropUrl.isEmpty() || !prev.logoUrl.isEmpty())) {
+                        clearTitleArtworkLocked(tk);
+                        clearTitleArtworkLocked(titleKey(prevMatchedTitle));
+                    }
                 }
             }
             persistLocked(context);
+        }
+        ImmersivePoster.clearBundleCache();
+        if (backdropChanged) {
+            String effectiveYear = record.year.isEmpty() ? prevYear : record.year;
+            String effectiveMatched =
+                    record.matchedTitle.isEmpty() ? prevMatchedTitle : record.matchedTitle;
+            ImmersivePoster.evictWideArtworkCache(context, title, effectiveYear, effectiveMatched);
+        }
+    }
+
+    static void saveArtworkOverride(
+            Context context,
+            String siteKey,
+            String videoId,
+            String title,
+            String backdropUrl,
+            String logoUrl) {
+        if (context == null) return;
+        String cleanBackdrop = backdropUrl == null ? "" : backdropUrl.trim();
+        String cleanLogo = logoUrl == null ? "" : logoUrl.trim();
+        if (cleanBackdrop.isEmpty() && cleanLogo.isEmpty()) return;
+        OverrideRecord existing = load(context, siteKey, videoId, title);
+        OverrideRecord rec = existing != null ? existing : new OverrideRecord();
+        boolean changed = false;
+        if (!cleanBackdrop.isEmpty() && !cleanBackdrop.equals(rec.backdropUrl)) {
+            rec.backdropUrl = cleanBackdrop;
+            changed = true;
+        }
+        if (!cleanLogo.isEmpty() && !cleanLogo.equals(rec.logoUrl)) {
+            rec.logoUrl = cleanLogo;
+            changed = true;
+        }
+        boolean needsTitleIndex = false;
+        String pk = primaryKey(siteKey, videoId);
+        String tk = titleKey(title);
+        if (!pk.isEmpty() && !tk.isEmpty()) {
+            synchronized (LOCK) {
+                ensureLoadedLocked(context);
+                OverrideRecord titleEntry = cache.get(tk);
+                if (titleEntry == null
+                        || (!cleanBackdrop.isEmpty()
+                                && !cleanBackdrop.equals(titleEntry.backdropUrl))
+                        || (!cleanLogo.isEmpty() && !cleanLogo.equals(titleEntry.logoUrl))) {
+                    needsTitleIndex = true;
+                }
+            }
+        }
+        if (changed || needsTitleIndex) {
+            save(context, siteKey, videoId, title, rec);
         }
     }
 
     static void remove(Context context, String siteKey, String videoId, String title) {
         if (context == null) return;
+        boolean changed = false;
+        String prevMatchedTitle = "";
+        String prevYear = "";
         synchronized (LOCK) {
             ensureLoadedLocked(context);
             String pk = primaryKey(siteKey, videoId);
             String tk = titleKey(title);
-            boolean changed = false;
-            if (!pk.isEmpty() && cache.remove(pk) != null) changed = true;
-            if (!tk.isEmpty() && cache.remove(tk) != null) changed = true;
+            if (!pk.isEmpty()) {
+                OverrideRecord prev = cache.remove(pk);
+                if (prev != null) {
+                    changed = true;
+                    prevMatchedTitle = prev.matchedTitle;
+                    prevYear = prev.year;
+                }
+            }
+            if (!tk.isEmpty()) {
+                OverrideRecord prevTitle = cache.remove(tk);
+                if (prevTitle != null) {
+                    changed = true;
+                    if (prevMatchedTitle.isEmpty()) prevMatchedTitle = prevTitle.matchedTitle;
+                    if (prevYear.isEmpty()) prevYear = prevTitle.year;
+                }
+            }
+            String mtk = titleKey(prevMatchedTitle);
+            if (!mtk.isEmpty() && cache.remove(mtk) != null) changed = true;
+            String cleanSite = siteKey == null ? "" : siteKey.trim();
+            String cleanVid = videoId == null ? "" : videoId.trim();
+            if (cleanSite.isEmpty() && !cleanVid.isEmpty()) {
+                String suffix = "::" + cleanVid;
+                Iterator<Map.Entry<String, OverrideRecord>> it = cache.entrySet().iterator();
+                while (it.hasNext()) {
+                    Map.Entry<String, OverrideRecord> e = it.next();
+                    String k = e.getKey();
+                    if (k != null && k.startsWith("item:") && k.endsWith(suffix)) {
+                        OverrideRecord v = e.getValue();
+                        if (v != null) {
+                            if (prevMatchedTitle.isEmpty()) prevMatchedTitle = v.matchedTitle;
+                            if (prevYear.isEmpty()) prevYear = v.year;
+                        }
+                        it.remove();
+                        changed = true;
+                    }
+                }
+            }
             if (changed) persistLocked(context);
+        }
+        if (changed) {
+            ImmersivePoster.clearBundleCache();
+            ImmersivePoster.evictWideArtworkCache(context, title, prevYear, prevMatchedTitle);
+        }
+    }
+
+    private static void putLocked(String key, OverrideRecord copy) {
+        cache.remove(key);
+        cache.put(key, copy);
+        while (cache.size() > MAX_ENTRIES) {
+            Iterator<String> it = cache.keySet().iterator();
+            if (!it.hasNext()) break;
+            it.next();
+            it.remove();
+        }
+    }
+
+    private static void syncTitleArtworkLocked(String tk, OverrideRecord src) {
+        if (tk == null || tk.isEmpty() || src == null) return;
+        if (src.backdropUrl.isEmpty() && src.logoUrl.isEmpty()) return;
+        OverrideRecord existing = cache.get(tk);
+        OverrideRecord titleRec = existing != null ? existing.copy() : new OverrideRecord();
+        titleRec.key = tk;
+        if (!src.backdropUrl.isEmpty()) titleRec.backdropUrl = src.backdropUrl;
+        if (!src.logoUrl.isEmpty()) titleRec.logoUrl = src.logoUrl;
+        if (titleRec.matchedTitle.isEmpty() && !src.matchedTitle.isEmpty()) {
+            titleRec.matchedTitle = src.matchedTitle;
+        }
+        if (titleRec.year.isEmpty() && !src.year.isEmpty()) {
+            titleRec.year = src.year;
+        }
+        titleRec.updatedAt = System.currentTimeMillis();
+        putLocked(tk, titleRec);
+    }
+
+    private static void clearTitleArtworkLocked(String tk) {
+        if (tk == null || tk.isEmpty()) return;
+        OverrideRecord existing = cache.get(tk);
+        if (existing == null) return;
+        existing.backdropUrl = "";
+        existing.logoUrl = "";
+        if (existing.isEmpty()) {
+            cache.remove(tk);
+        } else {
+            putLocked(tk, existing);
         }
     }
 

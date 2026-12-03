@@ -447,26 +447,23 @@ final class PlayerBubble {
                     };
             shell.addView(arrow, new LinearLayout.LayoutParams(-1, a.dp(9)));
         }
+        final TvDialogFocusCoordinator.Token focusToken =
+                TvDialogFocusCoordinator.captureAndRegister(a, dialog, anchor, null);
         dialog.setContentView(shell);
         dialog.setOnDismissListener(
                 d -> {
                     closed.run();
                     if (!pickedOption[0] && onCancelBack != null) {
+                        TvDialogFocusCoordinator.onDismiss(a, dialog, focusToken, true);
                         onCancelBack.run();
                         return;
                     }
-                    if (!pickedOption[0]
-                            && a.isTvDevice()
-                            && anchor != null
-                            && UiCompat.isAttached(anchor)) {
-                        anchor.requestFocus();
-                    } else if (pickedOption[0]
-                            && a.isTvDevice()
-                            && anchor != null
-                            && UiCompat.isAttached(anchor)
-                            && (a.playbackControls == null || !a.playbackControls.dialogOpen)) {
-                        anchor.requestFocus();
-                    }
+                    boolean deferToSubDialog =
+                            pickedOption[0]
+                                    && a.playbackControls != null
+                                    && a.playbackControls.dialogOpen;
+                    TvDialogFocusCoordinator.onDismiss(
+                            a, dialog, focusToken, deferToSubDialog || !a.isTvDevice());
                 });
         Window window = dialog.getWindow();
         if (window != null) {

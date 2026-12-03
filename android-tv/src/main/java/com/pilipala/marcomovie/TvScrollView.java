@@ -109,6 +109,7 @@ final class TvScrollView extends ScrollView {
     boolean focusing, layingOut;
     boolean readingMode;
     boolean suppressNextReveal;
+    View pinnedTopFoldContainer;
     long lastReadingStep;
     int goal;
 
@@ -204,6 +205,22 @@ final class TvScrollView extends ScrollView {
         MotionLoop.add(motion);
     }
 
+    static boolean shouldPinFocusToTopFold(
+            boolean inPinnedTopFold, int focusedBottomInScroll, int viewportHeight) {
+        return inPinnedTopFold && viewportHeight > 0 && focusedBottomInScroll <= viewportHeight;
+    }
+
+    private static boolean isDescendantOf(View child, View container) {
+        if (child == null || container == null) return false;
+        View cur = child;
+        while (cur != null) {
+            if (cur == container) return true;
+            ViewParent p = cur.getParent();
+            cur = p instanceof View ? (View) p : null;
+        }
+        return false;
+    }
+
     void reveal(View focused) {
         if (suppressNextReveal) {
             suppressNextReveal = false;
@@ -212,6 +229,13 @@ final class TvScrollView extends ScrollView {
         if (focused == null || getHeight() == 0) return;
         tempRect.set(0, 0, focused.getWidth(), focused.getHeight());
         offsetDescendantRectToMyCoords(focused, tempRect);
+        if (shouldPinFocusToTopFold(
+                isDescendantOf(focused, pinnedTopFoldContainer), tempRect.bottom, getHeight())) {
+            if (getScrollY() != 0 || goal != 0) {
+                moveTo(0);
+            }
+            return;
+        }
         reveal(tempRect);
     }
 

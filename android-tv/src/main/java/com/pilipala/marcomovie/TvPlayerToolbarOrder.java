@@ -28,6 +28,7 @@ final class TvPlayerToolbarOrder {
     static final String KEY_DANMAKU = "danmaku";
     static final String KEY_SPEED = "speed";
     static final String KEY_TRACKS = "tracks";
+    static final String KEY_ASPECT = "aspect";
     static final String KEY_EPG = "epg";
     static final String KEY_DECODER = "decoder";
     static final String KEY_SLEEP_TIMER = "sleep_timer";
@@ -37,7 +38,10 @@ final class TvPlayerToolbarOrder {
 
     static final int MAX_CUSTOM_TOOLBAR_ITEMS = 12;
 
-    /** Modern TV VOD default (8 items): Play · Next · Episodes · Lines · Danmu · Speed · Tracks · More. */
+    /**
+     * Modern TV VOD default (12 quick-access items, left-aligned): Play · Next · Episodes · Lines ·
+     * Tracks · Danmu · Speed · Aspect · SkipIntro · Decoder · SleepTimer · More.
+     */
     private static final List<String> DEFAULT_MODERN_ORDER =
             Collections.unmodifiableList(
                     Arrays.asList(
@@ -45,9 +49,13 @@ final class TvPlayerToolbarOrder {
                             KEY_NEXT_EPISODE,
                             KEY_EPISODES,
                             KEY_LINES,
+                            KEY_TRACKS,
                             KEY_DANMAKU,
                             KEY_SPEED,
-                            KEY_TRACKS,
+                            KEY_ASPECT,
+                            KEY_SKIP_INTRO,
+                            KEY_DECODER,
+                            KEY_SLEEP_TIMER,
                             KEY_MORE));
 
     /**
@@ -65,7 +73,7 @@ final class TvPlayerToolbarOrder {
                             KEY_SPEED,
                             KEY_MORE));
 
-    /** Modern TV Live default priority: Play · Channels · Lines · EPG · Next · More. */
+    /** Modern TV Live default priority: Play · Channels · Lines · EPG · Next · Aspect · Decoder · Sleep · More. */
     private static final List<String> DEFAULT_MODERN_LIVE_ORDER =
             Collections.unmodifiableList(
                     Arrays.asList(
@@ -74,6 +82,9 @@ final class TvPlayerToolbarOrder {
                             KEY_LINES,
                             KEY_EPG,
                             KEY_NEXT_EPISODE,
+                            KEY_ASPECT,
+                            KEY_DECODER,
+                            KEY_SLEEP_TIMER,
                             KEY_MORE));
 
     /**
@@ -92,16 +103,17 @@ final class TvPlayerToolbarOrder {
                             KEY_NEXT_EPISODE,
                             KEY_EPISODES,
                             KEY_LINES,
+                            KEY_TRACKS,
                             KEY_DANMAKU,
                             KEY_SPEED,
-                            KEY_TRACKS,
+                            KEY_ASPECT,
+                            KEY_SKIP_INTRO,
+                            KEY_DECODER,
+                            KEY_SLEEP_TIMER,
                             KEY_MORE,
                             KEY_SUBTITLES,
                             KEY_AUDIO_TRACKS,
-                            KEY_SKIP_INTRO,
-                            KEY_SKIP_OUTRO,
-                            KEY_SLEEP_TIMER,
-                            KEY_DECODER));
+                            KEY_SKIP_OUTRO));
 
     private static final List<String> ALL_CLASSIC_VOD_KEYS =
             Collections.unmodifiableList(
@@ -113,6 +125,7 @@ final class TvPlayerToolbarOrder {
                             KEY_TRACKS,
                             KEY_SPEED,
                             KEY_MORE,
+                            KEY_ASPECT,
                             KEY_SUBTITLES,
                             KEY_AUDIO_TRACKS,
                             KEY_SKIP_INTRO,
@@ -129,6 +142,7 @@ final class TvPlayerToolbarOrder {
                                     KEY_LINES,
                                     KEY_EPG,
                                     KEY_NEXT_EPISODE,
+                                    KEY_ASPECT,
                                     KEY_SLEEP_TIMER,
                                     KEY_DECODER,
                                     KEY_MORE)));
@@ -141,6 +155,7 @@ final class TvPlayerToolbarOrder {
                                     KEY_LINES,
                                     KEY_EPG,
                                     KEY_NEXT_EPISODE,
+                                    KEY_ASPECT,
                                     KEY_SLEEP_TIMER,
                                     KEY_DECODER,
                                     KEY_MORE)));
@@ -375,6 +390,8 @@ final class TvPlayerToolbarOrder {
                 return "倍速";
             case KEY_TRACKS:
                 return "字幕 / 音轨";
+            case KEY_ASPECT:
+                return "画面比例";
             case KEY_EPG:
                 return "节目单";
             case KEY_SUBTITLES:
@@ -413,6 +430,8 @@ final class TvPlayerToolbarOrder {
                 return "倍速";
             case KEY_TRACKS:
                 return "字幕/音轨";
+            case KEY_ASPECT:
+                return "比例";
             case KEY_EPG:
                 return "节目单";
             case KEY_SUBTITLES:
@@ -475,6 +494,8 @@ final class TvPlayerToolbarOrder {
                 return Math.abs(speed - 1f) < 0.01f ? "倍速" : ("倍速 " + formatSpeed(speed));
             case KEY_TRACKS:
                 return "字幕 / 音轨";
+            case KEY_ASPECT:
+                return "画面比例";
             case KEY_EPG:
                 return "节目单";
             case KEY_SUBTITLES:
@@ -497,6 +518,55 @@ final class TvPlayerToolbarOrder {
                 return "更多";
             default:
                 return "";
+        }
+    }
+
+    static String classicPillLabel(String key, boolean live, float speed, boolean playing) {
+        return classicPillLabel(key, live, speed, playing, 0);
+    }
+
+    static String classicPillLabel(
+            String key, boolean live, float speed, boolean playing, int engineMode) {
+        if (key == null) return "";
+        switch (key) {
+            case KEY_PLAY_PAUSE:
+                return playing ? "暂停" : "播放";
+            case KEY_NEXT_EPISODE:
+                return live ? "下台" : "下集";
+            case KEY_EPISODES:
+                return live ? "频道" : "选集";
+            case KEY_LINES:
+                return "线路";
+            case KEY_DANMAKU:
+                return "弹幕";
+            case KEY_SPEED:
+                return Math.abs(speed - 1f) < 0.01f ? "倍速" : formatSpeed(speed);
+            case KEY_TRACKS:
+                return "音轨字幕";
+            case KEY_ASPECT:
+                return "比例";
+            case KEY_EPG:
+                return "节目单";
+            case KEY_SUBTITLES:
+                return "字幕";
+            case KEY_AUDIO_TRACKS:
+                return "音轨";
+            case KEY_DECODER:
+                String eng =
+                        engineMode == 3
+                                ? "MPV"
+                                : (engineMode == 2 ? "IJK" : (engineMode == 1 ? "系统" : "Exo"));
+                return "解码·" + eng;
+            case KEY_SLEEP_TIMER:
+                return "定时";
+            case KEY_SKIP_INTRO:
+                return "片头";
+            case KEY_SKIP_OUTRO:
+                return "片尾";
+            case KEY_MORE:
+                return "更多";
+            default:
+                return shortChipLabel(key);
         }
     }
 

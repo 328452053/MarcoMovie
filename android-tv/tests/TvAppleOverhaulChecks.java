@@ -555,11 +555,14 @@ public final class TvAppleOverhaulChecks {
 
         check(
                 homeSrc.contains("class HeroCoverImageView")
-                        && homeSrc.contains("PorterDuff.Mode.ADD")
+                        && homeSrc.contains("PorterDuff.Mode.DST_IN")
+                        && !homeSrc.contains("PorterDuff.Mode.ADD")
+                        && !homeSrc.contains("clearToPlaceholder")
+                        && homeSrc.contains("class HeroFeatherScrimView")
                         && !homeSrc.contains("ImageLoader.cachedPosterBitmap(a, item.poster")
-                        && posterSrc.contains("HERO_FEATHERED_CACHE.put(featheredKey, feathered)"),
-                "Home Hero uses smooth additive crossfade transitions and prewarms feathered"
-                        + " textures without stretched portrait flashes");
+                        && posterSrc.contains("WIDE_MEM_CACHE.put(cacheKey"),
+                "Home Hero uses smooth non-additive crossfade transitions and DST_IN true alpha"
+                        + " hardware feather stage without black or portrait-crop flashes");
 
         // 11. Side-by-side "未完待续" 2-item recent history shelf & direct resume (Item 2)
         WatchHistory.Entry h1 = new WatchHistory.Entry();

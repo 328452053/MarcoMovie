@@ -57,11 +57,11 @@ final class TvV17PosterCard {
 
             idlePaint.setStyle(Paint.Style.STROKE);
             idlePaint.setStrokeWidth(this.idleStrokePx);
-            idlePaint.setColor(0x1cffffff);
+            idlePaint.setColor(0x12ffffff);
 
             focusPaint.setStyle(Paint.Style.STROKE);
             focusPaint.setStrokeWidth(this.focusStrokePx);
-            focusPaint.setColor(0xfff5f5f7);
+            focusPaint.setColor(TvV17Theme.FOCUS);
         }
 
         void setFocusProgress(float p) {
@@ -93,7 +93,7 @@ final class TvV17PosterCard {
             float maxR = Math.min(idleRect.width(), idleRect.height()) * 0.5f;
             float idleR = Math.max(0f, Math.min(radiusPx - idleStrokePx * 0.5f, maxR));
             if (focusProgress < 0.995f) {
-                idlePaint.setAlpha(Math.round(0x1c * (1f - focusProgress * 0.7f)));
+                idlePaint.setAlpha(Math.round(0x12 * (1f - focusProgress * 0.7f)));
                 canvas.drawRoundRect(idleRect, idleR, idleR, idlePaint);
             }
             if (focusProgress > 0.005f) {
@@ -212,7 +212,9 @@ final class TvV17PosterCard {
 
     static void artwork(MainActivity a, ImageView art) {
         art.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        art.setBackground(TvV17Surface.rounded(0xff252c35, a.dp(12), Color.TRANSPARENT, 0));
+        art.setBackground(
+                TvV17Surface.rounded(
+                        TvV17Theme.CARD_PLACEHOLDER, a.dp(12), Color.TRANSPARENT, 0));
         art.setClipToOutline(true);
     }
 

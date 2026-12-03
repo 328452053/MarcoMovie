@@ -249,6 +249,11 @@ final class NetdiskQrBubble {
         return (SystemClock.uptimeMillis() - s.armedAtMs) <= ARM_TTL_MS;
     }
 
+    static boolean isBubblePopupShowing() {
+        ActiveSession s = active;
+        return s != null && !s.closing && !s.completed && s.popup != null && s.popup.isShowing();
+    }
+
     static boolean hasActiveCapturedWindow() {
         ActiveSession s = active;
         if (s == null || s.closing || s.completed) return false;
@@ -314,6 +319,7 @@ final class NetdiskQrBubble {
         suppressSpiderWindow(a, decor);
 
         syncCapturedWindow(a, decor);
+        AccountPanel.setTvOverlaySuspended(a, false, decor);
         startPolling(session);
         return true;
     }
@@ -507,11 +513,16 @@ final class NetdiskQrBubble {
     /** Called when a plugin triggers {@code RefreshEvent.config()} after login completes. */
     static void onPluginConfigRefreshed() {
         final ActiveSession session = active;
-        if (session == null || session.closing || session.completed) return;
+        if (session == null || session.closing || session.completed || session.capturedAtMs <= 0L) {
+            return;
+        }
         mainHandler()
                 .post(
                         () -> {
-                            if (active == session && !session.closing && !session.completed) {
+                            if (active == session
+                                    && !session.closing
+                                    && !session.completed
+                                    && session.capturedAtMs > 0L) {
                                 completeWithSuccess(session);
                             }
                         });
@@ -675,10 +686,9 @@ final class NetdiskQrBubble {
                         // 1. Check credential fingerprint delta (works for EVERY spider!)
                         String nowFp =
                                 AccountPanel.captureCredentialFingerprint(a, session.driveKey);
-                        if (!nowFp.equals(session.baselineFingerprint)
-                                && !nowFp.isEmpty()
-                                && (session.capturedAtMs > 0L
-                                        || SystemClock.uptimeMillis() - session.armedAtMs > 800L)) {
+                        if (session.capturedAtMs > 0L
+                                && !nowFp.equals(session.baselineFingerprint)
+                                && !nowFp.isEmpty()) {
                             completeWithSuccess(session);
                             return;
                         }
