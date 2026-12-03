@@ -5,6 +5,7 @@ import android.content.*;
 import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.os.*;
+import android.util.Log;
 import android.view.*;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.*;
@@ -58,13 +59,15 @@ public final class SubtitleProbe extends Instrumentation {
     void check(String name, boolean passed) throws Exception {
         result.put(name, passed);
         if (!passed) throw new AssertionError(name);
+        Log.i("SubtitleProbe", "Passed " + name);
     }
 
     void await(String name, Callable<Boolean> predicate) throws Exception {
+        Log.i("SubtitleProbe", "Waiting for " + name);
         long deadline = SystemClock.elapsedRealtime() + 15000;
         while (SystemClock.elapsedRealtime() < deadline) {
             if (predicate.call()) {
-                result.put(name, true);
+                check(name, true);
                 return;
             }
             SystemClock.sleep(80);
@@ -133,12 +136,10 @@ public final class SubtitleProbe extends Instrumentation {
                             return control.performClick();
                         });
         if (!clicked) throw new AssertionError("Missing control or action: " + tag);
-        waitForIdleSync();
     }
 
     void key(int code) {
         sendKeyDownUpSync(code);
-        waitForIdleSync();
     }
 
     void checkSettingsDanmuDialog() throws Exception {
@@ -315,7 +316,7 @@ public final class SubtitleProbe extends Instrumentation {
                             && a.prefs.getInt(Prefs.SUBTITLE_BOTTOM, 0) == 30
                             && a.prefs.getInt(Prefs.SUBTITLE_STYLE, 0) == 1);
             key(KeyEvent.KEYCODE_BACK);
-            await("settings_reopen_dismissed", () -> !textVisible(TITLE));
+            await("settings_reopen_dismissed", () -> !textVisible(TITLE) && ui(a::hasWindowFocus));
             File media = new File(context.getCacheDir(), "api23-timeline.wav");
             try (InputStream input = getContext().getAssets().open("timeline.wav");
                     FileOutputStream output = new FileOutputStream(media)) {
@@ -350,6 +351,7 @@ public final class SubtitleProbe extends Instrumentation {
                                             && a.player != null));
             result.put("passed", true);
         } catch (Throwable error) {
+            Log.e("SubtitleProbe", "Probe failed", error);
             try {
                 result.put("passed", false).put("error", error.toString());
             } catch (Exception ignored) {
