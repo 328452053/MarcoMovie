@@ -2,6 +2,12 @@
 
 补全电视搜索键盘的 A–Z，修复旧搜索设置导致的闪退，以及部分片源报错后详情页自动返回的问题。Android 6 电视的默认硬解播放改用独立视频层，改善 4K 播放兼容性。[电视端发布说明](docs/releases/android-tv-v0.7.1.md)
 
+## 2026-12-03 macOS 0.7.3 修复全屏播放时顶部/底部 HUD 与鼠标指针无法自动隐藏（macOS 0.7.3）
+
+- [macOS 0.7.3](docs/releases/macos-v0.7.3.md)
+- **修复全屏播放 HUD 无法自动隐藏与指针残留**：移除 `MarcoPlayerSurfaceContainerView` 会因全屏布局/隐藏重绘合成虚假唤醒的 `.mouseEnteredAndExited` 跟踪项，新增 `MarcoPlayerHudTracker` 零位移指针抖动过滤与 AppKit 实时坐标自愈校验（`NSWindow.mouseLocationOutsideOfEventStream` + 视口边界测量），收窄顶栏交互悬停热区并关闭隐藏期命中测试，完善全屏切换/窗口焦点/`NSMenu` 嵌套菜单生命周期托管与双屏安全隐藏光标。
+- **修复起播播放态同步缺口**：`MarcoLibmpvEngine` 在 `FILE_LOADED` / `PLAYBACK_RESTART` 主动同步 `pause` 状态、`MarcoMdkEngine` 修正 `load()`/`stop()` 初始 `lastPaused = true`，确保首次起播稳定触发 `controller.isPlaying = true` 并启动 HUD 自动隐藏计时；补充 `macos/test_prepare_macos_runner.py` 回归契约测试。
+
 ## 2026-12-03 HarmonyOS NEXT 0.2.0 沉浸式首页、原生悬浮导航与续播
 
 - 首页以全宽剧照、影片透明片名和「播放／继续观看」为中心。手机和平板采用随窗口与折痕布局的悬浮 Dock，智慧屏采用遥控焦点导航。

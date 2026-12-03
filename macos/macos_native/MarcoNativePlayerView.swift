@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 // MARK: - Native AppKit Interactive Video Surface Container
 
 private final class MarcoPlayerSurfaceContainerView: NSView {
-  var onMouseMoved: (@MainActor () -> Void)?
+  var onMouseMoved: (@MainActor (NSPoint, CGFloat, CGFloat) -> Void)?
   var onScrollVolume: (@MainActor (Double) -> Void)?
   var onDoubleClick: (@MainActor () -> Void)?
   var onSingleClick: (@MainActor () -> Void)?
@@ -54,9 +54,11 @@ private final class MarcoPlayerSurfaceContainerView: NSView {
     if let existing = trackingArea {
       removeTrackingArea(existing)
     }
+    // Deliberately omit `.mouseEnteredAndExited` so layout/HUD-hide tracking-area
+    // rebuilds in fullscreen never synthesize spurious `mouseEntered` wakeups.
     let area = NSTrackingArea(
       rect: bounds,
-      options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+      options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
       owner: self,
       userInfo: nil
     )
@@ -66,12 +68,7 @@ private final class MarcoPlayerSurfaceContainerView: NSView {
 
   override func mouseMoved(with event: NSEvent) {
     super.mouseMoved(with: event)
-    onMouseMoved?()
-  }
-
-  override func mouseEntered(with event: NSEvent) {
-    super.mouseEntered(with: event)
-    onMouseMoved?()
+    onMouseMoved?(NSEvent.mouseLocation, event.deltaX, event.deltaY)
   }
 
   override func mouseDown(with event: NSEvent) {
@@ -101,14 +98,14 @@ private final class MarcoPlayerSurfaceContainerView: NSView {
 }
 
 private final class MarcoPassthroughAVPlayerView: AVPlayerView {
-  var onMouseMoved: (@MainActor () -> Void)?
+  var onMouseMoved: (@MainActor (NSPoint, CGFloat, CGFloat) -> Void)?
   var onScrollVolume: (@MainActor (Double) -> Void)?
   var onDoubleClick: (@MainActor () -> Void)?
   var onSingleClick: (@MainActor () -> Void)?
 
   override func mouseMoved(with event: NSEvent) {
     super.mouseMoved(with: event)
-    onMouseMoved?()
+    onMouseMoved?(NSEvent.mouseLocation, event.deltaX, event.deltaY)
   }
 
   override func mouseDown(with event: NSEvent) {
@@ -142,18 +139,22 @@ private final class MarcoPassthroughAVPlayerView: AVPlayerView {
 @MainActor
 private struct MarcoMpvSurfaceRepresentable: NSViewRepresentable {
   let hostView: MarcoMpvVideoNSView
-  let onMouseMoved: @MainActor () -> Void
+  let hudTracker: MarcoPlayerHudTracker
+  let onMouseMoved: @MainActor (NSPoint, CGFloat, CGFloat) -> Void
+  let onSingleClick: @MainActor () -> Void
   let onScrollVolume: @MainActor (Double) -> Void
   let onDoubleClick: @MainActor () -> Void
 
   func makeNSView(context: Context) -> MarcoPlayerSurfaceContainerView {
     let container = MarcoPlayerSurfaceContainerView(frame: .zero)
+    hudTracker.surfaceView = container
     applyCallbacks(to: container)
     attachHostView(to: container)
     return container
   }
 
   func updateNSView(_ nsView: MarcoPlayerSurfaceContainerView, context: Context) {
+    hudTracker.surfaceView = nsView
     applyCallbacks(to: nsView)
     attachHostView(to: nsView)
   }
@@ -172,7 +173,7 @@ private struct MarcoMpvSurfaceRepresentable: NSViewRepresentable {
     container.onMouseMoved = onMouseMoved
     container.onScrollVolume = onScrollVolume
     container.onDoubleClick = onDoubleClick
-    container.onSingleClick = onMouseMoved
+    container.onSingleClick = onSingleClick
   }
 
   private func attachHostView(to container: MarcoPlayerSurfaceContainerView) {
@@ -194,18 +195,22 @@ private struct MarcoMpvSurfaceRepresentable: NSViewRepresentable {
 @MainActor
 private struct MarcoMdkSurfaceRepresentable: NSViewRepresentable {
   let hostView: MarcoMdkMetalNSView
-  let onMouseMoved: @MainActor () -> Void
+  let hudTracker: MarcoPlayerHudTracker
+  let onMouseMoved: @MainActor (NSPoint, CGFloat, CGFloat) -> Void
+  let onSingleClick: @MainActor () -> Void
   let onScrollVolume: @MainActor (Double) -> Void
   let onDoubleClick: @MainActor () -> Void
 
   func makeNSView(context: Context) -> MarcoPlayerSurfaceContainerView {
     let container = MarcoPlayerSurfaceContainerView(frame: .zero)
+    hudTracker.surfaceView = container
     applyCallbacks(to: container)
     attachHostView(to: container)
     return container
   }
 
   func updateNSView(_ nsView: MarcoPlayerSurfaceContainerView, context: Context) {
+    hudTracker.surfaceView = nsView
     applyCallbacks(to: nsView)
     attachHostView(to: nsView)
   }
@@ -224,7 +229,7 @@ private struct MarcoMdkSurfaceRepresentable: NSViewRepresentable {
     container.onMouseMoved = onMouseMoved
     container.onScrollVolume = onScrollVolume
     container.onDoubleClick = onDoubleClick
-    container.onSingleClick = onMouseMoved
+    container.onSingleClick = onSingleClick
   }
 
   private func attachHostView(to container: MarcoPlayerSurfaceContainerView) {
@@ -247,7 +252,9 @@ private struct MarcoMdkSurfaceRepresentable: NSViewRepresentable {
 private struct MarcoAVPlayerSurfaceRepresentable: NSViewRepresentable {
   let player: AVPlayer?
   let videoGravity: AVLayerVideoGravity
-  let onMouseMoved: @MainActor () -> Void
+  let hudTracker: MarcoPlayerHudTracker
+  let onMouseMoved: @MainActor (NSPoint, CGFloat, CGFloat) -> Void
+  let onSingleClick: @MainActor () -> Void
   let onScrollVolume: @MainActor (Double) -> Void
   let onDoubleClick: @MainActor () -> Void
 
@@ -271,6 +278,7 @@ private struct MarcoAVPlayerSurfaceRepresentable: NSViewRepresentable {
 
   func makeNSView(context: Context) -> MarcoPlayerSurfaceContainerView {
     let container = MarcoPlayerSurfaceContainerView(frame: .zero)
+    hudTracker.surfaceView = container
     let playerView = context.coordinator.playerView
     playerView.frame = container.bounds
     container.addSubview(playerView)
@@ -279,6 +287,7 @@ private struct MarcoAVPlayerSurfaceRepresentable: NSViewRepresentable {
   }
 
   func updateNSView(_ nsView: MarcoPlayerSurfaceContainerView, context: Context) {
+    hudTracker.surfaceView = nsView
     let playerView = context.coordinator.playerView
     if playerView.superview !== nsView {
       playerView.removeFromSuperview()
@@ -307,12 +316,12 @@ private struct MarcoAVPlayerSurfaceRepresentable: NSViewRepresentable {
     container.onMouseMoved = onMouseMoved
     container.onScrollVolume = onScrollVolume
     container.onDoubleClick = onDoubleClick
-    container.onSingleClick = onMouseMoved
+    container.onSingleClick = onSingleClick
 
     playerView.onMouseMoved = onMouseMoved
     playerView.onScrollVolume = onScrollVolume
     playerView.onDoubleClick = onDoubleClick
-    playerView.onSingleClick = onMouseMoved
+    playerView.onSingleClick = onSingleClick
     playerView.videoGravity = videoGravity
     if playerView.player !== player {
       playerView.player = player
@@ -346,6 +355,160 @@ private final class MarcoKeyMonitorHolder: ObservableObject {
   deinit
   {
     uninstall()
+  }
+}
+
+// MARK: - Zero-Redraw Pointer, Menu & Fullscreen HUD Hover Tracker
+
+@MainActor
+private final class MarcoPlayerHudTracker: ObservableObject {
+  weak var surfaceView: NSView?
+  var lastPointerScreenLocation: NSPoint = NSEvent.mouseLocation
+  var topLeadingHudFrame: CGRect = .zero
+  var topTrailingHudFrame: CGRect = .zero
+  var bottomHudFrame: CGRect = .zero
+  var drawerFrame: CGRect = .zero
+  var isHoveringTopHud: Bool = false
+  var isHoveringBottomHud: Bool = false
+  var isHoveringDrawer: Bool = false
+  var menuTrackingDepth: Int = 0
+  var isMenuTracking: Bool { menuTrackingDepth > 0 }
+  var isFullScreenTransitioning: Bool = false
+  var suppressHoverHoldUntilPointerMoves: Bool = true
+  var autoHideGeneration: UInt64 = 0
+
+  func anchorPointerToCurrentLocation() {
+    lastPointerScreenLocation = NSEvent.mouseLocation
+  }
+
+  func resetHoverFlags(suppressUntilPointerMoves: Bool = false) {
+    isHoveringTopHud = false
+    isHoveringBottomHud = false
+    isHoveringDrawer = false
+    if suppressUntilPointerMoves {
+      suppressHoverHoldUntilPointerMoves = true
+    }
+    anchorPointerToCurrentLocation()
+  }
+
+  func clearHudFrames(clearDrawer: Bool = false) {
+    topLeadingHudFrame = .zero
+    topTrailingHudFrame = .zero
+    bottomHudFrame = .zero
+    if clearDrawer {
+      drawerFrame = .zero
+    }
+  }
+
+  func consumeRealPointerMovement(
+    screenLocation: NSPoint,
+    deltaX: CGFloat,
+    deltaY: CGFloat
+  ) -> Bool {
+    if isFullScreenTransitioning {
+      lastPointerScreenLocation = screenLocation
+      return false
+    }
+    let dx = Double(screenLocation.x - lastPointerScreenLocation.x)
+    let dy = Double(screenLocation.y - lastPointerScreenLocation.y)
+    let movedDistance = hypot(dx, dy)
+    let hasDelta = abs(deltaX) >= 1.0 || abs(deltaY) >= 1.0
+    guard movedDistance >= 1.5 || hasDelta else {
+      return false
+    }
+    lastPointerScreenLocation = screenLocation
+    suppressHoverHoldUntilPointerMoves = false
+    return true
+  }
+
+  func pointerLocationInViewport(window: NSWindow?) -> CGPoint? {
+    guard let win = window, win.isVisible else { return nil }
+    let targetView: NSView
+    if let surface = surfaceView,
+       surface.window === win,
+       surface.bounds.width >= 1.0,
+       surface.bounds.height >= 1.0 {
+      targetView = surface
+    } else if let contentView = win.contentView {
+      targetView = contentView
+    } else {
+      return nil
+    }
+    let windowPoint = win.mouseLocationOutsideOfEventStream
+    let local = targetView.convert(windowPoint, from: nil)
+    guard targetView.bounds.contains(local) else {
+      return nil
+    }
+    let y = targetView.isFlipped ? local.y : (targetView.bounds.height - local.y)
+    return CGPoint(x: local.x, y: y)
+  }
+
+  func isPointerHoveringVisibleHud(
+    window: NSWindow?,
+    hudVisible: Bool,
+    drawerOpen: Bool
+  ) -> Bool {
+    if suppressHoverHoldUntilPointerMoves {
+      return false
+    }
+    if !hudVisible {
+      isHoveringTopHud = false
+      isHoveringBottomHud = false
+    }
+    if !drawerOpen {
+      isHoveringDrawer = false
+    }
+    guard hudVisible || drawerOpen else {
+      return false
+    }
+
+    if let win = window, win.isVisible, win.contentView != nil {
+      guard let pt = pointerLocationInViewport(window: win) else {
+        isHoveringTopHud = false
+        isHoveringBottomHud = false
+        isHoveringDrawer = false
+        return false
+      }
+      let expand: CGFloat = -4.0
+      let overDrawer = drawerOpen
+        && !drawerFrame.isEmpty
+        && drawerFrame.insetBy(dx: expand, dy: expand).contains(pt)
+      let overTop = hudVisible && (
+        (!topLeadingHudFrame.isEmpty && topLeadingHudFrame.insetBy(dx: expand, dy: expand).contains(pt))
+        || (!topTrailingHudFrame.isEmpty && topTrailingHudFrame.insetBy(dx: expand, dy: expand).contains(pt))
+      )
+      let overBottom = hudVisible
+        && !bottomHudFrame.isEmpty
+        && bottomHudFrame.insetBy(dx: expand, dy: expand).contains(pt)
+
+      isHoveringDrawer = overDrawer
+      isHoveringTopHud = overTop
+      isHoveringBottomHud = overBottom
+      return overDrawer || overTop || overBottom
+    }
+
+    return (hudVisible && (isHoveringTopHud || isHoveringBottomHud))
+      || (drawerOpen && isHoveringDrawer)
+  }
+}
+
+@MainActor
+private struct MarcoPlayerViewportFrameReporter: ViewModifier {
+  let onFrameChanged: @MainActor (CGRect) -> Void
+
+  func body(content: Content) -> some View {
+    content.background(
+      GeometryReader { geo in
+        let frame = geo.frame(in: .named("marcoPlayerViewport"))
+        Color.clear
+          .onAppear {
+            onFrameChanged(frame)
+          }
+          .onChange(of: frame) { _, newFrame in
+            onFrameChanged(newFrame)
+          }
+      }
+    )
   }
 }
 
@@ -393,6 +556,7 @@ private struct MarcoPlayerScrubBar: View {
   let onScrubChanged: @MainActor (Bool, Double) -> Void
   let onSeekCommit: @MainActor (Double) -> Void
   let onInteraction: @MainActor () -> Void
+  let onHoverActivity: @MainActor () -> Void
 
   @State private var isHoveringTrack = false
   @State private var hoverRatio: Double = 0
@@ -508,7 +672,7 @@ private struct MarcoPlayerScrubBar: View {
           isHoveringTrack = true
           hoverX = location.x
           hoverRatio = min(1.0, max(0.0, Double(location.x / width)))
-          onInteraction()
+          onHoverActivity()
         case .ended:
           isHoveringTrack = false
         }
@@ -1419,6 +1583,7 @@ struct MarcoNativePlayerView: View {
   @StateObject private var danmakuEngine = MarcoDanmakuEngine()
   @StateObject private var keyMonitor = MarcoKeyMonitorHolder()
   @StateObject private var topInsetObserver = MarcoWindowTopInsetObserver()
+  @StateObject private var hudTracker = MarcoPlayerHudTracker()
 
   @State private var episodeIndex: Int
   @State private var liveChannelIndex: Int
@@ -1431,9 +1596,6 @@ struct MarcoNativePlayerView: View {
 
   @State private var viewportSize: CGSize = .zero
   @State private var isFullScreen: Bool = false
-  @State private var isHoveringTopHud: Bool = false
-  @State private var isHoveringBottomHud: Bool = false
-  @State private var isHoveringDrawer: Bool = false
   @State private var isScrubbing: Bool = false
   @State private var drawerSearchText: String = ""
   @State private var episodesDescending: Bool = false
@@ -1574,10 +1736,6 @@ struct MarcoNativePlayerView: View {
     return episodeIndex + 1 < request.episodes.count
   }
 
-  private var isHoveringAnyHud: Bool {
-    isHoveringTopHud || isHoveringBottomHud || isHoveringDrawer
-  }
-
   private var playbackTaskKey: String {
     "\(request.id)|\(liveChannelIndex)|\(episodeIndex)|\(liveStreamIndex)|\(reloadToken)"
   }
@@ -1597,9 +1755,11 @@ struct MarcoNativePlayerView: View {
   // MARK: - Body
 
   var body: some View {
-    withStoreAndWindowModifiers(
-      withPlaybackClockModifiers(
-        withLifecycleAndHudModifiers(playerViewportContent)
+    withWindowAndMenuNotificationModifiers(
+      withStoreAndWindowModifiers(
+        withPlaybackClockModifiers(
+          withLifecycleAndHudModifiers(playerViewportContent)
+        )
       )
     )
   }
@@ -1657,6 +1817,7 @@ struct MarcoNativePlayerView: View {
         .animation(.easeInOut(duration: 0.16), value: controller.statusHint)
       }
       .frame(width: proxy.size.width, height: proxy.size.height)
+      .coordinateSpace(name: "marcoPlayerViewport")
       .onAppear {
         viewportSize = proxy.size
         syncFullScreenFlag()
@@ -1702,6 +1863,7 @@ struct MarcoNativePlayerView: View {
           .padding(.top, topInsetObserver.topBarTopPadding)
           .padding(.horizontal, 26)
           .padding(.trailing, controller.isEpisodesDrawerOpen ? 304 : 0)
+          .allowsHitTesting(controller.hudVisible)
           .transition(.move(edge: .top).combined(with: .opacity))
       }
 
@@ -1718,6 +1880,7 @@ struct MarcoNativePlayerView: View {
           .padding(.horizontal, 20)
           .padding(.bottom, 18)
           .padding(.trailing, controller.isEpisodesDrawerOpen ? 304 : 0)
+          .allowsHitTesting(controller.hudVisible)
           .transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
@@ -1747,16 +1910,16 @@ struct MarcoNativePlayerView: View {
         },
         onClose: {
           controller.isEpisodesDrawerOpen = false
+          hudTracker.isHoveringDrawer = false
+          hudTracker.drawerFrame = .zero
           revealHudAndScheduleAutoHide()
         }
       )
+      .modifier(MarcoPlayerViewportFrameReporter { frame in
+        hudTracker.drawerFrame = frame
+      })
       .onHover { hovering in
-        isHoveringDrawer = hovering
-        if hovering {
-          hudAutoHideTask?.cancel()
-        } else {
-          scheduleHudAutoHide()
-        }
+        handleHudRegionHoverChanged("drawer", hovering: hovering)
       }
     }
     .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -1782,6 +1945,25 @@ struct MarcoNativePlayerView: View {
           hudVisible: visible,
           bottomBarHeight: Self.bottomBarSubtitleLiftHeight
         )
+        if !visible {
+          hudTracker.isHoveringTopHud = false
+          hudTracker.isHoveringBottomHud = false
+          hudTracker.clearHudFrames(clearDrawer: false)
+        }
+      }
+      .onChange(of: controller.isEpisodesDrawerOpen) { _, open in
+        if open {
+          cancelHudAutoHide()
+        } else {
+          hudTracker.isHoveringDrawer = false
+          hudTracker.drawerFrame = .zero
+          scheduleHudAutoHide()
+        }
+      }
+      .onChange(of: controller.hasFirstFrame) { _, ready in
+        if ready && controller.isPlaying && controller.hudVisible && hudAutoHideTask == nil {
+          scheduleHudAutoHide()
+        }
       }
   }
 
@@ -1792,7 +1974,7 @@ struct MarcoNativePlayerView: View {
           scheduleHudAutoHide()
         } else {
           danmakuEngine.notifyClockDiscontinuity()
-          hudAutoHideTask?.cancel()
+          cancelHudAutoHide()
           controller.hudVisible = true
           NSCursor.setHiddenUntilMouseMoves(false)
         }
@@ -1803,7 +1985,7 @@ struct MarcoNativePlayerView: View {
       .onChange(of: isScrubbing) { _, scrubbing in
         danmakuEngine.notifyClockDiscontinuity()
         if scrubbing {
-          hudAutoHideTask?.cancel()
+          cancelHudAutoHide()
         } else {
           scheduleHudAutoHide()
         }
@@ -1831,8 +2013,9 @@ struct MarcoNativePlayerView: View {
       }
       .onChange(of: controller.isDanmuPopoverOpen) { _, open in
         if open {
-          hudAutoHideTask?.cancel()
+          cancelHudAutoHide()
         } else {
+          hudTracker.resetHoverFlags(suppressUntilPointerMoves: true)
           scheduleHudAutoHide()
         }
       }
@@ -1843,14 +2026,35 @@ struct MarcoNativePlayerView: View {
       .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MarcoVideoSkipUpdated"))) { note in
         handleVideoSkipUpdatedNotification(note)
       }
-      .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in
-        syncFullScreenFlag()
-      }
-      .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
-        syncFullScreenFlag()
-        NSCursor.setHiddenUntilMouseMoves(false)
-      }
       .environment(\.colorScheme, .dark)
+  }
+
+  private func withWindowAndMenuNotificationModifiers<Content: View>(_ content: Content) -> some View {
+    content
+      .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { note in
+        handleWindowWillEnterFullScreen(note)
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
+        handleWindowDidEnterFullScreen(note)
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { note in
+        handleWindowWillExitFullScreen(note)
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
+        handleWindowDidExitFullScreen(note)
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+        handleWindowDidBecomeKey(note)
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+        handleWindowDidResignKey(note)
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+        handleMenuDidBeginTracking()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+        handleMenuDidEndTracking()
+      }
   }
 
   // MARK: - Video Surface Layer
@@ -1861,8 +2065,12 @@ struct MarcoNativePlayerView: View {
     case .libmpv:
       MarcoMpvSurfaceRepresentable(
         hostView: controller.mpvHostView,
-        onMouseMoved: {
-          revealHudAndScheduleAutoHide()
+        hudTracker: hudTracker,
+        onMouseMoved: { screenLoc, dx, dy in
+          handleSurfacePointerMoved(screenLocation: screenLoc, deltaX: dx, deltaY: dy)
+        },
+        onSingleClick: {
+          handleSurfaceSingleClick()
         },
         onScrollVolume: { delta in
           handleScrollWheelVolume(delta: delta)
@@ -1874,8 +2082,12 @@ struct MarcoNativePlayerView: View {
     case .mdkMetal:
       MarcoMdkSurfaceRepresentable(
         hostView: controller.mdkHostView,
-        onMouseMoved: {
-          revealHudAndScheduleAutoHide()
+        hudTracker: hudTracker,
+        onMouseMoved: { screenLoc, dx, dy in
+          handleSurfacePointerMoved(screenLocation: screenLoc, deltaX: dx, deltaY: dy)
+        },
+        onSingleClick: {
+          handleSurfaceSingleClick()
         },
         onScrollVolume: { delta in
           handleScrollWheelVolume(delta: delta)
@@ -1888,8 +2100,12 @@ struct MarcoNativePlayerView: View {
       MarcoAVPlayerSurfaceRepresentable(
         player: controller.fallbackAVPlayer,
         videoGravity: controller.avVideoGravity,
-        onMouseMoved: {
-          revealHudAndScheduleAutoHide()
+        hudTracker: hudTracker,
+        onMouseMoved: { screenLoc, dx, dy in
+          handleSurfacePointerMoved(screenLocation: screenLoc, deltaX: dx, deltaY: dy)
+        },
+        onSingleClick: {
+          handleSurfaceSingleClick()
         },
         onScrollVolume: { delta in
           handleScrollWheelVolume(delta: delta)
@@ -2087,6 +2303,12 @@ struct MarcoNativePlayerView: View {
       .buttonStyle(.plain)
       .fixedSize()
       .help("退出播放器 (Esc)")
+      .modifier(MarcoPlayerViewportFrameReporter { frame in
+        hudTracker.topLeadingHudFrame = frame
+      })
+      .onHover { hovering in
+        handleHudRegionHoverChanged("top", hovering: hovering)
+      }
 
       // Tier 1 & Tier 2: Direct Frameless Title + Episode + Line + Spec Badges
       VStack(alignment: .leading, spacing: 6) {
@@ -2249,13 +2471,11 @@ struct MarcoNativePlayerView: View {
         .help(isFullScreen ? "退出全屏 (F)" : "进入全屏 (F)")
       }
       .fixedSize()
-    }
-    .onHover { hovering in
-      isHoveringTopHud = hovering
-      if hovering {
-        hudAutoHideTask?.cancel()
-      } else {
-        scheduleHudAutoHide()
+      .modifier(MarcoPlayerViewportFrameReporter { frame in
+        hudTracker.topTrailingHudFrame = frame
+      })
+      .onHover { hovering in
+        handleHudRegionHoverChanged("top", hovering: hovering)
       }
     }
   }
@@ -2505,7 +2725,19 @@ struct MarcoNativePlayerView: View {
             controller.seek(to: target)
           },
           onInteraction: {
+            hudTracker.suppressHoverHoldUntilPointerMoves = false
+            hudTracker.anchorPointerToCurrentLocation()
             revealHudAndScheduleAutoHide()
+          },
+          onHoverActivity: {
+            guard controller.hudVisible else { return }
+            if hudTracker.consumeRealPointerMovement(
+              screenLocation: NSEvent.mouseLocation,
+              deltaX: 0,
+              deltaY: 0
+            ) {
+              scheduleHudAutoHide()
+            }
           }
         )
       }
@@ -2513,8 +2745,7 @@ struct MarcoNativePlayerView: View {
       HStack(spacing: 10) {
         // Play / Pause
         Button {
-          controller.togglePlayPause()
-          revealHudAndScheduleAutoHide()
+          togglePlayPauseWithHudFeedback()
         } label: {
           Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
             .font(.system(size: 15, weight: .bold))
@@ -2624,13 +2855,11 @@ struct MarcoNativePlayerView: View {
         .stroke(Color.white.opacity(0.16), lineWidth: 0.85)
     )
     .shadow(color: Color.black.opacity(0.45), radius: 20, y: 6)
+    .modifier(MarcoPlayerViewportFrameReporter { frame in
+      hudTracker.bottomHudFrame = frame
+    })
     .onHover { hovering in
-      isHoveringBottomHud = hovering
-      if hovering {
-        hudAutoHideTask?.cancel()
-      } else {
-        scheduleHudAutoHide()
-      }
+      handleHudRegionHoverChanged("bottom", hovering: hovering)
     }
   }
 
@@ -3065,7 +3294,8 @@ struct MarcoNativePlayerView: View {
       danmakuEngine.notifyClockDiscontinuity()
     }
 
-    topInsetObserver.attach(to: activePlayerWindow ?? store.mainWindow)
+    syncFullScreenFlag()
+    hudTracker.resetHoverFlags(suppressUntilPointerMoves: true)
     installKeyboardMonitor()
     revealHudAndScheduleAutoHide()
   }
@@ -3516,8 +3746,12 @@ struct MarcoNativePlayerView: View {
       reportProgress(positionSec: controller.position, durationSec: controller.duration, paused: true)
     }
 
-    hudAutoHideTask?.cancel()
-    hudAutoHideTask = nil
+    cancelHudAutoHide()
+    hudTracker.surfaceView = nil
+    hudTracker.menuTrackingDepth = 0
+    hudTracker.isFullScreenTransitioning = false
+    hudTracker.resetHoverFlags(suppressUntilPointerMoves: false)
+    hudTracker.clearHudFrames(clearDrawer: true)
     danmuLoadTask?.cancel()
     danmuLoadTask = nil
     danmuSettingsSaveTask?.cancel()
@@ -3613,6 +3847,7 @@ struct MarcoNativePlayerView: View {
   // MARK: - Actions, Menus & External Subtitles
 
   private func toggleWindowFullScreen() {
+    hudTracker.resetHoverFlags(suppressUntilPointerMoves: true)
     activePlayerWindow?.toggleFullScreen(nil)
     revealHudAndScheduleAutoHide()
   }
@@ -3713,7 +3948,7 @@ struct MarcoNativePlayerView: View {
   }
 
   private func openExternalSubtitlePanel() {
-    hudAutoHideTask?.cancel()
+    cancelHudAutoHide()
     let panel = NSOpenPanel()
     panel.title = "选择本地外挂字幕文件"
     panel.prompt = "加载字幕"
@@ -3737,6 +3972,7 @@ struct MarcoNativePlayerView: View {
             controller.flashStatusHint("无法读取所选字幕文件", durationSeconds: 2.2)
           }
         }
+        hudTracker.resetHoverFlags(suppressUntilPointerMoves: true)
         scheduleHudAutoHide()
       }
     }
@@ -3768,7 +4004,175 @@ struct MarcoNativePlayerView: View {
     }
   }
 
+  // MARK: - Window Fullscreen, Menu Tracking & Pointer Activity Handlers
+
+  private func matchesPlayerWindow(_ note: Notification) -> Bool {
+    guard let noteWin = note.object as? NSWindow else { return true }
+    guard let playerWin = activePlayerWindow else { return true }
+    return noteWin === playerWin
+  }
+
+  private func handleWindowWillEnterFullScreen(_ note: Notification) {
+    guard matchesPlayerWindow(note) else { return }
+    hudTracker.isFullScreenTransitioning = true
+    hudTracker.menuTrackingDepth = 0
+    cancelHudAutoHide()
+    if isScrubbing {
+      isScrubbing = false
+      controller.setScrubbing(false)
+    }
+    hudTracker.resetHoverFlags(suppressUntilPointerMoves: true)
+  }
+
+  private func handleWindowDidEnterFullScreen(_ note: Notification) {
+    guard matchesPlayerWindow(note) else { return }
+    hudTracker.isFullScreenTransitioning = false
+    hudTracker.menuTrackingDepth = 0
+    syncFullScreenFlag()
+    hudTracker.resetHoverFlags(suppressUntilPointerMoves: true)
+    if controller.hudVisible {
+      scheduleHudAutoHide()
+    } else if controller.isPlaying,
+              !controller.isEpisodesDrawerOpen,
+              !controller.isDanmuPopoverOpen,
+              !hudTracker.isMenuTracking,
+              controller.errorMessage == nil {
+      hideCursorIfFullScreenAndActive()
+    }
+  }
+
+  private func handleWindowWillExitFullScreen(_ note: Notification) {
+    guard matchesPlayerWindow(note) else { return }
+    hudTracker.isFullScreenTransitioning = true
+    hudTracker.menuTrackingDepth = 0
+    cancelHudAutoHide()
+    hudTracker.resetHoverFlags(suppressUntilPointerMoves: false)
+    NSCursor.setHiddenUntilMouseMoves(false)
+  }
+
+  private func handleWindowDidExitFullScreen(_ note: Notification) {
+    guard matchesPlayerWindow(note) else { return }
+    hudTracker.isFullScreenTransitioning = false
+    hudTracker.menuTrackingDepth = 0
+    syncFullScreenFlag()
+    hudTracker.resetHoverFlags(suppressUntilPointerMoves: false)
+    NSCursor.setHiddenUntilMouseMoves(false)
+    if controller.hudVisible {
+      scheduleHudAutoHide()
+    }
+  }
+
+  private func handleWindowDidBecomeKey(_ note: Notification) {
+    guard matchesPlayerWindow(note) else { return }
+    syncFullScreenFlag()
+    hudTracker.anchorPointerToCurrentLocation()
+    if controller.hudVisible && controller.isPlaying && hudAutoHideTask == nil {
+      scheduleHudAutoHide()
+    }
+  }
+
+  private func handleWindowDidResignKey(_ note: Notification) {
+    guard matchesPlayerWindow(note) else { return }
+    hudTracker.menuTrackingDepth = 0
+    NSCursor.setHiddenUntilMouseMoves(false)
+    hudTracker.resetHoverFlags(suppressUntilPointerMoves: false)
+    if controller.hudVisible && controller.isPlaying {
+      scheduleHudAutoHide()
+    }
+  }
+
+  private func handleMenuDidBeginTracking() {
+    hudTracker.menuTrackingDepth += 1
+    cancelHudAutoHide()
+    NSCursor.setHiddenUntilMouseMoves(false)
+  }
+
+  private func handleMenuDidEndTracking() {
+    hudTracker.menuTrackingDepth = max(0, hudTracker.menuTrackingDepth - 1)
+    if !hudTracker.isMenuTracking {
+      hudTracker.resetHoverFlags(suppressUntilPointerMoves: true)
+      if controller.hudVisible {
+        scheduleHudAutoHide()
+      }
+    }
+  }
+
+  private func handleSurfacePointerMoved(
+    screenLocation: NSPoint,
+    deltaX: CGFloat,
+    deltaY: CGFloat
+  ) {
+    guard !didTeardown else { return }
+    guard hudTracker.consumeRealPointerMovement(
+      screenLocation: screenLocation,
+      deltaX: deltaX,
+      deltaY: deltaY
+    ) else {
+      return
+    }
+    revealHudAndScheduleAutoHide()
+  }
+
+  private func handleSurfaceSingleClick() {
+    guard !didTeardown else { return }
+    hudTracker.anchorPointerToCurrentLocation()
+    revealHudAndScheduleAutoHide()
+  }
+
+  private func handleHudRegionHoverChanged(_ region: String, hovering: Bool) {
+    guard !didTeardown else { return }
+    let moved = hudTracker.consumeRealPointerMovement(
+      screenLocation: NSEvent.mouseLocation,
+      deltaX: 0,
+      deltaY: 0
+    )
+    switch region {
+    case "top":
+      hudTracker.isHoveringTopHud = hovering
+    case "bottom":
+      hudTracker.isHoveringBottomHud = hovering
+    case "drawer":
+      hudTracker.isHoveringDrawer = hovering
+    default:
+      break
+    }
+    if hovering {
+      if moved && controller.hudVisible {
+        scheduleHudAutoHide()
+      }
+    } else {
+      scheduleHudAutoHide()
+    }
+  }
+
   // MARK: - HUD Auto-Hide Timer & Cursor Management
+
+  private func cancelHudAutoHide() {
+    hudTracker.autoHideGeneration &+= 1
+    hudAutoHideTask?.cancel()
+    hudAutoHideTask = nil
+  }
+
+  private func hideCursorIfFullScreenAndActive() {
+    let win = activePlayerWindow
+    let fullScreenNow = isFullScreen || (win?.styleMask.contains(.fullScreen) == true)
+    guard fullScreenNow,
+          NSApp.isActive,
+          let activeWin = win,
+          activeWin.isKeyWindow,
+          hudTracker.pointerLocationInViewport(window: activeWin) != nil else {
+      return
+    }
+    NSCursor.setHiddenUntilMouseMoves(true)
+  }
+
+  private func hideHudAndCursorIfFullScreen() {
+    hudTracker.resetHoverFlags(suppressUntilPointerMoves: true)
+    if controller.hudVisible {
+      controller.hudVisible = false
+    }
+    hideCursorIfFullScreenAndActive()
+  }
 
   private func revealHudAndScheduleAutoHide() {
     NSCursor.setHiddenUntilMouseMoves(false)
@@ -3779,34 +4183,72 @@ struct MarcoNativePlayerView: View {
   }
 
   private func scheduleHudAutoHide() {
-    hudAutoHideTask?.cancel()
-    guard controller.isPlaying,
-          !isHoveringAnyHud,
+    cancelHudAutoHide()
+    guard !didTeardown,
+          controller.isPlaying,
           !isScrubbing,
           !controller.isEpisodesDrawerOpen,
           !controller.isDanmuPopoverOpen,
+          !hudTracker.isMenuTracking,
+          !hudTracker.isFullScreenTransitioning,
           controller.errorMessage == nil else {
       return
     }
+    hudTracker.autoHideGeneration &+= 1
+    let generation = hudTracker.autoHideGeneration
     hudAutoHideTask = Task { @MainActor in
       try? await Task.sleep(nanoseconds: 3_200_000_000)
-      guard !Task.isCancelled else { return }
-      guard controller.isPlaying,
-            !isHoveringAnyHud,
-            !isScrubbing,
-            !controller.isEpisodesDrawerOpen,
-            !controller.isDanmuPopoverOpen,
-            controller.errorMessage == nil else {
+      var wasHoveringHud = false
+      while !Task.isCancelled && hudTracker.autoHideGeneration == generation {
+        guard !didTeardown,
+              controller.isPlaying,
+              !isScrubbing,
+              !controller.isEpisodesDrawerOpen,
+              !controller.isDanmuPopoverOpen,
+              !hudTracker.isMenuTracking,
+              !hudTracker.isFullScreenTransitioning,
+              controller.errorMessage == nil else {
+          if hudTracker.autoHideGeneration == generation {
+            hudAutoHideTask = nil
+          }
+          return
+        }
+
+        if hudTracker.isPointerHoveringVisibleHud(
+          window: activePlayerWindow,
+          hudVisible: controller.hudVisible,
+          drawerOpen: controller.isEpisodesDrawerOpen
+        ) {
+          wasHoveringHud = true
+          try? await Task.sleep(nanoseconds: 700_000_000)
+          continue
+        }
+
+        if wasHoveringHud {
+          wasHoveringHud = false
+          try? await Task.sleep(nanoseconds: 1_500_000_000)
+          continue
+        }
+
+        hideHudAndCursorIfFullScreen()
+        if hudTracker.autoHideGeneration == generation {
+          hudAutoHideTask = nil
+        }
         return
-      }
-      controller.hudVisible = false
-      if isFullScreen {
-        NSCursor.setHiddenUntilMouseMoves(true)
       }
     }
   }
 
   // MARK: - Keyboard Shortcuts & Menu Bar Command Dispatch
+
+  private func togglePlayPauseWithHudFeedback() {
+    let resuming = !controller.isPlaying
+    controller.togglePlayPause()
+    if resuming {
+      hudTracker.resetHoverFlags(suppressUntilPointerMoves: true)
+    }
+    revealHudAndScheduleAutoHide()
+  }
 
   private func installKeyboardMonitor() {
     keyMonitor.install { event in
@@ -3835,8 +4277,7 @@ struct MarcoNativePlayerView: View {
 
       switch keyCode {
       case 49: // Space
-        controller.togglePlayPause()
-        revealHudAndScheduleAutoHide()
+        togglePlayPauseWithHudFeedback()
         return true
 
       case 123: // Left Arrow
@@ -3873,8 +4314,7 @@ struct MarcoNativePlayerView: View {
 
       switch chars {
       case " ":
-        controller.togglePlayPause()
-        revealHudAndScheduleAutoHide()
+        togglePlayPauseWithHudFeedback()
         return true
       case "f":
         toggleWindowFullScreen()
@@ -3938,8 +4378,7 @@ struct MarcoNativePlayerView: View {
   private func handlePlayerMenuCommand(_ command: String) {
     switch command {
     case "togglePlay":
-      controller.togglePlayPause()
-      revealHudAndScheduleAutoHide()
+      togglePlayPauseWithHudFeedback()
     case "seekBackward":
       controller.seekRelative(-10.0)
       revealHudAndScheduleAutoHide()
