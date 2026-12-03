@@ -2,6 +2,14 @@ name: Apple TV (tvOS 16.0+) Clean-Checkout Verify & Candidate Build
 
 on:
   workflow_dispatch:
+    inputs:
+      simulator_runner:
+        description: macOS image for Apple TV simulator jobs
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
   push:
     branches:
       - 'feat/appletv-*'
@@ -15,7 +23,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.simulator_runner || 'macos-15-intel' }}
   cancel-in-progress: true
 
 jobs:
@@ -66,7 +74,7 @@ jobs:
       - name: Audit final .app and .ipa bundle contents
         run: |
           python3 - <<'PY'
-          import hashlib, json, plistlib, zipfile
+          import filecmp, hashlib, json, plistlib, zipfile
           from pathlib import Path
 
           meta = json.loads(Path("flutter/edition-versions.json").read_text(encoding="utf-8"))["appletv"]
@@ -101,7 +109,12 @@ jobs:
                   assert f"Payload/MarcoMovieTV.app/js-host/{f}" in names, f"Missing {f} in .ipa"
               assert "Payload/MarcoMovieTV.app/catpaw/drpy-assets.json" in names
 
+          public_ipa = ipa_path.with_name(f"MarcoMovie-{ver}-tvos-appletv-unsigned.ipa")
+          assert filecmp.cmp(ipa_path, public_ipa, shallow=False), "Apple TV IPA files differ"
           digest = hashlib.sha256(ipa_path.read_bytes()).hexdigest()
+          for package in (ipa_path, public_ipa):
+              checksum = package.with_suffix(".ipa.sha256").read_text(encoding="ascii")
+              assert checksum == f"{digest}  {package.name}\n", f"Incorrect SHA-256 sidecar: {package.name}"
           print(f"AUDIT OK: {ipa_path.name} version={ver}({build}) bundleId={ipa_plist['CFBundleIdentifier']} deviceFamily={ipa_plist['UIDeviceFamily']} minOS={ipa_plist['MinimumOSVersion']} jsHostCount={len(app_jshost)} sha256={digest}")
           PY
       - uses: actions/upload-artifact@v4
@@ -113,7 +126,7 @@ jobs:
 
   verify-appletv-simulator:
     name: Apple TV Simulator (tvOS) Runtime Tests, Cold-Start & Screenshots
-    runs-on: macos-15
+    runs-on: ${{ inputs.simulator_runner || 'macos-15-intel' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -134,3 +147,61 @@ jobs:
             tvos/sim-evidence/simulator-report.json
             tvos/sim-evidence/xcodebuild-simulator-test.log
             tvos/sim-evidence/screenshots/*.png
+      - name: Prepare home and detail screenshots for review
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/tv-screens"
+          for stem in 02_discover_configured 03_detail_resume_stage remote-home remote-detail; do
+            original="tvos/sim-evidence/screenshots/$stem.png"
+            if [[ -s "$original" ]]; then
+              sips --resampleHeightWidthMax 1920 --setProperty format jpeg --setProperty formatOptions 90 \
+                "$original" --out "$RUNNER_TEMP/tv-screens/$stem.jpg"
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MarcoMovie-AppleTV-Review-Screenshots
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/tv-screens/*.jpg
+
+  discover-showcase:
+    name: Full-HD Apple TV Discover screenshots and remote recording
+    runs-on: ${{ inputs.simulator_runner || 'macos-15-intel' }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare tvOS project and video encoder
+        run: |
+          python3 tvos/prepare_tvos.py
+          command -v ffmpeg >/dev/null || brew install ffmpeg
+      - name: Record verified Siri Remote navigation
+        run: python3 tvos/record_discover_showcase.py --output-dir "$RUNNER_TEMP/discover-showcase"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MarcoMovie-AppleTV-Discover-1080p
+          path: |
+            ${{ runner.temp }}/discover-showcase/*.png
+            ${{ runner.temp }}/discover-showcase/film-credits.md
+            ${{ runner.temp }}/discover-showcase/capture.json
+            ${{ runner.temp }}/discover-showcase/xcodebuild.log
+            ${{ runner.temp }}/discover-showcase/simctl.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MarcoMovie-AppleTV-Discover-Recording-Diagnostics
+          if-no-files-found: ignore
+          retention-days: 7
+          path: ${{ runner.temp }}/discover-showcase/diagnostics/
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: MarcoMovie-AppleTV-Discover-Recording
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/discover-showcase/discover-remote.mp4
+            ${{ runner.temp }}/discover-showcase/film-credits.md

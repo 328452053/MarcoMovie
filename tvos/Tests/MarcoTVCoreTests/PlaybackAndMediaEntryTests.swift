@@ -466,6 +466,51 @@ final class PlaybackAndMediaEntryTests: XCTestCase {
         XCTAssertNil(coordinator.errorMessage)
     }
 
+    @MainActor
+    func testEpisodeFiveKeepsRewoundPositionAcrossPickerLineSwitchAndRepeatedRetry() async throws {
+        let (site, _) = makeTestVodSiteAndVideo()
+        let main = (1...6).map { CmsEpisode(name: "第\($0)集", url: "https://cdn.example/main/\($0).mp4") }
+        let backup = (1...6).reversed().map { CmsEpisode(name: "EP\($0)", url: "https://cdn.example/backup/\($0).mp4") }
+        let video = CmsVideo(id: "series", title: "测试剧", lines: [
+            CmsLine(name: "主线", episodes: main), CmsLine(name: "备用", episodes: backup),
+        ])
+        let engine = MockPlaybackEngineAdapter()
+        let coordinator = PlaybackSessionCoordinator(
+            initialTarget: PlaybackTargetDescriptor(site: site, video: video, lineIndex: 0, episodeIndex: 4, initialSeekMs: 540_000),
+            engine: engine,
+            resolver: { target in
+                let episode = try XCTUnwrap(target.currentEpisode)
+                let url = try XCTUnwrap(URL(string: episode.url))
+                return ResolvedPlayback(originalUrl: episode.url, playableUrl: url, isProxied: false, kernelLabel: "test")
+            },
+            progressRecorder: { _, _, _ in }
+        )
+        coordinator.startInitialLoad()
+        coordinator.startInitialLoad()
+        try await waitUntil { engine.loadCalls.count == 1 }
+        XCTAssertEqual(engine.loadCalls[0].token, 1)
+        engine.emitTick(token: 1, posMs: 300_125, durMs: 1_800_000)
+
+        // In the picker the backup line is reversed. EP5 is its second cell.
+        coordinator.switchToEpisode(lineIndex: 1, episodeIndex: 1, seekMs: 0)
+        coordinator.switchToEpisode(lineIndex: 1, episodeIndex: 1, seekMs: 0)
+        try await waitUntil { engine.loadCalls.count == 2 }
+        XCTAssertEqual(engine.loadCalls[1].token, 2)
+        XCTAssertEqual(engine.loadCalls[1].url.lastPathComponent, "5.mp4")
+        XCTAssertEqual(engine.loadCalls[1].initialSeekMs, 300_125)
+
+        engine.emitTick(token: 2, posMs: 300_900, durMs: 1_800_000)
+        engine.emitFailed(token: 2, message: "临时中断")
+        coordinator.retryCurrent()
+        coordinator.retryCurrent()
+        try await waitUntil { engine.loadCalls.count == 3 }
+        XCTAssertEqual(engine.loadCalls[2].token, 3)
+        XCTAssertEqual(engine.loadCalls[2].initialSeekMs, 300_900)
+        XCTAssertEqual(coordinator.target.lineIndex, 1)
+        XCTAssertEqual(coordinator.target.currentEpisode?.name, "EP5")
+        coordinator.teardownAndPersist()
+    }
+
     // MARK: - Item 4: Live TV Same-Channel Line Switch (Line 1 Fails -> Line 2 Succeeds)
 
     @MainActor
@@ -805,5 +850,116 @@ private extension MockPlaybackEngineAdapter {
         emitFailed(token: tokenA, message: "late A error")
         XCTAssertEqual(coordinator.activeLoaded?.episodeIndex, 2)
         XCTAssertNil(coordinator.errorMessage)
+    }
+}
+
+extension PlaybackAndMediaEntryTests {
+    func testGlobalSearchVisitsLastEligibleSiteAndHonorsExplicitLimit() async {
+        let catalog = #"{"list":[{"vod_id":"show","vod_name":"Fixture"}]}"#
+        var sites = (1...37).map { CmsSite(key: "s\($0)", name: "Source \($0)", type: 1, api: "m3u_vod://fixture", ext: catalog) }
+        sites[0].searchable = false
+        sites[1].name = "免费分享"
+        let client = CmsClient()
+        let all = await client.searchAllSites(sites: sites, keyword: "Fixture")
+        XCTAssertEqual(Set(all.map(\.site.key)), Set((3...37).map { "s\($0)" }))
+        let limited = await client.searchAllSites(sites: sites, keyword: "Fixture", maxSites: 2)
+        XCTAssertEqual(Set(limited.map(\.site.key)), Set(["s3", "s4"]))
+        let none = await client.searchAllSites(sites: sites, keyword: "Fixture", maxSites: -1)
+        XCTAssertTrue(none.isEmpty)
+    }
+
+    func testT4SearchCategoryFifthEpisodeAndPlayerHeaders() async throws {
+        let site = CmsSite(key: "t4", name: "T4", type: 4, api: "https://fixture.invalid/t4?key=a",
+                           ext: "https://options.invalid/ext", headers: ["Authorization": "fixture-only"])
+        let opaque = "https://page.invalid/?v=five+other&a=1"
+        StubCmsURLProtocol.install { request in
+            let url = try XCTUnwrap(request.url)
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            if url.host == "options.invalid" {
+                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                return (response, Data("options+1".utf8))
+            }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "fixture-only")
+            let query = Dictionary(uniqueKeysWithValues: (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+                .map { ($0.name, $0.value ?? "") })
+            XCTAssertEqual(query["extend"], "options+1")
+            XCTAssertEqual(query["key"], "a")
+            let raw: String
+            if query["filter"] == "true" {
+                raw = #"{"class":[{"type_id":"series","type_name":"Series"}]}"#
+            } else if query["ac"] == "detail" && query["t"] == "series" {
+                XCTAssertEqual(query["ext"], "e30=")
+                raw = #"{"list":[{"vod_id":"show","vod_name":"Fixture"}]}"#
+            } else if query["wd"] == "Fixture" && query["quick"] == "false" {
+                raw = #"{"list":[{"vod_id":"show","vod_name":"Fixture"}]}"#
+            } else if query["ac"] == "detail" && query["ids"] == "show" {
+                raw = #"{"list":[{"vod_id":"show","vod_name":"Fixture","vod_play_from":"modum3u8","vod_play_url":"1$id1#2$id2#3$id3#4$id4#5$https://page.invalid/?v=five+other&a=1"}]}"#
+            } else if query["flag"] == "modum3u8" && query["play"] == opaque {
+                raw = #"{"parse":0,"url":"https://video.invalid/5.m3u8","header":{"Referer":"https://fixture.invalid/"}}"#
+            } else {
+                throw URLError(.badServerResponse)
+            }
+            return (response, Data(raw.utf8))
+        }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [StubCmsURLProtocol.self]
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+        let client = CmsClient(session: session)
+        let home = try await client.fetchHome(site: site)
+        XCTAssertEqual(home.listing.videos.first?.id, "show")
+        let found = try await client.searchSite(site: site, keyword: "Fixture")
+        let detail = try await client.fetchDetail(site: site, video: XCTUnwrap(found.first))
+        let line = try XCTUnwrap(detail.lines.first)
+        XCTAssertEqual(line.episodes.count, 5)
+        let episode = try XCTUnwrap(line.episodes.last)
+        XCTAssertEqual(episode.url, opaque)
+        let playback = try await client.resolvePlayback(site: site, lineName: line.name, episode: episode)
+        XCTAssertEqual(playback.playableUrl.absoluteString, "https://video.invalid/5.m3u8")
+        XCTAssertEqual(playback.headers, ["Referer": "https://fixture.invalid/"])
+    }
+
+    func testJavaScriptPlayerReceivesURLShapedEpisodeID() async throws {
+        let script = """
+        module.exports = {
+          playerContent(flag, id) {
+            if (flag !== "modum3u8" || id !== "https://episode.invalid/watch/42") throw Error("source ID changed");
+            return {url: "https://video.invalid/42.m3u8", header: {Referer: "https://episode.invalid/"}};
+          }
+        };
+        """
+        let site = try XCTUnwrap(CmsParser.parseConfig(script).sites.first)
+        let playback = try await CmsClient().resolvePlayback(site: site, lineName: "modum3u8",
+            episode: CmsEpisode(name: "5", url: "https://episode.invalid/watch/42"))
+        XCTAssertEqual(playback.playableUrl.absoluteString, "https://video.invalid/42.m3u8")
+        XCTAssertEqual(playback.headers["Referer"], "https://episode.invalid/")
+    }
+
+    func testLocalPythonSpiderAndLivePlaylistUseSharedHost() async throws {
+        let script = """
+        from base.spider import Spider as Base
+        class Spider(Base):
+            def searchContent(self, word, quick): return {'list':[{'vod_id':'42','vod_name':word}]}
+            def detailContent(self, ids): return {'list':[{'vod_id':ids[0],'vod_name':'Fixture','vod_play_from':'modum3u8','vod_play_url':'5$42'}]}
+            def playerContent(self, flag, id, vip): return {'url':'https://video.invalid/'+flag+'/'+id+'.mp4','parse':0}
+            def liveContent(self, url): return '#EXTM3U\\n#EXTINF:-1,Channel\\nhttps://video.invalid/live.m3u8'
+        """
+        let config = try CmsParser.parseConfig(script)
+        let site = try XCTUnwrap(config.sites.first)
+        XCTAssertTrue(site.isPythonSource)
+        let client = CmsClient()
+        let results = try await client.searchSite(site: site, keyword: "Fixture")
+        let detail = try await client.fetchDetail(site: site, video: XCTUnwrap(results.first))
+        let line = try XCTUnwrap(detail.lines.first)
+        let episode = try XCTUnwrap(line.episodes.first)
+        let stream = try await client.resolvePlayback(site: site, lineName: line.name, episode: episode)
+        XCTAssertEqual(stream.playableUrl.absoluteString, "https://video.invalid/modum3u8/42.mp4")
+        let live = try await client.fetchLiveGroups(for: LiveSource(name: "Channels", url: "show", plugin: site))
+        XCTAssertEqual(live.first?.channels.first?.streams.first?.url, "https://video.invalid/live.m3u8")
+        for path in ["plugin.dex", "libfixture.so"] {
+            let native = CmsSite(key: path, name: "Native", type: 3, api: "https://fixture.invalid/" + path)
+            XCTAssertFalse(native.hasQuickJsAdapter)
+            XCTAssertFalse(native.supported)
+        }
     }
 }

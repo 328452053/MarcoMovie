@@ -10,6 +10,7 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
     public let originUrl: URL
     public let baseHeaders: [String: String]
     public let cookieDomains: [String]
+    public let allowHTTPOriginCredentials: Bool
     public let allowInsecureLoopbackCredentials: Bool
     public let defaultUserAgent: String
 
@@ -38,6 +39,7 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
         baseHeaders: [String: String] = [:],
         cookieDomains: [String] = [],
         allowInsecureLoopbackCredentials: Bool = false,
+        allowHTTPOriginCredentials: Bool = false,
         defaultUserAgent: String = NetdiskService.desktopChromeUA
     ) {
         self.originUrl = originUrl
@@ -45,6 +47,7 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
         self.cookieDomains = cookieDomains
             .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n")).lowercased() }
             .filter { $0.contains(".") && !$0.isEmpty }
+        self.allowHTTPOriginCredentials = allowHTTPOriginCredentials
         self.allowInsecureLoopbackCredentials = allowInsecureLoopbackCredentials
         self.defaultUserAgent = defaultUserAgent
     }
@@ -62,7 +65,7 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
 
         let isLoopback = (targetHost == "127.0.0.1" || targetHost == "localhost" || targetHost == "::1")
         if targetScheme != "https" {
-            guard allowInsecureLoopbackCredentials && targetScheme == "http" && isLoopback else {
+            guard targetScheme == "http", allowHTTPOriginCredentials || (allowInsecureLoopbackCredentials && isLoopback) else {
                 return false
             }
         }

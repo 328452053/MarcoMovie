@@ -18,10 +18,12 @@ public struct DetailRouteContext: Identifiable, Hashable {
     public var id: String { "\(site.key)\n\(video.id)" }
     public let site: CmsSite
     public let video: CmsVideo
+    public let autoPlay: Bool
 
-    public init(site: CmsSite, video: CmsVideo) {
+    public init(site: CmsSite, video: CmsVideo, autoPlay: Bool = false) {
         self.site = site
         self.video = video
+        self.autoPlay = autoPlay
     }
 }
 
@@ -59,6 +61,8 @@ public struct ActivePlaybackSession: Identifiable, Hashable {
 
 @MainActor
 public final class AppViewModel: ObservableObject {
+    let artworkCache = MovieArtworkCache()
+    @Published private(set) var artworkCredential = ""
     public let storage: TvStorageManager
     public let cmsClient: CmsClient
     public let proxyServer: LocalHeaderProxyServer
@@ -89,7 +93,43 @@ public final class AppViewModel: ObservableObject {
 
     // Detail navigation & playback
     @Published public var selectedDetailContext: DetailRouteContext?
-    @Published public var activePlayback: ActivePlaybackSession?
+    @Published public private(set) var detailDismissalCount = 0
+    public private(set) var lastVodLocation: TargetEpisodeLocation?
+    private weak var playbackCoordinator: PlaybackSessionCoordinator?
+    @Published public var activePlayback: ActivePlaybackSession? {
+        didSet {
+            guard oldValue?.id != activePlayback?.id else { return }
+            if let coordinator = playbackCoordinator {
+                let target = coordinator.target
+                if !target.isLiveStream {
+                    lastVodLocation = TargetEpisodeLocation(lineIndex: target.lineIndex, episodeIndex: target.episodeIndex)
+                }
+                coordinator.teardownAndPersist()
+                playbackCoordinator = nil
+            }
+            if activePlayback != nil { lastVodLocation = nil }
+        }
+    }
+
+    func didDismissDetail() {
+        detailDismissalCount &+= 1
+    }
+
+    func attachPlaybackCoordinator(_ coordinator: PlaybackSessionCoordinator, sessionID: UUID) {
+        if activePlayback?.id == sessionID { playbackCoordinator = coordinator }
+    }
+
+    // Detail presents its own VOD player. Live TV presents from the shell.
+    func playbackPresentation(live: Bool) -> Binding<ActivePlaybackSession?> {
+        Binding(
+            get: { self.activePlayback?.isLiveStream == live ? self.activePlayback : nil },
+            set: { value in
+                if value == nil && self.activePlayback?.isLiveStream == live {
+                    self.activePlayback = nil
+                }
+            }
+        )
+    }
 
     // Live TV state
     @Published public var selectedLiveSourceIndex: Int = 0
@@ -130,13 +170,14 @@ public final class AppViewModel: ObservableObject {
 
     public init(
         storage: TvStorageManager = TvStorageManager(),
-        cmsClient: CmsClient = CmsClient(),
+        cmsClient: CmsClient? = nil,
         proxyServer: LocalHeaderProxyServer = LocalHeaderProxyServer(),
         rangeProxyServer: NetdiskRangeProxyServer = NetdiskRangeProxyServer(),
         netdiskService: NetdiskService = NetdiskService()
     ) {
         self.storage = storage
-        self.cmsClient = cmsClient
+        self.cmsClient = cmsClient ?? CmsClient(spiderGateway: SpiderGatewayClient(keychain: storage.keychain),
+                                               mediaLibrary: MediaLibraryClient(keychain: storage.keychain))
         self.proxyServer = proxyServer
         self.rangeProxyServer = rangeProxyServer
         self.netdiskService = netdiskService
@@ -152,7 +193,17 @@ public final class AppViewModel: ObservableObject {
         !config.publicAvailableSites.isEmpty || !config.publicSupportedLives.isEmpty || !config.publicDepots.isEmpty
     }
 
+    func saveArtworkCredential(_ value: String) {
+        do {
+            try storage.saveArtworkCredential(value)
+            artworkCredential = storage.artworkCredential()
+        } catch {
+            statusBannerMessage = "影片美术凭据保存失败"
+        }
+    }
+
     public func reloadLocalState() {
+        artworkCredential = storage.artworkCredential()
         let previousActiveKey = activeSite?.key
         let previousPublicSiteKeys = Set(config.publicAvailableSites.map(\.key))
         let previousPublicLiveIds = Set(config.publicSupportedLives.map(PublicCatalogScopeGuard.liveSourceIdentity))
@@ -317,6 +368,13 @@ public final class AppViewModel: ObservableObject {
         guard site.supported else {
             statusBannerMessage = site.unsupportedReason
             return
+        }
+        if activeSite?.key != site.key {
+            discoverRequestToken &+= 1
+            discoverVideos = []
+            categories = []
+            discoverError = nil
+            isLoadingMore = false
         }
         activeSite = site
         storage.updatePreferences { $0.selectedSiteKey = site.key }
@@ -615,6 +673,7 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func startLivePlayback(channel: LiveChannel) {
+        guard activePlayback == nil, selectedDetailContext == nil else { return }
         let allChannels = liveGroups.flatMap(\.channels)
         let flatIdx = allChannels.firstIndex(of: channel) ?? 0
         let activeLiveSource = config.publicSupportedLives.indices.contains(selectedLiveSourceIndex)
@@ -649,11 +708,12 @@ public final class AppViewModel: ObservableObject {
 
     // MARK: - Source-Bound Detail Opening (Continue Watching / History / Favorites)
 
-    public func openDetail(site: CmsSite, video: CmsVideo) {
+    public func openDetail(site: CmsSite, video: CmsVideo, autoPlay: Bool = false) {
+        guard selectedDetailContext == nil, activePlayback == nil else { return }
         if preferences.ambientPosterSync && !site.isEffectivelyPrivate && !video.poster.isEmpty {
             backdropPosterUrl = video.poster
         }
-        selectedDetailContext = DetailRouteContext(site: site, video: video)
+        selectedDetailContext = DetailRouteContext(site: site, video: video, autoPlay: autoPlay)
     }
 
     public func openWatchHistoryItem(_ item: WatchHistoryItem) {
@@ -684,6 +744,11 @@ public final class AppViewModel: ObservableObject {
         case .unavailable(_, let reason):
             statusBannerMessage = reason
         }
+    }
+
+    func artworkSite(for siteKey: String) -> CmsSite? {
+        guard case .available(let site) = MediaEntryResolver.lookupOriginSite(siteKey: siteKey, in: config) else { return nil }
+        return site
     }
 
     public func originSourceDisplayName(for siteKey: String) -> String {
@@ -741,6 +806,10 @@ public final class AppViewModel: ObservableObject {
     // MARK: - History, Favorites & Playback Persistence
 
     public func startVodPlayback(site: CmsSite, video: CmsVideo, lineIndex: Int, episodeIndex: Int, resumeMs: Int = 0) {
+        guard activePlayback == nil,
+              video.lines.indices.contains(lineIndex),
+              video.lines[lineIndex].episodes.indices.contains(episodeIndex)
+        else { return }
         let skipIntroMs = preferences.skipIntroSec * 1000
         let effectiveSeek = resumeMs > 0 ? resumeMs : skipIntroMs
         activePlayback = ActivePlaybackSession(
