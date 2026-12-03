@@ -37,6 +37,113 @@ public final class NetdiskAccountIsolationChecks {
         return a.getSharedPreferences("js-source-" + hash, 0);
     }
 
+    private static void checkQrToPlayback(MainActivity a, Cms.Site source) throws Exception {
+        // All files live under the temporary fixture root. The verified Pan QR and playback
+        // adapters use different representations of the same account.
+        Path folder =
+                Files.createDirectories(
+                        android.os.Environment.getExternalStorageDirectory()
+                                .toPath()
+                                .resolve("DuoDuo"));
+        java.util.Set<String> baseline =
+                new java.util.HashSet<>(
+                        NetdiskCookieSync.qrLoginRecords(a, "baidu", true).keySet());
+        Files.write(
+                folder.resolve(".quark"),
+                "{\"user\":{\"cookie\":\"__pus=fixture-only\"}}".getBytes(StandardCharsets.UTF_8));
+        Files.write(
+                folder.resolve(".baidu"),
+                "{\"user\":{\"cookies\":{\"BDUSS\":\"fixture-only\"}}}"
+                        .getBytes(StandardCharsets.UTF_8));
+        require(
+                NetdiskCookieSync.newQrLogin(
+                                baseline, NetdiskCookieSync.qrLoginRecords(a, "baidu", true))
+                        .isEmpty(),
+                "unrelated drive and incomplete login cannot confirm this QR");
+        String entry =
+                "{\"user\":{\"cookies\":{\"BDUSS\":\"fixture-only\",\"STOKEN\":\"fixture-session\"}}}";
+        Files.write(folder.resolve(".baidu"), entry.getBytes(StandardCharsets.UTF_8));
+        require(
+                NetdiskCookieSync.newQrLogin(
+                                baseline, NetdiskCookieSync.qrLoginRecords(a, "baidu", false))
+                        .isEmpty(),
+                "unverified plugin cannot read the external Pan account");
+        java.util.Map<String, String> after = NetdiskCookieSync.qrLoginRecords(a, "baidu", true);
+        String login = NetdiskCookieSync.newQrLogin(baseline, after);
+        require(
+                login.contains("BDUSS=fixture-only") && login.contains("STOKEN=fixture-session"),
+                "specific Pan login is translated to a playback cookie header");
+        Files.setLastModifiedTime(
+                folder.resolve(".baidu"), FileTime.fromMillis(System.currentTimeMillis() + 10000));
+        require(
+                NetdiskCookieSync.newQrLogin(
+                                after.keySet(), NetdiskCookieSync.qrLoginRecords(a, "baidu", true))
+                        .isEmpty(),
+                "a general refresh without a changed account cannot signal success");
+        require(NetdiskCookieSync.saveDirectDriveCredential(a, "baidu", login), "QR login stored");
+        require(
+                !NetdiskCookieSync.approvedCredentials(a, a.config, source).containsKey("baidu"),
+                "QR does not grant a source");
+        NetdiskCookieSync.confirmSyncAllSources(a);
+        AppDialog.positive.onClick(null, -1);
+        java.util.Map<String, String> granted =
+                NetdiskCookieSync.approvedCredentials(a, a.config, source);
+        require(
+                login.equals(granted.get("baidu")),
+                "only a confirmed sync grants the playback source this login");
+        String ptr =
+                ((org.json.JSONObject) NetdiskCookieSync.panFileExt(a, "", granted))
+                        .getString("baidu");
+        require(
+                ptr.endsWith("/file/TV/baidu.txt")
+                        && login.equals(
+                                new String(
+                                        Files.readAllBytes(
+                                                a.getFilesDir().toPath().resolve("TV/baidu.txt")),
+                                        StandardCharsets.UTF_8)),
+                "playback reads the saved account");
+
+        // An upgrade can start cold after the previous version already scanned a provider.
+        a.center = source;
+        a.loggedDrives.add("quark");
+        NetdiskCookieSync.purgeDriveCredentialsEverywhere(a, "quark", null);
+        Files.write(
+                folder.resolve(".quark"),
+                "{\"user\":{\"cookie\":\"__pus=fixture-existing\"}}"
+                        .getBytes(StandardCharsets.UTF_8));
+        NetdiskCookieSync.confirmSyncAllSources(a);
+        AppDialog.positive.onClick(null, -1);
+        require(
+                !NetdiskCookieSync.approvedCredentials(a, a.config, source).containsKey("quark"),
+                "a non-matching config-center jar cannot restore an old Pan account");
+        a.configEngine.verified = true;
+        NetdiskCookieSync.confirmSyncAllSources(a);
+        AppDialog.positive.onClick(null, -1);
+        require(
+                "__pus=fixture-existing"
+                        .equals(
+                                NetdiskCookieSync.approvedCredentials(a, a.config, source)
+                                        .get("quark")),
+                "confirmed sync restores previously scanned scoped provider from the verified center");
+        a.center = null;
+        a.loggedDrives.clear();
+        Path profile = a.getFilesDir().toPath().resolve("TV/.uc_user.pg");
+        Files.write(
+                profile,
+                "{\"cookie\":\"__pus=fixture-uc\",\"avatar\":\"https://fixture.invalid/avatar\"}"
+                        .getBytes(StandardCharsets.UTF_8));
+        require(
+                "__pus=fixture-uc"
+                                .equals(
+                                        NetdiskCookieSync.harvestDirectorySet(
+                                                        java.util.Collections.singletonList(
+                                                                profile.getParent().toFile()),
+                                                        null)
+                                                .get("uc"))
+                        && Files.isRegularFile(profile),
+                "valid provider profile with an avatar URL is retained");
+    }
+
     private static void checkProviderMatrix(MainActivity a, Cms.Site site) throws Exception {
         String[] drives = {"quark", "uc", "ali", "baidu", "115", "pikpak", "thunder", "189", "139", "123"};
         java.util.Map<String, String> values = new java.util.LinkedHashMap<>();
@@ -197,6 +304,7 @@ public final class NetdiskAccountIsolationChecks {
         NetdiskCookieSync.saveDirectDriveCredential(a, DRIVE, accountB);
         require(NetdiskCookieSync.approvedCredentials(a, a.config, two).isEmpty(),
                 "a new vault login requires explicit confirmation before sharing");
+        checkQrToPlayback(a, two);
         checkProviderMatrix(a, two);
         System.out.println("PASS: two source accounts are separate until confirmed sharing");
     }

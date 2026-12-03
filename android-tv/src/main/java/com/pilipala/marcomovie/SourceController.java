@@ -22,6 +22,11 @@ import java.util.concurrent.Future;
 final class SourceController {
     static final int MAX_CACHED_ENGINES_TV = 14;
     static final int MAX_CACHED_ENGINES_MOBILE = 24;
+    // A live player or account dialog may finish using its existing engine. Reload it on the
+    // first lookup after that use ends; a source with the same key in a later config is distinct.
+    private static final java.util.Map<SourceEngine, Boolean> pendingAccountReload =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
     private static final java.util.concurrent.ExecutorService CLOSE_EXECUTOR =
             java.util.concurrent.Executors.newSingleThreadExecutor(
                     r -> {
@@ -120,29 +125,15 @@ final class SourceController {
         synchronized (a) {
             a.engineEpoch++;
             if (a.engines.isEmpty()) return 0;
-            boolean playing = a.player != null || (a.current != null && a.current.player);
-            String activeSiteKey =
-                    a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
-            String configCenterKey =
-                    a.prefs != null ? a.prefs.getString(Prefs.ACCOUNT_CONFIG_CENTER_KEY, "") : "";
-            boolean accountOpen = a.accountDialog != null && a.accountDialog.isShowing();
             java.util.Iterator<java.util.Map.Entry<String, SourceEngine>> it =
                     a.engines.entrySet().iterator();
             while (it.hasNext()) {
                 java.util.Map.Entry<String, SourceEngine> entry = it.next();
                 String key = entry.getKey();
-                if (playing && key.equals(activeSiteKey)) continue;
-                if (accountOpen && key.equals(configCenterKey)) continue;
-                Cms.Site matched = null;
-                if (a.config != null && a.config.sites != null) {
-                    for (Cms.Site s : a.config.sites) {
-                        if (s != null && key.equals(s.key)) {
-                            matched = s;
-                            break;
-                        }
-                    }
+                if (accountEngineInUse(a, key)) {
+                    pendingAccountReload.put(entry.getValue(), Boolean.TRUE);
+                    continue;
                 }
-                if (accountOpen && isDedicatedConfigSite(matched)) continue;
                 evicted.add(entry.getValue());
                 it.remove();
             }
@@ -153,28 +144,51 @@ final class SourceController {
         return evicted.size();
     }
 
+    private static boolean accountEngineInUse(MainActivity a, String key) {
+        if (a.player != null || (a.current != null && a.current.player)) {
+            String playingKey =
+                    a.playbackControls != null && a.playbackControls.site != null
+                            ? a.playbackControls.site.key
+                            : a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
+            if (key.equals(playingKey)) return true;
+        }
+        if (a.accountDialog == null || !a.accountDialog.isShowing()) return false;
+        if (a.prefs != null && key.equals(a.prefs.getString(Prefs.ACCOUNT_CONFIG_CENTER_KEY, "")))
+            return true;
+        if (a.config != null && a.config.sites != null) {
+            for (Cms.Site site : a.config.sites) {
+                if (site != null && key.equals(site.key)) return isDedicatedConfigSite(site);
+            }
+        }
+        return false;
+    }
+
     static SourceEngine engine(MainActivity a, Cms.Site s, TvSearchContext context)
             throws Exception {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         final Cms.Config snapshot;
         final int epoch;
-        SourceEngine wedgedToClose = null;
+        SourceEngine retired = null;
         synchronized (a) {
             if (context != null && !context.matches(a.config, a.privateMode, a.engineEpoch))
                 throw new IOException("搜索上下文已失效");
             SourceEngine existing = a.engines.get(s.key);
-            if (existing instanceof QueuedSourceEngine
-                    && ((QueuedSourceEngine) existing).isWedged()) {
+            if (existing != null
+                    && ((existing instanceof QueuedSourceEngine
+                                    && ((QueuedSourceEngine) existing).isWedged())
+                            || (pendingAccountReload.containsKey(existing)
+                                    && !accountEngineInUse(a, s.key)))) {
+                pendingAccountReload.remove(existing);
                 a.engines.remove(s.key);
-                wedgedToClose = existing;
+                retired = existing;
                 existing = null;
             }
             if (existing != null) return existing;
             snapshot = a.config;
             epoch = a.engineEpoch;
         }
-        if (wedgedToClose != null) {
-            closeEnginesAsync(java.util.Collections.singletonList(wedgedToClose));
+        if (retired != null) {
+            closeEnginesAsync(java.util.Collections.singletonList(retired));
         }
         return a.engineInitializations.get(
                 epoch + ":" + s.key,

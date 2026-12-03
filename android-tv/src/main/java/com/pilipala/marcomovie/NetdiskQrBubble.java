@@ -44,7 +44,7 @@ final class NetdiskQrBubble {
     static final int EDGE_BOTTOM = 3;
 
     private static final long ARM_TTL_MS = 30000L;
-    private static final long MIN_AUTO_CLOSE_SUCCESS_MS = 1200L;
+    private static final long SAVE_GRACE_MS = 3200L;
 
     static final class BubblePlacement {
         final int x;
@@ -79,7 +79,13 @@ final class NetdiskQrBubble {
         final String driveKey;
         final String driveLabel;
         final Runnable onLoginSuccess;
-        final String baselineFingerprint;
+        final Cms.Config config;
+        final java.util.Set<String> baseline;
+        boolean verifiedPanStore;
+        Cms.Site source;
+        long confirmationAt;
+        long lastCheckAt;
+        boolean checking;
         final long armedAtMs;
         long capturedAtMs;
         PopupWindow popup;
@@ -107,14 +113,15 @@ final class NetdiskQrBubble {
                 View anchor,
                 String driveKey,
                 String driveLabel,
-                String baselineFingerprint,
+                java.util.Set<String> baseline,
                 Runnable onLoginSuccess) {
             this.activityRef = new WeakReference<>(a);
+            this.config = a.config;
             this.anchorRef = new WeakReference<>(anchor);
             this.driveKey = driveKey == null ? "" : driveKey;
             this.driveLabel =
                     driveLabel == null || driveLabel.trim().isEmpty() ? "网盘扫码" : driveLabel.trim();
-            this.baselineFingerprint = baselineFingerprint == null ? "" : baselineFingerprint;
+            this.baseline = baseline;
             this.onLoginSuccess = onLoginSuccess;
             this.armedAtMs = SystemClock.uptimeMillis();
         }
@@ -216,7 +223,11 @@ final class NetdiskQrBubble {
                 || t.contains("错误")
                 || t.contains("过期")
                 || t.contains("超时")
-                || t.contains("未登录")) {
+                || t.contains("未登录")
+                || t.contains("待确认")
+                || t.contains("请确认")
+                || t.contains("等待")
+                || t.contains("请在手机")) {
             return false;
         }
         return t.contains("登录成功")
@@ -273,16 +284,46 @@ final class NetdiskQrBubble {
             String driveKey,
             String driveLabel,
             Runnable onLoginSuccess) {
+        arm(a, anchor, driveKey, driveLabel, null, onLoginSuccess);
+    }
+
+    static void arm(
+            MainActivity a,
+            View anchor,
+            String driveKey,
+            String driveLabel,
+            Cms.Site source,
+            Runnable onLoginSuccess) {
         if (a == null || anchor == null || !anchor.isAttachedToWindow()) return;
         dismissActive(false);
-        String baseline = AccountPanel.captureCredentialFingerprint(a, driveKey);
+        java.util.Set<String> baseline =
+                new java.util.HashSet<>(
+                        NetdiskCookieSync.qrLoginRecords(a, driveKey, false).keySet());
         ActiveSession session =
                 new ActiveSession(a, anchor, driveKey, driveLabel, baseline, onLoginSuccess);
         active = session;
+        bindSource(a, source);
         if (!session.driveKey.isEmpty()) {
             a.toast("正在获取 " + session.driveLabel + " 二维码…");
         }
         startPolling(session);
+    }
+
+    static void bindSource(MainActivity a, Cms.Site source) {
+        ActiveSession session = active;
+        if (session == null
+                || session.activityRef.get() != a
+                || a.config != session.config
+                || (session.capturedAtMs > 0 && session.source != source)) return;
+        if (session.source != source) session.verifiedPanStore = false;
+        session.source = source;
+        if (source == null || session.verifiedPanStore) return;
+        synchronized (a) {
+            if (!AccountPanel.isVerifiedPanEngine(a.engines.get(source.key))) return;
+        }
+        session.baseline.addAll(
+                NetdiskCookieSync.qrLoginRecords(a, session.driveKey, true).keySet());
+        session.verifiedPanStore = true;
     }
 
     /**
@@ -302,6 +343,7 @@ final class NetdiskQrBubble {
             dismissActive(false);
             return false;
         }
+        bindSource(a, session.source);
         ViewGroup prevDecor =
                 session.capturedDecorRef != null ? session.capturedDecorRef.get() : null;
         if (prevDecor == decor && session.popup != null && session.popup.isShowing()) {
@@ -332,6 +374,7 @@ final class NetdiskQrBubble {
             MainActivity a, String title, String msg, String imageUrl, String qrText) {
         ActiveSession session = active;
         if (session == null || session.closing || session.completed) return false;
+        bindSource(a, session.source);
         View anchor = session.anchorRef.get();
         if (anchor == null || !anchor.isAttachedToWindow()) return false;
         if (session.popup == null || !session.popup.isShowing()) {
@@ -376,7 +419,7 @@ final class NetdiskQrBubble {
             return false;
         }
         dismissActive(false);
-        String baseline = AccountPanel.captureCredentialFingerprint(a, driveKey);
+        java.util.Set<String> baseline = java.util.Collections.emptySet();
         ActiveSession session =
                 new ActiveSession(a, anchor, driveKey, driveLabel, baseline, onLoginSuccess);
         active = session;
@@ -421,7 +464,9 @@ final class NetdiskQrBubble {
                             (text, clear) ->
                                     a.ui.post(
                                             () -> {
-                                                if (a.isFinishing() || active != session) return;
+                                                if (a.isFinishing()
+                                                        || active != session
+                                                        || a.config != session.config) return;
                                                 if (clear
                                                         || text == null
                                                         || text.trim().isEmpty()) {
@@ -494,9 +539,8 @@ final class NetdiskQrBubble {
             if (session.statusView != null && !status.contentEquals(session.statusView.getText())) {
                 session.statusView.setText(status);
             }
-            if (isSuccessStatusText(status)) {
-                completeWithSuccess(session);
-                return;
+            if (isSuccessStatusText(status) && session.confirmationAt == 0L) {
+                session.confirmationAt = SystemClock.uptimeMillis();
             }
         }
 
@@ -510,7 +554,7 @@ final class NetdiskQrBubble {
         }
     }
 
-    /** Called when a plugin triggers {@code RefreshEvent.config()} after login completes. */
+    /** A general configuration refresh can precede the account write or be unrelated to login. */
     static void onPluginConfigRefreshed() {
         final ActiveSession session = active;
         if (session == null || session.closing || session.completed || session.capturedAtMs <= 0L) {
@@ -523,7 +567,7 @@ final class NetdiskQrBubble {
                                     && !session.closing
                                     && !session.completed
                                     && session.capturedAtMs > 0L) {
-                                completeWithSuccess(session);
+                                session.lastCheckAt = 0L;
                             }
                         });
     }
@@ -610,10 +654,6 @@ final class NetdiskQrBubble {
         }
     }
 
-    private static void completeWithSuccess(final ActiveSession session) {
-        completeWithSuccess(session, false);
-    }
-
     private static void completeWithSuccess(final ActiveSession session, boolean directEntry) {
         if (session == null || session.completed || session.closing) return;
         session.completed = true;
@@ -630,9 +670,6 @@ final class NetdiskQrBubble {
         }
         final MainActivity a = session.activityRef.get();
         if (a != null && !a.isFinishing()) {
-            if (!session.driveKey.isEmpty()) {
-                AccountPanel.markDriveLoggedIn(a, session.driveKey, true);
-            }
             if (session.statusView != null) {
                 session.statusView.setText("✓ 扫码成功");
                 session.statusView.setTextColor(0xff34d399);
@@ -664,6 +701,47 @@ final class NetdiskQrBubble {
                         320);
     }
 
+    private static void checkPersistedLogin(MainActivity a, ActiveSession session) {
+        long now = SystemClock.uptimeMillis();
+        if (session.checking || now - session.lastCheckAt < 650L) return;
+        session.checking = true;
+        session.lastCheckAt = now;
+        a.worker.execute(
+                () -> {
+                    String changed =
+                            NetdiskCookieSync.newQrLogin(
+                                    session.baseline,
+                                    NetdiskCookieSync.qrLoginRecords(
+                                            a, session.driveKey, session.verifiedPanStore));
+                    a.ui.post(
+                            () -> {
+                                session.checking = false;
+                                if (active != session
+                                        || session.completed
+                                        || session.closing
+                                        || a.isFinishing()
+                                        || a.config != session.config) return;
+                                if (!changed.isEmpty()
+                                        && NetdiskCookieSync.saveDirectDriveCredential(
+                                                a, session.driveKey, changed)) {
+                                    completeWithSuccess(session, false);
+                                } else if (session.confirmationAt > 0L
+                                        && SystemClock.uptimeMillis() - session.confirmationAt
+                                                >= SAVE_GRACE_MS) {
+                                    boolean confirmed =
+                                            isSuccessStatusText(session.lastCapturedStatus);
+                                    a.toast(
+                                            confirmed
+                                                    ? "片源已确认登录，尚未检测到可同步的网盘凭据"
+                                                    : "扫码窗口已关闭，尚未确认网盘登录");
+                                    if (confirmed && session.onLoginSuccess != null)
+                                        session.onLoginSuccess.run();
+                                    dismissActive(true);
+                                }
+                            });
+                });
+    }
+
     private static void startPolling(final ActiveSession session) {
         if (session.pollTask != null) {
             mainHandler().removeCallbacks(session.pollTask);
@@ -677,45 +755,36 @@ final class NetdiskQrBubble {
                         View anchor = session.anchorRef.get();
                         if (a == null
                                 || a.isFinishing()
+                                || a.config != session.config
                                 || anchor == null
                                 || !anchor.isAttachedToWindow()) {
                             dismissActive(false);
                             return;
                         }
 
-                        // 1. Check credential fingerprint delta (works for EVERY spider!)
-                        String nowFp =
-                                AccountPanel.captureCredentialFingerprint(a, session.driveKey);
-                        if (session.capturedAtMs > 0L
-                                && !nowFp.equals(session.baselineFingerprint)
-                                && !nowFp.isEmpty()) {
-                            completeWithSuccess(session);
-                            return;
-                        }
-
-                        // 2. Sync captured spider QR window OR detect spider auto-dismiss on
-                        // success
                         ViewGroup decor =
-                                session.capturedDecorRef != null
-                                        ? session.capturedDecorRef.get()
-                                        : null;
-                        if (decor != null) {
-                            if (!decor.isAttachedToWindow()) {
-                                long elapsed = SystemClock.uptimeMillis() - session.capturedAtMs;
-                                if (!session.userCancelled
-                                        && !isFailureStatusText(session.lastCapturedStatus)
-                                        && elapsed >= MIN_AUTO_CLOSE_SUCCESS_MS) {
-                                    completeWithSuccess(session);
-                                } else {
-                                    dismissActive(true);
-                                }
+                                session.capturedDecorRef == null
+                                        ? null
+                                        : session.capturedDecorRef.get();
+                        if (decor != null && decor.isAttachedToWindow()) {
+                            syncCapturedWindow(a, decor);
+                        } else if (session.capturedDecorRef != null) {
+                            if (session.userCancelled
+                                    || isFailureStatusText(session.lastCapturedStatus)) {
+                                dismissActive(true);
                                 return;
                             }
-                            syncCapturedWindow(a, decor);
+                            // Some plugins persist after closing their QR window.
+                            if (session.confirmationAt == 0L)
+                                session.confirmationAt = SystemClock.uptimeMillis();
                         } else if (session.capturedAtMs == 0L
                                 && SystemClock.uptimeMillis() - session.armedAtMs > ARM_TTL_MS) {
                             dismissActive(false);
                             return;
+                        }
+                        if (session.capturedAtMs > 0L && session.lanInputServer == null) {
+                            if (!session.verifiedPanStore) bindSource(a, session.source);
+                            checkPersistedLogin(a, session);
                         }
 
                         mainHandler().postDelayed(this, 240);

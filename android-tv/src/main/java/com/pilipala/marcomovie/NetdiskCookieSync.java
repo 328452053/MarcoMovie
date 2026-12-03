@@ -122,6 +122,93 @@ final class NetdiskCookieSync {
         return isValidCredentialForDrive(driveKey, s) ? s : "";
     }
 
+    /** Read only the provider selected in the active QR flow. A rewritten file with unchanged
+     * login data is not evidence of a new login. Keep fingerprints for the baseline, never log them. */
+    static Map<String, String> qrLoginRecords(Context ctx, String drive, boolean verifiedPanStore) {
+        Map<String, String> records = new LinkedHashMap<>();
+        if (ctx == null
+                || drive == null
+                || !java.util.Arrays.asList(SUPPORTED_DRIVES).contains(drive)) {
+            return records;
+        }
+        // Before explicit cross-source sharing, observe only this app's own plugin files.
+        List<File> dirs = buildSecondaryWriteDirs(ctx);
+        if (ctx.getFilesDir() != null) addUniqueDir(dirs, new File(ctx.getFilesDir(), "TV"));
+        File externalFiles = ctx.getExternalFilesDir(null);
+        if (externalFiles != null) addUniqueDir(dirs, new File(externalFiles, "TV"));
+        String pg = allPgCacheFileForDrive(drive);
+        for (File dir : dirs) {
+            for (String alias : exactFilesForDrive(drive)) {
+                File file = new File(dir, alias);
+                if (file.isFile()) addQrLogin(records, drive, readTextFile(file, 64 * 1024));
+            }
+            if (pg != null) {
+                File file = new File(dir, pg);
+                if (file.isFile()) {
+                    try {
+                        JSONObject data = new JSONObject(readTextFile(file, 64 * 1024));
+                        addQrLogin(records, drive, data.optString("cookie", ""));
+                    } catch (Exception ignored) {
+                        // A partially written file can be read again on the next check.
+                    }
+                }
+            }
+        }
+        // The Pan QR helper stores these providers as user.cookie or user.cookies, while its
+        // playback init consumes a flat cookie header via the source's approved file URL.
+        if (verifiedPanStore) addQrLogin(records, drive, panQrCookie(drive));
+        return records;
+    }
+
+    static String panQrCookie(String drive) {
+        if (!("quark".equals(drive) || "uc".equals(drive) || "baidu".equals(drive))) return "";
+        try {
+            File file =
+                    new File(
+                            new File(Environment.getExternalStorageDirectory(), "DuoDuo"),
+                            "." + drive);
+            if (!file.isFile() || file.length() > 64 * 1024) return "";
+            JSONObject user = new JSONObject(readTextFile(file, 64 * 1024)).getJSONObject("user");
+            String cookie = user.optString("cookie", "");
+            if ("baidu".equals(drive) && !acceptsPanLogin(drive, cookie)) {
+                JSONObject fields = user.optJSONObject("cookies");
+                if (fields == null) return "";
+                java.util.List<String> names = new ArrayList<>();
+                for (Iterator<String> it = fields.keys(); it.hasNext(); ) names.add(it.next());
+                java.util.Collections.sort(names);
+                StringBuilder header = new StringBuilder();
+                for (String key : names) {
+                    Object value = fields.opt(key);
+                    if (!(value instanceof String)
+                            || ((String) value).isEmpty()
+                            || !key.matches("[A-Za-z0-9_-]+")
+                            || ((String) value).matches("(?s).*[;\\r\\n].*")) continue;
+                    if (header.length() > 0) header.append("; ");
+                    header.append(key).append('=').append(value);
+                }
+                cookie = header.toString();
+            }
+            return acceptsPanLogin(drive, cookie) ? cookie : "";
+        } catch (Exception unavailable) {
+            return "";
+        }
+    }
+
+    private static void addQrLogin(Map<String, String> records, String drive, String raw) {
+        String value = normalizeCredentialValue(drive, raw);
+        if (!value.isEmpty() && !isCredentialPointer(value)) records.put(sha256(value), value);
+    }
+
+    static String newQrLogin(java.util.Set<String> before, Map<String, String> current) {
+        String changed = "";
+        for (Map.Entry<String, String> entry : current.entrySet()) {
+            if (before.contains(entry.getKey())) continue;
+            if (!changed.isEmpty()) return ""; // Multiple distinct accounts are ambiguous.
+            changed = entry.getValue();
+        }
+        return changed;
+    }
+
     static boolean hasVaultCredential(Context ctx, String driveKey) {
         if (ctx == null || driveKey == null || driveKey.trim().isEmpty()) return false;
         try {
@@ -456,6 +543,16 @@ final class NetdiskCookieSync {
 
     private static boolean isPoisonedPgContent(String raw) {
         if (raw == null) return false;
+        if (raw.trim().startsWith("{")) {
+            try {
+                // A profile may have an avatar or endpoint URL alongside its valid cookie.
+                Object cookie = new JSONObject(raw).opt("cookie");
+                if (!(cookie instanceof String)) return false;
+                raw = (String) cookie;
+            } catch (Exception incomplete) {
+                return false;
+            }
+        }
         String lower = raw.toLowerCase(Locale.ROOT);
         return lower.contains("<html")
                 || lower.contains("<!doctype")
@@ -985,7 +1082,12 @@ final class NetdiskCookieSync {
             return java.util.regex.Pattern.compile("(?:^|;\\s*)__pus=[^;\\s]+").matcher(value).find();
         }
         if ("baidu".equals(drive)) {
-            return value.contains("BDUSS=") && value.contains("STOKEN=");
+            return java.util.regex.Pattern.compile("(?:^|;\\s*)BDUSS=[^;\\s]+")
+                            .matcher(value)
+                            .find()
+                    && java.util.regex.Pattern.compile("(?:^|;\\s*)STOKEN=[^;\\s]+")
+                            .matcher(value)
+                            .find();
         }
         try {
             JSONObject login = new JSONObject(value);
@@ -1287,17 +1389,19 @@ final class NetdiskCookieSync {
     static void confirmSyncAllSources(MainActivity a) {
         if (a == null || a.isFinishing()) return;
         Cms.Config confirmedConfig = a.config;
+        Cms.Site center = AccountPanel.findConfigCenterSite(a);
         new AppDialog.Builder(a)
                 .setTitle("同步网盘登录到全部源？")
                 .setMessage("每家网盘会选用一个已保存的登录，并可能覆盖其他片源原有的不同账号。" + "如果你想保留各片源的账号，请取消。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton(
-                        "确认同步", (dialog, which) -> syncAllSourcesAsync(a, confirmedConfig))
+                        "确认同步", (dialog, which) -> syncAllSourcesAsync(a, confirmedConfig, center))
                 .setDefaultFocusButton(DialogInterface.BUTTON_NEGATIVE)
                 .show();
     }
 
-    private static void syncAllSourcesAsync(MainActivity a, Cms.Config confirmedConfig) {
+    private static void syncAllSourcesAsync(
+            MainActivity a, Cms.Config confirmedConfig, Cms.Site center) {
         if (a == null || a.isFinishing() || a.worker == null) return;
         try {
             a.worker.execute(
@@ -1313,8 +1417,32 @@ final class NetdiskCookieSync {
                                 } catch (Throwable ignored) {
                                 }
                             }
+                            java.util.List<String> remembered =
+                                    AccountPanel.scopedPanLogins(a, center);
+                            if (!remembered.isEmpty()
+                                    && center != null
+                                    && confirmedConfig != null) {
+                                // The user explicitly chose to sync this config. A different or
+                                // fallback JAR cannot supply the older provider account record.
+                                try {
+                                    SourceEngine engine = a.engine(center);
+                                    if (a.config == confirmedConfig
+                                            && AccountPanel.findConfigCenterSite(a) == center
+                                            && AccountPanel.isVerifiedPanEngine(engine)) {
+                                        restoreLegacyPanLogins(a, remembered);
+                                    }
+                                } catch (Exception unavailable) {
+                                    // Other already-saved accounts can still be shared.
+                                }
+                            }
+                            if (a.config != confirmedConfig
+                                    || AccountPanel.findConfigCenterSite(a) != center) {
+                                a.ui.post(() -> a.toast("片源配置已切换，请重新确认同步"));
+                                return;
+                            }
                             final SyncSummary summary = syncAllSources(a, confirmedConfig);
                             final Map<String, String> vault = readVaultMap(a);
+                            remembered.removeAll(vault.keySet());
                             for (String drive : vault.keySet()) {
                                 AccountPanel.promoteGlobalVaultLogin(a, drive);
                             }
@@ -1328,12 +1456,18 @@ final class NetdiskCookieSync {
                                         if (a.isFinishing()) return;
                                         AccountPanel.notifyLiveRefreshIfShowing();
                                         if (summary.driveCount <= 0) {
-                                            a.toast("暂无已登录网盘 Cookie，请先点击任一网盘扫码登录");
+                                            a.toast(
+                                                    remembered.isEmpty()
+                                                            ? "没有可同步的网盘凭据，请在账号页扫码或填写凭据"
+                                                            : "当前源显示已登录，但尚无可同步的凭据，请重新扫码或填写凭据");
                                         } else {
                                             a.toast(
                                                     "已同步 "
                                                             + summary.driveCount
                                                             + " 个网盘登录，适配的线路将读取新凭据"
+                                                            + (remembered.isEmpty()
+                                                                    ? ""
+                                                                    : "；部分账号未取得可同步凭据")
                                                             + (evictedCount > 0
                                                                     ? "（已刷新 "
                                                                             + evictedCount
@@ -1352,6 +1486,15 @@ final class NetdiskCookieSync {
                         }
                     });
         } catch (Throwable ignored) {
+        }
+    }
+
+    static void restoreLegacyPanLogins(MainActivity a, List<String> scopedDrives) {
+        for (String drive : scopedDrives) {
+            // An explicitly saved login takes precedence over an older shared-cache record.
+            if (hasVaultCredential(a, drive)) continue;
+            String login = panQrCookie(drive);
+            if (!login.isEmpty()) saveDirectDriveCredential(a, drive, login);
         }
     }
 

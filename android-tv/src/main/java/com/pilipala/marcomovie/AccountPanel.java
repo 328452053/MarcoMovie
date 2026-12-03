@@ -349,6 +349,21 @@ final class AccountPanel {
         return Integer.toHexString(raw.hashCode()) + "_";
     }
 
+    static java.util.List<String> scopedPanLogins(MainActivity a, Cms.Site site) {
+        java.util.List<String> drives = new java.util.ArrayList<>();
+        if (site == null || a.prefs == null || findConfigCenterSite(a) != site) return drives;
+        String scope = configScopePrefix(a);
+        for (String drive : new String[] {"quark", "uc", "baidu"}) {
+            if (a.prefs.getInt(PREF_LOGIN_PREFIX + scope + drive, 0) == 1) drives.add(drive);
+        }
+        return drives;
+    }
+
+    static boolean isVerifiedPanEngine(SourceEngine engine) {
+        if (engine instanceof QueuedSourceEngine) engine = ((QueuedSourceEngine) engine).delegate;
+        return engine instanceof CspEngine && ((CspEngine) engine).verifiedPanAccountStore;
+    }
+
     static boolean isAvailable(MainActivity a) {
         return findConfigCenterSite(a) != null || CatPawSettings.available(a);
     }
@@ -866,59 +881,6 @@ final class AccountPanel {
         return false;
     }
 
-    /**
-     * Captures a fast snapshot fingerprint of spider credential storage (files, shared_prefs, and
-     * databases) so {@link NetdiskQrBubble} detects the exact moment ANY spider persists a QR login
-     * token/cookie.
-     */
-    static String captureCredentialFingerprint(MainActivity a, String driveKey) {
-        if (a == null) return "";
-        try {
-            long hash = hasNonEmptyCookieFile(a, driveKey) ? 17L : 3L;
-            int fileCount = 0;
-            long maxMtime = 0L;
-            long totalLen = 0L;
-            for (File dir : credentialSearchDirs(a)) {
-                File[] list = dir.listFiles();
-                if (list == null) continue;
-                for (File f : list) {
-                    if (f == null || !f.isFile()) continue;
-                    long len = f.length();
-                    if (len <= 4 || len > 4 * 1024 * 1024) continue;
-                    fileCount++;
-                    totalLen += len;
-                    long mt = f.lastModified();
-                    if (mt > maxMtime) maxMtime = mt;
-                }
-            }
-            File dataDir = a.getFilesDir() != null ? a.getFilesDir().getParentFile() : null;
-            if (dataDir != null) {
-                for (String sub : new String[] {"shared_prefs", "databases"}) {
-                    File d = new File(dataDir, sub);
-                    File[] list = d.isDirectory() ? d.listFiles() : null;
-                    if (list == null) continue;
-                    for (File f : list) {
-                        if (f == null || !f.isFile()) continue;
-                        String n = f.getName();
-                        if (n.contains("marcomovie")
-                                || n.contains("tv_nav_custom")
-                                || n.contains("series_scrape")
-                                || n.contains("marco_player_hud")) {
-                            continue;
-                        }
-                        fileCount++;
-                        totalLen += f.length();
-                        long mt = f.lastModified();
-                        if (mt > maxMtime) maxMtime = mt;
-                    }
-                }
-            }
-            return hash + ":" + fileCount + ":" + totalLen + ":" + maxMtime;
-        } catch (Throwable ignored) {
-            return "";
-        }
-    }
-
     /** Builds the iOS-matched top-bar Liquid Glass netdisk pill for {@link MobileShell}. */
     static View buildHeaderCapsule(final MainActivity a, final Runnable onTap) {
         boolean unconfigured = a.config == null;
@@ -1130,6 +1092,7 @@ final class AccountPanel {
                                                     driveCard,
                                                     drive.key,
                                                     drive.providerName,
+                                                    activeSiteRef[0],
                                                     () -> {
                                                         if (refreshDriveStatesRef[0] != null) {
                                                             refreshDriveStatesRef[0].run();
@@ -1566,6 +1529,7 @@ final class AccountPanel {
                                                                         ? ""
                                                                         : detectedDrive,
                                                                 item.title,
+                                                                cs,
                                                                 () -> {
                                                                     if (refreshDriveStatesRef[0]
                                                                             != null) {
@@ -2060,6 +2024,7 @@ final class AccountPanel {
                                                     driveCard,
                                                     drive.key,
                                                     drive.providerName,
+                                                    activeSite,
                                                     afterChange);
                                             dispatchDriveLoginAction(a, activeSite, drive, false);
                                         });
@@ -2267,6 +2232,7 @@ final class AccountPanel {
                         Cms.Site configSite =
                                 selectBestConfigSiteForDrive(
                                         findAllConfigCenterSites(a), preferredSite, drive.key);
+                        if (!toggleEnableOnly) NetdiskQrBubble.bindSource(a, configSite);
                         String route = resolveDirectDriveRoute(configSite, drive.key);
                         if (configSite == null
                                 || route.startsWith("unsupported:")
@@ -2276,7 +2242,7 @@ final class AccountPanel {
                                     && NetdiskQrBubble.fallbackActiveToLanCookieBubble(a)) {
                                 return;
                             }
-                            a.toast("请点击该网盘卡片扫码填写 Cookie / Token，自动同步全部片源");
+                            a.toast("请点击该网盘卡片扫码填写 Cookie / Token，再手动同步到片源");
                             return;
                         }
                         if (toggleEnableOnly

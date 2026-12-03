@@ -82,6 +82,10 @@ import java.util.*;
 import java.util.concurrent.Executor;
 class MainActivity extends Context {
     Cms.Config config = new Cms.Config();
+    Cms.Site center;
+    final List<String> loggedDrives = new ArrayList<>();
+    final SourceEngine configEngine = new SourceEngine();
+    SourceEngine engine(Cms.Site site) { return configEngine; }
     Executor worker = Runnable::run;
     Ui ui = new Ui();
     boolean isFinishing() { return false; }
@@ -97,8 +101,12 @@ class Cms {
     }
 }
 class JsEngine { static boolean eligible(Cms.Site site) { return site.api.endsWith(".js"); } }
+class SourceEngine { boolean verified; }
 class ProxyAddress { static int port = 45678; }
 class AccountPanel {
+    static Cms.Site findConfigCenterSite(MainActivity a) { return a.center; }
+    static List<String> scopedPanLogins(MainActivity a, Cms.Site center) { return new ArrayList<>(a.loggedDrives); }
+    static boolean isVerifiedPanEngine(SourceEngine engine) { return engine.verified; }
     static void promoteGlobalVaultLogin(MainActivity a, String drive) {}
     static void notifyLiveRefreshIfShowing() {}
     static void markDriveLoggedIn(MainActivity a, String drive, boolean state) {}

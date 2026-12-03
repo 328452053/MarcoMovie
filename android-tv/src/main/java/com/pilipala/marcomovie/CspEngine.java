@@ -197,6 +197,7 @@ public final class CspEngine implements SourceEngine {
     final Spider spider;
     final Object pluginLock;
     public final String pluginSha256;
+    final boolean verifiedPanAccountStore;
     private volatile boolean homeWarmed = false;
 
     public CspEngine(Application application, Cms.Config config, Cms.Site selected)
@@ -258,9 +259,12 @@ public final class CspEngine implements SourceEngine {
                     }
                     boolean usingRequestedJar = primaryJar.equals(requestedJar);
                     Object ext = usingRequestedJar ? NetdiskCookieSync.approvedExt(app, config, site) : site.ext;
+                    verifiedPanAccountStore =
+                            usingRequestedJar
+                                    && "767edff08eb9cd63c69e3a82059cd5b4cbed082d5aa377370c9f857fe00de6dd"
+                                            .equals(pluginSha256);
                     // This Pan implementation fetches each provider field as a URL during init.
-                    if (usingRequestedJar && "767edff08eb9cd63c69e3a82059cd5b4cbed082d5aa377370c9f857fe00de6dd"
-                            .equals(pluginSha256)) {
+                    if (verifiedPanAccountStore) {
                         for (Class<?> parent = candidate.getClass(); parent != null;
                                 parent = parent.getSuperclass()) {
                             if ("com.github.catvod.spider.Pan".equals(parent.getName())) {
@@ -1389,70 +1393,87 @@ public final class CspEngine implements SourceEngine {
                         activeProxyLoader = (DexClassLoader) spiderLoader;
                     }
                     initPluginProxy(spiderLoader);
-                    Throwable lastError = null;
-                    String raw = null;
-                    for (int attempt = 0; attempt < 2; attempt++) {
-                        try {
-                            raw = spider.playerContent(flag, id, Collections.emptyList());
-                            if (raw != null && !raw.trim().isEmpty()) {
-                                break;
-                            }
-                        } catch (Throwable t) {
-                            lastError = unwrap(t);
-                            if (attempt == 0) {
-                                try {
-                                    Thread.sleep(150);
-                                } catch (InterruptedException ie) {
-                                    Thread.currentThread().interrupt();
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    if (raw != null) {
-                        String trimmed = raw.trim();
-                        if (!trimmed.isEmpty()) {
-                            if (trimmed.startsWith("{")) {
-                                String sub = consumeRecentPluginSubtitle(25000L);
-                                if (!sub.isEmpty()) {
-                                    try {
-                                        JSONObject jo = new JSONObject(trimmed);
-                                        if (!jo.has("subs") && !jo.has("subtitles")) {
-                                            jo.put(
-                                                    "subs",
-                                                    new JSONArray()
-                                                            .put(
-                                                                    new JSONObject()
-                                                                            .put("name", "插件外挂字幕")
-                                                                            .put("url", sub)));
-                                            return jo.toString();
-                                        }
-                                    } catch (Throwable ignored) {
-                                    }
-                                }
-                                return trimmed;
-                            }
-                            if (Cms.isHttp(trimmed)
-                                    || Cms.isMedia(trimmed)
-                                    || trimmed.startsWith("magnet:?")) {
-                                return new JSONObject()
-                                        .put("url", trimmed)
-                                        .put("parse", 0)
-                                        .toString();
-                            }
-                        }
-                    }
-                    String fallbackId = id == null ? "" : id.trim();
-                    if (!fallbackId.isEmpty()
-                            && (Cms.isMedia(fallbackId) || fallbackId.startsWith("magnet:?"))) {
-                        return new JSONObject().put("url", fallbackId).put("parse", 0).toString();
-                    }
-                    if (lastError != null) {
-                        if (lastError instanceof Exception) throw (Exception) lastError;
-                        throw new IOException(lastError);
-                    }
-                    return new JSONObject().put("url", "").put("parse", 0).toString();
+                    return resolveSpiderPlayer(spider, flag, id);
                 });
+    }
+
+    static String resolveSpiderPlayer(Spider spider, String flag, String id) throws Exception {
+        Throwable lastError = null;
+        String raw = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                raw = spider.playerContent(flag, id, Collections.emptyList());
+                if (raw != null && !raw.trim().isEmpty()) break;
+            } catch (Throwable t) {
+                lastError = unwrap(t);
+                if (PlaybackFailure.requiresNetdiskLogin(lastError.getMessage())) {
+                    return loginRequiredPlayerResult();
+                }
+                if (attempt == 0) {
+                    try {
+                        Thread.sleep(150);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw ie;
+                    }
+                }
+            }
+        }
+        String value = raw == null ? "" : raw.trim();
+        if (value.startsWith("{")) {
+            String sub = consumeRecentPluginSubtitle(25000L);
+            if (sub.isEmpty()) return value;
+            JSONObject result = new JSONObject(value);
+            if (!result.has("subs") && !result.has("subtitles")) {
+                result.put(
+                        "subs",
+                        new JSONArray()
+                                .put(new JSONObject().put("name", "插件外挂字幕").put("url", sub)));
+            }
+            return result.toString();
+        }
+        return unstructuredPlayerResult(value, id, lastError);
+    }
+
+    private static String loginRequiredPlayerResult() throws JSONException {
+        return new JSONObject()
+                .put("url", "")
+                .put("parse", 0)
+                .put("msg", "来源提示需要登录，请检查对应账号的登录状态")
+                .toString();
+    }
+
+    private static String unstructuredPlayerResult(String value, String id, Throwable lastError)
+            throws Exception {
+        if (value.isEmpty()) {
+            if (lastError instanceof Exception) throw (Exception) lastError;
+            if (lastError != null) throw new IOException(lastError);
+            // Some direct-link spiders implement playerContent as a no-op.
+            value = id == null ? "" : id.trim();
+        } else if (!Cms.isMedia(value) && !value.startsWith("magnet:?")) {
+            String message = "来源未返回有效的播放地址";
+            if (value.length() <= 200
+                    && !value.startsWith("<")
+                    && !value.startsWith("[")
+                    && !value.startsWith("{")
+                    && !value.contains("\n")
+                    && !value.contains("\r")
+                    && !"null".equals(value)
+                    && !"false".equals(value)) {
+                if (PlaybackFailure.requiresNetdiskLogin(value)) return loginRequiredPlayerResult();
+                message = CrashReportStore.sanitize(value);
+            }
+            return new JSONObject().put("url", "").put("parse", 0).put("msg", message).toString();
+        }
+        if (Cms.isNetdiskSharePage(value)) {
+            return new JSONObject()
+                    .put("url", "")
+                    .put("parse", 0)
+                    .put("msg", "来源返回了网盘分享页，请重试或切换线路")
+                    .toString();
+        }
+        boolean direct = Cms.isMedia(value) || value.startsWith("magnet:?");
+        return new JSONObject().put("url", direct ? value : "").put("parse", 0).toString();
     }
 
     public String action(String value) throws Exception {

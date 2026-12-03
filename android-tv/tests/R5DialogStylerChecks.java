@@ -1192,7 +1192,40 @@ public final class R5DialogStylerChecks {
         }
     }
 
+    private static void checkAccountEngineReload() throws Exception {
+        MainActivity a = createHost(960, 540, 1f);
+        setField(a, "engines", new LinkedHashMap<String, SourceEngine>());
+        setField(a, "engineInitializations", new SingleFlight<SourceEngine>());
+        Cms.Site site = new Cms.Site();
+        site.key = "fixture-current";
+        site.api = "https://fixture.invalid/catalog";
+        site.type = 1;
+        SourceEngine original = new JsonCmsEngine(site);
+        a.engines.put(site.key, original);
+        a.engines.put("fixture-idle", new JsonCmsEngine(site));
+        a.current = new MainActivity.Screen(() -> {});
+        a.current.player = true;
+        Field field = Unsafe.class.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        a.playbackControls =
+                (PlaybackControls)
+                        ((Unsafe) field.get(null)).allocateInstance(PlaybackControls.class);
+        setField(a.playbackControls, "site", site);
+        check(
+                SourceController.evictIdleVodEnginesForCookieSync(a) == 1
+                        && !a.engines.containsKey("fixture-idle")
+                        && SourceController.engine(a, site) == original,
+                "sync retires an idle engine while preserving the current player's live engine");
+        a.current.player = false;
+        a.playbackControls = null;
+        SourceEngine reloaded = SourceController.engine(a, site);
+        check(
+                reloaded != original && SourceController.engine(a, site) == reloaded,
+                "the first later playback gets a new engine and subsequent lookups reuse it");
+    }
+
     public static void main(String[] args) throws Exception {
+        checkAccountEngineReload();
         Path root = Paths.get(args.length > 0 ? args[0] : ".").toAbsolutePath().normalize();
         MainActivity a = createHost(960, 540, 1.0f);
         testToggleExclusionAndCapsuleDrawable(a);

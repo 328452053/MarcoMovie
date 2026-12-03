@@ -611,6 +611,9 @@ public class Context {
         return new File(System.getProperty("java.io.tmpdir"));
     }
 
+    public File getCacheDir() { return null; }
+    public File getExternalFilesDir(String type) { return null; }
+
     public File getDir(String name, int mode) {
         return new File(System.getProperty("java.io.tmpdir"), name);
     }
@@ -1674,6 +1677,7 @@ def main() -> int:
             [
                 str(JDK / ("java" + SUFFIX)),
                 "-Dfile.encoding=UTF-8",
+                f"-Djava.io.tmpdir={work_dir}",
                 "-cp",
                 os.pathsep.join(str(p) for p in [test_cls_dir, extra_cls_dir, *runtime_cp]),
                 "com.pilipala.marcomovie.R5DialogStylerChecks",
