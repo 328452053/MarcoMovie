@@ -1082,9 +1082,12 @@ final class MarcoLibmpvEngine {
         playbackClock.setPositionImmediate(resumeSec)
         library.commandAsync(mpv, args: ["seek", String(format: "%.3f", resumeSec), "absolute"])
       }
+      let pausedNow = library.getPropertyBool(mpv, name: "pause") ?? false
+      playbackClock.updatePlaybackState(isPlaying: !pausedNow)
       refreshAndEmitTrackList(handle: mpv)
       renderLayer?.notifyPlaybackActivity()
       DispatchQueue.main.async { [weak self] in
+        self?.callbacks.onPausedChanged?(pausedNow)
         self?.callbacks.onFileLoaded?()
       }
 
@@ -1092,8 +1095,11 @@ final class MarcoLibmpvEngine {
       renderLayer?.notifyPlaybackActivity()
 
     case MPV_EVENT_PLAYBACK_RESTART:
+      let pausedNow = library.getPropertyBool(mpv, name: "pause") ?? false
+      playbackClock.updatePlaybackState(isPlaying: !pausedNow)
       renderLayer?.notifyPlaybackActivity()
       DispatchQueue.main.async { [weak self] in
+        self?.callbacks.onPausedChanged?(pausedNow)
         self?.callbacks.onFirstFrameReady?()
       }
 
