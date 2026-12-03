@@ -500,6 +500,18 @@ public final class DetailProbe extends Instrumentation {
             report.put(
                     "matched_vtt_at_" + (int) (fraction * 100),
                     previewInt(() -> a.playbackControls.timeline.getProgress()));
+            if (!"none".equals(args.getString("capture"))) {
+                // The ImageView owns the tile before Android's display compositor presents it.
+                // Keep the finger down while the actual display catches up to that bitmap.
+                View[] panel = new View[1];
+                CountDownLatch drawn = new CountDownLatch(1);
+                runOnMainSync(() -> {
+                    panel[0] = tag("tv-seek-frame-preview");
+                    panel[0].postOnAnimation(() -> panel[0].postOnAnimation(drawn::countDown));
+                });
+                if (!drawn.await(6, TimeUnit.SECONDS)) throw new AssertionError("preview display did not draw");
+                SystemClock.sleep(1000);
+            }
             previewCapture("vtt-" + (int) (fraction * 100));
         }
         timelineTouch(MotionEvent.ACTION_CANCEL, .73f, down);
