@@ -91,6 +91,18 @@ void main() {
         'https://img2.doubanio.com/view/photo/l/public/p2913865140.jpg',
       );
       expect(
+        SeriesScraper.normalizeDoubanStillUrl(
+          'https://img3.doubanio.com/view/photo/raw/public/p2913865140.jpg',
+        ),
+        'https://img3.doubanio.com/view/photo/l/public/p2913865140.jpg',
+      );
+      expect(
+        PosterLoader.upgradeUrlToHd(
+          'https://img3.doubanio.com/view/photo/raw/public/p2913865140.jpg',
+        ),
+        'https://img3.doubanio.com/view/photo/l/public/p2913865140.jpg',
+      );
+      expect(
         PosterLoader.upgradeUrlToHd(
           'https://image.tmdb.org/t/p/w300/sample_backdrop.jpg',
         ),

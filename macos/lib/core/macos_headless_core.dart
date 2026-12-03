@@ -138,8 +138,8 @@ class MacosHeadlessCoreBridge {
   static const String channelName = 'marco_movie/native_core';
   static const String keyOfficialNoticeAckVersion =
       'macos_official_notice_ack_version';
-  static const String fallbackAppVersion = '0.7.0';
-  static const String fallbackBuildNumber = '76';
+  static const String fallbackAppVersion = '0.7.1';
+  static const String fallbackBuildNumber = '77';
   static const String _seriesSeasonCalibrationKey = '__series_season__';
   static const String _defaultVodUserAgent =
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 '
@@ -871,8 +871,20 @@ class MacosHeadlessCoreBridge {
   // 1. Bootstrap, Notice & Shutdown
   // ---------------------------------------------------------------------------
 
+  static const String keyAnime4kDefaultOffMigratedV071 =
+      'macos_anime4k_default_off_v071_migrated';
+
   Future<Map<String, dynamic>> _rpcBootstrap() async {
-    await _ensurePrefs();
+    final prefs = await _ensurePrefs();
+    // One-time v0.7.1 migration: guarantee Anime4K super-resolution defaults to OFF
+    // even for users upgrading from v0.7.0 where player HUD toggle-off did not persist.
+    if (prefs.getBool(keyAnime4kDefaultOffMigratedV071) != true) {
+      await prefs.setString(
+        Anime4kController.prefKeyPreset,
+        Anime4kPreset.off.id,
+      );
+      await prefs.setBool(keyAnime4kDefaultOffMigratedV071, true);
+    }
     LocalMediaLease.defaultHlsAdStripEnabled = storage.hlsAdStripEnabled;
     try {
       await DiskBlockCache.instance.setCapacityMb(storage.diskCacheMaxMb);
@@ -3418,6 +3430,9 @@ class MacosHeadlessCoreBridge {
     if (preferredBackdrop.isNotEmpty) {
       preferredBackdrop = PosterLoader.upgradeUrlToHd(preferredBackdrop);
     }
+    final preferredOriginalBackdrop = preferredBackdrop.contains('/t/p/w1280/')
+        ? preferredBackdrop.replaceFirst('/t/p/w1280/', '/t/p/original/')
+        : preferredBackdrop;
     final preferredDoubanId =
         (ov != null && ov.source == 'douban') ? ov.subjectId.trim() : '';
 
@@ -3430,14 +3445,14 @@ class MacosHeadlessCoreBridge {
     final digest = sha256
         .convert(
           utf8.encode(
-            'hero_hd2|$preferredBackdrop|$preferredDoubanId|$effectivePoster|$effectiveTitle|$effectiveYear',
+            'hero_hd3|$preferredOriginalBackdrop|$preferredDoubanId|$effectivePoster|$effectiveTitle|$effectiveYear',
           ),
         )
         .toString()
         .substring(0, 32);
     final cacheDir = await _nativePosterCacheDir();
     final cachedFile = File(
-      '${cacheDir.path}${Platform.pathSeparator}hero_hd2_$digest.img',
+      '${cacheDir.path}${Platform.pathSeparator}hero_hd3_$digest.img',
     );
     try {
       if (await cachedFile.exists() && await cachedFile.length() > 128) {
@@ -3457,13 +3472,13 @@ class MacosHeadlessCoreBridge {
         isLandscape: true,
       );
     } else {
-      if (effectiveTitle.isNotEmpty || preferredBackdrop.isNotEmpty) {
+      if (effectiveTitle.isNotEmpty || preferredOriginalBackdrop.isNotEmpty) {
         try {
           bytes = await PosterLoader.loadLandscapeByTitle(
             effectiveTitle,
             year: effectiveYear,
             fallbackUrl: effectivePoster,
-            preferredBackdropUrl: preferredBackdrop,
+            preferredBackdropUrl: preferredOriginalBackdrop,
             preferredDoubanId: preferredDoubanId,
             preferredDoubanIsTv: ov?.isTv ?? true,
           );
@@ -4335,11 +4350,22 @@ class MacosHeadlessCoreBridge {
         ],
       ).map((b) => b.label).toList(growable: false);
 
+      final canDirectFallback = !isOffline &&
+          !isNetdisk &&
+          hasLocalGateway &&
+          rawPlayUrl.isNotEmpty &&
+          rawPlayUrl != effectivePlayUrl;
+
       return <String, dynamic>{
         'sessionId': sessionId,
         'playUrl': effectivePlayUrl,
         'audioFileUrl': audioFileUrl,
         'headers': effectiveHeaders,
+        'directPlayUrl': canDirectFallback ? rawPlayUrl : '',
+        'directHeaders':
+            canDirectFallback ? headers : const <String, String>{},
+        'directAudioFileUrl':
+            canDirectFallback ? resolved.externalAudioUrl.trim() : '',
         'isLive': isLive,
         'isNetdisk': isNetdisk,
         'isOffline': isOffline,
@@ -4689,8 +4715,12 @@ class MacosHeadlessCoreBridge {
     Map<String, dynamic> args,
   ) async {
     final preset = Anime4kPreset.fromId(_str(args, 'preset', 'off'));
-    final prefs = await _ensurePrefs();
-    await prefs.setString(Anime4kController.prefKeyPreset, preset.id);
+    final persist = args['persist'] == true || preset == Anime4kPreset.off;
+    if (persist) {
+      final prefs = await _ensurePrefs();
+      await prefs.setString(Anime4kController.prefKeyPreset, preset.id);
+      await prefs.setBool(keyAnime4kDefaultOffMigratedV071, true);
+    }
     final paths = await _anime4kController.ensureCachedShaderPaths(preset);
     return <String, dynamic>{
       'preset': preset.id,
@@ -5957,6 +5987,7 @@ class MacosHeadlessCoreBridge {
     if (patch.containsKey('anime4kPreset')) {
       final preset = Anime4kPreset.fromId(_str(patch, 'anime4kPreset', 'off'));
       await prefs.setString(Anime4kController.prefKeyPreset, preset.id);
+      await prefs.setBool(keyAnime4kDefaultOffMigratedV071, true);
     }
     if (patch.containsKey('liveAutoCategorize')) {
       await storage.setLiveAutoCategorize(

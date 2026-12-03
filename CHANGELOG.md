@@ -4,6 +4,26 @@
 - 从历史记录续播时保留原站点和剧集。进入播放保留封面至原生首帧，切换音轨和字幕以播放器回执更新选中状态。
 - 手机和智慧屏可配对 Android 蜘蛛网关，由配对设备运行 Android 专用插件。安装方式和真机验证范围见[鸿蒙 0.2.0 发布说明](docs/releases/harmonyos-v0.2.0.md)。
 
+## 2026-12-03 Android Lite 0.5.12 全类型片源兼容引擎重构与正式版核心特性下放（Android Lite 0.5.12）
+
+- [Android Lite 0.5.12](docs/releases/android-lite-v0.5.12.md)
+- **多协议片源兼容引擎重构**：新增 `LiteSourceEngine` 统一调度 CSP（`type=3` / `LiteCspEngine` + 18 项 API 14 宿主兼容与 `LiteLocalProxy`）、T4（`LiteT4Engine`）、声明式规则源（`LiteDeclarativeEngine`：AppV2 / XBPQ / XYQ / AList / WebDAV）与网页嗅探（`LiteWebSniffer`），加固 `LiteCatalog` 与 `LiteMediaProxy`（PNG 切片 `0x47` 剥离、短路由表、HEAD 修复、无扩展名/BOM/Gzip M3U8 与跨域凭证剥离）。
+- **正式版观影特性下放（保持 API 14 单 DEX）**：下放双风格播放 HUD 与拟物矢量规格徽章（`LiteSpecBadgeView`）、无框透明悬浮直播频道栏与 EPG 节目单/返回焦点驻留（`LiteLiveDrawer` / `LiteLiveEpg`）、内置自动/上限/手动缓存清理（`LiteCacheManager`）、源健康检测（`LiteSourceHealth`）、多订阅与 AList/WebDAV 挂载、片头片尾跳过（`LiteSkipStore`）、倍速/字幕/弹幕、智能切源恢复与手机端管理后台升级。
+
+## 2026-12-02 macOS 0.7.2 原生 MDK Metal 杜比视界色彩修复与非网盘资源播放全链路容灾升级（macOS 0.7.2）
+
+- [macOS 0.7.2](docs/releases/macos-v0.7.2.md)
+- **修复杜比视界偏绿/偏紫（新增原生 `MDK · Metal (杜比视界)` 引擎）**：通过 `MarcoMdkBridge.swift` 与 Universal `mdk.framework`（`0.40.1`）接入 Metal 原生杜比视界渲染管线，支持首帧自动分流与运行期 `colormatrix` 检测无缝接力、异常自动回退 `libmpv` 及播放页 `...` 菜单手动切核。
+- **修复非网盘片源播放失败（“无法播放当前视频”）**：补齐 `libmpv` / `MDK` `allowed_extensions=ALL` / `strict=experimental` / `protocol_whitelist` / `tls_verify=0` 并移除 `multiple_requests=1` 与错误 `probesize=0`，修正 `http-header-fields` 逗号分隔符；为 `LocalMediaLease` 接入 `CmsDohResolver` 与 HTTPS TLS 容错客户端；优化 `DiskBlockCache` 非 Range 流式直传与 `400/403/405/500/501` 块 0 自动降级重试；升级 `HeadlessMediaWebSniffer` 自动播放与 `rules`/`clickScript`/自签名证书支持；新增首帧前代理旁路直连回退（`directPlayUrl`）与 `libmpv → MDK` 二次容灾兜底。
+
+## 2026-12-02 macOS 0.7.1 Retina 原画级横版海报升级、超分默认关闭防卡顿、播放画面卡住修复与艺术字精准核对（macOS 0.7.1）
+
+- [macOS 0.7.1](docs/releases/macos-v0.7.1.md)
+- **Retina 高清横版海报与无损解码升级**：首页巨幕与详情页横版底图升级至 TMDB 原画级 `/t/p/original/`（12 MB 上限 + 6s 超时自动回退 `w1280`）、竖版海报升级至 `w780`，原生 ImageIO 在尺寸允许时启用无损原像素直通解码并提升 Retina 档位（`hero 3840` / `landscape 1920` / `card 800`）；修复豆瓣剧照 `/view/photo/raw/` 触发 `HTTP 403` 改用 `/view/photo/l/`，升级缓存键至 `hd3` 自动替换旧模糊图。
+- **Anime4K 超分默认关闭与防卡顿**：新增 `0.7.1` 一次性升级迁移将旧版已开启超分重置为关闭，修复播放页 HUD 关闭超分未持久化写回 `off` 的问题并将临时开启改为仅当前会话生效，优化 `libmpv` 默认缩放与着色器缓存配置并在超分启用时禁用 `interpolation`。
+- **修复进入播放画面卡住不动（有声无画 / 拖动进度条画面不刷新）**：修复 `CAOpenGLLayer` / `CVDisplayLink` / `libmpv` 渲染循环中 `frameRequestInFlight` 丢失重绘永久卡死、未挂载误吞更新帧、非 VSync/Seek 路径漏调 `mpv_render_context_update`、`CVDisplayLink` 恢复及 SwiftUI 动画包裹视频层等 6 项根因。
+- **艺术字（ClearLogo）精准核对与防错配加固**：短/歧义片名禁用 Bing 兜底，拉黑维基百科/图库/图标域名及通用徽标词，强制卡片标题整词边界+影视线索校验与横向宽字标宽高比（`>= 1.45:1`），TMDB 与 B 站/Bangumi 补齐片名与年份核对并确立官方源绝对优先，升级缓存至 `marco_macos_clearlogos_v3` / `clearlogo_v2` 自动清理历史错配图标。
+
 ## 2026-12-02 macOS 0.7.0 纯原生 Spatial Cinema 重构、ClearLogo 与高清横版海报全链路升级及片源兼容性百倍提升（macOS 0.7.0）
 
 - [macOS 0.7.0](docs/releases/macos-v0.7.0.md)

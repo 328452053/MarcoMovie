@@ -1082,11 +1082,14 @@ struct MarcoDetailView: View {
               let meta = store.detailEpisodeMeta[epNum]
               let isResumed = isResumedEpisode(line: line, originalIndex: pair.originalIndex, episode: pair.episode)
               let isHighlighted = highlightedEpisodeOriginalIndex == pair.originalIndex
+              let epFallbackBackdrop = effectiveVideo.preferredHeroCleanBackdropUrl.isEmpty
+                ? effectiveVideo.poster
+                : effectiveVideo.preferredHeroCleanBackdropUrl
               MarcoEpisodeCompactTile(
                 episodeNumber: epNum,
                 episode: pair.episode,
                 meta: meta,
-                fallbackPoster: effectiveVideo.poster,
+                fallbackPoster: epFallbackBackdrop,
                 videoTitle: effectiveVideo.title,
                 lineName: line.name,
                 isResumed: isResumed,
@@ -1120,12 +1123,19 @@ struct MarcoDetailView: View {
               let meta = store.detailEpisodeMeta[epNum]
               let isResumed = isResumedEpisode(line: line, originalIndex: pair.originalIndex, episode: pair.episode)
               let isHighlighted = highlightedEpisodeOriginalIndex == pair.originalIndex
+              let epFallbackBackdrop = effectiveVideo.preferredHeroCleanBackdropUrl.isEmpty
+                ? effectiveVideo.poster
+                : effectiveVideo.preferredHeroCleanBackdropUrl
+              let epFallbackHeaders: [String: String] =
+                (effectiveVideo.cleanBackdrop.isEmpty && effectiveVideo.backdrop.isEmpty)
+                  ? effectiveVideo.posterHeaders
+                  : [:]
               MarcoEpisodeRichCard(
                 episodeNumber: epNum,
                 episode: pair.episode,
                 meta: meta,
-                fallbackPoster: effectiveVideo.poster,
-                fallbackHeaders: effectiveVideo.posterHeaders,
+                fallbackPoster: epFallbackBackdrop,
+                fallbackHeaders: epFallbackHeaders,
                 videoTitle: effectiveVideo.title,
                 lineName: line.name,
                 isResumed: isResumed,

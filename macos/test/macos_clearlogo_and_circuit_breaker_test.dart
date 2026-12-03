@@ -436,7 +436,9 @@ void main() {
           req.response
             ..statusCode = HttpStatus.ok
             ..headers.contentType = ContentType.html
-            ..write('<a m="{&quot;murl&quot;:&quot;$logoUrl&quot;}"></a>');
+            ..write(
+              '<a m="{&quot;murl&quot;:&quot;$logoUrl&quot;,&quot;t&quot;:&quot;三体 电视剧 2023 透明片名&quot;,&quot;desc&quot;:&quot;三体 官方剧集 clearlogo&quot;}"></a>',
+            );
         } else if (path == '/assets/santi_logo.png') {
           req.response
             ..statusCode = HttpStatus.ok
@@ -1223,6 +1225,218 @@ void main() {
       expect(service.peekCached(title: '电影一', year: '2024')?.isComplete, isTrue);
       expect(service.peekCached(title: '电影二', year: '2024')?.isComplete, isTrue);
       expect(service.peekCached(title: '电影三', year: '2024'), isNull);
+    });
+
+    test('v0.7.1 ClearLogo accuracy guards reject short ambiguous titles (DB), Wikipedia globe / 1:1 icons, and unrelated TMDB results, while Official TMDB overrides Bing',
+        () async {
+      // 1. Short / ambiguous titles are never sent to fuzzy Bing image search.
+      expect(StylizedClearLogoService.isBingEligibleTitle('DB'), isFalse);
+      expect(StylizedClearLogoService.isBingEligibleTitle('Up'), isFalse);
+      expect(StylizedClearLogoService.isBingEligibleTitle('AI'), isFalse);
+      expect(StylizedClearLogoService.isBingEligibleTitle('爱'), isFalse);
+      expect(StylizedClearLogoService.isBingEligibleTitle('2026'), isFalse);
+      expect(StylizedClearLogoService.isBingEligibleTitle('可能的爱'), isTrue);
+      expect(StylizedClearLogoService.isBingEligibleTitle('三体'), isTrue);
+      expect(StylizedClearLogoService.isBingEligibleTitle('Dune'), isTrue);
+
+      // 2. Bing parser rejects Wikipedia/Wikimedia globe & non-movie cards, accepts verified movie wordmark card.
+      final wikiImg = Uri(
+        scheme: 'https',
+        host: 'upload.wikimedia.org',
+        path: '/wikipedia/commons/8/80/Wikipedia-logo-v2.svg.png',
+      ).toString();
+      final goodImg = Uri(
+        scheme: 'https',
+        host: 'img3.doubanio.com',
+        path: '/assets/possible_love_clearlogo.png',
+      ).toString();
+      final wikiPage = Uri(
+        scheme: 'https',
+        host: 'zh.wikipedia.org',
+        path: '/wiki/DB',
+      ).toString();
+      final moviePage = Uri(
+        scheme: 'https',
+        host: 'img3.doubanio.com',
+        path: '/subject/10001',
+      ).toString();
+      final bingHtml = '''
+        <a m="{&quot;murl&quot;:&quot;$wikiImg&quot;,&quot;purl&quot;:&quot;$wikiPage&quot;,&quot;t&quot;:&quot;DB - 维基百科&quot;,&quot;desc&quot;:&quot;Wikipedia globe&quot;}"></a>
+        <a m="{&quot;murl&quot;:&quot;$goodImg&quot;,&quot;purl&quot;:&quot;$moviePage&quot;,&quot;t&quot;:&quot;可能的爱 电影 2026 透明片名&quot;,&quot;desc&quot;:&quot;官方电影海报 clearlogo&quot;}"></a>
+      ''';
+      expect(
+        StylizedClearLogoService.extractBingPngCandidates(
+          bingHtml,
+          targetTitle: 'DB',
+          year: '2026',
+        ),
+        isEmpty,
+      );
+      final validCands = StylizedClearLogoService.extractBingPngCandidates(
+        bingHtml,
+        targetTitle: '可能的爱',
+        year: '2026',
+      );
+      expect(validCands, <String>[goodImg]);
+
+      // 3. Bing strict wordmark verifier (minAspectRatio: 1.45) rejects 1:1 circular/square logos (e.g. Wikipedia globe).
+      final squareGlobeRgba = Uint8List(120 * 120 * 4);
+      for (int y = 20; y < 100; y++) {
+        for (int x = 20; x < 100; x++) {
+          final i = (y * 120 + x) * 4;
+          squareGlobeRgba[i] = 220;
+          squareGlobeRgba[i + 1] = 220;
+          squareGlobeRgba[i + 2] = 220;
+          squareGlobeRgba[i + 3] = 255;
+        }
+      }
+      final squareGlobePng = encodeRgbaToPng(squareGlobeRgba, 120, 120);
+      expect(
+        verifyAndTrimClearLogoPng(squareGlobePng, minAspectRatio: 1.45),
+        isNull,
+      );
+
+      // 4. Official TMDB logo upgrades/overrides a faster bing_png candidate, and mismatched TMDB search result is rejected.
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final base = 'http://127.0.0.1:${server.port}';
+      final validWordmarkPng = _makeTransparentRgbaLogoPng();
+
+      server.listen((req) async {
+        if (req.uri.path == '/3/search/multi') {
+          final q = req.uri.queryParameters['query'] ?? '';
+          if (q == '不存在的测试电影') {
+            req.response
+              ..statusCode = 200
+              ..headers.contentType = ContentType.json
+              ..write(jsonEncode({
+                'results': [
+                  {
+                    'id': 99999,
+                    'media_type': 'movie',
+                    'title': 'Completely Unrelated Film',
+                    'original_title': 'Completely Unrelated Film',
+                    'release_date': '2026-01-01',
+                    'poster_path': '/wrong.jpg',
+                    'backdrop_path': '/wrong_bg.jpg',
+                  }
+                ],
+              }));
+            await req.response.close();
+            return;
+          }
+          // Delay TMDB slightly so bing_png returns first, then TMDB official overrides it.
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({
+              'results': [
+                {
+                  'id': 77701,
+                  'media_type': 'movie',
+                  'title': '可能的爱',
+                  'original_title': 'Possible Love',
+                  'release_date': '2026-05-01',
+                  'poster_path': '/p.jpg',
+                  'backdrop_path': '/b.jpg',
+                }
+              ],
+            }));
+          await req.response.close();
+          return;
+        }
+        if (req.uri.path == '/3/movie/77701/images') {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({
+              'backdrops': [
+                {
+                  'file_path': '/clean_bg.jpg',
+                  'iso_639_1': null,
+                  'width': 1920,
+                  'height': 1080,
+                }
+              ],
+              'logos': [
+                {
+                  'file_path': '/official_zh_logo.png',
+                  'iso_639_1': 'zh',
+                  'iso_3166_1': 'CN',
+                  'width': 500,
+                  'height': 160,
+                }
+              ],
+            }));
+          await req.response.close();
+          return;
+        }
+        if (req.uri.path.endsWith('.png')) {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType('image', 'png')
+            ..add(validWordmarkPng);
+          await req.response.close();
+          return;
+        }
+        req.response.statusCode = 404;
+        await req.response.close();
+      });
+
+      final tempDir = await Directory.systemTemp.createTemp('clearlogo_acc_');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+      final tmdb = TmdbArtworkService();
+      final cfg = TmdbConfig(
+        apiKey: '0123456789abcdef0123456789abcdef',
+        apiBaseUrl: base,
+        imageBaseUrl: base,
+      );
+
+      // Unrelated TMDB search fallback must return null instead of attaching wrong movie ClearLogo.
+      final unrelated = await tmdb.fetchCleanBackdropAndLogo(
+        title: '不存在的测试电影',
+        year: '2026',
+        preferTv: false,
+        config: cfg,
+      );
+      expect(unrelated, isNull);
+
+      final svc = StylizedClearLogoService(
+        tmdbService: tmdb,
+        cacheDirectory: tempDir,
+        chinaBackdropProvider: ({
+          required String title,
+          required String year,
+          required bool preferTv,
+        }) async =>
+            null,
+        chinaLogoProvider: ({
+          required String title,
+          required String year,
+          required bool preferTv,
+        }) async =>
+            <ChinaLogoCandidate>[
+              (
+                url: '$base/bing_fallback.png',
+                headers: const <String, String>{},
+                source: 'bing_png',
+              ),
+            ],
+      );
+      addTearDown(svc.dispose);
+
+      final resolved = await svc.resolveHeroArtwork(
+        title: '可能的爱',
+        year: '2026',
+        preferTv: false,
+        tmdbConfig: cfg,
+      );
+      expect(resolved, isNotNull);
+      expect(resolved!.logoSource, 'tmdb_logo');
+      expect(resolved.clearLogoUrl, contains('/official_zh_logo.png'));
     });
   });
 }

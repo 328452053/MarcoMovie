@@ -13,6 +13,7 @@ import os
 
 enum MarcoPlayerBackendKind: String, CaseIterable {
   case libmpv = "libmpv · VideoToolbox"
+  case mdkMetal = "MDK · Metal (杜比视界)"
   case avPlayer = "AVPlayer (回退)"
 
   var displayName: String { rawValue }
@@ -453,6 +454,7 @@ struct MarcoEngineCallbacks {
   var onFirstFrameReady: (() -> Void)?
   var onPlaybackEnded: (() -> Void)?
   var onPlaybackError: ((String) -> Void)?
+  var onDolbyVisionDetected: ((String) -> Void)?
 }
 
 // MARK: - Native libmpv Engine (VideoToolbox + HDR BT.2390 + ASS/PGS + Anime4K)
@@ -484,13 +486,16 @@ final class MarcoLibmpvEngine {
   private var pendingExternalAudioUrl: String = ""
   private var pendingResumeSec: Double = 0
   private var currentIsLive: Bool = false
+  private var isActivePlayback: Bool = false
   private var didEmitEndedForCurrentLoad: Bool = false
+  private var didReportDolbyVisionForCurrentLoad: Bool = false
   private var lastReportedDuration: Double = 0
   private var lastVideoWidth: Int = 0
   private var lastVideoHeight: Int = 0
   private var lastVideoCodec: String = ""
   private var lastPrimaries: String = ""
   private var lastGamma: String = ""
+  private var lastColormatrix: String = ""
   private var lastAid: String = "auto"
   private var lastSid: String = "auto"
 
@@ -531,19 +536,29 @@ final class MarcoLibmpvEngine {
     renderLayer?.isVsyncPaced ?? false
   }
 
+  private static let baseLavfOptions =
+    "seg_max_retry=5,strict=experimental,allowed_extensions=ALL," +
+    "protocol_whitelist=[udp,rtp,tcp,tls,data,file,http,https,crypto]"
+
   private func configurePreInitOptions(_ mpv: OpaquePointer) {
     // Zero-copy VideoToolbox hardware decoding + libmpv OpenGL render API + CoreAudio
     library.setOptionString(mpv, name: "vo", value: "libmpv")
     library.setOptionString(mpv, name: "hwdec", value: "videotoolbox")
-    library.setOptionString(mpv, name: "hwdec-codecs", value: "all")
+    library.setOptionString(mpv, name: "hwdec-codecs", value: "h264,hevc,mpeg2video,prores,vp9,av1")
     library.setOptionString(mpv, name: "vd-lavc-threads", value: "0")
     library.setOptionString(mpv, name: "ao", value: "coreaudio")
 
-    // 4K HDR dynamic tone-mapping (BT.2390 + perceptual gamut mapping + EDR/colorspace hint)
+    // Zero-overhead default scaling & explicit Anime4K off on macOS OpenGL
+    library.setOptionString(mpv, name: "glsl-shaders", value: "")
+    library.setOptionString(mpv, name: "gpu-shader-cache", value: "yes")
+    library.setOptionString(mpv, name: "scale", value: "bilinear")
+    library.setOptionString(mpv, name: "cscale", value: "bilinear")
+    library.setOptionString(mpv, name: "dscale", value: "bilinear")
+
+    // 4K HDR dynamic tone-mapping (BT.2390 + perceptual gamut mapping; disable compute-peak on macOS OpenGL)
     library.setOptionString(mpv, name: "tone-mapping", value: "bt.2390")
-    library.setOptionString(mpv, name: "hdr-compute-peak", value: "yes")
+    library.setOptionString(mpv, name: "hdr-compute-peak", value: "no")
     library.setOptionString(mpv, name: "gamut-mapping-mode", value: "perceptual")
-    library.setOptionString(mpv, name: "target-colorspace-hint", value: "yes")
 
     // ASS/SSA & Blu-ray PGS bitmap subtitles
     library.setOptionString(mpv, name: "sub-auto", value: "fuzzy")
@@ -553,7 +568,7 @@ final class MarcoLibmpvEngine {
     library.setOptionString(mpv, name: "sub-pos", value: "100")
     library.setOptionString(mpv, name: "blend-subtitles", value: "no")
 
-    // Zero-stutter cache, HTTP keep-alive & demuxer resilience (4K remux / HLS / local proxy)
+    // Zero-stutter cache & demuxer resilience (4K remux / encrypted or disguised HLS / local proxy)
     library.setOptionString(mpv, name: "cache", value: "yes")
     library.setOptionString(mpv, name: "cache-pause-initial", value: "no")
     library.setOptionString(mpv, name: "demuxer-max-bytes", value: "128MiB")
@@ -562,15 +577,15 @@ final class MarcoLibmpvEngine {
     library.setOptionString(
       mpv,
       name: "stream-lavf-o",
-      value: "reconnect=1,reconnect_streamed=1,reconnect_delay_max=4,multiple_requests=1"
+      value: "tls_verify=0,reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4"
     )
     library.setOptionString(
       mpv,
       name: "demuxer-lavf-o",
-      value: "protocol_whitelist=[file,http,https,tcp,tls,crypto,data],reconnect=1,reconnect_streamed=1,reconnect_delay_max=4,multiple_requests=1"
+      value: "\(Self.baseLavfOptions),tls_verify=0,reconnect=1,reconnect_delay_max=4"
     )
     library.setOptionString(mpv, name: "tls-verify", value: "no")
-    library.setOptionString(mpv, name: "network-timeout", value: "8")
+    library.setOptionString(mpv, name: "network-timeout", value: "20")
 
     // Desktop player lifecycle defaults
     library.setOptionString(mpv, name: "keep-open", value: "yes")
@@ -602,6 +617,7 @@ final class MarcoLibmpvEngine {
     library.observeProperty(mpv, name: "estimated-vf-fps", format: MPV_FORMAT_DOUBLE, userdata: 18)
     library.observeProperty(mpv, name: "cache-speed", format: MPV_FORMAT_DOUBLE, userdata: 19)
     library.observeProperty(mpv, name: "eof-reached", format: MPV_FORMAT_FLAG, userdata: 20)
+    library.observeProperty(mpv, name: "video-params/colormatrix", format: MPV_FORMAT_STRING, userdata: 21)
   }
 
   private func withActiveHandle<T>(_ body: (OpaquePointer) -> T) -> T? {
@@ -637,13 +653,16 @@ final class MarcoLibmpvEngine {
       ? Double(resolution.resumePositionMs) / 1000.0
       : 0.0
     currentIsLive = resolution.isLive
+    isActivePlayback = true
     didEmitEndedForCurrentLoad = false
+    didReportDolbyVisionForCurrentLoad = false
     lastReportedDuration = 0
     lastVideoWidth = 0
     lastVideoHeight = 0
     lastVideoCodec = ""
     lastPrimaries = ""
     lastGamma = ""
+    lastColormatrix = ""
     lastAid = "auto"
     lastSid = "auto"
     stateLock.unlock()
@@ -667,16 +686,21 @@ final class MarcoLibmpvEngine {
       library.setPropertyBool(mpv, name: "pause", value: false)
       library.commandAsync(mpv, args: ["loadfile", trimmedUrl, "replace"])
     }
+    renderLayer?.notifyPlaybackActivity()
   }
 
-  /// Fast-start demuxer tuning for direct `.m3u8`/`.flv`/`.ts` streams and live channels
-  /// so playback starts decoding immediately while preserving full probe depth for `.mp4`/`.mkv`/Blu-ray.
+  /// Fast-start demuxer tuning for direct `.m3u8`/`.flv`/`.ts` streams, RTSP, and live channels
+  /// while ensuring FFmpeg HLS `allowed_extensions=ALL` and safe probe depth for `.mp4`/`.mkv`/remux.
   private func applyDirectPlaybackTuning(url: String, isLive: Bool) {
+    let lowerUrl = url.lowercased()
+    let isRtsp = lowerUrl.hasPrefix("rtsp://")
+      || lowerUrl.hasPrefix("rtsps://")
+      || lowerUrl.hasPrefix("rtspt://")
     let lowerPath: String
     if let parsed = URL(string: url) {
       lowerPath = parsed.path.lowercased()
     } else {
-      lowerPath = url.split(separator: "?").first.map(String.init)?.lowercased() ?? url.lowercased()
+      lowerPath = url.split(separator: "?").first.map(String.init)?.lowercased() ?? lowerUrl
     }
     let isFastStreamingContainer = lowerPath.hasSuffix(".m3u8")
       || lowerPath.hasSuffix(".flv")
@@ -685,19 +709,61 @@ final class MarcoLibmpvEngine {
     _ = withActiveHandle { mpv in
       library.setPropertyString(mpv, name: "hwdec", value: "videotoolbox")
       library.setPropertyString(mpv, name: "cache-pause-initial", value: "no")
-      if isLive {
+      library.setPropertyString(mpv, name: "tls-verify", value: "no")
+      if isRtsp {
+        library.setPropertyString(mpv, name: "rtsp-transport", value: "tcp")
+        library.setPropertyString(mpv, name: "network-timeout", value: "12")
+        library.setPropertyString(mpv, name: "stream-lavf-o", value: "")
+        library.setPropertyString(mpv, name: "demuxer-lavf-o", value: "rtsp_transport=tcp,stimeout=10000000")
+        library.setPropertyString(mpv, name: "demuxer-readahead-secs", value: "8")
+        library.setPropertyString(mpv, name: "demuxer-lavf-probesize", value: "1048576")
+        library.setPropertyString(mpv, name: "demuxer-lavf-analyzeduration", value: "1.5")
+      } else if isLive {
+        library.setPropertyString(mpv, name: "network-timeout", value: "10")
+        library.setPropertyString(
+          mpv,
+          name: "stream-lavf-o",
+          value: "tls_verify=0,reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2"
+        )
+        library.setPropertyString(
+          mpv,
+          name: "demuxer-lavf-o",
+          value: "\(Self.baseLavfOptions),tls_verify=0,reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2,analyzeduration=1000000,probesize=1000000"
+        )
         library.setPropertyString(mpv, name: "demuxer-readahead-secs", value: "8")
         library.setPropertyString(mpv, name: "demuxer-lavf-probesize", value: "1048576")
         library.setPropertyString(mpv, name: "demuxer-lavf-analyzeduration", value: "1.5")
       } else if isFastStreamingContainer {
+        library.setPropertyString(mpv, name: "network-timeout", value: "20")
+        library.setPropertyString(
+          mpv,
+          name: "stream-lavf-o",
+          value: "tls_verify=0,reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4"
+        )
+        library.setPropertyString(
+          mpv,
+          name: "demuxer-lavf-o",
+          value: "\(Self.baseLavfOptions),tls_verify=0,reconnect=1,reconnect_delay_max=4"
+        )
         library.setPropertyString(mpv, name: "demuxer-readahead-secs", value: "20")
         library.setPropertyString(mpv, name: "demuxer-lavf-probesize", value: "2097152")
         library.setPropertyString(mpv, name: "demuxer-lavf-analyzeduration", value: "2.0")
       } else {
-        // Keep full demuxer analysis for MP4/MKV/remux so embedded PGS/ASS & Atmos tracks are always discovered.
+        // Keep full demuxer analysis for MP4/MKV/remux & extensionless streams so embedded PGS/ASS & Atmos tracks are discovered.
+        library.setPropertyString(mpv, name: "network-timeout", value: "20")
+        library.setPropertyString(
+          mpv,
+          name: "stream-lavf-o",
+          value: "tls_verify=0,reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4"
+        )
+        library.setPropertyString(
+          mpv,
+          name: "demuxer-lavf-o",
+          value: "\(Self.baseLavfOptions),tls_verify=0,reconnect=1,reconnect_delay_max=4"
+        )
         library.setPropertyString(mpv, name: "demuxer-readahead-secs", value: "20")
-        library.setPropertyString(mpv, name: "demuxer-lavf-probesize", value: "0")
-        library.setPropertyString(mpv, name: "demuxer-lavf-analyzeduration", value: "0")
+        library.setPropertyString(mpv, name: "demuxer-lavf-probesize", value: "5000000")
+        library.setPropertyString(mpv, name: "demuxer-lavf-analyzeduration", value: "5.0")
       }
     }
   }
@@ -730,9 +796,11 @@ final class MarcoLibmpvEngine {
       }
     }
 
+    // mpv `http-header-fields` is an OPT_STRINGLIST separated by commas `,`, not colons `:`.
+    // Each item uses `%<utf8-byte-length>%` fixed-length quoting so commas/colons inside header values stay intact.
     let formattedHeaderFields = extraHeaderLines.isEmpty
       ? ""
-      : extraHeaderLines.map { "%\($0.utf8.count)%\($0)" }.joined(separator: ":")
+      : extraHeaderLines.map { "%\($0.utf8.count)%\($0)" }.joined(separator: ",")
 
     _ = withActiveHandle { mpv in
       library.setPropertyString(mpv, name: "user-agent", value: userAgent)
@@ -749,6 +817,9 @@ final class MarcoLibmpvEngine {
     _ = withActiveHandle { mpv in
       library.setPropertyBool(mpv, name: "pause", value: paused)
     }
+    if !paused {
+      renderLayer?.notifyPlaybackActivity()
+    }
   }
 
   func seek(to seconds: Double) {
@@ -757,6 +828,7 @@ final class MarcoLibmpvEngine {
     _ = withActiveHandle { mpv in
       library.commandAsync(mpv, args: ["seek", String(format: "%.3f", clamped), "absolute"])
     }
+    renderLayer?.notifyPlaybackActivity()
   }
 
   func seekRelative(_ deltaSeconds: Double) {
@@ -764,6 +836,7 @@ final class MarcoLibmpvEngine {
     _ = withActiveHandle { mpv in
       library.commandAsync(mpv, args: ["seek", String(format: "%.3f", deltaSeconds), "relative"])
     }
+    renderLayer?.notifyPlaybackActivity()
   }
 
   func setVolume(_ volume: Double) {
@@ -850,7 +923,16 @@ final class MarcoLibmpvEngine {
     let joined = cleaned.joined(separator: ":")
     _ = withActiveHandle { mpv in
       library.setPropertyString(mpv, name: "glsl-shaders", value: joined)
+      if joined.isEmpty {
+        library.setPropertyString(mpv, name: "scale", value: "bilinear")
+        library.setPropertyString(mpv, name: "cscale", value: "bilinear")
+        library.setPropertyString(mpv, name: "dscale", value: "bilinear")
+      } else {
+        // Avoid compounding temporal interpolation on top of multi-pass CNN shaders on macOS OpenGL.
+        library.setPropertyString(mpv, name: "interpolation", value: "no")
+      }
     }
+    renderLayer?.notifyPlaybackActivity()
   }
 
   /// Applies safe display-sync / temporal interpolation settings matching
@@ -892,6 +974,7 @@ final class MarcoLibmpvEngine {
 
   func stop() {
     stateLock.lock()
+    isActivePlayback = false
     pendingExternalAudioUrl = ""
     pendingResumeSec = 0
     didEmitEndedForCurrentLoad = true
@@ -1000,11 +1083,16 @@ final class MarcoLibmpvEngine {
         library.commandAsync(mpv, args: ["seek", String(format: "%.3f", resumeSec), "absolute"])
       }
       refreshAndEmitTrackList(handle: mpv)
+      renderLayer?.notifyPlaybackActivity()
       DispatchQueue.main.async { [weak self] in
         self?.callbacks.onFileLoaded?()
       }
 
+    case MPV_EVENT_SEEK:
+      renderLayer?.notifyPlaybackActivity()
+
     case MPV_EVENT_PLAYBACK_RESTART:
+      renderLayer?.notifyPlaybackActivity()
       DispatchQueue.main.async { [weak self] in
         self?.callbacks.onFirstFrameReady?()
       }
@@ -1039,6 +1127,11 @@ final class MarcoLibmpvEngine {
     property prop: MpvEventProperty,
     handle mpv: OpaquePointer
   ) {
+    stateLock.lock()
+    let active = isActivePlayback
+    stateLock.unlock()
+    guard active else { return }
+
     switch name {
     case "time-pos":
       guard prop.format == MPV_FORMAT_DOUBLE, let ptr = prop.data else { return }
@@ -1149,6 +1242,10 @@ final class MarcoLibmpvEngine {
       let gamma = readStringPropertyValue(prop) ?? ""
       updateVideoParams(gamma: gamma)
 
+    case "video-params/colormatrix":
+      let cm = readStringPropertyValue(prop) ?? ""
+      updateVideoParams(colormatrix: cm)
+
     case "estimated-vf-fps":
       guard prop.format == MPV_FORMAT_DOUBLE, let ptr = prop.data else { return }
       let fps = ptr.assumingMemoryBound(to: Double.self).pointee
@@ -1190,7 +1287,7 @@ final class MarcoLibmpvEngine {
   private func emitPlaybackEndedOnce() {
     stateLock.lock()
     let isLive = currentIsLive
-    if isLive || didEmitEndedForCurrentLoad {
+    if isLive || !isActivePlayback || didEmitEndedForCurrentLoad {
       stateLock.unlock()
       return
     }
@@ -1207,7 +1304,8 @@ final class MarcoLibmpvEngine {
     height: Int? = nil,
     codec: String? = nil,
     primaries: String? = nil,
-    gamma: String? = nil
+    gamma: String? = nil,
+    colormatrix: String? = nil
   ) {
     stateLock.lock()
     if let w = width { lastVideoWidth = max(0, w) }
@@ -1215,17 +1313,35 @@ final class MarcoLibmpvEngine {
     if let c = codec { lastVideoCodec = Self.formatCodecName(c) }
     if let p = primaries { lastPrimaries = p.lowercased() }
     if let g = gamma { lastGamma = g.lowercased() }
+    if let cm = colormatrix { lastColormatrix = cm.lowercased() }
 
     let w = lastVideoWidth
     let h = lastVideoHeight
     let c = lastVideoCodec
-    let hdr = Self.computeHdrBadge(primaries: lastPrimaries, gamma: lastGamma, codec: c)
+    let cm = lastColormatrix
+    let hdr = Self.computeHdrBadge(
+      primaries: lastPrimaries,
+      gamma: lastGamma,
+      colormatrix: cm,
+      codec: c
+    )
+    let shouldReportDv = isActivePlayback
+      && !currentIsLive
+      && !didReportDolbyVisionForCurrentLoad
+      && MarcoDolbyVisionDetector.isDolbyVisionRuntimeSignal(colormatrix: cm, codec: c)
+    if shouldReportDv {
+      didReportDolbyVisionForCurrentLoad = true
+    }
+    let dvSignal = !cm.isEmpty ? cm : c
     stateLock.unlock()
 
     DispatchQueue.main.async { [weak self] in
       self?.callbacks.onVideoParamsChanged?(w, h, c, hdr)
       if w > 0 && h > 0 {
         self?.callbacks.onFirstFrameReady?()
+      }
+      if shouldReportDv {
+        self?.callbacks.onDolbyVisionDetected?(dvSignal)
       }
     }
   }
@@ -1329,8 +1445,19 @@ final class MarcoLibmpvEngine {
     return trimmed.uppercased()
   }
 
-  private static func computeHdrBadge(primaries: String, gamma: String, codec: String) -> String {
-    if codec.lowercased().contains("dovi") || codec.lowercased().contains("dolby") {
+  private static func computeHdrBadge(
+    primaries: String,
+    gamma: String,
+    colormatrix: String = "",
+    codec: String
+  ) -> String {
+    let cm = colormatrix.lowercased()
+    if cm.contains("dolbyvision")
+      || cm.contains("dovi")
+      || cm.contains("ictcp")
+      || cm.contains("ipt")
+      || codec.lowercased().contains("dovi")
+      || codec.lowercased().contains("dolby") {
       return "Dolby Vision"
     }
     if gamma == "pq" || gamma == "smpte2084" || gamma == "st2084" {
@@ -1891,6 +2018,11 @@ final class MarcoPlayerController: ObservableObject {
   // MARK: Native Surface & Callbacks
 
   let mpvHostView: MarcoMpvVideoNSView
+  let mdkHostView: MarcoMdkMetalNSView
+
+  var isMdkMetalAvailable: Bool {
+    MarcoMdkLibrary.shared != nil && MarcoMdkLibrary.isMetalSupported()
+  }
 
   var fallbackAVPlayer: AVPlayer? {
     avFallbackEngine?.player
@@ -1919,8 +2051,18 @@ final class MarcoPlayerController: ObservableObject {
   // MARK: Internal Engine & Timers
 
   private var libmpvEngine: MarcoLibmpvEngine?
+  private var mdkEngine: MarcoMdkEngine?
   private var avFallbackEngine: MarcoAvPlayerFallbackEngine?
   private let wakeLock = MarcoWakeLockManager()
+
+  private var currentSettingsSnapshot: MarcoSettings?
+  private var currentShaderPathsSnapshot: [String] = []
+  private var currentVideoTitleForDetection: String = ""
+  private var hasAttemptedMdkHandoffForCurrentLoad: Bool = false
+  private var hasAttemptedMdkFallbackToMpvForCurrentLoad: Bool = false
+  private var hasAttemptedDirectFallbackForCurrentLoad: Bool = false
+  private var hasAttemptedMpvFallbackToMdkForCurrentLoad: Bool = false
+  private var userForcedBackendKind: MarcoPlayerBackendKind? = nil
 
   private var currentDisplayInfo = MarcoDisplayRefreshInfo(
     refreshRateHz: 60.0,
@@ -1962,6 +2104,10 @@ final class MarcoPlayerController: ObservableObject {
     _ = hostView.layer
     self.mpvHostView = hostView
 
+    let metalHost = MarcoMdkMetalNSView(frame: .zero)
+    _ = metalHost.layer
+    self.mdkHostView = metalHost
+
     if let mpvLayer = hostView.mpvLayer,
        let mpvEngine = MarcoLibmpvEngine(layer: mpvLayer, playbackClock: clock) {
       self.libmpvEngine = mpvEngine
@@ -1994,23 +2140,44 @@ final class MarcoPlayerController: ObservableObject {
     wireEngineCallbacks()
   }
 
+  private func ensureMdkEngineReady() -> MarcoMdkEngine? {
+    if let existing = mdkEngine {
+      return existing
+    }
+    guard isMdkMetalAvailable,
+          let engine = MarcoMdkEngine(hostView: mdkHostView, playbackClock: playbackClock) else {
+      return nil
+    }
+    engine.callbacks = makeEngineCallbacks(for: .mdkMetal)
+    mdkEngine = engine
+    return engine
+  }
+
   private func wireEngineCallbacks() {
-    let callbacks = MarcoEngineCallbacks(
+    libmpvEngine?.callbacks = makeEngineCallbacks(for: .libmpv)
+    mdkEngine?.callbacks = makeEngineCallbacks(for: .mdkMetal)
+    avFallbackEngine?.callbacks = makeEngineCallbacks(for: .avPlayer)
+  }
+
+  private func makeEngineCallbacks(for sourceBackend: MarcoPlayerBackendKind) -> MarcoEngineCallbacks {
+    MarcoEngineCallbacks(
       onPositionChanged: nil,
       onDurationChanged: { [weak self] dur in
         Task { @MainActor [weak self] in
-          self?.handleDurationUpdate(dur)
+          guard let self = self, !self.isTornDown, self.backendKind == sourceBackend else { return }
+          self.handleDurationUpdate(dur)
         }
       },
       onBufferedPositionChanged: nil,
       onPausedChanged: { [weak self] paused in
         Task { @MainActor [weak self] in
-          self?.handlePausedUpdate(paused)
+          guard let self = self, !self.isTornDown, self.backendKind == sourceBackend else { return }
+          self.handlePausedUpdate(paused)
         }
       },
       onBufferingChanged: { [weak self] buffering in
         Task { @MainActor [weak self] in
-          guard let self = self else { return }
+          guard let self = self, !self.isTornDown, self.backendKind == sourceBackend else { return }
           if self.isBuffering != buffering {
             self.isBuffering = buffering
             self.syncTimelinePublishingState()
@@ -2019,7 +2186,7 @@ final class MarcoPlayerController: ObservableObject {
       },
       onVolumeChanged: { [weak self] vol in
         Task { @MainActor [weak self] in
-          guard let self = self else { return }
+          guard let self = self, !self.isTornDown, self.backendKind == sourceBackend else { return }
           let clamped = min(150.0, max(0.0, vol))
           if abs(self.volume - clamped) >= 0.5 {
             self.volume = clamped
@@ -2028,7 +2195,7 @@ final class MarcoPlayerController: ObservableObject {
       },
       onMutedChanged: { [weak self] muted in
         Task { @MainActor [weak self] in
-          guard let self = self else { return }
+          guard let self = self, !self.isTornDown, self.backendKind == sourceBackend else { return }
           if self.isMuted != muted {
             self.isMuted = muted
           }
@@ -2036,7 +2203,7 @@ final class MarcoPlayerController: ObservableObject {
       },
       onSpeedChanged: { [weak self] spd in
         Task { @MainActor [weak self] in
-          guard let self = self else { return }
+          guard let self = self, !self.isTornDown, self.backendKind == sourceBackend else { return }
           if abs(self.speed - spd) >= 0.01 {
             self.speed = spd
           }
@@ -2044,7 +2211,7 @@ final class MarcoPlayerController: ObservableObject {
       },
       onTracksChanged: { [weak self] audios, subs, activeAid, activeSid in
         Task { @MainActor [weak self] in
-          guard let self = self else { return }
+          guard let self = self, !self.isTornDown, self.backendKind == sourceBackend else { return }
           self.audioTracks = audios
           self.subtitleTracks = subs
           self.activeAudioTrackId = activeAid
@@ -2053,13 +2220,13 @@ final class MarcoPlayerController: ObservableObject {
       },
       onVideoParamsChanged: { [weak self] w, h, codec, hdr in
         Task { @MainActor [weak self] in
-          guard let self = self else { return }
+          guard let self = self, !self.isTornDown, self.backendKind == sourceBackend else { return }
           let dimsChanged = (self.videoWidth != w || self.videoHeight != h)
           self.videoWidth = w
           self.videoHeight = h
           self.videoCodec = codec
           self.hdrBadge = hdr
-          if dimsChanged {
+          if dimsChanged && sourceBackend == .libmpv {
             self.reapplySubtitleLiftIfPossible()
           }
         }
@@ -2068,7 +2235,7 @@ final class MarcoPlayerController: ObservableObject {
       onCacheSpeedChanged: nil,
       onFileLoaded: { [weak self] in
         Task { @MainActor [weak self] in
-          guard let self = self else { return }
+          guard let self = self, !self.isTornDown, self.backendKind == sourceBackend else { return }
           self.isLoading = false
           self.errorMessage = nil
           self.syncTimelinePublishingState()
@@ -2077,7 +2244,7 @@ final class MarcoPlayerController: ObservableObject {
       },
       onFirstFrameReady: { [weak self] in
         Task { @MainActor [weak self] in
-          guard let self = self else { return }
+          guard let self = self, !self.isTornDown, self.backendKind == sourceBackend else { return }
           if !self.hasFirstFrame {
             self.hasFirstFrame = true
           }
@@ -2091,12 +2258,84 @@ final class MarcoPlayerController: ObservableObject {
       },
       onPlaybackEnded: { [weak self] in
         Task { @MainActor [weak self] in
-          self?.handlePlaybackEnded()
+          guard let self = self, !self.isTornDown, self.backendKind == sourceBackend else { return }
+          self.handlePlaybackEnded()
         }
       },
       onPlaybackError: { [weak self] message in
         Task { @MainActor [weak self] in
-          guard let self = self else { return }
+          guard let self = self, !self.isTornDown, self.backendKind == sourceBackend else { return }
+          if sourceBackend == .mdkMetal,
+             !self.hasFirstFrame,
+             !self.hasAttemptedMdkFallbackToMpvForCurrentLoad,
+             self.libmpvEngine != nil,
+             let resolution = self.currentResolution,
+             let settings = self.currentSettingsSnapshot {
+            self.hasAttemptedMdkFallbackToMpvForCurrentLoad = true
+            self.mdkEngine?.stop()
+            self.backendKind = .libmpv
+            self.loadOnActiveBackend(
+              resolution: resolution,
+              settings: settings,
+              displayInfo: self.currentDisplayInfo,
+              shaderPaths: self.currentShaderPathsSnapshot
+            )
+            self.flashStatusHint("MDK Metal 打开失败，已自动切回 libmpv 播放", durationSeconds: 2.8)
+            return
+          }
+          if !self.hasFirstFrame,
+             !self.hasAttemptedDirectFallbackForCurrentLoad,
+             let resolution = self.currentResolution,
+             let settings = self.currentSettingsSnapshot,
+             !resolution.isOffline,
+             !resolution.isNetdisk {
+            let directUrl = resolution.directPlayUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            let activeUrl = resolution.playUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !directUrl.isEmpty && directUrl != activeUrl {
+              self.hasAttemptedDirectFallbackForCurrentLoad = true
+              let directAudio = resolution.directAudioFileUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+              let directResolution = Self.copyResolution(
+                resolution,
+                playUrl: directUrl,
+                audioFileUrl: directAudio.isEmpty ? resolution.audioFileUrl : directAudio,
+                headers: resolution.directHeaders,
+                directPlayUrl: "",
+                directHeaders: [:],
+                directAudioFileUrl: "",
+                resumePositionMs: resolution.resumePositionMs
+              )
+              self.currentResolution = directResolution
+              self.loadOnActiveBackend(
+                resolution: directResolution,
+                settings: settings,
+                displayInfo: self.currentDisplayInfo,
+                shaderPaths: self.currentShaderPathsSnapshot
+              )
+              self.flashStatusHint("代理通道异常，已自动切换直连播放", durationSeconds: 2.6)
+              return
+            }
+          }
+          if sourceBackend == .libmpv,
+             !self.hasFirstFrame,
+             !self.hasAttemptedMpvFallbackToMdkForCurrentLoad,
+             self.userForcedBackendKind != .libmpv,
+             self.isMdkMetalAvailable,
+             let resolution = self.currentResolution,
+             let settings = self.currentSettingsSnapshot,
+             self.ensureMdkEngineReady() != nil {
+            self.hasAttemptedMpvFallbackToMdkForCurrentLoad = true
+            self.hasAttemptedMdkFallbackToMpvForCurrentLoad = true
+            self.libmpvEngine?.stop()
+            self.backendKind = .mdkMetal
+            self.loadOnActiveBackend(
+              resolution: resolution,
+              settings: settings,
+              displayInfo: self.currentDisplayInfo,
+              shaderPaths: self.currentShaderPathsSnapshot
+            )
+            self.flashStatusHint("libmpv 打开失败，已自动切换 MDK 引擎重试", durationSeconds: 2.8)
+            return
+          }
           self.isLoading = false
           self.isBuffering = false
           self.isPlaying = false
@@ -2106,11 +2345,23 @@ final class MarcoPlayerController: ObservableObject {
           self.wakeLock.setActive(false)
           self.errorMessage = message
         }
+      },
+      onDolbyVisionDetected: { [weak self] signal in
+        Task { @MainActor [weak self] in
+          guard let self = self,
+                !self.isTornDown,
+                sourceBackend == .libmpv,
+                self.backendKind == .libmpv,
+                !self.isLive,
+                self.userForcedBackendKind != .libmpv,
+                !self.hasAttemptedMdkHandoffForCurrentLoad,
+                self.isMdkMetalAvailable else {
+            return
+          }
+          self.handoffCurrentSessionToMdkMetal(reason: signal)
+        }
       }
     )
-
-    libmpvEngine?.callbacks = callbacks
-    avFallbackEngine?.callbacks = callbacks
   }
 
   // MARK: - Open & Media Session Control
@@ -2119,17 +2370,83 @@ final class MarcoPlayerController: ObservableObject {
     resolution: MarcoPlaybackResolution,
     settings: MarcoSettings,
     displayInfo: MarcoDisplayRefreshInfo,
-    shaderPaths: [String] = []
+    shaderPaths: [String] = [],
+    videoTitle: String = ""
   ) {
     isTornDown = false
     ensureEngineReady()
     cancelSkipCountdownInternal(markHandled: false)
 
     currentResolution = resolution
+    currentSettingsSnapshot = settings
+    currentShaderPathsSnapshot = shaderPaths
+    currentVideoTitleForDetection = videoTitle
     currentDisplayInfo = displayInfo
     currentVideoSyncMode = MarcoVideoSyncMode(rawValue: settings.macosVideoSyncMode) ?? .auto
     currentVideoSyncTscale = MarcoVideoSyncTscale(rawValue: settings.macosVideoSyncTscale) ?? .oversample
 
+    hasAttemptedMdkHandoffForCurrentLoad = false
+    hasAttemptedMdkFallbackToMpvForCurrentLoad = false
+    hasAttemptedDirectFallbackForCurrentLoad = false
+    hasAttemptedMpvFallbackToMdkForCurrentLoad = false
+
+    let looksDolbyVision = !resolution.isLive && MarcoDolbyVisionDetector.isLikelyDolbyVision(
+      url: resolution.playUrl,
+      episodeTitle: resolution.episodeTitle,
+      lineName: resolution.lineName,
+      videoTitle: videoTitle,
+      specBadges: resolution.specBadges
+    )
+
+    var autoRoutedDolbyVision = false
+    let targetBackend: MarcoPlayerBackendKind
+    if userForcedBackendKind == .mdkMetal && isMdkMetalAvailable, ensureMdkEngineReady() != nil {
+      targetBackend = .mdkMetal
+    } else if userForcedBackendKind == .libmpv && libmpvEngine != nil {
+      targetBackend = .libmpv
+    } else if looksDolbyVision && isMdkMetalAvailable, ensureMdkEngineReady() != nil {
+      targetBackend = .mdkMetal
+      autoRoutedDolbyVision = true
+    } else if libmpvEngine != nil {
+      targetBackend = .libmpv
+    } else {
+      targetBackend = .avPlayer
+    }
+
+    if backendKind != targetBackend {
+      backendKind = targetBackend
+    }
+
+    if targetBackend != .libmpv {
+      libmpvEngine?.stop()
+    }
+    if targetBackend != .mdkMetal {
+      mdkEngine?.stop()
+    }
+    if targetBackend != .avPlayer {
+      avFallbackEngine?.stop()
+    }
+
+    loadOnActiveBackend(
+      resolution: resolution,
+      settings: settings,
+      displayInfo: displayInfo,
+      shaderPaths: shaderPaths
+    )
+
+    if autoRoutedDolbyVision {
+      flashStatusHint("杜比视界 · 已启用 MDK Metal 原生色彩引擎", durationSeconds: 2.6)
+    } else if resolution.removedAdSegments > 0 {
+      flashStatusHint("已智能过滤 \(resolution.removedAdSegments) 段切片广告", durationSeconds: 2.6)
+    }
+  }
+
+  private func loadOnActiveBackend(
+    resolution: MarcoPlaybackResolution,
+    settings: MarcoSettings,
+    displayInfo: MarcoDisplayRefreshInfo,
+    shaderPaths: [String]
+  ) {
     let resolvedAspect = MarcoAspectMode(rawValue: settings.defaultAspectMode) ?? .contain
     let resolvedPreset = MarcoAnime4kPreset(rawValue: settings.anime4kPreset) ?? .off
     let resolvedSpeed = resolution.isLive ? 1.0 : min(4.0, max(0.25, settings.playSpeed))
@@ -2170,27 +2487,162 @@ final class MarcoPlayerController: ObservableObject {
     syncTimelinePublishingState()
     onClockDiscontinuity?()
 
-    if let mpv = libmpvEngine {
-      mpv.load(
-        resolution: resolution,
-        videoSyncMode: currentVideoSyncMode,
-        tscale: currentVideoSyncTscale,
-        displayInfo: displayInfo,
-        aspectMode: resolvedAspect,
-        speed: resolvedSpeed,
-        volume: volume,
-        shaderPaths: resolvedPreset == .off ? [] : shaderPaths
-      )
-      mpv.setMuted(isMuted)
-      reapplySubtitleLiftIfPossible()
-    } else if let av = avFallbackEngine {
-      av.load(resolution: resolution, speed: resolvedSpeed, volume: volume)
-      av.setMuted(isMuted)
+    switch backendKind {
+    case .mdkMetal:
+      if let mdk = ensureMdkEngineReady() {
+        mdk.load(
+          resolution: resolution,
+          aspectMode: resolvedAspect,
+          speed: resolvedSpeed,
+          volume: volume,
+          muted: isMuted
+        )
+      } else if let mpv = libmpvEngine {
+        backendKind = .libmpv
+        mpv.load(
+          resolution: resolution,
+          videoSyncMode: currentVideoSyncMode,
+          tscale: currentVideoSyncTscale,
+          displayInfo: displayInfo,
+          aspectMode: resolvedAspect,
+          speed: resolvedSpeed,
+          volume: volume,
+          shaderPaths: resolvedPreset == .off ? [] : shaderPaths
+        )
+        mpv.setMuted(isMuted)
+        reapplySubtitleLiftIfPossible()
+      } else if let av = avFallbackEngine {
+        backendKind = .avPlayer
+        av.load(resolution: resolution, speed: resolvedSpeed, volume: volume)
+        av.setMuted(isMuted)
+      }
+
+    case .libmpv:
+      if let mpv = libmpvEngine {
+        mpv.load(
+          resolution: resolution,
+          videoSyncMode: currentVideoSyncMode,
+          tscale: currentVideoSyncTscale,
+          displayInfo: displayInfo,
+          aspectMode: resolvedAspect,
+          speed: resolvedSpeed,
+          volume: volume,
+          shaderPaths: resolvedPreset == .off ? [] : shaderPaths
+        )
+        mpv.setMuted(isMuted)
+        reapplySubtitleLiftIfPossible()
+      } else if let av = avFallbackEngine {
+        backendKind = .avPlayer
+        av.load(resolution: resolution, speed: resolvedSpeed, volume: volume)
+        av.setMuted(isMuted)
+      }
+
+    case .avPlayer:
+      if let av = avFallbackEngine {
+        av.load(resolution: resolution, speed: resolvedSpeed, volume: volume)
+        av.setMuted(isMuted)
+      }
+    }
+  }
+
+  private func handoffCurrentSessionToMdkMetal(reason: String) {
+    guard let resolution = currentResolution,
+          let settings = currentSettingsSnapshot,
+          ensureMdkEngineReady() != nil else {
+      return
+    }
+    hasAttemptedMdkHandoffForCurrentLoad = true
+    let liveSec = max(0.0, playbackClock.interpolatedPosition())
+    let resumeMs = (!resolution.isLive && liveSec > 1.5)
+      ? Int((liveSec * 1000.0).rounded())
+      : resolution.resumePositionMs
+    let handoffResolution = Self.copyResolution(resolution, resumePositionMs: resumeMs)
+
+    libmpvEngine?.stop()
+    backendKind = .mdkMetal
+    loadOnActiveBackend(
+      resolution: handoffResolution,
+      settings: settings,
+      displayInfo: currentDisplayInfo,
+      shaderPaths: currentShaderPathsSnapshot
+    )
+    flashStatusHint("检测到杜比视界，已自动切换 MDK Metal 原生渲染", durationSeconds: 2.8)
+  }
+
+  func switchBackendManually(to target: MarcoPlayerBackendKind) {
+    guard target != backendKind else { return }
+    guard let resolution = currentResolution, let settings = currentSettingsSnapshot else {
+      userForcedBackendKind = target
+      return
+    }
+    if target == .mdkMetal {
+      guard isMdkMetalAvailable, ensureMdkEngineReady() != nil else {
+        flashStatusHint("当前设备不支持 MDK Metal 渲染引擎", durationSeconds: 2.2)
+        return
+      }
+    } else if target == .libmpv {
+      guard libmpvEngine != nil else {
+        flashStatusHint("libmpv 内核不可用", durationSeconds: 2.0)
+        return
+      }
     }
 
-    if resolution.removedAdSegments > 0 {
-      flashStatusHint("已智能过滤 \(resolution.removedAdSegments) 段切片广告", durationSeconds: 2.6)
-    }
+    userForcedBackendKind = target
+    hasAttemptedMdkHandoffForCurrentLoad = true
+    hasAttemptedMdkFallbackToMpvForCurrentLoad = false
+    hasAttemptedMpvFallbackToMdkForCurrentLoad = false
+
+    let liveSec = max(0.0, playbackClock.interpolatedPosition())
+    let resumeMs = (!resolution.isLive && liveSec > 1.5)
+      ? Int((liveSec * 1000.0).rounded())
+      : resolution.resumePositionMs
+    let switchedResolution = Self.copyResolution(resolution, resumePositionMs: resumeMs)
+
+    if target != .libmpv { libmpvEngine?.stop() }
+    if target != .mdkMetal { mdkEngine?.stop() }
+    if target != .avPlayer { avFallbackEngine?.stop() }
+
+    backendKind = target
+    loadOnActiveBackend(
+      resolution: switchedResolution,
+      settings: settings,
+      displayInfo: currentDisplayInfo,
+      shaderPaths: currentShaderPathsSnapshot
+    )
+    flashStatusHint("已切换渲染内核：\(target.displayName)", durationSeconds: 2.4)
+  }
+
+  private static func copyResolution(
+    _ source: MarcoPlaybackResolution,
+    playUrl: String? = nil,
+    audioFileUrl: String? = nil,
+    headers: [String: String]? = nil,
+    directPlayUrl: String? = nil,
+    directHeaders: [String: String]? = nil,
+    directAudioFileUrl: String? = nil,
+    resumePositionMs: Int
+  ) -> MarcoPlaybackResolution {
+    MarcoPlaybackResolution(
+      sessionId: source.sessionId,
+      playUrl: playUrl ?? source.playUrl,
+      audioFileUrl: audioFileUrl ?? source.audioFileUrl,
+      headers: headers ?? source.headers,
+      directPlayUrl: directPlayUrl ?? source.directPlayUrl,
+      directHeaders: directHeaders ?? source.directHeaders,
+      directAudioFileUrl: directAudioFileUrl ?? source.directAudioFileUrl,
+      isLive: source.isLive,
+      isNetdisk: source.isNetdisk,
+      isOffline: source.isOffline,
+      removedAdSegments: source.removedAdSegments,
+      skipIntroSec: source.skipIntroSec,
+      skipOutroSec: source.skipOutroSec,
+      resumePositionMs: resumePositionMs,
+      chapters: source.chapters,
+      specBadges: source.specBadges,
+      episodeTitle: source.episodeTitle,
+      lineName: source.lineName,
+      resolvedSiteKey: source.resolvedSiteKey
+    )
   }
 
   func togglePlayPause() {
@@ -2199,10 +2651,13 @@ final class MarcoPlayerController: ObservableObject {
 
   func setPaused(_ paused: Bool) {
     playbackClock.updatePlaybackState(isPlaying: !paused)
-    if let mpv = libmpvEngine {
-      mpv.setPaused(paused)
-    } else if let av = avFallbackEngine {
-      av.setPaused(paused)
+    switch backendKind {
+    case .libmpv:
+      libmpvEngine?.setPaused(paused)
+    case .mdkMetal:
+      mdkEngine?.setPaused(paused)
+    case .avPlayer:
+      avFallbackEngine?.setPaused(paused)
     }
     isPlaying = !paused
     wakeLock.setActive(!paused)
@@ -2235,10 +2690,13 @@ final class MarcoPlayerController: ObservableObject {
     let upper = dur > 0 ? dur : max(0, seconds)
     let clamped = min(upper, max(0, seconds.isFinite ? seconds : 0))
     playbackClock.setPositionImmediate(clamped)
-    if let mpv = libmpvEngine {
-      mpv.seek(to: clamped)
-    } else if let av = avFallbackEngine {
-      av.seek(to: clamped)
+    switch backendKind {
+    case .libmpv:
+      libmpvEngine?.seek(to: clamped)
+    case .mdkMetal:
+      mdkEngine?.seek(to: clamped)
+    case .avPlayer:
+      avFallbackEngine?.seek(to: clamped)
     }
     flushTimelineSnapshot(force: true)
     onClockDiscontinuity?()
@@ -2251,10 +2709,13 @@ final class MarcoPlayerController: ObservableObject {
     let next = max(0, playbackClock.interpolatedPosition() + deltaSeconds)
     let clamped = dur > 0 ? min(dur, next) : next
     playbackClock.setPositionImmediate(clamped)
-    if let mpv = libmpvEngine {
-      mpv.seekRelative(deltaSeconds)
-    } else if let av = avFallbackEngine {
-      av.seekRelative(deltaSeconds)
+    switch backendKind {
+    case .libmpv:
+      libmpvEngine?.seekRelative(deltaSeconds)
+    case .mdkMetal:
+      mdkEngine?.seek(to: clamped)
+    case .avPlayer:
+      avFallbackEngine?.seekRelative(deltaSeconds)
     }
     flushTimelineSnapshot(force: true)
     onClockDiscontinuity?()
@@ -2269,9 +2730,11 @@ final class MarcoPlayerController: ObservableObject {
     if clamped > 0 && isMuted {
       isMuted = false
       libmpvEngine?.setMuted(false)
+      mdkEngine?.setMuted(false)
       avFallbackEngine?.setMuted(false)
     }
     libmpvEngine?.setVolume(clamped)
+    mdkEngine?.setVolume(clamped)
     avFallbackEngine?.setVolume(clamped)
   }
 
@@ -2284,6 +2747,7 @@ final class MarcoPlayerController: ObservableObject {
     let next = !isMuted
     isMuted = next
     libmpvEngine?.setMuted(next)
+    mdkEngine?.setMuted(next)
     avFallbackEngine?.setMuted(next)
     flashStatusHint(next ? "已静音" : "取消静音 · \(Int(volume.rounded()))%", durationSeconds: 1.4)
   }
@@ -2292,23 +2756,42 @@ final class MarcoPlayerController: ObservableObject {
     let clamped = min(4.0, max(0.25, value.isFinite ? value : 1.0))
     speed = clamped
     playbackClock.updatePlaybackState(playbackRate: clamped)
-    libmpvEngine?.setSpeed(clamped)
-    avFallbackEngine?.setSpeed(clamped)
+    switch backendKind {
+    case .libmpv:
+      libmpvEngine?.setSpeed(clamped)
+    case .mdkMetal:
+      mdkEngine?.setSpeed(clamped)
+    case .avPlayer:
+      avFallbackEngine?.setSpeed(clamped)
+    }
     let label = abs(clamped - 1.0) < 0.01 ? "1.0x 正常倍速" : String(format: "%.2gx 倍速", clamped)
     flashStatusHint(label, durationSeconds: 1.5)
   }
 
   func setAspectMode(_ mode: MarcoAspectMode) {
     aspectMode = mode
-    libmpvEngine?.setAspectMode(mode)
-    reapplySubtitleLiftIfPossible()
+    switch backendKind {
+    case .libmpv:
+      libmpvEngine?.setAspectMode(mode)
+      reapplySubtitleLiftIfPossible()
+    case .mdkMetal:
+      mdkEngine?.setAspectMode(mode)
+    case .avPlayer:
+      break
+    }
     flashStatusHint("画面比例：\(mode.title)", durationSeconds: 1.5)
   }
 
   func selectAudioTrack(_ trackId: String) {
     activeAudioTrackId = trackId
-    libmpvEngine?.selectAudioTrack(trackId)
-    avFallbackEngine?.selectAudioTrack(trackId)
+    switch backendKind {
+    case .libmpv:
+      libmpvEngine?.selectAudioTrack(trackId)
+    case .mdkMetal:
+      mdkEngine?.selectAudioTrack(trackId)
+    case .avPlayer:
+      avFallbackEngine?.selectAudioTrack(trackId)
+    }
     if let match = audioTracks.first(where: { $0.id == trackId }) {
       flashStatusHint("音轨：\(match.displayLabel)", durationSeconds: 1.8)
     }
@@ -2316,8 +2799,14 @@ final class MarcoPlayerController: ObservableObject {
 
   func selectSubtitleTrack(_ trackId: String) {
     activeSubtitleTrackId = trackId
-    libmpvEngine?.selectSubtitleTrack(trackId)
-    avFallbackEngine?.selectSubtitleTrack(trackId)
+    switch backendKind {
+    case .libmpv:
+      libmpvEngine?.selectSubtitleTrack(trackId)
+    case .mdkMetal:
+      mdkEngine?.selectSubtitleTrack(trackId)
+    case .avPlayer:
+      avFallbackEngine?.selectSubtitleTrack(trackId)
+    }
     if trackId == "no" {
       flashStatusHint("字幕已关闭", durationSeconds: 1.5)
     } else if let match = subtitleTracks.first(where: { $0.id == trackId }) {
@@ -2326,13 +2815,25 @@ final class MarcoPlayerController: ObservableObject {
   }
 
   func addExternalSubtitle(url: URL) {
-    guard let mpv = libmpvEngine else {
-      flashStatusHint("当前 AVPlayer 回退内核暂不支持外挂字幕", durationSeconds: 2.2)
-      return
-    }
     let target = url.isFileURL ? url.path : url.absoluteString
-    mpv.addExternalSubtitle(path: target)
-    flashStatusHint("已加载外挂字幕：\(url.lastPathComponent)", durationSeconds: 2.0)
+    switch backendKind {
+    case .libmpv:
+      guard let mpv = libmpvEngine else {
+        flashStatusHint("当前内核暂不支持外挂字幕", durationSeconds: 2.2)
+        return
+      }
+      mpv.addExternalSubtitle(path: target)
+      flashStatusHint("已加载外挂字幕：\(url.lastPathComponent)", durationSeconds: 2.0)
+    case .mdkMetal:
+      guard let mdk = mdkEngine else {
+        flashStatusHint("MDK Metal 引擎未就绪", durationSeconds: 2.0)
+        return
+      }
+      mdk.addExternalSubtitle(path: target)
+      flashStatusHint("已加载外挂字幕：\(url.lastPathComponent)", durationSeconds: 2.0)
+    case .avPlayer:
+      flashStatusHint("当前 AVPlayer 回退内核暂不支持外挂字幕", durationSeconds: 2.2)
+    }
   }
 
   func updateSubtitleLift(
@@ -2347,7 +2848,7 @@ final class MarcoPlayerController: ObservableObject {
   }
 
   private func reapplySubtitleLiftIfPossible() {
-    guard let mpv = libmpvEngine else { return }
+    guard backendKind == .libmpv, let mpv = libmpvEngine else { return }
     guard lastViewportSize.width > 0 && lastViewportSize.height > 0 else { return }
     let subPos = MarcoSubtitleLiftGeometry.computeMpvSubPos(
       viewport: lastViewportSize,
@@ -2364,23 +2865,33 @@ final class MarcoPlayerController: ObservableObject {
   }
 
   func applyAnime4k(preset: MarcoAnime4kPreset, shaderPaths: [String]) {
-    guard let mpv = libmpvEngine else {
+    guard backendKind == .libmpv, let mpv = libmpvEngine else {
       anime4kPreset = .off
-      flashStatusHint("Anime4K 实时超分仅在 libmpv 硬件渲染内核可用", durationSeconds: 2.2)
+      if backendKind == .mdkMetal {
+        flashStatusHint("当前正在使用 MDK Metal 杜比视界引擎，实时超分仅在 libmpv 内核可用", durationSeconds: 2.4)
+      } else {
+        flashStatusHint("Anime4K 实时超分仅在 libmpv 硬件渲染内核可用", durationSeconds: 2.2)
+      }
       return
     }
     anime4kPreset = preset
     if preset == .off || shaderPaths.isEmpty {
       mpv.setGlslShaders([])
+      mpv.applyVideoSync(
+        mode: currentVideoSyncMode,
+        tscale: currentVideoSyncTscale,
+        displayInfo: currentDisplayInfo,
+        isLive: isLive
+      )
       if preset == .off {
         flashStatusHint("Anime4K 超分已关闭", durationSeconds: 1.6)
       }
     } else {
       mpv.setGlslShaders(shaderPaths)
       if videoHeight > 1080 {
-        flashStatusHint("Anime4K \(preset.title) · 超清片源负载较高", durationSeconds: 2.4)
+        flashStatusHint("Anime4K \(preset.title) · 超清片源负载较高（本次有效）", durationSeconds: 2.6)
       } else {
-        flashStatusHint("Anime4K 超分：\(preset.title)", durationSeconds: 1.8)
+        flashStatusHint("Anime4K 超分：\(preset.title)（本次有效）", durationSeconds: 2.0)
       }
     }
   }
@@ -2393,12 +2904,14 @@ final class MarcoPlayerController: ObservableObject {
     currentVideoSyncMode = mode
     currentVideoSyncTscale = tscale
     currentDisplayInfo = displayInfo
-    libmpvEngine?.applyVideoSync(
-      mode: mode,
-      tscale: tscale,
-      displayInfo: displayInfo,
-      isLive: isLive
-    )
+    if backendKind == .libmpv {
+      libmpvEngine?.applyVideoSync(
+        mode: mode,
+        tscale: tscale,
+        displayInfo: displayInfo,
+        isLive: isLive
+      )
+    }
   }
 
   // MARK: - Sleep Timer
@@ -2572,8 +3085,11 @@ final class MarcoPlayerController: ObservableObject {
 
     libmpvEngine?.shutdown()
     libmpvEngine = nil
+    mdkEngine?.shutdown()
+    mdkEngine = nil
     avFallbackEngine?.shutdown()
     avFallbackEngine = nil
+    userForcedBackendKind = nil
   }
 
   // MARK: - Decoupled Timeline Publishing & Low-Frequency Maintenance Timers
