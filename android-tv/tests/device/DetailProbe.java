@@ -539,7 +539,8 @@ public final class DetailProbe extends Instrumentation {
             return;
         }
         if (!"progress".equals(args.getString("previewCase"))
-                && !"long".equals(args.getString("previewCase"))) checkFocusedEpisodes();
+                && !"long".equals(args.getString("previewCase"))
+                && !"stationary".equals(args.getString("previewCase"))) checkFocusedEpisodes();
         if ("cards".equals(args.getString("previewCase"))) {
             report.put("passed", true);
             return;
@@ -605,6 +606,20 @@ public final class DetailProbe extends Instrumentation {
         previewKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, pause);
         previewKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, pause);
         previewWait("paused", () -> !a.playing);
+        if ("stationary".equals(args.getString("previewCase"))) {
+            runOnMainSync(() -> a.showControls(true));
+            previewWait("visible direct-file timeline", () -> a.playbackControls.timeline.getWidth() > 100);
+            long down = SystemClock.uptimeMillis();
+            int start = previewInt(() -> a.player.getCurrentPosition());
+            timelineTouch(MotionEvent.ACTION_DOWN, .14f, down);
+            timelineTouch(MotionEvent.ACTION_MOVE, .16f, down);
+            previewWait("direct file frame at fixed target", () -> displayedPreviewBitmap() != null);
+            report.put("stationary_target_ms", previewInt(() -> a.playbackControls.timeline.getProgress()));
+            timelineTouch(MotionEvent.ACTION_CANCEL, .16f, down);
+            check("canceled_kept_position", ui(() -> Math.abs(a.player.getCurrentPosition()-start)<1100));
+            report.put("passed", true);
+            return;
+        }
         runOnMainSync(() -> a.showControls(false));
         int original = previewInt(() -> a.player.getCurrentPosition());
         long down = SystemClock.uptimeMillis();

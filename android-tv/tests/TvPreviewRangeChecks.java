@@ -33,8 +33,15 @@ public final class TvPreviewRangeChecks {
         for (String url :
                 new String[] {
                     "https://media.example/a.mp4?k=token",
-                    new java.net.URI("https", "test-user:test-password", "media.example", -1,
-                            "/a.mp4", null, null).toString(),
+                    new java.net.URI(
+                                    "https",
+                                    "test-user:test-password",
+                                    "media.example",
+                                    -1,
+                                    "/a.mp4",
+                                    null,
+                                    null)
+                            .toString(),
                     "https://media.example/proxy/a.mp4",
                     "http://media.example/v.m3u8",
                     "content://media/a.mp4"
@@ -145,7 +152,8 @@ public final class TvPreviewRangeChecks {
                         int last = Math.min(fixture.length - 1, Integer.parseInt(bounds[1]));
                         requests.incrementAndGet();
                         String tag = "/mutating.mp4".equals(path) ? "v" + start : "v1";
-                        ex.getResponseHeaders().add("ETag", "\"" + tag + "\"");
+                        if (!"/unversioned.mp4".equals(path))
+                            ex.getResponseHeaders().add("ETag", "\"" + tag + "\"");
                         ex.getResponseHeaders()
                                 .add(
                                         "Content-Range",
@@ -181,6 +189,32 @@ public final class TvPreviewRangeChecks {
                         new TvPreviewRangeFile(
                                 new URL(base + path), new TvPreviewRangeFile.Budget())) {
                     expectFailure(file::size);
+                }
+            }
+            for (boolean versioned : new boolean[] {true, false}) {
+                URL url = new URL(base + (versioned ? "/movie.mp4" : "/unversioned.mp4"));
+                TvPreviewRangeFile.Budget hold = new TvPreviewRangeFile.Budget();
+                int reads = requests.get();
+                int block = 96 * 1024;
+                for (int frame = 1; frame <= 10; frame++) {
+                    try (TvPreviewRangeFile file = new TvPreviewRangeFile(url, hold)) {
+                        byte[] data = new byte[4];
+                        check(file.size() == fixture.length);
+                        check(file.read(32, data, 0, 4) == 4);
+                        check(file.read(frame * block + 17, data, 0, 4) == 4);
+                        check(data[0] == fixture[frame * block + 17]);
+                        check(file.read(51016, data, 0, 4) == 4);
+                    }
+                }
+                // One global header plus ten seek pages, or ten isolated headers without an ETag.
+                check(requests.get() - reads == (versioned ? 11 : 20));
+                int after = requests.get();
+                try (TvPreviewRangeFile file = new TvPreviewRangeFile(url, hold)) {
+                    check(file.read(10 * block + 32, new byte[1], 0, 1) == 1);
+                    check(requests.get() == after + (versioned ? 0 : 1));
+                    hold.cancel();
+                    expectFailure(file::size);
+                    expectFailure(() -> file.read(0, new byte[1], 0, 1));
                 }
             }
             TvSeekStoryboard redirectTrack =

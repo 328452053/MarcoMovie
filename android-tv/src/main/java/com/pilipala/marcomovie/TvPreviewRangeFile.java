@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -20,15 +21,42 @@ final class TvPreviewRangeFile implements Closeable {
             Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)", Pattern.CASE_INSENSITIVE);
     private final URL url;
     private final Budget budget;
+    private final Pages pages;
     private byte[] bytes = new byte[0];
     private long first, length = -1;
     private String validator;
     private int requests;
     private final long deadline = System.nanoTime() + 3_000_000_000L;
 
+    /** Keep the MP4 header and six recent aligned blocks. Accessed only on the frame worker. */
+    private static final class Pages {
+        final String address;
+        String validator;
+        long length = -1;
+        byte[] first;
+        final LinkedHashMap<Long, byte[]> recent = new LinkedHashMap<>(8, .75f, true);
+
+        Pages(String address) {
+            this.address = address;
+        }
+
+        byte[] get(long at) {
+            return at == 0 ? first : recent.get(at);
+        }
+
+        void put(long at, byte[] bytes) {
+            if (at == 0) first = bytes;
+            else if (at % BLOCK == 0) {
+                recent.put(at, bytes);
+                if (recent.size() > 6) recent.remove(recent.keySet().iterator().next());
+            }
+        }
+    }
+
     static final class Budget {
-        private int available = 4 * 1024 * 1024;
+        private volatile int available = 4 * 1024 * 1024;
         private volatile boolean cancelled;
+        private Pages sharedPages;
 
         boolean active() {
             return !cancelled && available > 0;
@@ -47,6 +75,11 @@ final class TvPreviewRangeFile implements Closeable {
     TvPreviewRangeFile(URL url, Budget budget) {
         this.url = url;
         this.budget = budget;
+        String address = url.toExternalForm();
+        Pages shared = budget.sharedPages;
+        pages = shared != null && address.equals(shared.address) ? shared : new Pages(address);
+        length = pages.length;
+        validator = pages.validator;
     }
 
     static boolean isPublicFile(String address, Map<String, String> headers) {
@@ -74,6 +107,7 @@ final class TvPreviewRangeFile implements Closeable {
     }
 
     long size() throws IOException {
+        if (budget.cancelled) throw new IOException("Cancelled");
         if (length < 0) fetch(0);
         return length;
     }
@@ -84,7 +118,19 @@ final class TvPreviewRangeFile implements Closeable {
         if (budget.cancelled) throw new IOException("Cancelled");
         if (count == 0) return 0;
         if (length >= 0 && position >= length) return -1;
-        if (position < first || position - first >= bytes.length) fetch(position);
+        if (position < first || position - first >= bytes.length) {
+            long base = position - position % BLOCK;
+            byte[] page = pages.get(base);
+            if (page != null && position - base < page.length) {
+                first = base;
+                bytes = page;
+            } else {
+                fetch(page == null ? base : position);
+                if (position >= length) return -1;
+                // Some servers honor Range with fewer bytes than requested.
+                if (position - first >= bytes.length) fetch(position);
+            }
+        }
         int start = (int) (position - first);
         int n = Math.min(count, bytes.length - start);
         System.arraycopy(bytes, start, dest, offset, n);
@@ -126,7 +172,7 @@ final class TvPreviewRangeFile implements Closeable {
                     etag != null && !etag.startsWith("W/")
                             ? etag
                             : con.getHeaderField("Last-Modified");
-            if (validator != null && !validator.equals(version))
+            if (length >= 0 && (validator == null ? version != null : !validator.equals(version)))
                 throw new IOException("Media changed");
             validator = version;
             byte[] part = new byte[(int) (last - start + 1)];
@@ -144,6 +190,13 @@ final class TvPreviewRangeFile implements Closeable {
             length = total;
             first = at;
             bytes = part;
+            pages.put(at, part);
+            // Without an entity validator only reuse pages inside this retriever.
+            if (validator != null) {
+                pages.validator = validator;
+                pages.length = total;
+                budget.sharedPages = pages;
+            }
         } catch (NumberFormatException malformed) {
             throw new IOException("Invalid range", malformed);
         } finally {
