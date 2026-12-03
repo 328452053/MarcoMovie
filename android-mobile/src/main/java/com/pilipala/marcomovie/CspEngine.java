@@ -279,6 +279,10 @@ public final class CspEngine implements SourceEngine {
     final Spider spider;
     final Object pluginLock;
     final List<String> vipFlags;
+    final String accountScope;
+    private final File pluginArtifact;
+    private String warmedUcGrant = "";
+    private long warmedUcAt;
     public final String pluginSha256;
     private volatile boolean homeWarmed = false;
 
@@ -286,6 +290,7 @@ public final class CspEngine implements SourceEngine {
             throws Exception {
         app = wrapPluginApplication(application);
         site = selected;
+        accountScope = NetdiskCookieSync.siteScope(config, selected);
         vipFlags =
                 config != null && config.flags != null
                         ? new ArrayList<>(config.flags)
@@ -329,10 +334,13 @@ public final class CspEngine implements SourceEngine {
                 }
             }
             pluginSha256 = resolvedSha;
+            pluginArtifact = artifact;
             activeProxyLoader = loader;
             pluginLock = new Object();
             String className = "com.github.catvod.spider." + site.api.substring(4);
-            Object candidate = loader.loadClass(className).getDeclaredConstructor().newInstance();
+            Class<?> spiderType = loader.loadClass(className);
+            FtyBaiduSession.restore(application, config, site, spiderType);
+            Object candidate = spiderType.getDeclaredConstructor().newInstance();
             if (!(candidate instanceof Spider)) throw new IOException("插件父接口与当前宿主不兼容");
             spider = (Spider) candidate;
             spider.siteKey = site.key == null ? "" : site.key;
@@ -346,6 +354,7 @@ public final class CspEngine implements SourceEngine {
                     } catch (Throwable ignored) {
                     }
                     spider.init(spiderScopedApp, site.ext == null ? "" : site.ext.toString());
+                    FtyQuarkSession.restore(application, accountScope, site, spider, artifact, resolvedSha);
                 }
                 publishSpiderInitLoaders(loader, spider, spiderScopedApp, app, beforeSpiderInit);
             } finally {
@@ -1669,11 +1678,80 @@ public final class CspEngine implements SourceEngine {
                 });
     }
 
+    private void prepareUcDrive() {
+        MainActivity activity = MainActivity.activeActivity;
+        if (activity == null || activity.privateMode || !"csp_WoGGGuard".equalsIgnoreCase(site.api)) return;
+        Application context = unwrapApplication(app);
+        String granted = NetdiskCookieSync.authorizedSiteAccounts(context, accountScope).get("uc");
+        if (granted == null) return;
+        String digest = NetdiskStore.sha256Hex(granted);
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (digest.equals(warmedUcGrant) && now - warmedUcAt < 300_000L) return;
+        try {
+            Class<?> pan = FtyQuarkSession.findPanClass(spider);
+            if (pan == null) return;
+            Class<?> drive = Class.forName("com.github.catvod.spider.Cloud_uc", false, pan.getClassLoader());
+            if (drive.getClassLoader() != pan.getClassLoader() || !Spider.class.isAssignableFrom(drive)) return;
+            // Obtain the same short-lived session cookies as the personal file browser.
+            String cookie = new PersonalNetdiskLibrary(context).refreshedUcCookie(granted);
+            if (cookie.isEmpty() || activity.privateMode
+                    || !granted.equals(NetdiskCookieSync.authorizedSiteAccounts(context, accountScope).get("uc"))) return;
+            Spider adapter = (Spider) drive.getConstructor().newInstance();
+            adapter.init(context, new JSONObject().put("Cloud-drive", cookie).toString());
+            warmedUcGrant = digest;
+            warmedUcAt = now;
+            AppLog.i("CloudPlayback", "UC source received refreshed session");
+        } catch (Exception | LinkageError unavailable) {
+            AppLog.i("CloudPlayback", "UC source session refresh unavailable");
+        }
+    }
+
+    private CloudMediaProxy.Lease ucShareLease;
+
+    private String recoverUcShare(String id, String raw) {
+        Application context = unwrapApplication(app);
+        MainActivity activity = MainActivity.activeActivity;
+        if (activity == null || activity.privateMode || id == null || !id.startsWith("{")) return raw;
+        try {
+            JSONObject result = raw == null || raw.trim().isEmpty() ? new JSONObject() : new JSONObject(raw);
+            if (!result.optString("url").isEmpty() || !result.optString("playUrl").isEmpty()
+                    || PlaybackController.netdiskLoginRequired(result)) return raw;
+            String grant = NetdiskCookieSync.authorizedSiteAccounts(context, accountScope).get("uc");
+            if (grant == null) return raw;
+            CloudMediaProxy.AccessGuard guard = () -> MainActivity.activeActivity != null
+                    && !MainActivity.activeActivity.privateMode && grant.equals(
+                            NetdiskCookieSync.authorizedSiteAccounts(context, accountScope).get("uc"));
+            CloudMediaProxy.Lease next = new PersonalNetdiskLibrary(context)
+                    .openUcShare(new JSONObject(id), grant, guard);
+            if (next == null) return raw;
+            CloudMediaProxy proxy = CloudMediaProxy.shared();
+            proxy.releaseLease(ucShareLease);
+            ucShareLease = next;
+            return new JSONObject().put("url", proxy.leaseUrl(next)).put("parse", 0).toString();
+        } catch (PersonalNetdiskLibrary.PersonalCloudException error) {
+            if ("uc_share_placeholder".equals(error.code)) {
+                AppLog.i("CloudPlayback", "UC share rejected: placeholder file");
+                return "{\"url\":\"\",\"ucSharePlaceholder\":true,\"msg\":" + JSONObject.quote(error.getMessage()) + "}";
+            }
+            return raw;
+        } catch (Exception unavailable) {
+            AppLog.i("CloudPlayback", "UC share resolution unavailable: " + unavailable.getClass().getSimpleName());
+            return raw;
+        }
+    }
+
     public String player(String flag, String id) throws Exception {
         return call(
                 "player",
                 () -> {
                     initPluginProxy(spider.getClass().getClassLoader());
+                    if ("uc".equals(NetdiskStore.detectDriveKeyFromLineName(flag))) prepareUcDrive();
+                    // Guard delegates can replace their drive account after initialization or a line switch.
+                    if ("quark".equals(NetdiskStore.detectDriveKeyFromLineName(flag))
+                            || "quark".equals(NetdiskStore.detectDriveKeyFromEpisodeUrl(id))) {
+                        FtyQuarkSession.restore(unwrapApplication(app), accountScope, site,
+                                spider, pluginArtifact, pluginSha256);
+                    }
                     Throwable lastError = null;
                     String raw = null;
                     for (int attempt = 0; attempt < 2; attempt++) {
@@ -1700,11 +1778,15 @@ public final class CspEngine implements SourceEngine {
                             }
                         }
                     }
+                    if ("csp_WoGGGuard".equalsIgnoreCase(site.api)
+                            && "uc".equals(NetdiskStore.detectDriveKeyFromLineName(flag))) {
+                        raw = recoverUcShare(id, raw);
+                    }
                     if (raw != null) {
                         String trimmed = raw.trim();
                         if (!trimmed.isEmpty()) {
                             if (trimmed.startsWith("{")) {
-                                return trimmed;
+                                return FtyBaiduStream.route(this, flag, trimmed);
                             }
                             if (Cms.isHttp(trimmed)
                                     || Cms.isMedia(trimmed)
@@ -1818,6 +1900,10 @@ public final class CspEngine implements SourceEngine {
     public void close() {
         synchronized (pluginLock) {
             try {
+                if (ucShareLease != null) {
+                    CloudMediaProxy.shared().releaseLease(ucShareLease);
+                    ucShareLease = null;
+                }
                 spider.destroy();
             } catch (Throwable e) {
                 AppLog.w("CspEngine", "destroy failed: " + site.api, e);

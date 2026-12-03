@@ -645,8 +645,8 @@ final class CatalogScreen {
 
     static void prefetchHistoryEntry(MainActivity a, WatchHistory.Entry e) {
         if (a == null || e == null || a.privateMode || "live".equals(e.site)) return;
-        Cms.Site site = findSiteByKey(a.config, e.site);
-        if (site == null || !a.available(site)) return;
+        Cms.Site site = resolvePreferredHistorySite(a, e);
+        if (site == null) return;
         String id =
                 (e.id == null
                                         || e.id.trim().isEmpty()
@@ -1588,6 +1588,12 @@ final class CatalogScreen {
      * immediate cold entry into Watch History stays well below 50 ms on all frames with {@code
      * grid_children == 0} and zero Home startup delay.
      */
+    private static int historyColumns(MainActivity a) {
+        int available = Math.max(1, a.windowWidth() - a.dp(92));
+        int preferred = a.prefs.getInt(Prefs.HOME_COLUMNS, 5);
+        return Math.max(1, Math.min(Math.min(8, Math.max(4, preferred)), available / Math.max(1, a.dp(132))));
+    }
+
     static void prewarmTvHistoryThemeAsync(final MainActivity a) {
         if (a == null || !a.isTvDevice() || a.privateMode) return;
         try {
@@ -1604,13 +1610,9 @@ final class CatalogScreen {
                                     Class.forName(TvHistoryCardHolder.class.getName());
                                     Class.forName(TvHistoryGridAdapter.class.getName());
                                     final int columns =
-                                            Math.max(
-                                                    4,
-                                                    Math.min(
-                                                            6,
-                                                            a.prefs.getInt(Prefs.HOME_COLUMNS, 6)));
+                                            historyColumns(a);
                                     final int availPx =
-                                            Math.max(a.dp(720), a.windowWidth() - a.dp(92));
+                                            Math.max(1, a.windowWidth() - a.dp(92));
                                     final int cellPx = Math.max(a.dp(116), availPx / columns);
                                     final int sideMargin = a.dp(4);
                                     final int padH = a.dp(5);
@@ -1803,7 +1805,7 @@ final class CatalogScreen {
         FrameLayout hostRoot = new FrameLayout(a);
         hostRoot.setClipChildren(false);
         hostRoot.setClipToPadding(false);
-        hostRoot.setBackgroundColor(TvV17Theme.BACKGROUND);
+        TvPageSurface.applyBackdrop(a, hostRoot, HomeAmbient.effectiveBgMode(a));
 
         LinearLayout hostBody = a.vertical();
         hostBody.setClipChildren(false);
@@ -2034,8 +2036,8 @@ final class CatalogScreen {
                         }
                         try {
                             final int columns =
-                                    Math.max(4, Math.min(6, a.prefs.getInt(Prefs.HOME_COLUMNS, 6)));
-                            final int availPx = Math.max(a.dp(720), a.windowWidth() - a.dp(92));
+                                    historyColumns(a);
+                            final int availPx = Math.max(1, a.windowWidth() - a.dp(92));
                             final int cellPx = Math.max(a.dp(116), availPx / columns);
                             final int sideMargin = a.dp(4);
                             final int padH = a.dp(5);
@@ -2211,8 +2213,8 @@ final class CatalogScreen {
             return;
         }
         if (a.isTvDevice()) {
-            final int columns = Math.max(4, Math.min(6, a.prefs.getInt(Prefs.HOME_COLUMNS, 6)));
-            final int availPx = Math.max(a.dp(720), a.windowWidth() - a.dp(92));
+            final int columns = historyColumns(a);
+            final int availPx = Math.max(1, a.windowWidth() - a.dp(92));
             final int cellPx = Math.max(a.dp(116), availPx / columns);
             final int sideMargin = a.dp(4);
             final int padH = a.dp(5);

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+from functools import lru_cache
 from html.parser import HTMLParser
 import importlib.util
 import inspect
@@ -119,6 +120,18 @@ def _install_crypto_shim():
     md5_mod = _make_hash_mod("MD5", hashlib.md5)
     sha256_mod = _make_hash_mod("SHA256", hashlib.sha256)
 
+    public_pkg = types.ModuleType("Crypto.PublicKey")
+    rsa_mod = types.ModuleType("Crypto.PublicKey.RSA")
+    pkcs_mod = types.ModuleType("Crypto.Cipher.PKCS1_v1_5")
+    rsa_mod.import_key = _rsa_public_key
+    rsa_mod.importKey = _rsa_public_key
+    pkcs_mod.new = _RsaPublicCipher
+    public_pkg.RSA = rsa_mod
+    crypto_pkg.PublicKey = public_pkg
+    cipher_pkg.PKCS1_v1_5 = pkcs_mod
+    sys.modules.update({"Crypto.PublicKey": public_pkg, "Crypto.PublicKey.RSA": rsa_mod,
+                        "Crypto.Cipher.PKCS1_v1_5": pkcs_mod})
+
     cipher_pkg.AES = aes_mod
     util_pkg.Padding = padding_mod
     hash_pkg.MD5 = md5_mod
@@ -135,6 +148,110 @@ def _install_crypto_shim():
     sys.modules["Crypto.Hash"] = hash_pkg
     sys.modules["Crypto.Hash.MD5"] = md5_mod
     sys.modules["Crypto.Hash.SHA256"] = sha256_mod
+
+
+class _RsaBackend:
+    """Public encryption via the same pinned OpenSSL 3 library as embedded CPython."""
+    def __init__(self):
+        import ctypes as c
+        self.c = c
+        lib = c.CDLL("libcrypto_python.so")
+        ptr, integer, size = c.c_void_p, c.c_int, c.c_size_t
+        def bind(name, result, *args):
+            fn = getattr(lib, name)
+            fn.restype, fn.argtypes = result, args
+            return fn
+        self.bio = bind("BIO_new_mem_buf", ptr, c.c_char_p, integer)
+        self.free_bio = bind("BIO_free", integer, ptr)
+        self.read = bind("PEM_read_bio_PUBKEY", ptr, ptr, ptr, ptr, ptr)
+        self.is_a = bind("EVP_PKEY_is_a", integer, ptr, c.c_char_p)
+        self.free_key = bind("EVP_PKEY_free", None, ptr)
+        self.context = bind("EVP_PKEY_CTX_new", ptr, ptr, ptr)
+        self.free_context = bind("EVP_PKEY_CTX_free", None, ptr)
+        self.init = bind("EVP_PKEY_encrypt_init", integer, ptr)
+        self.padding = bind("EVP_PKEY_CTX_set_rsa_padding", integer, ptr, integer)
+        self.encrypt = bind("EVP_PKEY_encrypt", integer, ptr, ptr, c.POINTER(size), c.c_char_p, size)
+        self.clear_errors = bind("ERR_clear_error", None)
+
+    def read_key(self, pem):
+        bio = self.bio(pem, len(pem))
+        if not bio:
+            raise MemoryError("Could not allocate key reader")
+        try:
+            key = self.read(bio, None, None, None)
+            if not key:
+                self.clear_errors()
+                raise ValueError("Invalid public key")
+            if self.is_a(key, b"RSA") != 1:
+                self.free_key(key)
+                raise ValueError("Expected an RSA public key")
+            return key
+        finally:
+            self.free_bio(bio)
+
+
+class _RsaPublicKey:
+    def __init__(self, backend, pem):
+        self.backend = backend
+        self.pem = pem
+
+
+def _rsa_public_key(extern_key):
+    raw = extern_key.encode("ascii") if isinstance(extern_key, str) else bytes(extern_key)
+    if not (0 < len(raw) <= 65536):
+        raise ValueError("Invalid public key size")
+    backend = _rsa_backend()
+    # DER subjectPublicKeyInfo is common in TVBox scripts; PEM may also contain PKCS#1.
+    if raw.lstrip().startswith(b"-----"):
+        candidates = [raw.strip()]
+    else:
+        b64 = base64.encodebytes(raw)
+        candidates = [b"-----BEGIN " + label + b"-----\n" + b64
+                      + b"-----END " + label + b"-----\n"
+                      for label in (b"PUBLIC KEY", b"RSA PUBLIC KEY")]
+    for pem in candidates:
+        try:
+            key = backend.read_key(pem)
+        except ValueError:
+            continue
+        backend.free_key(key)
+        return _RsaPublicKey(backend, pem)
+    raise ValueError("Unsupported RSA public key")
+
+
+class _RsaPublicCipher:
+    def __init__(self, key):
+        if not isinstance(key, _RsaPublicKey):
+            raise TypeError("Expected an imported RSA public key")
+        self.key = key
+
+    def encrypt(self, message):
+        data = bytes(message)
+        b = self.key.backend
+        key = b.read_key(self.key.pem)
+        try:
+            ctx = b.context(key, None)
+            if not ctx:
+                raise ValueError("Could not initialize RSA cipher")
+            try:
+                n = b.c.c_size_t()
+                if (b.init(ctx) <= 0 or b.padding(ctx, 1) <= 0 or
+                        b.encrypt(ctx, None, b.c.byref(n), data, len(data)) <= 0):
+                    raise ValueError("RSA public encryption unavailable")
+                out = b.c.create_string_buffer(n.value)
+                if b.encrypt(ctx, out, b.c.byref(n), data, len(data)) <= 0:
+                    raise ValueError("Message too long for RSA public key")
+                return out.raw[:n.value]
+            finally:
+                b.free_context(ctx)
+                b.clear_errors()
+        finally:
+            b.free_key(key)
+
+
+@lru_cache(maxsize=1)
+def _rsa_backend():
+    return _RsaBackend()
 
 
 # ---------------------------------------------------------------------------
@@ -786,6 +903,16 @@ def call_proxy(site_key: str, params_json: str) -> str:
             fn = getattr(entry.instance, "localProxy", None) or getattr(entry.instance, "proxy", None)
             if not callable(fn):
                 return json.dumps({"ok": False, "error": "Spider has no localProxy"}, ensure_ascii=False)
+            # Some TVBox scripts concatenate standard base64 after "&url=". A form
+            # decoder turns a literal plus into a space. Recover only encoded HTTP URLs.
+            url_arg = params.get("url")
+            if isinstance(url_arg, str) and " " in url_arg:
+                candidate = url_arg.replace(" ", "+")
+                try:
+                    if base64.b64decode(candidate, validate=True).startswith((b"http://", b"https://")):
+                        params["url"] = candidate
+                except ValueError:
+                    pass
             result = fn(params)
             if not isinstance(result, (list, tuple)) or len(result) < 3:
                 return json.dumps({"ok": False, "error": "Invalid localProxy return value"}, ensure_ascii=False)
@@ -801,6 +928,8 @@ def call_proxy(site_key: str, params_json: str) -> str:
                 body_bytes = b""
             else:
                 body_bytes = str(raw_body).encode("utf-8")
+            if mime.lower() == "application/vnd.apple.mpegur" and body_bytes.lstrip().startswith(b"#EXTM3U"):
+                mime = "application/vnd.apple.mpegurl"
             return json.dumps(
                 {
                     "ok": True,

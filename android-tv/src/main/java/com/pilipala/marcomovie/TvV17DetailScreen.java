@@ -485,6 +485,7 @@ final class TvV17DetailScreen {
         this.site = site;
         this.video = video;
 
+        boolean showArtwork = a.prefs.getBoolean(Prefs.TV_DETAIL_ARTWORK, true);
         int initialAmbient = MobileDetailScreen.defaultAmbientForTitle(video.title);
         view = new FrameLayout(a);
         view.setTag("tv-v17-detail");
@@ -508,6 +509,10 @@ final class TvV17DetailScreen {
                 cover,
                 new FrameLayout.LayoutParams(a.dp(260), a.dp(390), Gravity.TOP | Gravity.START));
 
+        if (!showArtwork) {
+            cover.setVisibility(View.GONE);
+            cover.backdrop.setVisibility(View.GONE);
+        }
         scroll = new TvScrollView(a);
         scroll.setTag("detail-scroll");
         scroll.readingMode = true;
@@ -556,8 +561,7 @@ final class TvV17DetailScreen {
 
         float density = Math.max(1f, a.getResources().getDisplayMetrics().density);
         float screenWidthDp = a.windowWidth() / density;
-        int sidePadDp =
-                screenWidthDp < 640f ? Math.max(20, Math.round(screenWidthDp * 0.048f)) : 56;
+        int sidePadDp = heroSidePaddingDp(screenWidthDp);
         content = a.vertical();
         content.setPadding(a.dp(sidePadDp), 0, a.dp(sidePadDp), a.dp(64));
         content.setClipChildren(false);
@@ -626,7 +630,9 @@ final class TvV17DetailScreen {
                 computeInnerBreathingHeightPx(a.windowHeight(), topBarSafeInsetPx, density);
         breathingRoom = new View(a);
         breathingRoom.setTag("detail-top-breathing");
-        content.addView(breathingRoom, new LinearLayout.LayoutParams(1, initialBreathingPx));
+        content.addView(
+                breathingRoom,
+                new LinearLayout.LayoutParams(1, showArtwork ? initialBreathingPx : a.dp(12)));
 
         int maxHeroWidthDp = Math.max(220, Math.round(screenWidthDp) - sidePadDp * 2);
         int desiredHeroDp =
@@ -1205,7 +1211,8 @@ final class TvV17DetailScreen {
         populateCast(ImmersivePoster.parseCastNamesFallback(video.director, video.actor));
 
         boolean likelyTv =
-                hasMultipleEpisodes(video) || (video.tag != null && video.tag.contains("剧"));
+                ImmersivePoster.likelySeries(video)
+                        || (video.tag != null && video.tag.contains("剧"));
         String artwork =
                 verifiedBackdrop != null && !verifiedBackdrop.trim().isEmpty()
                         ? verifiedBackdrop.trim()
@@ -1217,7 +1224,9 @@ final class TvV17DetailScreen {
                         setTitleLogoUrl(logoUrl);
                     }
                 };
-        cover.load(artwork, video.title, video.year, video.actor, video.director, true, likelyTv);
+        if (showArtwork) {
+            cover.load(artwork, video.title, video.year, video.actor, video.director, true, likelyTv);
+        }
 
         ImmersivePoster.resolveSubjectDetails(
                 a,
@@ -1240,7 +1249,8 @@ final class TvV17DetailScreen {
                         populateCast(details.cast);
                     }
                     if (!details.posterUrl.isEmpty()
-                            && cover.backdrop.wideBitmap == null
+                            && cover.getVisibility() == View.VISIBLE
+                && cover.backdrop.wideBitmap == null
                             && (cover.backdrop.rawBitmap == null
                                     || cover.backdrop.rawBitmap.isRecycled())) {
                         a.poster(details.posterUrl, cover.image, true);
@@ -1343,7 +1353,8 @@ final class TvV17DetailScreen {
                             ? nextBackdrop
                             : (video.poster == null ? "" : video.poster);
             boolean likelyTv =
-                    hasMultipleEpisodes(video) || (video.tag != null && video.tag.contains("剧"));
+                    ImmersivePoster.likelySeries(video)
+                            || (video.tag != null && video.tag.contains("剧"));
             cover.setVideoIdentity(siteK, video.id);
             cover.reloadBackdrop(
                     targetArtwork,
@@ -2263,6 +2274,7 @@ final class TvV17DetailScreen {
                     ImmersivePoster.parseCastNamesFallback(this.video.director, this.video.actor));
         }
         if (this.video != null
+                && cover.getVisibility() == View.VISIBLE
                 && cover.backdrop.wideBitmap == null
                 && this.video.poster != null
                 && !this.video.poster.trim().isEmpty()) {
@@ -2273,7 +2285,7 @@ final class TvV17DetailScreen {
                     this.video.actor,
                     this.video.director,
                     true,
-                    hasMultipleEpisodes(this.video));
+                    ImmersivePoster.likelySeries(this.video));
         }
         rebuildInlineLineAndEpisodeTiers(null);
         refreshTier1Rail();
@@ -2510,12 +2522,12 @@ final class TvV17DetailScreen {
         nameplateRow.setVisibility(nameplateRow.getChildCount() > 0 ? View.VISIBLE : View.GONE);
     }
 
-    private static boolean hasMultipleEpisodes(Cms.Video video) {
-        if (video == null || video.lines == null) return false;
-        for (Cms.Line line : video.lines) {
-            if (line != null && line.episodes != null && line.episodes.size() > 1) return true;
-        }
-        return false;
+    static int heroSidePaddingDp(float screenWidthDp) {
+        return screenWidthDp < 640f ? Math.max(20, Math.round(screenWidthDp * 0.048f)) : 56;
+    }
+
+    static int heroBreathingDp(float screenHeightDp) {
+        return Math.max(72, Math.min(220, Math.round(screenHeightDp * 0.36f) - 58));
     }
 
     private void applyRatings(double dbScore, int rtPercent) {

@@ -80,7 +80,7 @@ final class CatPawSettings {
                         a.ui.post(
                                 () -> {
                                     if (a.isFinishing() || a.isDestroyed()) return;
-                                    final Dialog dialog = new Dialog(a);
+                                    final Dialog dialog = new TvRemoteDialog(a);
                                     dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
                                     if (dialog.getWindow() != null) {
                                         dialog.getWindow()

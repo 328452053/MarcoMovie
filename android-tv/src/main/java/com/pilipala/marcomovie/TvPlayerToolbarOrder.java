@@ -195,6 +195,15 @@ final class TvPlayerToolbarOrder {
         return new ArrayList<>(modernTv ? ALL_MODERN_VOD_KEYS : ALL_CLASSIC_VOD_KEYS);
     }
 
+    static List<String> editableKeys(boolean modern, boolean live) {
+        List<String> result = live
+                ? new ArrayList<>(modern ? LIVE_APPLICABLE_MODERN_KEYS : LIVE_APPLICABLE_CLASSIC_KEYS)
+                : availableKeys(modern);
+        result.remove(KEY_MORE);
+        if (live) result.remove(KEY_EPG);
+        return result;
+    }
+
     static List<String> unusedOptionalKeys(List<String> activeOrder, boolean modernTv) {
         Set<String> active =
                 activeOrder == null
@@ -215,6 +224,11 @@ final class TvPlayerToolbarOrder {
 
     static boolean isKnownKey(String key) {
         return key != null && ALL_KNOWN_KEYS.contains(key);
+    }
+
+    static String saved(android.content.SharedPreferences prefs, boolean live) {
+        String previous = prefs.getString(Prefs.TV_PLAYER_TOOLBAR_ORDER, "");
+        return live ? prefs.getString(Prefs.TV_LIVE_TOOLBAR_ORDER, previous) : previous;
     }
 
     static String sanitize(Object raw) {

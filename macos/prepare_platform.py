@@ -1,5 +1,6 @@
 """Bundle brand logo assets, and configure Apple/Windows native shells."""
 from pathlib import Path
+import hashlib
 import json
 import re
 import plistlib
@@ -10,6 +11,7 @@ import sys
 from urllib.parse import unquote, urlparse
 ROOT = Path(__file__).resolve().parent
 REPO_ROOT = ROOT.parent
+MACOS_NATIVE_DIR = Path(__file__).resolve().parent / "macos_native"
 IOS_LIQUID_GLASS_SWIFT_PATH = Path(__file__).resolve().parent / "ios_native" / "MarcoLiquidGlass.swift"
 IOS_AVPLAYER_ENGINE_SWIFT_PATH = Path(__file__).resolve().parent / "ios_native" / "MarcoAvPlayerEngine.swift"
 IOS_WEB_SNIFFER_JS_HOST_SWIFT_PATH = Path(__file__).resolve().parent / "ios_native" / "MarcoWebSnifferAndJsHost.swift"
@@ -21,8 +23,221 @@ _LOGO_MARK_CANDIDATES = (
 )
 LOGO_MARK = next((p for p in _LOGO_MARK_CANDIDATES if p.is_file()), _LOGO_MARK_CANDIDATES[0])
 OPAQUE_ICON = REPO_ROOT / "docs" / "images" / "app-icon-512.png"
+BRAND_HORIZONTAL_DARK = REPO_ROOT / "docs" / "images" / "brand-horizontal-dark.png"
+BRAND_HORIZONTAL_LIGHT = REPO_ROOT / "docs" / "images" / "brand-horizontal-light.png"
+_BRAND_ASSETS_FALLBACK_DIR = Path(__file__).resolve().parent / "assets" / "brand"
 MACOS_ICON_DIR = ROOT / "brand" / "macos"
 IOS_ICON = ROOT / "brand" / "ios" / "1024.png"
+
+MACOS_NATIVE_MAIN_WINDOW_SWIFT = r'''// Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
+import Cocoa
+import CoreVideo
+import FlutterMacOS
+import OpenGL
+import SwiftUI
+
+class MainFlutterWindow: NSWindow {
+  var headlessEngine: FlutterEngine?
+  var coreBridge: MarcoCoreBridge?
+  var appStore: MarcoAppStore?
+  private var playbackActivity: NSObjectProtocol?
+  private var marcoWindowObservers: [NSObjectProtocol] = []
+  private var marcoInFullscreenTransition = false
+  private var marcoIsMiniaturizing = false
+  private var marcoIsClosing = false
+  private var marcoRestoredFromSaved = false
+  private var marcoLastNormalFrame: NSRect?
+  private var marcoWindowChannel: FlutterMethodChannel?
+
+  deinit {
+    let observers = marcoWindowObservers
+    for observer in observers {
+      NotificationCenter.default.removeObserver(observer)
+    }
+    if let token = playbackActivity {
+      ProcessInfo.processInfo.endActivity(token)
+    }
+  }
+
+  func marcoShutdownHeadlessEngine() {
+    coreBridge?.invalidate()
+    if let engine = headlessEngine {
+      headlessEngine = nil
+      engine.shutDownEngine()
+    }
+  }
+
+  override func awakeFromNib() {
+    let headlessEngine = FlutterEngine(name: "marco_headless_core", project: nil, allowHeadlessExecution: true)
+    let bridge = MarcoCoreBridge(binaryMessenger: headlessEngine.binaryMessenger)
+    let store = MarcoAppStore(bridge: bridge, mainWindow: self)
+    self.headlessEngine = headlessEngine
+    self.coreBridge = bridge
+    self.appStore = store
+
+    self.marcoRegisterWindowChannel(binaryMessenger: headlessEngine.binaryMessenger)
+    self.marcoRegisterWakelockChannel(binaryMessenger: headlessEngine.binaryMessenger)
+    HeadlessMediaWebSniffer.register(binaryMessenger: headlessEngine.binaryMessenger)
+    MarcoNetdiskWebAuthWindow.register(binaryMessenger: headlessEngine.binaryMessenger)
+
+    RegisterGeneratedPlugins(registry: headlessEngine)
+    _ = headlessEngine.run(withEntrypoint: "macosHeadlessCoreMain")
+
+    let hostingController = NSHostingController(rootView: MarcoNativeRootView(store: store))
+    self.contentViewController = hostingController
+
+    self.isRestorable = false
+    self.title = "Marco Movie"
+    self.toolbar = nil
+    self.titleVisibility = .hidden
+    self.titlebarAppearsTransparent = true
+    self.isMovableByWindowBackground = false
+    self.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.045, blue: 0.065, alpha: 1.0)
+    self.styleMask.insert(.fullSizeContentView)
+    self.minSize = NSSize(width: 720, height: 520)
+    self.marcoRestoreInitialFrame()
+
+    super.awakeFromNib()
+
+    self.marcoEnsureWindowChromeVisible()
+    self.marcoInstallWindowObservers()
+    MarcoMenuBarInstaller.install(store: store, mainWindow: self)
+    Task { @MainActor [weak self] in
+      guard let self = self, let store = self.appStore else { return }
+      MarcoMenuBarInstaller.install(store: store, mainWindow: self)
+    }
+  }
+}
+'''
+
+MACOS_NATIVE_APP_DELEGATE_SWIFT = r'''// Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
+import Cocoa
+import FlutterMacOS
+
+@MainActor
+@main
+class AppDelegate: FlutterAppDelegate {
+  private var isCompletingGracefulTermination = false
+
+  override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+    return true
+  }
+
+  override func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
+    return true
+  }
+
+  override func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    if isCompletingGracefulTermination {
+      return .terminateNow
+    }
+    guard let win = mainFlutterWindow as? MainFlutterWindow,
+          let bridge = win.coreBridge else {
+      return .terminateNow
+    }
+    isCompletingGracefulTermination = true
+    win.marcoFlushLastNormalFrameOnTerminate()
+    MarcoAppStore.shared?.closePlayback()
+    Task { @MainActor in
+      await withTaskGroup(of: Void.self) { group in
+        group.addTask { @MainActor in
+          try? await bridge.callVoid("shutdown")
+        }
+        group.addTask {
+          try? await Task.sleep(nanoseconds: 1_500_000_000)
+        }
+        _ = await group.next()
+        group.cancelAll()
+      }
+      win.marcoShutdownHeadlessEngine()
+      sender.reply(toApplicationShouldTerminate: true)
+    }
+    return .terminateLater
+  }
+
+  @objc func showPreferences(_ sender: Any?) {
+    if let store = MarcoAppStore.shared {
+      MarcoPreferencesWindowController.shared.show(store: store, pane: .general)
+    }
+  }
+}
+'''
+
+_SWIFT_TOP_IMPORT_RE = re.compile(r"^import\s+([A-Za-z0-9_.]+)\s*$")
+_SPDX_HEADER_LINE = "// Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only"
+
+
+def _split_swift_imports_and_body(swift_text: str) -> tuple[set[str], str]:
+    imports: set[str] = set()
+    body_lines: list[str] = []
+    for line in swift_text.splitlines():
+        if line.strip() == _SPDX_HEADER_LINE:
+            continue
+        m = _SWIFT_TOP_IMPORT_RE.match(line)
+        if m:
+            imports.add(f"import {m.group(1)}")
+            continue
+        body_lines.append(line)
+    return imports, "\n".join(body_lines).strip()
+
+
+def build_amalgamated_macos_main_window_swift(native_source_dir: Path) -> str:
+    """Deterministically amalgamate MainFlutterWindow + all macos_native/*.swift into a single file."""
+    effective_dir = (
+        native_source_dir
+        if native_source_dir.is_dir()
+        else MACOS_NATIVE_DIR
+    )
+    all_imports, main_window_body = _split_swift_imports_and_body(
+        MACOS_NATIVE_MAIN_WINDOW_SWIFT
+    )
+    sections: list[str] = [main_window_body]
+    if effective_dir.is_dir():
+        for swift_src in sorted(effective_dir.glob("*.swift")):
+            file_imports, file_body = _split_swift_imports_and_body(
+                swift_src.read_text(encoding="utf-8")
+            )
+            all_imports.update(file_imports)
+            if file_body:
+                sections.append(
+                    f"// MARK: - Amalgamated: {swift_src.name}\n\n{file_body}"
+                )
+    header = (
+        f"{_SPDX_HEADER_LINE}\n"
+        + "\n".join(sorted(all_imports))
+        + "\n\n"
+    )
+    return header + "\n\n".join(sections) + "\n"
+
+
+def _unregister_macos_swift_files_from_pbxproj(pbx_text: str) -> str:
+    """Idempotently remove any stale Marco*.swift entries from Runner.xcodeproj/project.pbxproj."""
+    updated = pbx_text
+    updated = re.sub(
+        r"^[ \t]*[A-F0-9]{24} /\* Marco[A-Za-z0-9_]*\.swift in Sources \*/ = \{isa = PBXBuildFile;[^\n]*\};\n",
+        "",
+        updated,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"^[ \t]*[A-F0-9]{24} /\* Marco[A-Za-z0-9_]*\.swift \*/ = \{isa = PBXFileReference;[^\n]*\};\n",
+        "",
+        updated,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"^[ \t]*[A-F0-9]{24} /\* Marco[A-Za-z0-9_]*\.swift \*/,\n",
+        "",
+        updated,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"^[ \t]*[A-F0-9]{24} /\* Marco[A-Za-z0-9_]*\.swift in Sources \*/,\n",
+        "",
+        updated,
+        flags=re.MULTILINE,
+    )
+    return updated
 
 IOS_NATIVE_CHANNEL_REGISTRAR_SWIFT = r'''
 
@@ -2249,6 +2464,34 @@ def _upgrade_macos_media_kit_video_vsync() -> None:
             print(f"Patched media_kit_video macOS CVDisplayLink vsync render loop: {macos_dir}", flush=True)
 
 
+def _sync_brand_assets(assets_dir: Path) -> None:
+    """Sync official brand PNG masters into assets/brand/ idempotently."""
+    brand_dir = assets_dir / "brand"
+    brand_dir.mkdir(parents=True, exist_ok=True)
+    brand_sources: dict[str, tuple[Path, ...]] = {
+        "brand-horizontal-dark.png": (
+            BRAND_HORIZONTAL_DARK,
+            _BRAND_ASSETS_FALLBACK_DIR / "brand-horizontal-dark.png",
+        ),
+        "brand-horizontal-light.png": (
+            BRAND_HORIZONTAL_LIGHT,
+            _BRAND_ASSETS_FALLBACK_DIR / "brand-horizontal-light.png",
+        ),
+        "logo_mark.png": (
+            REPO_ROOT / "android-mobile" / "src" / "main" / "res" / "drawable-nodpi" / "logo_mark.png",
+            LOGO_MARK,
+            _BRAND_ASSETS_FALLBACK_DIR / "logo_mark.png",
+        ),
+    }
+    for filename, candidates in brand_sources.items():
+        src = next((p for p in candidates if p.is_file()), None)
+        if src is None:
+            continue
+        dst = brand_dir / filename
+        if src.resolve() != dst.resolve():
+            shutil.copy2(src, dst)
+
+
 def main() -> None:
     subprocess.run([sys.executable, str(REPO_ROOT / 'scripts/prepare_python_html.py'), '--check'], check=True)
     subprocess.run([sys.executable, str(REPO_ROOT / 'scripts/prepare_python_modules.py'), '--check'], check=True)
@@ -2270,6 +2513,7 @@ def main() -> None:
                         assets_dir / 'js-host' / name)
     if LOGO_MARK.exists():
         shutil.copy2(LOGO_MARK, assets_dir / "logo_mark.png")
+    _sync_brand_assets(assets_dir)
     badge_rules = REPO_ROOT / "shared" / "ui-spec" / "badge-rules.json"
     if badge_rules.exists():
         ui_spec_dir = assets_dir / "ui-spec"
@@ -2317,6 +2561,22 @@ def main() -> None:
                     text,
                 )
             ent.write_text(text, encoding="utf-8")
+        fonts_src_dir = ROOT / "assets" / "fonts"
+        bundled_fonts = (
+            sorted(
+                p for p in fonts_src_dir.iterdir()
+                if p.is_file() and p.suffix.lower() in {".ttf", ".otf"}
+            )
+            if fonts_src_dir.is_dir()
+            else []
+        )
+        if bundled_fonts:
+            runner_fonts_dir = macos_runner / "Fonts"
+            runner_fonts_dir.mkdir(parents=True, exist_ok=True)
+            for font_file in bundled_fonts:
+                dst_font = runner_fonts_dir / font_file.name
+                if font_file.resolve() != dst_font.resolve():
+                    shutil.copy2(font_file, dst_font)
         info_plist = macos_runner / "Info.plist"
         if info_plist.exists():
             text = info_plist.read_text(encoding="utf-8")
@@ -2331,129 +2591,41 @@ def main() -> None:
                     "  <key>NSAppTransportSecurity</key>\n  <dict>\n    <key>NSAllowsArbitraryLoads</key>\n    <true/>\n  </dict>\n</dict>",
                     1,
                 )
+            if bundled_fonts and "ATSApplicationFontsPath" not in text:
+                text = text.replace(
+                    "</dict>\n</plist>",
+                    "  <key>ATSApplicationFontsPath</key>\n"
+                    "  <string>Fonts</string>\n</dict>\n</plist>",
+                )
+            text = re.sub(
+                r"(<key>LSMinimumSystemVersion</key>\s*<string>)(?:10|11|12|13)\.\d+(</string>)",
+                r"\g<1>14.0\g<2>",
+                text,
+            )
             info_plist.write_text(text, encoding="utf-8")
+        native_source_dir = (
+            ROOT / "macos_native"
+            if (ROOT / "macos_native").is_dir()
+            else MACOS_NATIVE_DIR
+        )
+        for stale_swift in macos_runner.glob("Marco*.swift"):
+            if stale_swift.is_file():
+                stale_swift.unlink()
         window_swift = macos_runner / "MainFlutterWindow.swift"
         if window_swift.exists():
-            swift_text = window_swift.read_text(encoding="utf-8")
-            if "import WebKit" not in swift_text and "import FlutterMacOS" in swift_text:
-                swift_text = swift_text.replace("import FlutterMacOS", "import FlutterMacOS\nimport WebKit", 1)
-            if "import CoreVideo" not in swift_text and "import FlutterMacOS" in swift_text:
-                swift_text = swift_text.replace("import FlutterMacOS", "import FlutterMacOS\nimport CoreVideo", 1)
-            if "playbackActivity" not in swift_text:
-                swift_text = swift_text.replace(
-                    "class MainFlutterWindow: NSWindow {",
-                    "class MainFlutterWindow: NSWindow {\n"
-                    "  private var playbackActivity: NSObjectProtocol?",
-                    1,
-                )
-            if "private var marcoWindowObservers:" not in swift_text:
-                anchor = (
-                    "  private var playbackActivity: NSObjectProtocol?"
-                    if "  private var playbackActivity: NSObjectProtocol?" in swift_text
-                    else "class MainFlutterWindow: NSWindow {"
-                )
-                swift_text = swift_text.replace(
-                    anchor,
-                    anchor + "\n"
-                    "  private var marcoWindowObservers: [NSObjectProtocol] = []\n"
-                    "  private var marcoInFullscreenTransition = false\n"
-                    "  private var marcoIsMiniaturizing = false\n"
-                    "  private var marcoIsClosing = false\n"
-                    "  private var marcoRestoredFromSaved = false\n"
-                    "  private var marcoLastNormalFrame: NSRect?\n\n"
-                    "  deinit {\n"
-                    "    for observer in marcoWindowObservers {\n"
-                    "      NotificationCenter.default.removeObserver(observer)\n"
-                    "    }\n"
-                    "    marcoWindowObservers.removeAll()\n"
-                    "  }",
-                    1,
-                )
-            if "private var marcoWindowChannel:" not in swift_text and "private var marcoLastNormalFrame: NSRect?" in swift_text:
-                swift_text = swift_text.replace(
-                    "  private var marcoLastNormalFrame: NSRect?",
-                    "  private var marcoLastNormalFrame: NSRect?\n"
-                    "  private var marcoWindowChannel: FlutterMethodChannel?",
-                    1,
-                )
-            if "marco_movie/wakelock" not in swift_text and "RegisterGeneratedPlugins(registry: flutterViewController)" in swift_text:
-                swift_text = swift_text.replace(
-                    "RegisterGeneratedPlugins(registry: flutterViewController)",
-                    "RegisterGeneratedPlugins(registry: flutterViewController)\n"
-                    "    let wakelockChannel = FlutterMethodChannel(name: \"marco_movie/wakelock\", binaryMessenger: flutterViewController.engine.binaryMessenger)\n"
-                    "    wakelockChannel.setMethodCallHandler { [weak self] call, result in\n"
-                    "      if call.method == \"setEnabled\", let enabled = call.arguments as? Bool {\n"
-                    "        if enabled {\n"
-                    "          if self?.playbackActivity == nil {\n"
-                    "            self?.playbackActivity = ProcessInfo.processInfo.beginActivity(options: .idleDisplaySleepDisabled, reason: \"Marco Movie Video Playback\")\n"
-                    "          }\n"
-                    "        } else if let token = self?.playbackActivity {\n"
-                    "          ProcessInfo.processInfo.endActivity(token)\n"
-                    "          self?.playbackActivity = nil\n"
-                    "        }\n"
-                    "        result(nil)\n"
-                    "      } else {\n"
-                    "        result(FlutterMethodNotImplemented)\n"
-                    "      }\n"
-                    "    }",
-                    1,
-                )
-            if "marco_movie/macos_window" not in swift_text and "RegisterGeneratedPlugins(registry: flutterViewController)" in swift_text:
-                swift_text = swift_text.replace(
-                    "RegisterGeneratedPlugins(registry: flutterViewController)",
-                    "RegisterGeneratedPlugins(registry: flutterViewController)"
-                    + MACOS_WINDOW_CHANNEL_SNIPPET,
-                    1,
-                )
-            if "marco_movie/web_sniffer" not in swift_text and "RegisterGeneratedPlugins(registry: flutterViewController)" in swift_text:
-                swift_text = swift_text.replace(
-                    "RegisterGeneratedPlugins(registry: flutterViewController)",
-                    "RegisterGeneratedPlugins(registry: flutterViewController)"
-                    + MACOS_WEB_SNIFFER_CHANNEL_SNIPPET,
-                    1,
-                )
-            if "self.marcoRestoreInitialFrame()" not in swift_text:
-                if "titlebarAppearsTransparent" in swift_text:
-                    swift_text = re.sub(
-                        r"self\.titleVisibility = \.hidden.*?super\.awakeFromNib\(\)",
-                        "self.isRestorable = false\n"
-                        "    self.titleVisibility = .hidden\n"
-                        "    self.titlebarAppearsTransparent = true\n"
-                        "    self.styleMask.insert(.fullSizeContentView)\n"
-                        "    self.minSize = NSSize(width: 720, height: 520)\n"
-                        "    self.marcoRestoreInitialFrame()\n"
-                        "    super.awakeFromNib()\n"
-                        "    self.marcoEnsureWindowChromeVisible()\n"
-                        "    self.marcoInstallWindowObservers()",
-                        swift_text,
-                        count=1,
-                        flags=re.DOTALL,
-                    )
-                else:
-                    swift_text = swift_text.replace(
-                        "super.awakeFromNib()",
-                        "self.isRestorable = false\n"
-                        "    self.titleVisibility = .hidden\n"
-                        "    self.titlebarAppearsTransparent = true\n"
-                        "    self.styleMask.insert(.fullSizeContentView)\n"
-                        "    self.minSize = NSSize(width: 720, height: 520)\n"
-                        "    self.marcoRestoreInitialFrame()\n"
-                        "    super.awakeFromNib()\n"
-                        "    self.marcoEnsureWindowChromeVisible()\n"
-                        "    self.marcoInstallWindowObservers()",
-                        1,
-                    )
-            if "private final class HeadlessMediaWebSniffer" not in swift_text:
-                swift_text = swift_text.rstrip() + "\n" + APPLE_WEB_SNIFFER_SWIFT
-            if "extension MainFlutterWindow {" not in swift_text:
-                swift_text = swift_text.rstrip() + "\n" + MACOS_WINDOW_EXTENSION_SWIFT
-            window_swift.write_text(swift_text, encoding="utf-8")
+            window_swift.write_text(
+                build_amalgamated_macos_main_window_swift(native_source_dir),
+                encoding="utf-8",
+            )
+        app_delegate_swift = macos_runner / "AppDelegate.swift"
+        if app_delegate_swift.exists():
+            app_delegate_swift.write_text(MACOS_NATIVE_APP_DELEGATE_SWIFT, encoding="utf-8")
     macos_podfile = ROOT / "macos" / "Podfile"
     if macos_podfile.exists():
         text = macos_podfile.read_text(encoding="utf-8")
         text = re.sub(
             r"#?\s*platform\s+:osx\s*,\s*'[^']+'",
-            "platform :osx, '11.0'",
+            "platform :osx, '14.0'",
             text,
         )
         mpv_upgrade_marker = "# MarcoMovie: upgrade media_kit macOS libmpv to v0.7.3 (enables FFmpeg pgssub Blu-ray PGS decoder)"
@@ -2488,35 +2660,16 @@ def main() -> None:
                 count=1,
                 flags=re.MULTILINE,
             )
-        vsync_patch_marker = "# MarcoMovie: enable CVDisplayLink vsync-paced vo=libmpv rendering for media_kit_video"
-        if vsync_patch_marker not in text and "flutter_install_all_macos_pods" in text:
-            vsync_patch_ruby = (
-                f"  {vsync_patch_marker}\n"
-                "  begin\n"
-                "    prep = File.expand_path('../prepare_platform.py', __dir__)\n"
-                "    if File.exist?(prep)\n"
-                "      system('python3', prep, '--patch-media-kit-vsync')\n"
-                "    end\n"
-                "  rescue => e\n"
-                "    Pod::UI.warn(\"MarcoMovie: skipped media_kit_video vsync patch: #{e}\")\n"
-                "  end\n\n"
-            )
-            text = re.sub(
-                r"(^\s*flutter_install_all_macos_pods\b)",
-                lambda m: vsync_patch_ruby + m.group(1),
-                text,
-                count=1,
-                flags=re.MULTILINE,
-            )
         macos_podfile.write_text(text, encoding="utf-8")
     macos_pbx = ROOT / "macos" / "Runner.xcodeproj" / "project.pbxproj"
     if macos_pbx.exists():
         text = macos_pbx.read_text(encoding="utf-8")
         text = re.sub(
-            r"MACOSX_DEPLOYMENT_TARGET\s*=\s*10\.\d+;",
-            "MACOSX_DEPLOYMENT_TARGET = 11.0;",
+            r"MACOSX_DEPLOYMENT_TARGET\s*=\s*[0-9.]+;",
+            "MACOSX_DEPLOYMENT_TARGET = 14.0;",
             text,
         )
+        text = _unregister_macos_swift_files_from_pbxproj(text)
         macos_pbx.write_text(text, encoding="utf-8")
     _upgrade_macos_media_kit_mpv_v073()
     _upgrade_macos_media_kit_video_vsync()

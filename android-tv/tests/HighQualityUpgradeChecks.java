@@ -400,6 +400,34 @@ public final class HighQualityUpgradeChecks {
             check(raw3.length - bodyOffset3 == 5001, "416 fallback returns exact slice length");
             check(raw3[bodyOffset3] == payload[530000], "416 fallback byte matches upstream");
 
+            final long virtualSize = 81L * 1024 * 1024 * 1024;
+            final long nearEnd = virtualSize - 96L * 1024 * 1024;
+            final java.util.concurrent.atomic.AtomicLong maxRequested = new java.util.concurrent.atomic.AtomicLong();
+            upstream.createContext("/sparse.mp4", ex -> {
+                try {
+                    long[] slice = MediaDiskCache.parseRangeHeader(ex.getRequestHeaders().getFirst("Range"), virtualSize);
+                    long from = slice[0], to = slice[1], length = to - from + 1;
+                    maxRequested.accumulateAndGet(length, Math::max);
+                    ex.getResponseHeaders().add("Accept-Ranges", "bytes");
+                    ex.getResponseHeaders().add("Content-Range", "bytes " + from + "-" + to + "/" + virtualSize);
+                    ex.getResponseHeaders().add("Content-Type", "video/mp4");
+                    ex.sendResponseHeaders(206, length);
+                    byte[] block = new byte[16384];
+                    for (long left = length; left > 0; left -= block.length)
+                        ex.getResponseBody().write(block, 0, (int) Math.min(block.length, left));
+                } finally { ex.close(); }
+            });
+            long wanted = 17L * 1024 * 1024;
+            ByteArrayOutputStream sparseSlice = new ByteArrayOutputStream();
+            cache.serveSession(new MediaDiskCache.Session("large", "http://127.0.0.1:" + upPort
+                    + "/sparse.mp4", Collections.emptyMap(), "sparse-file"), "GET",
+                    "bytes=" + nearEnd + "-" + (nearEnd + wanted - 1), sparseSlice);
+            byte[] sparseResponse = sparseSlice.toByteArray();
+            check(sparseResponse.length - findHttpBodyOffset(sparseResponse) == wanted,
+                    "81 GiB virtual source returns complete 17 MiB slice above 32-bit offsets");
+            check(maxRequested.get() <= 64L * MediaDiskCache.BLOCK_SIZE,
+                    "large-file miss probes and transfers remain bounded to 16 MiB");
+
             // LRU trim test
             cache.setMaxBytes(1024L);
             cache.trimIfNeeded();

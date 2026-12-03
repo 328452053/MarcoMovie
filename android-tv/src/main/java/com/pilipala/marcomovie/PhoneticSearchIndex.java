@@ -462,6 +462,10 @@ public final class PhoneticSearchIndex {
 
     /** Actual indexed & trending titles only: never present arbitrary pinyin decoding as a movie. */
     public synchronized List<String> suggestTitles(String query, int limit) {
+        return suggestTitles(query, limit, false);
+    }
+
+    public synchronized List<String> suggestTitles(String query, int limit, boolean pinyinInput) {
         String q = normalize(query);
         if (q.isEmpty() || limit <= 0) return Collections.emptyList();
         Map<String, Integer> ranks = new HashMap<>();
@@ -473,6 +477,11 @@ public final class PhoneticSearchIndex {
         Collections.sort(
                 out,
                 (x, y) -> {
+                    if (pinyinInput) {
+                        boolean chineseX = !x.isEmpty() && Character.UnicodeBlock.of(x.charAt(0)) == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS;
+                        boolean chineseY = !y.isEmpty() && Character.UnicodeBlock.of(y.charAt(0)) == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS;
+                        if (chineseX != chineseY) return chineseX ? -1 : 1;
+                    }
                     int rank = Integer.compare(ranks.get(y), ranks.get(x));
                     return rank != 0 ? rank : x.compareTo(y);
                 });

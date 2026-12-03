@@ -99,6 +99,33 @@ final class PhoneConfigDialog {
         return frame;
     }
 
+    private void importPhoneFile(String text) throws Exception {
+        String json = text.trim();
+        if (json.startsWith("\ufeff")) json = json.substring(1).trim();
+        if (!json.startsWith("{")) throw new java.io.IOException("请选择 JSON 配置文件");
+        Cms.Config config = Cms.parseConfig(json, "");
+        if (config.sites.isEmpty() && config.depots.length() == 0)
+            throw new java.io.IOException("配置为空");
+        CountDownLatch applied = new CountDownLatch(1);
+        AtomicReference<Exception> failure = new AtomicReference<>();
+        a.ui.post(
+                () -> {
+                    try {
+                        if (server.expired() || a.isFinishing() || a.phoneConfig != this)
+                            throw new java.io.IOException("Session closed");
+                        a.saveConfig(config, "");
+                        finished = true;
+                        if (dialog != null) dialog.dismiss();
+                    } catch (Exception e) {
+                        failure.set(e);
+                    } finally {
+                        applied.countDown();
+                    }
+                });
+        applied.await();
+        if (failure.get() != null) throw failure.get();
+    }
+
     void show() {
         if (!a.isTvDevice()) {
             MobileShell.showMobileImportDialog(a);
@@ -195,11 +222,10 @@ final class PhoneConfigDialog {
                                             throw new java.io.IOException("Apply timeout");
                                         if (failure.get() != null) throw failure.get();
                                     },
-                                    CloudSyncDialog.lanSyncHandler(a))
-                            .withBindHandler(CloudSyncDialog.lanBindHandler(a, null));
+                                    null)
+                            .withFileImporter(this::importPhoneFile);
             String address = server.address(ip);
             String qrPayload = server.bindQrAddress(ip);
-
             int qrSize =
                     Math.min(a.dp(156), Math.max(a.dp(118), Math.round(a.windowHeight() * 0.27f)));
             BitMatrix matrix =
@@ -255,6 +281,18 @@ final class PhoneConfigDialog {
             mountRow.setClipChildren(false);
             mountRow.setClipToPadding(false);
             mountRow.setGravity(Gravity.CENTER_VERTICAL);
+            android.widget.Button localFile =
+                    a.button(
+                            "电视本地文件",
+                            "config-file",
+                            () -> {
+                                if (dialog != null) dialog.dismiss();
+                                a.pickConfig();
+                            });
+            localFile.setTextSize(13f);
+            LinearLayout.LayoutParams localLp = new LinearLayout.LayoutParams(0, a.dp(40), 1f);
+            localLp.rightMargin = a.dp(10);
+            mountRow.addView(localFile, localLp);
             android.widget.Button emby =
                     a.button(
                             "连接 Emby",

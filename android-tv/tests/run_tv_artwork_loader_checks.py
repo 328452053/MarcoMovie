@@ -133,7 +133,7 @@ final class TvArtworkLoaderChecks {
 
     interface BitmapCallback { void onBitmap(Bitmap bitmap); }
 
-    static final ExecutorService DISK_DECODE_POOL = new HeldExecutor();
+    static final HeldExecutor DISK_DECODE_POOL = new HeldExecutor();
     static void ensureArtworkPoolCapacity(ExecutorService pool) {}
     static void ensurePosterDiskIndexAsync(Object ctx) {}
     static boolean hasFreshDiskCachedPoster(MainActivity a, String s, boolean detail) { return false; }

@@ -50,6 +50,8 @@ public final class JsEngine implements SourceEngine {
                         return t;
                     });
     private final Map<String, String> modules = new HashMap<>();
+    private final Object approvedExt;
+    private final Map<String, String> approvedNetdiskCredentials;
     private final CookieManager cookies =
             new CookieManager(null, CookiePolicy.ACCEPT_ORIGINAL_SERVER);
     private QuickJSContext context;
@@ -387,6 +389,8 @@ public final class JsEngine implements SourceEngine {
         operationTimeoutMillis = timeoutMillis;
         app = application;
         site = selected;
+        approvedExt = NetdiskCookieSync.approvedExt(app, config, site);
+        approvedNetdiskCredentials = NetdiskCookieSync.approvedCredentials(app, config, site);
         storage = app.getSharedPreferences("js-source-" + hash(site.key), 0);
         if (!eligible(site)) throw new IOException("这个来源不是支持的 JavaScript 模块地址");
         try {
@@ -510,7 +514,10 @@ public final class JsEngine implements SourceEngine {
                 a -> {
                     String key = string(a, 1) + "\n" + string(a, 2);
                     String operation = string(a, 0);
-                    if (operation.equals("get")) return storage.getString(key, "");
+                    if (operation.equals("get")) {
+                        return NetdiskCookieSync.readScriptCredential(
+                                approvedNetdiskCredentials, key, '\n', storage.getString(key, ""));
+                    }
                     if (operation.equals("delete")) storage.edit().remove(key).apply();
                     else storage.edit().putString(key, string(a, 3)).apply();
                     return "";
@@ -720,7 +727,7 @@ public final class JsEngine implements SourceEngine {
                 throw e;
             }
         }
-        Object ext = inlinePython || checkedScript || site.ext == null ? "" : site.ext;
+        Object ext = inlinePython || checkedScript || approvedExt == null ? "" : approvedExt;
         String value =
                 ext instanceof JSONObject || ext instanceof JSONArray
                         ? ext.toString()

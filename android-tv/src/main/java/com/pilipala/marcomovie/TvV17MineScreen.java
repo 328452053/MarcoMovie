@@ -17,10 +17,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import java.text.SimpleDateFormat;
-import java.util.Date;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * Apple tvOS-inspired "Mine" hub featuring a frosted profile & live workspace status hero, a
@@ -91,6 +88,7 @@ final class TvV17MineScreen {
                         a.privateMode ? 0x44fbbf24 : 0x24ffffff,
                         a.dp(1)));
         LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(-2, -2);
+        statusPill.setMaxWidth(a.windowWidth() / 3);
         pillLp.leftMargin = a.dp(14);
         header.addView(statusPill, pillLp);
 
@@ -106,8 +104,7 @@ final class TvV17MineScreen {
         statsLp.rightMargin = a.dp(18);
         header.addView(inlineStats, statsLp);
 
-        String clockText = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
-        TextView clock = a.text(clockText, 15.5f, 0xc8ebebf5);
+        TextView clock = TvPageSurface.clock(a);
         clock.setTypeface(null, Typeface.BOLD);
         clock.setFontFeatureSettings("tnum");
         header.addView(clock);
@@ -230,9 +227,9 @@ final class TvV17MineScreen {
                     () -> a.open(new MainActivity.Screen(a::settings), true))
         };
 
-        final int minimum = a.dp(106);
+        final int minimum = a.dp(144);
         final int gap = a.dp(10);
-        final int height = a.dp(88);
+        final int height = a.dp(100);
         for (int i = 0; i < tiles.length; i++) {
             final View tile = tiles[i];
             tile.setId(View.generateViewId());
@@ -242,8 +239,8 @@ final class TvV17MineScreen {
         }
         for (int i = 0; i < tiles.length; i++) {
             final View tile = tiles[i];
-            if (i > 0) tile.setNextFocusLeftId(tiles[i - 1].getId());
-            if (i + 1 < tiles.length) tile.setNextFocusRightId(tiles[i + 1].getId());
+            tile.setNextFocusLeftId(tiles[Math.max(0, i - 1)].getId());
+            tile.setNextFocusRightId(tiles[Math.min(tiles.length - 1, i + 1)].getId());
             final View.OnFocusChangeListener prev = tile.getOnFocusChangeListener();
             tile.setOnFocusChangeListener(
                     (v, focused) -> {
@@ -298,36 +295,36 @@ final class TvV17MineScreen {
             Runnable onClick) {
         LinearLayout tile = a.vertical();
         tile.setTag(tag);
-        tile.setGravity(Gravity.CENTER);
+        tile.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         tile.setFocusable(true);
         tile.setFocusableInTouchMode(true);
         tile.setClickable(true);
         UiCompat.setDefaultFocusHighlightEnabled(tile, false);
-        tile.setPadding(a.dp(10), a.dp(12), a.dp(10), a.dp(10));
-        tile.setBackground(glassSurface(0x52151a26, 16, 0x22ffffff));
+        tile.setPadding(a.dp(16), a.dp(10), a.dp(14), a.dp(10));
 
         final MineGlyph glyph = new MineGlyph(a, iconKind, accentColor);
-        tile.addView(glyph, new LinearLayout.LayoutParams(a.dp(24), a.dp(24)));
+        tile.addView(glyph, new LinearLayout.LayoutParams(a.dp(28), a.dp(28)));
 
         final TextView titleTv = a.text(title, 13.5f, TvV17Theme.TEXT);
         titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         titleTv.setSingleLine(true);
         titleTv.setEllipsize(TextUtils.TruncateAt.END);
-        titleTv.setGravity(Gravity.CENTER);
+        titleTv.setGravity(Gravity.START);
         titleTv.setPadding(0, a.dp(7), 0, 0);
         tile.addView(titleTv);
 
         final TextView subTv = a.text(subtitle, 10.5f, 0x99ebebf5);
         subTv.setSingleLine(true);
         subTv.setEllipsize(TextUtils.TruncateAt.END);
-        subTv.setGravity(Gravity.CENTER);
+        subTv.setGravity(Gravity.START);
         subTv.setPadding(0, a.dp(2), 0, 0);
         tile.addView(subTv);
 
         a.pressFeedback(tile);
         tile.setOnClickListener(v -> onClick.run());
+        final int tint = FocusMotion.lerpColor(0xff202430, accentColor, 0.22f);
         final android.graphics.drawable.GradientDrawable tileBg =
-                glassSurface(0x52151a26, 16, 0x22ffffff);
+                glassSurface(tint, 18, 0x38ffffff);
         tile.setBackground(tileBg);
         final int tileStrokePx = Math.max(1, a.dp(1));
         final FocusMotion.SpringHandle tileSpring =
@@ -337,9 +334,9 @@ final class TvV17MineScreen {
                         1.048f,
                         p -> {
                             FocusMotion.unclipAncestors(tile);
-                            tileBg.setColor(FocusMotion.lerpColor(0x52151a26, 0xf8ffffff, p));
+                            tileBg.setColor(FocusMotion.lerpColor(tint, 0xfff5f7fb, p));
                             tileBg.setStroke(
-                                    tileStrokePx, FocusMotion.lerpColor(0x22ffffff, 0xffffffff, p));
+                                    tileStrokePx, FocusMotion.lerpColor(0x38ffffff, 0xffffffff, p));
                             glyph.setTint(FocusMotion.lerpColor(accentColor, 0xff0b0e14, p));
                             titleTv.setTextColor(
                                     FocusMotion.lerpColor(TvV17Theme.TEXT, 0xff0b0e14, p));

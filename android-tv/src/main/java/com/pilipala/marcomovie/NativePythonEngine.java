@@ -124,7 +124,8 @@ public final class NativePythonEngine implements SourceEngine {
         this.instanceKey = selected.key + ":" + proxyKey.substring(0, 8);
         ensureRuntimeInitialized(application);
         this.scriptPath = materializeScript(application, selected);
-        this.extString = resolveExtString(selected);
+        Object ext = NetdiskCookieSync.approvedExt(app, config, site);
+        this.extString = "csp_LocalPython".equals(site.api) || ext == null ? "" : ext.toString();
         LocalProxy.nativePythonProxy = NativePythonEngine::proxyFor;
         ACTIVE.put(proxyKey, this);
         try {
@@ -240,23 +241,30 @@ public final class NativePythonEngine implements SourceEngine {
                                 .endsWith(".py");
         if (("csp_LocalPython".equals(s.api) || pyAliasWithExtScript) && s.ext instanceof String) {
             String extPath = ((String) s.ext).trim();
-            if (extPath.startsWith("file://")) {
-                extPath = extPath.substring("file://".length());
-            }
-            File local = new File(extPath);
+            File local = localScriptFile(extPath);
             if (local.isFile()) return local.getAbsolutePath();
             if (Cms.isHttp(extPath)) {
                 return downloadScript(app, s.key, extPath, s.headers);
             }
         }
         if (s.api != null && s.api.startsWith("file://")) {
-            File local = new File(s.api.substring("file://".length()));
+            File local = localScriptFile(s.api);
             if (local.isFile()) return local.getAbsolutePath();
         }
         if (Cms.isHttp(s.api)) {
             return downloadScript(app, s.key, s.api, s.headers);
         }
         throw new IOException("无法定位 Python 爬虫脚本地址");
+    }
+
+    static File localScriptFile(String path) {
+        if (!path.startsWith("file://")) return new File(path);
+        try {
+            return new File(new java.net.URI(path));
+        } catch (java.net.URISyntaxException malformed) {
+            // Older local subscriptions sometimes stored unescaped spaces in an absolute path.
+            return new File(path.substring("file://".length()));
+        }
     }
 
     private static String downloadScript(
@@ -271,13 +279,6 @@ public final class NativePythonEngine implements SourceEngine {
         File target = new File(dir, "spider.py");
         writeBytes(target, code.getBytes(StandardCharsets.UTF_8));
         return target.getAbsolutePath();
-    }
-
-    private static String resolveExtString(Cms.Site s) {
-        if ("csp_LocalPython".equals(s.api)) return "";
-        if (s.ext == null) return "";
-        if (s.ext instanceof String) return (String) s.ext;
-        return String.valueOf(s.ext);
     }
 
     private String proxyBaseUrl() {

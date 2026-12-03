@@ -10,14 +10,13 @@ import android.widget.*;
 import java.util.*;
 
 /** Shared app-owned dialog chrome for lists, confirmations, text and forms. */
-final class AppDialog extends Dialog {
+final class AppDialog extends TvRemoteDialog {
     // Application-scoped View tag IDs (package byte 0x7f >= 0x02). Android's View.setTag(int,
     // Object) rejects framework android.R.id.* (0x01xxxxxx) with IllegalArgumentException on real
     // Android devices.
     static final int TAG_BUTTON_OPT_OUT = 0x7f0e9001;
     static final int TAG_COMPOUND_STYLED = 0x7f0e9002;
     static final int TAG_EDIT_STYLED = 0x7f0e9003;
-
     final MainActivity a;
     final Map<Integer, Button> actions = new HashMap<>();
     final View anchor;
@@ -531,6 +530,7 @@ final class AppDialog extends Dialog {
         w.getDecorView().setMinimumWidth(0);
         w.setLayout(width, needOuterScroll ? dialogMaxH : -2);
         w.setGravity(Gravity.CENTER);
+        TvGlassTier.frostWindow(a, w);
         w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         WindowManager.LayoutParams attrs = w.getAttributes();
         attrs.dimAmount = a.isTvDevice() ? .5f : .62f;

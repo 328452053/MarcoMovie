@@ -256,7 +256,8 @@ public final class LaneEChecks {
                                     "SecureStorage.handleInvalidatedKey",
                                     "SecureStorage.getWebdavPass",
                                     "SecureStorage.setWebdavPass",
-                                    "SecureStorage.clearWebdavPass")));
+                                    "SecureStorage.clearWebdavPass",
+                                    "TmdbArtwork.configure")));
 
     private static final class CommitSite {
         final String classAndMethod;

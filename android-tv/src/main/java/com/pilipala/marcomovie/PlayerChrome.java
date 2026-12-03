@@ -1403,7 +1403,7 @@ final class PlayerChrome {
             UiCompat.setShadowLayer(hudProgressView, u * 3.2f, 0, u * 1.0f, 0xc0000000);
             String initElapsed =
                     live
-                            ? "直播"
+                            ? "LIVE"
                             : PlaybackController.formatTime(
                                     a.playingBookmark != null ? a.playingBookmark.position : 0);
             String initTotal =
@@ -1414,6 +1414,12 @@ final class PlayerChrome {
                                     : "--:--");
             lastHudProgressKey = initElapsed + "/" + initTotal;
             hudProgressView.setText(formatTvHudProgress(initElapsed, initTotal));
+            if (live) {
+                hudProgressView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                hudProgressView.setTextColor(0xffffffff);
+                hudProgressView.setPadding(vp(a, 9), vp(a, 2), vp(a, 9), vp(a, 2));
+                hudProgressView.setBackground(chromeSurface(0xe6ac2437, 7, 0x60ffffff));
+            }
             tvTopRightHud.addView(hudProgressView, new LinearLayout.LayoutParams(-2, -2));
 
             hudDivider = new View(a);
@@ -1631,6 +1637,57 @@ final class PlayerChrome {
         if (a.playbackControls != null) {
             a.playbackControls.menuAnchor = errorDecoderBtn;
             a.playbackControls.decoderMenu();
+        }
+    }
+
+    private Button tvTouchBack;
+    private boolean tvTouchActive;
+
+    void enableTvTouch(FrameLayout playbackLayer) {
+        Button back = DetailScreen.glassNavButton(a, "‹ 返回", "tv-touch-player-back",
+                false, () -> {
+                    if (a.playerLocked || a.playbackLoading != null) {
+                        a.onBackPressed();
+                    } else if (a.isLive() || a.isCast() || terminalError) {
+                        a.leavePlayback();
+                    } else {
+                        a.minimizePlayback();
+                    }
+                });
+        back.setFocusable(false);
+        back.setVisibility(View.GONE);
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-2, a.dp(44),
+                Gravity.TOP | Gravity.LEFT);
+        position.setMargins(a.dp(26), a.dp(24), 0, 0);
+        overlay.addView(back, position);
+        tvTouchBack = back;
+        // Keep the remote layout until the player surface receives a tap.
+        View touchTarget = new View(a);
+        touchTarget.setTag("tv-player-touch-target");
+        touchTarget.setFocusable(false);
+        touchTarget.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        playbackLayer.addView(touchTarget, playbackLayer.indexOfChild(overlay),
+                new FrameLayout.LayoutParams(-1, -1));
+        touchTarget.setOnClickListener(v -> {
+            if (a.miniMode) {
+                a.expandPlayback();
+            } else {
+                boolean show = !tvTouchActive || !a.controlsVisible || progressOnlyMode;
+                if (a.playerLocked) {
+                    PlaybackController.toggleUnlockButton(a);
+                    return;
+                }
+                tvTouchActive = true;
+                a.showControls(show);
+                updateTvTouchBack();
+            }
+        });
+    }
+
+    private void updateTvTouchBack() {
+        if (tvTouchBack != null) {
+            tvTouchBack.setVisibility(tvTouchActive && a.controlsVisible && !progressOnlyMode
+                    && !a.miniMode ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -2630,8 +2687,8 @@ final class PlayerChrome {
         }
         String elapsed;
         String total;
-        if (live && durationMs <= 0) {
-            elapsed = "直播";
+        if (isLiveStream) {
+            elapsed = "LIVE";
             total = "";
         } else {
             elapsed = PlaybackController.formatTime(Math.max(0, displayPosMs));
@@ -2770,6 +2827,7 @@ final class PlayerChrome {
     }
 
     void update() {
+        updateTvTouchBack();
         if (a.prepared && !overlayState.waitingForFirstFrame) {
             overlayState.loading = false;
         }
@@ -2864,12 +2922,6 @@ final class PlayerChrome {
                         terminalError || (!a.prepared && !loading) || !compact
                                 ? View.VISIBLE
                                 : View.GONE);
-            }
-        }
-        if (modernTv && cardTitleView != null && a.activeEpisode != null) {
-            String expected = formatCardTitle(chromeVideo, a.activeEpisode);
-            if (!expected.contentEquals(cardTitleView.getText())) {
-                cardTitleView.setText(expected);
             }
         }
         if (a.playbackControls != null) {

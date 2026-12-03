@@ -118,6 +118,7 @@ final class SourceController {
         if (a == null) return 0;
         List<SourceEngine> evicted = new ArrayList<>();
         synchronized (a) {
+            a.engineEpoch++;
             if (a.engines.isEmpty()) return 0;
             boolean playing = a.player != null || (a.current != null && a.current.player);
             String activeSiteKey =
@@ -1456,7 +1457,11 @@ final class SourceController {
             intent.setType("*/*");
             a.startActivityForResult(intent, requestCode);
         } catch (Exception error) {
-            a.notice(missingPickerNotice);
+            if (requestCode == 41 && a.isTvDevice()) {
+                Intent content = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                try { a.startActivityForResult(content, requestCode); }
+                catch (android.content.ActivityNotFoundException unavailable) { LocalConfigBrowser.open(a); }
+            } else a.notice(missingPickerNotice);
         }
     }
 
@@ -2598,6 +2603,31 @@ final class SourceController {
                 new LinearLayout.LayoutParams(-1, -2));
         a.gap(panel, 8);
 
+        if (a.config != null) {
+            try {
+                List<LiveCatalog.Source> embedded = LiveCatalog.sources(a.config.raw, a.configOrigin);
+                if (!embedded.isEmpty()) panel.addView(liveDialogAction(a, "管理订阅自带直播源", false, () -> {
+                    LinearLayout feedList = a.vertical();
+                    for (LiveCatalog.Source feed : embedded) {
+                        String id = LiveController.liveFeedId(feed);
+                        android.widget.Button choice = a.navButton("", "feed-" + id, () -> {});
+                        Runnable label = () -> choice.setText((a.prefs.getStringSet(Prefs.TV_DISABLED_LIVE_FEEDS,
+                                java.util.Collections.emptySet()).contains(id) ? "已停用 · " : "已启用 · ") + feed.owner + " · " + feed.name);
+                        label.run();
+                        choice.setOnClickListener(v -> {
+                            java.util.Set<String> disabled = new java.util.HashSet<>(a.prefs.getStringSet(
+                                    Prefs.TV_DISABLED_LIVE_FEEDS, java.util.Collections.emptySet()));
+                            if (!disabled.remove(id)) disabled.add(id);
+                            a.prefs.edit().putStringSet(Prefs.TV_DISABLED_LIVE_FEEDS, disabled).apply();
+                            LiveController.invalidateFeedCache();
+                            label.run();
+                        });
+                        feedList.addView(choice);
+                    }
+                    new AppDialog.Builder(a).setTitle("订阅自带直播源").setView(feedList).setPositiveButton("完成", null).show();
+                }));
+            } catch (Exception ignored) { }
+        }
         String epgCur = a.prefs.getString(Prefs.LIVE_EPG_URL, "");
         panel.addView(
                 liveDialogAction(

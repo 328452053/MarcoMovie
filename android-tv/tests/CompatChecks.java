@@ -565,6 +565,19 @@ public final class CompatChecks {
                                         + "    }\n"
                                         + "}\n")
                                 .getBytes(StandardCharsets.UTF_8));
+                Path stubNetdiskCookieSync = stubPkg.resolve("NetdiskCookieSync.java");
+                Files.write(
+                        stubNetdiskCookieSync,
+                        ("package com.pilipala.marcomovie;\n"
+                                        + "import android.content.Context;\n"
+                                        + "import java.util.*;\n"
+                                        + "final class NetdiskCookieSync {\n"
+                                        + "    static Map<String, String> approvedCredentials(Context c, Cms.Config cfg, Cms.Site s) { return Collections.emptyMap(); }\n"
+                                        + "    static Object approvedExt(Context c, Cms.Config cfg, Cms.Site s) { return s == null ? null : s.ext; }\n"
+                                        + "    static Object panFileExt(Context c, Object o, Map<String, String> a) { return o; }\n"
+                                        + "    static String readScriptCredential(Map<String, String> a, String k, char sep, String local) { return local; }\n"
+                                        + "}\n")
+                                .getBytes(StandardCharsets.UTF_8));
                 Path aarClasses = tempRoot.resolve("wrapper-android-classes.jar");
                 try (ZipFile aar =
                         new ZipFile(
@@ -626,6 +639,7 @@ public final class CompatChecks {
                                 stubMain.toString(),
                                 stubAccountPanel.toString(),
                                 stubSourceController.toString(),
+                                stubNetdiskCookieSync.toString(),
                                 pkg.resolve("TvLayoutPolicy.java").toString(),
                                 pkg.resolve("Prefs.java").toString(),
                                 pkg.resolve("AppLog.java").toString(),

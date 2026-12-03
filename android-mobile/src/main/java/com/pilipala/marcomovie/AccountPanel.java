@@ -85,7 +85,8 @@ final class AccountPanel {
 
     private static final DriveSpec[] EXTENDED_DRIVES = {
         new DriveSpec("115", "115网盘", "115网盘", "115 Cookie / 扫码", "pan115", "115pancookie"),
-        new DriveSpec("pikpak", "光鸭网盘", "PikPak", "光鸭 Cookie / Token", "pikpak", "pikpak"),
+        new DriveSpec("guangya", "光鸭盘", "光鸭盘", "光鸭盘授权", "guangya", "LoginShow"),
+        new DriveSpec("pikpak", "PikPak", "PikPak", "PikPak 授权", "LoginShow", "LoginShow"),
         new DriveSpec("189", "天翼云盘", "天翼189", "天翼 Cookie / 账号", "pan189", "tianyilogin"),
         new DriveSpec("139", "移动云盘", "移动139", "移动云盘 Cookie", "pan139", "ydyuncookie"),
         new DriveSpec(
@@ -948,7 +949,9 @@ final class AccountPanel {
                 || api.contains("wexokconfig")
                 || key.contains("wexconfig")
                 || key.contains("wexokconfig")) {
-            return "direct:" + matched.wexConfigCode;
+            return "LoginShow".equals(matched.wexConfigCode)
+                    ? "dynamic:" + matched.key
+                    : "direct:" + matched.wexConfigCode;
         }
         if (api.contains("mydrive") || key.contains("mydrive")) {
             return "forward:LoginShow";
@@ -970,6 +973,7 @@ final class AccountPanel {
                 () -> {
                     try {
                         CspEngine.syncAllPluginActivities(a);
+                        DriveAppHandoff.expectPluginQr(a, toggleEnableOnly ? "" : drive.key);
                         String route = resolveDirectDriveRoute(configSite, drive.key);
                         if (toggleEnableOnly
                                 && configSite != null
@@ -1125,7 +1129,7 @@ final class AccountPanel {
         body.addView(drivesHolder, new LinearLayout.LayoutParams(-1, -2));
         a.gap(body, 6);
 
-        // Card Group C: Extended 7 Drives Native Section (115 / 光鸭 / 天翼 / 移动 / 123 / 迅雷 / B站)
+        // Extended provider accounts and subscription authorization.
         populateExtendedDriveSection(a, extendedHolder, configSite);
         body.addView(extendedHolder, new LinearLayout.LayoutParams(-1, -2));
         a.gap(body, 14);
@@ -1235,6 +1239,9 @@ final class AccountPanel {
                                 if (report.driveCount <= 0) {
                                     syncTv.setText("一键同步到所有订阅源（含多仓）");
                                     a.toast("暂无已配置网盘 Cookie，请先登录或填写凭据");
+                                } else if (report.siteCount == 0) {
+                                    syncTv.setText(syncLabel);
+                                    a.toast("账号已保存在本机，导入片源后可再同步");
                                 } else {
                                     syncTv.setText(
                                             "一键同步到所有订阅源（含多仓）· " + report.driveCount + " 盘就绪");
@@ -1274,18 +1281,24 @@ final class AccountPanel {
             if (!orderedDrives.contains(spec)) orderedDrives.add(spec);
         }
         for (DriveSpec drive : orderedDrives) {
-            View tile = buildIosDriveTile(a, configSite, drive);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.bottomMargin = a.dp(10);
-            container.addView(tile, lp);
+            addDriveCard(a, container, configSite, drive);
         }
+    }
+
+    private static void addDriveCard(
+            MainActivity a, LinearLayout container, Cms.Site configSite, DriveSpec drive) {
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
+        layout.bottomMargin = a.dp(10);
+        container.addView(buildIosDriveTile(a, configSite, drive), layout);
     }
 
     private static View buildIosDriveTile(
             final MainActivity a, final Cms.Site configSite, final DriveSpec drive) {
         final MobileTheme.Palette p = MobileTheme.of(a);
         final boolean loggedIn = isDriveLoggedIn(a, drive.key);
-        final boolean enabled = isDriveEnabled(a, drive.key);
+        final boolean core = NetdiskCookieSync.isCoreDrive(drive.key);
+        final boolean nativeQr = core || ExtendedQrLogin.supports(drive.key);
+        final String title = core ? drive.providerName : drive.tvAlias;
 
         LinearLayout tile = a.vertical();
         tile.setTag("netdisk-tile-" + drive.key);
@@ -1320,13 +1333,21 @@ final class AccountPanel {
         LinearLayout infoCol = a.vertical();
         LinearLayout nameRow = a.row();
         nameRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView aliasTv = a.text(drive.providerName, 15.5f, p.textPrimary);
+        TextView aliasTv = a.text(title, 15.5f, p.textPrimary);
         aliasTv.setTypeface(null, Typeface.BOLD);
         aliasTv.setSingleLine(true);
+        aliasTv.setEllipsize(TextUtils.TruncateAt.END);
         nameRow.addView(aliasTv);
         infoCol.addView(nameRow);
 
-        String tileSub = loggedIn ? ("已授权 · 支持我的文件与全源线路自动匹配") : ("未登录 · 支持扫码授权或手动填写凭据");
+        String tileSub;
+        if (core) {
+            tileSub = loggedIn ? "可打开我的文件或同步片源" : "支持扫码授权或手动填写凭据";
+        } else if (loggedIn) {
+            tileSub = "管理凭据或重新同步至片源";
+        } else {
+            tileSub = nativeQr ? "支持扫码或本机 App 授权" : configSite != null ? "通过订阅插件授权" : "支持手动填写凭据";
+        }
         TextView lineTv = a.text(tileSub, 11.5f, p.textSecondary);
         lineTv.setSingleLine(true);
         lineTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -1334,7 +1355,7 @@ final class AccountPanel {
         infoCol.addView(lineTv);
         topRow.addView(infoCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        String badgeText = loggedIn ? "已登录" : "未登录";
+        String badgeText = core ? (loggedIn ? "已登录" : "未登录") : (loggedIn ? "已配置" : "未配置");
         TextView statusPill = a.text(badgeText, 11f, loggedIn ? p.success : p.textSecondary);
         statusPill.setTypeface(null, Typeface.BOLD);
         statusPill.setSingleLine(true);
@@ -1361,7 +1382,7 @@ final class AccountPanel {
                     v ->
                             MobileBottomSheet.showConfirm(
                                     a,
-                                    "退出" + drive.providerName + "？",
+                                    "退出" + title + "？",
                                     "将从本机及所有已同步的订阅源中清除该网盘登录凭据。",
                                     "退出登录",
                                     true,
@@ -1384,44 +1405,53 @@ final class AccountPanel {
         divLp.bottomMargin = a.dp(10);
         tile.addView(divider, divLp);
 
-        // Lower Action Row: Native One-Scan QR Login + "我的文件" Browser / Manual Credential Config
         LinearLayout actionRow = a.row();
         actionRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        View scanBtn =
+        boolean canAuthorize = nativeQr || configSite != null;
+        if (canAuthorize) {
+            String scanLabel = nativeQr ? (loggedIn ? "重新扫码并同步" : "扫码并同步") : "订阅插件授权";
+            View scanBtn =
+                    buildIosCapsuleButton(
+                            a,
+                            ICON_QR,
+                            scanLabel,
+                            !loggedIn,
+                            false,
+                            () -> {
+                                if (nativeQr) {
+                                    PersonalNetdiskBrowser.showQrLoginSheet(
+                                            a, drive.key, true, AccountPanel::refreshActivePage);
+                                } else {
+                                    loginWithSubscription(
+                                            a, configSite, drive, AccountPanel::refreshActivePage);
+                                }
+                            });
+            LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(0, a.dp(36), 1f);
+            left.rightMargin = a.dp(8);
+            actionRow.addView(scanBtn, left);
+        }
+
+        boolean canBrowse = core && loggedIn;
+        String secondaryLabel = canBrowse ? "我的文件" : loggedIn ? "管理凭据" : "手动填写凭据";
+        View secondaryBtn =
                 buildIosCapsuleButton(
                         a,
-                        ICON_QR,
-                        loggedIn ? "重新扫码" : "扫码登录",
-                        !loggedIn,
+                        canBrowse ? ICON_CLOUD : ICON_PENCIL,
+                        secondaryLabel,
+                        canBrowse || !canAuthorize,
                         false,
-                        () ->
-                                PersonalNetdiskBrowser.showQrLoginSheet(
-                                        a, drive.key, AccountPanel::refreshActivePage));
-        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, a.dp(36), 1f);
-        leftLp.rightMargin = a.dp(8);
-        actionRow.addView(scanBtn, leftLp);
-
-        View secondBtn =
-                loggedIn
-                        ? buildIosCapsuleButton(
-                                a,
-                                ICON_CLOUD,
-                                "我的文件",
-                                true,
-                                false,
-                                () -> PersonalNetdiskBrowser.openDriveFiles(a, drive.key))
-                        : buildIosCapsuleButton(
-                                a,
-                                ICON_PENCIL,
-                                "手动填写凭据",
-                                false,
-                                false,
-                                () ->
-                                        PersonalNetdiskBrowser.showManualCredentialSheet(
-                                                a, drive.key, AccountPanel::refreshActivePage));
-        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, a.dp(36), 1f);
-        actionRow.addView(secondBtn, rightLp);
+                        () -> {
+                            if (canBrowse) {
+                                PersonalNetdiskBrowser.openDriveFiles(a, drive.key);
+                            } else if (core) {
+                                PersonalNetdiskBrowser.showManualCredentialSheet(
+                                        a, drive.key, AccountPanel::refreshActivePage);
+                            } else {
+                                showMobileExtendedDriveSheet(a, drive, configSite);
+                            }
+                        });
+        actionRow.addView(secondaryBtn, new LinearLayout.LayoutParams(0, a.dp(36), 1f));
 
         tile.addView(actionRow, new LinearLayout.LayoutParams(-1, -2));
         return tile;
@@ -1472,38 +1502,85 @@ final class AccountPanel {
         container.removeAllViews();
         final MobileTheme.Palette p = MobileTheme.of(a);
 
-        TextView secHeader = a.text("扩展网盘凭据", 12.5f, p.textSecondary);
+        TextView secHeader = a.text("扩展网盘", 12.5f, p.textSecondary);
         secHeader.setTypeface(null, Typeface.BOLD);
         secHeader.setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(8));
         container.addView(secHeader);
 
-        LinearLayout card = a.vertical();
-        card.setBackground(MobileTheme.cardBg(a, 16));
-        for (int i = 0; i < EXTENDED_DRIVES.length; i++) {
-            final DriveSpec d = EXTENDED_DRIVES[i];
-            if (i > 0) card.addView(buildGroupedDivider(a));
-            boolean configured = isDriveLoggedIn(a, d.key);
-            card.addView(
-                    buildGroupedRow(
-                            a,
-                            ICON_CLOUD,
-                            configured ? p.success : p.textSecondary,
-                            d.tvAlias,
-                            configured ? "已配置 · 点击管理或同步" : "未配置 · 点击填入 Cookie / 扫码",
-                            () -> showMobileExtendedDriveSheet(a, d, configSite)));
+        for (DriveSpec drive : EXTENDED_DRIVES) {
+            addDriveCard(a, container, configSite, drive);
         }
-        container.addView(card, new LinearLayout.LayoutParams(-1, -2));
     }
 
     static void openBiliSourceAccount(MainActivity a, Cms.Site center, Runnable retry) {
-        if (center == null) {
-            showMobileExtendedDriveSheet(a, BILI, null, retry);
-            return;
+        showMobileExtendedDriveSheet(a, BILI, center, retry);
+    }
+
+    private static void loginWithSubscription(
+            MainActivity a, Cms.Site center, DriveSpec drive, Runnable afterSave) {
+        a.worker.execute(
+                () -> {
+                    String before =
+                            NetdiskCookieSync.sha256(
+                                    NetdiskCookieSync.readPluginAccount(a, drive.key));
+                    a.ui.post(
+                            () -> {
+                                if (a.isFinishing() || a.isDestroyed()) return;
+                                MobileBottomSheet.showConfirm(
+                                        a,
+                                        drive.tvAlias + " · 订阅授权",
+                                        "在插件里完成登录后，点下方按钮将此次授权同步至使用该网盘的线路。",
+                                        "完成登录并同步",
+                                        false,
+                                        () -> syncPluginLogin(a, drive, before, afterSave));
+                                dispatchDriveLoginAction(a, center, drive, false);
+                            });
+                });
+    }
+
+    private static void syncPluginLogin(
+            MainActivity a, DriveSpec drive, String before, Runnable afterSave) {
+        a.worker.execute(
+                () -> {
+                    String value = NetdiskCookieSync.readPluginAccount(a, drive.key);
+                    a.ui.post(
+                            () -> {
+                                if (a.isFinishing() || a.isDestroyed()) return;
+                                if (value.isEmpty()
+                                        || NetdiskCookieSync.sha256(value).equals(before)) {
+                                    a.toast("未检测到插件写入新的授权，部分插件仅在当前片源内保存登录");
+                                    if (afterSave != null) afterSave.run();
+                                    return;
+                                }
+                                boolean saved =
+                                        NetdiskCookieSync.saveDirectExtendedCredential(
+                                                a,
+                                                drive.key,
+                                                value,
+                                                report ->
+                                                        accountSyncFinished(
+                                                                a,
+                                                                drive.tvAlias,
+                                                                report,
+                                                                afterSave));
+                                if (!saved) a.toast("插件返回的授权格式无法识别");
+                            });
+                });
+    }
+
+    static void accountSyncFinished(
+            MainActivity a,
+            String name,
+            NetdiskCookieSync.FullSyncReport report,
+            Runnable afterSave) {
+        if (report == null || report.driveCount == 0) {
+            a.toast("授权已保存，可在云盘中心重新同步");
+        } else if (report.siteCount == 0) {
+            a.toast("账号已保存在本机，导入片源后可再同步");
+        } else {
+            a.toast(name + " 已同步");
+            if (afterSave != null) afterSave.run();
         }
-        // Some source plugins own the QR dialog and don't expose a completion callback.
-        // Retry only after the viewer confirms they finished there.
-        MobileBottomSheet.showConfirm(a, "返回哔哩哔哩合集", "完成片源登录后，可继续刚才选择的这一集。", "重试本集", false, retry);
-        dispatchDriveLoginAction(a, center, BILI, false);
     }
 
     private static void showMobileExtendedDriveSheet(
@@ -1524,9 +1601,34 @@ final class AccountPanel {
         LinearLayout body = a.vertical();
         body.setTag("mobile-extended-drive-sheet-" + drive.key);
 
+        final MobileBottomSheet.SheetHandle[] handleRef = new MobileBottomSheet.SheetHandle[1];
+        boolean nativeQr = ExtendedQrLogin.supports(drive.key);
+        if (nativeQr || configSite != null) {
+            TextView login =
+                    a.text(nativeQr ? "扫码登录 / 本机 App 授权" : "通过订阅插件登录", 14.5f, p.accentOnFill);
+            login.setGravity(Gravity.CENTER);
+            login.setPadding(a.dp(14), a.dp(12), a.dp(14), a.dp(12));
+            login.setBackground(a.bg(p.accent, 14));
+            login.setOnClickListener(
+                    v -> {
+                        if (handleRef[0] != null) handleRef[0].dismiss();
+                        if (nativeQr) {
+                            PersonalNetdiskBrowser.showQrLoginSheet(a, drive.key, afterSave);
+                        } else {
+                            loginWithSubscription(a, configSite, drive, afterSave);
+                        }
+                    });
+            body.addView(login, new LinearLayout.LayoutParams(-1, -2));
+            a.gap(body, 12);
+        }
         TextView hint =
                 a.text(
-                        "填入 " + drive.tvAlias + " 的 Cookie 或授权 Token 后，将自动写入本地凭据库并同步至所有订阅源与多仓。",
+                        (nativeQr
+                                        ? ""
+                                        : configSite == null
+                                                ? subscriptionLoginHint(drive.key)
+                                                : "插件显示登录码后，可扫码，或点二维码尝试在本机 App 确认。")
+                                + "手动保存后会将该账号同步给已识别的订阅配置中心。",
                         12.5f,
                         p.textSecondary);
         hint.setLineSpacing(a.dp(3), 1f);
@@ -1534,15 +1636,13 @@ final class AccountPanel {
         a.gap(body, 12);
 
         final EditText input = new EditText(a);
-        if (drive == BILI) {
-            input.setInputType(
-                    android.text.InputType.TYPE_CLASS_TEXT
-                            | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-            input.setHint(hasCurrent ? "已有 B 站凭据，留空可重新同步" : "输入 B 站账号凭据");
-        } else {
-            input.setText(currentVal);
-            input.setHint(NetdiskCookieSync.credentialFieldHintForDrive(drive.key));
-        }
+        input.setInputType(
+                android.text.InputType.TYPE_CLASS_TEXT
+                        | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setHint(
+                hasCurrent
+                        ? "已有凭据，留空可重新同步"
+                        : NetdiskCookieSync.credentialFieldHintForDrive(drive.key));
         input.setTextSize(13.5f);
         input.setTextColor(p.textPrimary);
         input.setHintTextColor(p.textTertiary);
@@ -1554,7 +1654,6 @@ final class AccountPanel {
         body.addView(input, new LinearLayout.LayoutParams(-1, -2));
         a.gap(body, 14);
 
-        final MobileBottomSheet.SheetHandle[] handleRef = new MobileBottomSheet.SheetHandle[1];
         TextView saveBtn = a.text("保存并同步全部订阅源", 14.5f, p.accentOnFill);
         saveBtn.setTypeface(null, Typeface.BOLD);
         saveBtn.setGravity(Gravity.CENTER);
@@ -1564,19 +1663,12 @@ final class AccountPanel {
         saveBtn.setOnClickListener(
                 v -> {
                     String raw = input.getText() == null ? "" : input.getText().toString().trim();
-                    if (drive == BILI && raw.isEmpty() && hasCurrent) raw = currentVal;
+                    if (raw.isEmpty() && hasCurrent) raw = currentVal;
                     if (!NetdiskCookieSync.saveDirectExtendedCredential(
                             a,
                             drive.key,
                             raw,
-                            report -> {
-                                if (report == null || report.driveCount == 0) {
-                                    a.toast("凭据已保存，同步失败，可在云盘中心重新同步");
-                                    return;
-                                }
-                                a.toast(drive.tvAlias + " 已同步");
-                                if (afterSave != null) afterSave.run();
-                            })) {
+                            report -> accountSyncFinished(a, drive.tvAlias, report, afterSave))) {
                         a.toast("凭据格式无效，请粘贴完整的 Cookie 或 Token");
                         return;
                     }
@@ -1586,7 +1678,7 @@ final class AccountPanel {
                 });
         body.addView(saveBtn, new LinearLayout.LayoutParams(-1, -2));
 
-        if (configSite != null) {
+        if (nativeQr && configSite != null) {
             a.gap(body, 8);
             TextView pluginBtn = a.text("调用当前订阅插件扫码", 13.5f, p.textPrimary);
             pluginBtn.setTypeface(null, Typeface.BOLD);
@@ -1597,7 +1689,7 @@ final class AccountPanel {
             pluginBtn.setOnClickListener(
                     v -> {
                         if (handleRef[0] != null) handleRef[0].dismiss();
-                        dispatchDriveLoginAction(a, configSite, drive, false);
+                        loginWithSubscription(a, configSite, drive, afterSave);
                     });
             body.addView(pluginBtn, new LinearLayout.LayoutParams(-1, -2));
         }
@@ -1627,6 +1719,17 @@ final class AccountPanel {
         handleRef[0] =
                 MobileBottomSheet.showHandle(
                         a, drive.tvAlias, drive.lineSubtitle, null, null, body, true);
+    }
+
+    private static String subscriptionLoginHint(String key) {
+        switch (key) {
+            case "guangya":
+                return "光鸭盘独立扫码需要平台分配应用标识和签名服务。可导入支持光鸭盘的订阅，使用插件扫码。";
+            case "pikpak":
+                return "PikPak 尚未为本应用开通设备授权。可使用支持 PikPak 的订阅登录。";
+            default:
+                return "可导入带有该网盘登录功能的订阅，通过配置中心授权。";
+        }
     }
 
     static void showMobileConfigCenterSheet(final MainActivity a) {
@@ -1733,7 +1836,12 @@ final class AccountPanel {
                                                 a,
                                                 true,
                                                 report -> {
-                                                    if (report != null && report.driveCount > 0) {
+                                                    if (report != null
+                                                            && report.driveCount > 0
+                                                            && report.siteCount == 0) {
+                                                        a.toast("账号已保存在本机，导入片源后可再同步");
+                                                    } else if (report != null
+                                                            && report.driveCount > 0) {
                                                         a.toast(
                                                                 "已同步 "
                                                                         + report.driveCount

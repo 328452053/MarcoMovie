@@ -177,6 +177,7 @@ final class TvSettingsRegistry {
                     "settings-import",
                     "settings-source-manager",
                     "settings-qr-remote-console",
+                    "settings-source-check",
                     "settings-refresh-subs",
                     "settings-live-import",
                     "settings-live-epg",

@@ -8,6 +8,7 @@ import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html;
 import 'package:meta/meta.dart';
 
+import 'cms_parser.dart';
 import 'models.dart';
 import 'resilient_http_client.dart';
 
@@ -32,31 +33,109 @@ class WoggSource {
     this.shareTimeout = const Duration(seconds: 18),
   });
 
-  static String? _extractExplicitOriginRaw(String rawExt) {
+  static List<String> _extractExplicitOrigins(String rawExt) {
     final trimmed = rawExt.trim();
-    if (trimmed.isEmpty) return null;
-    try {
-      final ext = jsonDecode(trimmed);
-      if (ext is Map) {
-        for (final key in const ['siteUrl', 'site', 'url', 'domain', 'host']) {
-          final val = (ext[key] ?? '').toString().trim();
-          if (val.isNotEmpty) return val;
+    if (trimmed.isEmpty) return const [];
+    Object? decoded;
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        decoded = jsonDecode(CmsParser.stripJsonComments(trimmed));
+      } catch (_) {
+        return const [];
+      }
+    } else if (!trimmed.startsWith('http://') &&
+        !trimmed.startsWith('https://')) {
+      final compact = trimmed.replaceAll(RegExp(r'\s+'), '');
+      if (compact.length >= 16 &&
+          RegExp(r'^[A-Za-z0-9+/_-]+={0,2}$').hasMatch(compact)) {
+        var b64 = compact.replaceAll('-', '+').replaceAll('_', '/');
+        while (b64.length % 4 != 0) {
+          b64 += '=';
+        }
+        try {
+          final text = utf8
+              .decode(base64Decode(b64), allowMalformed: true)
+              .trim();
+          if (text.startsWith('{') || text.startsWith('[')) {
+            decoded = jsonDecode(CmsParser.stripJsonComments(text));
+          }
+        } catch (_) {
+          return const [];
         }
       }
-      return null;
-    } catch (_) {
-      return null;
     }
+    if (decoded is! Map) return const [];
+    const keys = [
+      'siteUrl',
+      'site_url',
+      'siteUrls',
+      'site_urls',
+      'site',
+      'url',
+      'urls',
+      'domain',
+      'domains',
+      'host',
+      'hosts',
+      'baseUrl',
+      'base_url',
+      'mirrors',
+      'api',
+    ];
+    final origins = <String>[];
+    final seen = <String>{};
+    void addCandidate(Object? val) {
+      if (val is String) {
+        final s = val.trim();
+        if (s.isNotEmpty && seen.add(s)) {
+          origins.add(s);
+        }
+      } else if (val is List) {
+        for (final item in val) {
+          addCandidate(item);
+        }
+      }
+    }
+
+    for (final key in keys) {
+      if (decoded.containsKey(key)) {
+        addCandidate(decoded[key]);
+      }
+    }
+    if (origins.isEmpty) {
+      for (final entry in decoded.entries) {
+        final lk = entry.key.toString().toLowerCase();
+        if (const {
+          'siteurl',
+          'site_url',
+          'siteurls',
+          'site_urls',
+          'site',
+          'url',
+          'urls',
+          'domain',
+          'domains',
+          'host',
+          'hosts',
+          'baseurl',
+          'base_url',
+          'mirrors',
+        }.contains(lk)) {
+          addCandidate(entry.value);
+        }
+      }
+    }
+    return origins;
   }
 
   static bool supports(CmsSite site) {
     if (site.type != 3 ||
-        !RegExp(r'^csp_wogg(?:guard)?$', caseSensitive: false)
+        !RegExp(r'^csp_wogg(?:guard|spider)?$', caseSensitive: false)
             .hasMatch(site.api.trim())) {
       return false;
     }
     if (site.pluginReference.trim().isNotEmpty) return true;
-    return _extractExplicitOriginRaw(site.ext) != null;
+    return _extractExplicitOrigins(site.ext).isNotEmpty;
   }
 
   /// Correct only provably mismatched labels in an older WoGG detail snapshot.
@@ -215,10 +294,10 @@ class WoggSource {
   }
 
   Future<WoggPluginConfiguration> _configuration(CmsSite site) async {
-    final explicitOrigin = _extractExplicitOriginRaw(site.ext);
-    if (explicitOrigin != null) {
+    final explicitOrigins = _extractExplicitOrigins(site.ext);
+    if (explicitOrigins.isNotEmpty) {
       return WoggPluginConfiguration(
-        origins: [_origin(explicitOrigin).toString()],
+        origins: [for (final raw in explicitOrigins) _origin(raw).toString()],
         userAgent: 'Mozilla/5.0',
       );
     }

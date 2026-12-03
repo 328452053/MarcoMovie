@@ -158,18 +158,18 @@ final class SettingsScreen {
         if (a.scroll != null) a.root.removeView(a.scroll);
         if (a.body != null && a.body.getParent() == a.root) a.root.removeView(a.body);
 
-        int padH = a.dp(52);
-        int padTop = a.dp(28);
-        int padBottom = a.dp(20);
-        int winW = Math.max(a.dp(640), a.windowWidth());
-        int winH = Math.max(a.dp(360), a.windowHeight());
-        int innerW = Math.max(a.dp(500), winW - padH * 2);
+        int winW = a.windowWidth();
+        int winH = a.windowHeight();
+        int padH = Math.min(a.dp(48), winW / 18);
+        int padTop = Math.min(a.dp(24), winH / 18);
+        int padBottom = Math.min(a.dp(20), winH / 22);
+        int innerW = winW - padH * 2;
         int headerH = a.dp(42);
-        int headerGap = a.dp(20);
-        int columnsH = Math.max(a.dp(240), winH - padTop - padBottom - headerH - headerGap);
-        int navW = a.dp(256);
-        int navGap = a.dp(44);
-        int rightW = Math.max(a.dp(240), innerW - navW - navGap);
+        int headerGap = a.dp(16);
+        int columnsH = Math.max(1, winH - padTop - padBottom - headerH - headerGap);
+        int navW = Math.min(a.dp(274), innerW * 31 / 100);
+        int navGap = Math.min(a.dp(22), innerW / 32);
+        int rightW = innerW - navW - navGap;
 
         LinearLayout shell = a.vertical();
         shell.setClipChildren(false);
@@ -184,15 +184,11 @@ final class SettingsScreen {
         headerBar.addView(
                 heading,
                 new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
-        String clockText =
-                new java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
-                        .format(new java.util.Date());
-        TextView clock = a.text(clockText, 16, 0xb8ebebf5);
-        clock.setTypeface(null, Typeface.BOLD);
+        TextView clock = TvPageSurface.clock(a);
         headerBar.addView(
                 clock, new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL));
         shell.addView(headerBar, new LinearLayout.LayoutParams(innerW, headerH));
-        a.gap(shell, 20);
+        shell.addView(new View(a), new LinearLayout.LayoutParams(1, headerGap));
 
         LinearLayout columns = a.row();
         columns.setGravity(Gravity.TOP);
@@ -206,7 +202,9 @@ final class SettingsScreen {
         navigation.setTag("tv-settings-left-rail");
         navigation.setClipChildren(false);
         navigation.setClipToPadding(false);
-        navigation.setPadding(0, 0, 0, 0);
+        navigation.setPadding(a.dp(10), a.dp(10), a.dp(10), a.dp(10));
+        navigation.setBackground(TvPageSurface.panel(a));
+        navigation.setClipToOutline(true);
         LinearLayout.LayoutParams navSize = new LinearLayout.LayoutParams(navW, columnsH);
         navSize.rightMargin = navGap;
         columns.addView(navigation, navSize);
@@ -215,6 +213,9 @@ final class SettingsScreen {
         tvRightHost.setTag("tv-settings-right-pane");
         tvRightHost.setClipChildren(false);
         tvRightHost.setClipToPadding(false);
+        tvRightHost.setBackground(TvPageSurface.panel(a));
+        tvRightHost.setPadding(a.dp(14), a.dp(8), a.dp(14), a.dp(8));
+        tvRightHost.setClipToOutline(true);
         columns.addView(tvRightHost, new LinearLayout.LayoutParams(rightW, columnsH));
 
         final TvScrollView railScroll = new TvScrollView(a);
@@ -625,8 +626,8 @@ final class SettingsScreen {
         row.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
 
         final boolean reducedTrans = a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
-        final int idleFill = reducedTrans ? 0xee1c212b : 0x661a1f29;
-        final int idleStroke = android.graphics.Color.TRANSPARENT;
+        final int idleFill = reducedTrans ? 0xff303541 : 0x00000000;
+        final int idleStroke = 0x00000000;
         final int activeFill = 0x36ffffff;
         final int activeStroke = 0x36ffffff;
         final int focusFill = 0xfff5f5f7;
@@ -954,6 +955,8 @@ final class SettingsScreen {
             link("导入订阅", "手机扫码、遥控输入或本地包（首次使用请先导入配置源）", "settings-import", a::importDialog);
             link("管理订阅", "切换订阅、多源合并自动分组或管理线路", "settings-source-manager", a::chooseOrImport);
         }
+        link("搜索源核验", "一键核验全部可搜索源，自动跳过异常和重复项", "settings-source-check",
+                () -> TvSourceCheckDialog.show(a));
         link(
                 "手机扫码全能配置（导航 / 多仓 / 源管理 / 核验清理 / 全部设置）",
                 "同一 Wi-Fi 下手机扫码打开控制台，一站配置电视端全部板块与设置",
@@ -1094,6 +1097,7 @@ final class SettingsScreen {
     }
 
     private void tvPlaybackRows() {
+        toggle("MPV · HDMI 音频直通", "仅透传 HDMI 设备声明支持的音轨；关闭后由电视解码", Prefs.TV_MPV_PASSTHROUGH, false, null);
         // Row 1: 默认倍速（电视端按剧集连播会话保持，返回主页或切换其他剧集自动重置 1.0×）
         if (a.prefs != null && Math.abs(a.prefs.getFloat(Prefs.PLAY_SPEED, 1f) - 1f) > 0.001f) {
             a.prefs.edit().putFloat(Prefs.PLAY_SPEED, 1f).apply();
@@ -1293,7 +1297,47 @@ final class SettingsScreen {
         a.paragraph("片源自带弹幕、插件推送弹幕与本地弹幕文件均可独立使用，无需配置自定义服务地址；填写自定义服务后仅在片源未提供弹幕时参与匹配。");
     }
 
+    private void tmdbArtworkDialog() {
+        LinearLayout form = a.vertical();
+        form.setPadding(a.dp(12), a.dp(8), a.dp(12), a.dp(8));
+        form.addView(a.text("可用遥控器输入，也可用手机扫描输入框旁的二维码。填入 TMDB API Key 或 API Read Access Token 后，选择「保存」。", 14, MainActivity.WHITE));
+        android.widget.EditText input = new android.widget.EditText(a, null, 0);
+        input.setSingleLine(true);
+        input.setTextColor(MainActivity.WHITE);
+        input.setHintTextColor(MainActivity.MUTED);
+        input.setHint(TmdbArtwork.configured(a) ? "已配置 · 输入新凭据可替换" : "API Key / Read Access Token");
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        form.addView(TvQrInputHelper.wrap(a, input, "TMDB 凭据", false, true, false, null),
+                new LinearLayout.LayoutParams(-1, a.dp(48)));
+        android.widget.ImageView logo = new android.widget.ImageView(a);
+        logo.setImageResource(R.drawable.tmdb_attribution);
+        logo.setContentDescription("TMDB");
+        logo.setScaleType(android.widget.ImageView.ScaleType.FIT_START);
+        form.addView(logo, new LinearLayout.LayoutParams(a.dp(84), a.dp(20)));
+        form.addView(a.text("This product uses the TMDB API but is not endorsed or certified by TMDB.", 12, MainActivity.MUTED));
+        new AppDialog.Builder(a).setTitle("TMDB 海报来源与致谢").setView(form)
+                .setPositiveButton("保存", (d, w) -> {
+                    String value = input.getText().toString().trim();
+                    if (!value.isEmpty()) saveTmdbCredential(value);
+                }).setNeutralButton("移除凭据", (d, w) -> saveTmdbCredential(""))
+                .setNegativeButton("返回", null).show();
+    }
+
+    private void saveTmdbCredential(String value) {
+        a.worker.execute(() -> {
+            try {
+                TmdbArtwork.configure(a, value);
+                ImmersivePoster.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE);
+                a.ui.post(() -> a.toast(value.isEmpty() ? "已移除 TMDB 凭据" : "已保存 TMDB 凭据"));
+            } catch (Exception invalid) {
+                a.ui.post(() -> a.toast("未能保存，请检查凭据格式及设备安全存储"));
+            }
+        });
+    }
+
     private void tvAppearanceRemoteRows() {
+        link("TMDB 高清横版海报", "配置海报来源与致谢", "setting-tmdb-artwork", this::tmdbArtworkDialog);
+        toggle("详情页海报背景", "关闭后直接显示剧集信息和播放操作", Prefs.TV_DETAIL_ARTWORK, true, null);
         int currentDockStyle = a.useLeftDock() ? 1 : 0;
         String[] dockLabels = new String[] {"顶部极简顶栏（推荐）", "左侧悬浮图标轨"};
         link(
@@ -3022,20 +3066,23 @@ final class SettingsScreen {
     }
 
     void showTvToolbarOrderDialog() {
-        showTvToolbarOrderDialogInternal(false, null, null);
+        new AppDialog.Builder(a).setTitle("播放工具栏排列")
+                .setItems(new String[] {"点播工具栏", "直播工具栏"},
+                        (d, which) -> showTvToolbarOrderDialogInternal(false, which == 1, null, null)).show();
     }
 
     void showTvToolbarOrderDialogForPlayer(Runnable onApplied, Runnable onBackToMore) {
-        showTvToolbarOrderDialogInternal(true, onApplied, onBackToMore);
+        showTvToolbarOrderDialogInternal(true, a.isLive(), onApplied, onBackToMore);
     }
 
     private void showTvToolbarOrderDialogInternal(
-            final boolean fromPlayer, final Runnable onApplied, final Runnable onBackToMore) {
+            final boolean fromPlayer, final boolean live, final Runnable onApplied, final Runnable onBackToMore) {
         final boolean modernStyle = a.prefs.getInt(Prefs.TV_PLAYER_STYLE, 0) == 0;
         final boolean reducedTrans = a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
-        final String initialSaved = a.prefs.getString(Prefs.TV_PLAYER_TOOLBAR_ORDER, "");
+        final String orderKey = live ? Prefs.TV_LIVE_TOOLBAR_ORDER : Prefs.TV_PLAYER_TOOLBAR_ORDER;
+        final String initialSaved = TvPlayerToolbarOrder.saved(a.prefs, live);
         final java.util.List<String> order =
-                TvPlayerToolbarOrder.resolveOrder(initialSaved, modernStyle);
+                TvPlayerToolbarOrder.resolveOrder(initialSaved, modernStyle, live);
         if (order.isEmpty()) return;
 
         final View returnFocus = a.getCurrentFocus();
@@ -3043,7 +3090,7 @@ final class SettingsScreen {
         final int[] focusedSlot = {0};
         final boolean[] changed = {false};
 
-        final android.app.Dialog dialog = new android.app.Dialog(a);
+        final android.app.Dialog dialog = new TvRemoteDialog(a);
         dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
 
         LinearLayout panel = a.vertical();
@@ -3052,8 +3099,7 @@ final class SettingsScreen {
         panel.setClipToPadding(false);
         panel.setPadding(a.dp(24), a.dp(20), a.dp(24), a.dp(18));
         panel.setBackground(
-                TvV17Surface.rounded(
-                        reducedTrans ? 0xf6191c23 : 0xee161b25, a.dp(24), 0x30ffffff, a.dp(1)));
+                TvGlassTier.createLiquidPanel(a, a.dp(24), TvGlassTier.currentTier(a)));
 
         LinearLayout titleRow = a.row();
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -3104,10 +3150,13 @@ final class SettingsScreen {
 
         final Runnable persistOrder =
                 () -> {
-                    String existing = a.prefs.getString(Prefs.TV_PLAYER_TOOLBAR_ORDER, "");
+                    String existing = TvPlayerToolbarOrder.saved(a.prefs, live);
                     String merged =
                             TvPlayerToolbarOrder.mergeEditedOrder(existing, order, modernStyle);
-                    a.prefs.edit().putString(Prefs.TV_PLAYER_TOOLBAR_ORDER, merged).apply();
+                    android.content.SharedPreferences.Editor edit = a.prefs.edit();
+                    if (!live && !a.prefs.contains(Prefs.TV_LIVE_TOOLBAR_ORDER))
+                        edit.putString(Prefs.TV_LIVE_TOOLBAR_ORDER, existing);
+                    edit.putString(orderKey, merged).apply();
                     changed[0] = true;
                 };
 
@@ -3371,25 +3420,15 @@ final class SettingsScreen {
                         "toolbar-order-toggle-actions",
                         () -> {
                             grabbedKey[0] = null;
-                            final java.util.List<String> pool = new java.util.ArrayList<>();
-                            for (String k : TvPlayerToolbarOrder.availableKeys(modernStyle)) {
-                                if (!TvPlayerToolbarOrder.isPinnedKey(k)) pool.add(k);
-                            }
-                            String[] labels = new String[pool.size()];
-                            for (int i = 0; i < pool.size(); i++) {
-                                String k = pool.get(i);
-                                boolean on = order.contains(k);
-                                labels[i] =
-                                        (on ? "✓ 已显示 · " : "＋ 添加 · ")
-                                                + TvPlayerToolbarOrder.settingsLabel(k);
-                            }
-                            new AppDialog.Builder(a)
-                                    .setTitle("添加或移除主栏按钮")
-                                    .setItems(
-                                            labels,
-                                            (d, which) -> {
-                                                if (which < 0 || which >= pool.size()) return;
-                                                String chosen = pool.get(which);
+                            final java.util.List<String> pool = TvPlayerToolbarOrder.editableKeys(modernStyle, live);
+                            LinearLayout choices = a.vertical();
+                            for (String chosen : pool) {
+                                final Button choice = a.navButton("", "toolbar-choice-" + chosen, () -> {});
+                                Runnable update = () -> choice.setText((order.contains(chosen) ? "已显示 · " : "添加 · ")
+                                        + TvPlayerToolbarOrder.settingsLabel(chosen));
+                                update.run();
+                                choices.addView(choice);
+                                choice.setOnClickListener(button -> {
                                                 if (order.contains(chosen)) {
                                                     if (order.size() <= 2) {
                                                         a.toast("主栏至少需保留 2 个按钮");
@@ -3414,13 +3453,12 @@ final class SettingsScreen {
                                                         Math.min(
                                                                 focusedSlot[0],
                                                                 Math.max(0, order.size() - 1));
-                                                rebuildSlots.run();
-                                                if (!rowViews.isEmpty()) {
-                                                    rowViews.get(focusedSlot[0]).requestFocus();
-                                                }
-                                            })
-                                    .setNegativeButton("返回", null)
-                                    .show();
+                                    rebuildSlots.run();
+                                    update.run();
+                                });
+                            }
+                            new AppDialog.Builder(a).setTitle("添加或移除主栏按钮")
+                                    .setView(choices).setPositiveButton("完成", null).show();
                         });
         final Button resetBtn =
                 a.navButton(
@@ -3429,8 +3467,12 @@ final class SettingsScreen {
                         () -> {
                             grabbedKey[0] = null;
                             order.clear();
-                            order.addAll(TvPlayerToolbarOrder.defaultOrder(modernStyle));
-                            a.prefs.edit().remove(Prefs.TV_PLAYER_TOOLBAR_ORDER).apply();
+                            order.addAll(TvPlayerToolbarOrder.resolveOrder("", modernStyle, live));
+                            android.content.SharedPreferences.Editor edit = a.prefs.edit();
+                            if (!live && !a.prefs.contains(Prefs.TV_LIVE_TOOLBAR_ORDER)) {
+                                edit.putString(Prefs.TV_LIVE_TOOLBAR_ORDER, TvPlayerToolbarOrder.saved(a.prefs, false));
+                            }
+                            edit.putString(orderKey, "").apply();
                             changed[0] = true;
                             focusedSlot[0] = 0;
                             rebuildSlots.run();

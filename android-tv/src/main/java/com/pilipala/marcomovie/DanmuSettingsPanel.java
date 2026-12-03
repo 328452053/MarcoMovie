@@ -601,6 +601,8 @@ public final class DanmuSettingsPanel {
                 new AlertDialog.Builder(context, R.style.MarcoAlertDialogTheme)
                         .setView(bounded)
                         .create();
+        if (isTv && context instanceof MainActivity)
+            dialog.setOnKeyListener((window, key, event) -> ((MainActivity) context).handleQuickExit(event));
         dialogRef[0] = dialog;
         dialog.show();
         if (dialog.getWindow() != null) {
@@ -612,6 +614,7 @@ public final class DanmuSettingsPanel {
             win.setDimAmount(isTv ? 0.48f : 0.54f);
             win.setLayout(targetW, WindowManager.LayoutParams.WRAP_CONTENT);
             win.setGravity(Gravity.CENTER);
+            if (isTv && context instanceof MainActivity) TvGlassTier.frostWindow((MainActivity) context, win);
         }
         if (isTv && initialFocusRef[0] != null) {
             final View target = initialFocusRef[0];
@@ -657,6 +660,10 @@ public final class DanmuSettingsPanel {
                         24f * d,
                         0x30FFFFFF,
                         Math.max(1, dp(d, 1))));
+        if (isTv && context instanceof MainActivity) {
+            MainActivity host = (MainActivity) context;
+            shell.setBackground(TvGlassTier.createLiquidPanel(host, host.dp(24), TvGlassTier.currentTier(host)));
+        }
         int hPad = dp(d, isTv ? 18 : 16);
         int topPad = dp(d, isTv ? 12 : 14);
         int bottomPad = dp(d, isTv ? 12 : 14);

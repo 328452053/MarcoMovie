@@ -657,7 +657,13 @@ final class MobileRootShell {
         }
         a.applyMobileSystemBars(false);
         a.root = shellRoot;
-        a.setContentView(shellRoot);
+        ViewGroup content = a.findViewById(android.R.id.content);
+        if (shellRoot.getParent() != content || content == null) {
+            if (shellRoot.getParent() instanceof ViewGroup) {
+                ((ViewGroup) shellRoot.getParent()).removeView(shellRoot);
+            }
+            a.setContentView(shellRoot);
+        }
         a.watchRootLayout(shellRoot);
         expandDock();
         if (activeTab == TAB_HOME && renderedHomeSectionsRev != MobileHomeSections.revision()) {

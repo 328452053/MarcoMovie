@@ -128,10 +128,13 @@ public final class WebViewJsEngine implements SourceEngine {
         return engine.proxy(params);
     }
 
+    private final Map<String, String> approvedNetdiskCredentials;
+
     public WebViewJsEngine(Application application, Cms.Config config, Cms.Site selected)
             throws Exception {
         this.app = application;
         this.site = selected;
+        this.approvedNetdiskCredentials = NetdiskCookieSync.approvedCredentials(app, config, site);
         this.storage = app.getSharedPreferences("wvjs-source-" + sha16(site.key), 0);
         String sourceCode = loadSourceScript(selected);
         if (sourceCode == null || sourceCode.trim().isEmpty()) {
@@ -145,7 +148,8 @@ public final class WebViewJsEngine implements SourceEngine {
             JSONObject cfg = new JSONObject();
             cfg.put("skey", site.key);
             cfg.put("stype", site.type);
-            cfg.put("ext", site.ext == null ? "" : site.ext);
+            Object ext = NetdiskCookieSync.approvedExt(app, config, site);
+            cfg.put("ext", ext == null ? "" : ext);
             cfg.put("proxyUrl", LocalProxy.address() + "/proxy?do=js&site=" + proxyKey);
             String callId = nextCallId();
             PendingSlot future = registerFuture(callId);
@@ -386,7 +390,8 @@ public final class WebViewJsEngine implements SourceEngine {
 
         @JavascriptInterface
         public String localGet(String key) {
-            return storage.getString(key, "");
+            return NetdiskCookieSync.readScriptCredential(
+                    approvedNetdiskCredentials, key, ':', storage.getString(key, ""));
         }
 
         @JavascriptInterface

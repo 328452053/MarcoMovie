@@ -117,6 +117,22 @@ final class TvGlassTier {
         return layered;
     }
 
+    static void frostWindow(MainActivity a, android.view.Window window) {
+        if (window == null || !a.isTvDevice() || Build.VERSION.SDK_INT < 31
+                || currentTier(a) != TIER_CINEMA) return;
+        FrostApi31.apply(a, window);
+    }
+
+    private static final class FrostApi31 {
+        static void apply(MainActivity a, android.view.Window window) {
+            if (!a.getWindowManager().isCrossWindowBlurEnabled()) return;
+            android.view.WindowManager.LayoutParams attrs = window.getAttributes();
+            attrs.setBlurBehindRadius(a.dp(16));
+            attrs.flags |= android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
+            window.setAttributes(attrs);
+        }
+    }
+
     /** Liquid Glass surface for modal dialogs, playback error panels, and guide cards. */
     static Drawable createLiquidPanel(MainActivity a, float radiusPx, int tier) {
         int[] baseColors;

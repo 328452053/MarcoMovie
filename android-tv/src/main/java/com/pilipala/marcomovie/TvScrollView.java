@@ -371,8 +371,13 @@ final class TvScrollView extends ScrollView {
             if (next.requestFocus(direction)) {
                 Rect area = new Rect(0, 0, next.getWidth(), next.getHeight());
                 offsetDescendantRectToMyCoords(next, area);
-                if (direction == FOCUS_UP && area.height() > getHeight() - a.dp(28))
+                if (direction == FOCUS_UP && area.height() > getHeight() - a.dp(28)) {
                     moveTo(area.bottom - getHeight() + a.dp(14));
+                } else if (area.top < top) {
+                    moveTo(area.top - a.dp(12));
+                } else if (area.bottom > bottom) {
+                    moveTo(Math.min(area.top - a.dp(12), area.bottom - getHeight() + a.dp(12)));
+                }
                 return true;
             }
         }

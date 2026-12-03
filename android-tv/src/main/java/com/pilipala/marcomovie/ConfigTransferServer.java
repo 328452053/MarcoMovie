@@ -19,6 +19,17 @@ final class ConfigTransferServer implements Closeable {
         void apply(String address, boolean appendMerge) throws Exception;
     }
 
+    interface FileImporter {
+        void apply(String json) throws Exception;
+    }
+
+    volatile FileImporter fileImporter;
+
+    ConfigTransferServer withFileImporter(FileImporter handler) {
+        fileImporter = handler;
+        return this;
+    }
+
     interface SyncHandler {
         String sync(String remotePayloadJson) throws Exception;
     }
@@ -234,7 +245,8 @@ final class ConfigTransferServer implements Closeable {
             }
             String contentType =
                     headers.containsKey("content-type") ? headers.get("content-type") : "";
-            if (!contentType.startsWith("application/x-www-form-urlencoded")
+            boolean file = fileImporter != null && "application/json".equalsIgnoreCase(contentType);
+            if ((!file && !contentType.startsWith("application/x-www-form-urlencoded"))
                     || headers.containsKey("transfer-encoding")) {
                 reply(out, 415, "text/plain", "请使用配置页面提交");
                 return;
@@ -249,8 +261,8 @@ final class ConfigTransferServer implements Closeable {
             } catch (NumberFormatException e) {
                 length = -1;
             }
-            if (length < 0 || length > 32768) {
-                reply(out, 413, "text/plain", "地址过长");
+            if (length <= 0 || length > (file ? 4 * 1024 * 1024 : 32768)) {
+                reply(out, 413, "text/plain", "内容为空或超出大小限制");
                 return;
             }
             byte[] body = new byte[length];
@@ -261,24 +273,26 @@ final class ConfigTransferServer implements Closeable {
             }
             String address = "";
             boolean appendMerge = false;
-            for (String pair : new String(body, "UTF-8").split("&")) {
-                String[] p = pair.split("=", 2);
-                String field = URLDecoder.decode(p[0], "UTF-8");
-                if (field.equals("address") && p.length == 2) {
-                    address = URLDecoder.decode(p[1], "UTF-8").trim();
-                } else if (field.equals("merge") && p.length == 2) {
-                    String mv = URLDecoder.decode(p[1], "UTF-8").trim();
-                    appendMerge =
-                            "1".equals(mv)
-                                    || "true".equalsIgnoreCase(mv)
-                                    || "on".equalsIgnoreCase(mv);
+            if (!file) {
+                for (String pair : new String(body, "UTF-8").split("&")) {
+                    String[] p = pair.split("=", 2);
+                    String field = URLDecoder.decode(p[0], "UTF-8");
+                    if (field.equals("address") && p.length == 2) {
+                        address = URLDecoder.decode(p[1], "UTF-8").trim();
+                    } else if (field.equals("merge") && p.length == 2) {
+                        String mv = URLDecoder.decode(p[1], "UTF-8").trim();
+                        appendMerge =
+                                "1".equals(mv)
+                                        || "true".equalsIgnoreCase(mv)
+                                        || "on".equalsIgnoreCase(mv);
+                    }
                 }
-            }
-            try {
-                address = SubscriptionManager.validateTransferAddressInput(address);
-            } catch (Exception bad) {
-                reply(out, 400, "text/html", page("请输入有效的 HTTP 或 HTTPS 配置地址（多源请每行粘贴一个地址）"));
-                return;
+                try {
+                    address = SubscriptionManager.validateTransferAddressInput(address);
+                } catch (Exception bad) {
+                    reply(out, 400, "text/html", page("请输入有效的 HTTP 或 HTTPS 配置地址（多源请每行粘贴一个地址）"));
+                    return;
+                }
             }
             if (applied.get()) {
                 reply(out, 409, "text/html", page("电视已完成导入，请关闭此页面"));
@@ -294,7 +308,8 @@ final class ConfigTransferServer implements Closeable {
                     return;
                 }
                 if (expired()) throw new IOException();
-                importer.apply(address, appendMerge);
+                if (file) fileImporter.apply(new String(body, "UTF-8"));
+                else importer.apply(address, appendMerge);
                 applied.set(true);
                 reply(out, 200, "text/html", page("配置已导入电视，可以关闭此页面"));
             } catch (Exception error) {
@@ -467,7 +482,7 @@ final class ConfigTransferServer implements Closeable {
     static String page(String note) {
         return "<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Marco Movie 配置</title><style>body{margin:0;background:#101013;color:#f5f5f7;font:17px system-ui;padding:28px}main{max-width:520px;margin:8vh auto}h1{font-size:30px}p{line-height:1.7;color:#bfbfc7}textarea,button{box-sizing:border-box;width:100%;border:0;border-radius:18px;padding:16px;font:inherit;margin:10px 0}textarea{background:#292930;color:white;min-height:124px;resize:vertical}button{background:#f5f5f7;color:#101013;font-weight:600}label.opt{display:flex;align-items:center;gap:10px;color:#d8e8ff;font-size:15px;margin:6px 2px 12px}label.opt input{width:20px;height:20px}.note{color:#d8e8ff}</style><main><h1>Marco Movie</h1><p>粘贴 1 个或多个自行获取的配置地址到下方（每行一个，可选「分组名,网址」格式），多源导入将自动按源分组。</p><p class=note>"
                 + note
-                + "</p><form method=post accept-charset=UTF-8><textarea name=address required maxlength=16384 autocomplete=off autocapitalize=off spellcheck=false placeholder='粘贴配置地址，支持多行导入多个源，如：&#10;源A,https://source-a.example/a.json&#10;源B,https://source-b.example/b.json'></textarea><label class=opt><input type=checkbox name=merge value=1>追加到电视已有片源并按源自动分组</label><button>导入到电视</button></form><p>本产品仅为工具，不内置影视资源。此页面只在本次扫码配置期间可用。</p></main></html>";
+                + "</p><form method=post accept-charset=UTF-8><textarea name=address required maxlength=16384 autocomplete=off autocapitalize=off spellcheck=false placeholder='粘贴配置地址，支持多行导入多个源，如：&#10;源A,https://source-a.example/a.json&#10;源B,https://source-b.example/b.json'></textarea><label class=opt><input type=checkbox name=merge value=1>追加到电视已有片源并按源自动分组</label><button>导入到电视</button></form><label>或选择手机中的 JSON 配置文件（最大 4 MB，配置内使用完整网络地址）<input type=file id=cfg accept='.json,application/json'></label><button type=button id=send>导入配置文件</button><p id=result role=status></p><script>document.getElementById('send').onclick=function(){var f=document.getElementById('cfg').files[0],s=document.getElementById('result');if(!f||!f.size||f.size>4194304){s.textContent='请选择 4 MB 以内的 JSON 文件';return}var x=new XMLHttpRequest();this.disabled=true;var b=this;x.open('POST',location.pathname);x.setRequestHeader('Content-Type','application/json');x.onloadend=function(){b.disabled=false;s.textContent=x.status===200?'文件已导入电视':'导入失败，请检查文件或重新扫码'};x.send(f)}</script><p>本产品仅为工具，不内置影视资源。此页面只在本次扫码配置期间可用。</p></main></html>";
     }
 
     public void close() {

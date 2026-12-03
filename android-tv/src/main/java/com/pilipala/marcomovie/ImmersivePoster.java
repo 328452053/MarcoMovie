@@ -808,6 +808,50 @@ final class ImmersivePoster extends FrameLayout {
         return "tv_wide_v5_" + Integer.toHexString(cacheKey.hashCode()) + ".img";
     }
 
+
+    private static final java.util.concurrent.ExecutorService CURATED_PORTRAIT_POOL =
+            newBoundedBackgroundPool(2, "curated-portrait");
+
+    static void loadCuratedPortrait(MainActivity a, Cms.Video item, ImageView target, int generation) {
+        String title = normalizeTitleForBackdrop(item.title);
+        if (title.isEmpty()) return;
+        String year = extractFourDigitYear(item.year);
+        CURATED_PORTRAIT_POOL.execute(() -> {
+            if (generation != a.generation || a.isFinishing() || a.privateMode) return;
+            String poster = TmdbArtwork.findPortrait(a, title, year, likelySeries(item));
+            if (poster.isEmpty()) {
+                for (DoubanCandidate candidate : findVerifiedDoubanSubjects(title, year)) {
+                    if (candidate.imgUrl.isEmpty()) continue;
+                    poster = candidate.imgUrl;
+                    break;
+                }
+            }
+            if (poster.isEmpty()) return;
+            String address = poster;
+            a.ui.post(() -> {
+                if (generation != a.generation || !target.isAttachedToWindow()
+                        || target.getDrawable() != null) return;
+                ImageLoader.loadPosterBitmap(a, address, target.getWidth(), target.getHeight(),
+                        generation, 0, target, bitmap -> {
+                            if (generation == a.generation && target.isAttachedToWindow()
+                                    && target.getDrawable() == null) target.setImageBitmap(bitmap);
+                        });
+            });
+        });
+    }
+
+    static boolean likelySeries(Cms.Video item) {
+        if (item == null) return false;
+        if ("电影".equals(item.tag)) return false;
+        if (item.tag != null && item.tag.contains("剧")) return true;
+        if (item.lines != null) {
+            for (Cms.Line line : item.lines) {
+                if (line != null && line.episodes != null && line.episodes.size() > 1) return true;
+            }
+        }
+        return false;
+    }
+
     static boolean hasWideBackdropInCache(Cms.Video item) {
         if (item == null || item.title == null) return false;
         String cleanTitle = normalizeTitleForBackdrop(item.title);
@@ -821,8 +865,8 @@ final class ImmersivePoster extends FrameLayout {
         return cached != null && !cached.isRecycled();
     }
 
-    static boolean hasDiskWideBackdrop(android.content.Context context, Cms.Video item) {
-        if (context == null || item == null || item.title == null) return false;
+    static boolean hasDiskWideBackdrop(MainActivity a, Cms.Video item) {
+        if (a == null || item == null || item.title == null) return false;
         String cleanTitle = normalizeTitleForBackdrop(item.title);
         if (cleanTitle.isEmpty()) return false;
         String cleanYear = extractFourDigitYear(item.year);
@@ -833,7 +877,7 @@ final class ImmersivePoster extends FrameLayout {
         if (wideDiskIndexReady) {
             return Boolean.TRUE.equals(WIDE_DISK_INDEX.get(fileName));
         }
-        File diskFile = new File(context.getCacheDir(), fileName);
+        File diskFile = new File(a.getCacheDir(), fileName);
         boolean ok = diskFile.isFile() && diskFile.length() > 8192L;
         if (ok) WIDE_DISK_INDEX.put(fileName, Boolean.TRUE);
         return ok;
@@ -2199,6 +2243,9 @@ final class ImmersivePoster extends FrameLayout {
                     && (bounds.outHeight / (sample * 2)) >= targetH) {
                 sample *= 2;
             }
+            long pixelBudget = (long) targetW * targetH * 5 / 4;
+            while ((long) (bounds.outWidth / sample) * (bounds.outHeight / sample) > pixelBudget)
+                sample *= 2;
             opts.inSampleSize = sample;
             opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
             return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
@@ -3997,13 +4044,24 @@ final class ImmersivePoster extends FrameLayout {
             String director,
             boolean likelyTvSeries,
             Set<String> out) {
+        collectVerifiedDoubanOfficialLandscape(title, year, actor, director, likelyTvSeries, out, "W");
+        if (out.isEmpty()) {
+            collectVerifiedDoubanOfficialLandscape(title, year, actor, director, likelyTvSeries, out, "R");
+        }
+    }
+
+    private static void collectVerifiedDoubanOfficialLandscape(
+            String title,
+            String year,
+            String actor,
+            String director,
+            boolean likelyTvSeries,
+            Set<String> out, String photoType) {
         try {
             java.util.List<DoubanCandidate> cands = findVerifiedDoubanSubjects(title, year);
             if (cands.isEmpty()) return;
 
-            // Strict priority: type=W (official HD wallpapers) -> type=R (official landscape
-            // posters)
-            String[] officialTypes = {"W", "R"};
+            String[] officialTypes = {photoType};
             for (int cIdx = 0; cIdx < Math.min(2, cands.size()) && out.isEmpty(); cIdx++) {
                 DoubanCandidate cand = cands.get(cIdx);
                 String bestId = cand.id;

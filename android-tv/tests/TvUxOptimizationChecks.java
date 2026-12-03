@@ -3406,13 +3406,21 @@ public final class TvUxOptimizationChecks {
                         && HomeScreen.curatedShelfHydrateDelayMs(false) <= 600L,
                 "HomeScreen hydrates deferred curated shelf cards within 600ms instead of 5000ms");
 
+        check(SourcePicker.adaptiveTvSiteColumns(720, 12, 132, 150f, 24) == 4,
+                "short TV source labels allow four columns");
+        check(SourcePicker.adaptiveTvSiteColumns(720, 12, 132, 216f, 24) == 3,
+                "medium TV source labels allow three columns");
+        check(SourcePicker.adaptiveTvSiteColumns(720, 12, 132, 310f, 24) == 2,
+                "long TV source labels stay in two columns");
         String imgSrc = readJavaSource("ImageLoader.java");
         String posterSrc = readJavaSource("ImmersivePoster.java");
         check(
                 imgSrc.contains("DISK_DECODE_POOL")
                         && imgSrc.contains("hasFreshDiskCachedPoster(")
                         && posterSrc.contains("hasDiskWideBackdrop(")
-                        && posterSrc.contains("ImageLoader.readDiskCachedPoster("),
+                        && posterSrc.contains("ImageLoader.loadPosterBitmap(")
+                        && (posterSrc.contains("showHeroPreview(")
+                                || posterSrc.contains("resolveWideBitmapAndBundle(")),
                 "ImageLoader separates local disk decode pool and ImmersivePoster paints disk"
                         + " fallback preview while wide backdrop resolves");
     }

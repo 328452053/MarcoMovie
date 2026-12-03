@@ -7790,16 +7790,10 @@ final class PlaybackControls {
                     } else {
                         recordUserSeek(seek);
                         a.player.seekTo(seek);
-                        if (historyResume) {
-                            a.toast("已为您续播至 " + PlaybackController.formatTime(seek));
-                        }
                     }
                 }
             } else {
                 pendingResumeMs = seek;
-                if (historyResume) {
-                    a.toast("已为您续播至 " + PlaybackController.formatTime(seek));
-                }
             }
         }
         if ("live".equals(site.key)) {

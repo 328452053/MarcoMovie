@@ -3,7 +3,6 @@ package com.pilipala.marcomovie;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -82,7 +81,6 @@ final class CastScreen {
             deviceName = "Marco Movie 电视端";
         }
 
-        LinearLayout actions = a.row();
         Button toggleBtn =
                 a.button(
                         enabled ? "本机接收：已开启" : "本机接收：已关闭",
@@ -94,12 +92,10 @@ final class CastScreen {
                             a.toast(next ? "已开启本机投屏接收" : "已关闭本机投屏接收");
                             show();
                         });
-        a.addButton(actions, toggleBtn);
 
         final String currentName = deviceName;
         Button renameBtn =
-                a.navButton("设备名称：" + currentName, "cast-rename", () -> promptRename(currentName));
-        a.addButton(actions, renameBtn);
+                a.navButton("更改设备名称", "cast-rename", () -> promptRename(currentName));
 
         Button refreshBtn =
                 a.navButton(
@@ -110,28 +106,28 @@ final class CastScreen {
                             a.toast("已重新发送局域网 DLNA 设备发现广播");
                             bindReceiverPanel();
                         });
-        a.addButton(actions, refreshBtn);
 
         Button manualBtn = a.navButton("播放流地址", "cast-manual-url", this::promptDirectStream);
-        a.addButton(actions, manualBtn);
-        a.body.addView(actions);
-        a.gap(a.body, 16);
 
         LinearLayout columns = a.row();
         columns.setGravity(Gravity.TOP);
+        boolean stacked = a.windowWidth() - a.dp(92) < a.dp(575);
+        if (stacked) columns.setOrientation(LinearLayout.VERTICAL);
 
         // Left Card: TV Cast Receiver Info & Usage Guide
         LinearLayout infoCard = a.vertical();
         infoCard.setPadding(a.dp(24), a.dp(22), a.dp(24), a.dp(22));
         infoCard.setBackground(TvV17Surface.rounded(TvV17Theme.SURFACE_GROUP, a.dp(18), 0, 0));
 
-        TextView infoTitle = a.text("手机 / 平板投屏到本机电视", 20, MainActivity.WHITE);
+        TextView infoTitle = a.text("本机接收设备", 14, MainActivity.WHITE);
         infoTitle.setTypeface(null, Typeface.BOLD);
         infoCard.addView(infoTitle);
         a.gap(infoCard, 10);
 
-        TextView nameLabel = a.text("设备名称：" + deviceName, 16.5f, 0xff7cb8ff);
+        TextView nameLabel = a.text(deviceName, 23, MainActivity.WHITE);
         nameLabel.setTypeface(null, Typeface.BOLD);
+        nameLabel.setMaxLines(2);
+        nameLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
         infoCard.addView(nameLabel);
         a.gap(infoCard, 8);
 
@@ -149,24 +145,30 @@ final class CastScreen {
         infoCard.addView(liveStatusView);
 
         a.gap(infoCard, 16);
-        TextView guideTitle = a.text("投屏方式", 14.5f, MainActivity.WHITE);
-        guideTitle.setTypeface(null, Typeface.BOLD);
-        infoCard.addView(guideTitle);
-        a.gap(infoCard, 6);
-        TextView guide =
-                a.text(
-                        "1. 确保手机与本机电视连接在同一 Wi-Fi / 路由器局域网。\n"
-                                + "2. 在爱奇艺、优酷、腾讯视频、哔哩哔哩或手机端 Marco Movie 播放页点击「投屏」，直接选择「"
-                                + deviceName
-                                + "」。\n"
-                                + "3. 也可使用手机浏览器扫描右侧二维码，直接推送视频链接并远程控制播放进度与音量。",
-                        13,
-                        0xffbcc7dc);
-        guide.setLineSpacing(a.dp(5), 1f);
+        Button[] controls = {toggleBtn, renameBtn, refreshBtn, manualBtn};
+        for (int i = 0; i < controls.length; i += 2) {
+            LinearLayout row = a.row();
+            for (int col = 0; col < 2; col++) {
+                Button control = controls[i + col];
+                TvPageSurface.button(a, control, 14);
+                control.setSingleLine(true);
+                control.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                control.setPadding(a.dp(8), 0, a.dp(8), 0);
+                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, a.dp(44), 1);
+                if (col == 0) size.rightMargin = a.dp(8);
+                row.addView(control, size);
+            }
+            infoCard.addView(row);
+            a.gap(infoCard, 8);
+        }
+        TextView guide = a.text("在同一局域网内打开手机播放器，点「投屏」，选择上方设备。", 13, 0xffc6cbd6);
+        guide.setPadding(0, a.dp(6), 0, 0);
         infoCard.addView(guide);
 
-        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, -2, 1.25f);
-        leftLp.rightMargin = a.dp(20);
+        LinearLayout.LayoutParams leftLp = stacked ? new LinearLayout.LayoutParams(-1, -2)
+                : new LinearLayout.LayoutParams(0, -2, 1.15f);
+        if (stacked) leftLp.bottomMargin = a.dp(14);
+        else leftLp.rightMargin = a.dp(18);
         columns.addView(infoCard, leftLp);
 
         // Right Card: Token-Scoped QR Web Direct-Cast Fallback
@@ -184,7 +186,8 @@ final class CastScreen {
         qrHostView.setGravity(Gravity.CENTER_HORIZONTAL);
         qrCard.addView(qrHostView, new LinearLayout.LayoutParams(-1, -2));
 
-        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, -2, 0.75f);
+        LinearLayout.LayoutParams rightLp = stacked ? new LinearLayout.LayoutParams(-1, -2)
+                : new LinearLayout.LayoutParams(0, -2, 0.85f);
         columns.addView(qrCard, rightLp);
         a.body.addView(columns, new LinearLayout.LayoutParams(-1, -2));
 

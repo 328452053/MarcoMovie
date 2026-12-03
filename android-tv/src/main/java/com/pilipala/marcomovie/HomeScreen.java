@@ -377,7 +377,7 @@ final class HomeScreen {
         sourceSize.leftMargin = a.dp(14);
         heading.addView(source, sourceSize);
         if (a.isTvDevice()) {
-            filterToggle = pill("筛选  ⌄", "home-filters", this::showFilters);
+            filterToggle = pill("筛选", "home-filters", this::showFilters);
             filterToggle.setPadding(
                     a.dp(Math.round(14 * navScale)), 0, a.dp(Math.round(14 * navScale)), 0);
             UiCompat.setDefaultFocusHighlightEnabled(filterToggle, false);
@@ -1148,6 +1148,10 @@ final class HomeScreen {
     private void resumeVisibleMissingPostersWalk(View view, android.graphics.Rect vis) {
         if (view == null || view.getVisibility() != View.VISIBLE) return;
         if (view instanceof ImageView) {
+            if (view instanceof AmbientPoster && ((AmbientPoster) view).curatedItem != null) {
+                if (view.getGlobalVisibleRect(vis)) ((AmbientPoster) view).requestCuratedArt();
+                return;
+            }
             if (((ImageView) view).getDrawable() == null
                     && view.getTag() instanceof String
                     && view.getGlobalVisibleRect(vis)) {
@@ -1587,8 +1591,8 @@ final class HomeScreen {
         splitRow.addView(dividerCol, new LinearLayout.LayoutParams(-2, -2));
 
         LinearLayout dramaCol = a.vertical();
-        dramaCol.setClipChildren(false);
-        dramaCol.setClipToPadding(false);
+        dramaCol.setClipChildren(true);
+        dramaCol.setClipToPadding(true);
         buildCuratedShelf(
                 dramaCol, "近期热剧", "home-curated-drama", hotDramas, curatedDramaCards, true, true);
         splitRow.addView(dramaCol, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -1709,7 +1713,7 @@ final class HomeScreen {
                     (entry.title == null ? "" : entry.title)
                             + " · "
                             + formatCuratedHistoryBadge(entry));
-            card.setOnClickListener(v -> CatalogScreen.resumeHistoryPlaybackDirect(a, entry));
+            card.setOnClickListener(v -> a.resumeHistory(entry));
             final Runnable[] pendingPrefetch = new Runnable[1];
             card.setOnFocusChangeListener(
                     (v, f) -> {
@@ -2520,6 +2524,28 @@ final class HomeScreen {
                     return false;
                 });
 
+        final float[] dragStart = new float[2];
+        heroArt.setOnTouchListener((view, event) -> {
+            switch (event.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    dragStart[0] = event.getX();
+                    dragStart[1] = event.getY();
+                    return true;
+                case android.view.MotionEvent.ACTION_UP:
+                    float dx = event.getX() - dragStart[0];
+                    float dy = event.getY() - dragStart[1];
+                    if (Math.abs(dx) >= a.dp(44) && Math.abs(dx) > Math.abs(dy)
+                            && heroList.size() > 1) {
+                        lastSlideDir[0] = dx < 0 ? 1 : -1;
+                        curatedHeroIndex = (curatedHeroIndex + lastSlideDir[0] + heroList.size())
+                                % heroList.size();
+                        bindHero.run();
+                    }
+                    return true;
+                default:
+                    return true;
+            }
+        });
         curatedHeroBtn = playBtn;
         bindHero.run();
         return hero;
@@ -2712,6 +2738,7 @@ final class HomeScreen {
                             shelfRange[0] = first;
                             shelfRange[1] = last;
                             s.invalidate();
+                            resumeVisibleMissingPosters(s);
                         }
                     }
                 };
@@ -2795,16 +2822,15 @@ final class HomeScreen {
             card.setClipToPadding(false);
 
             FrameLayout artWrap = new FrameLayout(a);
-            ImageView art = new AmbientPoster();
+            AmbientPoster art = new AmbientPoster();
+            art.curatedItem = item;
             TvV17PosterCard.artwork(a, art);
             artWrap.addView(art, new FrameLayout.LayoutParams(cardWPx, cardHPx));
             TvV17PosterCard.attachDoubanBadge(a, artWrap, item);
             card.addView(artWrap, new LinearLayout.LayoutParams(cardWPx, cardHPx));
             int curScrollY = a.scroll == null ? 0 : a.scroll.getScrollY();
             if (shouldEagerLoadCuratedCard(a.isTvDevice(), curScrollY, firstShelf, i)) {
-                a.poster(item.poster, art);
-            } else {
-                art.setTag(ImageLoader.normalizeArtworkAddress(item.poster));
+                art.requestCuratedArt();
             }
 
             TextView name = a.text(item.title, 13f, 0xffd0d4df);
@@ -2833,6 +2859,7 @@ final class HomeScreen {
                             a.poster((String) art.getTag(), art);
                         }
                         if (f) {
+                            art.requestCuratedArt();
                             maybeFollowCardAmbient(art);
                             scheduleHeroPreview(v, item, headingText, false);
                             prewarmFocusNeighborhood(items, itemIdx, true, -1);
@@ -2917,6 +2944,9 @@ final class HomeScreen {
             strip.addView(card, lp);
             outCards.add(card);
         }
+        hsv.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (active()) resumeVisibleMissingPosters(strip);
+        });
         if (a.isTvDevice() && (a.scroll == null || a.scroll.getScrollY() == 0)) {
             final int shelfTicket = ticket;
             Runnable hydrateTask =
@@ -3236,7 +3266,7 @@ final class HomeScreen {
         if (!show) return;
         String base =
                 state.selectedFilters.isEmpty() ? "筛选" : "筛选 · " + state.selectedFilters.size();
-        filterToggle.setText(base + (state.filtersExpanded ? "  ⌃" : "  ⌄"));
+        filterToggle.setText(base);
         filterToggle.setContentDescription(
                 base + "，按确认键" + (state.filtersExpanded ? "收起筛选" : "展开筛选"));
         styleFilterToggle(filterToggle.hasFocus());
@@ -3248,6 +3278,18 @@ final class HomeScreen {
         return focusTag.startsWith("home-video:")
                 || "home-more".equals(focusTag)
                 || "home-earlier".equals(focusTag);
+    }
+
+    boolean returnLibraryToCategories() {
+        if (!active() || a.root == null || a.scroll == null) return false;
+        View focus = a.getCurrentFocus();
+        String tag = focus == null ? "" : String.valueOf(focus.getTag());
+        if (!tag.startsWith("home-video:") && !"home-more".equals(tag) && !"home-earlier".equals(tag)) return false;
+        View category = selectedTab();
+        if (category == null || !category.isShown() || !category.requestFocus()) return false;
+        if (a.current != null && category.getTag() != null) a.current.focus = String.valueOf(category.getTag());
+        category.requestRectangleOnScreen(new android.graphics.Rect(0, 0, category.getWidth(), category.getHeight()), true);
+        return true;
     }
 
     boolean canTriggerFilterTripleUp() {
@@ -5274,6 +5316,21 @@ final class HomeScreen {
     }
 
     final class AmbientPoster extends ImageView {
+        Cms.Video curatedItem;
+        private boolean requestedCuratedArt;
+
+        void requestCuratedArt() {
+            if (requestedCuratedArt || curatedItem == null || getDrawable() != null) return;
+            requestedCuratedArt = true;
+            int generation = a.generation;
+            String src = curatedItem.poster == null ? "" : curatedItem.poster.trim();
+            if (!src.isEmpty()) a.poster(src, this);
+            postDelayed(() -> {
+                if (generation != a.generation || !isAttachedToWindow() || getDrawable() != null) return;
+                ImmersivePoster.loadCuratedPortrait(a, curatedItem, this, generation);
+            }, src.isEmpty() ? 0 : 1600);
+        }
+
         AmbientPoster() {
             super(a);
         }

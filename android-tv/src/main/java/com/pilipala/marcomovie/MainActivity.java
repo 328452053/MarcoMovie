@@ -95,6 +95,7 @@ public final class MainActivity extends Activity {
     View playbackLoadingFocus;
     int playbackResolveSerial;
     DanmuOwnership.RequestContext activeDanmuContext;
+    final TvSourceCheck tvSourceCheck = new TvSourceCheck();
     GlobalSearchScreen searchScreen;
     Dialog sourceDialog, accountDialog;
     SourcePicker.Origin activePickerOrigin;
@@ -596,6 +597,12 @@ public final class MainActivity extends Activity {
     public void onRequestPermissionsResult(
             int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == LocalConfigBrowser.REQUEST_READ) {
+            if (grantResults.length > 0 && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED)
+                LocalConfigBrowser.open(this);
+            else importDialog();
+            return;
+        }
         if (requestCode == REQ_STORAGE_PERMISSION) {
             boolean granted = false;
             if (grantResults != null && grantResults.length > 0) {
@@ -1683,6 +1690,10 @@ public final class MainActivity extends Activity {
         b.setPadding(dp(14), dp(6), dp(14), dp(6));
         b.setMinHeight(dp(38));
         b.setMinimumHeight(dp(38));
+        if (isTvDevice()) {
+            TvPageSurface.button(this, b, 20);
+            return b;
+        }
         GradientDrawable pill = bg(0xff282832, 19);
         pill.setStroke(Math.max(1, dp(1)), 0x26ffffff);
         b.setBackground(pill);
@@ -2145,6 +2156,7 @@ public final class MainActivity extends Activity {
         root.setClipToPadding(false);
         root.setBackgroundColor(isTvDevice() ? TvV17Theme.BACKGROUND : DARK);
         int tvBgMode = HomeAmbient.effectiveBgMode(this);
+        if (isTvDevice() && !navigation) TvPageSurface.applyBackdrop(this, root, tvBgMode);
         if (!isTvDevice() || tvBgMode == Prefs.BG_MODE_WALLPAPER) {
             root.addView(ImageLoader.createAtmosphere(this), new FrameLayout.LayoutParams(-1, -1));
         }
@@ -2960,6 +2972,7 @@ public final class MainActivity extends Activity {
             }
         }
         if (current != null && current.home) {
+            if (isTvDevice() && current.retainedHome != null && current.retainedHome.returnLibraryToCategories()) return;
             if (!isTvDevice() && MobileShell.activeTab == 4) {
                 if (MobileIosSettings.navigateBack(this)) {
                     return;
@@ -3003,7 +3016,48 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private long firstBackUp, lastBackUp = -1;
+    private int quickBackCount;
+    private final Runnable pendingExitConfirmation = () -> {
+        if (!isFinishing() && hasWindowFocus()) showExitConfirmation();
+    };
+
+    boolean handleQuickExit(KeyEvent event) {
+        if (event == null || !isTvDevice()) return false;
+        if (event.getKeyCode() != KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                quickBackCount = 0;
+                ui.removeCallbacks(pendingExitConfirmation);
+            }
+            return false;
+        }
+        if (event.getAction() != KeyEvent.ACTION_UP || event.isCanceled()) return false;
+        long now = event.getEventTime();
+        if (now == lastBackUp) return false;
+        if (quickBackCount == 0 || now - lastBackUp > 420 || now - firstBackUp > 800) {
+            firstBackUp = now;
+            quickBackCount = 0;
+        }
+        lastBackUp = now;
+        if (++quickBackCount < 3) return false;
+        quickBackCount = 0;
+        ui.removeCallbacks(pendingExitConfirmation);
+        if (player != null) savePlaybackHistory(true);
+        releasePlayer();
+        exitApp();
+        return true;
+    }
+
     void confirmExitApp() {
+        if (quickBackCount > 0 && android.os.SystemClock.uptimeMillis() - lastBackUp < 420) {
+            ui.removeCallbacks(pendingExitConfirmation);
+            ui.postDelayed(pendingExitConfirmation, 425);
+            return;
+        }
+        showExitConfirmation();
+    }
+
+    private void showExitConfirmation() {
         if (appDialog != null && appDialog.isShowing()) return;
         AppDialog dialog =
                 new AppDialog.Builder(this)
@@ -3464,7 +3518,7 @@ public final class MainActivity extends Activity {
     }
 
     void pickConfig() {
-        SourceController.pickDocument(this, 41, "这台电视没有系统文件选择器。请安装文件管理器，或使用配置地址导入。");
+        SourceController.pickDocument(this, 41, "请用手机扫码选择配置文件");
     }
 
     @Override
@@ -4132,6 +4186,7 @@ public final class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (handleQuickExit(event)) return true;
         if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
             markUserInteraction();
         }
@@ -4251,6 +4306,7 @@ public final class MainActivity extends Activity {
         super.onTrimMemory(level);
         ImageLoader.trimMemory(this, level);
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            if (retainedHistoryRoot != root) detachRetainedHistoryRoot();
             ImageLoader.clearWallpaperCache();
         }
         ImmersivePoster.trimMemory(level);

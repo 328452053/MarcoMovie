@@ -12,6 +12,7 @@ import 'package:http/io_client.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'cloud_media_proxy.dart';
+import 'doh_resolver.dart';
 
 enum _TargetKind { auto, playlist, tsSegment, raw, diskCached }
 
@@ -209,7 +210,7 @@ class DiskBlockCache {
           ? 512 * 1024 * 1024
           : 256 * 1024 * 1024;
   static const List<int> supportedMaxMbOptions = <int>[0, 256, 512, 1024, 2048];
-  static const int defaultMaxFullResponseCacheBytes = 64 * 1024 * 1024;
+  static const int defaultMaxFullResponseCacheBytes = 2 * 1024 * 1024;
   static const int _streamFlushThresholdBytes = 1024 * 1024;
 
   static final DiskBlockCache shared = DiskBlockCache();
@@ -1319,9 +1320,13 @@ class DiskBlockCache {
         );
         onUpstreamStatus(res.statusCode, finalTarget.host);
 
-        if (res.statusCode == HttpStatus.requestedRangeNotSatisfiable) {
-          final crTotal =
-              _parseTotalLengthFromContentRange(res.headers['content-range']);
+        if (res.statusCode == HttpStatus.requestedRangeNotSatisfiable ||
+            (probeBlockStart == 0 &&
+                const {400, 403, 405, 500, 501}.contains(res.statusCode))) {
+          final crTotal = res.statusCode ==
+                  HttpStatus.requestedRangeNotSatisfiable
+              ? _parseTotalLengthFromContentRange(res.headers['content-range'])
+              : null;
           await res.stream.listen((_) {}).cancel();
           if (crTotal != null && probeBlockStart >= crTotal) {
             meta = _CachedObjectMeta(
@@ -1439,20 +1444,25 @@ class DiskBlockCache {
                 }
               }
 
-              if (contentLen != null && contentLen > _maxFullResponseCacheBytes) {
-                await _saveMeta(
-                  cacheKey,
-                  _CachedObjectMeta(
-                    totalLength: contentLen,
-                    contentType: ct,
-                    supportsRanges: false,
-                  ),
-                  generation,
-                );
+              if (contentLen == null ||
+                  contentLen > _maxFullResponseCacheBytes) {
+                if (contentLen == null) {
+                  _nonCacheablePassthroughKeys.add(cacheKey);
+                } else {
+                  await _saveMeta(
+                    cacheKey,
+                    _CachedObjectMeta(
+                      totalLength: contentLen,
+                      contentType: ct,
+                      supportsRanges: false,
+                    ),
+                    generation,
+                  );
+                }
                 releaseInitialProbe();
                 int reqStart = 0;
                 int? reqEnd;
-                if (hasRange) {
+                if (hasRange && contentLen != null) {
                   if (parsedRange.suffixLength != null) {
                     reqStart =
                         math.max(0, contentLen - parsedRange.suffixLength!);
@@ -2204,6 +2214,7 @@ class LocalMediaLease {
   final _upstreams = <StreamSubscription<List<int>>>{};
   late final Uri _initialUrl;
   http.Client? _directOnlyClient;
+  http.Client? _tlsTolerantClient;
   Timer? _timer;
   bool _closed = false;
   int? _lastUpstreamStatusCode;
@@ -2438,20 +2449,36 @@ class LocalMediaLease {
   static http.Client _createDirectFallbackHttpClient({
     bool directOnly = false,
     bool isLive = false,
+    bool allowBadCertificates = false,
   }) {
     final io = HttpClient()
       ..autoUncompress = true
       ..maxConnectionsPerHost = 12
       ..connectionTimeout = Duration(seconds: isLive ? 8 : 15)
       ..idleTimeout = const Duration(seconds: 30);
-    if (isLive) {
-      // Many public IPTV HTTPS edges use self-signed or incomplete cert chains.
+    if (isLive || allowBadCertificates) {
+      // Many public IPTV and Chinese VOD HTTPS CDN edges use self-signed,
+      // expired, or incomplete cert chains (matching libmpv `tls-verify=no`).
       io.badCertificateCallback = (_, __, ___) => true;
     }
     if (directOnly) {
       io.findProxy = (_) => 'DIRECT';
     }
+    if (HttpOverrides.current == null) {
+      io.connectionFactory = CmsDohResolver.shared.connect;
+    }
     return IOClient(io);
+  }
+
+  static bool _isTlsHandshakeError(Object error) {
+    if (error is HandshakeException || error is TlsException) return true;
+    if (error is http.ClientException) {
+      final msg = error.toString().toLowerCase();
+      return msg.contains('handshake') ||
+          msg.contains('certificate') ||
+          msg.contains('tls');
+    }
+    return false;
   }
 
   static bool _isDeadLocalProxyError(Uri targetUri, Object error) {
@@ -2735,26 +2762,47 @@ class LocalMediaLease {
           allowRange: allowRange,
         ));
       final requestTimeout = Duration(seconds: _isLive ? 15 : 25);
-      http.StreamedResponse response;
-      try {
-        final activeTransport = _directOnlyClient ?? _client;
-        response = await activeTransport
-            .send(makeReq())
-            .timeout(requestTimeout);
-      } catch (error) {
-        if (_ownsClient &&
-            _directOnlyClient == null &&
-            !_closed &&
-            !_isCancelled() &&
-            _isDeadLocalProxyError(current, error)) {
-          _directOnlyClient = _createDirectFallbackHttpClient(
-            directOnly: true,
-            isLive: _isLive,
-          );
-          response = await _directOnlyClient!
+      late http.StreamedResponse response;
+      for (var attempt = 0;; attempt++) {
+        try {
+          final activeTransport =
+              _tlsTolerantClient ?? _directOnlyClient ?? _client;
+          response = await activeTransport
               .send(makeReq())
               .timeout(requestTimeout);
-        } else {
+          break;
+        } catch (error) {
+          if (attempt >= 2 || !_ownsClient || _closed || _isCancelled()) {
+            rethrow;
+          }
+          if (_directOnlyClient == null &&
+              _isDeadLocalProxyError(current, error)) {
+            _directOnlyClient = _createDirectFallbackHttpClient(
+              directOnly: true,
+              isLive: _isLive,
+              allowBadCertificates: _tlsTolerantClient != null,
+            );
+            if (_tlsTolerantClient != null) {
+              _tlsTolerantClient!.close();
+              _tlsTolerantClient = _createDirectFallbackHttpClient(
+                directOnly: true,
+                isLive: _isLive,
+                allowBadCertificates: true,
+              );
+            }
+            continue;
+          }
+          if (_tlsTolerantClient == null &&
+              !_isLive &&
+              current.scheme == 'https' &&
+              _isTlsHandshakeError(error)) {
+            _tlsTolerantClient = _createDirectFallbackHttpClient(
+              directOnly: _directOnlyClient != null,
+              isLive: _isLive,
+              allowBadCertificates: true,
+            );
+            continue;
+          }
           rethrow;
         }
       }
@@ -3686,6 +3734,8 @@ class LocalMediaLease {
       _client.close();
       _directOnlyClient?.close();
       _directOnlyClient = null;
+      _tlsTolerantClient?.close();
+      _tlsTolerantClient = null;
     }
     if (!_upstreamBytesController.isClosed) {
       unawaited(_upstreamBytesController.close());

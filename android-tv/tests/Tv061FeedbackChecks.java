@@ -202,7 +202,7 @@ public final class Tv061FeedbackChecks {
                 SubscriptionManager.readMultiSourceMeta(merged1.rawJson).size() == 2,
                 "Merged config embeds _marco_multi_sources metadata for daily updates");
 
-        // 3. Fair cap when total sites > MAX_MERGED_SITES (2500)
+        // 3. Keep the complete search pool when subscriptions are combined
         StringBuilder bigA = new StringBuilder("{\"sites\":[");
         StringBuilder bigB = new StringBuilder("{\"sites\":[");
         for (int i = 0; i < 1500; i++) {
@@ -227,7 +227,7 @@ public final class Tv061FeedbackChecks {
         }
         bigA.append("]}");
         bigB.append("]}");
-        SubscriptionManager.MergedResult capped =
+        SubscriptionManager.MergedResult large =
                 SubscriptionManager.mergeSources(
                         Arrays.asList(
                                 new SubscriptionManager.SourceBundle(
@@ -235,15 +235,15 @@ public final class Tv061FeedbackChecks {
                                 new SubscriptionManager.SourceBundle(
                                         "大源B", "https://b.example/c.json", bigB.toString(), 1L)));
         int countA = 0, countB = 0;
-        for (Cms.Site s : capped.config.sites) {
+        for (Cms.Site s : large.config.sites) {
             if ("大源A".equals(s.group)) countA++;
             else if ("大源B".equals(s.group)) countB++;
         }
         check(
-                capped.config.sites.size() == SubscriptionManager.MAX_MERGED_SITES
-                        && countA == 1250
-                        && countB == 1250,
-                "Fair site cap splits 2500 budget evenly (1250/1250) instead of failing");
+                large.config.sites.size() == 3000
+                        && countA == 1500
+                        && countB == 1500,
+                "Merged large subscription retains all 1500 sites from each group");
     }
 
     private static void testDailySubscriptionAutoUpdate() throws Exception {

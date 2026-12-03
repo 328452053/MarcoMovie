@@ -90,8 +90,8 @@ final class MiniDetails {
 
         list = new TvScrollView(a);
         list.setFillViewport(true);
-        list.setClipChildren(false);
-        list.setClipToPadding(false);
+        list.setClipChildren(true);
+        list.setClipToPadding(true);
         list.setVerticalScrollBarEnabled(false);
         final ViewTreeObserver.OnScrollChangedListener scrimScrollSync =
                 () -> scrim.setScrollOffset(list.getScrollY());
@@ -229,7 +229,8 @@ final class MiniDetails {
         hero.setGravity(Gravity.LEFT);
         hero.setClipChildren(false);
         hero.setClipToPadding(false);
-        hero.setPadding(a.dp(48), a.dp(4), a.dp(48), a.dp(36));
+        int side = TvV17DetailScreen.heroSidePaddingDp(a.windowWidth() / density);
+        hero.setPadding(a.dp(side), a.dp(4), a.dp(side), a.dp(28));
         content.addView(hero, new LinearLayout.LayoutParams(-1, -2));
 
         // Live playing episode badge pill
@@ -479,6 +480,7 @@ final class MiniDetails {
                     if (a.miniMode) {
                         controls.resize(controls.videoWidth, controls.videoHeight);
                         hit.requestFocus();
+                        list.scrollTo(0, 0);
                     }
                 });
     }
