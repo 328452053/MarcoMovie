@@ -1,3 +1,10 @@
+## 2026-12-03 iOS / iPadOS 0.8.0 纯原生 Swift / UIKit 重构、ClearLogo 与净洗刮削、iPad 空间视觉与 iPhone Duo 全姿态及 Apple Silicon Mac 安装兼容（iOS 0.8.0）
+
+- [iOS / iPadOS 0.8.0](docs/releases/ios-v0.8.0.md)
+- **纯原生客户端与全链路剧名净洗 / ClearLogo 修复**：独立 `ios/` 原生 Swift / UIKit + C/ObjC++ 客户端（内置 `CPython`、`QuickJS`、`NodeMobile` 与 `AVPlayer` + `libmpv` 双引擎，保持 `com.pilipala.marcoMovie` 无损覆盖升级）；新增 `CanonicalTitleCleaner` 全链路净洗、修复 TMDB ClearLogo `original -> w500` 直出与 HTTP 400/404 误熔断，并在详情页「换源 ↔ 选集」正中间新增 `SourceResourceTitleBarView` 展示原始未裁剪片源名称并支持复制。
+- **多网盘/脚本源加固、iPad 空间视觉与 iPhone Duo 全姿态适配**：补齐多网盘 Cookie 透传、全格式提取码识别、夸克匿名退避重试、Guard 静态提取器扩展与视频站 `HTTP 412` 自愈；落地 iPadOS 16:9 宽屏 Hero、60/40 分屏小窗与 34pt 胶囊选集，以及 iPhone Duo 合盖外屏/横屏内屏右侧竖直液态玻璃 Dock、书本态折痕避让与帐篷态上下分屏播放；引入 `FranchiseAttributionEngine` 并修复播放器铺满/拉伸全屏解锁。
+- **Apple Silicon（M 系列）Mac `.ipa` 直接安装与运行兼容**：开启 `SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD` 与应用分类声明、弱链接 `OpenGLES`、移除阻塞免费自签/Sideloadly/PlayCover 的受限多播权限、完善嵌套 `.dylib`/`.so` 重签与 `SystemKeychainStore` AES-256-GCM 本地加密保险库降级，并适配 Mac 窗口缩放、方向放开与直控音量。
+
 ## 2026-12-03 Android 电视 / 盒子 0.7.2
 
 修复了从电视版设置页或播放器打开「弹幕设置」时应用闪退的问题。[电视端发布说明](docs/releases/android-tv-v0.7.2.md)
