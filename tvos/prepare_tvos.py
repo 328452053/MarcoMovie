@@ -20,6 +20,7 @@ QUICKJS_SRC_DIR = REPO_ROOT / "flutter" / "packages" / "quickjs_engine" / "nativ
 CQUICKJS_DST_DIR = TVOS_DIR / "Sources" / "CQuickJS"
 CQUICKJS_INCLUDE_DIR = CQUICKJS_DST_DIR / "include"
 
+SHARED_PYTHON_HOST_DIR = REPO_ROOT / "shared" / "script-host" / "python-host"
 SHARED_JS_HOST_DIR = REPO_ROOT / "shared" / "script-host" / "js-host"
 SHARED_CATPAW_DIR = REPO_ROOT / "shared" / "catpaw"
 TVOS_JS_HOST_DST_DIR = TVOS_DIR / "Sources" / "MarcoTVCore" / "Resources" / "js-host"
@@ -47,10 +48,8 @@ CATPAW_TVOS_SKIP_FILES = {
 }
 
 APP_ICON_512 = REPO_ROOT / "docs" / "images" / "app-icon-512.png"
-LOGO_MARK_CANDIDATES = (
-    REPO_ROOT / "android-tv" / "src" / "main" / "res" / "drawable-nodpi" / "logo_mark.png",
-    REPO_ROOT / "android-mobile" / "src" / "main" / "res" / "drawable-nodpi" / "logo_mark.png",
-)
+BRAND_CATALOG = TVOS_DIR / "Sources" / "MarcoMovieTV" / "Brand.xcassets"
+LOGO_MARK_CANDIDATES = (BRAND_CATALOG / "BrandLogoMark.imageset" / "logo_mark.png",)
 
 RUNNER_DIR = TVOS_DIR / "RunnerProject"
 XCODEPROJ_DIR = RUNNER_DIR / "MarcoMovieTV.xcodeproj"
@@ -559,22 +558,11 @@ def generate_tvos_xcassets() -> None:
             },
         )
 
-    # In-app brand mark imageset (BrandLogoMark) for top navigation & modal headers
-    mark_dir = ASSETS_DIR / "BrandLogoMark.imageset"
-    mark_dir.mkdir(parents=True, exist_ok=True)
-    mark_src_w = len(front_rows[0]) // 4
-    mark_src_h = len(front_rows)
-    mark_meta = []
-    for scale, dim in ((1, 96), (2, 192)):
-        mname = f"brand_logo_mark_{scale}x.png"
-        scaled_mark = resize_rgba_box(mark_src_w, mark_src_h, front_rows, dim, dim)
-        raw_scan = b"".join(b"\x00" + row for row in scaled_mark)
-        (mark_dir / mname).write_bytes(encode_png_from_scanlines(dim, dim, 6, raw_scan))
-        mark_meta.append({"filename": mname, "idiom": "universal", "scale": f"{scale}x"})
-    _write_json(
-        mark_dir / "Contents.json",
-        {"images": mark_meta, "info": {"author": "xcode", "version": 1}},
-    )
+    # Older preparations put the mark in the generated catalog. The app now
+    # shares Brand.xcassets with its Swift package target.
+    legacy_mark = ASSETS_DIR / "BrandLogoMark.imageset"
+    if legacy_mark.is_dir():
+        shutil.rmtree(legacy_mark)
 
 
 # ==============================================================================
@@ -607,7 +595,7 @@ def generate_info_plist() -> Path:
             "TVTopShelfPrimaryImageWide": "Top Shelf Image Wide",
             "TVTopShelfPrimaryImage": "Top Shelf Image",
         },
-        "NSLocalNetworkUsageDescription": "用于接收同一局域网手机扫码推送的配置、多端进度同步与本地流媒体头部代理。",
+        "NSLocalNetworkUsageDescription": "用于连接您配对的 Android 蜘蛛网关、接收手机扫码推送的配置、多端进度同步与本地流媒体头部代理。",
         "NSAppTransportSecurity": {
             "NSAllowsArbitraryLoads": True,
         },
@@ -617,17 +605,23 @@ def generate_info_plist() -> Path:
     return plist_path
 
 
-def generate_xcodeproj() -> Path:
+def generate_xcodeproj(*, discover_recorder: bool = False) -> Path:
     XCODEPROJ_DIR.mkdir(parents=True, exist_ok=True)
     XCSCHEMES_DIR.mkdir(parents=True, exist_ok=True)
 
     c_sources = sorted((TVOS_DIR / "Sources" / "CQuickJS").glob("*.c"))
     core_swift_sources = sorted((TVOS_DIR / "Sources" / "MarcoTVCore").rglob("*.swift"))
     app_swift_sources = sorted((TVOS_DIR / "Sources" / "MarcoMovieTV").rglob("*.swift"))
+    if discover_recorder:
+        app_swift_sources.append(TVOS_DIR / "Tests" / "DiscoverCapture" / "SimulatorWindowRecorder.swift")
     test_swift_sources = sorted((TVOS_DIR / "Tests" / "MarcoTVCoreTests").rglob("*.swift"))
     sim_tests_dir = TVOS_DIR / "Tests" / "MarcoMovieTVSimulatorTests"
     if sim_tests_dir.is_dir():
         test_swift_sources.extend(sorted(sim_tests_dir.rglob("*.swift")))
+
+    shared_test_sources = sorted((TVOS_DIR / "Tests" / "SimulatorFixtures").glob("*.swift"))
+    remote_sources = sorted((TVOS_DIR / "Tests" / "MarcoMovieTVRemoteTests").glob("*.swift"))
+    test_swift_sources.extend(shared_test_sources)
 
     objects: dict[str, dict] = {}
 
@@ -704,27 +698,29 @@ def generate_xcodeproj() -> Path:
         app_file_refs.append(fref)
         app_build_files.append(bfile)
 
-    test_build_files: list[str] = []
-    test_file_refs: list[str] = []
-    for s_path in test_swift_sources:
-        rpath = rel_to_runner(s_path)
-        fref = put(
-            _pbx_id(f"fref:{rpath}"),
-            {
-                "isa": "PBXFileReference",
-                "lastKnownFileType": "sourcecode.swift",
-                "name": s_path.name,
-                "path": rpath,
-                "sourceTree": "<group>",
-            },
-        )
-        bfile = put(
-            _pbx_id(f"bfile:tests:{rpath}"),
-            {"isa": "PBXBuildFile", "fileRef": fref},
-        )
-        test_file_refs.append(fref)
-        test_build_files.append(bfile)
+    def add_test_sources(tag: str, paths: list[Path]) -> tuple[list[str], list[str]]:
+        build_files, file_refs = [], []
+        for source in paths:
+            path = rel_to_runner(source)
+            ref = put(_pbx_id(f"fref:{path}"), {
+                "isa": "PBXFileReference", "lastKnownFileType": "sourcecode.swift",
+                "name": source.name, "path": path, "sourceTree": "<group>",
+            })
+            file_refs.append(ref)
+            build_files.append(put(_pbx_id(f"bfile:{tag}:{path}"), {"isa": "PBXBuildFile", "fileRef": ref}))
+        return build_files, file_refs
 
+    test_build_files, test_file_refs = add_test_sources("tests", test_swift_sources)
+    remote_build_files, remote_refs = add_test_sources("remoteTests", remote_sources + shared_test_sources)
+
+    showcase_ref = put(_pbx_id("fref:DiscoverShowcaseAssets"), {
+        "isa": "PBXFileReference", "lastKnownFileType": "folder", "name": "DiscoverShowcaseAssets",
+        "path": "../Tests/DiscoverShowcaseAssets", "sourceTree": "<group>",
+    })
+    remote_refs.append(showcase_ref)
+    showcase_build_file = put(_pbx_id("bfile:remoteTests:DiscoverShowcaseAssets"), {
+        "isa": "PBXBuildFile", "fileRef": showcase_ref,
+    })
     # Resource & product file references
     assets_fref = put(
         _pbx_id("fref:Assets.xcassets"),
@@ -732,6 +728,15 @@ def generate_xcodeproj() -> Path:
             "isa": "PBXFileReference",
             "lastKnownFileType": "folder.assetcatalog",
             "path": "Assets.xcassets",
+            "sourceTree": "<group>",
+        },
+    )
+    brand_fref = put(
+        _pbx_id("fref:Brand.xcassets"),
+        {
+            "isa": "PBXFileReference",
+            "lastKnownFileType": "folder.assetcatalog",
+            "path": rel_to_runner(BRAND_CATALOG),
             "sourceTree": "<group>",
         },
     )
@@ -806,7 +811,13 @@ def generate_xcodeproj() -> Path:
         },
     )
 
+    remote_prod_ref = put(_pbx_id("prod:MarcoMovieTVRemoteTests.xctest"), {
+        "isa": "PBXFileReference", "explicitFileType": "wrapper.cfbundle", "includeInIndex": "0",
+        "path": "MarcoMovieTVRemoteTests.xctest", "sourceTree": "BUILT_PRODUCTS_DIR",
+    })
+
     assets_bfile = put(_pbx_id("bfile:Assets.xcassets"), {"isa": "PBXBuildFile", "fileRef": assets_fref})
+    brand_bfile = put(_pbx_id("bfile:Brand.xcassets"), {"isa": "PBXBuildFile", "fileRef": brand_fref})
     jshost_bfile = put(_pbx_id("bfile:js-host"), {"isa": "PBXBuildFile", "fileRef": jshost_fref})
     catpaw_bfile = put(_pbx_id("bfile:catpaw"), {"isa": "PBXBuildFile", "fileRef": catpaw_fref})
     link_cquickjs_bfile = put(
@@ -829,20 +840,20 @@ def generate_xcodeproj() -> Path:
         _pbx_id("grp:MarcoMovieTV"),
         {
             "isa": "PBXGroup",
-            "children": app_file_refs + [assets_fref, jshost_fref, catpaw_fref, info_fref],
+            "children": app_file_refs + [assets_fref, brand_fref, jshost_fref, catpaw_fref, info_fref],
             "name": "MarcoMovieTV",
             "sourceTree": "<group>",
         },
     )
     tests_group = put(
         _pbx_id("grp:MarcoMovieTVTests"),
-        {"isa": "PBXGroup", "children": test_file_refs, "name": "MarcoMovieTVTests", "sourceTree": "<group>"},
+        {"isa": "PBXGroup", "children": list(dict.fromkeys(test_file_refs + remote_refs)), "name": "MarcoMovieTVTests", "sourceTree": "<group>"},
     )
     products_group = put(
         _pbx_id("grp:Products"),
         {
             "isa": "PBXGroup",
-            "children": [cquickjs_prod_ref, core_prod_ref, app_prod_ref, tests_prod_ref],
+            "children": [cquickjs_prod_ref, core_prod_ref, app_prod_ref, tests_prod_ref, remote_prod_ref],
             "name": "Products",
             "sourceTree": "<group>",
         },
@@ -898,7 +909,7 @@ def generate_xcodeproj() -> Path:
         {
             "isa": "PBXResourcesBuildPhase",
             "buildActionMask": "2147483647",
-            "files": [assets_bfile, jshost_bfile, catpaw_bfile],
+            "files": [assets_bfile, brand_bfile, jshost_bfile, catpaw_bfile],
             "runOnlyForDeploymentPostprocessing": "0",
         },
     )
@@ -1038,6 +1049,7 @@ def generate_xcodeproj() -> Path:
     }
     app_debug = {
         **app_common,
+        "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) DEBUG",
         "DEAD_CODE_STRIPPING": "NO",
         "DEFINES_MODULE": "YES",
         "ENABLE_TESTABILITY": "YES",
@@ -1057,6 +1069,15 @@ def generate_xcodeproj() -> Path:
         "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/MarcoMovieTV.app/MarcoMovieTV",
     }
     tests_cfg_list = make_config_list("MarcoMovieTVTests", tests_common, tests_common)
+
+    remote_common = {
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": f"{BUNDLE_IDENTIFIER}.remoteTests",
+        "PRODUCT_NAME": "MarcoMovieTVRemoteTests",
+        "TEST_TARGET_NAME": "MarcoMovieTV",
+        "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks"],
+    }
+    remote_cfg = make_config_list("MarcoMovieTVRemoteTests", remote_common, remote_common)
 
     # Targets & dependencies
     project_id = _pbx_id("project:MarcoMovieTV")
@@ -1183,6 +1204,25 @@ def generate_xcodeproj() -> Path:
         },
     )
 
+    remote_target_id = _pbx_id("target:MarcoMovieTVRemoteTests")
+    remote_sources_phase = put(_pbx_id("phase:sources:MarcoMovieTVRemoteTests"), {
+        "isa": "PBXSourcesBuildPhase", "buildActionMask": "2147483647",
+        "files": remote_build_files, "runOnlyForDeploymentPostprocessing": "0",
+    })
+    remote_resources_phase = put(_pbx_id("phase:resources:MarcoMovieTVRemoteTests"), {
+        "isa": "PBXResourcesBuildPhase", "buildActionMask": "2147483647",
+        "files": [showcase_build_file], "runOnlyForDeploymentPostprocessing": "0",
+    })
+    remote_dependency = put(_pbx_id("dep:remoteTests->app"), {
+        "isa": "PBXTargetDependency", "target": app_target_id, "targetProxy": proxy_tests_to_app,
+    })
+    put(remote_target_id, {
+        "isa": "PBXNativeTarget", "buildConfigurationList": remote_cfg,
+        "buildPhases": [remote_sources_phase, remote_resources_phase], "buildRules": [], "dependencies": [remote_dependency],
+        "name": "MarcoMovieTVRemoteTests", "productName": "MarcoMovieTVRemoteTests",
+        "productReference": remote_prod_ref, "productType": "com.apple.product-type.bundle.ui-testing",
+    })
+
     put(
         project_id,
         {
@@ -1192,6 +1232,7 @@ def generate_xcodeproj() -> Path:
                 "LastUpgradeCheck": "1500",
                 "TargetAttributes": {
                     tests_target_id: {"TestTargetID": app_target_id},
+                    remote_target_id: {"TestTargetID": app_target_id},
                 },
             },
             "buildConfigurationList": proj_cfg_list,
@@ -1203,7 +1244,7 @@ def generate_xcodeproj() -> Path:
             "productRefGroup": products_group,
             "projectDirPath": "",
             "projectRoot": "",
-            "targets": [cquickjs_target_id, core_target_id, app_target_id, tests_target_id],
+            "targets": [cquickjs_target_id, core_target_id, app_target_id, tests_target_id, remote_target_id],
         },
     )
 
@@ -1233,12 +1274,18 @@ def generate_xcodeproj() -> Path:
          <BuildActionEntry buildForTesting="YES" buildForRunning="NO" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="NO">
             <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{tests_target_id}" BuildableName="MarcoMovieTVTests.xctest" BlueprintName="MarcoMovieTVTests" ReferencedContainer="container:MarcoMovieTV.xcodeproj"/>
          </BuildActionEntry>
+         <BuildActionEntry buildForTesting="YES" buildForRunning="NO" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="NO">
+            <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{remote_target_id}" BuildableName="MarcoMovieTVRemoteTests.xctest" BlueprintName="MarcoMovieTVRemoteTests" ReferencedContainer="container:MarcoMovieTV.xcodeproj"/>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv="YES">
       <Testables>
          <TestableReference skipped="NO">
             <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{tests_target_id}" BuildableName="MarcoMovieTVTests.xctest" BlueprintName="MarcoMovieTVTests" ReferencedContainer="container:MarcoMovieTV.xcodeproj"/>
+         </TestableReference>
+         <TestableReference skipped="NO">
+            <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{remote_target_id}" BuildableName="MarcoMovieTVRemoteTests.xctest" BlueprintName="MarcoMovieTVRemoteTests" ReferencedContainer="container:MarcoMovieTV.xcodeproj"/>
          </TestableReference>
       </Testables>
    </TestAction>
@@ -1257,6 +1304,9 @@ def generate_xcodeproj() -> Path:
 def prepare_all() -> dict[str, object]:
     copied_qjs = sync_quickjs_sources()
     copied_js = sync_js_host_assets()
+    # Include the portable, repository-owned Skulpt host and its license notices.
+    # js-host is a folder resource in both Xcode and SwiftPM.
+    shutil.copytree(SHARED_PYTHON_HOST_DIR, TVOS_JS_HOST_DST_DIR / "python-host")
     copied_catpaw = sync_catpaw_assets()
     generate_tvos_xcassets()
     info_plist = generate_info_plist()

@@ -4240,6 +4240,8 @@ def main() -> None:
                         assets_dir / 'js-host' / name)
     if LOGO_MARK.exists():
         shutil.copy2(LOGO_MARK, assets_dir / "logo_mark.png")
+    for name in ("brand-horizontal-dark.png", "brand-horizontal-light.png"):
+        shutil.copy2(REPO_ROOT / "docs" / "images" / name, assets_dir / name)
     badge_rules = REPO_ROOT / "shared" / "ui-spec" / "badge-rules.json"
     if badge_rules.exists():
         ui_spec_dir = assets_dir / "ui-spec"

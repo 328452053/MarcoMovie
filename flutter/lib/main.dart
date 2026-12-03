@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show PlatformDispatcher, PointerDeviceKind;
+import 'dart:ui' show DisplayFeatureType, PlatformDispatcher, PointerDeviceKind;
 import 'package:window_manager/window_manager.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
@@ -456,27 +456,55 @@ class MarcoMovieApp extends StatefulWidget {
   State<MarcoMovieApp> createState() => _MarcoMovieAppState();
 }
 
+// A popped route stops being current before its overlay entries disappear.
+// Keep native chrome below the exiting sheet or detail until Flutter removes it.
+class _OhosDockNavigatorObserver extends NavigatorObserver {
+  final coveringTransitions = ValueNotifier<int>(0);
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (previousRoute == null || route is! TransitionRoute<dynamic>) return;
+    coveringTransitions.value++;
+    route.completed.then((_) => coveringTransitions.value--);
+  }
+}
+
 class _MarcoMovieAppState extends State<MarcoMovieApp> {
+  late final _ohosDockObserver = _OhosDockNavigatorObserver();
+  late final _ohosWindowChanges = Listenable.merge([
+    OhosRuntime.reduceMotion,
+    OhosRuntime.foldGeometry,
+  ]);
   final IosRootTabNavigatorObserver _rootTabNavigatorObserver =
       IosRootTabNavigatorObserver();
 
   @override
   Widget build(BuildContext context) {
     final isWin = defaultTargetPlatform == TargetPlatform.windows;
-    final primaryFont = isWin ? 'Microsoft YaHei UI' : null;
+    final primaryFont = OhosRuntime.isOhos
+        ? 'HarmonyOS Sans'
+        : isWin
+            ? 'Microsoft YaHei UI'
+            : null;
+    final fontFallback = OhosRuntime.isOhos
+        ? const ['HarmonyOS Sans SC', 'sans-serif']
+        : MarcoMovieApp._cjkFontFallback;
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: AppleTheme.mode,
       builder: (context, themeMode, _) {
         return MaterialApp(
           scrollBehavior: const AppScrollBehavior(),
-          navigatorObservers: <NavigatorObserver>[_rootTabNavigatorObserver],
+          navigatorObservers: <NavigatorObserver>[
+            _rootTabNavigatorObserver,
+            if (OhosRuntime.isOhos) _ohosDockObserver,
+          ],
           title: 'Marco Movie',
           debugShowCheckedModeBanner: false,
           themeMode: themeMode,
           theme: ThemeData(
             brightness: Brightness.light,
             fontFamily: primaryFont,
-            fontFamilyFallback: MarcoMovieApp._cjkFontFallback,
+            fontFamilyFallback: fontFallback,
             scaffoldBackgroundColor: ApplePalette.light.background,
             canvasColor: ApplePalette.light.groupedPrimary,
             primaryColor: ApplePalette.light.accent,
@@ -490,7 +518,7 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
                 textStyle: TextStyle(
                   color: ApplePalette.light.labelPrimary,
                   fontFamily: primaryFont,
-                  fontFamilyFallback: MarcoMovieApp._cjkFontFallback,
+                  fontFamilyFallback: fontFallback,
                 ),
               ),
             ),
@@ -515,7 +543,7 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
           darkTheme: ThemeData(
             brightness: Brightness.dark,
             fontFamily: primaryFont,
-            fontFamilyFallback: MarcoMovieApp._cjkFontFallback,
+            fontFamilyFallback: fontFallback,
             scaffoldBackgroundColor: AppleColors.background,
             canvasColor: AppleColors.groupedPrimary,
             primaryColor: AppleColors.systemBlue,
@@ -529,7 +557,7 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
                 textStyle: TextStyle(
                   color: AppleColors.labelPrimary,
                   fontFamily: primaryFont,
-                  fontFamilyFallback: MarcoMovieApp._cjkFontFallback,
+                  fontFamilyFallback: fontFallback,
                 ),
               ),
             ),
@@ -574,12 +602,12 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
                 : (_isIosAppPlatform()
                     ? IosLaunchCurtainHost(child: child)
                     : child);
-            return AnnotatedRegion<SystemUiOverlayStyle>(
+            final content = AnnotatedRegion<SystemUiOverlayStyle>(
               value: overlayStyle,
               child: DefaultTextStyle.merge(
                 style: TextStyle(
                   fontFamily: primaryFont,
-                  fontFamilyFallback: MarcoMovieApp._cjkFontFallback,
+                  fontFamilyFallback: fontFallback,
                 ),
                 child: isWin
                     ? WindowsAppearanceHost(
@@ -588,6 +616,27 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
                       )
                     : wrapped,
               ),
+            );
+            if (!OhosRuntime.isOhos) return content;
+            return ListenableBuilder(
+              listenable: _ohosWindowChanges,
+              child: content,
+              builder: (context, child) {
+                final media = MediaQuery.of(context);
+                final engineReportsFolds = media.displayFeatures.any((feature) =>
+                    feature.type == DisplayFeatureType.fold ||
+                    feature.type == DisplayFeatureType.hinge);
+                final folds = engineReportsFolds ? null : OhosRuntime.foldGeometry.value
+                    ?.featuresFor(media.size, media.devicePixelRatio);
+                return MediaQuery(
+                  data: media.copyWith(
+                    disableAnimations: OhosRuntime.reduceMotion.value || media.disableAnimations,
+                    displayFeatures: folds != null && folds.isNotEmpty
+                        ? [...media.displayFeatures, ...folds] : null,
+                  ),
+                  child: child!,
+                );
+              },
             );
           },
           home: ValueListenableBuilder<int>(
@@ -600,6 +649,8 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
                 );
               }
               return AdaptiveShell(
+                ohosCoveringTransitions: OhosRuntime.isOhos
+                    ? _ohosDockObserver.coveringTransitions : null,
                 storage: widget.storage,
                 client: widget.client,
               );
