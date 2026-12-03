@@ -295,7 +295,17 @@ class CspBridge {
     'csp_sportaiwwe': 'wexwwe-v1',
   }[site.api.toLowerCase()];
 
-  static bool hasAdapter(CmsSite site) => WoggSource.supports(site) || (guardAdapterFor(site) != null && site.pluginReference.trim().isNotEmpty) || site.isDrpySource || site.isRemoteScriptSource || site.isJavaScriptSource || site.isPythonSource || TrailerSource.matches(site) || hasBuiltinAdapter(site);
+  static bool hasAdapter(CmsSite site) {
+    if (CmsSite.isAndroidBinaryUrl(site.api)) return false;
+    return WoggSource.supports(site) ||
+        (guardAdapterFor(site) != null && site.pluginReference.trim().isNotEmpty) ||
+        site.isDrpySource ||
+        site.isRemoteScriptSource ||
+        site.isJavaScriptSource ||
+        site.isPythonSource ||
+        TrailerSource.matches(site) ||
+        hasBuiltinAdapter(site);
+  }
 
   static bool supportsLivePlugin(CmsSite site) =>
       WoggSource.supports(site) ||
@@ -639,7 +649,9 @@ class CspBridge {
       final t = raw.trim();
       if (!t.startsWith('http://') && !t.startsWith('https://')) return;
       final lower = t.toLowerCase().split('?').first;
-      if (lower.endsWith('.jar') ||
+      if ((site.type == 3 && site.pluginReference.isNotEmpty &&
+              (lower.endsWith('.json') || CmsSite.isAndroidBinaryUrl(t))) ||
+          lower.endsWith('.jar') ||
           lower.endsWith('.js') ||
           lower.endsWith('.py') ||
           lower.endsWith('.txt')) {

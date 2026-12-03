@@ -2469,6 +2469,47 @@ class PosterLoader {
     return out;
   }
 
+  /// Select only explicit title art from an exact work and production year.
+  static Future<List<String>> officialTitleLogoUrls(String title, String year) async {
+    final out = <String>[];
+    final wantedYear = _extractTargetYear(title, year);
+    for (final type in const ['media_ft', 'media_bangumi']) {
+      final query = Uri.https('api.bilibili.com', '/x/web-interface/search/type',
+          {'search_type': type, 'keyword': title});
+      final raw = await _getRatingTextUrl(query, headers: {
+        'User-Agent': _desktopChromeUa,
+        'Referer': 'https://search.bilibili.com/',
+      });
+      if (raw == null) continue;
+      final data = jsonDecode(raw);
+      final hits = data is Map && data['data'] is Map ? data['data']['result'] : null;
+      if (hits is! List) continue;
+      for (final hit in hits.whereType<Map>()) {
+        final name = (hit['title'] ?? '').toString().replaceAll(RegExp(r'<[^>]+>'), '').trim();
+        if (name != title.trim()) continue;
+        if (wantedYear != null) {
+          final seconds = int.tryParse('${hit['pubtime'] ?? ''}');
+          if (seconds == null || DateTime.fromMillisecondsSinceEpoch(seconds * 1000).year != wantedYear) continue;
+        }
+        final url = (hit['title_logo'] ?? hit['logo'] ?? '').toString().trim();
+        if (url.startsWith('https://') || url.startsWith('//')) {
+          out.add(url.startsWith('//') ? 'https:$url' : url);
+        }
+      }
+      if (out.isNotEmpty) break;
+    }
+    return out;
+  }
+
+  /// Subject photos marked as production stills; excludes theatrical posters,
+  /// localized banners and image search results carrying title typography.
+  static Future<List<String>> officialStillUrls(String title, String year) async {
+    final result = await _resolveTieredLandscapeUrlsByTitle(
+      title, year: year, stillsOnly: true,
+    );
+    return result.officialUrls;
+  }
+
   static Future<({List<String> officialUrls, List<String> fallbackUrls})>
       _resolveTieredLandscapeUrlsByTitle(
     String rawTitle, {
@@ -2476,6 +2517,7 @@ class PosterLoader {
     bool? wantMotionComic,
     String preferredDoubanId = '',
     bool preferredDoubanIsTv = true,
+    bool stillsOnly = false,
   }) async {
     final cleanTitle = _cleanTitle(rawTitle);
     final targetYear = _extractTargetYear(rawTitle, year);
@@ -2485,9 +2527,10 @@ class PosterLoader {
       targetYear,
       isMotionComic: wantMc,
     );
-    final cacheId = preferredDoubanId.isNotEmpty
+    final identity = preferredDoubanId.isNotEmpty
         ? 'douban:$preferredDoubanId'
         : scoped;
+    final cacheId = stillsOnly ? 'official_stills:$identity' : identity;
     final cached = _landscapeCoverUrlsCache[cacheId];
     if (cached != null && cached.isNotEmpty) {
       final official = <String>[];
@@ -2511,7 +2554,10 @@ class PosterLoader {
     final bingSecondaryUrls = <String>[];
 
     void addTo(List<String> target, String raw) {
-      final hd = upgradeUrlToHd(raw);
+      // The poster CDN variant center-crops signed stills into theatrical covers.
+      final hd = stillsOnly
+          ? upgradeUrlToHd(raw).replaceFirst('/l_ratio_poster/', '/l/')
+          : upgradeUrlToHd(raw);
       if (!hd.startsWith('http') || isPersonOrAvatarImageUrl(hd)) return;
       if (!target.contains(hd)) target.add(hd);
     }
@@ -2602,7 +2648,7 @@ class PosterLoader {
 
       // Source 2 (Official): Bilibili PGC horizontal covers & 16:9 episode key frames
       // Strictly checks work-form (`动态漫画` vs regular anime) AND release year.
-      if (preferredDoubanId.isEmpty && primaryQuery.isNotEmpty)
+      if (!stillsOnly && preferredDoubanId.isEmpty && primaryQuery.isNotEmpty)
         () async {
           final biliQuery =
               wantMc ? '$primaryQuery 动态漫画' : primaryQuery;
@@ -2685,7 +2731,7 @@ class PosterLoader {
 
       // Source 3 (Fallback ONLY): Bing China wide high-resolution stills
       // Placed into its own lower-priority bucket so it NEVER overrides Douban/Bilibili.
-      if (preferredDoubanId.isEmpty && primaryQuery.isNotEmpty)
+      if (!stillsOnly && preferredDoubanId.isEmpty && primaryQuery.isNotEmpty)
         () async {
           final yearHint = targetYear != null ? '$targetYear ' : '';
           final queries = wantMc

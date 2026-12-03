@@ -13,8 +13,10 @@ import { bundleManager, common, Want } from '@kit.AbilityKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { preferences as dataPreferences } from '@kit.ArkData';
 import { asset } from '@kit.AssetStoreKit';
+import { accessibility } from '@kit.AccessibilityKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { window } from '@kit.ArkUI';
+import { OhosFoldObserver } from './OhosFoldObserver';
 import { util } from '@kit.ArkTS';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import {
@@ -99,6 +101,10 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
   private appContext: common.Context | null = null;
   private abilityContext: common.UIAbilityContext | null = null;
   private remoteBoundContext: common.UIAbilityContext | null = null;
+  private readonly foldObserver: OhosFoldObserver = new OhosFoldObserver(
+    (value: Record<string, Object> | null): void => {
+      this.channel?.invokeMethod('foldGeometryChanged', value);
+    });
   private readonly secureEngine: OhosSecureCredentialEngine;
 
   constructor(context?: common.UIAbilityContext) {
@@ -124,18 +130,34 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
     return 'OhosSystemPlugin';
   }
 
+  private observingMotion: boolean = false;
+  private readonly motionChanged = (enabled: boolean): void => {
+    this.channel?.invokeMethod('animationReduceChanged', enabled);
+  };
+
   onAttachedToEngine(binding: FlutterPluginBinding): void {
     this.appContext = binding.getApplicationContext();
     const messenger: BinaryMessenger = binding.getBinaryMessenger();
     this.channel = new MethodChannel(messenger, CHANNEL_NAME);
     this.channel.setMethodCallHandler(this);
+    if (deviceInfo.sdkApiVersion >= 23 && canIUse('SystemCapability.BarrierFree.Accessibility.Core')) {
+      try {
+        accessibility.onAnimationReduceStateChange(this.motionChanged);
+        this.observingMotion = true;
+      } catch (_) {}
+    }
     this.remoteChannel = new MethodChannel(messenger, REMOTE_KEY_CHANNEL_NAME);
     this.registerStandardFlutterChannels(messenger);
     this.bindRemoteEventHubIfReady();
   }
 
   onDetachedFromEngine(_binding: FlutterPluginBinding): void {
+    this.foldObserver.detach();
     this.unbindRemoteEventHub();
+    if (this.observingMotion) {
+      try { accessibility.offAnimationReduceStateChange(this.motionChanged); } catch (_) {}
+      this.observingMotion = false;
+    }
     if (this.channel !== null) {
       this.channel.setMethodCallHandler(null);
       this.channel = null;
@@ -275,9 +297,11 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
   onAttachedToAbility(binding: AbilityPluginBinding): void {
     this.abilityContext = binding.getAbility().context as common.UIAbilityContext;
     this.bindRemoteEventHubIfReady();
+    this.foldObserver.bind(this.abilityContext);
   }
 
   onDetachedFromAbility(): void {
+    this.foldObserver.detach();
     this.unbindRemoteEventHub();
     this.abilityContext = null;
   }
@@ -289,8 +313,13 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
   private async dispatchAsync(call: MethodCall, result: MethodResult): Promise<void> {
     try {
       switch (call.method) {
+        case 'getFoldGeometry': {
+          this.foldObserver.bind(this.abilityContext);
+          result.success(this.foldObserver.snapshot());
+          return;
+        }
         case 'getDeviceProfile': {
-          result.success(this.handleGetDeviceProfile());
+          result.success(await this.handleGetDeviceProfile());
           return;
         }
         case 'getDirectories': {
@@ -429,12 +458,42 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
     return 'phone';
   }
 
-  private handleGetDeviceProfile(): Record<string, Object> {
-    const normalizedType: string = this.normalizeDeviceType(String(deviceInfo.deviceType ?? 'phone'));
+  private async handleGetDeviceProfile(): Promise<Record<string, Object>> {
+    const api: number = Math.trunc(Number(deviceInfo.sdkApiVersion ?? 12));
+    const symbols: Record<string, number> = {};
+    const ids: Record<string, number> = {
+      'home': $r('sys.symbol.house').id,
+      'live': $r('sys.symbol.dot_radiowaves_left_and_right').id,
+      'library': $r('sys.symbol.rectangle_stack').id,
+      'settings': $r('sys.symbol.gearshape').id
+    };
+    for (const name of Object.keys(ids)) {
+      try {
+        const value: number = this.requireContext().resourceManager.getSymbol(ids[name]);
+        if (value > 0) symbols[name] = value;
+      } catch (_) {
+        // A device can provide only a subset of the current symbol catalogue.
+      }
+    }
+    let interactive: boolean = false;
+    if (api >= 26 && canIUse('SystemCapability.ArkUI.ArkUI.Full')) {
+      try {
+        // The optional module must never be resolved while starting on API 12.
+        const material = await import('./OhosImmersiveMaterial');
+        interactive = material.supportsInteractiveMaterials();
+      } catch (_) {}
+    }
+    let reduceMotion: boolean = false;
+    if (api >= 23 && canIUse('SystemCapability.BarrierFree.Accessibility.Core')) {
+      try { reduceMotion = accessibility.isAnimationReduceEnabledSync(); } catch (_) {}
+    }
     const profile: Record<string, Object> = {
-      'deviceType': normalizedType,
+      'reduceMotion': reduceMotion,
+      'deviceType': this.normalizeDeviceType(String(deviceInfo.deviceType ?? 'phone')),
       'osFullName': String(deviceInfo.osFullName ?? ''),
-      'sdkApiVersion': Math.trunc(Number(deviceInfo.sdkApiVersion ?? 12))
+      'sdkApiVersion': api,
+      'interactiveMaterials': interactive,
+      'navigationSymbols': symbols
     };
     return profile;
   }
@@ -456,8 +515,8 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
     const info: Record<string, string> = {
       'appName': 'Marco Movie',
       'packageName': String(bundleInfo.name ?? 'com.pilipala.marcomovie'),
-      'version': String(bundleInfo.versionName ?? '0.1.2'),
-      'buildNumber': String(bundleInfo.versionCode ?? 1000003)
+      'version': String(bundleInfo.versionName ?? '0.2.0'),
+      'buildNumber': String(bundleInfo.versionCode ?? 1000006)
     };
     return info;
   }

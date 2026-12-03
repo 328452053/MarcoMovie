@@ -101,6 +101,11 @@ class ExternalMediaLibrary {
     if (uri.fragment.startsWith('mm-jf=')) {
       final key = uri.fragment.substring(6);
       final lib = await JellyfinLibrary.openByKey(key);
+      if (uri.origin != lib.base.origin ||
+          !uri.path.startsWith('${lib.base.path}/Items/') ||
+          !RegExp(r'/Items/[a-zA-Z0-9_-]+/Images/(Primary|Backdrop/0|Logo)$').hasMatch(uri.path)) {
+        throw const FormatException('Jellyfin 图片与账户不匹配');
+      }
       return {'X-Emby-Token': lib.token};
     }
     if (uri.fragment.startsWith('mm-plex=')) {
@@ -524,16 +529,24 @@ class JellyfinLibrary {
   CmsVideo _card(Map i, [List<CmsLine> lines = const []]) {
     final id = i['Id']?.toString() ?? '';
     final tags = i['ImageTags'];
+    final backdrops = i['BackdropImageTags'];
+    String image(String type, String width, Object? tag) =>
+        _url('/Items/$id/Images/$type', {
+          if (tag is String && tag.isNotEmpty) 'tag': tag,
+          'maxWidth': width,
+        }).replace(fragment: 'mm-jf=$accountKey').toString();
     return CmsVideo(
       id: id,
       title: i['Name']?.toString() ?? '',
       year: i['ProductionYear']?.toString() ?? '',
       description: i['Overview']?.toString() ?? '',
-      poster: _url('/Items/$id/Images/Primary', {
-        if (tags is Map && tags['Primary'] is String)
-          'tag': tags['Primary'].toString(),
-        'maxWidth': '500',
-      }).replace(fragment: 'mm-jf=$accountKey').toString(),
+      poster: image('Primary', '500', tags is Map ? tags['Primary'] : null),
+      backdrop: backdrops is List && backdrops.isNotEmpty
+          ? image('Backdrop/0', '3840', backdrops.first)
+          : '',
+      clearLogo: tags is Map && tags['Logo'] != null
+          ? image('Logo', '900', tags['Logo'])
+          : '',
       lines: lines,
     );
   }
