@@ -12,6 +12,7 @@ import org.json.*;
 public final class DetailProbe extends Instrumentation {
     MainActivity a;
     Bundle args;
+    String previewRun;
     final CountDownLatch launched = new CountDownLatch(1);
     final JSONObject report = new JSONObject();
 
@@ -19,6 +20,8 @@ public final class DetailProbe extends Instrumentation {
     public void onCreate(Bundle b) {
         super.onCreate(b);
         args = b;
+        if (b != null && b.getString("episodePreviewDemo") != null)
+            previewRun = "tv_preview_test_" + SystemClock.elapsedRealtime();
         start();
     }
 
@@ -33,6 +36,8 @@ public final class DetailProbe extends Instrumentation {
                         activity,
                         new ContextWrapper(base) {
                             public SharedPreferences getSharedPreferences(String name, int mode) {
+                                if (previewRun != null)
+                                    return super.getSharedPreferences(previewRun + "_" + name, mode);
                                 if ("true".equals(args.getString("pluginFinish"))) {
                                     return super.getSharedPreferences(
                                             "detail_finish_probe_" + name, mode);
@@ -44,7 +49,8 @@ public final class DetailProbe extends Instrumentation {
 
                             public java.io.File getFilesDir() {
                                 java.io.File file =
-                                        new java.io.File(getCacheDir(), "detail-layout-empty");
+                                        new java.io.File(getCacheDir(), previewRun == null
+                                                ? "detail-layout-empty" : previewRun);
                                 file.mkdirs();
                                 return file;
                             }
