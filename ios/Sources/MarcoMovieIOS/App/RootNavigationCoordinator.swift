@@ -579,14 +579,17 @@ public final class RootNavigationCoordinator: UIViewController,
     private func executeDemoScreen(_ screen: String) {
         switch screen {
         case "home":
-            selectSection(.home)
+            activeSection = .home
+            switchTab(to: .home, popIfSameTab: false)
             homeNavigationController()?.popToRootViewController(animated: false)
         case "discover", "curated":
-            selectSection(.home)
+            activeSection = .home
+            switchTab(to: .home, popIfSameTab: false)
             homeNavigationController()?.popToRootViewController(animated: false)
             pushCuratedPosterWall(initialPresetId: nil, animated: false)
         case "studio", "helix":
-            selectSection(.home)
+            activeSection = .home
+            switchTab(to: .home, popIfSameTab: false)
             homeNavigationController()?.popToRootViewController(animated: false)
             pushStudioRibbonHelix(initialPresetId: "marvel", animated: false)
         case "search":
@@ -605,7 +608,8 @@ public final class RootNavigationCoordinator: UIViewController,
                 selectSection(.settings)
             }
         case "detail":
-            selectSection(.home)
+            activeSection = .home
+            switchTab(to: .home, popIfSameTab: false)
             homeNavigationController()?.popToRootViewController(animated: false)
             #if DEBUG || targetEnvironment(simulator)
             let detail = VideoDetailViewController(
@@ -627,7 +631,8 @@ public final class RootNavigationCoordinator: UIViewController,
             }
             #endif
         case "split_detail", "stage2":
-            selectSection(.home)
+            activeSection = .home
+            switchTab(to: .home, popIfSameTab: false)
             homeNavigationController()?.popToRootViewController(animated: false)
             #if DEBUG || targetEnvironment(simulator)
             let stage2Site = SimulatorDemoFixtures.sites.first ?? SimulatorDemoFixtures.demoSite
@@ -651,7 +656,8 @@ public final class RootNavigationCoordinator: UIViewController,
             }
             #endif
         case "player":
-            selectSection(.home)
+            activeSection = .home
+            switchTab(to: .home, popIfSameTab: false)
             #if DEBUG || targetEnvironment(simulator)
             UIView.performWithoutAnimation {
                 AppStateStore.shared.presentPlayer(
