@@ -210,7 +210,10 @@ final class TvTmdbArtworkClient {
 
     static String getApiKey(Context ctx) {
         if (ctx == null) return "";
-        return prefs(ctx).getString(KEY_API_KEY, "").trim();
+        String direct = prefs(ctx).getString(KEY_API_KEY, "").trim();
+        if (direct.length() >= 16) return direct;
+        String legacy = TmdbArtwork.readStoredCredential(ctx);
+        return legacy.length() >= 16 ? legacy : direct;
     }
 
     static boolean hasValidApiKey(Context ctx) {
@@ -370,6 +373,15 @@ final class TvTmdbArtworkClient {
 
     static ArtworkResult resolveArtwork(
             Context ctx, String cleanTitle, String cleanYear, boolean likelyTvSeries) {
+        return resolveArtwork(ctx, cleanTitle, cleanYear, likelyTvSeries, null);
+    }
+
+    static ArtworkResult resolveArtwork(
+            Context ctx,
+            String cleanTitle,
+            String cleanYear,
+            boolean likelyTvSeries,
+            List<String> altTitles) {
         if (ctx == null || !hasValidApiKey(ctx)) return null;
         return resolveArtworkWithConfig(
                 getApiKey(ctx),
@@ -377,7 +389,8 @@ final class TvTmdbArtworkClient {
                 getImageBaseUrl(ctx),
                 cleanTitle,
                 cleanYear,
-                likelyTvSeries);
+                likelyTvSeries,
+                altTitles);
     }
 
     static ArtworkResult resolveArtworkWithConfig(
@@ -387,6 +400,18 @@ final class TvTmdbArtworkClient {
             String cleanTitle,
             String cleanYear,
             boolean likelyTvSeries) {
+        return resolveArtworkWithConfig(
+                rawApiKey, rawApiBase, rawImageBase, cleanTitle, cleanYear, likelyTvSeries, null);
+    }
+
+    static ArtworkResult resolveArtworkWithConfig(
+            String rawApiKey,
+            String rawApiBase,
+            String rawImageBase,
+            String cleanTitle,
+            String cleanYear,
+            boolean likelyTvSeries,
+            List<String> altTitles) {
         final String apiKey = rawApiKey == null ? "" : rawApiKey.trim();
         if (apiKey.length() < 16) return null;
         if (cleanTitle == null || cleanTitle.trim().isEmpty()) return null;
@@ -396,8 +421,10 @@ final class TvTmdbArtworkClient {
         final String imageBase = cleanImageBase.isEmpty() ? DEFAULT_IMAGE_BASE : cleanImageBase;
         final String title = cleanTitle.trim();
         final String year = cleanYear == null ? "" : cleanYear.trim();
+        final List<String> sanitizedAlts = sanitizeAltTitles(title, altTitles);
+        final String altSig = sanitizedAlts.isEmpty() ? "" : ("#" + sanitizedAlts.get(0));
         final String cacheKey =
-                (title + "#" + year + "#" + (likelyTvSeries ? "tv" : "mv"))
+                (title + "#" + year + "#" + (likelyTvSeries ? "tv" : "mv") + altSig)
                         .toLowerCase(Locale.ROOT);
         long now = System.currentTimeMillis();
         ArtworkResult cached = ARTWORK_CACHE.get(cacheKey);
@@ -421,7 +448,8 @@ final class TvTmdbArtworkClient {
                             apiKey,
                             title,
                             year,
-                            likelyTvSeries);
+                            likelyTvSeries,
+                            sanitizedAlts);
             if (outcome != null && outcome.result != null && outcome.result.hasAnyArtwork()) {
                 return outcome.result;
             }
@@ -436,7 +464,8 @@ final class TvTmdbArtworkClient {
                                 apiKey,
                                 title,
                                 year,
-                                likelyTvSeries);
+                                likelyTvSeries,
+                                sanitizedAlts);
                 if (retry != null && retry.result != null && retry.result.hasAnyArtwork()) {
                     return retry.result;
                 }
@@ -447,6 +476,37 @@ final class TvTmdbArtworkClient {
         }
     }
 
+    private static List<String> sanitizeAltTitles(String primaryTitle, List<String> raw) {
+        List<String> out = new ArrayList<>();
+        if (raw == null || raw.isEmpty()) return out;
+        String normPrimary = ImmersivePoster.normalizeForStrictCompare(primaryTitle);
+        Set<String> seen = new LinkedHashSet<>();
+        if (!normPrimary.isEmpty()) seen.add(normPrimary);
+        for (String item : raw) {
+            if (item == null) continue;
+            String clean = item.trim();
+            if (clean.length() < 2 || clean.length() > 96) continue;
+            String norm = ImmersivePoster.normalizeForStrictCompare(clean);
+            if (norm.length() < 2 || !seen.add(norm)) continue;
+            out.add(clean);
+            if (out.size() >= 3) break;
+        }
+        return out;
+    }
+
+    static String extractColonPrefix(String title) {
+        if (title == null) return "";
+        String t = title.trim();
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c == '：' || c == ':') {
+                String prefix = t.substring(0, i).trim();
+                return prefix.length() >= 2 ? prefix : "";
+            }
+        }
+        return "";
+    }
+
     private static FetchOutcome executeInFlight(
             String cacheKey,
             String apiBase,
@@ -454,7 +514,8 @@ final class TvTmdbArtworkClient {
             String apiKey,
             String title,
             String year,
-            boolean likelyTvSeries)
+            boolean likelyTvSeries,
+            List<String> altTitles)
             throws Exception {
         return IN_FLIGHT.get(
                 cacheKey,
@@ -474,7 +535,13 @@ final class TvTmdbArtworkClient {
                     }
                     FetchOutcome fetched =
                             fetchArtworkUncached(
-                                    apiBase, imageBase, apiKey, title, year, likelyTvSeries);
+                                    apiBase,
+                                    imageBase,
+                                    apiKey,
+                                    title,
+                                    year,
+                                    likelyTvSeries,
+                                    altTitles);
                     if (fetched != null
                             && fetched.result != null
                             && fetched.result.hasAnyArtwork()) {
@@ -528,7 +595,8 @@ final class TvTmdbArtworkClient {
             String apiKey,
             String title,
             String year,
-            boolean likelyTvSeries) {
+            boolean likelyTvSeries,
+            List<String> altTitles) {
         final RequestScope callerScope = RequestScope.current();
         boolean bearer = isBearerToken(apiKey);
         try {
@@ -553,7 +621,8 @@ final class TvTmdbArtworkClient {
             }
             String[] best = parseTmdbSearchBest(searchRes.body, title, year, likelyTvSeries);
             if (best == null) {
-                // Retry with simplified sequel/base title (e.g. "庆余年 第二季" -> "庆余年")
+                // Retry with simplified sequel/base title, colon-prefix ("杰克与露：黑帮恋曲" -> "杰克与露"),
+                // and verified alternative/original titles (Douban sub_title / English filename).
                 Set<String> altQueries = new LinkedHashSet<>();
                 String sequelPrefix = ImmersivePoster.extractSequelPrefixBeforeSubtitle(title);
                 if (sequelPrefix != null && !sequelPrefix.isEmpty() && !sequelPrefix.equals(title)) {
@@ -563,7 +632,23 @@ final class TvTmdbArtworkClient {
                 if (!strippedBase.isEmpty() && !strippedBase.equals(title)) {
                     altQueries.add(strippedBase);
                 }
+                String colonPrefix = extractColonPrefix(title);
+                if (!colonPrefix.isEmpty() && !colonPrefix.equals(title)) {
+                    altQueries.add(colonPrefix);
+                }
+                if (altTitles != null) {
+                    for (String altTitle : altTitles) {
+                        if (altTitle != null && !altTitle.trim().isEmpty()) {
+                            altQueries.add(altTitle.trim());
+                            String altColon = extractColonPrefix(altTitle);
+                            if (!altColon.isEmpty()) altQueries.add(altColon);
+                        }
+                    }
+                }
+                int triedAlts = 0;
                 for (String alt : altQueries) {
+                    if (triedAlts >= 4) break;
+                    triedAlts++;
                     if (isCallerCancelled(callerScope)) {
                         return new FetchOutcome(null, false, true);
                     }
@@ -576,7 +661,7 @@ final class TvTmdbArtworkClient {
                                             ? ""
                                             : "&api_key=" + URLEncoder.encode(apiKey, "UTF-8"));
                     ApiJsonResponse altRes =
-                            httpGetApiJsonDetailed(altUrl, bearer ? apiKey : "", 1800, 2000);
+                            httpGetApiJsonDetailed(altUrl, bearer ? apiKey : "", 1800, 2200);
                     if (altRes.transientFailure) {
                         return new FetchOutcome(
                                 null,
@@ -588,7 +673,10 @@ final class TvTmdbArtworkClient {
                             return new FetchOutcome(
                                     null, false, isCallerCancelled(callerScope));
                         }
-                        best = parseTmdbSearchBest(altRes.body, title, year, likelyTvSeries);
+                        best = parseTmdbSearchBest(altRes.body, alt, year, likelyTvSeries);
+                        if (best == null) {
+                            best = parseTmdbSearchBest(altRes.body, title, year, likelyTvSeries);
+                        }
                         if (best != null) break;
                     }
                 }
@@ -805,6 +893,27 @@ final class TvTmdbArtworkClient {
                             && normBase.equals(normName)) {
                         matchedViaBaseTitle = true;
                     }
+                } else if (i == 0
+                        && results.length() <= 3
+                        && containsCjk(targetTitle)
+                        && !containsCjk(name)
+                        && !containsCjk(origName)
+                        && !item.optString("backdrop_path", "").trim().isEmpty()) {
+                    // TMDB's search index matched our Chinese query via its internal
+                    // alternative_titles/translations table even though zh-CN `name` isn't filled.
+                    String candDate =
+                            "tv".equals(mediaType)
+                                    ? item.optString("first_air_date", "")
+                                    : item.optString("release_date", "");
+                    int candYear =
+                            candDate.length() >= 4 ? parseYearInt(candDate.substring(0, 4)) : 0;
+                    boolean yearVerified =
+                            (wantYear > 0 && candYear > 0 && Math.abs(wantYear - candYear) <= 1)
+                                    || (wantYear == 0 && results.length() == 1);
+                    if (!yearVerified) {
+                        continue;
+                    }
+                    score += 60;
                 } else {
                     continue;
                 }

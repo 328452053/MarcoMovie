@@ -1810,12 +1810,13 @@ final class CatalogScreen {
         LinearLayout hostBody = a.vertical();
         hostBody.setClipChildren(false);
         hostBody.setClipToPadding(false);
-        hostBody.setPadding(a.dp(46), a.dp(24), a.dp(46), a.dp(18));
+        hostBody.setPadding(a.dp(34), a.dp(24), a.dp(34), a.dp(18));
         hostRoot.addView(hostBody, new FrameLayout.LayoutParams(-1, -1));
 
         FrameLayout headerBox = new FrameLayout(a);
         headerBox.setClipChildren(false);
         headerBox.setClipToPadding(false);
+        headerBox.setPadding(a.dp(12), 0, a.dp(12), 0);
         TvHistoryHeaderView headerView = new TvHistoryHeaderView(a, theme);
         headerBox.addView(headerView, new FrameLayout.LayoutParams(-1, -1));
 
@@ -1849,14 +1850,21 @@ final class CatalogScreen {
         // Defer the two secondary top-right header pill buttons past Frame 1 on first display so
         // Frame 1 draws ONLY TvHistoryHeaderView + card_01 with minimal DisplayList & GPU work.
         LinearLayout.LayoutParams hbLp = new LinearLayout.LayoutParams(-1, theme.headerTotalH);
-        hbLp.bottomMargin = a.dp(8);
+        hbLp.bottomMargin = a.dp(2);
         hostBody.addView(headerBox, hbLp);
+
+        // Dedicated clipping viewport ensures scrolled history rows clip cleanly beneath the
+        // sticky header title & action buttons while preserving 12dp inner focus-halo breathing room.
+        FrameLayout gridViewport = new FrameLayout(a);
+        gridViewport.setTag("history-tv-grid-viewport");
+        gridViewport.setClipChildren(true);
+        gridViewport.setClipToPadding(true);
 
         RecyclerView grid = new RecyclerView(a);
         grid.setTag("history-tv-grid");
         grid.setClipChildren(false);
         grid.setClipToPadding(false);
-        grid.setPadding(0, a.dp(4), 0, a.dp(24));
+        grid.setPadding(a.dp(12), a.dp(12), a.dp(12), a.dp(24));
         grid.setHasFixedSize(true);
         grid.setItemAnimator(null);
         grid.setFocusable(true);
@@ -1885,7 +1893,8 @@ final class CatalogScreen {
                 obtainTvHistoryPool(a, columns, theme.cardW, theme.cardH, profile);
         grid.setRecycledViewPool(pool);
         grid.setAdapter(adapter);
-        hostBody.addView(grid, new LinearLayout.LayoutParams(-1, gridH));
+        gridViewport.addView(grid, new FrameLayout.LayoutParams(-1, -1));
+        hostBody.addView(gridViewport, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         TvHistoryPageHost host =
                 new TvHistoryPageHost(

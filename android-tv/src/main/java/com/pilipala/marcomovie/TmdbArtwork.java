@@ -31,6 +31,18 @@ final class TmdbArtwork {
         return c.getSharedPreferences("tv_artwork_credentials", Context.MODE_PRIVATE);
     }
     static boolean configured(Context c) { return storage(c).contains(KEY); }
+
+    static String readStoredCredential(Context c) {
+        if (c == null) return "";
+        try {
+            String encrypted = storage(c).getString(KEY, "");
+            if (encrypted == null || encrypted.isEmpty()) return "";
+            String token = SecureStorage.decrypt(encrypted);
+            return token == null ? "" : token.trim();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
     static void configure(Context c, String input) throws Exception {
         String value = input.trim();
         SharedPreferences.Editor e = storage(c).edit();

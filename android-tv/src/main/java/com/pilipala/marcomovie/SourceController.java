@@ -1450,19 +1450,46 @@ final class SourceController {
         return true;
     }
 
-    static void pickDocument(MainActivity a, int requestCode, String missingPickerNotice) {
+    static boolean isStubDocumentPicker(String packageName, String className) {
+        if (packageName == null || packageName.trim().isEmpty()) return true;
+        String pkg = packageName.trim().toLowerCase(java.util.Locale.ROOT);
+        String cls = className == null ? "" : className.trim().toLowerCase(java.util.Locale.ROOT);
+        if (pkg.contains("frameworkpackagestubs")) return true;
+        if (cls.contains("documentsstub") || cls.contains("stubactivity")) return true;
+        return pkg.contains("stub") && cls.contains("stub");
+    }
+
+    private static boolean tryLaunchSystemDocumentPicker(
+            MainActivity a, String action, int requestCode) {
         try {
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            Intent intent = new Intent(action);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             intent.setType("*/*");
+            android.content.pm.ResolveInfo ri = a.getPackageManager().resolveActivity(intent, 0);
+            if (ri == null
+                    || ri.activityInfo == null
+                    || isStubDocumentPicker(ri.activityInfo.packageName, ri.activityInfo.name)) {
+                return false;
+            }
             a.startActivityForResult(intent, requestCode);
-        } catch (Exception error) {
-            if (requestCode == 41 && a.isTvDevice()) {
-                Intent content = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
-                try { a.startActivityForResult(content, requestCode); }
-                catch (android.content.ActivityNotFoundException unavailable) { LocalConfigBrowser.open(a); }
-            } else a.notice(missingPickerNotice);
+            return true;
+        } catch (Exception ignored) {
+            return false;
         }
+    }
+
+    static void pickDocument(MainActivity a, int requestCode, String missingPickerNotice) {
+        if (tryLaunchSystemDocumentPicker(a, Intent.ACTION_OPEN_DOCUMENT, requestCode)) {
+            return;
+        }
+        if (requestCode == 41 || requestCode == 47) {
+            if (tryLaunchSystemDocumentPicker(a, Intent.ACTION_GET_CONTENT, requestCode)) {
+                return;
+            }
+            LocalConfigBrowser.open(a, requestCode == 47);
+            return;
+        }
+        a.notice(missingPickerNotice);
     }
 
     static void addressImportDialog(MainActivity a) {

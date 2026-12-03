@@ -1327,6 +1327,12 @@ final class SettingsScreen {
         a.worker.execute(() -> {
             try {
                 TmdbArtwork.configure(a, value);
+                TvTmdbArtworkClient.saveConfig(
+                        a,
+                        value == null ? "" : value.trim(),
+                        TvTmdbArtworkClient.getApiProxy(a),
+                        TvTmdbArtworkClient.getImageProxy(a));
+                TvTmdbArtworkClient.clearCache();
                 ImmersivePoster.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE);
                 a.ui.post(() -> a.toast(value.isEmpty() ? "已移除 TMDB 凭据" : "已保存 TMDB 凭据"));
             } catch (Exception invalid) {

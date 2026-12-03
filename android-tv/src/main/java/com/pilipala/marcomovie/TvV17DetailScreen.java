@@ -309,10 +309,19 @@ final class TvV17DetailScreen {
         float safeDensity = Math.max(1f, density);
         float heightDp = Math.max(360f, windowHeightPx / safeDensity);
         int minTopClearancePx = Math.max(0, topInsetPx) + Math.round(12f * safeDensity);
-        float ratio = heightDp >= 500f ? 0.305f : 0.255f;
+        float ratio = heightDp >= 500f ? 0.355f : 0.295f;
         int targetTitleTopPx = Math.round(Math.max(0, windowHeightPx) * ratio);
-        int maxCapPx = Math.round((heightDp >= 500f ? 212f : 160f) * safeDensity);
+        int maxCapPx = Math.round((heightDp >= 500f ? 252f : 192f) * safeDensity);
         return Math.max(minTopClearancePx, Math.min(maxCapPx, targetTitleTopPx));
+    }
+
+    static int computeBottomAnchoredInnerBreathingPx(
+            int scrollViewportH, int heroHeightPx, int minInnerGapPx, int bottomMarginPx) {
+        int safeMin = Math.max(0, minInnerGapPx);
+        if (scrollViewportH <= 0 || heroHeightPx <= 0) return safeMin;
+        int maxInner = Math.max(safeMin, Math.round(scrollViewportH * 0.56f));
+        int target = scrollViewportH - heroHeightPx - Math.max(0, bottomMarginPx);
+        return Math.max(safeMin, Math.min(maxInner, target));
     }
 
     static int computeWorkbenchFoldGapPx(
@@ -438,6 +447,8 @@ final class TvV17DetailScreen {
     private int lastFocusedTier1Id = View.NO_ID;
     private int lastFocusedTier2Id = View.NO_ID;
     private boolean suppressBackScrollOnFocus = false;
+    private boolean artworkEnabled = true;
+    private Runnable syncFoldLayoutAction;
 
     TvV17DetailScreen(
             MainActivity a,
@@ -486,6 +497,7 @@ final class TvV17DetailScreen {
         this.video = video;
 
         boolean showArtwork = a.prefs.getBoolean(Prefs.TV_DETAIL_ARTWORK, true);
+        this.artworkEnabled = showArtwork;
         int initialAmbient = MobileDetailScreen.defaultAmbientForTitle(video.title);
         view = new FrameLayout(a);
         view.setTag("tv-v17-detail");
@@ -909,21 +921,21 @@ final class TvV17DetailScreen {
         episodeFileView.setVisibility(
                 episodeFileView.getText().length() > 0 ? View.VISIBLE : View.GONE);
         LinearLayout.LayoutParams fileLp = new LinearLayout.LayoutParams(-1, -2);
-        fileLp.topMargin = a.dp(10);
+        fileLp.topMargin = a.dp(8);
         heroColumn.addView(episodeFileView, fileLp);
 
         historyView = a.text(historyCaption == null ? "" : historyCaption, 12, 0x9cd4dae8);
         historyView.setTag("detail-history");
         historyView.setVisibility(historyView.getText().length() > 0 ? View.VISIBLE : View.GONE);
         LinearLayout.LayoutParams historyLp = new LinearLayout.LayoutParams(-1, -2);
-        historyLp.topMargin = a.dp(4);
+        historyLp.topMargin = a.dp(3);
         heroColumn.addView(historyView, historyLp);
 
         statusView = a.text("", 12.5f, MainActivity.MUTED);
         statusView.setTag("detail-loading");
         statusView.setVisibility(View.GONE);
         LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(-1, -2);
-        statusLp.topMargin = a.dp(6);
+        statusLp.topMargin = a.dp(4);
         heroColumn.addView(statusView, statusLp);
 
         // 6. 3-Tier Inline Workbench (Warehouse/Sources -> Play Lines -> Segmented Episode Grid)
@@ -934,24 +946,48 @@ final class TvV17DetailScreen {
         workbenchHost.setClipChildren(false);
         workbenchHost.setClipToPadding(false);
         final LinearLayout.LayoutParams wbLp = new LinearLayout.LayoutParams(-1, -2);
-        wbLp.topMargin = a.dp(48);
+        wbLp.topMargin = a.dp(28);
         content.addView(workbenchHost, wbLp);
 
         final Runnable syncWorkbenchFoldGap =
                 () -> {
                     int foldH = scroll.getHeight();
-                    int heroBottom = heroColumn.getBottom();
-                    if (foldH <= 0 || heroBottom <= 0) return;
+                    int heroH = heroColumn.getHeight();
+                    if (foldH <= 0 || heroH <= 0) return;
+                    int effectiveHeroBottom = heroColumn.getBottom();
+                    if (artworkEnabled) {
+                        int minInnerGap = Math.max(a.dp(12), Math.round(12f * density));
+                        int desiredInner =
+                                computeBottomAnchoredInnerBreathingPx(
+                                        foldH, heroH, minInnerGap, a.dp(14));
+                        ViewGroup.LayoutParams brLp = breathingRoom.getLayoutParams();
+                        if (brLp != null && Math.abs(brLp.height - desiredInner) >= a.dp(3)) {
+                            brLp.height = desiredInner;
+                            breathingRoom.setLayoutParams(brLp);
+                            effectiveHeroBottom = desiredInner + heroH;
+                        } else if (brLp != null) {
+                            effectiveHeroBottom = brLp.height + heroH;
+                        }
+                    }
                     int desiredTop =
                             computeWorkbenchFoldGapPx(
-                                    foldH, heroBottom, a.dp(40), a.dp(120));
+                                    foldH, effectiveHeroBottom, a.dp(24), a.dp(120));
                     LinearLayout.LayoutParams cur =
                             (LinearLayout.LayoutParams) workbenchHost.getLayoutParams();
                     if (cur != null && Math.abs(cur.topMargin - desiredTop) >= a.dp(3)) {
                         cur.topMargin = desiredTop;
                         workbenchHost.setLayoutParams(cur);
                     }
+                    boolean heroFocusedOrIdle =
+                            heroColumn.hasFocus() || back.hasFocus() || view.findFocus() == null;
+                    if (heroFocusedOrIdle
+                            && effectiveHeroBottom <= foldH
+                            && (scroll.getScrollY() > 0 || scroll.goal > 0)) {
+                        scroll.moveTo(0);
+                        updateScrollCueForScrollY(0);
+                    }
                 };
+        this.syncFoldLayoutAction = syncWorkbenchFoldGap;
         heroColumn.addOnLayoutChangeListener(
                 (v, l, t, r, b, ol, ot, orr, ob) -> {
                     if ((b - t) != (ob - ot) || b != ob) {
@@ -998,7 +1034,7 @@ final class TvV17DetailScreen {
         FrameLayout.LayoutParams cueLp =
                 new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
         cueLp.rightMargin = a.dp(sidePadDp);
-        cueLp.bottomMargin = a.dp(50);
+        cueLp.bottomMargin = a.dp(14);
         view.addView(scrollCueView, cueLp);
         updateScrollCueForScrollY(0);
 
@@ -1218,6 +1254,7 @@ final class TvV17DetailScreen {
                         ? verifiedBackdrop.trim()
                         : video.poster;
         cover.setKnownBackdropUrl(video.backdrop);
+        cover.setArtworkAltTitles(ImmersivePoster.collectArtworkAltTitles(video, officialDetails));
         cover.onLogoResolved =
                 logoUrl -> {
                     if (logoUrl != null && !logoUrl.trim().isEmpty() && headerLogoUrl.isEmpty()) {
@@ -1250,10 +1287,14 @@ final class TvV17DetailScreen {
                     }
                     if (!details.posterUrl.isEmpty()
                             && cover.getVisibility() == View.VISIBLE
-                && cover.backdrop.wideBitmap == null
+                            && cover.backdrop.wideBitmap == null
                             && (cover.backdrop.rawBitmap == null
                                     || cover.backdrop.rawBitmap.isRecycled())) {
                         a.poster(details.posterUrl, cover.image, true);
+                    }
+                    if (cover.getVisibility() == View.VISIBLE) {
+                        cover.retryArtworkWithEnrichedMeta(
+                                this.video, officialDetails, headerLogoUrl.isEmpty());
                     }
                 });
     }
@@ -1271,13 +1312,18 @@ final class TvV17DetailScreen {
             }
         }
         int nextBreathing =
-                computeInnerBreathingHeightPx(
-                        host.windowHeight(), this.topBarSafeInsetPx, density);
+                artworkEnabled
+                        ? computeInnerBreathingHeightPx(
+                                host.windowHeight(), this.topBarSafeInsetPx, density)
+                        : host.dp(12);
         ViewGroup.LayoutParams lp = breathingRoom.getLayoutParams();
         if (lp != null && lp.height != nextBreathing) {
             lp.height = nextBreathing;
             breathingRoom.setLayoutParams(lp);
             breathingRoom.requestLayout();
+        }
+        if (syncFoldLayoutAction != null) {
+            scroll.post(syncFoldLayoutAction);
         }
         ViewGroup.LayoutParams scrimLp = topScrim.getLayoutParams();
         int targetScrimH = this.topBarSafeInsetPx + host.dp(18);
@@ -2273,19 +2319,17 @@ final class TvV17DetailScreen {
             populateCast(
                     ImmersivePoster.parseCastNamesFallback(this.video.director, this.video.actor));
         }
-        if (this.video != null
-                && cover.getVisibility() == View.VISIBLE
-                && cover.backdrop.wideBitmap == null
-                && this.video.poster != null
-                && !this.video.poster.trim().isEmpty()) {
-            cover.load(
-                    this.video.poster,
-                    this.video.title,
-                    this.video.year,
-                    this.video.actor,
-                    this.video.director,
-                    true,
-                    ImmersivePoster.likelySeries(this.video));
+        if (this.video != null && cover.getVisibility() == View.VISIBLE) {
+            if (this.video.poster != null
+                    && !this.video.poster.trim().isEmpty()
+                    && (cover.backdrop.rawBitmap == null || cover.backdrop.rawBitmap.isRecycled())) {
+                host.poster(this.video.poster.trim(), cover.image, true);
+            }
+            if (this.video.backdrop != null && !this.video.backdrop.trim().isEmpty()) {
+                cover.setKnownBackdropUrl(this.video.backdrop);
+            }
+            cover.retryArtworkWithEnrichedMeta(
+                    this.video, officialDetails, headerLogoUrl.isEmpty());
         }
         rebuildInlineLineAndEpisodeTiers(null);
         refreshTier1Rail();

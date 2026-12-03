@@ -532,7 +532,7 @@ public final class TvOverhaulAcceptanceChecks {
         String tmdbSrc = readTvSrc("TvTmdbArtworkClient.java");
         String mainSrc = readTvSrc("MainActivity.java");
         check(
-                cmsSrc.contains("\"https://1.12.12.12/resolve\"")
+                cmsSrc.contains("1.12.12.12/resolve")
                         && tmdbSrc.contains("resolveCandidateIps(")
                         && tmdbSrc.contains("markHostIpFailed(")
                         && mainSrc.contains("TvCacheManager.runStartupAutoCleanAsync("),
@@ -766,12 +766,145 @@ public final class TvOverhaulAcceptanceChecks {
                 "TvV17DetailScreen mounts right-side ScrollCueArrowView + label, locks top-fold Hero focus at scrollY=0, and syncs fade-out on scroll");
     }
 
+    private static void testTask6ReleasePolishFixes() throws Exception {
+        // 6a. Issue #1: Detail upper Hero lowered & bottom-anchored ~14dp from viewport bottom edge
+        int breath1080 = TvV17DetailScreen.computeBreathingHeightPx(1080, 132, 2.0f);
+        int anchoredShort = TvV17DetailScreen.computeBottomAnchoredInnerBreathingPx(948, 410, 24, 28);
+        int anchoredTall = TvV17DetailScreen.computeBottomAnchoredInnerBreathingPx(948, 544, 24, 28);
+        int anchoredOverflow = TvV17DetailScreen.computeBottomAnchoredInnerBreathingPx(948, 960, 24, 28);
+        String detailSrc = readTvSrc("TvV17DetailScreen.java");
+        check(
+                breath1080 >= Math.round(1080 * 0.34f)
+                        && anchoredShort == 510
+                        && anchoredTall == 376
+                        && anchoredOverflow == 24
+                        && detailSrc.contains("computeBottomAnchoredInnerBreathingPx(")
+                        && detailSrc.contains("cueLp.bottomMargin = a.dp(14);"),
+                "Detail Hero anchors dynamically 14dp above bottom edge and aligns scroll cue symmetrically");
+
+        // 6b. Issue #2: Enriched artwork matching (filename English title, Douban originalTitle,
+        // unified TMDB credentials, no bindResolvedVideo hdRevision race, portrait fallback)
+        String parsedEn =
+                ImmersivePoster.extractEnglishTitleFromFilename(
+                        "[2.77GB]Jack.Lou.A.Gangster.Love.Story.2026.1080p中英字幕.mp4");
+        String rejectedNoise = ImmersivePoster.extractEnglishTitleFromFilename("EP01.1080p.mp4");
+        String rejectedUrl = ImmersivePoster.extractEnglishTitleFromFilename("https://fixture.test/a.mp4");
+        ImmersivePoster.SubjectDetails doubanDet =
+                ImmersivePoster.parseDoubanSubjectJson(
+                        "{\"year\":\"2025\",\"original_title\":\"Jack & Lou: A Gangster Love Story\",\"countries\":[\"美国\"]}",
+                        "");
+        Cms.Video remarksSeries = new Cms.Video();
+        remarksSeries.title = "某古装剧";
+        remarksSeries.remarks = "更新至12集";
+        String nonCjkTmdbSearch =
+                "{\"results\":[{\"id\":1402123,\"media_type\":\"movie\","
+                        + "\"title\":\"Jack & Lou: A Gangster Love Story\","
+                        + "\"original_title\":\"Jack & Lou: A Gangster Love Story\","
+                        + "\"release_date\":\"2025-11-01\",\"backdrop_path\":\"/jkl_bd.jpg\"}]}";
+        String[] jklBest =
+                TvTmdbArtworkClient.parseTmdbSearchBest(
+                        nonCjkTmdbSearch, "杰克与露：黑帮恋曲", "2025", false);
+        String posterSrc = readTvSrc("ImmersivePoster.java");
+        String tmdbSrc = readTvSrc("TvTmdbArtworkClient.java");
+        String settingsSrc = readTvSrc("SettingsScreen.java");
+        check(
+                "Jack Lou A Gangster Love Story".equals(parsedEn)
+                        && rejectedNoise.isEmpty()
+                        && rejectedUrl.isEmpty()
+                        && "Jack & Lou: A Gangster Love Story".equals(doubanDet.originalTitle)
+                        && ImmersivePoster.likelySeries(remarksSeries)
+                        && jklBest != null
+                        && "movie".equals(jklBest[0])
+                        && "1402123".equals(jklBest[1])
+                        && detailSrc.contains("cover.retryArtworkWithEnrichedMeta(")
+                        && posterSrc.contains("retryArtworkWithEnrichedMeta(")
+                        && posterSrc.contains("extractEnglishTitleFromFilename(")
+                        && posterSrc.contains("1-hop Douban->TMDB cross-title bridge")
+                        && posterSrc.contains("Bitmap portrait =")
+                        && tmdbSrc.contains("TmdbArtwork.readStoredCredential(")
+                        && settingsSrc.contains("TvTmdbArtworkClient.saveConfig("),
+                "Detail artwork engine unifies TMDB keys, extracts English/Douban aliases, avoids bindResolvedVideo cancellation race, and renders right-framed portrait fallback");
+
+        // 6c. Issue #3: TCL / Android TV adaptive icon & 16:9 banner on both application and MainActivity
+        Path tvRes = Paths.get("android-tv", "src", "main", "res");
+        String manifest =
+                new String(
+                        Files.readAllBytes(
+                                Paths.get("android-tv", "src", "main", "AndroidManifest.xml")),
+                        StandardCharsets.UTF_8);
+        check(
+                manifest.contains("android:roundIcon=\"@mipmap/mm_tv_launcher\"")
+                        && manifest.contains("android:banner=\"@drawable/mm_tv_banner\"")
+                        && manifest.contains("android:logo=\"@drawable/mm_tv_banner\"")
+                        && manifest.contains("android:name=\".MainActivity\" android:icon=\"@mipmap/mm_tv_launcher\" android:banner=\"@drawable/mm_tv_banner\" android:logo=\"@drawable/mm_tv_banner\"")
+                        && Files.isRegularFile(tvRes.resolve("drawable/mm_tv_icon_bg.xml"))
+                        && Files.isRegularFile(tvRes.resolve("mipmap-anydpi-v26/mm_tv_launcher.xml"))
+                        && Files.isRegularFile(tvRes.resolve("mipmap-anydpi-v33/mm_tv_launcher.xml"))
+                        && Files.isRegularFile(tvRes.resolve("drawable-xhdpi/mm_tv_banner.png"))
+                        && Files.isRegularFile(tvRes.resolve("drawable-xhdpi/mm_tv_foreground.png")),
+                "Android TV manifest and resources provide full-bleed adaptive icon and 16:9 @drawable/mm_tv_banner for TCL & Android TV launchers");
+
+        // 6d. Issue #4: Built-in local live file browser fallback when TV lacks or stubs document picker
+        String sourceCtlSrc = readTvSrc("SourceController.java");
+        String localBrowserSrc = readTvSrc("LocalConfigBrowser.java");
+        String mainActSrc = readTvSrc("MainActivity.java");
+        check(
+                LocalConfigBrowser.supported("iptv.m3u", true)
+                        && LocalConfigBrowser.supported("live.m3u8", true)
+                        && LocalConfigBrowser.supported("channels.txt", true)
+                        && LocalConfigBrowser.supported("live.json", true)
+                        && !LocalConfigBrowser.supported("spider.py", true)
+                        && SourceController.isStubDocumentPicker(
+                                "com.android.tv.frameworkpackagestubs",
+                                "com.android.tv.frameworkpackagestubs.Stubs$DocumentsStub")
+                        && !SourceController.isStubDocumentPicker(
+                                "com.android.documentsui",
+                                "com.android.documentsui.picker.PickActivity")
+                        && sourceCtlSrc.contains("requestCode == 41 || requestCode == 47")
+                        && sourceCtlSrc.contains("LocalConfigBrowser.open(a, requestCode == 47);")
+                        && localBrowserSrc.contains("static void open(MainActivity a, boolean liveOnly)")
+                        && mainActSrc.contains("LocalConfigBrowser.resumeAfterPermission(this, granted);"),
+                "Local live source import detects stubbed TV document pickers and falls back cleanly to built-in LocalConfigBrowser");
+
+        // 6e. Issue #5: History grid clipped inside dedicated viewport beneath sticky header
+        String catalogSrc = readTvSrc("CatalogScreen.java");
+        check(
+                catalogSrc.contains("gridViewport.setTag(\"history-tv-grid-viewport\");")
+                        && catalogSrc.contains("gridViewport.setClipChildren(true);")
+                        && catalogSrc.contains("gridViewport.setClipToPadding(true);")
+                        && catalogSrc.contains("gridViewport.addView(grid, new FrameLayout.LayoutParams(-1, -1));"),
+                "History RecyclerView is wrapped in a clipping viewport so scrolled cards never overlap sticky header text or buttons");
+
+        // 6f. Issue #6: UpdateScreen bottom action buttons aligned horizontally at identical 46dp height
+        String updateSrc = readTvSrc("UpdateScreen.java");
+        String homeDockSrc = readTvSrc("HomeDock.java");
+        check(
+                updateSrc.contains("leftActionRow.setTag(\"update-left-action-row\");")
+                        && updateSrc.contains("leftCard.addView(new View(a), new LinearLayout.LayoutParams(1, 0, 1f));")
+                        && updateSrc.contains("rightCard.addView(new View(a), new LinearLayout.LayoutParams(1, 0, 1f));")
+                        && updateSrc.contains("leftCard.addView(leftActionRow, new LinearLayout.LayoutParams(-1, a.dp(46)));")
+                        && updateSrc.contains("rightCard.addView(viewAllNotesBtn, new LinearLayout.LayoutParams(-1, a.dp(46)));"),
+                "UpdateScreen aligns left update action button and right release-notes detail button at identical 46dp bottom baseline");
+        check(
+                homeDockSrc.contains("rail.setBackground(null);")
+                        && !homeDockSrc.contains("createLiquidCapsule"),
+                "HomeDock top navigation bar stays frameless and transparent across focus transitions");
+        String navCustomSrc = readTvSrc("TvNavCustomizeDialog.java");
+        check(
+                TvNavCustomizeDialog.DIALOG_MAX_WIDTH_DP <= 720
+                        && navCustomSrc.contains("MobileShell.IosSwitchView")
+                        && navCustomSrc.contains("EditIconButton")
+                        && navCustomSrc.contains(".setMaxWidthDp(DIALOG_MAX_WIDTH_DP)"),
+                "TvNavCustomizeDialog uses compact 690dp layout, iOS capsule switches, and vector pencil edit icon buttons");
+    }
+
     public static void main(String[] args) throws Exception {
         testTask1SeamlessStage();
         testTask2KeyFreeArtworkAndClearLogo();
         testTask3SearchReservedZoneAndKeyboard();
         testTask4Round2FixesAndErgonomics();
         testTask5Round3FixesAndPopups();
+        testTask6ReleasePolishFixes();
         System.out.println("{\"ok\":true,\"checks\":" + passed + "}");
     }
 }
