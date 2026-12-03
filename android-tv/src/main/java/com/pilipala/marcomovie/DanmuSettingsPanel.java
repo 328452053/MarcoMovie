@@ -3,7 +3,9 @@ package com.pilipala.marcomovie;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.SharedPreferences;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
@@ -433,14 +435,126 @@ public final class DanmuSettingsPanel {
 
     public static AlertDialog showDialog(
             Context context, boolean isTv, OnConfigChangedListener listener) {
+        if (context instanceof MainActivity) {
+            final MainActivity ma = (MainActivity) context;
+            final AppDialog appDlg = showAppDialog(ma, isTv, listener);
+            final DialogInterface.OnDismissListener[] userDismissRef = {null};
+            final AlertDialog proxy =
+                    new AlertDialog(ma) {
+                        @Override
+                        public boolean isShowing() {
+                            return appDlg.isShowing();
+                        }
+
+                        @Override
+                        public void dismiss() {
+                            appDlg.dismiss();
+                        }
+
+                        @Override
+                        public void cancel() {
+                            appDlg.cancel();
+                        }
+
+                        @Override
+                        public Window getWindow() {
+                            return appDlg.getWindow();
+                        }
+
+                        @Override
+                        public void setOnDismissListener(
+                                DialogInterface.OnDismissListener l) {
+                            userDismissRef[0] = l;
+                        }
+
+                        @Override
+                        public void setOnCancelListener(
+                                DialogInterface.OnCancelListener l) {
+                            appDlg.setOnCancelListener(l);
+                        }
+                    };
+            appDlg.setOnDismissListener(
+                    d -> {
+                        TvQrInputHelper.dismissActive();
+                        if (userDismissRef[0] != null) {
+                            userDismissRef[0].onDismiss(proxy);
+                        }
+                    });
+            return proxy;
+        }
+        return showLegacyAlertDialog(context, isTv, listener);
+    }
+
+    static AppDialog showAppDialog(
+            final MainActivity ma, boolean isTv, OnConfigChangedListener listener) {
+        DisplayMetrics dm = ma.getResources().getDisplayMetrics();
+        Rect visibleRect = new Rect();
+        if (ma.getWindow() != null && ma.getWindow().getDecorView() != null) {
+            ma.getWindow().getDecorView().getWindowVisibleDisplayFrame(visibleRect);
+        }
+        int visibleW =
+                visibleRect.width() > 0
+                        ? Math.min(ma.windowWidth(), visibleRect.width())
+                        : (ma.windowWidth() > 0 ? ma.windowWidth() : dm.widthPixels);
+        int visibleH =
+                visibleRect.height() > 0
+                        ? Math.min(ma.windowHeight(), visibleRect.height())
+                        : (ma.windowHeight() > 0 ? ma.windowHeight() : dm.heightPixels);
+        int marginH = isTv ? ma.dp(Math.min(72, Math.max(24, visibleW / 14))) : ma.dp(24);
+        int outerMarginY = ma.dp(isTv ? 48 : 64);
+        AppDialog.DialogWindowBounds bounds =
+                AppDialog.computeDialogWindowBounds(
+                        visibleW,
+                        visibleH,
+                        ma.dp(isTv ? 840 : 440),
+                        marginH,
+                        outerMarginY,
+                        ma.dp(isTv ? 22 : 20));
+        final float d = dm.density;
+        final int maxBodyH =
+                Math.max(
+                        dp(d, 96),
+                        AppDialog.computeMaxContentHeight(
+                                visibleH,
+                                dp(d, isTv ? 116 : 158),
+                                bounds.outerMarginY,
+                                dp(d, 96)));
+        final AppDialog[] dialogRef = new AppDialog[1];
+        final View[] initialFocusRef = new View[1];
+        final View panel =
+                buildPanelView(
+                        ma,
+                        isTv,
+                        listener,
+                        () -> {
+                            if (dialogRef[0] != null) dialogRef[0].dismiss();
+                        },
+                        initialFocusRef,
+                        maxBodyH);
+        UiCompat.setBackground(panel, null);
+        panel.setPadding(0, 0, 0, 0);
+
+        AppDialog appDialog =
+                new AppDialog.Builder(ma)
+                        .setWide(isTv)
+                        .setDisableContentScroll(true)
+                        .setView(panel)
+                        .create();
+        dialogRef[0] = appDialog;
+        appDialog.setOnDismissListener(d2 -> TvQrInputHelper.dismissActive());
+        appDialog.show();
+        if (isTv && initialFocusRef[0] != null) {
+            final View target = initialFocusRef[0];
+            target.post(target::requestFocus);
+        }
+        return appDialog;
+    }
+
+    private static AlertDialog showLegacyAlertDialog(
+            Context context, boolean isTv, OnConfigChangedListener listener) {
         DisplayMetrics dm = context.getResources().getDisplayMetrics();
         int winW = dm.widthPixels;
         int winH = dm.heightPixels;
-        if (context instanceof MainActivity) {
-            MainActivity ma = (MainActivity) context;
-            if (ma.windowWidth() > 0) winW = ma.windowWidth();
-            if (ma.windowHeight() > 0) winH = ma.windowHeight();
-        }
         final float d = dm.density;
         int availW = Math.max(dp(d, 220), winW - Math.round((isTv ? 64f : 24f) * d));
         final int targetW = Math.min(Math.round((isTv ? 700f : 432f) * d), availW);
@@ -658,27 +772,62 @@ public final class DanmuSettingsPanel {
         shell.addView(headerDivider, hdLp);
 
         // ----- Scrollable Body Container -----
-        final ScrollView scroll =
-                new ScrollView(context) {
-                    @Override
-                    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-                        int capped =
-                                maxScrollHeightPx > 0
-                                        ? View.MeasureSpec.makeMeasureSpec(
-                                                maxScrollHeightPx, View.MeasureSpec.AT_MOST)
-                                        : heightMeasureSpec;
-                        super.onMeasure(widthMeasureSpec, capped);
-                    }
-                };
-        scroll.setVerticalScrollBarEnabled(false);
-        scroll.setClipChildren(false);
-        scroll.setClipToPadding(false);
-        scroll.setPadding(dp(d, 2), dp(d, 2), dp(d, 2), dp(d, 2));
-        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        shell.addView(
-                scroll,
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        final ScrollView scroll;
+        if (context instanceof MainActivity) {
+            scroll = new TvScrollView((MainActivity) context);
+            scroll.setVerticalScrollBarEnabled(false);
+            scroll.setClipChildren(false);
+            scroll.setClipToPadding(false);
+            scroll.setPadding(dp(d, 4), dp(d, 4), dp(d, 4), dp(d, 4));
+            scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            FrameLayout scrollCap =
+                    new FrameLayout(context) {
+                        @Override
+                        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                            int capped =
+                                    maxScrollHeightPx > 0
+                                            ? View.MeasureSpec.makeMeasureSpec(
+                                                    maxScrollHeightPx, View.MeasureSpec.AT_MOST)
+                                            : heightMeasureSpec;
+                            super.onMeasure(widthMeasureSpec, capped);
+                        }
+                    };
+            scrollCap.setClipChildren(false);
+            scrollCap.setClipToPadding(false);
+            scrollCap.addView(
+                    scroll,
+                    new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+            shell.addView(
+                    scrollCap,
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+        } else {
+            scroll =
+                    new ScrollView(context) {
+                        @Override
+                        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                            int capped =
+                                    maxScrollHeightPx > 0
+                                            ? View.MeasureSpec.makeMeasureSpec(
+                                                    maxScrollHeightPx, View.MeasureSpec.AT_MOST)
+                                            : heightMeasureSpec;
+                            super.onMeasure(widthMeasureSpec, capped);
+                        }
+                    };
+            scroll.setVerticalScrollBarEnabled(false);
+            scroll.setClipChildren(false);
+            scroll.setClipToPadding(false);
+            scroll.setPadding(dp(d, 4), dp(d, 4), dp(d, 4), dp(d, 4));
+            scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            shell.addView(
+                    scroll,
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
 
         FrameLayout bodyStack = new FrameLayout(context);
         bodyStack.setClipChildren(false);

@@ -14,6 +14,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -40,16 +41,21 @@ final class TvNavCustomizeDialog {
         previewLabel.setPadding(0, 0, 0, a.dp(4));
         root.addView(previewLabel);
 
+        HorizontalScrollView previewScroll = new HorizontalScrollView(a);
+        previewScroll.setFocusable(false);
+        previewScroll.setHorizontalScrollBarEnabled(false);
+        previewScroll.setHorizontalFadingEdgeEnabled(true);
+        previewScroll.setFadingEdgeLength(a.dp(20));
+        previewScroll.setClipToPadding(false);
+        previewScroll.setFillViewport(true);
+        previewScroll.setBackground(TvV17Surface.rounded(0x36161c26, a.dp(14), 0, 0));
+
         LinearLayout previewStrip = a.row();
         previewStrip.setTag("tv-nav-preview-strip");
         previewStrip.setGravity(Gravity.CENTER_VERTICAL);
-        previewStrip.setPadding(a.dp(8), a.dp(6), a.dp(8), a.dp(6));
-        GradientDrawable previewBg = new GradientDrawable();
-        previewBg.setColor(0x28ffffff);
-        previewBg.setCornerRadius(a.dp(14));
-        previewBg.setStroke(Math.max(1, a.dp(1)), 0x26ffffff);
-        previewStrip.setBackground(previewBg);
-        root.addView(previewStrip, new LinearLayout.LayoutParams(-1, -2));
+        previewStrip.setPadding(a.dp(10), a.dp(7), a.dp(10), a.dp(7));
+        previewScroll.addView(previewStrip, new HorizontalScrollView.LayoutParams(-2, -2));
+        root.addView(previewScroll, new LinearLayout.LayoutParams(-1, -2));
 
         a.gap(root, 10);
 
@@ -59,7 +65,7 @@ final class TvNavCustomizeDialog {
         columns.setGravity(Gravity.TOP);
 
         LinearLayout listCol = a.vertical();
-        TextView hintTv = a.text("遥控器：左右键移动顺序 · 确认键抓取拖动 · 右侧「改名」修改名称", 11.5f, 0xffa8b4c7);
+        TextView hintTv = a.text("遥控器：确认键抓取后按上下/左右键排序 · 右侧可切换「显示/隐藏」或「改名」", 11.5f, 0xffa8b4c7);
         hintTv.setPadding(0, 0, 0, a.dp(6));
         listCol.addView(hintTv);
 
@@ -76,11 +82,7 @@ final class TvNavCustomizeDialog {
         qrCol.setTag("tv-nav-qr-card");
         qrCol.setGravity(Gravity.CENTER_HORIZONTAL);
         qrCol.setPadding(a.dp(12), a.dp(12), a.dp(12), a.dp(12));
-        GradientDrawable qrCardBg = new GradientDrawable();
-        qrCardBg.setColor(0x1effffff);
-        qrCardBg.setCornerRadius(a.dp(16));
-        qrCardBg.setStroke(Math.max(1, a.dp(1)), 0x2cffffff);
-        qrCol.setBackground(qrCardBg);
+        qrCol.setBackground(TvV17Surface.rounded(0x52161c26, a.dp(16), 0, 0));
 
         TextView qrTitle = a.text("手机扫码拖动编辑", 13.5f, MainActivity.WHITE);
         qrTitle.setTypeface(null, Typeface.BOLD);
@@ -121,22 +123,28 @@ final class TvNavCustomizeDialog {
         renderAllRef[0] =
                 () -> {
                     List<TvNavConfig.Module> mods = state[0];
-                    // Refresh preview strip
+                    // Refresh preview strip (visible modules only)
                     previewStrip.removeAllViews();
+                    int chipIdx = 0;
                     for (int i = 0; i < mods.size(); i++) {
                         TvNavConfig.Module m = mods.get(i);
+                        if (!m.visible) continue;
                         TextView chip =
-                                a.text(m.label, 11.5f, i == 0 ? 0xff0d121a : MainActivity.WHITE);
+                                a.text(
+                                        m.label,
+                                        11.5f,
+                                        chipIdx == 0 ? 0xff0d121a : MainActivity.WHITE);
                         chip.setSingleLine(true);
                         chip.setTypeface(null, Typeface.BOLD);
                         chip.setPadding(a.dp(8), a.dp(4), a.dp(8), a.dp(4));
                         GradientDrawable cb = new GradientDrawable();
-                        cb.setColor(i == 0 ? 0xfff5f7fb : 0x24ffffff);
+                        cb.setColor(chipIdx == 0 ? 0xfff5f7fb : 0x24ffffff);
                         cb.setCornerRadius(a.dp(99));
                         chip.setBackground(cb);
                         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
-                        if (i > 0) clp.leftMargin = a.dp(5);
+                        if (chipIdx > 0) clp.leftMargin = a.dp(5);
                         previewStrip.addView(chip, clp);
+                        chipIdx++;
                     }
 
                     // Refresh editable list
@@ -163,8 +171,10 @@ final class TvNavCustomizeDialog {
                                         + (m.isCustomizedName()
                                                 ? "（默认:" + m.defaultLabel + "）"
                                                 : "")
+                                        + (!m.visible ? "  [已隐藏]" : "")
                                         + (isGrabbed ? "  [上下移动中]" : "");
                         moveBtn.setText(title);
+                        moveBtn.setAlpha(m.visible ? 1f : 0.62f);
                         moveBtn.setTextSize(13f);
                         moveBtn.setSingleLine(true);
                         moveBtn.setEllipsize(TextUtils.TruncateAt.END);
@@ -187,25 +197,24 @@ final class TvNavCustomizeDialog {
                         moveBtn.setOnKeyListener(
                                 (v, keyCode, event) -> {
                                     if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
-                                    if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT && idx > 0) {
-                                        state[0] = TvNavConfig.move(state[0], idx, idx - 1);
-                                        TvNavConfig.save(a, state[0]);
-                                        grabbed[0] = grabbed[0] == idx ? idx - 1 : -1;
-                                        pendingFocusRow[0] = idx - 1;
-                                        renderAllRef[0].run();
-                                        return true;
-                                    }
-                                    if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
-                                            && grabbed[0] == idx
-                                            && idx < state[0].size() - 1) {
-                                        state[0] = TvNavConfig.move(state[0], idx, idx + 1);
-                                        TvNavConfig.save(a, state[0]);
-                                        grabbed[0] = idx + 1;
-                                        pendingFocusRow[0] = idx + 1;
-                                        renderAllRef[0].run();
-                                        return true;
-                                    }
                                     if (grabbed[0] == idx) {
+                                        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT && idx > 0) {
+                                            state[0] = TvNavConfig.move(state[0], idx, idx - 1);
+                                            TvNavConfig.save(a, state[0]);
+                                            grabbed[0] = idx - 1;
+                                            pendingFocusRow[0] = idx - 1;
+                                            renderAllRef[0].run();
+                                            return true;
+                                        }
+                                        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+                                                && idx < state[0].size() - 1) {
+                                            state[0] = TvNavConfig.move(state[0], idx, idx + 1);
+                                            TvNavConfig.save(a, state[0]);
+                                            grabbed[0] = idx + 1;
+                                            pendingFocusRow[0] = idx + 1;
+                                            renderAllRef[0].run();
+                                            return true;
+                                        }
                                         if (keyCode == KeyEvent.KEYCODE_DPAD_UP && idx > 0) {
                                             state[0] = TvNavConfig.move(state[0], idx, idx - 1);
                                             TvNavConfig.save(a, state[0]);
@@ -237,6 +246,40 @@ final class TvNavCustomizeDialog {
                         row.addView(moveBtn, mbLp);
                         moveFocusViews.add(moveBtn);
 
+                        final boolean locked = TvNavConfig.isAlwaysVisible(m.key);
+                        Button visBtn = null;
+                        if (!locked) {
+                            visBtn = new Button(a);
+                            visBtn.setAllCaps(false);
+                            visBtn.setId(View.generateViewId());
+                            visBtn.setTag("nav-custom-vis:" + m.key);
+                            visBtn.setText(m.visible ? "显示" : "隐藏");
+                            visBtn.setTextSize(12f);
+                            visBtn.setPadding(a.dp(10), a.dp(7), a.dp(10), a.dp(7));
+                            visBtn.setMinHeight(a.dp(38));
+                            visBtn.setMinimumHeight(a.dp(38));
+                            visBtn.setMinWidth(a.dp(54));
+                            visBtn.setMinimumWidth(a.dp(54));
+                            visBtn.setFocusable(true);
+                            visBtn.setFocusableInTouchMode(true);
+                            final Button finalVisBtn = visBtn;
+                            styleRowBtn(a, finalVisBtn, false, m.visible);
+                            finalVisBtn.setOnFocusChangeListener(
+                                    (v, focused) -> styleRowBtn(a, finalVisBtn, focused, m.visible));
+                            finalVisBtn.setOnClickListener(
+                                    v -> {
+                                        state[0] =
+                                                TvNavConfig.setVisible(
+                                                        state[0], m.key, !m.visible);
+                                        TvNavConfig.save(a, state[0]);
+                                        pendingFocusRow[0] = idx;
+                                        renderAllRef[0].run();
+                                    });
+                            LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-2, -2);
+                            vlp.rightMargin = a.dp(6);
+                            row.addView(visBtn, vlp);
+                        }
+
                         Button renameBtn = new Button(a);
                         renameBtn.setAllCaps(false);
                         renameBtn.setId(View.generateViewId());
@@ -267,8 +310,15 @@ final class TvNavCustomizeDialog {
                                                 }));
                         row.addView(renameBtn, new LinearLayout.LayoutParams(-2, -2));
 
-                        moveBtn.setNextFocusRightId(renameBtn.getId());
-                        renameBtn.setNextFocusLeftId(moveBtn.getId());
+                        if (visBtn != null) {
+                            moveBtn.setNextFocusRightId(visBtn.getId());
+                            visBtn.setNextFocusLeftId(moveBtn.getId());
+                            visBtn.setNextFocusRightId(renameBtn.getId());
+                            renameBtn.setNextFocusLeftId(visBtn.getId());
+                        } else {
+                            moveBtn.setNextFocusRightId(renameBtn.getId());
+                            renameBtn.setNextFocusLeftId(moveBtn.getId());
+                        }
                         rowsHost.addView(row, rlp);
                     }
 
@@ -339,6 +389,7 @@ final class TvNavCustomizeDialog {
         Dialog dlg =
                 new AppDialog.Builder(a)
                         .setTitle("自定义导航栏顺序与名称")
+                        .setWide(true)
                         .setView(root)
                         .setNeutralButton(
                                 "恢复默认",
@@ -402,17 +453,15 @@ final class TvNavCustomizeDialog {
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(a.dp(11));
         if (focused) {
-            bg.setColor(grabbed ? 0xff34d399 : 0xfff3f6fc);
-            bg.setStroke(Math.max(1, a.dp(1.2f)), 0xffffffff);
-            btn.setTextColor(0xff0f141e);
+            bg.setColor(grabbed ? 0xff34d399 : TvV17Theme.FOCUS);
+            btn.setTextColor(TvV17Theme.FOCUS_TEXT);
         } else if (grabbed) {
             bg.setColor(0x4034d399);
             bg.setStroke(Math.max(1, a.dp(1.2f)), 0xaa34d399);
             btn.setTextColor(0xffa7f3d0);
         } else {
-            bg.setColor(0x1effffff);
-            bg.setStroke(Math.max(1, a.dp(1)), 0x26ffffff);
-            btn.setTextColor(MainActivity.WHITE);
+            bg.setColor(0x4a1b222e);
+            btn.setTextColor(TvV17Theme.TEXT);
         }
         btn.setBackground(bg);
     }

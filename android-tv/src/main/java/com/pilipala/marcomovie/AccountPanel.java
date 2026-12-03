@@ -16,6 +16,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
@@ -25,6 +26,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.File;
+import java.lang.ref.WeakReference;
 import java.util.Locale;
 
 /**
@@ -47,6 +49,155 @@ final class AccountPanel {
     private static final String PREF_ENABLED_PREFIX = "netdisk_obs_enabled_v2_";
 
     private static Runnable activePageRefresh;
+    private static WeakReference<View> savedTvFocusRef;
+    private static boolean tvOverlaySuspended;
+
+    static boolean shouldArmQrBubbleForEmbedItem(Cms.Video item, String detectedDrive) {
+        if (item == null || "folder".equalsIgnoreCase(item.tag)) return false;
+        String title = item.title == null ? "" : item.title.trim();
+        String remarks = item.remarks == null ? "" : item.remarks.trim();
+        String act = item.action == null ? "" : item.action.trim();
+        String id = item.id == null ? "" : item.id.trim();
+        String combined = (title + " " + remarks + " " + act + " " + id).toLowerCase(Locale.ROOT);
+        if (combined.contains("开关")
+                || combined.contains("启用")
+                || combined.contains("停用")
+                || combined.contains("切换")
+                || combined.contains("排序")
+                || combined.contains("顺序")
+                || combined.contains("清除")
+                || combined.contains("清空")
+                || combined.contains("删除")
+                || combined.contains("注销")
+                || combined.contains("kaiguan")
+                || combined.contains("switch")
+                || combined.contains("toggle")
+                || combined.contains("sort")
+                || combined.contains("order")
+                || combined.contains("paixu")
+                || combined.contains("clear")
+                || combined.contains("delete")
+                || combined.contains("pushck")) {
+            return false;
+        }
+        boolean explicitQr =
+                combined.contains("扫码")
+                        || combined.contains("二维码")
+                        || combined.contains("扫一扫")
+                        || combined.contains("qrcode")
+                        || combined.contains("qr");
+        if (explicitQr) return true;
+        if (combined.contains("线路")
+                || combined.contains("设置")
+                || combined.contains("画质")
+                || combined.contains("cookie")) {
+            return false;
+        }
+        if (detectedDrive != null && !detectedDrive.trim().isEmpty()) {
+            return combined.contains("登录")
+                    || combined.contains("登入")
+                    || combined.contains("授权")
+                    || combined.contains("绑定")
+                    || combined.contains("login");
+        }
+        return false;
+    }
+
+    static int computeTvMaxBodyHeight(
+            int visibleH, int headH, int footerH, int verticalGapsPx, int outerMarginYPx) {
+        int budget = Math.max(0, visibleH - Math.max(0, outerMarginYPx));
+        int avail =
+                budget
+                        - Math.max(0, headH)
+                        - Math.max(0, footerH)
+                        - Math.max(0, verticalGapsPx);
+        return Math.max(0, avail);
+    }
+
+    static void setTvOverlaySuspended(MainActivity a, boolean suspended) {
+        setTvOverlaySuspended(a, suspended, null);
+    }
+
+    static void setTvOverlaySuspended(MainActivity a, boolean suspended, View excludingDecor) {
+        if (a == null || a.accountDialog == null || !a.accountDialog.isShowing()) {
+            tvOverlaySuspended = false;
+            return;
+        }
+        Window win = a.accountDialog.getWindow();
+        if (win == null) return;
+        View decor = win.getDecorView();
+        if (decor == null) return;
+        if (suspended) {
+            if (NetdiskQrBubble.isBubblePopupShowing()) return;
+            View curFocus = decor.findFocus();
+            if (curFocus != null) {
+                savedTvFocusRef = new WeakReference<>(curFocus);
+            }
+            tvOverlaySuspended = true;
+            decor.setVisibility(View.INVISIBLE);
+            decor.setAlpha(0f);
+            WindowManager.LayoutParams lp = win.getAttributes();
+            if (lp != null) {
+                lp.flags =
+                        (lp.flags
+                                        | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+                                & ~WindowManager.LayoutParams.FLAG_DIM_BEHIND;
+                lp.dimAmount = 0f;
+                win.setAttributes(lp);
+            }
+        } else {
+            if (!tvOverlaySuspended) return;
+            if (a.appDialog != null && a.appDialog.isShowing()) return;
+            if (PluginDialogStyler.hasVisibleNonQrPluginDialog(a, excludingDecor)) return;
+            tvOverlaySuspended = false;
+            decor.setVisibility(View.VISIBLE);
+            decor.setAlpha(1f);
+            WindowManager.LayoutParams lp = win.getAttributes();
+            if (lp != null) {
+                lp.flags =
+                        (lp.flags | WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                                & ~(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+                lp.dimAmount = .58f;
+                win.setAttributes(lp);
+            }
+            final View restoreTarget =
+                    savedTvFocusRef != null ? savedTvFocusRef.get() : null;
+            final View fallback = decor.findViewWithTag("account-drive:quark");
+            decor.post(
+                    () -> {
+                        if (a.accountDialog == null
+                                || !a.accountDialog.isShowing()
+                                || tvOverlaySuspended) {
+                            return;
+                        }
+                        if (restoreTarget != null && restoreTarget.isAttachedToWindow()) {
+                            restoreTarget.requestFocus();
+                        } else if (fallback != null && fallback.isAttachedToWindow()) {
+                            fallback.requestFocus();
+                        }
+                    });
+        }
+    }
+
+    private static View buildTvSectionHeader(
+            MainActivity a, String title, String subtitle) {
+        LinearLayout row = a.row();
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(a.dp(2), a.dp(4), a.dp(2), a.dp(6));
+        TextView t = a.text(title, 12.5f, 0xffd8e4f8);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setSingleLine(true);
+        row.addView(t);
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView sub = a.text("  ·  " + subtitle, 11f, MainActivity.MUTED);
+            sub.setSingleLine(true);
+            sub.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(sub, new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+        return row;
+    }
 
     private interface EmbedCategoryLoader {
         void load(String catId, String folderTitle);
@@ -865,9 +1016,12 @@ final class AccountPanel {
         int gridColumns = Math.max(1, Math.min(3, (panelW - a.dp(48)) / a.dp(208)));
         LinearLayout panel = a.vertical();
         panel.setTag("account-panel");
-        panel.setPadding(a.dp(24), a.dp(18), a.dp(24), a.dp(14));
-        panel.setClipChildren(true);
-        panel.setClipToPadding(true);
+        int padH = a.dp(22);
+        int padTop = a.dp(16);
+        int padBottom = a.dp(14);
+        panel.setPadding(padH, padTop, padH, padBottom);
+        panel.setClipChildren(false);
+        panel.setClipToPadding(false);
         GradientDrawable cardBg =
                 new GradientDrawable(
                         GradientDrawable.Orientation.TOP_BOTTOM,
@@ -879,8 +1033,11 @@ final class AccountPanel {
         // Header row: title + storage permission pill
         LinearLayout headRow = a.row();
         headRow.setGravity(Gravity.CENTER_VERTICAL);
+        headRow.setClipChildren(false);
+        headRow.setClipToPadding(false);
+        headRow.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
         LinearLayout titleCol = a.vertical();
-        TextView heading = a.text("网盘与配置中心", 28, MainActivity.WHITE);
+        TextView heading = a.text("网盘与配置中心", 20f, MainActivity.WHITE);
         heading.setTypeface(null, Typeface.BOLD);
         titleCol.addView(heading);
         final TextView note = a.text("", 12f, MainActivity.MUTED);
@@ -929,24 +1086,34 @@ final class AccountPanel {
         permLp.leftMargin = a.dp(12);
         headRow.addView(permBtn, permLp);
         panel.addView(headRow, new LinearLayout.LayoutParams(-1, -2));
-        a.gap(panel, 12);
+        a.gap(panel, 8);
 
         // Scrollable content body wrapped in a clip-guarded viewport
         LinearLayout body = a.vertical();
         body.setClipChildren(false);
         body.setClipToPadding(false);
-        body.setPadding(a.dp(2), a.dp(2), a.dp(2), a.dp(2));
+        body.setPadding(a.dp(8), a.dp(6), a.dp(8), a.dp(10));
 
         final java.util.Map<String, android.widget.Button> driveButtons =
                 new java.util.LinkedHashMap<>();
         final Runnable[] refreshDriveStatesRef = new Runnable[1];
         final Runnable[] reloadEmbeddedConfigRef = new Runnable[1];
 
+        body.addView(
+                buildTvSectionHeader(
+                        a, "核心网盘账号区", "支持跨源自动同步 · 按菜单键/长按可填 Cookie"),
+                new LinearLayout.LayoutParams(-1, -2));
+        final LinearLayout multiSubMergeSlot = a.vertical();
+        multiSubMergeSlot.setClipChildren(false);
+        multiSubMergeSlot.setClipToPadding(false);
+        body.addView(multiSubMergeSlot, new LinearLayout.LayoutParams(-1, -2));
+
         // Keep provider actions and status together as the available TV viewport changes.
         for (int rowIdx = 0; rowIdx < DRIVES.length; rowIdx += gridColumns) {
             LinearLayout gridRow = a.row();
             gridRow.setWeightSum(gridColumns);
             gridRow.setClipChildren(false);
+            gridRow.setClipToPadding(false);
             for (int col = 0; col < gridColumns; col++) {
                 int idx = rowIdx + col;
                 if (idx >= DRIVES.length) break;
@@ -957,6 +1124,7 @@ final class AccountPanel {
                         v ->
                                 a.ensureStoragePermissionForNetdisk(
                                         () -> {
+                                            savedTvFocusRef = new WeakReference<>(driveCard);
                                             NetdiskQrBubble.arm(
                                                     a,
                                                     driveCard,
@@ -975,6 +1143,7 @@ final class AccountPanel {
                                         }));
                 driveCard.setOnLongClickListener(
                         v -> {
+                            savedTvFocusRef = new WeakReference<>(driveCard);
                             showDriveCardMenu(
                                     a,
                                     driveCard,
@@ -988,6 +1157,7 @@ final class AccountPanel {
                         (v, keyCode, event) -> {
                             if (event.getAction() == KeyEvent.ACTION_UP
                                     && keyCode == KeyEvent.KEYCODE_MENU) {
+                                savedTvFocusRef = new WeakReference<>(driveCard);
                                 showDriveCardMenu(
                                         a,
                                         driveCard,
@@ -1051,40 +1221,59 @@ final class AccountPanel {
                 };
         refreshDriveStatesRef[0].run();
 
-        // Utility Action Row (keeps AccountPanel open!)
+        // Section 2: Utility Action Row (keeps AccountPanel open!)
+        body.addView(
+                buildTvSectionHeader(
+                        a, "全局顺序与同步工具区", "多源凭据同步与网盘优先级排序"),
+                new LinearLayout.LayoutParams(-1, -2));
         String[] labels = {"同步到全部源", "Cookie 凭据", "网盘优先顺序", "网盘搜索顺序"};
         String[] actions = {"syncAllSources", "pushCkShow", "panSortShow", "panSourceSortShow"};
         LinearLayout actRow = a.row();
         actRow.setClipChildren(false);
+        actRow.setClipToPadding(false);
         int actionColumns = gridColumns == 1 ? 2 : labels.length;
         actRow.setWeightSum(actionColumns);
         for (int c = 0; c < labels.length; c++) {
             final String action = actions[c];
             final android.widget.Button item =
-                    a.button(
-                            labels[c],
-                            "account-action:" + action,
-                            () ->
-                                    a.ensureStoragePermissionForNetdisk(
-                                            () -> {
-                                                if ("syncAllSources".equals(action)) {
-                                                    NetdiskCookieSync.confirmSyncAllSources(a);
-                                                    return;
-                                                }
-                                                PluginDialogStyler.clearDirectDriveForward();
-                                                PluginDialogStyler.watch(a);
-                                                new SettingsScreen(a)
-                                                        .accountAction(action, activeSiteRef[0]);
-                                            }));
+                    a.button(labels[c], "account-action:" + action, () -> {});
+            item.setOnClickListener(
+                    v -> {
+                        savedTvFocusRef = new WeakReference<>(item);
+                        a.ensureStoragePermissionForNetdisk(
+                                () -> {
+                                    if ("syncAllSources".equals(action)) {
+                                        NetdiskCookieSync.confirmSyncAllSources(a);
+                                        return;
+                                    }
+                                    PluginDialogStyler.clearDirectDriveForward();
+                                    PluginDialogStyler.watch(a);
+                                    new SettingsScreen(a)
+                                            .accountAction(action, activeSiteRef[0]);
+                                });
+                    });
             UiCompat.setDefaultFocusHighlightEnabled(item, false);
             item.setMinWidth(0);
             item.setMinimumWidth(0);
             item.setSingleLine(true);
             item.setEllipsize(TextUtils.TruncateAt.END);
-            item.setTextSize(13f);
-            item.setPadding(a.dp(10), 0, a.dp(10), 0);
-            TvPageSurface.button(a, item, 20);
-            LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(0, a.dp(40), 1f);
+            item.setTextSize(12.5f);
+            item.setPadding(a.dp(8), 0, a.dp(8), 0);
+            item.setBackground(a.bg(0x1effffff, 14));
+            item.setOnFocusChangeListener(
+                    (v, f) ->
+                            FocusMotion.style(
+                                    a,
+                                    item,
+                                    f,
+                                    0x1effffff,
+                                    MainActivity.WHITE,
+                                    14,
+                                    MainActivity.WHITE,
+                                    MainActivity.DARK,
+                                    false,
+                                    1.015f));
+            LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(0, a.dp(42), 1f);
             if ((c + 1) % actionColumns != 0) aLp.rightMargin = a.dp(10);
             aLp.bottomMargin = a.dp(8);
             actRow.addView(item, aLp);
@@ -1098,7 +1287,11 @@ final class AccountPanel {
             }
         }
 
-        // Embedded Auto-Compatible Subscription Source Config Center Section (Item 7)
+        // Section 3: Embedded Auto-Compatible Subscription Source Config Center & Extensions
+        body.addView(
+                buildTvSectionHeader(
+                        a, "订阅源配置扩展区", "源内扩展菜单、AList 挂载与本机配置"),
+                new LinearLayout.LayoutParams(-1, -2));
         final LinearLayout configEmbedBox = a.vertical();
         configEmbedBox.setTag("account-config-center-embed");
         configEmbedBox.setClipChildren(false);
@@ -1123,9 +1316,6 @@ final class AccountPanel {
         embedCatsRow.setClipChildren(false);
         final LinearLayout embedGridHost = a.vertical();
         embedGridHost.setClipChildren(false);
-        final LinearLayout multiSubMergeSlot = a.vertical();
-        multiSubMergeSlot.setClipChildren(false);
-        body.addView(multiSubMergeSlot, 0, new LinearLayout.LayoutParams(-1, -2));
 
         final EmbedCategoryLoader loadEmbedCategory =
                 (catId, folderTitle) -> {
@@ -1344,32 +1534,53 @@ final class AccountPanel {
                                             loadEmbedCategory.load(item.id, item.title);
                                             return;
                                         }
+                                        if ((item.action == null || item.action.trim().isEmpty())
+                                                && !SourceController.isConfigOrNetdiskActionCard(
+                                                        cs, item)
+                                                && (!folderStack.isEmpty()
+                                                        || SourceController
+                                                                .looksLikePersonalNetdiskMediaFile(
+                                                                        item.title,
+                                                                        item.remarks,
+                                                                        item.id))) {
+                                            NetdiskQrBubble.dismissActive(false);
+                                            dialog.dismiss();
+                                            a.openListing(cs, item);
+                                            return;
+                                        }
                                         a.ensureStoragePermissionForNetdisk(
                                                 () -> {
+                                                    savedTvFocusRef = new WeakReference<>(actBtn);
                                                     String detectedDrive =
                                                             PluginDialogStyler
                                                                     .detectDriveKeyFromLabel(
                                                                             item.title
                                                                                     + " "
                                                                                     + item.remarks);
-                                                    NetdiskQrBubble.arm(
-                                                            a,
-                                                            actBtn,
-                                                            detectedDrive == null
-                                                                    ? ""
-                                                                    : detectedDrive,
-                                                            item.title,
-                                                            () -> {
-                                                                if (refreshDriveStatesRef[0]
-                                                                        != null) {
-                                                                    refreshDriveStatesRef[0].run();
-                                                                }
-                                                                if (reloadEmbeddedConfigRef[0]
-                                                                        != null) {
-                                                                    reloadEmbeddedConfigRef[0]
-                                                                            .run();
-                                                                }
-                                                            });
+                                                    if (shouldArmQrBubbleForEmbedItem(
+                                                            item, detectedDrive)) {
+                                                        NetdiskQrBubble.arm(
+                                                                a,
+                                                                actBtn,
+                                                                detectedDrive == null
+                                                                        ? ""
+                                                                        : detectedDrive,
+                                                                item.title,
+                                                                () -> {
+                                                                    if (refreshDriveStatesRef[0]
+                                                                            != null) {
+                                                                        refreshDriveStatesRef[0]
+                                                                                .run();
+                                                                    }
+                                                                    if (reloadEmbeddedConfigRef[0]
+                                                                            != null) {
+                                                                        reloadEmbeddedConfigRef[0]
+                                                                                .run();
+                                                                    }
+                                                                });
+                                                    } else {
+                                                        NetdiskQrBubble.dismissActive(false);
+                                                    }
                                                     String actCode =
                                                             item.action != null
                                                                             && !item.action
@@ -1607,22 +1818,65 @@ final class AccountPanel {
             body.addView(catItem, size);
         }
 
-        FrameLayout scrollViewport = new FrameLayout(a);
+        final FrameLayout scrollViewport = new FrameLayout(a);
         scrollViewport.setTag("scroll-viewport-clip");
         scrollViewport.setClipChildren(true);
         scrollViewport.setClipToPadding(true);
         ScrollView scroller = new TvScrollView(a);
+        scroller.setClipChildren(false);
+        scroller.setClipToPadding(false);
         scroller.setVerticalScrollBarEnabled(false);
         scroller.addView(body, new ScrollView.LayoutParams(-1, -2));
         scrollViewport.addView(scroller, new FrameLayout.LayoutParams(-1, -1));
 
-        panel.addView(scrollViewport, new LinearLayout.LayoutParams(-1, 0, 1f));
-
-        a.gap(panel, 8);
         LinearLayout footer = a.row();
         footer.setGravity(Gravity.RIGHT);
+        footer.setClipChildren(false);
+        footer.setClipToPadding(false);
+        footer.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
         android.widget.Button close = a.navButton("完成", "account-close", dialog::dismiss);
         footer.addView(close, new LinearLayout.LayoutParams(a.dp(120), a.dp(40)));
+
+        android.graphics.Rect visibleRect = new android.graphics.Rect();
+        if (a.getWindow() != null && a.getWindow().getDecorView() != null) {
+            a.getWindow().getDecorView().getWindowVisibleDisplayFrame(visibleRect);
+        }
+        int visibleW =
+                visibleRect.width() > 0
+                        ? Math.min(a.windowWidth(), visibleRect.width())
+                        : a.windowWidth();
+        int visibleH =
+                visibleRect.height() > 0
+                        ? Math.min(a.windowHeight(), visibleRect.height())
+                        : a.windowHeight();
+        panelW = Math.max(a.dp(320), Math.min(panelW, visibleW - a.dp(48)));
+        int innerW = Math.max(a.dp(240), panelW - padH * 2);
+        headRow.measure(
+                View.MeasureSpec.makeMeasureSpec(innerW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        footer.measure(
+                View.MeasureSpec.makeMeasureSpec(innerW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        final int maxBodyH =
+                computeTvMaxBodyHeight(
+                        visibleH,
+                        headRow.getMeasuredHeight(),
+                        footer.getMeasuredHeight(),
+                        padTop + padBottom + a.dp(16),
+                        a.dp(36));
+
+        panel.addView(scrollViewport, new LinearLayout.LayoutParams(-1, maxBodyH));
+        body.addOnLayoutChangeListener(
+                (v, l, t, r, b, ol, ot, orr, ob) -> {
+                    int desired = Math.min(maxBodyH, Math.max(a.dp(140), b - t));
+                    ViewGroup.LayoutParams svLp = scrollViewport.getLayoutParams();
+                    if (svLp != null && svLp.height != desired) {
+                        svLp.height = desired;
+                        scrollViewport.setLayoutParams(svLp);
+                    }
+                });
+
+        a.gap(panel, 8);
         panel.addView(footer, new LinearLayout.LayoutParams(-1, -2));
 
         final Runnable tvLiveRefresh =
@@ -1632,13 +1886,17 @@ final class AccountPanel {
                 };
         activePageRefresh = tvLiveRefresh;
 
+        final TvDialogFocusCoordinator.Token focusToken =
+                TvDialogFocusCoordinator.captureAndRegister(a, dialog, anchor, null);
         dialog.setContentView(panel);
         dialog.setOnDismissListener(
                 d -> {
                     if (activePageRefresh == tvLiveRefresh) activePageRefresh = null;
+                    tvOverlaySuspended = false;
+                    savedTvFocusRef = null;
                     NetdiskQrBubble.dismissActive(false);
                     a.accountDialog = null;
-                    if (anchor != null && anchor.isAttachedToWindow()) anchor.requestFocus();
+                    TvDialogFocusCoordinator.onDismiss(a, dialog, focusToken, false);
                 });
         dialog.show();
         final Window window = dialog.getWindow();
@@ -1774,6 +2032,9 @@ final class AccountPanel {
             final Cms.Site activeSite,
             final Runnable refreshDriveStates,
             final Runnable reloadEmbeddedConfig) {
+        if (driveCard != null) {
+            savedTvFocusRef = new WeakReference<>(driveCard);
+        }
         final boolean logged = isDriveLoggedIn(a, drive.key);
         final String[] options =
                 logged

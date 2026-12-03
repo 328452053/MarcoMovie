@@ -227,7 +227,7 @@ final class LiveController {
                 "读取频道分组…",
                 () -> loadCatalog(a, source),
                 catalog -> {
-                    a.liveSession = new LiveSession(source, catalog);
+                    a.liveSession = LivePreferences.openSession(a, source, catalog);
                     a.paragraph(catalog.channelCount() + " 个频道 · 选择分组");
                     int cols = 4;
                     LinearLayout row = null;
@@ -417,6 +417,40 @@ final class LiveController {
         }
     }
 
+    static void ensureEpgGuideAsync(
+            final MainActivity a, final LiveSession session, final Runnable onLoaded) {
+        if (a == null || session == null || session.catalog == null || session.epgGuide != null) {
+            return;
+        }
+        final String userEpg = a.prefs != null ? a.prefs.getString(Prefs.LIVE_EPG_URL, "") : "";
+        final String epgUrl = LiveEpgService.firstEpgUrl(session.catalog, userEpg);
+        if (epgUrl.isEmpty()) return;
+        final int ticket = a.generation;
+        a.submitPage(
+                () -> {
+                    LiveEpgService.Guide guide = enrichCatalogWithEpg(a, session.catalog);
+                    if (guide == null || guide.isEmpty()) return;
+                    synchronized (CATALOG_CACHE) {
+                        if (session.source != null) {
+                            String cacheKey = catalogCacheKey(a, session.source);
+                            CachedCatalog prev = CATALOG_CACHE.get(cacheKey);
+                            if (prev != null && prev.catalog == session.catalog) {
+                                CATALOG_CACHE.put(
+                                        cacheKey,
+                                        new CachedCatalog(
+                                                prev.catalog, guide, prev.loadedAtMs));
+                            }
+                        }
+                    }
+                    a.ui.post(
+                            () -> {
+                                if (a.isFinishing() || a.generation != ticket) return;
+                                session.epgGuide = guide;
+                                if (onLoaded != null) onLoaded.run();
+                            });
+                });
+    }
+
     static void liveChannels(
             MainActivity a, LiveCatalog.Source source, LiveCatalog.Group group, int page) {
         a.renderPage(group.name, "LIVE CHANNELS");
@@ -462,6 +496,7 @@ final class LiveController {
                                                                     source,
                                                                     channel,
                                                                     channel.streams.get(n)))
+                                            .setNegativeButton("取消", null)
                                             .show();
                                 }
                             });
@@ -552,7 +587,7 @@ final class LiveController {
             return;
         }
         try {
-            a.liveSession = LiveSession.forChannel(source, catalog, channel);
+            a.liveSession = LivePreferences.openSessionForChannel(a, source, catalog, channel);
         } catch (IllegalArgumentException invalid) {
             a.notice("频道列表已失效，请返回后重试。");
             return;
@@ -569,6 +604,7 @@ final class LiveController {
         boolean preferHq = a.prefs == null || a.prefs.getBoolean(Prefs.LIVE_HIGH_QUALITY, true);
         if (a.liveSession != null && a.liveSession.source == source)
             a.liveSession.index = a.liveSession.channels.indexOf(channel);
+        TvV17LiveScreen.rememberLiveChannel(source, a.liveSession, channel);
         if (a.config != null) {
             try {
                 a.ensureProxy(a.config);
@@ -814,7 +850,11 @@ final class LiveController {
     }
 
     static void chooseLiveChannel(MainActivity a) {
-        if (a.liveSession == null) return;
+        if (a == null || a.liveSession == null) return;
+        if (a.isTvDevice()) {
+            TvLiveChannelDrawer.show(a);
+            return;
+        }
         String[] labels = new String[a.liveSession.channels.size()];
         for (int i = 0; i < labels.length; i++)
             labels[i] = (i + 1) + " · " + a.liveSession.channels.get(i).name;
@@ -984,7 +1024,11 @@ final class LiveController {
     }
 
     static boolean liveKey(MainActivity a, KeyEvent event) {
-        if (!isLive(a) || a.miniMode || a.liveSession == null || a.playbackControls.dialogOpen)
+        if (!isLive(a)
+                || a.miniMode
+                || a.liveSession == null
+                || a.playbackControls.dialogOpen
+                || TvLiveChannelDrawer.isShowing())
             return false;
         int key = event.getKeyCode();
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
@@ -1024,12 +1068,38 @@ final class LiveController {
             }
             return true;
         }
+        boolean confirm =
+                key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER;
+        boolean terminalErr =
+                a.playerChrome != null
+                        && (a.playerChrome.terminalError
+                                || a.playerChrome.isErrorCardFocused(a.getCurrentFocus()));
+        if (!terminalErr && a.liveSession.digits.isEmpty() && key == KeyEvent.KEYCODE_MENU) {
+            if (MainActivity.isMenuShortPress(
+                    event.getAction(), event.isCanceled(), event.getFlags())) {
+                chooseLiveChannel(a);
+            }
+            return true;
+        }
+        if (!a.controlsVisible
+                && !terminalErr
+                && a.liveSession.digits.isEmpty()
+                && (key == KeyEvent.KEYCODE_DPAD_LEFT || confirm)) {
+            if (down && event.getRepeatCount() == 0) {
+                chooseLiveChannel(a);
+            }
+            return true;
+        }
         boolean up =
                 key == KeyEvent.KEYCODE_CHANNEL_UP
-                        || !a.controlsVisible && key == KeyEvent.KEYCODE_DPAD_UP;
+                        || (!a.controlsVisible
+                                && !terminalErr
+                                && key == KeyEvent.KEYCODE_DPAD_UP);
         boolean lower =
                 key == KeyEvent.KEYCODE_CHANNEL_DOWN
-                        || !a.controlsVisible && key == KeyEvent.KEYCODE_DPAD_DOWN;
+                        || (!a.controlsVisible
+                                && !terminalErr
+                                && key == KeyEvent.KEYCODE_DPAD_DOWN);
         if (up || lower) {
             if (down && event.getRepeatCount() == 0) {
                 clearLiveNumber(a);

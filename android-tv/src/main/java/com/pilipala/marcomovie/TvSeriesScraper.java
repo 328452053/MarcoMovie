@@ -297,6 +297,9 @@ final class TvSeriesScraper {
     private static final Pattern SPECIAL_CODE_PATTERN =
             Pattern.compile(
                     "(?i)(?:^|[^a-z0-9])(sp|ova|oad|pv|op|ed)\\s*0*(\\d{1,2})?(?:$|[^a-z0-9])");
+    private static final Pattern CN_SPECIAL_NUMBERED_PATTERN =
+            Pattern.compile(
+                    "(番外篇?|特别篇|特典|预告片?|花絮|先导片?|总集篇?|彩蛋)\\s*(?:第\\s*)?0*([1-9]\\d{0,2})(?=$|[^0-9a-zA-Z])");
     private static final Pattern SEASON_ONLY_PATTERN =
             Pattern.compile(
                     "(?i)(?:第\\s*0*(\\d{1,2})\\s*季|第\\s*([一二三四五六七八九十两兩]{1,3})\\s*季|season\\s*0*(\\d{1,2})|(?:^|[^a-z0-9])s0*(\\d{1,2})(?:$|[^a-z0-9]))");
@@ -704,7 +707,7 @@ final class TvSeriesScraper {
         return sb.toString();
     }
 
-    private static String detectResolutionTag(String text) {
+    static String detectResolutionTag(String text) {
         if (text == null || text.isEmpty()) return "";
         String lower = text.toLowerCase(Locale.ROOT);
         if (lower.contains("8k") || lower.contains("4320p") || lower.contains("7680x")) {
@@ -1036,11 +1039,24 @@ final class TvSeriesScraper {
             }
             return tag;
         }
+        Matcher cnSpec = CN_SPECIAL_NUMBERED_PATTERN.matcher(s);
+        if (cnSpec.find()) {
+            String tok = cnSpec.group(1);
+            int v = parsePositiveInt(cnSpec.group(2));
+            String base;
+            if (tok.startsWith("番外")) base = "番外";
+            else if (tok.startsWith("预告")) base = "预告";
+            else if (tok.startsWith("先导")) base = "先导";
+            else if (tok.startsWith("总集")) base = "总集篇";
+            else base = tok;
+            if (v > 0) return base + v;
+        }
         if (s.contains("先导")) return "先导片";
         if (s.contains("预告")) return "预告";
         if (s.contains("花絮")) return "花絮";
         if (s.contains("番外")) return "番外";
         if (s.contains("特别篇")) return "特别篇";
+        if (s.contains("特典")) return "特典";
         if (s.contains("总集")) return "总集篇";
         if (s.contains("彩蛋")) return "彩蛋";
         return "特辑";
@@ -2002,8 +2018,8 @@ final class TvSeriesScraper {
 
     /**
      * Matches an episode from {@code fromLine} to {@code targetLine} using scraped {@code (season,
-     * episodeNumber, partTag, variantTag)} before falling back to episode number or positional
-     * index.
+     * episodeNumber, partTag, variantTag, dateKey, specialLabel)} before falling back to episode
+     * number or positional index.
      */
     static Cms.Episode findMatchingEpisodeAcrossLines(
             String seriesTitle,
@@ -2011,6 +2027,17 @@ final class TvSeriesScraper {
             Cms.Line fromLine,
             Cms.Episode fromEpisode,
             SeriesScrapeStore.OverrideRecord override) {
+        return findMatchingEpisodeAcrossSources(
+                seriesTitle, targetLine, override, fromLine, fromEpisode, override);
+    }
+
+    static Cms.Episode findMatchingEpisodeAcrossSources(
+            String seriesTitle,
+            Cms.Line targetLine,
+            SeriesScrapeStore.OverrideRecord targetOverride,
+            Cms.Line fromLine,
+            Cms.Episode fromEpisode,
+            SeriesScrapeStore.OverrideRecord fromOverride) {
         if (targetLine == null || targetLine.episodes == null || targetLine.episodes.isEmpty()) {
             return null;
         }
@@ -2020,16 +2047,96 @@ final class TvSeriesScraper {
                     return cand;
                 }
             }
+            String cleanFrom =
+                    cleanReadableEpisodeName(fromEpisode.name, "")
+                            .replaceAll("\\s+", "")
+                            .toLowerCase(Locale.ROOT);
+            if (!cleanFrom.isEmpty()) {
+                for (Cms.Episode cand : targetLine.episodes) {
+                    if (cand == null || cand.name == null) continue;
+                    String cleanCand =
+                            cleanReadableEpisodeName(cand.name, "")
+                                    .replaceAll("\\s+", "")
+                                    .toLowerCase(Locale.ROOT);
+                    if (cleanFrom.equals(cleanCand)) {
+                        return cand;
+                    }
+                }
+            }
         }
         int fromIdx =
                 fromLine != null && fromLine.episodes != null && fromEpisode != null
                         ? fromLine.episodes.indexOf(fromEpisode)
                         : -1;
+        ScrapedLine fromScraped = null;
+        ScrapedEpisode src = null;
         if (fromLine != null && fromIdx >= 0) {
-            ScrapedLine fromScraped = scrapeLine(seriesTitle, fromLine.episodes, override);
-            ScrapedEpisode src = fromScraped.atSourceIndex(fromIdx);
-            if (src != null && !src.isSpecial && src.episodeNumber > 0) {
-                ScrapedLine targetScraped = scrapeLine(seriesTitle, targetLine.episodes, override);
+            fromScraped =
+                    scrapeLine(
+                            seriesTitle,
+                            fromLine.name == null ? "" : fromLine.name,
+                            fromLine.episodes,
+                            fromOverride);
+            src = fromScraped.atSourceIndex(fromIdx);
+        } else if (fromEpisode != null) {
+            fromScraped =
+                    scrapeLine(
+                            seriesTitle,
+                            fromLine != null && fromLine.name != null ? fromLine.name : "",
+                            Collections.singletonList(fromEpisode),
+                            fromOverride);
+            src = fromScraped.atSourceIndex(0);
+        }
+        ScrapedLine targetScraped =
+                scrapeLine(
+                        seriesTitle,
+                        targetLine.name == null ? "" : targetLine.name,
+                        targetLine.episodes,
+                        targetOverride);
+        if (src != null) {
+            if (src.isSpecial) {
+                Cms.Episode exactSpecial = null;
+                Cms.Episode labelSpecial = null;
+                String srcSpec = src.specialLabel == null ? "" : src.specialLabel.trim();
+                String srcClean = src.cleanedRawLabel == null ? "" : src.cleanedRawLabel.trim();
+                for (ScrapedEpisode cand : targetScraped.episodes) {
+                    if (!cand.isSpecial) continue;
+                    String candSpec = cand.specialLabel == null ? "" : cand.specialLabel.trim();
+                    String candClean =
+                            cand.cleanedRawLabel == null ? "" : cand.cleanedRawLabel.trim();
+                    if (!srcSpec.isEmpty()
+                            && srcSpec.equalsIgnoreCase(candSpec)
+                            && (src.episodeNumber <= 0
+                                    || cand.episodeNumber <= 0
+                                    || src.episodeNumber == cand.episodeNumber)) {
+                        exactSpecial = targetLine.episodes.get(cand.sourceIndex);
+                        break;
+                    }
+                    if (!srcClean.isEmpty()
+                            && srcClean.equalsIgnoreCase(candClean)
+                            && labelSpecial == null) {
+                        labelSpecial = targetLine.episodes.get(cand.sourceIndex);
+                    }
+                }
+                if (exactSpecial != null) return exactSpecial;
+                if (labelSpecial != null) return labelSpecial;
+            } else if (!src.dateKey.isEmpty()) {
+                Cms.Episode exactDate = null;
+                Cms.Episode fallbackDate = null;
+                for (ScrapedEpisode cand : targetScraped.episodes) {
+                    if (cand.isSpecial || !src.dateKey.equals(cand.dateKey)) continue;
+                    if (src.partTag.equals(cand.partTag)
+                            && src.variantTag.equals(cand.variantTag)) {
+                        exactDate = targetLine.episodes.get(cand.sourceIndex);
+                        break;
+                    }
+                    if (fallbackDate == null) {
+                        fallbackDate = targetLine.episodes.get(cand.sourceIndex);
+                    }
+                }
+                if (exactDate != null) return exactDate;
+                if (fallbackDate != null) return fallbackDate;
+            } else if (src.episodeNumber > 0) {
                 Cms.Episode seasonEpMatch = null;
                 Cms.Episode fallbackEpMatch = null;
                 for (ScrapedEpisode cand : targetScraped.episodes) {
@@ -2054,9 +2161,80 @@ final class TvSeriesScraper {
             }
         }
         if (fromIdx >= 0 && fromIdx < targetLine.episodes.size()) {
-            return targetLine.episodes.get(fromIdx);
+            boolean flip =
+                    fromScraped != null
+                            && fromLine != null
+                            && fromLine.episodes != null
+                            && fromLine.episodes.size() == targetLine.episodes.size()
+                            && fromScraped.sourceOrderScrambled != targetScraped.sourceOrderScrambled;
+            int targetIdx = flip ? (targetLine.episodes.size() - 1 - fromIdx) : fromIdx;
+            if (targetIdx >= 0 && targetIdx < targetLine.episodes.size()) {
+                return targetLine.episodes.get(targetIdx);
+            }
         }
         return targetLine.episodes.get(0);
+    }
+
+    static String cleanLineDisplayName(String rawLineName) {
+        if (rawLineName == null) return "";
+        String s = rawLineName.trim();
+        if (s.isEmpty()) return "";
+        // Remove trailing purely decorative/folder share brackets when content before them is meaningful
+        String withoutLenticular = s.replaceAll("【[^】]{4,}】$", "").trim();
+        if (!withoutLenticular.isEmpty()) s = withoutLenticular;
+        s = s.replaceAll("\\s*\\[[^\\]]*(?:网盘|分享|盘|目录|合集)[^\\]]*]\\s*$", "").trim();
+        s = s.replaceAll("^\\s*[-·|]+\\s*|\\s*[-·|]+\\s*$", "").trim();
+        s = s.replaceAll("\\s+", " ");
+        return s.isEmpty() ? rawLineName.trim() : s;
+    }
+
+    static String detectSourceDeliveryTag(Cms.Site site, Cms.Line line, Cms.Video video) {
+        if ((site != null && site.isNetdiskSite())
+                || PlaybackController.looksLikeNetdiskLine(site, line, "")) {
+            return "网盘";
+        }
+        if (site != null) {
+            String api = site.api == null ? "" : site.api;
+            if (api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX)) return "Emby";
+            if (api.startsWith(AlistEngine.PREFIX)) return "AList";
+            if (site.supported() || HttpT4Engine.eligible(site)) return "直连";
+        }
+        if (video != null && video.lines != null) {
+            for (Cms.Line l : video.lines) {
+                if (l != null && PlaybackController.looksLikeNetdiskLine(site, l, "")) {
+                    return "网盘";
+                }
+            }
+        }
+        return site != null ? "直连" : "";
+    }
+
+    static String extractLineAndSourceQualityTag(String siteName, String remarks, Cms.Line line) {
+        StringBuilder probe = new StringBuilder();
+        if (line != null) {
+            if (line.name != null) probe.append(' ').append(line.name);
+            if (line.episodes != null && !line.episodes.isEmpty() && line.episodes.get(0) != null) {
+                Cms.Episode ep = line.episodes.get(0);
+                if (ep.name != null) probe.append(' ').append(ep.name);
+                if (ep.url != null) probe.append(' ').append(ep.url);
+            }
+        }
+        if (remarks != null) probe.append(' ').append(remarks);
+        if (siteName != null) probe.append(' ').append(siteName);
+        String text = probe.toString();
+        String res = detectResolutionTag(text);
+        if (!res.isEmpty()) return res;
+        String lower = text.toLowerCase(Locale.ROOT);
+        if (lower.contains("原画") || lower.contains("remux") || lower.contains("蓝光")) {
+            return "原画";
+        }
+        if (lower.contains("杜比") || lower.contains("dolby")) {
+            return "杜比";
+        }
+        if (lower.contains("hdr")) {
+            return "HDR";
+        }
+        return "";
     }
 
     static String formatRangeLabel(

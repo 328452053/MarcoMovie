@@ -59,7 +59,7 @@ public final class MainActivity extends Activity {
     final SingleFlight<String> detailFlights = new SingleFlight<>();
     Future<?> detailPrefetch;
     final List<Future<?>> pageRequests = new ArrayList<>();
-    final ExecutorService artwork = boundedTvPool(5, "tv-artwork");
+    final ExecutorService artwork = boundedTvPool(10, "tv-artwork");
     final List<Future<?>> artworkRequests = new ArrayList<>();
     final ExecutorService phoneticWork = boundedTvPool(1, "tv-phonetic");
     final java.util.concurrent.atomic.AtomicBoolean phoneticInitScheduled =
@@ -1268,11 +1268,15 @@ public final class MainActivity extends Activity {
                                     am.isLowRamDevice(),
                                     memClass,
                                     Runtime.getRuntime().maxMemory());
-                    int cap = lowRam ? 3 : 4;
+                    int cap = lowRam ? 8 : 12;
                     ThreadPoolExecutor artPool = (ThreadPoolExecutor) artwork;
                     artPool.setCorePoolSize(cap);
                     artPool.setMaximumPoolSize(cap);
                 }
+            }
+            if (isTvDevice()) {
+                ImageLoader.prewarmDiskIndexAsync(this);
+                ImmersivePoster.prewarmDiskIndexAsync(this);
             }
         } catch (Exception ignored) {
         }
@@ -1454,6 +1458,8 @@ public final class MainActivity extends Activity {
                                                         () ->
                                                                 MagnetStream.cleanStaleSessions(
                                                                         MainActivity.this));
+                                                TvCacheManager.runStartupAutoCleanAsync(
+                                                        MainActivity.this);
                                                 if (isTvDevice() && !privateMode) {
                                                     CatalogScreen.prewarmTvHistoryThemeAsync(
                                                             MainActivity.this);
@@ -1983,7 +1989,7 @@ public final class MainActivity extends Activity {
         }
         if (tvStage == null) {
             tvStage = new TvStageLayout(this);
-            tvStage.setBackgroundColor(0xff0d0f14);
+            tvStage.setBackgroundColor(TvV17Theme.BACKGROUND);
             tvStage.setClipChildren(false);
             tvStage.setClipToPadding(false);
             setContentView(tvStage);
@@ -2076,7 +2082,7 @@ public final class MainActivity extends Activity {
         root = newGlassBackdropRoot();
         root.setClipChildren(false);
         root.setClipToPadding(false);
-        root.setBackgroundColor(0xff0d0f14);
+        root.setBackgroundColor(TvV17Theme.BACKGROUND);
         homeAmbient = null;
         scroll = null;
         homeDock = null;
@@ -2148,7 +2154,7 @@ public final class MainActivity extends Activity {
         root = newGlassBackdropRoot();
         root.setClipChildren(false);
         root.setClipToPadding(false);
-        root.setBackgroundColor(isTvDevice() ? 0xff0d0f14 : DARK);
+        root.setBackgroundColor(isTvDevice() ? TvV17Theme.BACKGROUND : DARK);
         int tvBgMode = HomeAmbient.effectiveBgMode(this);
         if (isTvDevice() && !navigation) TvPageSurface.applyBackdrop(this, root, tvBgMode);
         if (!isTvDevice() || tvBgMode == Prefs.BG_MODE_WALLPAPER) {
@@ -2248,16 +2254,16 @@ public final class MainActivity extends Activity {
             }
         }
         if (!title.isEmpty()) {
-            if (!isTvDevice() && !eyebrow.isEmpty()) {
+            if (!isTvDevice() && eyebrow != null && !eyebrow.isEmpty()) {
                 TextView eye = text(eyebrow, 12, 0xffa9c9f3);
                 eye.setLetterSpacing(.15f);
                 body.addView(eye);
                 gap(body, 10);
             }
-            TextView heading = text(title, isTvDevice() ? 30 : 36, WHITE);
+            TextView heading = text(title, isTvDevice() ? 28 : 36, TvV17Theme.TEXT);
             heading.setTypeface(null, Typeface.BOLD);
             body.addView(heading);
-            gap(body, 16);
+            gap(body, isTvDevice() ? 14 : 16);
         }
         if (!reduced) {
             body.setTranslationY(dp(4));

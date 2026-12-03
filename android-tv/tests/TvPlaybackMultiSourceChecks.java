@@ -4556,6 +4556,167 @@ public final class TvPlaybackMultiSourceChecks {
                 "R12.4: ambiguous duplicate Season 2 candidates refuse silent selection");
     }
 
+    static void testRound5HistoryAndNetdiskRecoveryContracts() throws Exception {
+        PlaybackController.clearLoopbackPortCache();
+        int origPort = ProxyAddress.port;
+        ProxyAddress.port = 9978;
+        try {
+            // 1. Live vs dead loopback port detection
+            int deadPort;
+            try (java.net.ServerSocket probe = new java.net.ServerSocket(0)) {
+                deadPort = probe.getLocalPort();
+            }
+            check(
+                    PlaybackController.extractExternalLoopbackPort(
+                                    "http://127.0.0.1:" + deadPort + "/proxy?id=1")
+                            == deadPort,
+                    "R13.1: detects non-LocalProxy loopback port");
+            check(
+                    PlaybackController.extractExternalLoopbackPort(
+                                    "http://127.0.0.1:9978/proxy?do=quark")
+                            == -1,
+                    "R13.1b: excludes active LocalProxy port 9978");
+            check(
+                    PlaybackController.isUnreachableExternalLoopbackUrl(
+                            "http://127.0.0.1:" + deadPort + "/proxy?id=1"),
+                    "R13.1c: dead external loopback port detected immediately");
+
+            try (java.net.ServerSocket live = new java.net.ServerSocket(0)) {
+                int livePort = live.getLocalPort();
+                check(
+                        !PlaybackController.isUnreachableExternalLoopbackUrl(
+                                "http://127.0.0.1:" + livePort + "/proxy?id=1"),
+                        "R13.1d: reachable external loopback port is NOT treated as dead");
+            }
+
+            // 2. Unwrapping nested url= + header= from dead Go proxy (10078-style)
+            java.util.Map<String, String> unwrappedHeaders = new java.util.LinkedHashMap<>();
+            String wrappedUrl =
+                    "http://127.0.0.1:"
+                            + deadPort
+                            + "/proxy?thread=16&url=https%3A%2F%2Fcdn.example.com%2Fmovie.mkv"
+                            + "&header=%7B%22Referer%22%3A%22https%3A%2F%2Fcdn.example.com%2F%22%7D";
+            String unwrapped =
+                    PlaybackController.unwrapUnreachableLoopbackProxyUrl(
+                            wrappedUrl, unwrappedHeaders);
+            check(
+                    "https://cdn.example.com/movie.mkv".equals(unwrapped)
+                            && "https://cdn.example.com/".equals(unwrappedHeaders.get("Referer")),
+                    "R13.2: unwraps nested url= and merges header= from dead external Go proxy");
+
+            // 3. Redirecting /proxy?do=quark on dead external loopback port to active LocalProxy
+            String rerouted =
+                    PlaybackController.unwrapUnreachableLoopbackProxyUrl(
+                            "http://127.0.0.1:" + deadPort + "/proxy?do=quark&id=abc",
+                            new java.util.LinkedHashMap<>());
+            check(
+                    rerouted.startsWith("http://127.0.0.1:9978/proxy?do=quark&id=abc"),
+                    "R13.3: reroutes /proxy?do=quark from dead loopback port to LocalProxy 9978");
+
+            // 4. ensureReachablePlayableUrl promotes Quality #1 & preserves top-level Cookie/UA/Referer
+            Cms.Site quarkSite = new Cms.Site();
+            quarkSite.key = "wogg_quark";
+            quarkSite.name = "木偶哥哥|网盘";
+            quarkSite.api = "csp_Wogg";
+            Cms.Episode ep = new Cms.Episode();
+            ep.name = "4K.mkv";
+            ep.url = "http://127.0.0.1:" + deadPort + "/stream/dead-opaque";
+            ep.media =
+                    new org.json.JSONObject()
+                            .put(
+                                    "header",
+                                    new org.json.JSONObject()
+                                            .put("Cookie", "sid=test-cookie")
+                                            .put("Referer", "https://cdn.example.com/")
+                                            .put("User-Agent", "TestAgent/1.0"))
+                            .put(
+                                    "qualities",
+                                    new org.json.JSONArray()
+                                            .put(
+                                                    new org.json.JSONObject()
+                                                            .put("name", "GO原画")
+                                                            .put("url", ep.url))
+                                            .put(
+                                                    new org.json.JSONObject()
+                                                            .put("name", "直连原画")
+                                                            .put(
+                                                                    "url",
+                                                                    "https://cdn.example.com/4k-direct.mkv")));
+            check(
+                    PlaybackController.ensureReachablePlayableUrl(quarkSite, ep),
+                    "R13.4: promotes reachable Quality #1 when Quality #0 is dead loopback proxy");
+            check(
+                    "https://cdn.example.com/4k-direct.mkv".equals(ep.url)
+                            && "sid=test-cookie".equals(ep.headers.get("Cookie"))
+                            && "https://cdn.example.com/".equals(ep.headers.get("Referer"))
+                            && "TestAgent/1.0".equals(ep.headers.get("User-Agent")),
+                    "R13.4b: applyCandidateHeaders preserves top-level netdisk Cookie/Referer/UA on quality fallback");
+
+            // 5. Context-aware 4-arg canAutoHopToLine: allows 夸克GO原画 -> 夸克原画, blocks QR & cross-drive
+            Cms.Line quarkGo = new Cms.Line();
+            quarkGo.name = "夸克GO原画";
+            Cms.Line quarkPreview = new Cms.Line();
+            quarkPreview.name = "夸克预覧画质";
+            Cms.Episode qpEp = new Cms.Episode();
+            qpEp.name = "4K.mkv";
+            qpEp.url = "quark://file/1";
+            Cms.Line quarkQr = new Cms.Line();
+            quarkQr.name = "夸克扫码";
+            Cms.Episode qrEp = new Cms.Episode();
+            qrEp.name = "4K.mkv";
+            qrEp.url = "quark://qr/1";
+            Cms.Line ucLine = new Cms.Line();
+            ucLine.name = "优汐原画";
+            Cms.Episode ucEp = new Cms.Episode();
+            ucEp.name = "4K.mkv";
+            ucEp.url = "uc://file/1";
+            check(
+                    PlaybackController.canAutoHopToLine(quarkSite, quarkGo, quarkPreview, qpEp),
+                    "R13.5: permits same-drive non-GO sibling hop (夸克GO原画 -> 夸克预覧画质)");
+            check(
+                    !PlaybackController.canAutoHopToLine(quarkSite, quarkGo, quarkQr, qrEp),
+                    "R13.5b: refuses auto-hop onto QR/login line (夸克扫码)");
+            check(
+                    !PlaybackController.canAutoHopToLine(quarkSite, quarkGo, ucLine, ucEp),
+                    "R13.5c: refuses auto-hop across different cloud drives (夸克 -> 优汐)");
+
+            // 6. Personal netdisk media file detection protects video items from action hijack
+            check(
+                    SourceController.looksLikePersonalNetdiskMediaFile(
+                            "Possible.Love.2026.2160p.mkv", "", "{\"fid\":\"f123\"}"),
+                    "R13.6: recognizes .mkv file in personal netdisk as real media");
+            check(
+                    SourceController.looksLikePersonalNetdiskMediaFile(
+                            "可能的爱", "23.78 GB", "{\"fid\":\"f123\",\"path\":\"/Movies/a.mkv\"}"),
+                    "R13.6b: recognizes size-tagged JSON fid entry in personal netdisk as real media");
+            check(
+                    !SourceController.looksLikePersonalNetdiskMediaFile(
+                            "夸克扫码登录", "未登录", "{\"actionId\":\"quark\",\"qrcode\":true}"),
+                    "R13.6c: keeps QR login action card classified as action");
+
+            // 7. Tier-2 cross-drive sibling fallback (when all same-drive lines fail on same video)
+            Cms.Line directLine = new Cms.Line();
+            directLine.name = "量子m3u8";
+            check(
+                    PlaybackController.canAutoHopCrossDriveFallback(
+                            quarkSite, ucLine, quarkPreview, qpEp),
+                    "R13.7: Tier-2 allows cloud->cloud non-GO non-QR fallback on same video (UC -> 夸克预覧画质)");
+            check(
+                    !PlaybackController.canAutoHopCrossDriveFallback(
+                            quarkSite, ucLine, quarkGo, qpEp)
+                            && !PlaybackController.canAutoHopCrossDriveFallback(
+                                    quarkSite, ucLine, quarkQr, qrEp),
+                    "R13.7b: Tier-2 refuses GO-proxy and QR/login lines");
+            check(
+                    !PlaybackController.canAutoHopCrossDriveFallback(
+                            quarkSite, directLine, quarkPreview, qpEp),
+                    "R13.7c: Tier-2 preserves R10.2 direct-line isolation (non-netdisk never hops to netdisk)");
+        } finally {
+            ProxyAddress.port = origPort;
+            PlaybackController.clearLoopbackPortCache();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         File tmpRoot =
                 args.length > 0
@@ -4580,6 +4741,7 @@ public final class TvPlaybackMultiSourceChecks {
         testTenthRecheckReworkContracts(tmpRoot);
         testEleventhRecheckReworkContracts();
         testTwelfthRecheckSameLineSeasonContracts();
+        testRound5HistoryAndNetdiskRecoveryContracts();
         testTvOfficialNoticeContracts();
         testSourceCodeStructuralGuards();
 

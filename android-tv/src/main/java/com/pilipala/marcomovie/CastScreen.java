@@ -34,17 +34,47 @@ final class CastScreen {
     }
 
     void show() {
-        a.renderPage("无线投屏", "");
+        a.renderPage("", "");
+        a.body.setPadding(a.dp(48), a.dp(24), a.dp(48), a.dp(36));
         a.body.setTag("cast-screen");
         screenTicket = a.generation;
+
+        boolean enabled = a.prefs.getBoolean(Prefs.CAST_ENABLED, true);
+        LinearLayout header = a.row();
+        header.setTag("cast-modern-header");
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView heading = a.text("无线投屏", 28, TvV17Theme.TEXT);
+        heading.setTypeface(null, Typeface.BOLD);
+        header.addView(heading, new LinearLayout.LayoutParams(-2, -2));
+
+        TextView statusPill =
+                a.text(
+                        a.privateMode ? "● 隐私空间隔离" : (enabled ? "● 接收在线" : "● 已关闭"),
+                        12,
+                        a.privateMode ? 0xfffbbf24 : (enabled ? 0xff66d4cf : TvV17Theme.MUTED));
+        statusPill.setTypeface(null, Typeface.BOLD);
+        statusPill.setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(5));
+        statusPill.setBackground(TvV17Surface.rounded(0x22ffffff, a.dp(999), 0, 0));
+        LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(-2, -2);
+        pillLp.leftMargin = a.dp(14);
+        header.addView(statusPill, pillLp);
+
+        header.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
+        Button backBtn = a.navButton("‹ 返回", "cast-back", a::onBackPressed);
+        backBtn.setMinHeight(a.dp(38));
+        backBtn.setMinimumHeight(a.dp(38));
+        backBtn.setPadding(a.dp(16), 0, a.dp(16), 0);
+        header.addView(backBtn, new LinearLayout.LayoutParams(-2, a.dp(38)));
+        a.body.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(a.body, 16);
+
         if (a.privateMode) {
             a.paragraph("当前处于隐私空间，所有局域网广播与远程投屏接收已严格隔离关闭。退出隐私空间后即可使用无线投屏。");
-            Button backBtn = a.button("返回", "primary", a::onBackPressed);
-            a.addButton(a.body, backBtn);
+            Button privBackBtn = a.button("返回", "primary", a::onBackPressed);
+            a.addButton(a.body, privBackBtn);
             return;
         }
 
-        boolean enabled = a.prefs.getBoolean(Prefs.CAST_ENABLED, true);
         a.syncCastService();
         String deviceName = a.prefs.getString(Prefs.CAST_DEVICE_NAME, "Marco Movie 电视端");
         if (deviceName == null || deviceName.trim().isEmpty()) {
@@ -87,7 +117,7 @@ final class CastScreen {
         // Left Card: TV Cast Receiver Info & Usage Guide
         LinearLayout infoCard = a.vertical();
         infoCard.setPadding(a.dp(24), a.dp(22), a.dp(24), a.dp(22));
-        infoCard.setBackground(TvPageSurface.panel(a));
+        infoCard.setBackground(TvV17Surface.rounded(TvV17Theme.SURFACE_GROUP, a.dp(18), 0, 0));
 
         TextView infoTitle = a.text("本机接收设备", 14, MainActivity.WHITE);
         infoTitle.setTypeface(null, Typeface.BOLD);
@@ -145,7 +175,7 @@ final class CastScreen {
         LinearLayout qrCard = a.vertical();
         qrCard.setGravity(Gravity.CENTER_HORIZONTAL);
         qrCard.setPadding(a.dp(22), a.dp(22), a.dp(22), a.dp(22));
-        qrCard.setBackground(TvPageSurface.panel(a));
+        qrCard.setBackground(TvV17Surface.rounded(TvV17Theme.SURFACE_GROUP, a.dp(18), 0, 0));
 
         TextView qrTitle = a.text("扫码网页直投 / 手机遥控", 17.5f, MainActivity.WHITE);
         qrTitle.setTypeface(null, Typeface.BOLD);

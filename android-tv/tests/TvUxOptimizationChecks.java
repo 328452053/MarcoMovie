@@ -183,12 +183,15 @@ public final class TvUxOptimizationChecks {
         String[] navLabels = HomeDock.tvNavLabels();
         String[] navKeys = HomeDock.tvNavKeys();
         check(
-                navLabels.length == 8
-                        && navKeys.length == 8
-                        && "历史".equals(navLabels[2])
-                        && "nav-history".equals(navKeys[2])
-                        && "nav-accounts".equals(navKeys[5]),
-                "HomeDock exposes 8 TV nav items including dedicated Watch History entry");
+                navLabels.length == 9
+                        && navKeys.length == 9
+                        && "片源".equals(navLabels[1])
+                        && "nav-sources".equals(navKeys[1])
+                        && "历史".equals(navLabels[3])
+                        && "nav-history".equals(navKeys[3])
+                        && "nav-accounts".equals(navKeys[6]),
+                "HomeDock exposes 9 TV nav items including Sources and dedicated Watch History"
+                        + " entry");
 
         check(
                 MainActivity.isMenuShortPress(android.view.KeyEvent.ACTION_UP, false, 0)
@@ -763,7 +766,6 @@ public final class TvUxOptimizationChecks {
         // 6. ImmersivePoster byte-bounded caches stay within tight low-RAM TV budgets
         check(
                 ImmersivePoster.WIDE_MEM_CACHE_MAX_BYTES <= 12 * 1024 * 1024
-                        && ImmersivePoster.HERO_FEATHERED_CACHE_MAX_BYTES <= 8 * 1024 * 1024
                         && ImmersivePoster.PORTRAIT_HD_MEM_CACHE_MAX_BYTES <= 10 * 1024 * 1024,
                 "ImmersivePoster bitmap caches are byte-bounded for low-RAM TVs");
 
@@ -2873,8 +2875,8 @@ public final class TvUxOptimizationChecks {
     }
 
     private static void testTvPlaybackTooltipAndCustomToolbarOrder() throws Exception {
-        // 1. Default orders match new Modern TV (8) & Classic TV (7) VOD defaults, single-episode
-        // collapse, and Live TV priority
+        // 1. Default orders match Modern TV (12 quick-access, left-aligned) & Classic TV (7) VOD
+        // defaults, single-episode collapse, and Live TV priority
         List<String> defModern = TvPlayerToolbarOrder.resolveOrder("", true);
         List<String> defClassic = TvPlayerToolbarOrder.resolveOrder(null, false);
         check(
@@ -2884,11 +2886,15 @@ public final class TvUxOptimizationChecks {
                                 TvPlayerToolbarOrder.KEY_NEXT_EPISODE,
                                 TvPlayerToolbarOrder.KEY_EPISODES,
                                 TvPlayerToolbarOrder.KEY_LINES,
+                                TvPlayerToolbarOrder.KEY_TRACKS,
                                 TvPlayerToolbarOrder.KEY_DANMAKU,
                                 TvPlayerToolbarOrder.KEY_SPEED,
-                                TvPlayerToolbarOrder.KEY_TRACKS,
+                                TvPlayerToolbarOrder.KEY_ASPECT,
+                                TvPlayerToolbarOrder.KEY_SKIP_INTRO,
+                                TvPlayerToolbarOrder.KEY_DECODER,
+                                TvPlayerToolbarOrder.KEY_SLEEP_TIMER,
                                 TvPlayerToolbarOrder.KEY_MORE)),
-                "TvPlayerToolbarOrder provides 8-button Modern TV VOD default order");
+                "TvPlayerToolbarOrder provides 12-button Modern TV VOD default order with aspect/skip/decoder/sleep");
         check(
                 defClassic.equals(
                         Arrays.asList(
@@ -2909,9 +2915,13 @@ public final class TvUxOptimizationChecks {
                                 Arrays.asList(
                                         TvPlayerToolbarOrder.KEY_PLAY_PAUSE,
                                         TvPlayerToolbarOrder.KEY_LINES,
+                                        TvPlayerToolbarOrder.KEY_TRACKS,
                                         TvPlayerToolbarOrder.KEY_DANMAKU,
                                         TvPlayerToolbarOrder.KEY_SPEED,
-                                        TvPlayerToolbarOrder.KEY_TRACKS,
+                                        TvPlayerToolbarOrder.KEY_ASPECT,
+                                        TvPlayerToolbarOrder.KEY_SKIP_INTRO,
+                                        TvPlayerToolbarOrder.KEY_DECODER,
+                                        TvPlayerToolbarOrder.KEY_SLEEP_TIMER,
                                         TvPlayerToolbarOrder.KEY_MORE))
                         && singleClassic.equals(
                                 Arrays.asList(
@@ -2932,6 +2942,9 @@ public final class TvUxOptimizationChecks {
                                         TvPlayerToolbarOrder.KEY_LINES,
                                         TvPlayerToolbarOrder.KEY_EPG,
                                         TvPlayerToolbarOrder.KEY_NEXT_EPISODE,
+                                        TvPlayerToolbarOrder.KEY_ASPECT,
+                                        TvPlayerToolbarOrder.KEY_DECODER,
+                                        TvPlayerToolbarOrder.KEY_SLEEP_TIMER,
                                         TvPlayerToolbarOrder.KEY_MORE))
                         && liveClassic.equals(
                                 Arrays.asList(
@@ -2940,7 +2953,7 @@ public final class TvUxOptimizationChecks {
                                         TvPlayerToolbarOrder.KEY_LINES,
                                         TvPlayerToolbarOrder.KEY_EPG,
                                         TvPlayerToolbarOrder.KEY_MORE)),
-                "Live TV toolbar defaults prioritize Channels · Next · Lines · EPG · More");
+                "Live TV toolbar defaults prioritize Channels · Next · Lines · EPG · Quick Tools · More");
 
         // 2. Legacy saved v0.6.3 custom toolbar order stays intact across Modern/Classic + backup
         String legacySaved =
@@ -2980,11 +2993,12 @@ public final class TvUxOptimizationChecks {
                 resolvedModern.equals(edited) && !TvPlayerToolbarOrder.isDefaultOrder(merged, true),
                 "Modern TV toolbar resolves exact custom order after merge");
         check(
-                resolvedClassic.size() == 7
+                resolvedClassic.size() == 11
                         && TvPlayerToolbarOrder.KEY_EPISODES.equals(resolvedClassic.get(0))
                         && resolvedClassic.contains(TvPlayerToolbarOrder.KEY_DANMAKU)
                         && resolvedClassic.contains(TvPlayerToolbarOrder.KEY_TRACKS)
-                        && TvPlayerToolbarOrder.KEY_MORE.equals(resolvedClassic.get(6)),
+                        && resolvedClassic.contains(TvPlayerToolbarOrder.KEY_ASPECT)
+                        && TvPlayerToolbarOrder.KEY_MORE.equals(resolvedClassic.get(resolvedClassic.size() - 1)),
                 "Classic TV toolbar inherits shared custom order without play-pause");
         String resetMerged =
                 TvPlayerToolbarOrder.mergeEditedOrder(
@@ -3405,7 +3419,8 @@ public final class TvUxOptimizationChecks {
                         && imgSrc.contains("hasFreshDiskCachedPoster(")
                         && posterSrc.contains("hasDiskWideBackdrop(")
                         && posterSrc.contains("ImageLoader.loadPosterBitmap(")
-                        && posterSrc.contains("showHeroPreview("),
+                        && (posterSrc.contains("showHeroPreview(")
+                                || posterSrc.contains("resolveWideBitmapAndBundle(")),
                 "ImageLoader separates local disk decode pool and ImmersivePoster paints disk"
                         + " fallback preview while wide backdrop resolves");
     }

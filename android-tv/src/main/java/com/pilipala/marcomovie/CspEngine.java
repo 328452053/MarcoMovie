@@ -1289,6 +1289,11 @@ public final class CspEngine implements SourceEngine {
         return call(
                 "detail",
                 () -> {
+                    ClassLoader spiderLoader = spider.getClass().getClassLoader();
+                    if (spiderLoader instanceof DexClassLoader) {
+                        activeProxyLoader = (DexClassLoader) spiderLoader;
+                    }
+                    initPluginProxy(spiderLoader);
                     try {
                         return spider.detailContent(Collections.singletonList(id));
                     } catch (Throwable t) {

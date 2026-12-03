@@ -199,8 +199,13 @@ public final class TvAppleOverhaulChecks {
                         && searchSrc.contains("filterScrollView.setClipChildren(true)")
                         && searchSrc.contains("suggestionScroll.setClipChildren(true)")
                         && searchSrc.contains("syncTvPinyinBarVisibility()")
-                        && searchSrc.contains("left.addView(pinyinSlot,")
-                        && searchSrc.contains("titleSlot.addView(tvLeftSuggestionScroll,"),
+                        && ((searchSrc.contains("left.addView(pinyinSlot,")
+                                        && searchSrc.contains(
+                                                "titleSlot.addView(tvLeftSuggestionScroll,"))
+                                || (searchSrc.contains(
+                                                "tvReservedSuggestZone.addView(tvLeftSuggestionScroll,")
+                                        && searchSrc.contains("tvPinyinSlot = new FrameLayout(")
+                                        && searchSrc.contains("left.addView(tvReservedSuggestZone,"))),
                 "TV search clips horizontal scrollers and keeps fixed candidate slots above the keys");
 
         String posterCardSrc =
@@ -579,11 +584,14 @@ public final class TvAppleOverhaulChecks {
 
         check(
                 homeSrc.contains("class HeroCoverImageView")
-                        && homeSrc.contains("PorterDuff.Mode.ADD")
+                        && homeSrc.contains("PorterDuff.Mode.DST_IN")
+                        && !homeSrc.contains("PorterDuff.Mode.ADD")
+                        && !homeSrc.contains("clearToPlaceholder")
+                        && homeSrc.contains("class HeroFeatherScrimView")
                         && !homeSrc.contains("ImageLoader.cachedPosterBitmap(a, item.poster")
-                        && posterSrc.contains("HERO_FEATHERED_CACHE.put(featheredKey, feathered)"),
-                "Home Hero uses smooth additive crossfade transitions and prewarms feathered"
-                        + " textures without stretched portrait flashes");
+                        && posterSrc.contains("WIDE_MEM_CACHE.put(cacheKey"),
+                "Home Hero uses smooth non-additive crossfade transitions and DST_IN true alpha"
+                        + " hardware feather stage without black or portrait-crop flashes");
 
         // 11. Side-by-side "未完待续" 2-item recent history shelf & direct resume (Item 2)
         WatchHistory.Entry h1 = new WatchHistory.Entry();

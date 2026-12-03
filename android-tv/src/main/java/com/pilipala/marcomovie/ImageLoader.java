@@ -15,16 +15,22 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.ref.WeakReference;
+import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.SSLException;
 
 /**
  * Bounded asynchronous poster/artwork loader, memory cache trimming, and background atmosphere
@@ -86,14 +92,24 @@ final class ImageLoader {
             new java.util.WeakHashMap<>();
     private static final ConcurrentHashMap<String, String> LAST_CACHE_KEY_BY_URL =
             new ConcurrentHashMap<>();
-    private static final java.util.concurrent.ExecutorService DISK_DECODE_POOL =
-            createDiskDecodePool();
+    private static final ConcurrentHashMap<String, Long> POSTER_DISK_INDEX =
+            new ConcurrentHashMap<>();
+    private static volatile boolean posterDiskIndexReady = false;
+    private static final AtomicBoolean posterDiskIndexScheduled = new AtomicBoolean(false);
+    private static final ConcurrentHashMap<String, Long> NEGATIVE_HOST_UNTIL_MS =
+            new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Long> NEGATIVE_URL_UNTIL_MS =
+            new ConcurrentHashMap<>();
+    private static final long DISK_FRESH_MS = 7L * 24 * 3600 * 1000L;
+    private static final long NEGATIVE_HOST_TTL_MS = 45_000L;
+    private static final long NEGATIVE_URL_TTL_MS = 60_000L;
+    private static final ExecutorService DISK_DECODE_POOL = createDiskDecodePool();
 
-    private static java.util.concurrent.ExecutorService createDiskDecodePool() {
-        java.util.concurrent.ThreadPoolExecutor pool =
-                new java.util.concurrent.ThreadPoolExecutor(
-                        3,
-                        3,
+    private static ExecutorService createDiskDecodePool() {
+        ThreadPoolExecutor pool =
+                new ThreadPoolExecutor(
+                        4,
+                        4,
                         20L,
                         java.util.concurrent.TimeUnit.SECONDS,
                         new java.util.concurrent.LinkedBlockingQueue<Runnable>(),
@@ -106,10 +122,99 @@ final class ImageLoader {
         return pool;
     }
 
+    static void ensureArtworkPoolCapacity(ExecutorService pool) {
+        if (!(pool instanceof ThreadPoolExecutor)) return;
+        ThreadPoolExecutor tpe = (ThreadPoolExecutor) pool;
+        try {
+            if (tpe.getMaximumPoolSize() < 10) {
+                tpe.setMaximumPoolSize(10);
+            }
+            if (tpe.getCorePoolSize() < 8) {
+                tpe.setCorePoolSize(8);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void prewarmDiskIndexAsync(Context context) {
+        ensurePosterDiskIndexAsync(context);
+    }
+
+    private static void ensurePosterDiskIndexAsync(Context context) {
+        if (context == null || posterDiskIndexReady) return;
+        if (!posterDiskIndexScheduled.compareAndSet(false, true)) return;
+        final Context appCtx = context.getApplicationContext();
+        try {
+            DISK_DECODE_POOL.execute(
+                    () -> {
+                        try {
+                            File dir = new File(appCtx.getCacheDir(), "posters_v2");
+                            File[] files = dir.listFiles();
+                            if (files != null) {
+                                long now = System.currentTimeMillis();
+                                for (File f : files) {
+                                    if (!f.isFile()) continue;
+                                    long len = f.length();
+                                    long mod = f.lastModified();
+                                    if (len > 128
+                                            && len <= 8 * 1024 * 1024
+                                            && (now - mod) <= DISK_FRESH_MS) {
+                                        POSTER_DISK_INDEX.put(f.getName(), Long.valueOf(mod));
+                                    }
+                                }
+                            }
+                            posterDiskIndexReady = true;
+                        } catch (Throwable ignored) {
+                        }
+                    });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static boolean isNegativeHost(String host) {
+        if (host == null || host.isEmpty()) return false;
+        Long until = NEGATIVE_HOST_UNTIL_MS.get(host.toLowerCase(Locale.ROOT));
+        if (until == null) return false;
+        if (until.longValue() > System.currentTimeMillis()) return true;
+        NEGATIVE_HOST_UNTIL_MS.remove(host.toLowerCase(Locale.ROOT), until);
+        return false;
+    }
+
+    static void recordNegativeHost(String host, long ttlMs) {
+        if (host == null || host.isEmpty()) return;
+        if (NEGATIVE_HOST_UNTIL_MS.size() >= 256) NEGATIVE_HOST_UNTIL_MS.clear();
+        NEGATIVE_HOST_UNTIL_MS.put(
+                host.toLowerCase(Locale.ROOT), Long.valueOf(System.currentTimeMillis() + ttlMs));
+    }
+
+    static boolean isNegativeUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
+        Long until = NEGATIVE_URL_UNTIL_MS.get(url);
+        if (until == null) return false;
+        if (until.longValue() > System.currentTimeMillis()) return true;
+        NEGATIVE_URL_UNTIL_MS.remove(url, until);
+        return false;
+    }
+
+    static void recordNegativeUrl(String url, long ttlMs) {
+        if (url == null || url.isEmpty()) return;
+        if (NEGATIVE_URL_UNTIL_MS.size() >= 256) NEGATIVE_URL_UNTIL_MS.clear();
+        NEGATIVE_URL_UNTIL_MS.put(url, Long.valueOf(System.currentTimeMillis() + ttlMs));
+    }
+
     private static void putCachedBitmap(
             MainActivity a, String normalizedUrl, String key, Bitmap bitmap) {
-        if (a == null || a.images == null || key == null || bitmap == null) return;
-        a.images.put(key, bitmap);
+        if (a == null) return;
+        putCachedBitmap(a.images, normalizedUrl, key, bitmap);
+    }
+
+    static void putCachedBitmap(
+            android.util.LruCache<String, Bitmap> images,
+            String normalizedUrl,
+            String key,
+            Bitmap bitmap) {
+        if (images == null || key == null || bitmap == null) return;
+        images.put(key, bitmap);
         if (normalizedUrl != null && !normalizedUrl.isEmpty()) {
             if (LAST_CACHE_KEY_BY_URL.size() > 512) {
                 LAST_CACHE_KEY_BY_URL.clear();
@@ -316,18 +421,45 @@ final class ImageLoader {
     static boolean isLocalArtworkAddress(String address) {
         if (address == null) return false;
         String lower = address.trim().toLowerCase(Locale.ROOT);
-        return lower.startsWith("file://") || lower.startsWith("content://");
+        return lower.startsWith("file:/") || lower.startsWith("content://");
+    }
+
+    private static boolean isPreLayoutCardCacheKey(String cacheKey) {
+        if (cacheKey == null || cacheKey.endsWith("|detail")) return false;
+        int defW = ImageDecodePolicy.targetWidth(0, false);
+        int defH = ImageDecodePolicy.targetHeight(0, false);
+        return cacheKey.contains("|" + defW + "x" + defH + "|");
     }
 
     private static boolean isReasonablePosterReuse(
             MainActivity a, Bitmap bmp, int targetW, int targetH) {
+        return isReasonablePosterReuse(a != null && a.isTvDevice(), bmp, targetW, targetH, null);
+    }
+
+    private static boolean isReasonablePosterReuse(
+            MainActivity a, Bitmap bmp, int targetW, int targetH, String sourceKey) {
+        return isReasonablePosterReuse(
+                a != null && a.isTvDevice(), bmp, targetW, targetH, sourceKey);
+    }
+
+    static boolean isReasonablePosterReuse(
+            boolean isTvDevice, Bitmap bmp, int targetW, int targetH, String sourceKey) {
         if (bmp == null || bmp.isRecycled()) return false;
         if (targetW <= 0 || targetH <= 0) return true;
         int bw = bmp.getWidth();
         int bh = bmp.getHeight();
-        if (bw > targetW * 2 || bh > targetH * 2) return false;
-        if (a != null
-                && a.isTvDevice()
+        if (bw <= 0 || bh <= 0) return false;
+        // Reject tiny thumbnails (e.g. 100x150) for larger targets (e.g. 600x900 or 240x350)
+        if ((long) bw * 10L < (long) targetW * 6L || (long) bh * 10L < (long) targetH * 6L) {
+            return false;
+        }
+        boolean preLayoutCard = isPreLayoutCardCacheKey(sourceKey);
+        long maxNum = preLayoutCard ? 315L : 260L;
+        if ((long) bw * 100L > (long) targetW * maxNum
+                || (long) bh * 100L > (long) targetH * maxNum) {
+            return false;
+        }
+        if (isTvDevice
                 && bmp.getConfig() == Bitmap.Config.ARGB_8888
                 && (long) bw * (long) bh * 4L > (long) targetW * (long) targetH * 3L) {
             return false;
@@ -337,7 +469,13 @@ final class ImageLoader {
 
     private static Bitmap downscaleTvCardPosterIfOversized(
             MainActivity a, Bitmap decoded, int targetW, int targetH) {
-        if (a == null || !a.isTvDevice() || decoded == null || decoded.isRecycled()) return decoded;
+        if (a == null || !a.isTvDevice()) return decoded;
+        return downscaleTvCardPosterIfOversized(true, decoded, targetW, targetH);
+    }
+
+    static Bitmap downscaleTvCardPosterIfOversized(
+            boolean tvDevice, Bitmap decoded, int targetW, int targetH) {
+        if (!tvDevice || decoded == null || decoded.isRecycled()) return decoded;
         if (targetW <= 0 || targetH <= 0) return decoded;
         int bw = decoded.getWidth();
         int bh = decoded.getHeight();
@@ -362,7 +500,18 @@ final class ImageLoader {
 
     static Bitmap cachedPosterBitmap(
             MainActivity a, String address, int targetWidth, int targetHeight) {
-        if (a == null || a.images == null || address == null || address.isEmpty()) return null;
+        if (a == null || a.images == null) return null;
+        return cachedPosterBitmapFromCache(
+                a.images, a.isTvDevice(), address, targetWidth, targetHeight);
+    }
+
+    static Bitmap cachedPosterBitmapFromCache(
+            android.util.LruCache<String, Bitmap> images,
+            boolean isTvDevice,
+            String address,
+            int targetWidth,
+            int targetHeight) {
+        if (images == null || address == null || address.isEmpty()) return null;
         String normalized = normalizeArtworkAddress(address);
         if (!Cms.isHttp(normalized)
                 && !normalized.startsWith("catpaw://")
@@ -372,21 +521,21 @@ final class ImageLoader {
         int w = ImageDecodePolicy.targetWidth(targetWidth, false);
         int h = ImageDecodePolicy.targetHeight(targetHeight, false);
         String key = ImageDecodePolicy.cacheKey(normalized, w, h, true, false);
-        Bitmap bmp = a.images.get(key);
+        Bitmap bmp = images.get(key);
         if (bmp != null && !bmp.isRecycled()) return bmp;
-        Bitmap fallback = a.images.get(normalized);
-        if (isReasonablePosterReuse(a, fallback, w, h)) return fallback;
+        Bitmap fallback = images.get(normalized);
+        if (isReasonablePosterReuse(isTvDevice, fallback, w, h, normalized)) return fallback;
         int defW = ImageDecodePolicy.targetWidth(0, false);
         int defH = ImageDecodePolicy.targetHeight(0, false);
         if (defW != w || defH != h) {
             String defKey = ImageDecodePolicy.cacheKey(normalized, defW, defH, true, false);
-            Bitmap defBmp = a.images.get(defKey);
-            if (isReasonablePosterReuse(a, defBmp, w, h)) return defBmp;
+            Bitmap defBmp = images.get(defKey);
+            if (isReasonablePosterReuse(isTvDevice, defBmp, w, h, defKey)) return defBmp;
         }
         String lastKey = LAST_CACHE_KEY_BY_URL.get(normalized);
         if (lastKey != null && !lastKey.equals(key)) {
-            Bitmap reuse = a.images.get(lastKey);
-            if (isReasonablePosterReuse(a, reuse, w, h)) return reuse;
+            Bitmap reuse = images.get(lastKey);
+            if (isReasonablePosterReuse(isTvDevice, reuse, w, h, lastKey)) return reuse;
         }
         return null;
     }
@@ -399,6 +548,8 @@ final class ImageLoader {
     static void preloadDiskCachedPoster(
             final MainActivity a, String address, int targetWidth, int targetHeight) {
         if (a == null || a.images == null || a.artwork == null || address == null) return;
+        ensureArtworkPoolCapacity(a.artwork);
+        ensurePosterDiskIndexAsync(a);
         final String normalized = normalizeArtworkAddress(address);
         final boolean isLocal = isLocalArtworkAddress(normalized);
         if (!Cms.isHttp(normalized) && !isLocal) return;
@@ -519,6 +670,8 @@ final class ImageLoader {
             unbindBitmapTarget(a, ownerToken);
         }
         if (a == null || callback == null || address == null || address.isEmpty()) return;
+        ensureArtworkPoolCapacity(a.artwork);
+        ensurePosterDiskIndexAsync(a);
         if (isScopeCancelled(scopeToken) || (ticket != 0 && ticket != a.generation)) return;
         final String normalized = normalizeArtworkAddress(address);
         String baseAddr = Cms.imageRequest(normalized).url;
@@ -715,9 +868,20 @@ final class ImageLoader {
             return;
         }
         address = normalized;
+        ensureArtworkPoolCapacity(a.artwork);
+        ensurePosterDiskIndexAsync(a);
         final int ticket = a.generation;
-        int initialW = ImageDecodePolicy.targetWidth(image.getWidth(), detail);
-        int initialH = ImageDecodePolicy.targetHeight(image.getHeight(), detail);
+        int rawViewW = image.getWidth();
+        int rawViewH = image.getHeight();
+        if (rawViewW <= 64 || rawViewH <= 64) {
+            android.view.ViewGroup.LayoutParams lp = image.getLayoutParams();
+            if (lp != null) {
+                if (rawViewW <= 64 && lp.width > 64) rawViewW = lp.width;
+                if (rawViewH <= 64 && lp.height > 64) rawViewH = lp.height;
+            }
+        }
+        int initialW = ImageDecodePolicy.targetWidth(rawViewW, detail);
+        int initialH = ImageDecodePolicy.targetHeight(rawViewH, detail);
         boolean initialCrop = image.getScaleType() == ImageView.ScaleType.CENTER_CROP;
         String initialKey =
                 ImageDecodePolicy.cacheKey(address, initialW, initialH, initialCrop, detail);
@@ -730,6 +894,9 @@ final class ImageLoader {
             return;
         }
         Bitmap preview = a.images.get(address);
+        if (preview != null && !isReasonablePosterReuse(a, preview, initialW, initialH, address)) {
+            preview = null;
+        }
         if ((preview == null || preview.isRecycled()) && detail) {
             String gridKey =
                     ImageDecodePolicy.cacheKey(
@@ -739,6 +906,15 @@ final class ImageLoader {
                             true,
                             false);
             preview = a.images.get(gridKey);
+        }
+        if (preview == null || preview.isRecycled()) {
+            String lastKey = LAST_CACHE_KEY_BY_URL.get(address);
+            if (lastKey != null && !lastKey.equals(initialKey)) {
+                Bitmap reuse = a.images.get(lastKey);
+                if (isReasonablePosterReuse(a, reuse, initialW, initialH, lastKey)) {
+                    preview = reuse;
+                }
+            }
         }
         if (preview != null && !preview.isRecycled()) {
             image.animate().cancel();
@@ -752,14 +928,207 @@ final class ImageLoader {
         startPosterLoad(a, address, image, detail, ticket, bindToken, scopeToken);
     }
 
+    /**
+     * Loads a transparent artwork bitmap (such as an official PNG ClearLogo) strictly with {@link
+     * Bitmap.Config#ARGB_8888}, preserving alpha channel without RGB_565 downscaling, supporting
+     * TMDB DoH, Emby {@code /Images/Primary} token headers, {@code posters_v2} disk/memory cache,
+     * and scope/owner/ticket cancellation.
+     */
+    static void loadTransparentArtworkBitmap(
+            final MainActivity a,
+            String address,
+            int maxWidth,
+            int maxHeight,
+            final int ticket,
+            final int scopeToken,
+            final Object ownerToken,
+            final BitmapCallback callback) {
+        if (ownerToken != null) {
+            unbindBitmapTarget(a, ownerToken);
+        }
+        if (a == null || callback == null || address == null || address.trim().isEmpty()) return;
+        if (isScopeCancelled(scopeToken) || (ticket != 0 && ticket != a.generation)) return;
+        ensureArtworkPoolCapacity(a.artwork);
+        ensurePosterDiskIndexAsync(a);
+
+        final String normalized =
+                TvTmdbArtworkClient.rewriteImageUrl(a, normalizeArtworkAddress(address));
+        String baseAddr = Cms.imageRequest(normalized).url;
+        if (!Cms.isHttp(baseAddr)
+                && !normalized.startsWith("catpaw://")
+                && !isLocalArtworkAddress(normalized)) {
+            return;
+        }
+        final int boundW = Math.max(120, Math.min(1280, maxWidth > 0 ? maxWidth : 800));
+        final int boundH = Math.max(48, Math.min(480, maxHeight > 0 ? maxHeight : 260));
+        final String key =
+                ImageDecodePolicy.cacheKey(normalized, boundW, boundH, false, true) + "|alpha";
+
+        Bitmap cachedLogo = TvClearLogoResolver.peekCachedLogoBitmap(normalized);
+        if (cachedLogo != null && !cachedLogo.isRecycled()) {
+            callback.onBitmap(cachedLogo);
+            return;
+        }
+        if (a.images != null) {
+            Bitmap cached = a.images.get(key);
+            if (cached != null && !cached.isRecycled()) {
+                callback.onBitmap(cached);
+                return;
+            }
+        }
+
+        final int bindToken = NEXT_BIND_TOKEN.incrementAndGet();
+        final Waiter selfWaiter = new Waiter(ownerToken, callback, bindToken, scopeToken, ticket);
+        final InFlightEntry owned = new InFlightEntry();
+        synchronized (IN_FLIGHT) {
+            if (isScopeCancelled(scopeToken)) return;
+            if (ownerToken != null) {
+                OWNER_BIND_TOKENS.put(ownerToken, Integer.valueOf(bindToken));
+            }
+            InFlightEntry existing = IN_FLIGHT.get(key);
+            if (existing != null) {
+                for (Iterator<Waiter> it = existing.waiters.iterator(); it.hasNext(); ) {
+                    Waiter w = it.next();
+                    if (w.isDead()
+                            || isScopeCancelled(w.scopeToken)
+                            || (ownerToken != null && w.ownerToken == ownerToken)) {
+                        it.remove();
+                    }
+                }
+                if (!existing.waiters.isEmpty()) {
+                    existing.waiters.add(selfWaiter);
+                    return;
+                }
+                if (existing.future != null) existing.future.cancel(true);
+                IN_FLIGHT.remove(key);
+            }
+            owned.waiters.add(selfWaiter);
+            IN_FLIGHT.put(key, owned);
+        }
+
+        final boolean preferDiskPool =
+                isLocalArtworkAddress(normalized) || hasFreshDiskCachedPoster(a, normalized, true);
+        ExecutorService targetPool = preferDiskPool ? DISK_DECODE_POOL : a.artwork;
+        Future<?> request =
+                RequestScope.submit(
+                        targetPool,
+                        () -> {
+                            if (!hasActiveWaiters(key, owned, a.generation)) return;
+                            try {
+                                byte[] bytes;
+                                if (isLocalArtworkAddress(normalized)) {
+                                    bytes = readLocalArtworkBytes(a, normalized);
+                                } else {
+                                    Cms.ImageRequest source = Cms.imageRequest(normalized);
+                                    String resolvedUrl = Cms.normalizeHttp(source.url);
+                                    if (resolvedUrl.startsWith("catpaw://")) {
+                                        resolvedUrl =
+                                                new com.pilipala.catpaw.CatPawHost(a)
+                                                        .resolve(resolvedUrl);
+                                    }
+                                    bytes =
+                                            fetchPosterBytesWithFallback(
+                                                    a, source, resolvedUrl, resolvedUrl, true);
+                                }
+                                if (bytes == null || bytes.length == 0) return;
+                                if (!hasActiveWaiters(key, owned, a.generation)) return;
+                                BitmapFactory.Options options = new BitmapFactory.Options();
+                                options.inJustDecodeBounds = true;
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+                                if (options.outWidth <= 0 || options.outHeight <= 0) return;
+                                options.inSampleSize =
+                                        ImageDecodePolicy.sampleTransparent(
+                                                options.outWidth,
+                                                options.outHeight,
+                                                boundW,
+                                                boundH);
+                                options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                                options.inJustDecodeBounds = false;
+                                RequestScope.current().check();
+                                Bitmap decoded =
+                                        BitmapFactory.decodeByteArray(
+                                                bytes, 0, bytes.length, options);
+                                if (decoded == null) return;
+                                Bitmap trimmed =
+                                        TvClearLogoResolver.trimTransparentMarginsIfNeeded(decoded);
+                                if (trimmed != null && trimmed != decoded) {
+                                    decoded.recycle();
+                                    decoded = trimmed;
+                                }
+                                final Bitmap bitmap = decoded;
+                                if (Thread.currentThread().isInterrupted()
+                                        || !hasActiveWaiters(key, owned, a.generation)) {
+                                    bitmap.recycle();
+                                    return;
+                                }
+                                putCachedBitmap(a, normalized, key, bitmap);
+                                final java.util.List<Waiter> targets;
+                                synchronized (IN_FLIGHT) {
+                                    InFlightEntry removed =
+                                            IN_FLIGHT.get(key) == owned
+                                                    ? IN_FLIGHT.remove(key)
+                                                    : null;
+                                    targets =
+                                            removed == null
+                                                    ? java.util.Collections.<Waiter>emptyList()
+                                                    : new java.util.ArrayList<>(removed.waiters);
+                                }
+                                if (targets.isEmpty()) return;
+                                a.ui.post(
+                                        () -> {
+                                            if (a.isFinishing() || bitmap.isRecycled()) return;
+                                            for (Waiter waiter : targets) {
+                                                if (waiter.callback != null
+                                                        && isBitmapWaiterStillValid(
+                                                                waiter, a.generation)) {
+                                                    waiter.callback.onBitmap(bitmap);
+                                                }
+                                            }
+                                        });
+                            } catch (Throwable ignored) {
+                            } finally {
+                                synchronized (IN_FLIGHT) {
+                                    if (IN_FLIGHT.get(key) == owned) IN_FLIGHT.remove(key);
+                                }
+                            }
+                        });
+        boolean cancelImmediately = false;
+        synchronized (IN_FLIGHT) {
+            owned.future = request;
+            if (IN_FLIGHT.get(key) != owned || owned.waiters.isEmpty()) {
+                cancelImmediately = true;
+            }
+        }
+        if (cancelImmediately) {
+            request.cancel(true);
+            return;
+        }
+        for (Iterator<Future<?>> it = a.artworkRequests.iterator(); it.hasNext(); ) {
+            Future<?> f = it.next();
+            if (f.isDone() || f.isCancelled()) it.remove();
+        }
+        a.artworkRequests.add(request);
+    }
+
     private static byte[] readLocalArtworkBytes(Context context, String uriStr) {
         if (context == null || uriStr == null || uriStr.isEmpty()) return null;
         InputStream in = null;
         try {
             android.net.Uri uri = android.net.Uri.parse(uriStr);
-            if ("file".equalsIgnoreCase(uri.getScheme()) && uri.getPath() != null) {
-                File f = new File(uri.getPath());
-                if (!f.exists() || !f.canRead() || f.length() > 16 * 1024 * 1024) return null;
+            if ("file".equalsIgnoreCase(uri.getScheme())) {
+                File f = null;
+                if (uri.getPath() != null && !uri.getPath().isEmpty()) {
+                    f = new File(uri.getPath());
+                }
+                if (f == null || !f.exists()) {
+                    try {
+                        f = new File(new java.net.URI(uriStr));
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (f == null || !f.exists() || !f.canRead() || f.length() > 16 * 1024 * 1024) {
+                    return null;
+                }
                 in = new java.io.FileInputStream(f);
             } else {
                 in = context.getContentResolver().openInputStream(uri);
@@ -809,8 +1178,17 @@ final class ImageLoader {
                 || !Integer.valueOf(bindToken).equals(image.getTag(TAG_BIND_TOKEN))) {
             return;
         }
-        final int width = ImageDecodePolicy.targetWidth(image.getWidth(), detail);
-        final int height = ImageDecodePolicy.targetHeight(image.getHeight(), detail);
+        int rawViewW = image.getWidth();
+        int rawViewH = image.getHeight();
+        if (rawViewW <= 64 || rawViewH <= 64) {
+            android.view.ViewGroup.LayoutParams lp = image.getLayoutParams();
+            if (lp != null) {
+                if (rawViewW <= 64 && lp.width > 64) rawViewW = lp.width;
+                if (rawViewH <= 64 && lp.height > 64) rawViewH = lp.height;
+            }
+        }
+        final int width = ImageDecodePolicy.targetWidth(rawViewW, detail);
+        final int height = ImageDecodePolicy.targetHeight(rawViewH, detail);
         final boolean crop = image.getScaleType() == ImageView.ScaleType.CENTER_CROP;
         final String key = ImageDecodePolicy.cacheKey(address, width, height, crop, detail);
         Bitmap cached = a.images.get(key);
@@ -898,9 +1276,14 @@ final class ImageLoader {
                                 }
                                 options.inJustDecodeBounds = false;
                                 RequestScope.current().check();
-                                Bitmap bitmap =
+                                Bitmap decoded =
                                         BitmapFactory.decodeByteArray(
                                                 bytes, 0, bytes.length, options);
+                                final Bitmap bitmap =
+                                        !detail
+                                                ? downscaleTvCardPosterIfOversized(
+                                                        a, decoded, width, height)
+                                                : decoded;
                                 if (bitmap != null) {
                                     if (ticket != a.generation
                                             || Thread.currentThread().isInterrupted()
@@ -981,17 +1364,28 @@ final class ImageLoader {
         a.artworkRequests.add(request);
     }
 
-    private static File diskCacheFile(MainActivity a, String url) {
+    private static String diskCacheKeyName(String url) {
         try {
-            File dir = new File(a.getCacheDir(), "posters_v2");
-            if (!dir.exists()) dir.mkdirs();
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
             byte[] d = md.digest(url.getBytes("UTF-8"));
-            StringBuilder sb = new StringBuilder(32);
+            StringBuilder sb = new StringBuilder(36);
             for (int i = 0; i < 16; i++) {
                 sb.append(String.format(java.util.Locale.ROOT, "%02x", d[i] & 255));
             }
-            return new File(dir, sb.toString() + ".img");
+            sb.append(".img");
+            return sb.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static File diskCacheFile(MainActivity a, String url) {
+        try {
+            String name = diskCacheKeyName(url);
+            if (name == null) return null;
+            File dir = new File(a.getCacheDir(), "posters_v2");
+            if (!dir.exists()) dir.mkdirs();
+            return new File(dir, name);
         } catch (Exception e) {
             return null;
         }
@@ -1000,6 +1394,7 @@ final class ImageLoader {
     static boolean hasFreshDiskCachedPoster(MainActivity a, String address, boolean detail) {
         if (a == null || address == null || address.isEmpty()) return false;
         try {
+            ensurePosterDiskIndexAsync(a);
             Cms.ImageRequest source = Cms.imageRequest(address);
             String resolvedUrl = Cms.normalizeHttp(source.url);
             if (resolvedUrl == null
@@ -1008,15 +1403,15 @@ final class ImageLoader {
                 return false;
             }
             String targetUrl = upgradePosterUrl(resolvedUrl, detail);
-            if (isDiskFileFresh(diskCacheFile(a, targetUrl))) return true;
-            if (!targetUrl.equals(resolvedUrl) && isDiskFileFresh(diskCacheFile(a, resolvedUrl))) {
+            if (isUrlDiskFresh(a, targetUrl)) return true;
+            if (!targetUrl.equals(resolvedUrl) && isUrlDiskFresh(a, resolvedUrl)) {
                 return true;
             }
             if (detail) {
                 String nonDetail = upgradePosterUrl(resolvedUrl, false);
                 if (!nonDetail.equals(targetUrl)
                         && !nonDetail.equals(resolvedUrl)
-                        && isDiskFileFresh(diskCacheFile(a, nonDetail))) {
+                        && isUrlDiskFresh(a, nonDetail)) {
                     return true;
                 }
             }
@@ -1025,15 +1420,35 @@ final class ImageLoader {
         return false;
     }
 
+    private static boolean isUrlDiskFresh(MainActivity a, String url) {
+        if (url == null || url.isEmpty()) return false;
+        if (posterDiskIndexReady) {
+            String keyName = diskCacheKeyName(url);
+            if (keyName == null) return false;
+            Long mod = POSTER_DISK_INDEX.get(keyName);
+            if (mod == null) return false;
+            if (System.currentTimeMillis() - mod.longValue() <= DISK_FRESH_MS) {
+                return true;
+            }
+            POSTER_DISK_INDEX.remove(keyName, mod);
+            return false;
+        }
+        return isDiskFileFresh(diskCacheFile(a, url));
+    }
+
     private static boolean isDiskFileFresh(File f) {
         if (f == null || !f.isFile()) return false;
         long len = f.length();
         if (len <= 128 || len > 8 * 1024 * 1024) return false;
-        return System.currentTimeMillis() - f.lastModified() <= 7L * 24 * 3600 * 1000L;
+        return System.currentTimeMillis() - f.lastModified() <= DISK_FRESH_MS;
     }
 
     static byte[] readDiskCachedPoster(MainActivity a, String url) {
         try {
+            if (a == null || url == null || url.isEmpty()) return null;
+            if (posterDiskIndexReady && !isUrlDiskFresh(a, url)) {
+                return null;
+            }
             File f = diskCacheFile(a, url);
             if (!isDiskFileFresh(f)) return null;
             long len = f.length();
@@ -1060,6 +1475,7 @@ final class ImageLoader {
             try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
                 out.write(bytes);
             }
+            POSTER_DISK_INDEX.put(f.getName(), Long.valueOf(System.currentTimeMillis()));
         } catch (Exception ignored) {
         }
     }
@@ -1067,7 +1483,7 @@ final class ImageLoader {
     static String normalizeArtworkAddress(String raw) {
         if (raw == null) return "";
         String trimmed = raw.trim();
-        if (trimmed.startsWith("//")) return "https:" + trimmed;
+        if (trimmed.startsWith("//")) trimmed = "https:" + trimmed;
         if (trimmed.startsWith("proxy://")
                 || trimmed.startsWith("http://127.0.0.1:")
                 || trimmed.startsWith("http://localhost:")) {
@@ -1077,6 +1493,9 @@ final class ImageLoader {
                 return rewritten + trimmed.substring(req.url.length());
             }
             return rewritten;
+        }
+        if (!isLocalArtworkAddress(trimmed) && trimmed.contains("img9.doubanio.com")) {
+            trimmed = trimmed.replace("img9.doubanio.com", "img3.doubanio.com");
         }
         return trimmed;
     }
@@ -1107,9 +1526,47 @@ final class ImageLoader {
     private static void deleteDiskCachedPosterQuietly(MainActivity a, String url) {
         try {
             File f = diskCacheFile(a, url);
-            if (f != null && f.exists()) f.delete();
+            if (f != null) {
+                POSTER_DISK_INDEX.remove(f.getName());
+                if (f.exists()) f.delete();
+            }
         } catch (Throwable ignored) {
         }
+    }
+
+    /**
+     * Resolves {@code X-Emby-Token} headers for any Emby artwork URL ({@code /Images/Primary},
+     * {@code /Images/Backdrop}, {@code /Images/Logo}, etc.) without modifying {@code
+     * shared/java/com/pilipala/emby/EmbyLibrary.java}, by probing a sibling {@code /Images/Primary}
+     * path on {@code EmbyLibrary.imageHeaders(...)}.
+     */
+    static Map<String, String> resolveEmbyImageHeaders(Context context, String urlStr) {
+        if (context == null || urlStr == null || urlStr.isEmpty()) {
+            return java.util.Collections.emptyMap();
+        }
+        try {
+            URL parsed = new URL(urlStr);
+            String fragment = parsed.getRef();
+            if (fragment == null || !fragment.startsWith("mm-emby=")) {
+                return java.util.Collections.emptyMap();
+            }
+            String accountId = fragment.substring(8).trim();
+            if (accountId.isEmpty()) return java.util.Collections.emptyMap();
+            com.pilipala.emby.EmbyLibrary library =
+                    com.pilipala.emby.EmbyAccounts.open(context, "emby://account/" + accountId);
+            String probeUrl = toEmbyPrimaryProbeUrl(urlStr);
+            Map<String, String> headers = library.imageHeaders(probeUrl);
+            return headers != null ? headers : java.util.Collections.emptyMap();
+        } catch (Throwable ignored) {
+            return java.util.Collections.emptyMap();
+        }
+    }
+
+    static String toEmbyPrimaryProbeUrl(String urlStr) {
+        if (urlStr == null || urlStr.isEmpty()) return "";
+        return urlStr.replaceFirst(
+                "(?i)(/Items/[a-zA-Z0-9_-]+/Images/)(Backdrop|Logo|Thumb|Banner)(?=[?#]|$)",
+                "$1Primary");
     }
 
     private static final String BROWSER_IMAGE_UA =
@@ -1133,104 +1590,139 @@ final class ImageLoader {
         String customUa = headerValueIgnoreCase(source.headers, "User-Agent");
         boolean hasCustomUa = customUa != null && !customUa.trim().isEmpty();
         boolean hasExplicitReferer = hasHeaderIgnoreCase(source.headers, "Referer");
-        String[] userAgents =
-                hasCustomUa
-                        ? new String[] {customUa}
-                        : new String[] {BROWSER_IMAGE_UA, Cms.USER_AGENT};
+        String primaryUa = hasCustomUa ? customUa : BROWSER_IMAGE_UA;
+        int connectTimeoutMs = 2500;
+        int readTimeoutMs = detail ? 5000 : 3500;
+
         for (String candidate : candidates) {
             if (candidate == null || candidate.isEmpty() || !tried.add(candidate)) continue;
+            if (isNegativeUrl(candidate)) continue;
             byte[] cached = readDiskCachedPoster(a, candidate);
             if (cached != null) {
                 if (isDecodablePosterBytes(cached)) return cached;
                 deleteDiskCachedPosterQuietly(a, candidate);
             }
-            for (String ua : userAgents) {
-                for (int refererMode = 0;
-                        refererMode < (hasExplicitReferer ? 1 : 2);
-                        refererMode++) {
-                    HttpURLConnection connection = null;
-                    try {
-                        String currentUrl = candidate;
-                        int lastCode = 0;
-                        for (int hop = 0; hop < 4; hop++) {
-                            if (connection != null) {
-                                RequestScope.detach(connection);
-                                connection.disconnect();
-                            }
-                            connection = ProxyAddress.openHttpConnection(new URL(currentUrl));
-                            connection.setInstanceFollowRedirects(false);
-                            Map<String, String> mergedHeaders =
-                                    ProxyAddress.requestHeaders(currentUrl, source.headers);
-                            for (Map.Entry<String, String> header : mergedHeaders.entrySet()) {
-                                connection.setRequestProperty(header.getKey(), header.getValue());
-                            }
-                            connection.setRequestProperty(
-                                    "Accept", "image/webp,image/png,image/jpeg,*/*;q=0.8");
-                            String fragment = new URL(currentUrl).getRef();
-                            if (fragment != null && fragment.startsWith("mm-emby=")) {
-                                com.pilipala.emby.EmbyLibrary library =
-                                        com.pilipala.emby.EmbyAccounts.open(
-                                                a, "emby://account/" + fragment.substring(8));
-                                for (Map.Entry<String, String> h :
-                                        library.imageHeaders(currentUrl).entrySet())
-                                    connection.setRequestProperty(h.getKey(), h.getValue());
-                            }
-                            if (refererMode == 0) {
-                                applyArtworkHeaders(connection, currentUrl, mergedHeaders);
-                            } else if (!hasExplicitReferer) {
-                                URL u = new URL(currentUrl);
-                                connection.setRequestProperty(
-                                        "Referer", u.getProtocol() + "://" + u.getHost() + "/");
-                            }
-                            connection.setConnectTimeout(4500);
-                            connection.setReadTimeout(5500);
-                            if (!hasCustomUa && ua != null) {
-                                connection.setRequestProperty("User-Agent", ua);
-                            }
-                            RequestScope.attach(connection);
-                            lastCode = connection.getResponseCode();
-                            if (lastCode >= 300 && lastCode < 400 && lastCode != 304) {
-                                String loc = connection.getHeaderField("Location");
-                                if (loc == null || loc.trim().isEmpty()) break;
-                                currentUrl =
-                                        Cms.normalizeHttp(
-                                                new URL(new URL(currentUrl), loc.trim())
-                                                        .toString());
-                                continue;
-                            }
-                            break;
-                        }
-                        if (connection == null) continue;
-                        if (lastCode == 403 && !hasExplicitReferer && refererMode == 0) {
-                            continue;
-                        }
-                        if (lastCode < 200 || lastCode >= 300) {
-                            lastError = new Cms.HttpStatusException(lastCode);
-                            continue;
-                        }
-                        try (InputStream in = connection.getInputStream()) {
-                            ByteArrayOutputStream out = new ByteArrayOutputStream();
-                            byte[] buffer = new byte[8192];
-                            int n;
-                            while ((n = in.read(buffer)) != -1) {
-                                RequestScope.current().check();
-                                if (out.size() + n > (detail ? 8 : 3) * 1024 * 1024)
-                                    throw new IOException("Poster too large");
-                                out.write(buffer, 0, n);
-                            }
-                            byte[] bytes = out.toByteArray();
-                            if (isDecodablePosterBytes(bytes)) {
-                                writeDiskCachedPoster(a, candidate, bytes);
-                                return bytes;
-                            }
-                        }
-                    } catch (Exception e) {
-                        lastError = e;
-                    } finally {
+            String candHost = "";
+            try {
+                candHost = new URL(candidate).getHost();
+            } catch (Exception ignored) {
+            }
+            if (isNegativeHost(candHost)) continue;
+            if (!candHost.isEmpty() && TvTmdbArtworkClient.shouldUseDohForHost(candHost)) {
+                byte[] tmdbBytes =
+                        TvTmdbArtworkClient.fetchImageBytes(
+                                a, candidate, connectTimeoutMs, readTimeoutMs);
+                if (tmdbBytes != null && isDecodablePosterBytes(tmdbBytes)) {
+                    writeDiskCachedPoster(a, candidate, tmdbBytes);
+                    return tmdbBytes;
+                }
+                continue;
+            }
+
+            for (int attempt = 0; attempt < 2; attempt++) {
+                boolean retryAfter403 = (attempt == 1);
+                boolean forceDoh = false;
+                HttpURLConnection connection = null;
+                try {
+                    String currentUrl = candidate;
+                    int lastCode = 0;
+                    for (int hop = 0; hop < 4; hop++) {
                         if (connection != null) {
                             RequestScope.detach(connection);
                             connection.disconnect();
                         }
+                        URL u = new URL(currentUrl);
+                        boolean useDoh = forceDoh || TvTmdbArtworkClient.shouldUseDohForHost(u.getHost());
+                        connection =
+                                useDoh
+                                        ? TvTmdbArtworkClient.openDohConnection(
+                                                u, true, connectTimeoutMs, readTimeoutMs)
+                                        : ProxyAddress.openHttpConnection(u);
+                        connection.setInstanceFollowRedirects(false);
+                        connection.setConnectTimeout(connectTimeoutMs);
+                        connection.setReadTimeout(readTimeoutMs);
+                        Map<String, String> mergedHeaders =
+                                ProxyAddress.requestHeaders(currentUrl, source.headers);
+                        for (Map.Entry<String, String> header : mergedHeaders.entrySet()) {
+                            connection.setRequestProperty(header.getKey(), header.getValue());
+                        }
+                        connection.setRequestProperty(
+                                "Accept", "image/webp,image/png,image/jpeg,*/*;q=0.8");
+                        Map<String, String> embyHeaders =
+                                resolveEmbyImageHeaders(a, currentUrl);
+                        for (Map.Entry<String, String> h : embyHeaders.entrySet()) {
+                            connection.setRequestProperty(h.getKey(), h.getValue());
+                        }
+                        if (!retryAfter403) {
+                            applyArtworkHeaders(connection, currentUrl, mergedHeaders);
+                        } else if (!hasExplicitReferer) {
+                            connection.setRequestProperty(
+                                    "Referer", u.getProtocol() + "://" + u.getHost() + "/");
+                        }
+                        String ua = retryAfter403 && !hasCustomUa ? Cms.USER_AGENT : primaryUa;
+                        if (!hasCustomUa && ua != null) {
+                            connection.setRequestProperty("User-Agent", ua);
+                        }
+                        RequestScope.attach(connection);
+                        lastCode = connection.getResponseCode();
+                        if (lastCode >= 300 && lastCode < 400 && lastCode != 304) {
+                            String loc = connection.getHeaderField("Location");
+                            if (loc == null || loc.trim().isEmpty()) break;
+                            currentUrl =
+                                    Cms.normalizeHttp(
+                                            new URL(u, loc.trim()).toString());
+                            continue;
+                        }
+                        break;
+                    }
+                    if (connection == null) break;
+                    if (lastCode == 403 && !retryAfter403 && !hasExplicitReferer) {
+                        continue; // single 403 fallback with origin Referer + Cms.USER_AGENT
+                    }
+                    if (lastCode == 404 || lastCode == 410) {
+                        recordNegativeUrl(candidate, NEGATIVE_URL_TTL_MS);
+                        lastError = new Cms.HttpStatusException(lastCode);
+                        break;
+                    }
+                    if (lastCode < 200 || lastCode >= 300) {
+                        lastError = new Cms.HttpStatusException(lastCode);
+                        break;
+                    }
+                    try (InputStream in = connection.getInputStream()) {
+                        ByteArrayOutputStream out = new ByteArrayOutputStream();
+                        byte[] buffer = new byte[8192];
+                        int n;
+                        while ((n = in.read(buffer)) != -1) {
+                            RequestScope.current().check();
+                            if (out.size() + n > (detail ? 8 : 3) * 1024 * 1024)
+                                throw new IOException("Poster too large");
+                            out.write(buffer, 0, n);
+                        }
+                        byte[] bytes = out.toByteArray();
+                        if (isDecodablePosterBytes(bytes)) {
+                            writeDiskCachedPoster(a, candidate, bytes);
+                            return bytes;
+                        }
+                    }
+                    break;
+                } catch (UnknownHostException | ConnectException | SocketTimeoutException | SSLException e) {
+                    lastError = e;
+                    if (!candHost.isEmpty() && TvTmdbArtworkClient.shouldUseDohForHost(candHost)) {
+                        TvTmdbArtworkClient.markLastHostIpFailed(candHost);
+                        if (attempt == 0) {
+                            continue;
+                        }
+                    } else if (!candHost.isEmpty()) {
+                        recordNegativeHost(candHost, NEGATIVE_HOST_TTL_MS);
+                    }
+                    break;
+                } catch (Exception e) {
+                    lastError = e;
+                    break;
+                } finally {
+                    if (connection != null) {
+                        RequestScope.detach(connection);
+                        connection.disconnect();
                     }
                 }
             }
@@ -1240,11 +1732,16 @@ final class ImageLoader {
     }
 
     static String upgradePosterUrl(String rawUrl, boolean detail) {
+        return upgradePosterUrl(rawUrl, detail, false);
+    }
+
+    static String upgradePosterUrl(String rawUrl, boolean detail, boolean landscape) {
         if (rawUrl == null || rawUrl.isEmpty()) return "";
         String url = rawUrl;
         if (url.contains("doubanio.com")) {
             boolean signedDouban = url.contains("qnmob") && url.contains("-sign.doubanio.com");
             if (!signedDouban) {
+                url = url.replace("img9.doubanio.com", "img3.doubanio.com");
                 url =
                         url.replaceAll(
                                 "https?://img[4-8]\\.doubanio\\.com/",
@@ -1254,36 +1751,44 @@ final class ImageLoader {
                     url = url.substring(0, qIdx);
                 }
             }
-            if (detail) {
+            if (detail || landscape) {
                 url =
                         url.replace("/s_ratio_poster/", "/l_ratio_poster/")
                                 .replace("/m_ratio_poster/", "/l_ratio_poster/")
                                 .replace("/view/photo/spic/", "/view/photo/lpic/")
                                 .replace("/view/photo/mpic/", "/view/photo/lpic/")
+                                .replace("/view/photo/sqxs/", "/view/photo/l/")
+                                .replace("/view/photo/raw/", "/view/photo/l/")
                                 .replace("/view/photo/s/", "/view/photo/l/")
                                 .replace("/view/photo/m/", "/view/photo/l/")
                                 .replace("/view/photo/large/", "/view/photo/l/");
+                if (!signedDouban && url.endsWith(".webp")) {
+                    url = url.substring(0, url.length() - 5) + ".jpg";
+                }
             } else {
                 url =
                         url.replace("/s_ratio_poster/", "/m_ratio_poster/")
                                 .replace("/view/photo/spic/", "/view/photo/mpic/");
             }
         }
-        if (url.contains("image.tmdb.org/t/p/")) {
-            if (detail) {
+        if (url.contains("/t/p/")) {
+            if (landscape) {
+                String targetSize = detail ? "/t/p/original/" : "/t/p/w1280/";
+                url =
+                        url.replace("/t/p/w185/", targetSize)
+                                .replace("/t/p/w300/", targetSize)
+                                .replace("/t/p/w342/", targetSize)
+                                .replace("/t/p/w500/", targetSize)
+                                .replace("/t/p/w780/", targetSize);
+            } else {
                 url =
                         url.replace("/t/p/w185/", "/t/p/w780/")
                                 .replace("/t/p/w300/", "/t/p/w780/")
                                 .replace("/t/p/w342/", "/t/p/w780/")
                                 .replace("/t/p/w500/", "/t/p/w780/");
-            } else {
-                url =
-                        url.replace("/t/p/w185/", "/t/p/w500/")
-                                .replace("/t/p/w300/", "/t/p/w500/")
-                                .replace("/t/p/w342/", "/t/p/w500/");
             }
         }
-        if (detail) {
+        if (detail || landscape) {
             if (url.contains("lain.bgm.tv") || url.contains("bgm.tv/pic/cover/")) {
                 url =
                         url.replace("/pic/cover/c/", "/pic/cover/l/")

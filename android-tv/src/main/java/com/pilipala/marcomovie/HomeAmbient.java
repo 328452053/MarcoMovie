@@ -29,7 +29,7 @@ final class HomeAmbient extends View {
     };
 
     private static final float ORB_UNIT = 100f;
-    private static final float MORPH_SECONDS = 0.42f;
+    static final float MORPH_SECONDS = 0.45f;
     private static final int TV_CACHE_W = 320;
     private static final int TV_CACHE_H = 180;
 
@@ -84,6 +84,11 @@ final class HomeAmbient extends View {
     }
 
     void followHeroColors(int first, int second) {
+        wanted = null;
+        if (pending != null) {
+            removeCallbacks(pending);
+            pending = null;
+        }
         if (!adaptivePosterMode) return;
         transition(first, second);
     }
@@ -376,6 +381,79 @@ final class HomeAmbient extends View {
         float maxV = hsv[1] < 0.48f ? 0.50f : 0.62f;
         hsv[2] = Math.max(0.38f, Math.min(maxV, 0.38f + hsv[2] * 0.28f));
         return Color.HSVToColor(hsv);
+    }
+
+    /**
+     * Samples the dominant ambient color along the lower melting band (52%..96% height) of a
+     * widescreen hero still so the full-screen {@link HomeAmbient} canvas seamlessly continues the
+     * feathered bottom edge with unified hue continuity. Falls back cleanly to {@link
+     * #sample(Bitmap, int)} if the lower band contains no usable chromatic pixels.
+     */
+    static int sampleHeroBottomEdge(Bitmap bitmap, int side) {
+        int half = side == 0 ? 0 : 1;
+        if (bitmap == null || bitmap.isRecycled()) {
+            return half == 0 ? 0xff1f76b8 : 0xff7042b8;
+        }
+        int bw = bitmap.getWidth(), bh = bitmap.getHeight();
+        if (bw <= 0 || bh <= 0) {
+            return half == 0 ? 0xff1f76b8 : 0xff7042b8;
+        }
+        try {
+            double red = 0, green = 0, blue = 0, weight = 0;
+            double paleRed = 0, paleGreen = 0, paleBlue = 0, paleWeight = 0;
+            float[] hsv = new float[3];
+            int yStart = Math.max(0, Math.min(bh - 1, Math.round(bh * 0.52f)));
+            int yEnd = Math.max(yStart, Math.min(bh - 1, Math.round(bh * 0.96f)));
+            int bandH = Math.max(1, yEnd - yStart);
+            for (int y = 0; y < 12; y++) {
+                int py = Math.min(bh - 1, yStart + (y * 2 + 1) * bandH / 24);
+                for (int x = 0; x < 12; x++) {
+                    int px = Math.min(bw - 1, (x * 2 + 1 + half * 24) * bw / 48);
+                    int c = bitmap.getPixel(px, py);
+                    Color.colorToHSV(c, hsv);
+                    if (Color.alpha(c) < 128 || hsv[2] < 0.08f || hsv[2] > 0.96f) continue;
+                    if (hsv[1] < 0.14f && hsv[2] > 0.78f) {
+                        double pw = 0.04;
+                        paleRed += Color.red(c) * pw;
+                        paleGreen += Color.green(c) * pw;
+                        paleBlue += Color.blue(c) * pw;
+                        paleWeight += pw;
+                        continue;
+                    }
+                    double satBoost = hsv[1] * hsv[1] * 3.8;
+                    double midBright = Math.max(0.28, 1.0 - Math.abs(hsv[2] - 0.50) * 0.72);
+                    double w =
+                            (hsv[1] < 0.18f && hsv[2] > 0.72f ? 0.02 : 0.05)
+                                    + satBoost * midBright;
+                    red += Color.red(c) * w;
+                    green += Color.green(c) * w;
+                    blue += Color.blue(c) * w;
+                    weight += w;
+                }
+            }
+            if (weight == 0) {
+                if (paleWeight > 0) {
+                    red = paleRed;
+                    green = paleGreen;
+                    blue = paleBlue;
+                    weight = paleWeight;
+                } else {
+                    return sample(bitmap, half);
+                }
+            }
+            Color.colorToHSV(
+                    Color.rgb(
+                            Math.min(255, (int) (red / weight)),
+                            Math.min(255, (int) (green / weight)),
+                            Math.min(255, (int) (blue / weight))),
+                    hsv);
+            hsv[1] = Math.max(0.42f, Math.min(0.92f, hsv[1] * 1.28f));
+            float maxV = hsv[1] < 0.48f ? 0.50f : 0.62f;
+            hsv[2] = Math.max(0.38f, Math.min(maxV, 0.38f + hsv[2] * 0.28f));
+            return Color.HSVToColor(hsv);
+        } catch (Throwable ignored) {
+            return half == 0 ? 0xff1f76b8 : 0xff7042b8;
+        }
     }
 
     static int mix(int from, int to, float f) {

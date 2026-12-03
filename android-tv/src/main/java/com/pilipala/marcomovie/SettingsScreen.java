@@ -123,6 +123,11 @@ final class SettingsScreen {
     private final java.util.List<Runnable> tvCategoryRefreshers = new java.util.ArrayList<>();
     private final android.util.SparseArray<View> tvCategoryViews = new android.util.SparseArray<>();
 
+    static int computeLeftRailViewportHeightPx(
+            int columnsHeightPx, int footerHeightPx, int gapPx) {
+        return Math.max(0, columnsHeightPx - Math.max(0, footerHeightPx) - Math.max(0, gapPx));
+    }
+
     void tvPage(String title, String note) {
         tvActiveCategoryButton = null;
         tvFirstRightControl = null;
@@ -191,22 +196,18 @@ final class SettingsScreen {
         columns.setClipToPadding(false);
         shell.addView(columns, new LinearLayout.LayoutParams(innerW, columnsH));
 
-        // Left Fixed Primary Sidebar: 6 stable-ID categories with instant focus handoff.
+        // Left Fixed Primary Sidebar: scrollable 6-category rail above pinned footer card so
+        // 110%/120% UI_SCALE_PERCENT never clips Marco Movie footer or traps DPAD focus.
         LinearLayout navigation = a.vertical();
         navigation.setTag("tv-settings-left-rail");
         navigation.setClipChildren(false);
         navigation.setClipToPadding(false);
-        navigation.setPadding(a.dp(12), a.dp(12), a.dp(12), a.dp(12));
-        ScrollView railViewport = new ScrollView(a);
-        railViewport.setFillViewport(true);
-        railViewport.setFocusable(false);
-        railViewport.setVerticalScrollBarEnabled(false);
-        railViewport.setBackground(TvPageSurface.panel(a));
-        railViewport.setClipToOutline(true);
-        railViewport.addView(navigation, new ScrollView.LayoutParams(-1, -2));
+        navigation.setPadding(a.dp(10), a.dp(10), a.dp(10), a.dp(10));
+        navigation.setBackground(TvPageSurface.panel(a));
+        navigation.setClipToOutline(true);
         LinearLayout.LayoutParams navSize = new LinearLayout.LayoutParams(navW, columnsH);
         navSize.rightMargin = navGap;
-        columns.addView(railViewport, navSize);
+        columns.addView(navigation, navSize);
 
         tvRightHost = new FrameLayout(a);
         tvRightHost.setTag("tv-settings-right-pane");
@@ -217,8 +218,26 @@ final class SettingsScreen {
         tvRightHost.setClipToOutline(true);
         columns.addView(tvRightHost, new LinearLayout.LayoutParams(rightW, columnsH));
 
+        final TvScrollView railScroll = new TvScrollView(a);
+        railScroll.setTag("tv-settings-left-rail-scroll");
+        railScroll.setFocusFrameEnabled(false);
+        railScroll.setFocusable(false);
+        railScroll.setDescendantFocusability(android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        railScroll.setFillViewport(true);
+        railScroll.setVerticalScrollBarEnabled(false);
+        railScroll.setClipChildren(false);
+        railScroll.setClipToPadding(false);
+
+        LinearLayout railList = a.vertical();
+        railList.setTag("tv-settings-left-rail-list");
+        railList.setClipChildren(false);
+        railList.setClipToPadding(false);
+        railList.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(2));
+        railScroll.addView(railList, new ScrollView.LayoutParams(-1, -2));
+        navigation.addView(railScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+
         for (TvSettingsRegistry.CategorySpec spec : TvSettingsRegistry.CATEGORIES) {
-            tvCategory(navigation, spec.index, spec.title, spec.navTag);
+            tvCategory(railList, spec.index, spec.title, spec.navTag);
         }
         // Keep vertical navigation strictly inside the left rail (never leaks into right pane)
         for (int i = 0; i < TV_CAT_COUNT; i++) {
@@ -232,20 +251,33 @@ final class SettingsScreen {
             }
         }
 
-        View navSpacer = new View(a);
-        navigation.addView(navSpacer, new LinearLayout.LayoutParams(1, 0, 1f));
-
         LinearLayout brandFoot = a.vertical();
+        brandFoot.setTag("tv-settings-brand-foot");
         brandFoot.setPadding(a.dp(14), a.dp(12), a.dp(14), a.dp(12));
-        android.widget.ImageView wordmark = new android.widget.ImageView(a);
-        wordmark.setImageResource(R.drawable.mm_brand_horizontal);
-        wordmark.setContentDescription("Marco Movie " + UpdateManager.installedVersion(a));
-        wordmark.setScaleType(android.widget.ImageView.ScaleType.FIT_START);
-        brandFoot.addView(wordmark, new LinearLayout.LayoutParams(-1, a.dp(25)));
+        brandFoot.setBackground(TvV17Surface.rounded(0x4d141822, a.dp(16), 0x1cffffff, a.dp(1)));
+        TextView brandTitle =
+                a.text("Marco Movie  " + UpdateManager.installedVersion(a), 12.5f, 0xd8f5f5f7);
+        brandTitle.setTypeface(null, Typeface.BOLD);
+        brandTitle.setSingleLine(true);
+        brandTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        brandFoot.addView(brandTitle);
         TextView hint = a.text("↑↓ 切换分类 · → 进入内容 · 返回退出", 11f, 0x99ebebf5);
+        hint.setSingleLine(true);
+        hint.setEllipsize(android.text.TextUtils.TruncateAt.END);
         hint.setPadding(0, a.dp(4), 0, 0);
         brandFoot.addView(hint);
-        navigation.addView(brandFoot, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(-1, -2);
+        footLp.topMargin = a.dp(8);
+        navigation.addView(brandFoot, footLp);
+        if (tvActiveCategoryButton != null) {
+            final View activeCat = tvActiveCategoryButton;
+            railScroll.post(
+                    () -> {
+                        if (activeCat.isAttachedToWindow() && activeCat.hasFocus()) {
+                            railScroll.reveal(activeCat);
+                        }
+                    });
+        }
 
         TvScrollView initialScroll = createTvRightScroll();
         LinearLayout initialPane = createTvCategoryPane();
@@ -597,9 +629,9 @@ final class SettingsScreen {
         final int idleFill = reducedTrans ? 0xff303541 : 0x00000000;
         final int idleStroke = 0x00000000;
         final int activeFill = 0x36ffffff;
-        final int activeStroke = 0x55ffffff;
+        final int activeStroke = 0x36ffffff;
         final int focusFill = 0xfff5f5f7;
-        final int focusStroke = 0xffffffff;
+        final int focusStroke = android.graphics.Color.TRANSPARENT;
         final int strokePx = Math.max(1, a.dp(1));
         final android.graphics.drawable.GradientDrawable rowBg =
                 TvV17Surface.rounded(idleFill, a.dp(14), idleStroke, strokePx);
@@ -802,7 +834,7 @@ final class SettingsScreen {
                         : 0xbf1a1f29;
         final int strokePx = Math.max(1, a.dp(1));
         final android.graphics.drawable.GradientDrawable rowBg =
-                tv ? TvV17Surface.rounded(surface, a.dp(14), 0x22ffffff, strokePx) : null;
+                tv ? TvV17Surface.rounded(surface, a.dp(14), android.graphics.Color.TRANSPARENT, 0) : null;
         row.setBackground(tv ? rowBg : a.bg(0xff222226, 14));
         final FocusMotion.SpringHandle tvRowSpring =
                 tv
@@ -812,9 +844,7 @@ final class SettingsScreen {
                                 1.018f,
                                 p -> {
                                     rowBg.setColor(FocusMotion.lerpColor(surface, 0xfff5f5f7, p));
-                                    rowBg.setStroke(
-                                            strokePx,
-                                            FocusMotion.lerpColor(0x22ffffff, 0xffffffff, p));
+                                    rowBg.setStroke(0, android.graphics.Color.TRANSPARENT);
                                     titleView.setTextColor(
                                             FocusMotion.lerpColor(
                                                     MainActivity.WHITE, 0xff101013, p));
@@ -928,6 +958,11 @@ final class SettingsScreen {
         link("搜索源核验", "一键核验全部可搜索源，自动跳过异常和重复项", "settings-source-check",
                 () -> TvSourceCheckDialog.show(a));
         link(
+                "手机扫码全能配置（导航 / 多仓 / 源管理 / 核验清理 / 全部设置）",
+                "同一 Wi-Fi 下手机扫码打开控制台，一站配置电视端全部板块与设置",
+                "settings-qr-remote-console",
+                () -> TvRemoteConfigDialog.show(a, a::refresh));
+        link(
                 "立即刷新全部订阅源",
                 SourceController.subscriptionAutoUpdateSummary(a) + "（刷新片源列表，非软件升级）",
                 "settings-refresh-subs",
@@ -974,6 +1009,11 @@ final class SettingsScreen {
                         a.requestRuntimeStoragePermission(a::refresh);
                     }
                 });
+        link(
+                "TMDB 高清剧照与官方艺术字",
+                TvTmdbArtworkClient.statusSummary(a),
+                "settings-tmdb-artwork",
+                () -> TvTmdbArtworkClient.showSettingsDialog(a, a::refresh));
 
         Runnable buildAdvancedRows =
                 () -> {
@@ -1299,7 +1339,7 @@ final class SettingsScreen {
         link("TMDB 高清横版海报", "配置海报来源与致谢", "setting-tmdb-artwork", this::tmdbArtworkDialog);
         toggle("详情页海报背景", "关闭后直接显示剧集信息和播放操作", Prefs.TV_DETAIL_ARTWORK, true, null);
         int currentDockStyle = a.useLeftDock() ? 1 : 0;
-        String[] dockLabels = new String[] {"顶部沉浸式导航栏（推荐）", "左侧简洁导航栏"};
+        String[] dockLabels = new String[] {"顶部极简顶栏（推荐）", "左侧悬浮图标轨"};
         link(
                 "首页导航栏位置",
                 dockLabels[currentDockStyle],
@@ -1307,7 +1347,7 @@ final class SettingsScreen {
                 () ->
                         new AppDialog.Builder(a)
                                 .setTitle("首页导航栏位置")
-                                .setMessage("顶部导航栏常显左上角品牌标识，向下滚动时自动缩小为渐变沉浸样式；也可切换为左侧可展开导航栏。")
+                                .setMessage("顶部极简无框顶栏在下滚时自动渐隐，按上键瞬间唤出；左侧悬浮图标轨未聚焦时仅展示极窄线性图标，按左键丝滑展开。")
                                 .setSingleChoiceItems(
                                         dockLabels,
                                         currentDockStyle,
@@ -1339,7 +1379,7 @@ final class SettingsScreen {
         ints(
                 "播放界面样式",
                 Prefs.TV_PLAYER_STYLE,
-                new String[] {"现代悬浮卡片（默认）", "经典双层工具栏"},
+                new String[] {"极简无框影院（默认）", "专业双层无大框仪表面板"},
                 new int[] {0, 1},
                 0);
         boolean modernPlayerStyle = a.prefs.getInt(Prefs.TV_PLAYER_STYLE, 0) == 0;
@@ -1483,20 +1523,27 @@ final class SettingsScreen {
 
         tvSectionHeader("缓存与重置");
         link(
-                "重新加载首页图片与片单",
-                "清除内存与磁盘中的首页缓存",
+                "缓存管理（自动清理 / 上限 / 手动清理）",
+                TvCacheManager.summaryText(a),
+                "settings-cache-manager",
+                () -> TvCacheManager.showDialog(a, a::refresh));
+        link(
+                "一键清理全部缓存",
+                "立即释放封面、高清剧照、艺术字、片单快照与播放临时缓存",
                 "settings-clear-images",
-                () -> {
-                    a.images.evictAll();
-                    a.homeData.clear();
-                    try {
-                        File snapDir = new File(a.getCacheDir(), "home_snap_v1");
-                        File[] files = snapDir.listFiles();
-                        if (files != null) for (File f : files) f.delete();
-                    } catch (Throwable ignored) {
-                    }
-                    a.toast("已清除首页缓存");
-                });
+                () ->
+                        a.worker.execute(
+                                () -> {
+                                    TvCacheManager.CleanOutcome res =
+                                            TvCacheManager.cleanManual(
+                                                    a, TvCacheManager.CATEGORY_ALL);
+                                    a.ui.post(
+                                            () -> {
+                                                if (a.isFinishing()) return;
+                                                a.toast(res.message);
+                                                a.refresh();
+                                            });
+                                }));
         link(
                 "清除搜索记录",
                 "清除最近搜索，保留网盘登录",
@@ -2147,7 +2194,7 @@ final class SettingsScreen {
                 });
         if (a.isTvDevice()) {
             int currentDockStyle = a.useLeftDock() ? 1 : 0;
-            String[] dockLabels = new String[] {"顶部沉浸式导航栏（推荐）", "左侧简洁导航栏"};
+            String[] dockLabels = new String[] {"顶部极简顶栏（推荐）", "左侧悬浮图标轨"};
             link(
                     "首页导航栏位置",
                     dockLabels[currentDockStyle],
@@ -2155,7 +2202,7 @@ final class SettingsScreen {
                     () ->
                             new AppDialog.Builder(a)
                                     .setTitle("首页导航栏位置")
-                                    .setMessage("顶部导航栏常显左上角品牌标识，向下滚动时自动缩小为渐变沉浸样式；也可切换为左侧可展开导航栏。")
+                                    .setMessage("顶部极简无框顶栏在下滚时自动渐隐，按上键瞬间唤出；左侧悬浮图标轨未聚焦时仅展示极窄线性图标，按左键丝滑展开。")
                                     .setSingleChoiceItems(
                                             dockLabels,
                                             currentDockStyle,
@@ -2731,7 +2778,7 @@ final class SettingsScreen {
             ints(
                     "播放界面样式",
                     Prefs.TV_PLAYER_STYLE,
-                    new String[] {"现代悬浮卡片（默认）", "经典双层工具栏"},
+                    new String[] {"极简无框影院（默认）", "专业双层无大框仪表面板"},
                     new int[] {0, 1},
                     0);
             boolean modernPlayerStyle = a.prefs.getInt(Prefs.TV_PLAYER_STYLE, 0) == 0;
@@ -3059,7 +3106,7 @@ final class SettingsScreen {
         TextView titleView = a.text("播放工具条按钮排列", 20, MainActivity.WHITE);
         titleView.setTypeface(null, Typeface.BOLD);
         titleRow.addView(titleView, new LinearLayout.LayoutParams(0, -2, 1f));
-        TextView stylePill = a.text(modernStyle ? "现代悬浮卡片" : "经典双层工具栏", 11.5f, 0xd8d8e6ff);
+        TextView stylePill = a.text(modernStyle ? "极简无框影院" : "专业双层无大框仪表面板", 11.5f, 0xd8d8e6ff);
         stylePill.setTypeface(null, Typeface.BOLD);
         stylePill.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
         stylePill.setBackground(TvV17Surface.rounded(0x28ffffff, a.dp(999), 0x38ffffff, a.dp(1)));
@@ -3701,6 +3748,11 @@ final class SettingsScreen {
                         a.requestRuntimeStoragePermission(a::refresh);
                     }
                 });
+        link(
+                "TMDB 高清剧照与官方艺术字",
+                TvTmdbArtworkClient.statusSummary(a),
+                "settings-tmdb-artwork",
+                () -> TvTmdbArtworkClient.showSettingsDialog(a, a::refresh));
     }
 
     void backupRows() {
@@ -3767,20 +3819,27 @@ final class SettingsScreen {
                                     a.refresh();
                                 }));
         link(
-                "重新加载首页图片与片单",
-                "清除内存与磁盘中的首页缓存",
+                "缓存管理（自动清理 / 上限 / 手动清理）",
+                TvCacheManager.summaryText(a),
+                "settings-cache-manager",
+                () -> TvCacheManager.showDialog(a, a::refresh));
+        link(
+                "一键清理全部缓存",
+                "立即释放封面、高清剧照、艺术字、片单快照与播放临时缓存",
                 "settings-clear-images",
-                () -> {
-                    a.images.evictAll();
-                    a.homeData.clear();
-                    try {
-                        File snapDir = new File(a.getCacheDir(), "home_snap_v1");
-                        File[] files = snapDir.listFiles();
-                        if (files != null) for (File f : files) f.delete();
-                    } catch (Throwable ignored) {
-                    }
-                    a.toast("已清除首页缓存");
-                });
+                () ->
+                        a.worker.execute(
+                                () -> {
+                                    TvCacheManager.CleanOutcome res =
+                                            TvCacheManager.cleanManual(
+                                                    a, TvCacheManager.CATEGORY_ALL);
+                                    a.ui.post(
+                                            () -> {
+                                                if (a.isFinishing()) return;
+                                                a.toast(res.message);
+                                                a.refresh();
+                                            });
+                                }));
         link("运行日志", "查看本机最近异常与诊断记录", "settings-logs", this::diagnostics);
         if (!a.privateMode) {
             int pendingCrashes = CrashReportStore.loadUnsubmittedReports(a.getFilesDir()).size();
@@ -3889,15 +3948,12 @@ final class SettingsScreen {
         } else {
             noteView = null;
         }
-        final TextView caption = a.text(initial ? "开启" : "关闭", 12.5f, 0xa8ebebf5);
-        caption.setPadding(0, a.dp(3), 0, 0);
-        if (!tv) copy.addView(caption);
-        row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
-
-        if (tv) {
-            caption.setPadding(a.dp(10), 0, a.dp(8), 0);
-            row.addView(caption);
+        final TextView caption = tv ? null : a.text(initial ? "开启" : "关闭", 12.5f, 0xa8ebebf5);
+        if (caption != null) {
+            caption.setPadding(0, a.dp(3), 0, 0);
+            copy.addView(caption);
         }
+        row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
 
         final MobileShell.IosSwitchView toggleSwitch = new MobileShell.IosSwitchView(a, initial);
         LinearLayout.LayoutParams switchLp = new LinearLayout.LayoutParams(a.dp(50), a.dp(30));
@@ -3913,9 +3969,8 @@ final class SettingsScreen {
                 tv && a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false)
                         ? 0xee1c212b
                         : 0xbf1a1f29;
-        final int strokePx = Math.max(1, a.dp(1));
         final android.graphics.drawable.GradientDrawable rowBg =
-                tv ? TvV17Surface.rounded(surface, a.dp(14), 0x22ffffff, strokePx) : null;
+                tv ? TvV17Surface.rounded(surface, a.dp(14), android.graphics.Color.TRANSPARENT, 0) : null;
         row.setBackground(tv ? rowBg : a.bg(0xff222226, 14));
         final FocusMotion.SpringHandle tvRowSpring =
                 tv
@@ -3925,9 +3980,7 @@ final class SettingsScreen {
                                 1.018f,
                                 p -> {
                                     rowBg.setColor(FocusMotion.lerpColor(surface, 0xfff5f5f7, p));
-                                    rowBg.setStroke(
-                                            strokePx,
-                                            FocusMotion.lerpColor(0x22ffffff, 0xffffffff, p));
+                                    rowBg.setStroke(0, android.graphics.Color.TRANSPARENT);
                                     titleView.setTextColor(
                                             FocusMotion.lerpColor(
                                                     MainActivity.WHITE, 0xff101013, p));
@@ -3935,8 +3988,10 @@ final class SettingsScreen {
                                         noteView.setTextColor(
                                                 FocusMotion.lerpColor(0xa8ebebf5, 0xff48484a, p));
                                     }
-                                    caption.setTextColor(
-                                            FocusMotion.lerpColor(0xa8ebebf5, 0xff48484a, p));
+                                    if (caption != null) {
+                                        caption.setTextColor(
+                                                FocusMotion.lerpColor(0xa8ebebf5, 0xff48484a, p));
+                                    }
                                 })
                         : null;
         row.setOnFocusChangeListener(
@@ -3971,7 +4026,7 @@ final class SettingsScreen {
                             () -> {
                                 a.prefs.edit().putBoolean(key, nextVal).apply();
                                 toggleSwitch.setChecked(nextVal, !a.reduced);
-                                caption.setText(nextVal ? "开启" : "关闭");
+                                if (caption != null) caption.setText(nextVal ? "开启" : "关闭");
                                 if (after != null) after.run();
                                 if (key.equals(Prefs.WALLPAPER_ENABLED)) {
                                     a.refresh();
