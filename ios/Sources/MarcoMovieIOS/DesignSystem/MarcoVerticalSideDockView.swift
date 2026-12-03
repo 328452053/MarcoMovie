@@ -629,12 +629,34 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
 
     private func updateTopActionVisibility() {
         let contextualActive = showsFavoriteButton || showsDownloadButton
-        backButton.isHidden = !showsBackButton
-        searchButton.isHidden = !showsSearchButton || contextualActive
-        favoriteButton.isHidden = !showsFavoriteButton
-        downloadButton.isHidden = !showsDownloadButton
-        moreButton.isHidden = false
-        setNeedsLayout()
+        let hideBack = !showsBackButton
+        let hideSearch = !showsSearchButton || contextualActive
+        let hideFavorite = !showsFavoriteButton
+        let hideDownload = !showsDownloadButton
+        var changed = false
+        if backButton.isHidden != hideBack {
+            backButton.isHidden = hideBack
+            changed = true
+        }
+        if searchButton.isHidden != hideSearch {
+            searchButton.isHidden = hideSearch
+            changed = true
+        }
+        if favoriteButton.isHidden != hideFavorite {
+            favoriteButton.isHidden = hideFavorite
+            changed = true
+        }
+        if downloadButton.isHidden != hideDownload {
+            downloadButton.isHidden = hideDownload
+            changed = true
+        }
+        if moreButton.isHidden {
+            moreButton.isHidden = false
+            changed = true
+        }
+        if changed {
+            setNeedsLayout()
+        }
     }
 
     private func rebuildOverflowMenu() {

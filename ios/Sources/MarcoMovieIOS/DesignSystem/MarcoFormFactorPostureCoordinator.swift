@@ -141,15 +141,22 @@ public final class MarcoFormFactorPostureCoordinator {
             return UIScreen.main.bounds.size
         }()
 
+        // Always read the physical window safeAreaInsets (excluding any app-injected
+        // `additionalSafeAreaInsets.right` from RootNavigationCoordinator) so vertical dock
+        // clearance never feeds back into itself across nested view controllers.
         let resolvedSafeAreaInsets: UIEdgeInsets = {
-            if viewController.isViewLoaded {
-                let viewInsets = viewController.view.safeAreaInsets
-                if viewInsets != .zero {
-                    return viewInsets
-                }
-            }
             if let windowInsets = resolvedWindow?.safeAreaInsets {
                 return windowInsets
+            }
+            if viewController.isViewLoaded {
+                let vInsets = viewController.view.safeAreaInsets
+                let add = viewController.additionalSafeAreaInsets
+                return UIEdgeInsets(
+                    top: max(0, vInsets.top - add.top),
+                    left: max(0, vInsets.left - add.left),
+                    bottom: max(0, vInsets.bottom - add.bottom),
+                    right: max(0, vInsets.right - add.right)
+                )
             }
             return .zero
         }()

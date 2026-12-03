@@ -5666,6 +5666,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             window.rootViewController = UIViewController()
             window.layoutIfNeeded()
         }
+        await settle(seconds: 0.08)
         let captureDuoShots = (prefix == "iphone_duo") || !envPostureRaw.isEmpty
         let duoOuterSize = CGSize(width: 440, height: 600)
         let duoOuterBounds = CGRect(origin: .zero, size: duoOuterSize)
@@ -5673,6 +5674,11 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let duoInnerLandscapeBounds = CGRect(origin: .zero, size: duoInnerLandscapeSize)
         let duoBookSize = CGSize(width: 780, height: 820)
         let duoBookBounds = CGRect(origin: .zero, size: duoBookSize)
+        let duoOuterTraits = UITraitCollection(traitsFrom: [
+            UITraitCollection(horizontalSizeClass: .compact),
+            UITraitCollection(verticalSizeClass: .regular),
+            UITraitCollection(userInterfaceIdiom: .phone),
+        ])
         let duoPhoneTraits = UITraitCollection(traitsFrom: [
             UITraitCollection(horizontalSizeClass: .regular),
             UITraitCollection(verticalSizeClass: .regular),
@@ -5696,7 +5702,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let duoHost = SimHostContainerViewController(
             embeddedController: duoCoordinator,
             targetOrientations: .all,
-            overrideTraits: duoPhoneTraits
+            overrideTraits: duoOuterTraits
         )
         UIView.performWithoutAnimation {
             window.frame = duoOuterBounds
@@ -5774,11 +5780,14 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         }
 
         // 4b. Duo Inner Landscape (820 × 740) — Apple HIG keeps right-edge vertical dock + full-bleed dual cabin
-        MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.duoInnerLandscape)
         UIView.performWithoutAnimation {
             window.frame = duoInnerLandscapeBounds
             window.bounds = duoInnerLandscapeBounds
             duoHost.view.frame = duoInnerLandscapeBounds
+            duoHost.setOverrideTraitCollection(duoPhoneTraits, forChild: duoCoordinator)
+        }
+        MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.duoInnerLandscape)
+        UIView.performWithoutAnimation {
             window.setNeedsLayout()
             window.layoutIfNeeded()
         }
@@ -6063,12 +6072,15 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         await settle(seconds: 0.20)
 
         // 4h. Standard Compact Phone — Seamless transition back to compactDock preserving the exact same UITabBarController (0 state loss)
-        MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.compactPhone)
         let foldedBounds = CGRect(origin: .zero, size: CGSize(width: 393, height: 852))
         UIView.performWithoutAnimation {
             window.frame = foldedBounds
             window.bounds = foldedBounds
             duoHost.view.frame = foldedBounds
+            duoHost.setOverrideTraitCollection(duoOuterTraits, forChild: duoCoordinator)
+        }
+        MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.compactPhone)
+        UIView.performWithoutAnimation {
             window.setNeedsLayout()
             window.layoutIfNeeded()
         }

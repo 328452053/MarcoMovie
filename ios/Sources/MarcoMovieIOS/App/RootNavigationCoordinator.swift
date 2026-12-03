@@ -1016,7 +1016,9 @@ public final class RootNavigationCoordinator: UIViewController,
                 }
                 return UIScreen.main.bounds.size
             }()
-            let insets: UIEdgeInsets = isViewLoaded ? view.safeAreaInsets : .zero
+            let insets: UIEdgeInsets = isViewLoaded
+                ? (view.window?.safeAreaInsets ?? view.safeAreaInsets)
+                : .zero
             return MarcoFormFactorPostureCoordinator.shared.snapshot(
                 for: resolvedSize,
                 traitCollection: traits,
@@ -1045,9 +1047,10 @@ public final class RootNavigationCoordinator: UIViewController,
         let snapshot = resolveCurrentPostureSnapshot(overrideSize: overrideSize, traits: traits)
         let boundsW = max(overrideSize?.width ?? view.bounds.width, snapshot.bounds.width)
         let boundsH = max(overrideSize?.height ?? view.bounds.height, snapshot.bounds.height)
-        let safeTop = view.safeAreaInsets.top
-        let safeBottom = view.safeAreaInsets.bottom
-        let safeRight = view.safeAreaInsets.right
+        let physicalInsets = view.window?.safeAreaInsets ?? view.safeAreaInsets
+        let safeTop = physicalInsets.top
+        let safeBottom = physicalInsets.bottom
+        let safeRight = physicalInsets.right
         let postureKey = "\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(Int(boundsW.rounded()))x\(Int(boundsH.rounded()))|\(Int(safeTop.rounded()))|\(Int(safeBottom.rounded()))|\(Int(safeRight.rounded()))|\(traits.verticalSizeClass.rawValue)"
 
         if !force && postureKey == lastAppliedPostureKey {

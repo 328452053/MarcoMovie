@@ -733,10 +733,11 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         let winSize = window?.bounds.size ?? UIScreen.main.bounds.size
         let probeW = winSize.width > 1 ? winSize.width : (b.width > 1 ? b.width : 390)
         let probeH = winSize.height > 1 ? winSize.height : (b.height > 1 ? b.height : 844)
+        let physicalInsets = window?.safeAreaInsets ?? .zero
         return MarcoFormFactorPostureCoordinator.shared.snapshot(
             for: CGSize(width: probeW, height: probeH),
             traitCollection: traitCollection,
-            safeAreaInsets: safeAreaInsets
+            safeAreaInsets: physicalInsets
         )
     }
 
@@ -4022,16 +4023,33 @@ public final class HomeViewController: UIViewController,
         }
     }
 
+    private var physicalSafeAreaInsets: UIEdgeInsets {
+        if let winInsets = viewIfLoaded?.window?.safeAreaInsets {
+            return winInsets
+        }
+        guard isViewLoaded else { return .zero }
+        let v = view.safeAreaInsets
+        let navAdd = navigationController?.additionalSafeAreaInsets ?? .zero
+        let selfAdd = additionalSafeAreaInsets
+        return UIEdgeInsets(
+            top: max(0, v.top - navAdd.top - selfAdd.top),
+            left: max(0, v.left - navAdd.left - selfAdd.left),
+            bottom: max(0, v.bottom - navAdd.bottom - selfAdd.bottom),
+            right: max(0, v.right - navAdd.right - selfAdd.right)
+        )
+    }
+
     private func currentHomePostureSnapshot(
         overrideSize: CGSize? = nil,
         overrideWidth: CGFloat? = nil,
         traits: UITraitCollection? = nil
     ) -> MarcoPostureSnapshot {
+        let physicalInsets = physicalSafeAreaInsets
         if let overrideSize, overrideSize.width > 1.0, overrideSize.height > 1.0 {
             return MarcoFormFactorPostureCoordinator.shared.snapshot(
                 for: overrideSize,
                 traitCollection: traits ?? traitCollection,
-                safeAreaInsets: isViewLoaded ? view.safeAreaInsets : .zero
+                safeAreaInsets: physicalInsets
             )
         }
         if let overrideWidth, overrideWidth > 1.0 {
@@ -4046,7 +4064,7 @@ public final class HomeViewController: UIViewController,
             return MarcoFormFactorPostureCoordinator.shared.snapshot(
                 for: CGSize(width: overrideWidth, height: h),
                 traitCollection: traits ?? traitCollection,
-                safeAreaInsets: isViewLoaded ? view.safeAreaInsets : .zero
+                safeAreaInsets: physicalInsets
             )
         }
         return MarcoFormFactorPostureCoordinator.shared.snapshot(for: self)
@@ -4998,22 +5016,38 @@ public final class HomeViewController: UIViewController,
             let kind = sections[sectionIndex]
             let isFirstSection = (sectionIndex == 0)
             let isRegular = env.traitCollection.horizontalSizeClass == .regular
-            let margin = MarcoSpacing.horizontalMargin(for: env.traitCollection)
-            let fullWidth = env.container.effectiveContentSize.width
+            let rawMargin = MarcoSpacing.horizontalMargin(for: env.traitCollection)
             let containerSize = env.container.effectiveContentSize
+            let rawEffectiveWidth = containerSize.width
+            let fullWidth = max(rawEffectiveWidth, 1.0)
+            let fullCanvasSize = self.view.bounds.size.width > 1 ? self.view.bounds.size : containerSize
             let posture = self.currentHomePostureSnapshot(
-                overrideSize: containerSize.height > 1 ? containerSize : nil,
-                overrideWidth: fullWidth,
+                overrideSize: fullCanvasSize.height > 1 ? fullCanvasSize : nil,
+                overrideWidth: fullCanvasSize.width,
                 traits: env.traitCollection
             )
-            let rightDockInset: CGFloat = posture.usesVerticalSideDock
-                ? max(self.view.safeAreaInsets.right, posture.contentRightInsetForVerticalDock)
-                : self.view.safeAreaInsets.right
-            let trailingMargin = margin + rightDockInset
+            // NSCollectionLayoutSection defaults to `.safeArea` contentInsetsReference, which
+            // ALREADY subtracts `collectionView.safeAreaInsets` (including `nav.additionalSafeAreaInsets.right`).
+            // Never add `view.safeAreaInsets.right` a second time, and never let section insets exceed rawEffectiveWidth.
+            let unappliedRightDockInset: CGFloat = posture.usesVerticalSideDock
+                ? max(0.0, posture.contentRightInsetForVerticalDock - self.view.safeAreaInsets.right)
+                : 0.0
+            let margin: CGFloat
+            let trailingMargin: CGFloat
+            if rawEffectiveWidth < 120.0 {
+                margin = 0.0
+                trailingMargin = 0.0
+            } else {
+                margin = min(rawMargin, max(8.0, (rawEffectiveWidth - 100.0) * 0.25))
+                trailingMargin = min(
+                    margin + unappliedRightDockInset,
+                    max(margin, rawEffectiveWidth - margin - 100.0)
+                )
+            }
 
             switch kind {
             case .hero:
-                let heroViewportSize = containerSize.height > 1 ? containerSize : self.view.bounds.size
+                let heroViewportSize = fullCanvasSize
                 let height = self.heroHeight(forViewportSize: heroViewportSize)
                 let item = NSCollectionLayoutItem(
                     layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(height))
@@ -5023,6 +5057,7 @@ public final class HomeViewController: UIViewController,
                     subitems: [item]
                 )
                 let sec = NSCollectionLayoutSection(group: group)
+                sec.contentInsetsReference = .none
                 sec.orthogonalScrollingBehavior = .groupPaging
                 self.lastBuiltHeroScrollingBehavior = sec.orthogonalScrollingBehavior
                 sec.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0)
@@ -5260,33 +5295,41 @@ public final class HomeViewController: UIViewController,
                     return sec
                 }
 
+                let rawSectionAvailableWidth = rawEffectiveWidth - margin - trailingMargin
+                let bookOuterMargin: CGFloat = min(
+                    posture.leadingPaneRect.width >= 300 ? posture.horizontalContentMargin : 10.0,
+                    max(8.0, (rawEffectiveWidth - 200.0) * 0.25)
+                )
+                let bookAvailableRowWidth = rawEffectiveWidth - bookOuterMargin * 2.0
+
                 if posture.isDuoBook,
                    posture.leadingPaneRect.width > 120,
-                   posture.trailingPaneRect.width > 120
+                   posture.trailingPaneRect.width > 120,
+                   bookAvailableRowWidth >= 240.0
                 {
                     // iPhone Duo Book Folded: 2+2 symmetric 4-column dual-pane grid with wider center hinge bridge gap
-                    // guaranteeing ZERO poster cards ever cross `hingeOcclusionRect`.
+                    // guaranteeing ZERO poster cards ever cross `hingeOcclusionRect` AND group width <= available width.
                     let colsPerPane = max(2, posture.duoGridColumnsPerPane)
-                    let effectiveOuterMargin: CGFloat = posture.leadingPaneRect.width >= 300
-                        ? posture.horizontalContentMargin
-                        : 10.0
+                    let effectiveOuterMargin = bookOuterMargin
                     let innerGap: CGFloat = posture.leadingPaneRect.width >= 300 ? 12.0 : 8.0
-                    let rawColWidth = CGFloat(DuoPostureLayoutMath.splitDualGridColumnWidth(
+                    let desiredHingeW = max(
+                        posture.hingeOcclusionRect.width,
+                        CGFloat(DuoPostureLayoutMath.defaultVerticalHingeWidth)
+                    )
+                    let hingeW = min(desiredHingeW, max(24.0, floor(bookAvailableRowWidth * 0.20)))
+                    let maxPaneBudget = floor((bookAvailableRowWidth - hingeW) * 0.5)
+                    let mathColWidth = CGFloat(DuoPostureLayoutMath.splitDualGridColumnWidth(
                         paneWidth: Double(posture.leadingPaneRect.width),
                         outerMargin: Double(effectiveOuterMargin),
                         interItemSpacing: Double(innerGap),
                         columnsPerPane: colsPerPane
                     ))
-                    let colWidth = max(44.0, floor(rawColWidth))
+                    let boundedColWidth = floor((maxPaneBudget - innerGap * CGFloat(colsPerPane - 1)) / CGFloat(colsPerPane))
+                    let colWidth = max(44.0, min(floor(mathColWidth), boundedColWidth))
                     let itemHeight = colWidth * 1.5 + 68.0
                     let paneGroupWidth = colWidth * CGFloat(colsPerPane) + innerGap * CGFloat(colsPerPane - 1)
-                    let hingeW = max(
-                        posture.hingeOcclusionRect.width,
-                        CGFloat(DuoPostureLayoutMath.defaultVerticalHingeWidth)
-                    )
-                    let usableRowWidth = max(paneGroupWidth * 2.0 + hingeW, fullWidth - effectiveOuterMargin * 2.0)
-                    let centerBridgeGap = max(hingeW, usableRowWidth - paneGroupWidth * 2.0)
-                    let outerRowWidth = paneGroupWidth * 2.0 + centerBridgeGap
+                    let centerBridgeGap = max(hingeW, floor(bookAvailableRowWidth - paneGroupWidth * 2.0))
+                    let outerRowWidth = min(bookAvailableRowWidth, paneGroupWidth * 2.0 + centerBridgeGap)
 
                     let cardItem = NSCollectionLayoutItem(
                         layoutSize: NSCollectionLayoutSize(
@@ -5333,13 +5376,14 @@ public final class HomeViewController: UIViewController,
                         sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
                     }
                     return sec
-                } else if posture.evenGridColumns == 4 {
+                } else if posture.evenGridColumns == 4, rawSectionAvailableWidth >= 240.0 {
                     // iPhone Duo Inner Landscape & Inner Portrait: even 4-column (2+2) crease-avoiding grid
-                    // staying strictly clear of the right vertical dock on `.duoInnerLandscape`.
-                    let usableWidth = max(fullWidth - margin - trailingMargin, 240.0)
+                    // staying strictly clear of the right vertical dock on `.duoInnerLandscape`,
+                    // and mathematically bounded so `outerRowWidth <= rawSectionAvailableWidth` ALWAYS.
+                    let usableWidth = rawSectionAvailableWidth
                     let innerGap: CGFloat = usableWidth >= 560.0 ? 12.0 : 8.0
                     let centerCreaseGap: CGFloat = usableWidth >= 560.0 ? 18.0 : 12.0
-                    let colWidth = max(44.0, floor((usableWidth - innerGap * 2.0 - centerCreaseGap) / 4.0))
+                    let colWidth = floor((usableWidth - innerGap * 2.0 - centerCreaseGap) / 4.0)
                     let itemHeight = colWidth * 1.5 + 68.0
                     let halfWidth = colWidth * 2.0 + innerGap
                     let outerRowWidth = halfWidth * 2.0 + centerCreaseGap
@@ -5391,7 +5435,8 @@ public final class HomeViewController: UIViewController,
                     return sec
                 }
 
-                let containerWidth = max(fullWidth - margin - trailingMargin, 220)
+                let containerWidth = max(fullWidth - margin - trailingMargin, 120)
+                let useRegularCols = isRegular && containerWidth >= 480
                 let density = self.store.storage.preferences().gridDensity
                 let cols: Int
                 if posture.posture == .padLandscape {
@@ -5410,15 +5455,15 @@ public final class HomeViewController: UIViewController,
                 } else {
                     switch density {
                     case "compact":
-                        cols = isRegular ? 6 : 4
+                        cols = useRegularCols ? 6 : (containerWidth >= 320 ? 4 : 3)
                     case "comfortable":
-                        cols = isRegular ? 4 : 2
+                        cols = useRegularCols ? 4 : 2
                     default:
-                        cols = isRegular ? 5 : 3
+                        cols = useRegularCols ? 5 : (containerWidth >= 260 ? 3 : 2)
                     }
                 }
-                let spacing: CGFloat = (posture.isPad || isRegular) ? 16 : (cols >= 4 ? 9 : 11)
-                let itemWidth = floor((containerWidth - spacing * CGFloat(cols - 1)) / CGFloat(cols))
+                let spacing: CGFloat = (posture.isPad || useRegularCols) ? 16 : (cols >= 4 ? 9 : 11)
+                let itemWidth = max(44.0, floor((containerWidth - spacing * CGFloat(cols - 1)) / CGFloat(cols)))
                 let itemHeight = itemWidth * 1.5 + 68
 
                 let item = NSCollectionLayoutItem(
