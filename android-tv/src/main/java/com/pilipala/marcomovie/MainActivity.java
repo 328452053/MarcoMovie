@@ -3812,6 +3812,8 @@ public final class MainActivity extends Activity {
     }
 
     void playerPage(Cms.Site s, Cms.Video v, Cms.Episode ep) {
+        MediaOptions.copyRecoveryState(null, activeEpisode);
+        MediaOptions.copyRecoveryState(null, ep);
         PlaybackController.playerPage(this, s, v, ep);
     }
 

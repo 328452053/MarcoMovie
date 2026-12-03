@@ -28,6 +28,137 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class TvPlaybackMultiSourceChecks {
     private static int passed = 0;
 
+    private static void testNetdiskSharePages() throws Exception {
+        for (String address :
+                new String[] {
+                    "PAN.QUARK.CN/s/Sample01?p=code#/list",
+                    "drive.uc.cn/s/Sample01/",
+                    "fast.uc.cn/s/Sample01",
+                    "www.alipan.com/s/Sample01/folder/Folder2",
+                    "www.aliyundrive.com/s/Sample01",
+                    "pan.baidu.com/s/1Sample_-",
+                    "pan.baidu.com/share/init?surl=Sample",
+                    "yun.baidu.com/wap/link?uk=1&shareid=42",
+                    "cloud.189.cn/t/Sample",
+                    "cloud.189.cn/web/share?a=1&code=Sample",
+                    "caiyun.139.com/m/i?Sample",
+                    "yun.139.com/w/i/Sample",
+                    "123pan.com/s/Sample-1.html",
+                    "www.123912.com/s/Sample-1",
+                    "pan.xunlei.com/s/Sample01",
+                    "115cdn.com/s/Sample",
+                    "mypikpak.com/s/Sample",
+                    "pan.quark.cn/s/Sample01|User-Agent=TV Test",
+                    "drive.uc.cn/s/Sample@Referer=fixture"
+                }) {
+            check(Cms.isNetdiskSharePage("https://" + address), "share viewer: " + address);
+        }
+        for (String address :
+                new String[] {
+                    "pan.quark.cn/download/opaque?sign=example",
+                    "drive.uc.cn/api/file?id=12",
+                    "pan.baidu.com/share/download?shareid=12",
+                    "pan.baidu.com/share/init?other=shareid=1",
+                    "cloud.189.cn/web/share?decode=Example",
+                    "caiyun.139.com/m/index",
+                    "pan.quark.cn/s/Sample/stream.mp4",
+                    "pan.quark.cn/s/movie.mkv",
+                    "pan.quark.cn/s/",
+                    "www.alipan.com/s/Sample/download",
+                    "cdn.quark.cn/s/Sample",
+                    "pan.quark.cn.example.test/s/Sample",
+                    "stream.example.test/proxy?url=https://pan.quark.cn/s/Sample",
+                    "stream.example.test/get|Referer=https://drive.uc.cn/s/Sample"
+                }) {
+            check(
+                    !Cms.isNetdiskSharePage("https://" + address),
+                    "keep direct or unrelated address: " + address);
+        }
+        check(
+                !Cms.isNetdiskSharePage(null) && !Cms.isNetdiskSharePage("netdisk://file"),
+                "non-HTTP episode IDs do not match a share landing page");
+    }
+
+    private static final class PlayerFixture extends com.github.catvod.crawler.Spider {
+        private final Object[] replies;
+        int calls;
+
+        PlayerFixture(Object... replies) {
+            this.replies = replies;
+        }
+
+        @Override
+        public String playerContent(String flag, String id, List<String> vipFlags)
+                throws Exception {
+            Object reply = replies[calls++];
+            if (reply instanceof Exception) throw (Exception) reply;
+            return (String) reply;
+        }
+    }
+
+    private static void testSpiderShareResponse() throws Exception {
+        String share = "https://" + "pan.quark.cn/s/Sample";
+        String direct = "https://media.example.test/fetch?id=1&sign=fixture";
+        PlayerFixture missing = new PlayerFixture("", null);
+        check(
+                new org.json.JSONObject(CspEngine.resolveSpiderPlayer(missing, "", share))
+                                .getString("url")
+                                .isEmpty()
+                        && missing.calls == 2,
+                "empty spider response must not play the original share page");
+        check(
+                new org.json.JSONObject(
+                                CspEngine.resolveSpiderPlayer(new PlayerFixture(share), "", direct))
+                        .getString("url")
+                        .isEmpty(),
+                "a spider-returned raw share stays unresolved even with a direct input");
+        for (String url : new String[] {direct, "magnet:?xt=urn:btih:fixture"}) {
+            check(
+                    new org.json.JSONObject(
+                                    CspEngine.resolveSpiderPlayer(
+                                            new PlayerFixture(null, ""), "", url))
+                            .getString("url")
+                            .equals(url),
+                    "empty spider retains valid direct episode fallback");
+        }
+        check(
+                new org.json.JSONObject(
+                                CspEngine.resolveSpiderPlayer(
+                                        new PlayerFixture("", direct), "", share))
+                        .getString("url")
+                        .equals(direct),
+                "retry can resolve a share to an extensionless URL");
+        PlayerFixture denied = new PlayerFixture(new IOException("请登录后重试"));
+        org.json.JSONObject login =
+                new org.json.JSONObject(CspEngine.resolveSpiderPlayer(denied, "", direct));
+        check(
+                denied.calls == 1
+                        && login.getString("url").isEmpty()
+                        && PlaybackFailure.requiresNetdiskLogin(login.getString("msg")),
+                "explicit login exception stops before a second invocation or direct fallback");
+        IOException failed = new IOException("temporary network failure");
+        try {
+            CspEngine.resolveSpiderPlayer(new PlayerFixture(failed, failed), "", direct);
+            check(false, "a plugin error must not be converted to its input URL");
+        } catch (IOException expected) {
+            check(expected == failed, "failed retries preserve the original exception");
+        }
+        String json = new org.json.JSONObject().put("msg", "分享已取消").put("url", "").toString();
+        check(
+                json.equals(CspEngine.resolveSpiderPlayer(new PlayerFixture(json), "", share)),
+                "structured plugin failure preserves its exact response");
+        org.json.JSONObject plain =
+                new org.json.JSONObject(
+                        CspEngine.resolveSpiderPlayer(new PlayerFixture("分享已取消"), "", direct));
+        check(
+                plain.getString("url").isEmpty() && plain.getString("msg").equals("分享已取消"),
+                "plain explicit failure is not replaced by a direct input");
+        String parser = new org.json.JSONObject().put("parse", 1).put("url", share).toString();
+        check(
+                parser.equals(CspEngine.resolveSpiderPlayer(new PlayerFixture(parser), "", share)),
+                "explicit share parser requests remain intact");
+    }
+
     private static void check(boolean cond, String label) {
         if (!cond) throw new AssertionError("FAILED: " + label);
         passed++;
@@ -4717,7 +4848,171 @@ public final class TvPlaybackMultiSourceChecks {
         }
     }
 
+    private static void testPlaybackFallbackProbeLimit() {
+        Cms.Site site = new Cms.Site();
+        site.key = "multi";
+        for (int playRequest = 0; playRequest < 2; playRequest++) {
+            PlaybackController.PlayerProbeBudget budget =
+                    new PlaybackController.PlayerProbeBudget();
+            check(
+                    budget.remember(site, "原画", "old-id")
+                            && !budget.remember(site, "原画", "old-id")
+                            && budget.remember(site, "原画", "refreshed-id"),
+                    "a manual play request can resolve the primary and a changed detail ID once");
+            int siblingCalls = 0;
+            for (int i = 0; i < 80; i++) {
+                if (budget.takeBackup(site, "线路" + (i / 2), "id-" + (i / 2), true)) {
+                    siblingCalls++;
+                }
+            }
+            check(
+                    siblingCalls == 2 && !budget.hasBackup(true) && budget.hasBackup(false),
+                    "80 broken or duplicate siblings leave one call for the same-site search");
+            check(
+                    !budget.takeBackup(site, "原画", "old-id", false)
+                            && !budget.takeBackup(site, "原画", "refreshed-id", false)
+                            && !budget.takeBackup(site, "线路0", "id-0", false)
+                            && budget.takeBackup(site, "原画", "new-search-id", false),
+                    "search skips earlier targets and gets to probe its preferred new episode ID");
+            for (int i = 0; i < 80; i++) {
+                if (budget.takeBackup(site, "搜索结果" + i, "search-" + i, false)) {
+                    throw new AssertionError("search exceeded shared three-backup limit");
+                }
+            }
+        }
+        PlaybackController.PlayerProbeBudget local = new PlaybackController.PlayerProbeBudget();
+        int calls = 0;
+        for (int i = 0; i < 80; i++) {
+            if (local.takeBackup(site, "线路" + i, "failed-id-" + i, false)) calls++;
+        }
+        check(calls == 3, "nonsearchable sources can spend all three attempts on their siblings");
+    }
+
+    private static void testExpiredPlaybackRecovery() throws Exception {
+        Cms.Site site = new Cms.Site();
+        site.api = "csp_test";
+        Cms.Line first = new Cms.Line();
+        first.name = "原画";
+        Cms.Episode original = new Cms.Episode();
+        original.media
+                .put("_lineHopCount", 1)
+                .put("_triedLines", new org.json.JSONArray().put(first.name))
+                .put("_freshReResolve", true)
+                .put("_ioReconnectCount", 2)
+                .put("_eofReconnectCount", 3);
+        // A real detail refresh returns new episodes and player() returns another new episode.
+        Cms.Episode fresh = new Cms.Episode();
+        MediaOptions.copyRecoveryState(original, fresh);
+        org.json.JSONObject response =
+                new org.json.JSONObject().put("url", "https://media.test/expired.mp4");
+        Cms.Episode resolved = PlaybackController.pluginEpisode(site, fresh, response);
+        check(
+                !PlaybackController.shouldFreshReResolveOriginalLine(
+                                site, first, resolved, false, 0, null)
+                        && resolved.media.getInt("_lineHopCount") == 1
+                        && first.name.equals(
+                                resolved.media.getJSONArray("_triedLines").getString(0))
+                        && resolved.media.getInt("_ioReconnectCount") == 2
+                        && resolved.media.getInt("_eofReconnectCount") == 3,
+                "fresh detail + player response preserves attempted lines and exhausted"
+                        + " reconnects");
+        MediaOptions.copyRecoveryState(null, fresh);
+        resolved = PlaybackController.pluginEpisode(site, fresh, response);
+        check(
+                !resolved.media.has("_freshReResolve")
+                        && !resolved.media.has("_triedLines")
+                        && !resolved.media.has("_lineHopCount")
+                        && !resolved.media.has("_ioReconnectCount")
+                        && !resolved.media.has("_eofReconnectCount"),
+                "explicit replay with a cached episode gets a new retry budget");
+        org.json.JSONObject auth = new org.json.JSONObject().put("tip", "请扫码登录");
+        try {
+            PlaybackController.pluginEpisode(
+                    site,
+                    fresh,
+                    new org.json.JSONObject().put("url", "episode-id").put("msg", "请先登录"));
+            throw new AssertionError("unresolved episode IDs must not trigger more login dialogs");
+        } catch (PlaybackController.LoginRequired expected) {
+            check("请先登录".equals(expected.getMessage()), "opaque ID cannot mask a login request");
+        }
+        try {
+            PlaybackController.pluginEpisode(site, fresh, auth);
+            throw new AssertionError(
+                    "empty playback URL with explicit login request must stop resolution");
+        } catch (PlaybackController.LoginRequired expected) {
+            check(
+                    "请扫码登录".equals(expected.getMessage()),
+                    "login challenge stops recovery with the original message");
+        }
+        check(
+                PlaybackController.pluginEpisode(
+                                        site, fresh, new org.json.JSONObject().put("msg", "资源已失效"))
+                                .url
+                                .isEmpty()
+                        && !PlaybackController.pluginEpisode(
+                                        site,
+                                        fresh,
+                                        auth.put("url", "https://media.test/working.mp4"))
+                                .url
+                                .isEmpty(),
+                "ordinary expired result can try alternatives and a playable result still opens");
+
+        Cms.Video video = new Cms.Video();
+        for (int i = 0; i < 5; i++) {
+            Cms.Line line = new Cms.Line();
+            line.name = "线路" + i;
+            Cms.Episode episode = new Cms.Episode();
+            episode.name = "第1集";
+            episode.url = "https://media.test/" + i + ".mp4";
+            line.episodes.add(episode);
+            video.lines.add(line);
+        }
+        Cms.Line line = video.lines.get(0);
+        Cms.Episode catalog = line.episodes.get(0);
+        for (int hop = 0; hop < 3; hop++) {
+            resolved = PlaybackController.pluginEpisode(site, catalog, response);
+            PlaybackController.FreshOriginalTarget next =
+                    PlaybackController.nextLineAfterPlaybackFailure(
+                            site, video, line, catalog, resolved);
+            check(
+                    next != null
+                            && next.line == video.lines.get(hop + 1)
+                            && next.episode.media.getInt("_lineHopCount") == hop + 1
+                            && next.episode.media.getJSONArray("_triedLines").length() == hop + 1,
+                    "expired decoder result advances once to a previously untried line");
+            line = next.line;
+            catalog = next.episode;
+            Cms.Episode refreshed = new Cms.Episode();
+            refreshed.name = catalog.name;
+            refreshed.url = catalog.url;
+            MediaOptions.copyRecoveryState(catalog, refreshed);
+            catalog = refreshed;
+        }
+        resolved = PlaybackController.pluginEpisode(site, catalog, response);
+        check(
+                PlaybackController.nextLineAfterPlaybackFailure(
+                                site, video, line, catalog, resolved)
+                        == null,
+                "all dead links stop after three hops, even when each detail refresh recreates episodes");
+        Cms.Episode selectedAgain = line.episodes.get(0);
+        check(
+                selectedAgain.media.getInt("_lineHopCount") == 3,
+                "cached catalog item was part of the failed request");
+        MediaOptions.copyRecoveryState(null, selectedAgain);
+        resolved = PlaybackController.pluginEpisode(site, selectedAgain, response);
+        PlaybackController.FreshOriginalTarget retry =
+                PlaybackController.nextLineAfterPlaybackFailure(
+                        site, video, line, selectedAgain, resolved);
+        check(
+                retry != null
+                        && retry.episode.media.getInt("_lineHopCount") == 1
+                        && retry.episode.media.getJSONArray("_triedLines").length() == 1,
+                "explicit retry using the same catalog item gets a fresh budget");
+    }
+
     public static void main(String[] args) throws Exception {
+        testPlaybackFallbackProbeLimit();
+        testExpiredPlaybackRecovery();
         File tmpRoot =
                 args.length > 0
                         ? new File(args[0])
@@ -4725,6 +5020,8 @@ public final class TvPlaybackMultiSourceChecks {
         tmpRoot.mkdirs();
 
         testR7ReworkContracts();
+        testNetdiskSharePages();
+        testSpiderShareResponse();
         testLightSeekCapsuleContracts();
         testMinimalistSpeedMonitorContracts();
         testClassicTwoTierToolbarContracts();

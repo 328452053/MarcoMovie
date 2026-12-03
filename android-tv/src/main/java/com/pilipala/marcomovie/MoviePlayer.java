@@ -2371,6 +2371,9 @@ public class MoviePlayer {
                 }
                 return 400L;
             }
+            if (loadErrorInfo.errorCount > super.getMinimumLoadableRetryCount(C.DATA_TYPE_MEDIA)) {
+                return C.TIME_UNSET;
+            }
             long cap = live ? 2500L : 4000L;
             return Math.min(cap, 500L * Math.max(1, loadErrorInfo.errorCount));
         }

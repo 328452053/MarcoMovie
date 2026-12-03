@@ -1631,6 +1631,29 @@ public final class TvUxOptimizationChecks {
                         + " switch immediately");
 
         started[0] = true;
+        for (boolean live : new boolean[] {false, true}) {
+            MoviePlayer.ResilientLoadErrorPolicy policy =
+                    new MoviePlayer.ResilientLoadErrorPolicy(live, () -> true);
+            int limit =
+                    policy.getMinimumLoadableRetryCount(androidx.media3.common.C.DATA_TYPE_MEDIA);
+            for (int count = 1; count <= limit + 1; count++) {
+                androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo error =
+                        new androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+                                .LoadErrorInfo(
+                                null,
+                                null,
+                                new java.io.IOException("repeated segment failure"),
+                                count);
+                check(
+                        (policy.getRetryDelayMsFor(error) == androidx.media3.common.C.TIME_UNSET)
+                                == (count > limit),
+                        (live ? "live" : "VOD")
+                                + " consecutive HTTP read failures stop after "
+                                + limit
+                                + " retries, count="
+                                + count);
+            }
+        }
         check(
                 vodPolicy.getMinimumLoadableRetryCount(androidx.media3.common.C.DATA_TYPE_MEDIA)
                                 == 6

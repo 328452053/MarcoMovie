@@ -349,6 +349,21 @@ final class AccountPanel {
         return Integer.toHexString(raw.hashCode()) + "_";
     }
 
+    static java.util.List<String> scopedPanLogins(MainActivity a, Cms.Site site) {
+        java.util.List<String> drives = new java.util.ArrayList<>();
+        if (site == null || a.prefs == null || findConfigCenterSite(a) != site) return drives;
+        String scope = configScopePrefix(a);
+        for (String drive : new String[] {"quark", "uc", "baidu"}) {
+            if (a.prefs.getInt(PREF_LOGIN_PREFIX + scope + drive, 0) == 1) drives.add(drive);
+        }
+        return drives;
+    }
+
+    static boolean isVerifiedPanEngine(SourceEngine engine) {
+        if (engine instanceof QueuedSourceEngine) engine = ((QueuedSourceEngine) engine).delegate;
+        return engine instanceof CspEngine && ((CspEngine) engine).verifiedPanAccountStore;
+    }
+
     static boolean isAvailable(MainActivity a) {
         return findConfigCenterSite(a) != null || CatPawSettings.available(a);
     }
@@ -414,9 +429,6 @@ final class AccountPanel {
             }
             ed.apply();
         }
-        if (!loggedIn && !hasNonEmptyCookieFile(a, key)) {
-            NetdiskCookieSync.clearDriveFromVault(a, key);
-        }
         Runnable refresh = activePageRefresh;
         if (refresh != null) {
             a.ui.post(refresh);
@@ -433,22 +445,12 @@ final class AccountPanel {
                     (v.title == null ? "" : v.title) + " " + (v.remarks == null ? "" : v.remarks);
             String key = PluginDialogStyler.detectDriveKeyFromLabel(combined);
             if (key == null) continue;
-            boolean loggedIn =
-                    combined.contains("已登录")
-                            || combined.contains("已绑定")
-                            || combined.contains("已授权")
-                            || combined.contains("已配置")
-                            || combined.contains("VIP")
-                            || combined.contains("会员");
-            boolean explicitlyOut = combined.contains("未登录") || combined.contains("未绑定");
-            if (loggedIn) {
-                Integer prev = LIVE_SPIDER_DRIVE_STATUS.put(scope + key, 1);
-                if (prev == null || prev != 1) changed = true;
-                if (a.prefs != null) {
-                    a.prefs.edit().putInt(PREF_LOGIN_PREFIX + scope + key, 1).apply();
-                }
-            } else if (explicitlyOut && !hasNonEmptyCookieFile(a, key)) {
-                LIVE_SPIDER_DRIVE_STATUS.put(scope + key, 0);
+            int status = sourceLoginStatus(combined);
+            if (status < 0) continue;
+            Integer prev = LIVE_SPIDER_DRIVE_STATUS.put(scope + key, status);
+            if (prev == null || prev != status) changed = true;
+            if (a.prefs != null && a.prefs.getInt(PREF_LOGIN_PREFIX + scope + key, -1) != status) {
+                a.prefs.edit().putInt(PREF_LOGIN_PREFIX + scope + key, status).apply();
             }
         }
         if (changed) {
@@ -457,28 +459,33 @@ final class AccountPanel {
         }
     }
 
+    private static int sourceLoginStatus(String text) {
+        if (text.contains("未登录")
+                || text.contains("未绑定")
+                || text.contains("未授权")
+                || text.contains("已退出")
+                || text.contains("已注销")
+                || text.contains("已解绑")
+                || text.contains("登录已过期")) return 0;
+        if (text.contains("已登录")
+                || text.contains("已绑定")
+                || text.contains("已配置")
+                || text.contains("已授权")) return 1;
+        return -1;
+    }
+
     static void recordObservedSpiderRow(MainActivity a, String accountLabel, String statusLabel) {
         if (a == null || a.prefs == null || accountLabel == null) return;
         String key = PluginDialogStyler.detectDriveKeyFromLabel(accountLabel);
         if (key == null) return;
 
-        boolean loggedIn =
-                accountLabel.contains("已登录")
-                        || accountLabel.contains("已绑定")
-                        || accountLabel.contains("已配置")
-                        || accountLabel.contains("已授权");
-        boolean explicitlyLoggedOut = accountLabel.contains("未登录") || accountLabel.contains("未绑定");
-        if (!loggedIn && !explicitlyLoggedOut) return;
-
-        // Never overwrite verified real credentials with a stale "未登录" snapshot!
-        if (!loggedIn && hasNonEmptyCookieFile(a, key)) {
-            loggedIn = true;
-        }
+        int nextLogin =
+                sourceLoginStatus(accountLabel + " " + (statusLabel == null ? "" : statusLabel));
+        if (nextLogin < 0) return;
 
         boolean enabled =
                 statusLabel != null && (statusLabel.contains("启用中") || statusLabel.contains("已启用"));
 
-        int nextLogin = loggedIn ? 1 : 0;
         int nextEnabled = enabled ? 1 : 0;
         String scope = configScopePrefix(a);
         String scopedLoginKey = PREF_LOGIN_PREFIX + scope + key;
@@ -502,9 +509,10 @@ final class AccountPanel {
         if (a == null || driveKey == null) return false;
         String key = driveKey.trim().toLowerCase(Locale.ROOT);
         String scope = configScopePrefix(a);
+        int scopedObs = a.prefs != null ? a.prefs.getInt(PREF_LOGIN_PREFIX + scope + key, -1) : -1;
+        if (scopedObs == 0) return false;
         boolean hasFile =
                 hasNonEmptyCookieFile(a, key) || NetdiskCookieSync.hasVaultCredential(a, key);
-        int scopedObs = a.prefs != null ? a.prefs.getInt(PREF_LOGIN_PREFIX + scope + key, -1) : -1;
         int globalObs =
                 a.prefs != null ? a.prefs.getInt(PREF_LOGIN_PREFIX + "global_" + key, -1) : -1;
         int obs = scopedObs != -1 ? scopedObs : globalObs;
@@ -512,16 +520,7 @@ final class AccountPanel {
         Integer liveObj = LIVE_SPIDER_DRIVE_STATUS.get(scope + key);
         if (liveObj == null) liveObj = LIVE_SPIDER_DRIVE_STATUS.get("global_" + key);
         int live = liveObj == null ? -1 : liveObj;
-        boolean effective = resolveEffectiveLoginState(obs, hasFile, live);
-        if (hasFile && (scopedObs != 1 || globalObs != 1) && a.prefs != null) {
-            // Auto-promote stale cached 0 once real credential evidence is present
-            a.prefs
-                    .edit()
-                    .putInt(PREF_LOGIN_PREFIX + scope + key, 1)
-                    .putInt(PREF_LOGIN_PREFIX + "global_" + key, 1)
-                    .apply();
-        }
-        return effective;
+        return resolveEffectiveLoginState(obs, hasFile, live);
     }
 
     static boolean isDriveEnabled(MainActivity a, String driveKey) {
@@ -866,59 +865,6 @@ final class AccountPanel {
         return false;
     }
 
-    /**
-     * Captures a fast snapshot fingerprint of spider credential storage (files, shared_prefs, and
-     * databases) so {@link NetdiskQrBubble} detects the exact moment ANY spider persists a QR login
-     * token/cookie.
-     */
-    static String captureCredentialFingerprint(MainActivity a, String driveKey) {
-        if (a == null) return "";
-        try {
-            long hash = hasNonEmptyCookieFile(a, driveKey) ? 17L : 3L;
-            int fileCount = 0;
-            long maxMtime = 0L;
-            long totalLen = 0L;
-            for (File dir : credentialSearchDirs(a)) {
-                File[] list = dir.listFiles();
-                if (list == null) continue;
-                for (File f : list) {
-                    if (f == null || !f.isFile()) continue;
-                    long len = f.length();
-                    if (len <= 4 || len > 4 * 1024 * 1024) continue;
-                    fileCount++;
-                    totalLen += len;
-                    long mt = f.lastModified();
-                    if (mt > maxMtime) maxMtime = mt;
-                }
-            }
-            File dataDir = a.getFilesDir() != null ? a.getFilesDir().getParentFile() : null;
-            if (dataDir != null) {
-                for (String sub : new String[] {"shared_prefs", "databases"}) {
-                    File d = new File(dataDir, sub);
-                    File[] list = d.isDirectory() ? d.listFiles() : null;
-                    if (list == null) continue;
-                    for (File f : list) {
-                        if (f == null || !f.isFile()) continue;
-                        String n = f.getName();
-                        if (n.contains("marcomovie")
-                                || n.contains("tv_nav_custom")
-                                || n.contains("series_scrape")
-                                || n.contains("marco_player_hud")) {
-                            continue;
-                        }
-                        fileCount++;
-                        totalLen += f.length();
-                        long mt = f.lastModified();
-                        if (mt > maxMtime) maxMtime = mt;
-                    }
-                }
-            }
-            return hash + ":" + fileCount + ":" + totalLen + ":" + maxMtime;
-        } catch (Throwable ignored) {
-            return "";
-        }
-    }
-
     /** Builds the iOS-matched top-bar Liquid Glass netdisk pill for {@link MobileShell}. */
     static View buildHeaderCapsule(final MainActivity a, final Runnable onTap) {
         boolean unconfigured = a.config == null;
@@ -1130,6 +1076,7 @@ final class AccountPanel {
                                                     driveCard,
                                                     drive.key,
                                                     drive.providerName,
+                                                    activeSiteRef[0],
                                                     () -> {
                                                         if (refreshDriveStatesRef[0] != null) {
                                                             refreshDriveStatesRef[0].run();
@@ -1402,7 +1349,8 @@ final class AccountPanel {
                                                     currentEmbedVideos.add(item);
                                                 }
                                             }
-                                            harvestConfigCenterVideos(a, vids);
+                                            if (findConfigCenterSite(a) == cs)
+                                                harvestConfigCenterVideos(a, vids);
                                             if (refreshDriveStatesRef[0] != null) {
                                                 refreshDriveStatesRef[0].run();
                                             }
@@ -1566,6 +1514,7 @@ final class AccountPanel {
                                                                         ? ""
                                                                         : detectedDrive,
                                                                 item.title,
+                                                                cs,
                                                                 () -> {
                                                                     if (refreshDriveStatesRef[0]
                                                                             != null) {
@@ -2060,6 +2009,7 @@ final class AccountPanel {
                                                     driveCard,
                                                     drive.key,
                                                     drive.providerName,
+                                                    activeSite,
                                                     afterChange);
                                             dispatchDriveLoginAction(a, activeSite, drive, false);
                                         });
@@ -2185,6 +2135,7 @@ final class AccountPanel {
                         (d, idx) -> {
                             d.dismiss();
                             Cms.Site picked = centers.get(idx);
+                            NetdiskQrBubble.dismissActive(false);
                             if (a.prefs != null) {
                                 a.prefs
                                         .edit()
@@ -2267,6 +2218,7 @@ final class AccountPanel {
                         Cms.Site configSite =
                                 selectBestConfigSiteForDrive(
                                         findAllConfigCenterSites(a), preferredSite, drive.key);
+                        if (!toggleEnableOnly) NetdiskQrBubble.bindSource(a, configSite);
                         String route = resolveDirectDriveRoute(configSite, drive.key);
                         if (configSite == null
                                 || route.startsWith("unsupported:")
@@ -2276,7 +2228,7 @@ final class AccountPanel {
                                     && NetdiskQrBubble.fallbackActiveToLanCookieBubble(a)) {
                                 return;
                             }
-                            a.toast("请点击该网盘卡片扫码填写 Cookie / Token，自动同步全部片源");
+                            a.toast("请点击该网盘卡片扫码填写 Cookie / Token，再手动同步到片源");
                             return;
                         }
                         if (toggleEnableOnly

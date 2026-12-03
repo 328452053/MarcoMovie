@@ -98,6 +98,196 @@ public final class R5DialogStylerChecks {
         return m.invoke(null, args);
     }
 
+    private static android.content.SharedPreferences memoryPreferences() {
+        Map<String, Object> values = new LinkedHashMap<>();
+        ClassLoader loader = R5DialogStylerChecks.class.getClassLoader();
+        return (android.content.SharedPreferences)
+                java.lang.reflect.Proxy.newProxyInstance(
+                        loader,
+                        new Class<?>[] {android.content.SharedPreferences.class},
+                        (prefs, method, args) -> {
+                            if ("edit".equals(method.getName())) {
+                                Map<String, Object> changes = new LinkedHashMap<>();
+                                return java.lang.reflect.Proxy.newProxyInstance(
+                                        loader,
+                                        new Class<?>[] {
+                                            android.content.SharedPreferences.Editor.class
+                                        },
+                                        (editor, operation, fields) -> {
+                                            if (operation.getName().startsWith("put")) {
+                                                changes.put((String) fields[0], fields[1]);
+                                                return editor;
+                                            }
+                                            if ("apply".equals(operation.getName())
+                                                    || "commit".equals(operation.getName())) {
+                                                values.putAll(changes);
+                                                return true;
+                                            }
+                                            throw new AssertionError(operation.getName());
+                                        });
+                            }
+                            if ("getAll".equals(method.getName()))
+                                return new LinkedHashMap<>(values);
+                            if ("contains".equals(method.getName()))
+                                return values.containsKey(args[0]);
+                            if (method.getName().startsWith("get"))
+                                return values.getOrDefault(args[0], args[1]);
+                            throw new AssertionError(method.getName());
+                        });
+    }
+
+    private static void tickQr(java.util.concurrent.ExecutorService worker, long millis)
+            throws Exception {
+        SystemClock.advanceUptimeMs(millis);
+        Handler.flushDelayedOnce();
+        worker.submit(() -> {}).get(5, java.util.concurrent.TimeUnit.SECONDS);
+        Handler.flushPending();
+    }
+
+    private static Cms.Site configCenter(String key) {
+        Cms.Site site = new Cms.Site();
+        site.key = key;
+        site.name = key;
+        site.api = "csp_PanConfig";
+        return site;
+    }
+
+    private static FrameLayout openQrWindow(
+            MainActivity a, Button anchor, Cms.Site source, int[] successes) {
+        NetdiskQrBubble.arm(a, anchor, "quark", "夸克", source, () -> successes[0]++);
+        FrameLayout dialog = new FrameLayout(a);
+        FrameLayout body = new FrameLayout(a);
+        dialog.addView(body);
+        TextView text = new TextView(a);
+        text.setText("等待扫码");
+        body.addView(text);
+        dialog.dispatchAttachedToWindow();
+        check(
+                NetdiskQrBubble.tryCapturePluginQrWindow(a, dialog, body),
+                "capture the active QR window");
+        return dialog;
+    }
+
+    private static void checkQrAccountOwnership() throws Exception {
+        MainActivity a = createHost(960, 540, 1f);
+        a.config = new Cms.Config();
+        a.configOrigin = "fixture:qr";
+        Cms.Site first = configCenter("source-A"), other = configCenter("source-B");
+        a.config.sites.add(first);
+        a.config.sites.add(other);
+        a.prefs = memoryPreferences();
+        a.prefs.edit().putString(Prefs.ACCOUNT_CONFIG_CENTER_KEY, first.key).apply();
+        Context.setTestStore(NetdiskCookieSync.VAULT_PREF_NAME, memoryPreferences());
+        setField(a, "engines", new LinkedHashMap<String, SourceEngine>());
+        java.util.concurrent.ExecutorService worker =
+                java.util.concurrent.Executors.newSingleThreadExecutor();
+        setField(a, "worker", worker);
+        Button anchor = new Button(a);
+        a.root.addView(anchor);
+        int[] successes = {0};
+        try {
+            String oldFlag =
+                    "netdisk_obs_login_v2_"
+                            + Integer.toHexString((a.configOrigin + "|" + first.key).hashCode())
+                            + "_baidu";
+            a.prefs.edit().putInt(oldFlag, 1).apply();
+            Cms.Video card = new Cms.Video();
+            card.title = "百度会员";
+            card.remarks = "未登录";
+            AccountPanel.harvestConfigCenterVideos(a, Collections.singletonList(card));
+            check(
+                    a.prefs.getInt(oldFlag, -1) == 0
+                            && !AccountPanel.scopedPanLogins(a, first).contains("baidu")
+                            && !AccountPanel.isDriveLoggedIn(a, "baidu"),
+                    "explicit logout invalidates even an old migrated login flag and a VIP title");
+            card.remarks = "VIP";
+            AccountPanel.harvestConfigCenterVideos(a, Collections.singletonList(card));
+            check(a.prefs.getInt(oldFlag, -1) == 0, "membership alone cannot restore a login");
+            AccountPanel.recordObservedSpiderRow(a, "百度网盘 已绑定", "已启用");
+            check(
+                    AccountPanel.scopedPanLogins(a, first).contains("baidu"),
+                    "confirmed login belongs to its source");
+            AccountPanel.recordObservedSpiderRow(a, "百度网盘", "已退出");
+            check(
+                    !AccountPanel.scopedPanLogins(a, first).contains("baidu"),
+                    "explicit row logout persists");
+
+            Path unrelated = a.getFilesDir().toPath().resolve("tvfan/quark.txt");
+            Files.createDirectories(unrelated.getParent());
+            FrameLayout window = openQrWindow(a, anchor, first, successes);
+            Files.write(unrelated, "__pus=fixture-source-B".getBytes(StandardCharsets.UTF_8));
+            tickQr(worker, 800);
+            check(
+                    successes[0] == 0
+                            && !NetdiskCookieSync.hasVaultCredential(a, "quark")
+                            && NetdiskQrBubble.isArmedOrShowing(),
+                    "source B's refresh while A awaits scanning cannot complete A or populate its vault");
+            NetdiskQrBubble.tryShowForStructuredAction(a, other, "夸克", "登录成功", "", "");
+            window.dispatchDetachedFromWindow();
+            tickQr(worker, 800);
+            tickQr(worker, 3500);
+            check(
+                    successes[0] == 0 && !NetdiskCookieSync.hasVaultCredential(a, "quark"),
+                    "other source's late success cannot authenticate the current session");
+            NetdiskQrBubble.arm(a, anchor, "115", "115", first, () -> successes[0]++);
+            NetdiskQrBubble.tryShowForStructuredAction(a, first, "115", "授权成功", "", "");
+            tickQr(worker, 3500);
+            check(
+                    successes[0] == 1 && !NetdiskCookieSync.hasVaultCredential(a, "115"),
+                    "unverified plugin can confirm its own login without transferring another credential");
+
+            Field uf = Unsafe.class.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Unsafe unsafe = (Unsafe) uf.get(null);
+            CspEngine verified = (CspEngine) unsafe.allocateInstance(CspEngine.class);
+            setField(verified, "verifiedPanAccountStore", true);
+            a.engines.put(first.key, verified);
+            Path pan =
+                    android.os.Environment.getExternalStorageDirectory()
+                            .toPath()
+                            .resolve("DuoDuo/.quark");
+            Files.createDirectories(pan.getParent());
+            window = openQrWindow(a, anchor, first, successes);
+            Files.write(
+                    pan,
+                    "{\"user\":{\"cookie\":\"__pus=fixture-pan\"}}"
+                            .getBytes(StandardCharsets.UTF_8));
+            tickQr(worker, 800);
+            check(
+                    successes[0] == 1,
+                    "a matching credential change alone does not close a pending QR window");
+            window.dispatchDetachedFromWindow();
+            tickQr(worker, 800);
+            check(
+                    successes[0] == 2 && NetdiskCookieSync.hasVaultCredential(a, "quark"),
+                    "unique verified Pan engine may persist a changed provider record on its own window closure");
+            CspEngine otherPan = (CspEngine) unsafe.allocateInstance(CspEngine.class);
+            setField(otherPan, "verifiedPanAccountStore", true);
+            a.engines.put(other.key, otherPan);
+            NetdiskQrBubble.arm(a, anchor, "quark", "夸克", first, () -> successes[0]++);
+            NetdiskQrBubble.tryShowForStructuredAction(a, first, "夸克", "登录成功", "", "");
+            Files.write(
+                    pan,
+                    "{\"user\":{\"cookie\":\"__pus=other-pan\"}}".getBytes(StandardCharsets.UTF_8));
+            tickQr(worker, 3500);
+            check(
+                    successes[0] == 3
+                            && "__pus=fixture-pan"
+                                    .equals(NetdiskCookieSync.readVaultMap(a).get("quark")),
+                    "two Pan engines sharing storage can confirm the source but cannot transfer an ambiguous account");
+            openQrWindow(a, anchor, first, successes);
+            a.prefs.edit().putString(Prefs.ACCOUNT_CONFIG_CENTER_KEY, other.key).apply();
+            tickQr(worker, 800);
+            check(
+                    !NetdiskQrBubble.isArmedOrShowing() && successes[0] == 3,
+                    "switching source cancels the previous session");
+        } finally {
+            NetdiskQrBubble.dismissActive(false);
+            Handler.clearPending();
+            worker.shutdownNow();
+        }
+    }
+
     private static final class CustomPluginSwitch extends Button {
         CustomPluginSwitch(Context ctx) {
             super(ctx);
@@ -1192,7 +1382,41 @@ public final class R5DialogStylerChecks {
         }
     }
 
+    private static void checkAccountEngineReload() throws Exception {
+        MainActivity a = createHost(960, 540, 1f);
+        setField(a, "engines", new LinkedHashMap<String, SourceEngine>());
+        setField(a, "engineInitializations", new SingleFlight<SourceEngine>());
+        Cms.Site site = new Cms.Site();
+        site.key = "fixture-current";
+        site.api = "https://fixture.invalid/catalog";
+        site.type = 1;
+        SourceEngine original = new JsonCmsEngine(site);
+        a.engines.put(site.key, original);
+        a.engines.put("fixture-idle", new JsonCmsEngine(site));
+        a.current = new MainActivity.Screen(() -> {});
+        a.current.player = true;
+        Field field = Unsafe.class.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        a.playbackControls =
+                (PlaybackControls)
+                        ((Unsafe) field.get(null)).allocateInstance(PlaybackControls.class);
+        setField(a.playbackControls, "site", site);
+        check(
+                SourceController.evictIdleVodEnginesForCookieSync(a) == 1
+                        && !a.engines.containsKey("fixture-idle")
+                        && SourceController.engine(a, site) == original,
+                "sync retires an idle engine while preserving the current player's live engine");
+        a.current.player = false;
+        a.playbackControls = null;
+        SourceEngine reloaded = SourceController.engine(a, site);
+        check(
+                reloaded != original && SourceController.engine(a, site) == reloaded,
+                "the first later playback gets a new engine and subsequent lookups reuse it");
+    }
+
     public static void main(String[] args) throws Exception {
+        checkAccountEngineReload();
+        checkQrAccountOwnership();
         Path root = Paths.get(args.length > 0 ? args[0] : ".").toAbsolutePath().normalize();
         MainActivity a = createHost(960, 540, 1.0f);
         testToggleExclusionAndCapsuleDrawable(a);

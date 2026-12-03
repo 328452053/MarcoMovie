@@ -180,6 +180,9 @@ final class PlaybackController {
         clearPendingHistoryMigration(a);
         if (a.playerChrome != null) a.playerChrome.setLoading(false);
         if (a.current != null && a.current.player) {
+            if (a.playerChrome != null && (!a.prepared || a.player == null)) {
+                a.playerChrome.setTerminalError(message);
+            }
             if (a.playStatus != null) a.playStatus.setText(message);
             showControls(a, true);
         }
@@ -724,6 +727,69 @@ final class PlaybackController {
         }
     }
 
+    private static final int MAX_BACKUP_LINES = 3;
+
+    static final class PlayerProbeBudget {
+        private final java.util.Set<List<String>> tried = new java.util.HashSet<>();
+        private int backups;
+
+        boolean remember(Cms.Site site, String flag, String id) {
+            if (id == null || id.trim().isEmpty()) return false;
+            return tried.add(
+                    java.util.Arrays.asList(site.key, flag == null ? "" : flag.trim(), id.trim()));
+        }
+
+        boolean hasBackup(boolean reserveSearch) {
+            return backups < MAX_BACKUP_LINES - (reserveSearch ? 1 : 0);
+        }
+
+        boolean takeBackup(Cms.Site site, String flag, String id, boolean reserveSearch) {
+            if (!hasBackup(reserveSearch) || !remember(site, flag, id)) return false;
+            backups++;
+            return true;
+        }
+    }
+
+    static FreshOriginalTarget nextLineAfterPlaybackFailure(
+            Cms.Site site,
+            Cms.Video video,
+            Cms.Line activeLine,
+            Cms.Episode original,
+            Cms.Episode resolved) {
+        if (resolved == null
+                || resolved.media == null
+                || video == null
+                || activeLine == null
+                || !video.lines.contains(activeLine)) return null;
+        int hops = resolved.media.optInt("_lineHopCount", 0);
+        if (hops >= Math.min(MAX_BACKUP_LINES, video.lines.size() - 1)) return null;
+        java.util.Set<String> tried = readTriedLineNames(resolved, activeLine);
+        List<Cms.Line> candidates = rankSiblingFallbackLines(site, activeLine, video.lines);
+        for (int tier = 0; tier < 2; tier++) {
+            for (Cms.Line candidate : candidates) {
+                if (candidate.name != null && tried.contains(candidate.name.trim())) continue;
+                Cms.Episode next =
+                        findMatchingEpisode(
+                                candidate, activeLine, original != null ? original : resolved);
+                boolean eligible =
+                        tier == 0
+                                ? canAutoHopToLine(site, activeLine, candidate, next)
+                                : canAutoHopCrossDriveFallback(site, activeLine, candidate, next);
+                if (!eligible) continue;
+                if (next.media == null) next.media = new JSONObject();
+                MediaOptions.copyRecoveryState(resolved, next);
+                try {
+                    next.media.put("_lineHopCount", hops + 1);
+                } catch (org.json.JSONException ignored) {
+                    return null;
+                }
+                recordTriedLineNames(next, tried);
+                return new FreshOriginalTarget(candidate, next);
+            }
+        }
+        return null;
+    }
+
     static List<Cms.Line> rankSiblingFallbackLines(
             Cms.Site s, Cms.Line failedLine, List<Cms.Line> allLines) {
         List<Cms.Line> out = new ArrayList<>();
@@ -867,6 +933,7 @@ final class PlaybackController {
             final Cms.Line origLine,
             final Cms.Episode origEp,
             final int resumePos) {
+        final int serial = a.playbackResolveSerial;
         final String origLineName = origLine != null && origLine.name != null ? origLine.name : "";
         final String origEpName = origEp != null && origEp.name != null ? origEp.name : "";
         final int origEpIdx =
@@ -1077,7 +1144,9 @@ final class PlaybackController {
                                 }
                                 a.ui.post(
                                         () -> {
-                                            if (ticket != a.generation || a.isFinishing()) return;
+                                            if (ticket != a.generation
+                                                    || serial != a.playbackResolveSerial
+                                                    || a.isFinishing()) return;
                                             a.resumeAt = Math.max(0, resumePos);
                                             clearPlaybackLoading(a);
                                             if (a.playStatus != null) {
@@ -1095,24 +1164,19 @@ final class PlaybackController {
                             final Cms.Video targetVideo = freshVideo != null ? freshVideo : v;
                             final Cms.Line targetLine = freshLine != null ? freshLine : origLine;
                             final Cms.Episode targetEp = freshEp != null ? freshEp : origEp;
-                            if (targetEp != null) {
-                                try {
-                                    if (targetEp.media == null) {
-                                        targetEp.media = new org.json.JSONObject();
-                                    }
-                                    targetEp.media.put("_freshReResolve", true);
-                                } catch (Exception ignored) {
-                                }
-                            }
                             a.ui.post(
                                     () -> {
-                                        if (ticket != a.generation || a.isFinishing()) return;
+                                        if (ticket != a.generation
+                                                || serial != a.playbackResolveSerial
+                                                || a.isFinishing()) return;
                                         a.resumeAt = Math.max(0, resumePos);
                                         if (targetVideo != null
                                                 && targetLine != null
                                                 && targetEp != null) {
+                                            MediaOptions.copyRecoveryState(origEp, targetEp);
                                             rememberEpisodeOnBackStack(a, targetLine, targetEp);
-                                            resolvePlayer(a, s, targetVideo, targetLine, targetEp);
+                                            resolveWithinPlayRequest(
+                                                    a, s, targetVideo, targetLine, targetEp);
                                         }
                                     });
                         });
@@ -1303,6 +1367,14 @@ final class PlaybackController {
 
     static void resolvePlayer(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Line line, Cms.Episode ep) {
+        if (a.playbackLoading != null && !s.supported()) return;
+        a.playbackResolveSerial++;
+        MediaOptions.copyRecoveryState(null, ep);
+        resolveWithinPlayRequest(a, s, v, line, ep);
+    }
+
+    private static void resolveWithinPlayRequest(
+            MainActivity a, Cms.Site s, Cms.Video v, Cms.Line line, Cms.Episode ep) {
         clearMismatchedHistoryMigration(a, s, v);
         if (a.miniMode) {
             a.changingMiniEpisode = true;
@@ -1333,16 +1405,25 @@ final class PlaybackController {
                             || cleanPath.endsWith(".htm")
                             || cleanPath.endsWith(".shtml")
                             || cleanPath.contains("/share/");
-            if (Cms.isDirectStreamUrl(rewrittenEpUrl)
-                    || (!s.requiresParser && Cms.isMedia(rewrittenEpUrl) && !looksLikeWebPage)) {
+            if (!Cms.isNetdiskSharePage(rewrittenEpUrl)
+                    && (Cms.isDirectStreamUrl(rewrittenEpUrl)
+                            || (!s.requiresParser
+                                    && Cms.isMedia(rewrittenEpUrl)
+                                    && !looksLikeWebPage))) {
                 openPlayer(a, s, v, ep);
                 return;
             }
             if (v != null && v.lines != null) {
+                java.util.Set<String> triedLines = readTriedLineNames(ep, line);
                 for (Cms.Line sibling : v.lines) {
-                    if (sibling == line) continue;
+                    if (sibling == null
+                            || sibling == line
+                            || (sibling.name != null && triedLines.contains(sibling.name.trim())))
+                        continue;
                     Cms.Episode match = findMatchingEpisode(sibling, line, ep);
                     if (match != null && Cms.isDirectStreamUrl(LocalProxy.rewrite(match.url))) {
+                        MediaOptions.copyRecoveryState(ep, match);
+                        recordTriedLineNames(match, triedLines);
                         a.activeLine = sibling;
                         a.activeEpisode = match;
                         beginDanmuContext(a, s, v, sibling, match, true);
@@ -1367,6 +1448,7 @@ final class PlaybackController {
                                 Cms.Site targetSite = s;
                                 Cms.Line chosenLine = line;
                                 Cms.Episode chosenEp = ep;
+                                java.util.Set<String> triedSibs = readTriedLineNames(ep, line);
                                 // Proactive dead-GO-proxy bypass: on 32-bit TVs where aliproxy
                                 // (127.0.0.1:10078) cannot execute, GO原画 lines return local
                                 // proxy URLs that immediately fail with ECONNREFUSED. Prefer the
@@ -1385,7 +1467,9 @@ final class PlaybackController {
                                                 || altLine.episodes.isEmpty()) {
                                             continue;
                                         }
-                                        if (isGoProxyLineName(altLine.name)
+                                        if ((altLine.name != null
+                                                        && triedSibs.contains(altLine.name.trim()))
+                                                || isGoProxyLineName(altLine.name)
                                                 || !deadFam.equals(
                                                         extractCloudDriveFamily(altLine.name))) {
                                             continue;
@@ -1429,6 +1513,8 @@ final class PlaybackController {
                                 JSONObject result = null;
                                 Cms.Episode resolvedCandidate = null;
                                 Exception primaryError = null;
+                                PlayerProbeBudget probes = new PlayerProbeBudget();
+                                probes.remember(targetSite, targetFlag, targetId);
                                 try {
                                     DanmuOwnership.RequestContext prevScope =
                                             DanmuOwnership.GLOBAL.bindThreadScope(resolveDanmuCtx);
@@ -1440,8 +1526,7 @@ final class PlaybackController {
                                     } finally {
                                         DanmuOwnership.GLOBAL.restoreThreadScope(prevScope);
                                     }
-                                    resolvedCandidate =
-                                            MediaOptions.episode(targetSite, chosenEp, result);
+                                    resolvedCandidate = pluginEpisode(targetSite, chosenEp, result);
                                     if (resolvedCandidate.url.regionMatches(
                                             true, 0, "push://", 0, 7)) {
                                         Cms.Site pushSite = findPushSite(a);
@@ -1460,6 +1545,13 @@ final class PlaybackController {
                                                             .isEmpty()) {
                                                 Cms.Line pLine =
                                                         pushList.videos.get(0).lines.get(0);
+                                                if (!probes.remember(
+                                                        pushSite,
+                                                        pLine.name,
+                                                        pLine.episodes.get(0).url)) {
+                                                    throw new java.io.IOException(
+                                                            "此剧集的推送播放地址无效或重复");
+                                                }
                                                 JSONObject pushRes;
                                                 DanmuOwnership.RequestContext prevPushScope =
                                                         DanmuOwnership.GLOBAL.bindThreadScope(
@@ -1478,13 +1570,13 @@ final class PlaybackController {
                                                             prevPushScope);
                                                 }
                                                 resolvedCandidate =
-                                                        MediaOptions.episode(
-                                                                pushSite, chosenEp, pushRes);
+                                                        pluginEpisode(pushSite, chosenEp, pushRes);
                                                 result = pushRes;
                                             }
                                         }
                                     }
                                 } catch (Throwable e) {
+                                    propagateLoginRequired(e);
                                     primaryError =
                                             e instanceof Exception
                                                     ? (Exception) e
@@ -1504,8 +1596,7 @@ final class PlaybackController {
                                                                                 != 0))
                                                         || ((Cms.isMedia(
                                                                                 resolvedCandidate
-                                                                                        .url
-                                                                                        .trim())
+                                                                                        .url.trim())
                                                                         || resolvedCandidate
                                                                                 .url
                                                                                 .trim()
@@ -1554,7 +1645,10 @@ final class PlaybackController {
                                             if (freshTarget != null
                                                     && freshTarget.line != null
                                                     && freshTarget.episode != null
-                                                    && freshTarget.episode.url != null) {
+                                                    && probes.remember(
+                                                            s,
+                                                            freshTarget.line.name,
+                                                            freshTarget.episode.url)) {
                                                 DanmuOwnership.RequestContext freshCtx =
                                                         beginDanmuContext(
                                                                 a,
@@ -1583,7 +1677,7 @@ final class PlaybackController {
                                                             prevFreshScope);
                                                 }
                                                 Cms.Episode freshResolved =
-                                                        MediaOptions.episode(
+                                                        pluginEpisode(
                                                                 s, freshTarget.episode, freshRes);
                                                 String freshUrl =
                                                         freshResolved.url == null
@@ -1610,21 +1704,28 @@ final class PlaybackController {
                                             }
                                         }
                                     } catch (Throwable ignored) {
+                                        propagateLoginRequired(ignored);
                                     }
                                 }
+                                boolean canSearch =
+                                        s != null
+                                                && !"live".equals(s.key)
+                                                && s.searchable
+                                                && v != null
+                                                && v.title != null
+                                                && !v.title.trim().isEmpty();
                                 if (!primaryPlayable
                                         && v != null
                                         && v.lines != null
                                         && v.lines.size() > 1) {
-                                    java.util.Set<String> triedSibs =
-                                            readTriedLineNames(ep, chosenLine);
-                                    if (line != null && line.name != null) {
-                                        triedSibs.add(line.name.trim());
+                                    if (chosenLine != null && chosenLine.name != null) {
+                                        triedSibs.add(chosenLine.name.trim());
                                     }
                                     List<Cms.Line> rankedSibs =
                                             rankSiblingFallbackLines(s, line, v.lines);
                                     for (int tier = 0; tier < 2 && !primaryPlayable; tier++) {
                                         for (Cms.Line altLine : rankedSibs) {
+                                            if (!probes.hasBackup(canSearch)) break;
                                             if (altLine == null
                                                     || altLine == line
                                                     || altLine == chosenLine
@@ -1632,9 +1733,7 @@ final class PlaybackController {
                                                 continue;
                                             }
                                             String altName =
-                                                    altLine.name == null
-                                                            ? ""
-                                                            : altLine.name.trim();
+                                                    altLine.name == null ? "" : altLine.name.trim();
                                             if (!altName.isEmpty() && triedSibs.contains(altName)) {
                                                 continue;
                                             }
@@ -1647,7 +1746,10 @@ final class PlaybackController {
                                                                     s, line, altLine, altEp)
                                                             : canAutoHopCrossDriveFallback(
                                                                     s, line, altLine, altEp);
-                                            if (!allowed) continue;
+                                            if (!allowed
+                                                    || !probes.takeBackup(
+                                                            s, altLine.name, altEp.url, canSearch))
+                                                continue;
                                             if (!altName.isEmpty()) triedSibs.add(altName);
                                             try {
                                                 DanmuOwnership.RequestContext altCtx =
@@ -1669,7 +1771,7 @@ final class PlaybackController {
                                                             prevAltScope);
                                                 }
                                                 Cms.Episode altResolved =
-                                                        MediaOptions.episode(s, altEp, altRes);
+                                                        pluginEpisode(s, altEp, altRes);
                                                 String altUrl =
                                                         altResolved.url == null
                                                                 ? ""
@@ -1693,17 +1795,12 @@ final class PlaybackController {
                                                     break;
                                                 }
                                             } catch (Throwable ignored) {
+                                                propagateLoginRequired(ignored);
                                             }
                                         }
                                     }
                                 }
-                                if (!primaryPlayable
-                                        && s != null
-                                        && !"live".equals(s.key)
-                                        && s.searchable
-                                        && v != null
-                                        && v.title != null
-                                        && !v.title.trim().isEmpty()) {
+                                if (!primaryPlayable && canSearch) {
                                     // Same-site search rebind: when history's saved vod_id rotated
                                     // or expired on the exact same site, searching by title gets
                                     // the fresh vod_id & playable URLs without leaving the site!
@@ -1742,6 +1839,7 @@ final class PlaybackController {
                                                 }
                                             }
                                             for (Cms.Line candLine : tryLines) {
+                                                if (!probes.hasBackup(false)) break;
                                                 if (candLine == null
                                                         || candLine.episodes == null
                                                         || candLine.episodes.isEmpty()) {
@@ -1754,7 +1852,12 @@ final class PlaybackController {
                                                                         candLine, line, chosenEp);
                                                 if (candEp == null
                                                         || candEp.url == null
-                                                        || isQrOrAuthPromptLine(candLine, candEp)) {
+                                                        || isQrOrAuthPromptLine(candLine, candEp)
+                                                        || !probes.takeBackup(
+                                                                s,
+                                                                candLine.name,
+                                                                candEp.url,
+                                                                false)) {
                                                     continue;
                                                 }
                                                 try {
@@ -1775,16 +1878,14 @@ final class PlaybackController {
                                                                 new JSONObject(
                                                                         a.engine(s)
                                                                                 .player(
-                                                                                        candLine
-                                                                                                .name,
-                                                                                        candEp
-                                                                                                .url));
+                                                                                        candLine.name,
+                                                                                        candEp.url));
                                                     } finally {
                                                         DanmuOwnership.GLOBAL.restoreThreadScope(
                                                                 prevSScope);
                                                     }
                                                     Cms.Episode sResolved =
-                                                            MediaOptions.episode(s, candEp, sRes);
+                                                            pluginEpisode(s, candEp, sRes);
                                                     String sUrl =
                                                             sResolved.url == null
                                                                     ? ""
@@ -1801,7 +1902,10 @@ final class PlaybackController {
                                                                                     s,
                                                                                     sResolved)))) {
                                                         if (searchedVideo.id != null
-                                                                && !searchedVideo.id.trim().isEmpty()) {
+                                                                && !searchedVideo
+                                                                        .id
+                                                                        .trim()
+                                                                        .isEmpty()) {
                                                             v.id = searchedVideo.id.trim();
                                                         }
                                                         v.lines.clear();
@@ -1815,14 +1919,22 @@ final class PlaybackController {
                                                         break;
                                                     }
                                                 } catch (Throwable ignored) {
+                                                    propagateLoginRequired(ignored);
                                                 }
                                             }
                                         }
                                     } catch (Throwable ignored) {
+                                        propagateLoginRequired(ignored);
                                     }
                                 }
                                 if (primaryError != null && resolvedCandidate == null) {
                                     throw primaryError;
+                                }
+                                if (!primaryPlayable
+                                        && resolvedCandidate != null
+                                        && isUnreachableExternalLoopbackUrl(
+                                                resolvedCandidate.url)) {
+                                    throw new java.io.IOException("此剧集的本地播放代理未响应，请重试或切换线路");
                                 }
                                 final JSONObject finalResult =
                                         result != null ? result : new JSONObject();
@@ -1858,6 +1970,9 @@ final class PlaybackController {
                                                 return;
                                             }
                                             try {
+                                                MediaOptions.copyRecoveryState(ep, finalEp);
+                                                recordTriedLineNames(finalEp, triedSibs);
+                                                MediaOptions.copyRecoveryState(finalEp, resolved);
                                                 if (switchedLine) {
                                                     a.activeLine = finalLine;
                                                     a.activeEpisode = finalEp;
@@ -1867,18 +1982,34 @@ final class PlaybackController {
                                                         resolved.url == null
                                                                 ? ""
                                                                 : resolved.url.trim();
-                                                if (url.isEmpty() && finalEp.url != null) {
+                                                String sourceMessage =
+                                                        MediaOptions.playerMessage(finalResult);
+                                                boolean netdisk =
+                                                        looksLikeNetdiskLine(
+                                                                s, finalLine, finalEp.url);
+                                                boolean requiresLogin =
+                                                        netdisk
+                                                                && PlaybackFailure
+                                                                        .requiresNetdiskLogin(
+                                                                                sourceMessage);
+                                                if (url.isEmpty()
+                                                        && sourceMessage.isEmpty()
+                                                        && finalEp.url != null) {
                                                     String fallbackEpUrl =
                                                             LocalProxy.rewrite(finalEp.url.trim());
-                                                    if (Cms.isMedia(fallbackEpUrl)
+                                                    if ((Cms.isMedia(fallbackEpUrl)
+                                                                    && !Cms.isNetdiskSharePage(
+                                                                            fallbackEpUrl))
                                                             || fallbackEpUrl.startsWith(
                                                                     "magnet:?")) {
                                                         url = fallbackEpUrl;
                                                         resolved.url = fallbackEpUrl;
                                                     }
                                                 }
-                                                if (finalResult.optInt("parse", 0) != 0
-                                                        || finalResult.optInt("jx", 0) != 0) {
+                                                if (!url.isEmpty()
+                                                        && (finalResult.optInt("parse", 0) != 0
+                                                                || finalResult.optInt("jx", 0)
+                                                                        != 0)) {
                                                     String playPrefix =
                                                             finalResult.optString(
                                                                     "playUrl", s.playUrl);
@@ -1895,60 +2026,41 @@ final class PlaybackController {
                                                 clearPlaybackLoading(a);
                                                 if (url.isEmpty()) {
                                                     a.changingMiniEpisode = false;
-                                                    String spiderMsg =
-                                                            finalResult
-                                                                    .optString(
-                                                                            "msg",
-                                                                            finalResult.optString(
-                                                                                    "message",
-                                                                                    finalResult
-                                                                                            .optString(
-                                                                                                    "tip",
-                                                                                                    "")))
-                                                                    .trim();
-                                                    boolean isNetdisk =
-                                                            looksLikeNetdiskLine(
-                                                                    s, finalLine, finalEp.url);
-                                                    boolean authNeeded =
-                                                            isNetdisk
-                                                                    && looksLikeNetdiskAuthRequired(
-                                                                            spiderMsg);
-                                                    if (!authNeeded
+                                                    if (!requiresLogin
                                                             && tryHistoryCrossSourceFailover(
                                                                     a,
                                                                     s,
                                                                     v,
                                                                     a.resumeAt,
-                                                                    isNetdisk
-                                                                            ? "原网盘分享已失效"
+                                                                    netdisk
+                                                                            ? "原网盘线路未返回播放地址"
                                                                             : "原片源未返回有效播放地址")) {
                                                         return;
                                                     }
-                                                    if (!spiderMsg.isEmpty()) {
-                                                        failInPlaceSwitch(a, spiderMsg);
-                                                    } else if (isNetdisk) {
-                                                        failInPlaceSwitch(
-                                                                a,
-                                                                "该网盘线路未返回播放地址，请先在「网盘与账号」扫码登录对应网盘，或点击右上角"
-                                                                        + " ⇄ 切换其他线路");
-                                                    } else {
-                                                        failInPlaceSwitch(
-                                                                a, "当前线路未返回有效播放地址，请点击右上角 ⇄ 切换其他线路");
-                                                    }
+                                                    failInPlaceSwitch(
+                                                            a,
+                                                            sourceMessage.isEmpty()
+                                                                    ? PlaybackFailure
+                                                                            .unresolvedAddress(
+                                                                                    netdisk, true)
+                                                                    : sourceMessage);
                                                     return;
                                                 }
                                                 if (!Cms.isMedia(url)
                                                         && !url.startsWith("magnet:?")) {
                                                     a.changingMiniEpisode = false;
-                                                    if (looksLikeNetdiskLine(s, finalLine, url)) {
-                                                        failInPlaceSwitch(
-                                                                a,
-                                                                "该网盘线路需先在「网盘与账号」登录授权，或点击右上角 ⇄"
-                                                                        + " 切换其他线路");
-                                                    } else {
-                                                        failInPlaceSwitch(
-                                                                a, "来源返回的播放协议暂不支持，请切换其他线路");
-                                                    }
+                                                    failInPlaceSwitch(
+                                                            a,
+                                                            sourceMessage.isEmpty()
+                                                                    ? PlaybackFailure
+                                                                            .unresolvedAddress(
+                                                                                    netdisk
+                                                                                            || looksLikeNetdiskLine(
+                                                                                                    s,
+                                                                                                    finalLine,
+                                                                                                    url),
+                                                                                    false)
+                                                                    : sourceMessage);
                                                     return;
                                                 }
                                                 openPlayer(a, s, v, resolved);
@@ -1970,6 +2082,10 @@ final class PlaybackController {
                                                     || ticket != a.generation) return;
                                             a.changingMiniEpisode = false;
                                             clearPlaybackLoading(a);
+                                            if (error instanceof LoginRequired) {
+                                                failInPlaceSwitch(a, error.getMessage());
+                                                return;
+                                            }
                                             if (tryHistoryCrossSourceFailover(
                                                     a, s, v, a.resumeAt, "原片源解析失败")) {
                                                 return;
@@ -1981,15 +2097,34 @@ final class PlaybackController {
         a.pageRequests.add(request);
     }
 
-    private static boolean looksLikeNetdiskAuthRequired(String msg) {
-        if (msg == null || msg.trim().isEmpty()) return false;
-        String lower = msg.toLowerCase(Locale.ROOT);
-        return lower.contains("登录")
-                || lower.contains("扫码")
-                || lower.contains("cookie")
-                || lower.contains("token")
-                || lower.contains("授权")
-                || lower.contains("login");
+    static final class LoginRequired extends java.io.IOException {
+        LoginRequired(String message) {
+            super(message);
+        }
+    }
+
+    static Cms.Episode pluginEpisode(Cms.Site site, Cms.Episode original, JSONObject response)
+            throws Exception {
+        Cms.Episode resolved = MediaOptions.episode(site, original, response);
+        String message = MediaOptions.playerMessage(response);
+        if (PlaybackFailure.requiresNetdiskLogin(message)) {
+            String url = resolved.url == null ? "" : resolved.url.trim();
+            boolean canResolve =
+                    !url.isEmpty()
+                            && (response.optInt("parse", 0) != 0
+                                    || response.optInt("jx", 0) != 0
+                                    || MediaOptions.looksLikePlayableUrl(url)
+                                    || url.regionMatches(true, 0, "webview://", 0, 10));
+            if (!canResolve) throw new LoginRequired(message);
+        }
+        return resolved;
+    }
+
+    private static void propagateLoginRequired(Throwable error) throws LoginRequired {
+        if (error instanceof LoginRequired) throw (LoginRequired) error;
+        if (PlaybackFailure.requiresNetdiskLogin(error.getMessage())) {
+            throw new LoginRequired(error.getMessage());
+        }
     }
 
     private static String extractEmbeddedStreamUrl(String baseUrl, String body) {
@@ -2032,7 +2167,9 @@ final class PlaybackController {
                         () -> {
                             // 0. If ep.url is an HTML share wrapper with an embedded .m3u8/.mp4,
                             // extract it directly before falling back to external parsers.
-                            if (ep.url != null && Cms.isHttp(ep.url)) {
+                            if (ep.url != null
+                                    && Cms.isHttp(ep.url)
+                                    && !Cms.isNetdiskSharePage(ep.url)) {
                                 try {
                                     String html = Cms.fetch(ep.url, s.headers);
                                     String embedded = extractEmbeddedStreamUrl(ep.url, html);
@@ -2040,6 +2177,7 @@ final class PlaybackController {
                                         final Cms.Episode directEp = new Cms.Episode();
                                         directEp.name = ep.name;
                                         directEp.url = embedded;
+                                        MediaOptions.copyRecoveryState(ep, directEp);
                                         directEp.headers.putAll(
                                                 Cms.inheritedHeaders(s.api, embedded, s.headers));
                                         a.ui.post(
@@ -2086,7 +2224,8 @@ final class PlaybackController {
                                         if (resp != null && resp.trim().startsWith("{")) {
                                             JSONObject jo = new JSONObject(resp.trim());
                                             String mediaUrl = jo.optString("url", "").trim();
-                                            if (Cms.isMedia(mediaUrl)) {
+                                            if (Cms.isMedia(mediaUrl)
+                                                    && !Cms.isNetdiskSharePage(mediaUrl)) {
                                                 final Cms.Episode resolved =
                                                         MediaOptions.episode(s, ep, jo);
                                                 a.ui.post(
@@ -2112,7 +2251,8 @@ final class PlaybackController {
                                                 || a.isFinishing()) return;
                                         if (Cms.isHttp(finalPrefix + ep.url)) {
                                             resolveWebPage(a, s, v, ep, finalPrefix);
-                                        } else if (Cms.isMedia(ep.url)) {
+                                        } else if (Cms.isMedia(ep.url)
+                                                && !Cms.isNetdiskSharePage(ep.url)) {
                                             clearPlaybackLoading(a);
                                             openPlayer(a, s, v, ep);
                                         } else {
@@ -2715,7 +2855,8 @@ final class PlaybackController {
                                     boolean preferIjk =
                                             engPref == 2
                                                     || (engPref == 0
-                                                            && ep.media.optInt("playerType", 0) == 2);
+                                                            && ep.media.optInt("playerType", 0)
+                                                                    == 2);
                                     if (!ep.media.optBoolean("_systemErrorFallback")
                                             && !systemContainerUnsupported
                                             && (ep.media.optBoolean("_systemFallback")
@@ -3372,9 +3513,11 @@ final class PlaybackController {
                                                                             () -> {
                                                                                 if (ticket
                                                                                                 == a.generation
+                                                                                        && sessionId
+                                                                                                == a.playbackSessionId
                                                                                         && !a
                                                                                                 .isFinishing()) {
-                                                                                    resolvePlayer(
+                                                                                    resolveWithinPlayRequest(
                                                                                             a, s, v,
                                                                                             retryLine,
                                                                                             retryEp);
@@ -3536,9 +3679,11 @@ final class PlaybackController {
                                                                                 () -> {
                                                                                     if (ticket
                                                                                                     == a.generation
+                                                                                            && sessionId
+                                                                                                    == a.playbackSessionId
                                                                                             && !a
                                                                                                     .isFinishing()) {
-                                                                                        resolvePlayer(
+                                                                                        resolveWithinPlayRequest(
                                                                                                 a,
                                                                                                 s,
                                                                                                 v,
@@ -3706,135 +3851,38 @@ final class PlaybackController {
                                                                         a, ticket, s, v, ep)) {
                                                                     return true;
                                                                 }
-                                                                if (v != null
-                                                                        && v.lines != null
-                                                                        && v.lines.size() > 1
-                                                                        && a.activeLine != null) {
-                                                                    int curLineIdx =
-                                                                            v.lines.indexOf(
-                                                                                    a.activeLine);
-                                                                    int hopCount =
-                                                                            ep.media.optInt(
-                                                                                    "_lineHopCount",
-                                                                                    0);
-                                                                    if (curLineIdx >= 0
-                                                                            && hopCount
-                                                                                    < Math.min(
-                                                                                            3,
-                                                                                            v.lines
-                                                                                                            .size()
-                                                                                                    - 1)) {
-                                                                        Cms.Line nextLine = null;
-                                                                        Cms.Episode nextEp = null;
-                                                                        java.util.Set<String>
-                                                                                triedLines =
-                                                                                        readTriedLineNames(
-                                                                                                ep,
-                                                                                                a.activeLine);
-                                                                        List<Cms.Line> rankedLines =
-                                                                                rankSiblingFallbackLines(
-                                                                                        s,
-                                                                                        a.activeLine,
-                                                                                        v.lines);
-                                                                        for (int tier = 0;
-                                                                                tier < 2
-                                                                                        && nextLine
-                                                                                                == null;
-                                                                                tier++) {
-                                                                            for (Cms.Line candLine :
-                                                                                    rankedLines) {
-                                                                                if (candLine == null
-                                                                                        || candLine
-                                                                                                == a.activeLine) {
-                                                                                    continue;
+                                                                FreshOriginalTarget next =
+                                                                        nextLineAfterPlaybackFailure(
+                                                                                s,
+                                                                                v,
+                                                                                a.activeLine,
+                                                                                a.activeEpisode,
+                                                                                ep);
+                                                                if (next != null) {
+                                                                    a.resumeAt = preservedResumePos;
+                                                                    a.playStatus.setText(
+                                                                            "当前线路异常，正在切换至 "
+                                                                                    + next.line.name
+                                                                                    + "…");
+                                                                    a.ui.post(
+                                                                            () -> {
+                                                                                if (ticket
+                                                                                                == a.generation
+                                                                                        && sessionId
+                                                                                                == a.playbackSessionId) {
+                                                                                    rememberEpisodeOnBackStack(
+                                                                                            a,
+                                                                                            next.line,
+                                                                                            next.episode);
+                                                                                    resolveWithinPlayRequest(
+                                                                                            a,
+                                                                                            s,
+                                                                                            v,
+                                                                                            next.line,
+                                                                                            next.episode);
                                                                                 }
-                                                                                String cName =
-                                                                                        candLine.name
-                                                                                                        == null
-                                                                                                ? ""
-                                                                                                : candLine
-                                                                                                        .name
-                                                                                                        .trim();
-                                                                                if (!cName.isEmpty()
-                                                                                        && triedLines
-                                                                                                .contains(
-                                                                                                        cName)) {
-                                                                                    continue;
-                                                                                }
-                                                                                Cms.Episode candEp =
-                                                                                        findMatchingEpisode(
-                                                                                                candLine,
-                                                                                                a.activeLine,
-                                                                                                a.activeEpisode
-                                                                                                                != null
-                                                                                                        ? a.activeEpisode
-                                                                                                        : ep);
-                                                                                boolean ok =
-                                                                                        candEp
-                                                                                                        != null
-                                                                                                && (tier == 0
-                                                                                                        ? canAutoHopToLine(
-                                                                                                                s,
-                                                                                                                a.activeLine,
-                                                                                                                candLine,
-                                                                                                                candEp)
-                                                                                                        : canAutoHopCrossDriveFallback(
-                                                                                                                s,
-                                                                                                                a.activeLine,
-                                                                                                                candLine,
-                                                                                                                candEp));
-                                                                                if (ok) {
-                                                                                    nextLine =
-                                                                                            candLine;
-                                                                                    nextEp = candEp;
-                                                                                    break;
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                        if (nextEp != null
-                                                                                && nextLine
-                                                                                        != null) {
-                                                                            try {
-                                                                                nextEp.media.put(
-                                                                                        "_lineHopCount",
-                                                                                        hopCount
-                                                                                                + 1);
-                                                                                recordTriedLineNames(
-                                                                                        nextEp,
-                                                                                        triedLines);
-                                                                            } catch (
-                                                                                    Exception
-                                                                                            ignored) {
-                                                                            }
-                                                                            a.resumeAt =
-                                                                                    preservedResumePos;
-                                                                            a.playStatus.setText(
-                                                                                    "当前线路异常，正在切换至 "
-                                                                                            + nextLine.name
-                                                                                            + "…");
-                                                                            final Cms.Line hopLine =
-                                                                                    nextLine;
-                                                                            final Cms.Episode
-                                                                                    hopEp = nextEp;
-                                                                            a.ui.post(
-                                                                                    () -> {
-                                                                                        if (ticket
-                                                                                                == a.generation) {
-                                                                                            rememberEpisodeOnBackStack(
-                                                                                                    a,
-                                                                                                    hopLine,
-                                                                                                    hopEp);
-                                                                                            resolvePlayer(
-                                                                                                    a,
-                                                                                                    s,
-                                                                                                    v,
-                                                                                                    hopLine,
-                                                                                                    hopEp);
-                                                                                        }
-                                                                                    });
-                                                                            return true;
-                                                                        }
-                                                                    }
+                                                                            });
+                                                                    return true;
                                                                 }
                                                                 if (tryHistoryCrossSourceFailover(
                                                                         a,
