@@ -435,58 +435,14 @@ public final class DanmuSettingsPanel {
 
     public static AlertDialog showDialog(
             Context context, boolean isTv, OnConfigChangedListener listener) {
-        if (context instanceof MainActivity) {
-            final MainActivity ma = (MainActivity) context;
-            final AppDialog appDlg = showAppDialog(ma, isTv, listener);
-            final DialogInterface.OnDismissListener[] userDismissRef = {null};
-            final AlertDialog proxy =
-                    new AlertDialog(ma) {
-                        @Override
-                        public boolean isShowing() {
-                            return appDlg.isShowing();
-                        }
-
-                        @Override
-                        public void dismiss() {
-                            appDlg.dismiss();
-                        }
-
-                        @Override
-                        public void cancel() {
-                            appDlg.cancel();
-                        }
-
-                        @Override
-                        public Window getWindow() {
-                            return appDlg.getWindow();
-                        }
-
-                        @Override
-                        public void setOnDismissListener(
-                                DialogInterface.OnDismissListener l) {
-                            userDismissRef[0] = l;
-                        }
-
-                        @Override
-                        public void setOnCancelListener(
-                                DialogInterface.OnCancelListener l) {
-                            appDlg.setOnCancelListener(l);
-                        }
-                    };
-            appDlg.setOnDismissListener(
-                    d -> {
-                        TvQrInputHelper.dismissActive();
-                        if (userDismissRef[0] != null) {
-                            userDismissRef[0].onDismiss(proxy);
-                        }
-                    });
-            return proxy;
-        }
         return showLegacyAlertDialog(context, isTv, listener);
     }
 
     static AppDialog showAppDialog(
-            final MainActivity ma, boolean isTv, OnConfigChangedListener listener) {
+            final MainActivity ma,
+            boolean isTv,
+            OnConfigChangedListener listener,
+            DialogInterface.OnDismissListener afterDismiss) {
         DisplayMetrics dm = ma.getResources().getDisplayMetrics();
         Rect visibleRect = new Rect();
         if (ma.getWindow() != null && ma.getWindow().getDecorView() != null) {
@@ -541,7 +497,11 @@ public final class DanmuSettingsPanel {
                         .setView(panel)
                         .create();
         dialogRef[0] = appDialog;
-        appDialog.setOnDismissListener(d2 -> TvQrInputHelper.dismissActive());
+        appDialog.setOnDismissListener(
+                dialog -> {
+                    TvQrInputHelper.dismissActive();
+                    if (afterDismiss != null) afterDismiss.onDismiss(dialog);
+                });
         appDialog.show();
         if (isTv && initialFocusRef[0] != null) {
             final View target = initialFocusRef[0];

@@ -756,8 +756,9 @@ public final class R5DialogStylerChecks {
         check(
                 danmuPanelSrc.contains("new TvScrollView")
                         && danmuPanelSrc.contains("showAppDialog(")
-                        && danmuPanelSrc.contains(".setDisableContentScroll(true)"),
-                "R5.3g DanmuSettingsPanel uses TvScrollView + AppDialog with AlertDialog caller proxy");
+                        && danmuPanelSrc.contains(".setDisableContentScroll(true)")
+                        && !danmuPanelSrc.contains("public Window getWindow()"),
+                "R5.3g DanmuSettingsPanel scrolls inside AppDialog without forwarding its window");
         check(
                 phoneSrc.contains(".setWide(true)")
                         && phoneSrc.contains("wrapQrQuietZone")

@@ -3961,17 +3961,20 @@ final class PlaybackControls {
         dialogOpen = true;
         hideButtonTooltip(true);
         if (a.hideControls != null) a.ui.removeCallbacks(a.hideControls);
-        final Dialog[] holder = new Dialog[1];
-        android.app.AlertDialog dlg =
-                DanmuSettingsPanel.showDialog(a, a.isTvDevice(), this::onDanmuConfigUpdated);
-        holder[0] = dlg;
-        dlg.setOnDismissListener(
-                d -> {
-                    if (activeDialog == holder[0]) {
-                        activeDialog = null;
-                        dialogOpen = false;
-                        if (!a.isFinishing()
-                                && (android.os.Build.VERSION.SDK_INT < 17 || !a.isDestroyed())) {
+        activeDialog =
+                DanmuSettingsPanel.showAppDialog(
+                        a,
+                        a.isTvDevice(),
+                        this::onDanmuConfigUpdated,
+                        dialog -> {
+                            if (activeDialog != dialog) return;
+                            activeDialog = null;
+                            dialogOpen = false;
+                            if (a.isFinishing()
+                                    || (android.os.Build.VERSION.SDK_INT >= 17
+                                            && a.isDestroyed())) {
+                                return;
+                            }
                             a.scheduleHide();
                             if (a.isTvDevice() && a.controlsVisible) {
                                 restoreToolbarFocusAfterSubmenu();
@@ -3984,10 +3987,7 @@ final class PlaybackControls {
                                             }
                                         });
                             }
-                        }
-                    }
-                });
-        activeDialog = dlg;
+                        });
     }
 
     private void refreshDanmuBadgeIcon() {
