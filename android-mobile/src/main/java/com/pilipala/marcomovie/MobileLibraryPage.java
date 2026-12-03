@@ -12,16 +12,16 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
 import java.util.List;
 import java.util.Locale;
 
 /**
- * Redesigned Mobile Library Page ({@code 片库}, Day/Night {@link MobileTheme} + {@link MobileIcons}
- * + {@link MobileMotion}):
- * - Spring-sliding 4-way {@link MobileSectionGroup#segmentedControl}: {@code 历史 · 收藏 · 追剧 · 离线}
- * - Top-right 1-tap vector Cloud Sync status capsule (WebDAV & LAN sync)
- * - Clean borderless Inset Grouped {@code bgCard} lists with {@code 0.5dp} inset hairline dividers,
- *   {@link MobileBottomSheet#showConfirm} destructive guards, and 1-tap empty-state CTAs.
+ * Redesigned Mobile Library Page ({@code 片库}, Day/Night {@link MobileTheme} + {@link MobileIcons} +
+ * {@link MobileMotion}): - Spring-sliding 4-way {@link MobileSectionGroup#segmentedControl}: {@code
+ * 历史 · 收藏 · 追剧 · 离线} - Top-right 1-tap vector Cloud Sync status capsule (WebDAV & LAN sync) - Clean
+ * borderless Inset Grouped {@code bgCard} lists with {@code 0.5dp} inset hairline dividers, {@link
+ * MobileBottomSheet#showConfirm} destructive guards, and 1-tap empty-state CTAs.
  */
 final class MobileLibraryPage {
     private static int selectedWeekday = 0;
@@ -40,9 +40,18 @@ final class MobileLibraryPage {
         // 1. Header Row: Title + Vector Cloud Sync Pill
         LinearLayout topRow = a.row();
         topRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = a.text("我的片库", 22, p.textPrimary);
+        TextView title = a.text("我的", 22, p.textPrimary);
         title.setTypeface(null, Typeface.BOLD);
         topRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        if (a.mobilePrefs().getInt(Prefs.NAV_HIDDEN_TAB, -1) == MobileRootShell.TAB_SETTINGS) {
+            MobileIcons.IconView settings =
+                    MobileIcons.create(a, MobileIcons.IC_SETTINGS, 20f, p.textPrimary);
+            settings.setContentDescription("设置");
+            settings.setOnClickListener(
+                    v -> MobileRootShell.openTab(a, MobileRootShell.TAB_SETTINGS));
+            topRow.addView(settings, new LinearLayout.LayoutParams(a.dp(44), a.dp(44)));
+        }
 
         LinearLayout cloudPill = a.row();
         cloudPill.setTag("library-cloud-drives");
@@ -55,7 +64,7 @@ final class MobileLibraryPage {
         LinearLayout.LayoutParams diLp = new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
         diLp.rightMargin = a.dp(5);
         cloudPill.addView(driveIcon, diLp);
-        TextView cloudLbl = a.text("云盘", 12.5f, p.textPrimary);
+        TextView cloudLbl = a.text("云盘中心", 12.5f, p.textPrimary);
         cloudLbl.setTypeface(null, Typeface.BOLD);
         cloudPill.addView(cloudLbl);
         MobileMotion.bindPress(cloudPill, 0.94f);
@@ -86,12 +95,12 @@ final class MobileLibraryPage {
         a.gap(page, 12);
 
         // 2. Spring-Sliding 4-Way Segmented Sub-Tab Bar (preserves "my-downloads" tag on tab 3)
-        final String[] subNames = {"历史", "收藏", "追剧", "离线"};
+        MobileProfile.addHeader(a, page);
+        final String[] subNames = {"观影历史", "我的收藏", "追剧日历", "下载管理"};
         final String[] subTags = {null, null, null, "my-downloads"};
         final ScrollView sv = new ScrollView(a);
         sv.setVerticalScrollBarEnabled(false);
         sv.setFillViewport(true);
-        shell.bindScrollBehavior(sv);
         final LinearLayout listBody = a.vertical();
         listBody.setPadding(0, a.dp(2), 0, a.navigationBarHeight() + a.dp(106));
         sv.addView(listBody, new ScrollView.LayoutParams(-1, -2));
@@ -133,7 +142,10 @@ final class MobileLibraryPage {
                         });
         page.addView(segBar, new LinearLayout.LayoutParams(-1, -2));
         a.gap(page, 12);
-        page.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
+        FrameLayout scrollArea = new FrameLayout(a);
+        scrollArea.addView(sv, new FrameLayout.LayoutParams(-1, -1));
+        shell.bindReturnToTop(scrollArea, sv, null);
+        page.addView(scrollArea, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         syncPill.setOnClickListener(v -> CloudSyncDialog.show(a, refreshSubTab));
 
@@ -447,145 +459,222 @@ final class MobileLibraryPage {
 
         final LinearLayout itemsBox = a.vertical();
         parent.addView(itemsBox, new LinearLayout.LayoutParams(-1, -2));
-        itemsBox.addView(a.text("正在加载追剧日历…", 13f, p.textSecondary));
+        final java.util.List<TrackingRatingService.CalendarEntry> entries =
+                new java.util.ArrayList<>();
+        final TextView status = a.text("正在获取本周放送排期…", 12, p.textSecondary);
+        final TextView add = a.text("＋ 添加我的追剧排期", 14, p.accent);
+        add.setGravity(Gravity.CENTER);
+        parent.addView(add, 0, new LinearLayout.LayoutParams(-1, a.dp(42)));
+        parent.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        final Runnable renderDay =
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        dayRow.removeAllViews();
+                        for (int d = 1; d <= 7; d++) {
+                            final int dayNum = d;
+                            boolean sel = (d == selectedWeekday);
+                            TextView pill =
+                                    a.text(
+                                            dayLabels[d - 1],
+                                            12.5f,
+                                            sel ? p.accent : p.textSecondary);
+                            pill.setTypeface(null, sel ? Typeface.BOLD : Typeface.NORMAL);
+                            pill.setPadding(a.dp(13), a.dp(6), a.dp(13), a.dp(6));
+                            pill.setBackground(MobileTheme.pillBg(a, sel, 999));
+                            MobileMotion.bindPress(pill, 0.94f);
+                            pill.setOnClickListener(
+                                    v -> {
+                                        selectedWeekday = dayNum;
+                                        run();
+                                    });
+                            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+                            lp.rightMargin = a.dp(7);
+                            dayRow.addView(pill, lp);
+                        }
 
-        TrackingRatingService.fetchFollowCalendarAsync(
-                a,
-                entries -> {
-                    final Runnable renderDay =
-                            new Runnable() {
-                                @Override
-                                public void run() {
-                                    dayRow.removeAllViews();
-                                    for (int d = 1; d <= 7; d++) {
-                                        final int dayNum = d;
-                                        boolean sel = (d == selectedWeekday);
-                                        TextView pill =
-                                                a.text(
-                                                        dayLabels[d - 1],
-                                                        12.5f,
-                                                        sel ? p.accent : p.textSecondary);
-                                        pill.setTypeface(
-                                                null, sel ? Typeface.BOLD : Typeface.NORMAL);
-                                        pill.setPadding(a.dp(13), a.dp(6), a.dp(13), a.dp(6));
-                                        pill.setBackground(MobileTheme.pillBg(a, sel, 999));
-                                        MobileMotion.bindPress(pill, 0.94f);
-                                        pill.setOnClickListener(
-                                                v -> {
-                                                    selectedWeekday = dayNum;
-                                                    run();
-                                                });
-                                        LinearLayout.LayoutParams lp =
-                                                new LinearLayout.LayoutParams(-2, -2);
-                                        lp.rightMargin = a.dp(7);
-                                        dayRow.addView(pill, lp);
-                                    }
+                        itemsBox.removeAllViews();
+                        LinearLayout groupCard = createGroupedListCard(a, p);
+                        int shown = 0;
+                        List<TrackingRatingService.CalendarEntry> all = new java.util.ArrayList<>();
+                        org.json.JSONObject saved = savedSchedule(a);
+                        for (java.util.Iterator<String> it = saved.keys(); it.hasNext(); ) {
+                            String title = it.next();
+                            all.add(
+                                    new TrackingRatingService.CalendarEntry(
+                                            saved.optInt(title), title, "长按编辑排期", "", 0, "我的追剧"));
+                        }
+                        all.addAll(entries);
+                        for (final TrackingRatingService.CalendarEntry ce : all) {
+                            if (ce.weekday != selectedWeekday) continue;
+                            if (shown > 0) addInsetDivider(a, groupCard, p, 74);
+                            shown++;
 
-                                    itemsBox.removeAllViews();
-                                    if (entries == null || entries.isEmpty()) {
-                                        renderEmptyState(
-                                                a,
-                                                itemsBox,
-                                                MobileIcons.IC_STAR,
-                                                p.warning,
-                                                "未能加载追剧日历",
-                                                "请检查网络连接，或绑定追剧账号同步个人在看列表",
-                                                "同步追剧进度",
-                                                () -> {
-                                                    MobileRootShell.settingsSubPage = 5;
-                                                    MobileRootShell.openTab(
-                                                            a, MobileRootShell.TAB_SETTINGS);
-                                                });
-                                        return;
-                                    }
-                                    LinearLayout groupCard = createGroupedListCard(a, p);
-                                    int shown = 0;
-                                    for (final TrackingRatingService.CalendarEntry ce : entries) {
-                                        if (ce.weekday != selectedWeekday) continue;
-                                        if (shown > 0) addInsetDivider(a, groupCard, p, 74);
-                                        shown++;
+                            LinearLayout row = a.row();
+                            row.setGravity(Gravity.CENTER_VERTICAL);
+                            row.setPadding(a.dp(12), a.dp(11), a.dp(12), a.dp(11));
+                            MobileSectionGroup.bindPressHighlight(row, p.bgPressed);
+                            row.setOnClickListener(v -> MobileRootShell.openSearch(a, ce.title));
 
-                                        LinearLayout row = a.row();
-                                        row.setGravity(Gravity.CENTER_VERTICAL);
-                                        row.setPadding(a.dp(12), a.dp(11), a.dp(12), a.dp(11));
-                                        MobileSectionGroup.bindPressHighlight(row, p.bgPressed);
-                                        row.setOnClickListener(
-                                                v -> MobileRootShell.openSearch(a, ce.title));
+                            if ("我的追剧".equals(ce.sourceBadge)) {
+                                row.setOnLongClickListener(
+                                        v -> {
+                                            editSchedule(a, ce.title, ce.weekday, dayLabels, this);
+                                            return true;
+                                        });
+                            }
+                            ImageView pic = new ImageView(a);
+                            pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                            pic.setBackground(MobileTheme.subtleBg(a, 10));
+                            pic.setClipToOutline(true);
+                            if (ce.posterUrl != null && !ce.posterUrl.isEmpty()) {
+                                a.poster(ce.posterUrl, pic);
+                            }
+                            LinearLayout.LayoutParams pLp =
+                                    new LinearLayout.LayoutParams(a.dp(50), a.dp(70));
+                            pLp.rightMargin = a.dp(12);
+                            row.addView(pic, pLp);
 
-                                        ImageView pic = new ImageView(a);
-                                        pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                                        pic.setBackground(MobileTheme.subtleBg(a, 10));
-                                        pic.setClipToOutline(true);
-                                        if (ce.posterUrl != null && !ce.posterUrl.isEmpty()) {
-                                            a.poster(ce.posterUrl, pic);
-                                        }
-                                        LinearLayout.LayoutParams pLp =
-                                                new LinearLayout.LayoutParams(a.dp(50), a.dp(70));
-                                        pLp.rightMargin = a.dp(12);
-                                        row.addView(pic, pLp);
+                            LinearLayout info = a.vertical();
+                            TextView t = a.text(ce.title, 14.5f, p.textPrimary);
+                            t.setTypeface(null, Typeface.BOLD);
+                            t.setSingleLine(true);
+                            t.setEllipsize(TextUtils.TruncateAt.END);
+                            info.addView(t);
 
-                                        LinearLayout info = a.vertical();
-                                        TextView t = a.text(ce.title, 14.5f, p.textPrimary);
-                                        t.setTypeface(null, Typeface.BOLD);
-                                        t.setSingleLine(true);
-                                        t.setEllipsize(TextUtils.TruncateAt.END);
-                                        info.addView(t);
+                            String meta =
+                                    ce.sourceBadge
+                                            + (ce.subtitle.isEmpty() ? "" : (" · " + ce.subtitle))
+                                            + (ce.rating > 0
+                                                    ? String.format(
+                                                            Locale.US, " · %.1f 分", ce.rating)
+                                                    : "");
+                            TextView sub = a.text(meta, 12f, p.accent);
+                            sub.setSingleLine(true);
+                            sub.setEllipsize(TextUtils.TruncateAt.END);
+                            sub.setPadding(0, a.dp(4), 0, 0);
+                            info.addView(sub);
+                            row.addView(info, new LinearLayout.LayoutParams(0, -2, 1f));
 
-                                        String meta =
-                                                ce.sourceBadge
-                                                        + (ce.subtitle.isEmpty()
-                                                                ? ""
-                                                                : (" · " + ce.subtitle))
-                                                        + (ce.rating > 0
-                                                                ? String.format(
-                                                                        Locale.US,
-                                                                        " · %.1f 分",
-                                                                        ce.rating)
-                                                                : "");
-                                        TextView sub = a.text(meta, 12f, p.accent);
-                                        sub.setSingleLine(true);
-                                        sub.setEllipsize(TextUtils.TruncateAt.END);
-                                        sub.setPadding(0, a.dp(4), 0, 0);
-                                        info.addView(sub);
-                                        row.addView(info, new LinearLayout.LayoutParams(0, -2, 1f));
+                            TextView searchTag = a.text("搜源", 12f, p.textSecondary);
+                            LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(-2, -2);
+                            stLp.leftMargin = a.dp(8);
+                            stLp.rightMargin = a.dp(4);
+                            row.addView(searchTag, stLp);
 
-                                        TextView searchTag = a.text("搜源", 12f, p.textSecondary);
-                                        LinearLayout.LayoutParams stLp =
-                                                new LinearLayout.LayoutParams(-2, -2);
-                                        stLp.leftMargin = a.dp(8);
-                                        stLp.rightMargin = a.dp(4);
-                                        row.addView(searchTag, stLp);
+                            MobileIcons.IconView chev =
+                                    MobileIcons.create(
+                                            a, MobileIcons.IC_CHEVRON_RIGHT, 13f, p.textTertiary);
+                            row.addView(chev, new LinearLayout.LayoutParams(a.dp(13), a.dp(13)));
 
-                                        MobileIcons.IconView chev =
-                                                MobileIcons.create(
-                                                        a,
-                                                        MobileIcons.IC_CHEVRON_RIGHT,
-                                                        13f,
-                                                        p.textTertiary);
-                                        row.addView(
-                                                chev,
-                                                new LinearLayout.LayoutParams(a.dp(13), a.dp(13)));
+                            groupCard.addView(row, new LinearLayout.LayoutParams(-1, -2));
+                        }
+                        if (shown == 0) {
+                            renderEmptyState(
+                                    a,
+                                    itemsBox,
+                                    MobileIcons.IC_STAR,
+                                    p.accent,
+                                    "当天暂无追剧排期",
+                                    "可以添加自己追的剧，或切换星期查看放送安排",
+                                    null,
+                                    null);
+                        } else {
+                            itemsBox.addView(groupCard, new LinearLayout.LayoutParams(-1, -2));
+                        }
+                    }
+                };
+        add.setOnClickListener(v -> editSchedule(a, "", selectedWeekday, dayLabels, renderDay));
+        renderDay.run();
+        Runnable fetch =
+                () -> {
+                    status.setText("正在获取本周放送排期…");
+                    status.setEnabled(false);
+                    TrackingRatingService.fetchFollowCalendarAsync(
+                            a,
+                            result -> {
+                                if (!UiCompat.isAttached(itemsBox)) return;
+                                entries.clear();
+                                entries.addAll(result);
+                                status.setText(
+                                        result.isEmpty() ? "未取得在线排期 · 点击重试" : "本周在线排期 · 点击刷新");
+                                status.setEnabled(true);
+                                renderDay.run();
+                            });
+                };
+        status.setOnClickListener(v -> fetch.run());
+        fetch.run();
+    }
 
-                                        groupCard.addView(
-                                                row, new LinearLayout.LayoutParams(-1, -2));
-                                    }
-                                    if (shown == 0) {
-                                        renderEmptyState(
-                                                a,
-                                                itemsBox,
-                                                MobileIcons.IC_STAR,
-                                                p.accent,
-                                                "当日暂无更新番剧记录",
-                                                "可切换其他星期查看排期",
-                                                null,
-                                                null);
-                                    } else {
-                                        itemsBox.addView(
-                                                groupCard, new LinearLayout.LayoutParams(-1, -2));
-                                    }
-                                }
-                            };
-                    renderDay.run();
-                });
+    private static org.json.JSONObject savedSchedule(MainActivity a) {
+        try {
+            return new org.json.JSONObject(a.mobilePrefs().getString("follow_weekly", "{}"));
+        } catch (org.json.JSONException ignored) {
+            return new org.json.JSONObject();
+        }
+    }
+
+    private static void editSchedule(
+            MainActivity a, String original, int day, String[] labels, Runnable refresh) {
+        LinearLayout fields = a.vertical();
+        fields.setPadding(a.dp(20), 0, a.dp(20), 0);
+        android.widget.AutoCompleteTextView title = new android.widget.AutoCompleteTextView(a);
+        title.setSingleLine(true);
+        title.setHint("输入剧名或选择收藏");
+        java.util.List<String> favorites = new java.util.ArrayList<>();
+        for (Favorites.Entry entry : Favorites.read(a.prefs.getString(Prefs.FAVORITES, "[]")))
+            favorites.add(entry.title);
+        title.setAdapter(
+                new android.widget.ArrayAdapter<>(
+                        a, android.R.layout.simple_dropdown_item_1line, favorites));
+        title.setOnClickListener(v -> title.showDropDown());
+        title.setText(original, false);
+        fields.addView(title);
+        android.widget.Spinner days = new android.widget.Spinner(a);
+        days.setAdapter(
+                new android.widget.ArrayAdapter<>(
+                        a, android.R.layout.simple_spinner_dropdown_item, labels));
+        days.setSelection(day - 1);
+        fields.addView(days);
+        android.app.AlertDialog.Builder editor =
+                new android.app.AlertDialog.Builder(a)
+                        .setTitle(original.isEmpty() ? "添加每周追剧" : "编辑每周追剧")
+                        .setView(fields)
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("保存", null);
+        if (!original.isEmpty())
+            editor.setNeutralButton(
+                    "移除",
+                    (d, w) -> {
+                        org.json.JSONObject saved = savedSchedule(a);
+                        saved.remove(original);
+                        a.mobilePrefs().edit().putString("follow_weekly", saved.toString()).apply();
+                        refresh.run();
+                    });
+        android.app.AlertDialog dialog = editor.show();
+        dialog.getButton(-1)
+                .setOnClickListener(
+                        v -> {
+                            String value = title.getText().toString().trim();
+                            if (value.isEmpty()) {
+                                title.setError("请输入剧名");
+                                return;
+                            }
+                            int next = days.getSelectedItemPosition() + 1;
+                            org.json.JSONObject saved = savedSchedule(a);
+                            if (!original.isEmpty()) saved.remove(original);
+                            try {
+                                saved.put(value, next);
+                            } catch (org.json.JSONException e) {
+                                return;
+                            }
+                            a.mobilePrefs()
+                                    .edit()
+                                    .putString("follow_weekly", saved.toString())
+                                    .apply();
+                            selectedWeekday = next;
+                            dialog.dismiss();
+                            refresh.run();
+                        });
     }
 }

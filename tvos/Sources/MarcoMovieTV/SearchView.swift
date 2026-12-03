@@ -236,7 +236,7 @@ public struct SearchView: View {
                                     } label: {
                                         PosterCardCell(
                                             video: item.video,
-                                            headers: item.site.headers,
+                                            site: item.site,
                                             sourceBadge: item.site.name
                                         )
                                     }

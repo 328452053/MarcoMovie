@@ -1223,7 +1223,8 @@ public final class TvStabilityBehaviorChecks {
                 "GlobalSearchScreen enforces unified TvSearchBudget on initial, pagination, and"
                         + " retry with evicted card pruning",
                 searchSrc.contains("TvSearchBudget.initialPerSourceCap(")
-                        && searchSrc.contains("TvSearchBudget.enforceGlobalResultsCap(")
+                        && (searchSrc.contains("TvSearchBudget.enforceGlobalResultsCap(")
+                                || searchSrc.contains("TvSearchBudget.enforceGlobalResultsCapByItems("))
                         && searchSrc.contains("pruneEvictedCards()"));
         check(
                 "DoubanScoreRepository validates per-waiter activityGeneration without global"
@@ -1245,8 +1246,9 @@ public final class TvStabilityBehaviorChecks {
                         && ctrlSrc.contains("stepClockOutputOverlay(")
                         && ctrlSrc.contains("!a.playbackOutputState.reportedStalled"));
         check(
-                "TV CI workflow invokes run_tv_stability_checks.py",
-                ciYml.contains("python android-tv/tests/run_tv_stability_checks.py"));
+                "TV CI workflow invokes TV regression checks",
+                ciYml.contains("python android-tv/tests/run_checks.py")
+                        && ciYml.contains("python android-tv/tests/run_tv_ux_optimization_checks.py"));
 
         String catalogSrc =
                 readSrc("android-tv/src/main/java/com/pilipala/marcomovie/CatalogScreen.java");
@@ -1780,25 +1782,31 @@ public final class TvStabilityBehaviorChecks {
                 noPlayableIdx >= 0 && onErrorIdx > noPlayableIdx
                         ? detailHostSrc.substring(noPlayableIdx, onErrorIdx)
                         : "";
+        int readyIdx = detailHostSrc.indexOf("if (ready != null)", onErrorIdx);
         String onErrorSection =
                 onErrorIdx >= 0
                         ? detailHostSrc.substring(
-                                onErrorIdx, Math.min(detailHostSrc.length(), onErrorIdx + 1800))
+                                onErrorIdx,
+                                readyIdx > onErrorIdx
+                                        ? readyIdx
+                                        : Math.min(detailHostSrc.length(), onErrorIdx + 3000))
                         : "";
         check(
                 "TvDetailHost !playable branch validates ownership via"
-                        + " matchesHistoryFallbackBookmark and searches only resolved.title",
+                        + " matchesHistoryFallbackBookmark and delegates cross-source recovery cleanly",
                 noPlayableSection.contains("PlaybackController.matchesHistoryFallbackBookmark(")
                         && noPlayableSection.contains("resolveHistoryFallbackBookmark(bm,")
                         && noPlayableSection.contains("a.historyFallbackBookmark = null;")
-                        && noPlayableSection.contains("a.openSearch(resolved.title.trim())"));
+                        && noPlayableSection.contains(
+                                "CatalogScreen.resumeHistoryFromAlternativeSources("));
         check(
                 "TvDetailHost onDetailError branch validates ownership via"
-                        + " matchesHistoryFallbackBookmark and searches only initialVideo.title",
+                        + " matchesHistoryFallbackBookmark and delegates cross-source recovery cleanly",
                 onErrorSection.contains("PlaybackController.matchesHistoryFallbackBookmark(")
                         && onErrorSection.contains("resolveHistoryFallbackBookmark(")
                         && onErrorSection.contains("a.historyFallbackBookmark = null;")
-                        && onErrorSection.contains("a.openSearch(fallbackTitle)"));
+                        && onErrorSection.contains(
+                                "CatalogScreen.resumeHistoryFromAlternativeSources("));
     }
 
     /**

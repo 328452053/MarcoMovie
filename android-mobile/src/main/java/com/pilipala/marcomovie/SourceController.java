@@ -47,8 +47,36 @@ final class SourceController {
         return available(a, a != null ? a.config : null, s);
     }
 
-    static boolean available(MainActivity a, Cms.Config cfg, Cms.Site s) {
+    static boolean isSafeCrossDepotSite(Cms.Config primaryCfg, Cms.Site s) {
         if (s == null) return false;
+        if (s.ownerConfig == null || s.ownerConfig == primaryCfg) return true;
+        if (!JsEngine.eligible(s) && CspEngine.eligible(s)) {
+            String siteJar =
+                    s.jar != null && !s.jar.trim().isEmpty()
+                            ? s.jar.trim()
+                            : (s.ownerConfig.spider == null ? "" : s.ownerConfig.spider.trim());
+            String primaryJar =
+                    primaryCfg != null && primaryCfg.spider != null ? primaryCfg.spider.trim() : "";
+            return !siteJar.isEmpty() && siteJar.equals(primaryJar);
+        }
+        return true;
+    }
+
+    static boolean isConstrainedHeap(android.content.Context context) {
+        if (context == null) return false;
+        try {
+            android.app.ActivityManager am =
+                    (android.app.ActivityManager)
+                            context.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+            return am != null && am.getMemoryClass() <= 384;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static boolean available(MainActivity a, Cms.Config cfg, Cms.Site s) {
+        if (s == null || !isSafeCrossDepotSite(cfg, s)) return false;
+        Cms.Config effCfg = s.ownerConfig != null ? s.ownerConfig : cfg;
         String api = s.api == null ? "" : s.api;
         return api.startsWith(MobileEmbyLibrary.PREFIX)
                 || api.startsWith(AlistEngine.PREFIX)
@@ -58,16 +86,16 @@ final class SourceController {
                 || (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                         && ((CspEngine.eligible(s)
                                         && ((s.jar != null && !s.jar.isEmpty())
-                                                || (cfg != null && !cfg.spider.isEmpty())))
+                                                || (effCfg != null && !effCfg.spider.isEmpty())))
                                 || ((JsEngine.eligible(s) || DrpyEngine.eligible(s))
-                                        && cfg != null)));
+                                        && effCfg != null)));
     }
 
     static SourceEngine engine(MainActivity a, Cms.Site s) throws Exception {
         return engine(a, s, null);
     }
 
-    static SourceEngine engine(MainActivity a, Cms.Site s, TvSearchContext context)
+    static SourceEngine engine(MainActivity a, Cms.Site requestedSite, TvSearchContext context)
             throws Exception {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         final Cms.Config snapshot;
@@ -75,10 +103,10 @@ final class SourceController {
         synchronized (a) {
             if (context != null && !context.matches(a.config, a.privateMode, a.engineEpoch))
                 throw new IOException("搜索上下文已失效");
-            SourceEngine existing = a.engines.get(s.key);
+            SourceEngine existing = a.engines.get(requestedSite.key);
             if (existing instanceof QueuedSourceEngine
                     && ((QueuedSourceEngine) existing).isWedged()) {
-                a.engines.remove(s.key);
+                a.engines.remove(requestedSite.key);
                 existing = null;
             }
             if (existing != null) return existing;
@@ -86,16 +114,24 @@ final class SourceController {
             epoch = a.engineEpoch;
         }
         return a.engineInitializations.get(
-                epoch + ":" + s.key,
+                epoch + ":" + requestedSite.key,
                 () -> {
                     synchronized (a) {
                         if (epoch != a.engineEpoch) throw new IOException("配置已更改，请重新选择来源");
                         if (context != null
                                 && !context.matches(a.config, a.privateMode, a.engineEpoch))
                             throw new IOException("搜索上下文已失效");
-                        SourceEngine existing = a.engines.get(s.key);
+                        SourceEngine existing = a.engines.get(requestedSite.key);
                         if (existing != null) return existing;
                     }
+                    if (!isSafeCrossDepotSite(snapshot, requestedSite)) {
+                        throw new IOException("跨仓库外置 JAR 插件已隔离，请切换至对应仓库后使用");
+                    }
+                    final Cms.Config siteCfg =
+                            requestedSite.ownerConfig != null
+                                    ? requestedSite.ownerConfig
+                                    : snapshot;
+                    final Cms.Site s = NetdiskCookieSync.siteForRuntime(a, siteCfg, requestedSite);
                     SourceEngine raw;
                     String api = s.api == null ? "" : s.api;
                     if (api.startsWith(MobileEmbyLibrary.PREFIX)) raw = new EmbyEngine(a, s);
@@ -105,33 +141,33 @@ final class SourceController {
                     else if (s.supported()) raw = new JsonCmsEngine(s);
                     else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && DrpyEngine.eligible(s)
-                            && snapshot != null) raw = new DrpyEngine(a, snapshot, s);
+                            && siteCfg != null) raw = new DrpyEngine(a, siteCfg, s);
                     else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && GuardEngine.eligible(s)
-                            && snapshot != null) {
+                            && siteCfg != null) {
                         raw =
                                 GuardEngine.open(
                                         a,
-                                        snapshot,
+                                        siteCfg,
                                         s,
                                         () -> {
-                                            ensureProxy(a, snapshot);
-                                            return new CspEngine(a.getApplication(), snapshot, s);
+                                            ensureProxy(a, siteCfg);
+                                            return new CspEngine(a.getApplication(), siteCfg, s);
                                         });
                     } else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && !JsEngine.eligible(s)
                             && CspEngine.eligible(s)
-                            && snapshot != null) {
-                        ensureProxy(a, snapshot);
-                        raw = new CspEngine(a.getApplication(), snapshot, s);
+                            && siteCfg != null) {
+                        ensureProxy(a, siteCfg);
+                        raw = new CspEngine(a.getApplication(), siteCfg, s);
                     } else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && NativePythonEngine.eligible(s)
                             && a.prefs.getBoolean(Prefs.NATIVE_PYTHON_ENABLED, true)
                             && NativePythonEngine.isAvailable()
-                            && snapshot != null) {
-                        ensureProxy(a, snapshot);
+                            && siteCfg != null) {
+                        ensureProxy(a, siteCfg);
                         try {
-                            raw = new NativePythonEngine(a.getApplication(), snapshot, s);
+                            raw = new NativePythonEngine(a.getApplication(), siteCfg, s);
                         } catch (Throwable nativePyError) {
                             AppLog.w(
                                     "SourceController",
@@ -139,16 +175,16 @@ final class SourceController {
                                             + s.key
                                             + ", falling back to JsEngine",
                                     nativePyError);
-                            raw = new JsEngine(a.getApplication(), snapshot, s);
+                            raw = new JsEngine(a.getApplication(), siteCfg, s);
                         }
                     } else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && JsEngine.eligible(s)
-                            && snapshot != null) {
-                        ensureProxy(a, snapshot);
+                            && siteCfg != null) {
+                        ensureProxy(a, siteCfg);
                         try {
-                            raw = new JsEngine(a.getApplication(), snapshot, s);
+                            raw = new JsEngine(a.getApplication(), siteCfg, s);
                         } catch (JsEngine.DrpyRuleDetected rule) {
-                            raw = new DrpyEngine(a, snapshot, s, rule.source);
+                            raw = new DrpyEngine(a, siteCfg, s, rule.source);
                         } catch (Throwable jsError) {
                             if (a.prefs.getBoolean(Prefs.WEBVIEW_JS_FALLBACK, true)
                                     && WebViewJsEngine.shouldFallbackFromJsError(jsError)) {
@@ -159,7 +195,7 @@ final class SourceController {
                                                 + ", trying WebView JS fallback",
                                         jsError);
                                 try {
-                                    raw = new WebViewJsEngine(a.getApplication(), snapshot, s);
+                                    raw = new WebViewJsEngine(a.getApplication(), siteCfg, s);
                                 } catch (Throwable wvError) {
                                     if (jsError instanceof Exception) throw (Exception) jsError;
                                     throw new IOException(jsError.getMessage(), jsError);
@@ -171,6 +207,7 @@ final class SourceController {
                         }
                     } else throw new IOException("来源需要尚未启用的扩展引擎");
                     SourceEngine created = new QueuedSourceEngine(raw);
+                    List<SourceEngine> evicted = java.util.Collections.emptyList();
                     synchronized (a) {
                         if (epoch == a.engineEpoch
                                 && (context == null
@@ -178,6 +215,24 @@ final class SourceController {
                                                 a.config, a.privateMode, a.engineEpoch))) {
                             if (raw instanceof JsEngine) ((JsEngine) raw).activate();
                             a.engines.put(s.key, created);
+                            int maxRetained = isConstrainedHeap(a) ? 20 : 36;
+                            evicted = collectEvictableEnginesLocked(a, maxRetained);
+                            if (!evicted.isEmpty()) {
+                                final List<SourceEngine> toClose = evicted;
+                                Thread t =
+                                        new Thread(
+                                                () -> {
+                                                    for (SourceEngine old : toClose) {
+                                                        try {
+                                                            old.close();
+                                                        } catch (Throwable ignored) {
+                                                        }
+                                                    }
+                                                },
+                                                "evict-source-engines");
+                                t.setDaemon(true);
+                                t.start();
+                            }
                             return created;
                         }
                     }
@@ -186,12 +241,126 @@ final class SourceController {
                 });
     }
 
+    private static List<SourceEngine> collectEvictableEnginesLocked(
+            MainActivity a, int maxRetained) {
+        if (a == null || a.engines.size() <= maxRetained) {
+            return java.util.Collections.emptyList();
+        }
+        String activeKey = a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
+        int toEvict = a.engines.size() - maxRetained;
+        List<SourceEngine> evicted = new ArrayList<>();
+        java.util.Iterator<java.util.Map.Entry<String, SourceEngine>> it =
+                a.engines.entrySet().iterator();
+        while (it.hasNext() && toEvict > 0) {
+            java.util.Map.Entry<String, SourceEngine> entry = it.next();
+            String key = entry.getKey();
+            SourceEngine eng = entry.getValue();
+            if (key != null && key.equals(activeKey)) continue;
+            SourceEngine inner =
+                    eng instanceof QueuedSourceEngine ? ((QueuedSourceEngine) eng).delegate : eng;
+            if (inner instanceof CspEngine) continue;
+            it.remove();
+            toEvict--;
+            if (eng != null) evicted.add(eng);
+        }
+        return evicted;
+    }
+
+    static void trimIdleSearchEngines(MainActivity a) {
+        if (a == null) return;
+        final List<SourceEngine> evicted;
+        synchronized (a) {
+            evicted = collectEvictableEnginesLocked(a, 8);
+        }
+        if (evicted.isEmpty()) return;
+        Thread t =
+                new Thread(
+                        () -> {
+                            for (SourceEngine eng : evicted) {
+                                try {
+                                    eng.close();
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        },
+                        "trim-source-engines");
+        t.setDaemon(true);
+        t.start();
+    }
+
     static void ensureProxy(MainActivity a, Cms.Config snapshot) throws IOException {
         synchronized (a) {
             if (a.localProxy == null || a.localProxy.closed) {
                 a.localProxy = new LocalProxy(a.getApplication(), snapshot);
             }
         }
+    }
+
+    static int evictIdleVodEnginesForCookieSync(MainActivity a) {
+        if (a == null) return 0;
+        String playingKey = "";
+        try {
+            if (a.player != null
+                    && a.activeLine != null
+                    && a.config != null
+                    && a.config.sites != null) {
+                String sel = a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
+                if (sel != null) playingKey = sel;
+            }
+        } catch (Throwable ignored) {
+        }
+        final List<SourceEngine> evicted = new ArrayList<>();
+        synchronized (a) {
+            // An initialization started with the old account must not repopulate the cache.
+            a.engineEpoch++;
+            a.engineAwaitingAccountRefresh = a.engines.get(playingKey);
+            java.util.Iterator<java.util.Map.Entry<String, SourceEngine>> it =
+                    a.engines.entrySet().iterator();
+            while (it.hasNext()) {
+                java.util.Map.Entry<String, SourceEngine> entry = it.next();
+                String key = entry.getKey();
+                if (!playingKey.isEmpty() && playingKey.equals(key)) continue;
+                it.remove();
+                if (entry.getValue() != null) evicted.add(entry.getValue());
+            }
+        }
+        try {
+            if (a.detailCache != null) a.detailCache.clear();
+            if (a.homeData != null) a.homeData.clear();
+        } catch (Throwable ignored) {
+        }
+        if (a.spiderGateway != null) {
+            a.spiderGateway.clearCachedEngines();
+        }
+        if (!evicted.isEmpty()) {
+            Thread t =
+                    new Thread(
+                            () -> {
+                                for (SourceEngine eng : evicted) {
+                                    try {
+                                        eng.close();
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            },
+                            "cookie-sync-evict");
+            t.setDaemon(true);
+            t.start();
+        }
+        return evicted.size();
+    }
+
+    static SourceEngine engineForPlayback(MainActivity a, Cms.Site site) throws Exception {
+        SourceEngine stale = null;
+        synchronized (a) {
+            if (a.engineAwaitingAccountRefresh != null
+                    && a.engineAwaitingAccountRefresh == a.engines.get(site.key)) {
+                stale = a.engines.remove(site.key);
+                a.engineAwaitingAccountRefresh = null;
+            }
+        }
+        if (stale != null) stale.close();
+        return engine(a, site);
     }
 
     static void closeEngines(MainActivity a) {
@@ -212,6 +381,7 @@ final class SourceController {
             a.engineEpoch++;
             old = new ArrayList<>(a.engines.values());
             a.engines.clear();
+            a.engineAwaitingAccountRefresh = null;
         }
         if (!old.isEmpty())
             new Thread(
@@ -912,29 +1082,48 @@ final class SourceController {
                                                                             line.episodes.get(i)
                                                                                     .name;
                                                                 }
-                                                                new AppDialog.Builder(a)
-                                                                        .setTitle(
-                                                                                v.title != null
-                                                                                                && !v
-                                                                                                        .title
-                                                                                                        .isEmpty()
-                                                                                        ? v.title
-                                                                                        : site.name)
-                                                                        .setItems(
-                                                                                epNames,
-                                                                                (d, idx) ->
-                                                                                        invokeConfigPlayerAction(
-                                                                                                a,
-                                                                                                site,
-                                                                                                line.name,
-                                                                                                line
-                                                                                                        .episodes
-                                                                                                        .get(
-                                                                                                                idx)
-                                                                                                        .url))
-                                                                        .setNegativeButton(
-                                                                                "关闭", null)
-                                                                        .show();
+                                                                String actionTitle =
+                                                                        v.title != null
+                                                                                        && !v.title
+                                                                                                .isEmpty()
+                                                                                ? v.title
+                                                                                : site.name;
+                                                                if (!a.isTvDevice()) {
+                                                                    MobileBottomSheet.showPicker(
+                                                                            a,
+                                                                            actionTitle,
+                                                                            null,
+                                                                            epNames,
+                                                                            0,
+                                                                            idx ->
+                                                                                    invokeConfigPlayerAction(
+                                                                                            a,
+                                                                                            site,
+                                                                                            line.name,
+                                                                                            line
+                                                                                                    .episodes
+                                                                                                    .get(
+                                                                                                            idx)
+                                                                                                    .url));
+                                                                } else {
+                                                                    new AppDialog.Builder(a)
+                                                                            .setTitle(actionTitle)
+                                                                            .setItems(
+                                                                                    epNames,
+                                                                                    (d, idx) ->
+                                                                                            invokeConfigPlayerAction(
+                                                                                                    a,
+                                                                                                    site,
+                                                                                                    line.name,
+                                                                                                    line
+                                                                                                            .episodes
+                                                                                                            .get(
+                                                                                                                    idx)
+                                                                                                            .url))
+                                                                            .setNegativeButton(
+                                                                                    "关闭", null)
+                                                                            .show();
+                                                                }
                                                             }
                                                             return;
                                                         }
@@ -953,16 +1142,30 @@ final class SourceController {
                                             String[] titles = new String[list.videos.size()];
                                             for (int i = 0; i < list.videos.size(); i++)
                                                 titles[i] = list.videos.get(i).title;
-                                            new AppDialog.Builder(a)
-                                                    .setTitle(site.name)
-                                                    .setItems(
-                                                            titles,
-                                                            (dialog, index) ->
-                                                                    a.openListing(
-                                                                            site,
-                                                                            list.videos.get(index)))
-                                                    .setNegativeButton("关闭", null)
-                                                    .show();
+                                            if (!a.isTvDevice()) {
+                                                MobileBottomSheet.showPicker(
+                                                        a,
+                                                        site.name,
+                                                        null,
+                                                        titles,
+                                                        0,
+                                                        index ->
+                                                                a.openListing(
+                                                                        site,
+                                                                        list.videos.get(index)));
+                                            } else {
+                                                new AppDialog.Builder(a)
+                                                        .setTitle(site.name)
+                                                        .setItems(
+                                                                titles,
+                                                                (dialog, index) ->
+                                                                        a.openListing(
+                                                                                site,
+                                                                                list.videos.get(
+                                                                                        index)))
+                                                        .setNegativeButton("关闭", null)
+                                                        .show();
+                                            }
                                         } else {
                                             String msg =
                                                     result.optString(
@@ -1003,6 +1206,10 @@ final class SourceController {
     }
 
     static void addressImportDialog(MainActivity a) {
+        if (!a.isTvDevice()) {
+            UiWidgets.showMobileImportDialog(a);
+            return;
+        }
         String existingOrigin = a.prefs.getString(Prefs.ORIGIN, "");
         if (SubscriptionManager.isMergedOrigin(existingOrigin)) existingOrigin = "";
         AddressInput input =
@@ -1262,7 +1469,9 @@ final class SourceController {
                                                         + " 个订阅并自动分组（共 "
                                                         + merged.config.sites.size()
                                                         + " 条线路）");
-                                        SourcePicker.show(a);
+                                        if (a.isTvDevice()) {
+                                            SourcePicker.show(a);
+                                        }
                                     } catch (Exception err) {
                                         a.notice("合并保存失败：" + a.message(err));
                                     }
@@ -1703,30 +1912,87 @@ final class SourceController {
     }
 
     static void showUdpxyDialog(MainActivity a) {
+        final boolean tv = a.isTvDevice();
+        final MobileTheme.Palette p = tv ? null : MobileTheme.of(a);
         LinearLayout panel = a.vertical();
-        panel.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(4));
+        panel.setPadding(a.dp(tv ? 4 : 2), a.dp(6), a.dp(tv ? 4 : 2), a.dp(4));
         TextView tip =
                 a.text(
                         "填写路由器或 NAS 上的 udpxy / rtp2httpd 单播代理根地址后，列表中 rtp:// 与 udp:// 运营商高清组播源将自动转为 HTTP 单播播放：",
                         13,
-                        MainActivity.MUTED);
+                        tv ? MainActivity.MUTED : p.textSecondary);
+        if (!tv) tip.setLineSpacing(a.dp(3), 1f);
         panel.addView(tip);
         a.gap(panel, 10);
         final android.widget.EditText input = new android.widget.EditText(a);
         input.setSingleLine(true);
         input.setHint("例如 http://…:4022（路由器局域网地址:端口）");
-        input.setHintTextColor(0xff6b7280);
-        input.setTextColor(MainActivity.WHITE);
+        input.setHintTextColor(tv ? 0xff6b7280 : p.textTertiary);
+        input.setTextColor(tv ? MainActivity.WHITE : p.textPrimary);
         input.setTextSize(14);
         input.setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(10));
-        input.setBackground(a.bg(0xff1e2623, 12));
+        input.setBackground(tv ? a.bg(0xff1e2623, 12) : MobileTheme.subtleBg(a, 12));
         String current = a.prefs.getString(Prefs.LIVE_UDPXY_URL, "");
         if (!current.isEmpty()) {
             input.setText(current);
             input.setSelection(current.length());
         }
         panel.addView(
-                TvQrInputHelper.wrap(a, input, "组播网关地址"), new LinearLayout.LayoutParams(-1, -2));
+                tv ? TvQrInputHelper.wrap(a, input, "组播网关地址") : input,
+                new LinearLayout.LayoutParams(-1, -2));
+
+        if (!tv) {
+            final MobileBottomSheet.SheetHandle[] hRef = new MobileBottomSheet.SheetHandle[1];
+            a.gap(panel, 14);
+            panel.addView(
+                    liveDialogAction(
+                            a,
+                            0,
+                            "保存网关",
+                            true,
+                            () -> {
+                                String raw = input.getText().toString().trim();
+                                try {
+                                    String norm = LiveQualityPolicy.normalizeUdpxyBase(raw);
+                                    a.prefs.edit().putString(Prefs.LIVE_UDPXY_URL, norm).apply();
+                                    LiveController.clearCatalogCache();
+                                    if (hRef[0] != null) hRef[0].dismiss();
+                                    a.toast(norm.isEmpty() ? "已关闭 udpxy 组播重写" : "已保存组播网关：" + norm);
+                                    MobileShell.show(a);
+                                } catch (Exception ex) {
+                                    a.toast(a.message(ex));
+                                }
+                            }),
+                    new LinearLayout.LayoutParams(-1, a.dp(44)));
+            if (!current.isEmpty()) {
+                a.gap(panel, 8);
+                panel.addView(
+                        liveDialogAction(
+                                a,
+                                0,
+                                "清除网关",
+                                false,
+                                () -> {
+                                    a.prefs.edit().remove(Prefs.LIVE_UDPXY_URL).apply();
+                                    LiveController.clearCatalogCache();
+                                    if (hRef[0] != null) hRef[0].dismiss();
+                                    a.toast("已清除 udpxy 组播网关");
+                                    MobileShell.show(a);
+                                }),
+                        new LinearLayout.LayoutParams(-1, a.dp(42)));
+            }
+            hRef[0] =
+                    MobileBottomSheet.showHandle(
+                            a,
+                            "组播转单播网关 (udpxy)",
+                            "支持 udpxy / rtp2httpd 单播代理",
+                            null,
+                            null,
+                            panel,
+                            true);
+            return;
+        }
+
         AppDialog.Builder builder =
                 new AppDialog.Builder(a)
                         .setTitle("组播转单播网关 (udpxy)")
@@ -1768,30 +2034,91 @@ final class SourceController {
     }
 
     static void showEpgDialog(MainActivity a) {
+        final boolean tv = a.isTvDevice();
+        final MobileTheme.Palette p = tv ? null : MobileTheme.of(a);
         LinearLayout panel = a.vertical();
-        panel.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(4));
+        panel.setPadding(a.dp(tv ? 4 : 2), a.dp(6), a.dp(tv ? 4 : 2), a.dp(4));
         TextView tip =
                 a.text(
                         "填写自定义 XMLTV 节目单地址（支持 .xml 与 .xml.gz，留空则自动读取 M3U 头部声明的 x-tvg-url）：",
                         13,
-                        MainActivity.MUTED);
+                        tv ? MainActivity.MUTED : p.textSecondary);
+        if (!tv) tip.setLineSpacing(a.dp(3), 1f);
         panel.addView(tip);
         a.gap(panel, 10);
         final android.widget.EditText input = new android.widget.EditText(a);
         input.setSingleLine(true);
         input.setHint("例如 https://…/epg.xml.gz");
-        input.setHintTextColor(0xff6b7280);
-        input.setTextColor(MainActivity.WHITE);
+        input.setHintTextColor(tv ? 0xff6b7280 : p.textTertiary);
+        input.setTextColor(tv ? MainActivity.WHITE : p.textPrimary);
         input.setTextSize(14);
         input.setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(10));
-        input.setBackground(a.bg(0xff1e2623, 12));
+        input.setBackground(tv ? a.bg(0xff1e2623, 12) : MobileTheme.subtleBg(a, 12));
         String current = a.prefs.getString(Prefs.LIVE_EPG_URL, "");
         if (!current.isEmpty()) {
             input.setText(current);
             input.setSelection(current.length());
         }
         panel.addView(
-                TvQrInputHelper.wrap(a, input, "EPG 节目单地址"), new LinearLayout.LayoutParams(-1, -2));
+                tv ? TvQrInputHelper.wrap(a, input, "EPG 节目单地址") : input,
+                new LinearLayout.LayoutParams(-1, -2));
+
+        if (!tv) {
+            final MobileBottomSheet.SheetHandle[] hRef = new MobileBottomSheet.SheetHandle[1];
+            a.gap(panel, 14);
+            panel.addView(
+                    liveDialogAction(
+                            a,
+                            0,
+                            "保存节目单",
+                            true,
+                            () -> {
+                                String raw = input.getText().toString().trim();
+                                if (raw.isEmpty()) {
+                                    a.prefs.edit().remove(Prefs.LIVE_EPG_URL).apply();
+                                    LiveController.clearCatalogCache();
+                                    a.toast("已恢复使用列表自带 EPG");
+                                } else if (!Cms.isHttp(raw)) {
+                                    a.toast("请输入有效的 HTTP(S) XMLTV 地址");
+                                    return;
+                                } else {
+                                    try {
+                                        String norm = Cms.normalizeHttp(raw);
+                                        a.prefs.edit().putString(Prefs.LIVE_EPG_URL, norm).apply();
+                                        LiveController.clearCatalogCache();
+                                        a.toast("已保存 EPG 节目单地址");
+                                    } catch (Exception ex) {
+                                        a.toast(a.message(ex));
+                                        return;
+                                    }
+                                }
+                                if (hRef[0] != null) hRef[0].dismiss();
+                                MobileShell.show(a);
+                            }),
+                    new LinearLayout.LayoutParams(-1, a.dp(44)));
+            if (!current.isEmpty()) {
+                a.gap(panel, 8);
+                panel.addView(
+                        liveDialogAction(
+                                a,
+                                0,
+                                "清除自定义 EPG",
+                                false,
+                                () -> {
+                                    a.prefs.edit().remove(Prefs.LIVE_EPG_URL).apply();
+                                    LiveController.clearCatalogCache();
+                                    if (hRef[0] != null) hRef[0].dismiss();
+                                    a.toast("已清除自定义 EPG");
+                                    MobileShell.show(a);
+                                }),
+                        new LinearLayout.LayoutParams(-1, a.dp(42)));
+            }
+            hRef[0] =
+                    MobileBottomSheet.showHandle(
+                            a, "自定义 XMLTV 节目单 (EPG)", "支持 .xml 与 .xml.gz", null, null, panel, true);
+            return;
+        }
+
         AppDialog.Builder builder =
                 new AppDialog.Builder(a)
                         .setTitle("自定义 XMLTV 节目单 (EPG)")
@@ -1846,30 +2173,33 @@ final class SourceController {
             b.setGravity(android.view.Gravity.CENTER);
             return b;
         }
+        MobileTheme.Palette p = MobileTheme.of(a);
         LinearLayout row = a.row();
         row.setGravity(android.view.Gravity.CENTER);
         row.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
-        row.setBackground(a.bg(primary ? 0xff0a84ff : 0xff1e2623, 999));
+        row.setBackground(primary ? a.bg(p.accent, 14) : MobileTheme.subtleBg(a, 14));
         if (iconId > 0) {
             MobileIcons.IconView ic =
-                    MobileIcons.create(a, iconId, 16f, android.graphics.Color.WHITE);
+                    MobileIcons.create(a, iconId, 16f, primary ? p.accentOnFill : p.textPrimary);
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(a.dp(16), a.dp(16));
             ilp.rightMargin = a.dp(8);
             row.addView(ic, ilp);
         }
-        TextView btn = a.text(label, 13, android.graphics.Color.WHITE);
-        if (primary) btn.setTypeface(null, android.graphics.Typeface.BOLD);
+        TextView btn = a.text(label, 13.5f, primary ? p.accentOnFill : p.textPrimary);
+        btn.setTypeface(null, android.graphics.Typeface.BOLD);
         btn.setSingleLine(true);
         btn.setEllipsize(android.text.TextUtils.TruncateAt.END);
         row.addView(btn, new LinearLayout.LayoutParams(-2, -2));
-        MobileDetailScreen.bindTouchFeedback(row);
+        MobileMotion.bindPress(row, 0.96f);
         row.setOnClickListener(v -> onClick.run());
         return row;
     }
 
     static void showLiveImportDialog(MainActivity a) {
+        final boolean tv = a.isTvDevice();
+        final MobileTheme.Palette p = tv ? null : MobileTheme.of(a);
         LinearLayout panel = a.vertical();
-        panel.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(4));
+        panel.setPadding(a.dp(tv ? 4 : 2), a.dp(6), a.dp(tv ? 4 : 2), a.dp(4));
 
         java.util.List<LiveQualityPolicy.CustomLiveSource> savedList =
                 LiveQualityPolicy.parseCustomSources(
@@ -1878,11 +2208,12 @@ final class SourceController {
                         a.prefs.getString(Prefs.LIVE_NAME, ""));
         TextView tip =
                 a.text(
-                        a.isTvDevice()
+                        tv
                                 ? "支持叠加导入多份 M3U / TXT (#genre#) / JSON 直播源；点击右侧二维码图标，手机扫码即可输入网址或直接上传文件："
                                 : "支持叠加导入多份 M3U / TXT (#genre#) / JSON 高清直播源（如 IPv6 源、组播源），同名频道将自动合并优选：",
                         13,
-                        MainActivity.MUTED);
+                        tv ? MainActivity.MUTED : p.textSecondary);
+        if (!tv) tip.setLineSpacing(a.dp(3), 1f);
         panel.addView(tip);
         if (!savedList.isEmpty()) {
             a.gap(panel, 6);
@@ -1893,43 +2224,66 @@ final class SourceController {
                 summary.append(savedList.get(i).name);
             }
             if (savedList.size() > 3) summary.append(" …");
-            panel.addView(a.text(summary.toString(), 12, 0xff60a5fa));
+            panel.addView(a.text(summary.toString(), 12, tv ? 0xff60a5fa : p.accent));
         }
         a.gap(panel, 10);
 
         final AppDialog[] holder = new AppDialog[1];
+        final MobileBottomSheet.SheetHandle[] sheetHolder = new MobileBottomSheet.SheetHandle[1];
+        final Runnable dismissSelf =
+                () -> {
+                    if (holder[0] != null) holder[0].dismiss();
+                    if (sheetHolder[0] != null) sheetHolder[0].dismiss();
+                };
         final android.widget.EditText input = new android.widget.EditText(a);
         input.setHint("https://…/ipv6.m3u 或 #EXTM3U…（添加新直播源）");
-        input.setHintTextColor(0xff6b7280);
-        input.setTextColor(MainActivity.WHITE);
+        input.setHintTextColor(tv ? 0xff6b7280 : p.textTertiary);
+        input.setTextColor(tv ? MainActivity.WHITE : p.textPrimary);
         input.setTextSize(14);
         input.setMaxLines(4);
         input.setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(10));
-        input.setBackground(a.bg(0xff1e2623, 12));
+        input.setBackground(tv ? a.bg(0xff1e2623, 12) : MobileTheme.subtleBg(a, 12));
         panel.addView(
-                TvQrInputHelper.wrapWithFileUpload(
-                        a,
-                        input,
-                        "直播源网址或文件",
-                        true,
-                        ".txt,.json,.m3u,.m3u8",
-                        "支持选择手机本地 TXT / JSON / M3U / M3U8 直播源文件直接导入电视（最大 8MB）",
-                        (fileName, data) -> importLiveFileBytesSync(a, fileName, data),
-                        () -> {
-                            if (holder[0] != null) holder[0].dismiss();
-                        }),
+                tv
+                        ? TvQrInputHelper.wrapWithFileUpload(
+                                a,
+                                input,
+                                "直播源网址或文件",
+                                true,
+                                ".txt,.json,.m3u,.m3u8",
+                                "支持选择手机本地 TXT / JSON / M3U / M3U8 直播源文件直接导入电视（最大 8MB）",
+                                (fileName, data) -> importLiveFileBytesSync(a, fileName, data),
+                                dismissSelf)
+                        : input,
                 new LinearLayout.LayoutParams(-1, -2));
         a.gap(panel, 12);
 
-        if (!a.isTvDevice()) {
+        if (!tv) {
+            panel.addView(
+                    liveDialogAction(
+                            a,
+                            0,
+                            "添加输入内容",
+                            true,
+                            () -> {
+                                String raw = input.getText().toString().trim();
+                                if (raw.isEmpty()) {
+                                    a.toast("请输入直播源网址或内容");
+                                    return;
+                                }
+                                dismissSelf.run();
+                                importLiveTextOrUrl(a, raw);
+                            }),
+                    new LinearLayout.LayoutParams(-1, a.dp(44)));
+            a.gap(panel, 8);
             panel.addView(
                     liveDialogAction(
                             a,
                             MobileIcons.IC_CLIPBOARD,
                             "从剪贴板一键粘贴添加直播源",
-                            true,
+                            false,
                             () -> {
-                                if (holder[0] != null) holder[0].dismiss();
+                                dismissSelf.run();
                                 android.content.ClipboardManager cm =
                                         (android.content.ClipboardManager)
                                                 a.getSystemService(
@@ -1950,7 +2304,7 @@ final class SourceController {
                                 }
                                 importLiveTextOrUrl(a, clipText);
                             }),
-                    new LinearLayout.LayoutParams(-1, -2));
+                    new LinearLayout.LayoutParams(-1, a.dp(42)));
             a.gap(panel, 8);
         }
 
@@ -1961,7 +2315,7 @@ final class SourceController {
                         "选择本地直播源文件 (TXT / M3U / JSON)",
                         false,
                         () -> {
-                            if (holder[0] != null) holder[0].dismiss();
+                            dismissSelf.run();
                             pickLiveSource(a);
                         }),
                 new LinearLayout.LayoutParams(-1, -2));
@@ -1975,7 +2329,7 @@ final class SourceController {
                         udpxyCur.isEmpty() ? "配置路由器 udpxy 组播转单播网关" : "udpxy 网关：" + udpxyCur,
                         false,
                         () -> {
-                            if (holder[0] != null) holder[0].dismiss();
+                            dismissSelf.run();
                             showUdpxyDialog(a);
                         }),
                 new LinearLayout.LayoutParams(-1, -2));
@@ -1989,10 +2343,31 @@ final class SourceController {
                         epgCur.isEmpty() ? "配置自定义 XMLTV 节目单 (EPG)" : "自定义 EPG：已配置",
                         false,
                         () -> {
-                            if (holder[0] != null) holder[0].dismiss();
+                            dismissSelf.run();
                             showEpgDialog(a);
                         }),
                 new LinearLayout.LayoutParams(-1, -2));
+
+        if (!tv) {
+            if (!savedList.isEmpty()) {
+                a.gap(panel, 8);
+                panel.addView(
+                        liveDialogAction(
+                                a,
+                                MobileIcons.IC_TRASH,
+                                "管理 / 移除已添加源 (" + savedList.size() + ")",
+                                false,
+                                () -> {
+                                    dismissSelf.run();
+                                    showManageCustomLiveSourcesDialog(a, savedList);
+                                }),
+                        new LinearLayout.LayoutParams(-1, a.dp(42)));
+            }
+            sheetHolder[0] =
+                    MobileBottomSheet.showHandle(
+                            a, "导入或管理直播源", "支持 M3U / TXT / JSON 叠加导入", null, null, panel, true);
+            return;
+        }
 
         AppDialog.Builder builder =
                 new AppDialog.Builder(a)
@@ -2025,43 +2400,47 @@ final class SourceController {
             labels[i] = "移除 · " + savedList.get(i).name;
         }
         labels[savedList.size()] = "清空全部自定义直播源";
+        PlayerBubble.IntAction onPick =
+                idx -> {
+                    if (idx == savedList.size()) {
+                        a.prefs
+                                .edit()
+                                .remove(Prefs.LIVE_SOURCES_JSON)
+                                .remove(Prefs.LIVE_URL)
+                                .remove(Prefs.LIVE_NAME)
+                                .apply();
+                        LiveController.clearCatalogCache();
+                        a.toast("已清空自定义直播源");
+                    } else if (idx >= 0 && idx < savedList.size()) {
+                        java.util.List<LiveQualityPolicy.CustomLiveSource> next =
+                                new java.util.ArrayList<>(savedList);
+                        LiveQualityPolicy.CustomLiveSource removed = next.remove(idx);
+                        android.content.SharedPreferences.Editor ed = a.prefs.edit();
+                        if (next.isEmpty()) {
+                            ed.remove(Prefs.LIVE_SOURCES_JSON)
+                                    .remove(Prefs.LIVE_URL)
+                                    .remove(Prefs.LIVE_NAME);
+                        } else {
+                            ed.putString(
+                                            Prefs.LIVE_SOURCES_JSON,
+                                            LiveQualityPolicy.encodeCustomSources(next))
+                                    .putString(Prefs.LIVE_URL, next.get(0).url)
+                                    .putString(Prefs.LIVE_NAME, next.get(0).name);
+                        }
+                        ed.apply();
+                        LiveController.clearCatalogCache();
+                        a.toast("已移除：" + removed.name);
+                    }
+                    if (!a.isTvDevice()) MobileShell.show(a);
+                    else a.refresh();
+                };
+        if (!a.isTvDevice()) {
+            MobileBottomSheet.showPicker(a, "管理已添加的直播源", "点击即可移除对应自定义直播源", labels, -1, onPick);
+            return;
+        }
         new AppDialog.Builder(a)
                 .setTitle("管理已添加的直播源")
-                .setItems(
-                        labels,
-                        (d, idx) -> {
-                            if (idx == savedList.size()) {
-                                a.prefs
-                                        .edit()
-                                        .remove(Prefs.LIVE_SOURCES_JSON)
-                                        .remove(Prefs.LIVE_URL)
-                                        .remove(Prefs.LIVE_NAME)
-                                        .apply();
-                                LiveController.clearCatalogCache();
-                                a.toast("已清空自定义直播源");
-                            } else if (idx >= 0 && idx < savedList.size()) {
-                                java.util.List<LiveQualityPolicy.CustomLiveSource> next =
-                                        new java.util.ArrayList<>(savedList);
-                                LiveQualityPolicy.CustomLiveSource removed = next.remove(idx);
-                                android.content.SharedPreferences.Editor ed = a.prefs.edit();
-                                if (next.isEmpty()) {
-                                    ed.remove(Prefs.LIVE_SOURCES_JSON)
-                                            .remove(Prefs.LIVE_URL)
-                                            .remove(Prefs.LIVE_NAME);
-                                } else {
-                                    ed.putString(
-                                                    Prefs.LIVE_SOURCES_JSON,
-                                                    LiveQualityPolicy.encodeCustomSources(next))
-                                            .putString(Prefs.LIVE_URL, next.get(0).url)
-                                            .putString(Prefs.LIVE_NAME, next.get(0).name);
-                                }
-                                ed.apply();
-                                LiveController.clearCatalogCache();
-                                a.toast("已移除：" + removed.name);
-                            }
-                            if (!a.isTvDevice()) MobileShell.show(a);
-                            else a.refresh();
-                        })
+                .setItems(labels, (d, idx) -> onPick.accept(idx))
                 .setNegativeButton("返回", null)
                 .show();
     }
@@ -2506,28 +2885,28 @@ final class SourceController {
                 labels[i] = "替换旧版同名片源：" + choices.get(i).name + " (" + choices.get(i).key + ")";
             }
             labels[choices.size()] = "保留旧片源并新增为独立片源";
+            PlayerBubble.IntAction onChoose =
+                    index -> {
+                        if (!canCommitConfigImport(a, snapshotPrivate, importSeq)) {
+                            return;
+                        }
+                        String targetLegacyKey =
+                                index >= 0 && index < choices.size()
+                                        ? choices.get(index).key
+                                        : null;
+                        try {
+                            mergeOrSaveConfig(a, singleCfg, "", true, targetLegacyKey);
+                            a.toast(
+                                    (targetLegacyKey != null ? "已更新扩展片源：" : "已导入扩展片源：")
+                                            + incomingSite.name);
+                        } catch (Exception ex) {
+                            a.toast("保存扩展片源失败：" + a.message(ex));
+                        }
+                    };
             new AppDialog.Builder(a)
                     .wrapChoices()
                     .setTitle("发现未记录来源路径的同名旧脚本")
-                    .setItems(
-                            labels,
-                            (d, index) -> {
-                                if (!canCommitConfigImport(a, snapshotPrivate, importSeq)) {
-                                    return;
-                                }
-                                String targetLegacyKey =
-                                        index >= 0 && index < choices.size()
-                                                ? choices.get(index).key
-                                                : null;
-                                try {
-                                    mergeOrSaveConfig(a, singleCfg, "", true, targetLegacyKey);
-                                    a.toast(
-                                            (targetLegacyKey != null ? "已更新扩展片源：" : "已导入扩展片源：")
-                                                    + incomingSite.name);
-                                } catch (Exception ex) {
-                                    a.toast("保存扩展片源失败：" + a.message(ex));
-                                }
-                            })
+                    .setItems(labels, (d, index) -> onChoose.accept(index))
                     .show();
             return;
         }

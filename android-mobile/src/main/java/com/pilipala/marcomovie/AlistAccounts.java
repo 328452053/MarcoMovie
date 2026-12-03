@@ -140,6 +140,22 @@ final class AlistAccounts {
             labels[i] = m.name + "  (" + m.baseUrl + m.rootPath + ")";
         }
         labels[mounts.size()] = "＋ 添加新的 AList 挂载";
+        if (!a.isTvDevice()) {
+            MobileBottomSheet.showPicker(
+                    a,
+                    "AList 挂载管理",
+                    "选择已挂载目录管理或添加新挂载",
+                    labels,
+                    -1,
+                    which -> {
+                        if (which == mounts.size()) {
+                            openEditor(a, null, onUpdated);
+                        } else if (which >= 0 && which < mounts.size()) {
+                            showMountActions(a, mounts.get(which), onUpdated);
+                        }
+                    });
+            return;
+        }
         new AppDialog.Builder(a)
                 .setTitle("AList 挂载管理")
                 .setItems(
@@ -157,6 +173,36 @@ final class AlistAccounts {
 
     private static void showMountActions(
             final MainActivity a, final AlistEngine.MountConfig mount, final Runnable onUpdated) {
+        if (!a.isTvDevice()) {
+            MobileBottomSheet.showPicker(
+                    a,
+                    "AList · " + mount.name,
+                    mount.baseUrl + mount.rootPath,
+                    new String[] {"立即打开浏览", "编辑挂载配置", "移除此挂载"},
+                    -1,
+                    which -> {
+                        if (which == 0) {
+                            openMountInApp(a, mount);
+                        } else if (which == 1) {
+                            openEditor(a, mount, onUpdated);
+                        } else if (which == 2) {
+                            MobileBottomSheet.showConfirm(
+                                    a,
+                                    "移除此 AList 挂载？",
+                                    "将从片源列表移除「" + mount.name + "」，不会删除网盘文件。",
+                                    "移除挂载",
+                                    true,
+                                    () -> {
+                                        remove(a, mount.id);
+                                        removeMountFromActiveConfig(a, mount);
+                                        a.toast("已移除 AList 挂载「" + mount.name + "」");
+                                        if (onUpdated != null) onUpdated.run();
+                                        else a.refresh();
+                                    });
+                        }
+                    });
+            return;
+        }
         new AppDialog.Builder(a)
                 .setTitle("AList · " + mount.name)
                 .setItems(
@@ -183,6 +229,8 @@ final class AlistAccounts {
             final AlistEngine.MountConfig existing,
             final Runnable onUpdated) {
         if (a == null) return;
+        final boolean tv = a.isTvDevice();
+        final MobileTheme.Palette p = MobileTheme.of(a);
         LinearLayout form = a.vertical();
         form.setClipChildren(false);
         form.setClipToPadding(false);
@@ -191,7 +239,7 @@ final class AlistAccounts {
                 a.text(
                         "支持 AList v3（公网/局域网、游客模式、账号密码或 Token 登录），挂载后自动加入片源并支持目录浏览、搜索和外挂字幕。",
                         13,
-                        MainActivity.MUTED);
+                        tv ? MainActivity.MUTED : p.textSecondary);
         intro.setLineSpacing(a.dp(3), 1f);
         form.addView(intro);
         a.gap(form, 10);
@@ -254,12 +302,166 @@ final class AlistAccounts {
         final EditText tokenInput = pair3[0];
         final EditText dirPassInput = pair3[1];
 
-        final MobileTheme.Palette p = MobileTheme.of(a);
         final TextView status = a.text("", 13, p.accent);
         status.setVisibility(View.GONE);
         LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(-1, -2);
         stLp.topMargin = a.dp(6);
         form.addView(status, stLp);
+
+        final AppDialog[] tvDlgHolder = new AppDialog[1];
+        final MobileBottomSheet.SheetHandle[] sheetHolder = new MobileBottomSheet.SheetHandle[1];
+        final View[] saveActionView = new View[1];
+        final android.widget.TextView[] saveLabelView = new android.widget.TextView[1];
+
+        Runnable onSubmit =
+                () -> {
+                    String rawUrl = urlInput.getText().toString().trim();
+                    if (rawUrl.isEmpty()) {
+                        status.setText("请先填写 AList 服务地址");
+                        status.setTextColor(p.danger);
+                        status.setVisibility(View.VISIBLE);
+                        return;
+                    }
+                    String normUrl = AlistEngine.normalizeBaseUrl(rawUrl);
+                    if (!Cms.isHttp(normUrl)) {
+                        status.setText("服务地址格式不正确，请输入 http:// 或 https:// 地址");
+                        status.setTextColor(p.danger);
+                        status.setVisibility(View.VISIBLE);
+                        return;
+                    }
+                    final AlistEngine.MountConfig candidate =
+                            new AlistEngine.MountConfig(
+                                    existing != null ? existing.id : "",
+                                    nameInput.getText().toString().trim(),
+                                    normUrl,
+                                    pathInput.getText().toString().trim(),
+                                    userInput.getText().toString().trim(),
+                                    passInput.getText().toString(),
+                                    tokenInput.getText().toString().trim(),
+                                    dirPassInput.getText().toString());
+                    if (saveActionView[0] != null) saveActionView[0].setEnabled(false);
+                    if (saveLabelView[0] != null) saveLabelView[0].setText("正在连接并校验…");
+                    status.setText("正在连接 AList 并校验目录…");
+                    status.setTextColor(p.accent);
+                    status.setVisibility(View.VISIBLE);
+                    new Thread(
+                                    () -> {
+                                        try {
+                                            int itemCount =
+                                                    new AlistEngine.Client(candidate)
+                                                            .testConnection();
+                                            a.ui.post(
+                                                    () -> {
+                                                        if (a.isFinishing()) return;
+                                                        try {
+                                                            commitMountWithMerge(
+                                                                    cfg -> save(a, cfg),
+                                                                    id -> remove(a, id),
+                                                                    cfg -> {
+                                                                        JSONObject siteJson =
+                                                                                toSiteJson(cfg);
+                                                                        SourceController
+                                                                                .mergeOrSaveConfig(
+                                                                                        a,
+                                                                                        Cms
+                                                                                                .parseConfig(
+                                                                                                        new JSONObject()
+                                                                                                                .put(
+                                                                                                                        "sites",
+                                                                                                                        new JSONArray()
+                                                                                                                                .put(
+                                                                                                                                        siteJson))
+                                                                                                                .toString(),
+                                                                                                        ""),
+                                                                                        "",
+                                                                                        true);
+                                                                    },
+                                                                    candidate,
+                                                                    existing);
+                                                        } catch (Exception mergeErr) {
+                                                            if (saveActionView[0] != null)
+                                                                saveActionView[0].setEnabled(true);
+                                                            if (saveLabelView[0] != null)
+                                                                saveLabelView[0].setText("测试并挂载");
+                                                            status.setText(a.message(mergeErr));
+                                                            status.setTextColor(p.danger);
+                                                            status.setVisibility(View.VISIBLE);
+                                                            return;
+                                                        }
+                                                        if (tvDlgHolder[0] != null
+                                                                && tvDlgHolder[0].isShowing()) {
+                                                            tvDlgHolder[0].dismiss();
+                                                        }
+                                                        if (sheetHolder[0] != null) {
+                                                            sheetHolder[0].dismiss();
+                                                        }
+                                                        a.toast(
+                                                                "AList「"
+                                                                        + candidate.name
+                                                                        + "」挂载成功（"
+                                                                        + itemCount
+                                                                        + " 项内容）");
+                                                        if (onUpdated != null) {
+                                                            onUpdated.run();
+                                                        } else {
+                                                            openMountInApp(a, candidate);
+                                                        }
+                                                    });
+                                        } catch (Exception err) {
+                                            a.ui.post(
+                                                    () -> {
+                                                        if (a.isFinishing()) return;
+                                                        if (saveActionView[0] != null)
+                                                            saveActionView[0].setEnabled(true);
+                                                        if (saveLabelView[0] != null)
+                                                            saveLabelView[0].setText("测试并挂载");
+                                                        status.setText(a.message(err));
+                                                        status.setTextColor(p.danger);
+                                                        status.setVisibility(View.VISIBLE);
+                                                    });
+                                        }
+                                    },
+                                    "alist-connect")
+                            .start();
+                };
+
+        if (!tv) {
+            a.gap(form, 12);
+            TextView submitBtn = a.text("测试并挂载", 15f, p.accentOnFill);
+            submitBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+            submitBtn.setGravity(android.view.Gravity.CENTER);
+            submitBtn.setMinimumHeight(a.dp(46));
+            submitBtn.setBackground(a.bg(p.accent, 14));
+            MobileMotion.bindPress(submitBtn, 0.96f);
+            submitBtn.setOnClickListener(v -> onSubmit.run());
+            saveActionView[0] = submitBtn;
+            saveLabelView[0] = submitBtn;
+            form.addView(submitBtn, new LinearLayout.LayoutParams(-1, a.dp(46)));
+
+            a.gap(form, 8);
+            TextView cancelBtn = a.text("取消", 14.5f, p.textPrimary);
+            cancelBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+            cancelBtn.setGravity(android.view.Gravity.CENTER);
+            cancelBtn.setMinimumHeight(a.dp(44));
+            cancelBtn.setBackground(MobileTheme.subtleBg(a, 14));
+            MobileMotion.bindPress(cancelBtn, 0.96f);
+            cancelBtn.setOnClickListener(
+                    v -> {
+                        if (sheetHolder[0] != null) sheetHolder[0].dismiss();
+                    });
+            form.addView(cancelBtn, new LinearLayout.LayoutParams(-1, a.dp(44)));
+
+            sheetHolder[0] =
+                    MobileBottomSheet.showHandle(
+                            a,
+                            existing == null ? "挂载 AList 网盘 / 媒体库" : "编辑 AList 挂载",
+                            "支持 AList v3 游客、账号密码或 Token",
+                            null,
+                            null,
+                            form,
+                            true);
+            return;
+        }
 
         AppDialog dialog =
                 new AppDialog.Builder(a)
@@ -268,110 +470,14 @@ final class AlistAccounts {
                         .setNegativeButton("取消", null)
                         .setPositiveButton("测试并挂载", null)
                         .create();
+        tvDlgHolder[0] = dialog;
         dialog.show();
 
         android.widget.Button saveBtn = dialog.getButton(-1);
         if (saveBtn != null) {
-            saveBtn.setOnClickListener(
-                    v -> {
-                        String rawUrl = urlInput.getText().toString().trim();
-                        if (rawUrl.isEmpty()) {
-                            status.setText("请先填写 AList 服务地址");
-                            status.setTextColor(p.danger);
-                            status.setVisibility(View.VISIBLE);
-                            return;
-                        }
-                        String normUrl = AlistEngine.normalizeBaseUrl(rawUrl);
-                        if (!Cms.isHttp(normUrl)) {
-                            status.setText("服务地址格式不正确，请输入 http:// 或 https:// 地址");
-                            status.setTextColor(p.danger);
-                            status.setVisibility(View.VISIBLE);
-                            return;
-                        }
-                        final AlistEngine.MountConfig candidate =
-                                new AlistEngine.MountConfig(
-                                        existing != null ? existing.id : "",
-                                        nameInput.getText().toString().trim(),
-                                        normUrl,
-                                        pathInput.getText().toString().trim(),
-                                        userInput.getText().toString().trim(),
-                                        passInput.getText().toString(),
-                                        tokenInput.getText().toString().trim(),
-                                        dirPassInput.getText().toString());
-                        saveBtn.setEnabled(false);
-                        status.setText("正在连接 AList 并校验目录…");
-                        status.setTextColor(p.accent);
-                        status.setVisibility(View.VISIBLE);
-                        new Thread(
-                                        () -> {
-                                            try {
-                                                int itemCount =
-                                                        new AlistEngine.Client(candidate)
-                                                                .testConnection();
-                                                a.ui.post(
-                                                        () -> {
-                                                            if (a.isFinishing()) return;
-                                                            try {
-                                                                commitMountWithMerge(
-                                                                        cfg -> save(a, cfg),
-                                                                        id -> remove(a, id),
-                                                                        cfg -> {
-                                                                            JSONObject siteJson =
-                                                                                    toSiteJson(cfg);
-                                                                            SourceController
-                                                                                    .mergeOrSaveConfig(
-                                                                                            a,
-                                                                                            Cms
-                                                                                                    .parseConfig(
-                                                                                                            new JSONObject()
-                                                                                                                    .put(
-                                                                                                                            "sites",
-                                                                                                                            new JSONArray()
-                                                                                                                                    .put(
-                                                                                                                                            siteJson))
-                                                                                                                    .toString(),
-                                                                                                            ""),
-                                                                                            "",
-                                                                                            true);
-                                                                        },
-                                                                        candidate,
-                                                                        existing);
-                                                            } catch (Exception mergeErr) {
-                                                                saveBtn.setEnabled(true);
-                                                                status.setText(a.message(mergeErr));
-                                                                status.setTextColor(p.danger);
-                                                                status.setVisibility(View.VISIBLE);
-                                                                return;
-                                                            }
-                                                            if (dialog.isShowing()) {
-                                                                dialog.dismiss();
-                                                            }
-                                                            a.toast(
-                                                                    "AList「"
-                                                                            + candidate.name
-                                                                            + "」挂载成功（"
-                                                                            + itemCount
-                                                                            + " 项内容）");
-                                                            if (onUpdated != null) {
-                                                                onUpdated.run();
-                                                            } else {
-                                                                openMountInApp(a, candidate);
-                                                            }
-                                                        });
-                                            } catch (Exception err) {
-                                                a.ui.post(
-                                                        () -> {
-                                                            if (a.isFinishing()) return;
-                                                            saveBtn.setEnabled(true);
-                                                            status.setText(a.message(err));
-                                                            status.setTextColor(p.danger);
-                                                            status.setVisibility(View.VISIBLE);
-                                                        });
-                                            }
-                                        },
-                                        "alist-connect")
-                                .start();
-                    });
+            saveActionView[0] = saveBtn;
+            saveLabelView[0] = saveBtn;
+            saveBtn.setOnClickListener(v -> onSubmit.run());
         }
     }
 
@@ -481,7 +587,10 @@ final class AlistAccounts {
         } else {
             et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         }
-        View wrapped = TvQrInputHelper.wrap(a, et, qrLabel, false, password, false, null);
+        View wrapped =
+                a.isTvDevice()
+                        ? TvQrInputHelper.wrap(a, et, qrLabel, false, password, false, null)
+                        : et;
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(-1, -2);
         flp.bottomMargin = a.dp(2);
         parent.addView(wrapped, flp);

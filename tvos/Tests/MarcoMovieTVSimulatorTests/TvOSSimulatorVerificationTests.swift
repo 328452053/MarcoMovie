@@ -13,277 +13,6 @@ import UIKit
 
 // MARK: - Loopback HTTP & WebDAV Test Doubles (tvOS Simulator)
 
-private final class SimLoopbackMediaServer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var listener: NWListener?
-    private let queue = DispatchQueue(label: "marco.sim.media.server")
-    private(set) var port: UInt16 = 0
-    private var posterHits: [String: Int] = [:]
-    private var posterBytesByPath: [String: Data] = [:]
-
-    var baseUrl: String { "http://127.0.0.1:\(port)" }
-
-    func setPosterPng(_ data: Data, forPath path: String) {
-        lock.lock()
-        posterBytesByPath[path] = data
-        lock.unlock()
-    }
-
-    func resetPosterCounts() {
-        lock.lock()
-        posterHits.removeAll()
-        lock.unlock()
-    }
-
-    func posterHitCount(forPath path: String) -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return posterHits[path] ?? 0
-    }
-
-    func start() async throws {
-        let params = NWParameters.tcp
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: 0)
-        let listener = try NWListener(using: params)
-        self.listener = listener
-        listener.newConnectionHandler = { [weak self] conn in
-            self?.handleConnection(conn)
-        }
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            let resumed = NSLock()
-            var done = false
-            listener.stateUpdateHandler = { state in
-                resumed.lock()
-                defer { resumed.unlock() }
-                guard !done else { return }
-                switch state {
-                case .ready:
-                    done = true
-                    self.port = listener.port?.rawValue ?? 0
-                    cont.resume()
-                case .failed(let err):
-                    done = true
-                    cont.resume(throwing: err)
-                default:
-                    break
-                }
-            }
-            listener.start(queue: queue)
-        }
-    }
-
-    func stop() {
-        listener?.cancel()
-        listener = nil
-    }
-
-    private func handleConnection(_ conn: NWConnection) {
-        conn.start(queue: queue)
-        receiveRequest(conn: conn, buffer: Data())
-    }
-
-    private func receiveRequest(conn: NWConnection, buffer: Data) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, _ in
-            guard let self else {
-                conn.cancel()
-                return
-            }
-            var next = buffer
-            if let data { next.append(data) }
-            if let headerRange = next.range(of: Data("\r\n\r\n".utf8)) {
-                let headerText = String(decoding: next[..<headerRange.lowerBound], as: UTF8.self)
-                let requestLine = headerText.components(separatedBy: "\r\n").first ?? ""
-                let parts = requestLine.split(separator: " ")
-                let rawTarget = parts.count >= 2 ? String(parts[1]) : "/"
-                self.respond(conn: conn, rawTarget: rawTarget)
-                return
-            }
-            if isComplete {
-                conn.cancel()
-            } else {
-                self.receiveRequest(conn: conn, buffer: next)
-            }
-        }
-    }
-
-    private func respond(conn: NWConnection, rawTarget: String) {
-        let comps = URLComponents(string: "http://127.0.0.1\(rawTarget)")
-        let path = comps?.path ?? rawTarget
-        let query = Dictionary(
-            uniqueKeysWithValues: (comps?.queryItems ?? []).map { ($0.name, $0.value ?? "") }
-        )
-
-        if path.hasPrefix("/poster/") {
-            lock.lock()
-            posterHits[path, default: 0] += 1
-            let png = posterBytesByPath[path] ?? Data()
-            lock.unlock()
-            sendResponse(conn: conn, status: "200 OK", contentType: "image/png", body: png)
-            return
-        }
-
-        if path == "/sub/public.json" {
-            let cfg: [String: Any] = [
-                "sites": [
-                    [
-                        "key": "pub_cms",
-                        "name": "公开影院源",
-                        "type": 1,
-                        "api": "\(baseUrl)/api/public",
-                    ],
-                ],
-                "lives": [
-                    [
-                        "name": "公开直播",
-                        "type": 0,
-                        "url": "\(baseUrl)/live/public.m3u",
-                    ],
-                ],
-            ]
-            sendJson(conn: conn, object: cfg)
-            return
-        }
-
-        if path == "/sub/private.json" {
-            let cfg: [String: Any] = [
-                "sites": [
-                    [
-                        "key": "priv_cms",
-                        "name": "私密影院源",
-                        "type": 1,
-                        "api": "\(baseUrl)/api/private",
-                    ],
-                ],
-                "lives": [
-                    [
-                        "name": "私密直播",
-                        "type": 0,
-                        "url": "\(baseUrl)/live/private.m3u",
-                    ],
-                ],
-            ]
-            sendJson(conn: conn, object: cfg)
-            return
-        }
-
-        if path == "/live/public.m3u" {
-            let m3u = """
-            #EXTM3U
-            #EXTINF:-1 group-title="公开频道",公开新闻台
-            \(baseUrl)/media/public_live.m3u8
-            """
-            sendResponse(conn: conn, status: "200 OK", contentType: "text/plain; charset=utf-8", body: Data(m3u.utf8))
-            return
-        }
-
-        if path == "/live/private.m3u" {
-            let m3u = """
-            #EXTM3U
-            #EXTINF:-1 group-title="私密频道",秘密频道
-            \(baseUrl)/media/private_live.m3u8
-            """
-            sendResponse(conn: conn, status: "200 OK", contentType: "text/plain; charset=utf-8", body: Data(m3u.utf8))
-            return
-        }
-
-        if path == "/api/public" {
-            let ac = query["ac"] ?? ""
-            if ac == "detail" && !(query["ids"] ?? "").isEmpty {
-                let vod: [String: Any] = [
-                    "vod_id": "101",
-                    "vod_name": "星际漫游记",
-                    "vod_pic": "\(baseUrl)/poster/public_1.png",
-                    "vod_remarks": "更新至第12集",
-                    "vod_year": "2026",
-                    "vod_area": "科幻",
-                    "vod_content": "用于 tvOS 模拟器端到端回归验证的本地合成影片条目。",
-                    "vod_play_from": "极速主线$$$备用线路",
-                    "vod_play_url": "第1集$\(baseUrl)/media/ep1.m3u8#第2集$\(baseUrl)/media/ep2.m3u8$$$第1集$\(baseUrl)/media/ep1_b.m3u8#第2集$\(baseUrl)/media/ep2_b.m3u8",
-                ]
-                sendJson(conn: conn, object: ["code": 1, "list": [vod]])
-            } else {
-                let list: [[String: Any]] = [
-                    [
-                        "vod_id": "101",
-                        "vod_name": "星际漫游记",
-                        "vod_pic": "\(baseUrl)/poster/public_1.png",
-                        "vod_remarks": "更新至第12集",
-                    ],
-                    [
-                        "vod_id": "102",
-                        "vod_name": "深海观测站",
-                        "vod_pic": "\(baseUrl)/poster/public_2.png",
-                        "vod_remarks": "HD 4K",
-                    ],
-                    [
-                        "vod_id": "103",
-                        "vod_name": "极光列车",
-                        "vod_pic": "\(baseUrl)/poster/public_3.png",
-                        "vod_remarks": "全8集",
-                    ],
-                ]
-                sendJson(
-                    conn: conn,
-                    object: [
-                        "code": 1,
-                        "page": 1,
-                        "pagecount": 1,
-                        "class": [
-                            ["type_id": "1", "type_name": "电影"],
-                            ["type_id": "2", "type_name": "剧集"],
-                        ],
-                        "list": list,
-                    ]
-                )
-            }
-            return
-        }
-
-        if path == "/api/private" {
-            let ac = query["ac"] ?? ""
-            let vod: [String: Any] = [
-                "vod_id": "99",
-                "vod_name": "机密测试片",
-                "vod_pic": "\(baseUrl)/poster/secret_99.png",
-                "vod_remarks": "全1集",
-                "vod_play_from": "私密线路",
-                "vod_play_url": "第1集$\(baseUrl)/media/secret.m3u8",
-            ]
-            if ac == "detail" {
-                sendJson(conn: conn, object: ["code": 1, "list": [vod]])
-            } else {
-                sendJson(
-                    conn: conn,
-                    object: [
-                        "code": 1,
-                        "page": 1,
-                        "pagecount": 1,
-                        "class": [["type_id": "9", "type_name": "私密分类"]],
-                        "list": [vod],
-                    ]
-                )
-            }
-            return
-        }
-
-        sendResponse(conn: conn, status: "404 Not Found", contentType: "text/plain", body: Data("not found".utf8))
-    }
-
-    private func sendJson(conn: NWConnection, object: Any) {
-        let body = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
-        sendResponse(conn: conn, status: "200 OK", contentType: "application/json; charset=utf-8", body: body)
-    }
-
-    private func sendResponse(conn: NWConnection, status: String, contentType: String, body: Data) {
-        let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-        var payload = Data(header.utf8)
-        payload.append(body)
-        conn.send(content: payload, completion: .contentProcessed { _ in
-            conn.cancel()
-        })
-    }
-}
-
 private final class SimLoopbackWebDavServer: @unchecked Sendable {
     private let lock = NSLock()
     private var listener: NWListener?
@@ -675,28 +404,6 @@ final class TvOSSimulatorVerificationTests: XCTestCase {
         return dir
     }
 
-    private func makePosterPng(top: UIColor, bottom: UIColor, title: String) -> Data {
-        let size = CGSize(width: 320, height: 480)
-        let renderer = UIGraphicsImageRenderer(size: size)
-        return renderer.pngData { ctx in
-            let colors = [top.cgColor, bottom.cgColor] as CFArray
-            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
-                ctx.cgContext.drawLinearGradient(
-                    grad,
-                    start: CGPoint(x: 0, y: 0),
-                    end: CGPoint(x: size.width, y: size.height),
-                    options: []
-                )
-            }
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.boldSystemFont(ofSize: 34),
-                .foregroundColor: UIColor.white,
-            ]
-            let textRect = CGRect(x: 24, y: size.height - 120, width: size.width - 48, height: 96)
-            (title as NSString).draw(in: textRect, withAttributes: attrs)
-        }
-    }
-
     private func activeSimulatorWindow() throws -> UIWindow {
         guard let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
@@ -798,6 +505,14 @@ final class TvOSSimulatorVerificationTests: XCTestCase {
                 "Missing bundled js-host/\(required) inside MarcoMovieTV.app on tvOS Simulator"
             )
         }
+        let script = """
+        from base.spider import Spider as Base
+        class Spider(Base):
+            def searchContent(self, word, quick): return {"list":[{"vod_id":"42","vod_name":word}]}
+        """
+        let pythonSite = try XCTUnwrap(CmsParser.parseConfig(script).sites.first)
+        let hits = try await CmsClient().searchSite(site: pythonSite, keyword: "Bundle Python")
+        XCTAssertEqual(hits.first?.title, "Bundle Python")
         let catpawManifest = resourceRoot
             .appendingPathComponent("catpaw", isDirectory: true)
             .appendingPathComponent("drpy-assets.json")
@@ -806,6 +521,16 @@ final class TvOSSimulatorVerificationTests: XCTestCase {
         let logoImage = UIImage(named: "BrandLogoMark")
         XCTAssertNotNil(logoImage, "BrandLogoMark must load from compiled Assets.car on tvOS")
         XCTAssertGreaterThan(logoImage?.size.width ?? 0, 0)
+
+        let lightAndDark = try [UIUserInterfaceStyle.light, .dark].map { style -> Data in
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            let image = try XCTUnwrap(UIImage(named: "BrandHorizontal", in: .main, compatibleWith: traits))
+            XCTAssertEqual(image.size.width / image.size.height, 1872.0 / 422.0, accuracy: 0.01)
+            var bitmap: Data?
+            traits.performAsCurrent { bitmap = image.pngData() }
+            return try XCTUnwrap(bitmap)
+        }
+        XCTAssertNotEqual(lightAndDark[0], lightAndDark[1], "The two appearances must resolve different artwork")
 
         // Execute a real DRPY QuickJS script inside tvOS Simulator using bundled assets
         let rule = #"""
@@ -847,18 +572,7 @@ final class TvOSSimulatorVerificationTests: XCTestCase {
 
     func testSim02_TwoDevicesSameUrlWebDavSyncResumeAndDiscoverDetailUI() async throws {
         let mediaServer = SimLoopbackMediaServer()
-        mediaServer.setPosterPng(
-            makePosterPng(top: UIColor(red: 0.11, green: 0.25, blue: 0.56, alpha: 1), bottom: UIColor(red: 0.05, green: 0.09, blue: 0.18, alpha: 1), title: "星际漫游记"),
-            forPath: "/poster/public_1.png"
-        )
-        mediaServer.setPosterPng(
-            makePosterPng(top: UIColor(red: 0.09, green: 0.42, blue: 0.48, alpha: 1), bottom: UIColor(red: 0.04, green: 0.12, blue: 0.17, alpha: 1), title: "深海观测站"),
-            forPath: "/poster/public_2.png"
-        )
-        mediaServer.setPosterPng(
-            makePosterPng(top: UIColor(red: 0.36, green: 0.19, blue: 0.52, alpha: 1), bottom: UIColor(red: 0.08, green: 0.06, blue: 0.16, alpha: 1), title: "极光列车"),
-            forPath: "/poster/public_3.png"
-        )
+        mediaServer.installMovieArtwork()
         let davServer = SimLoopbackWebDavServer()
         try await mediaServer.start()
         try await davServer.start()
@@ -879,13 +593,6 @@ final class TvOSSimulatorVerificationTests: XCTestCase {
         XCTAssertEqual(appA.subscriptions.first?.id, appB.subscriptions.first?.id)
         XCTAssertEqual(appA.discoverVideos.count, 3)
 
-        // Render live Discover screen on tvOS Simulator and capture screenshot
-        _ = try await renderAndCapture(
-            LivingRoomShellView().environmentObject(appA),
-            filename: "02_discover_configured.png",
-            settleSeconds: 1.1
-        )
-
         let activeSiteA = try XCTUnwrap(appA.activeSite)
         let video101 = try XCTUnwrap(appA.discoverVideos.first { $0.id == "101" })
 
@@ -899,6 +606,13 @@ final class TvOSSimulatorVerificationTests: XCTestCase {
             durationMs: 2_700_000
         )
         appA.toggleFavorite(site: activeSiteA, video: video101)
+
+        // Render live Discover screen on tvOS Simulator and capture screenshot
+        _ = try await renderAndCapture(
+            LivingRoomShellView().environmentObject(appA),
+            filename: "02_discover_configured.png",
+            settleSeconds: 1.1
+        )
 
         // Render live DetailView showing resume state ("续播 · 第1集") on tvOS Simulator
         _ = try await renderAndCapture(
@@ -942,6 +656,21 @@ final class TvOSSimulatorVerificationTests: XCTestCase {
         XCTAssertEqual(updatedOnA.episode, "第2集")
         XCTAssertEqual(updatedOnA.position, 915_000)
         XCTAssertTrue(appA.favorites.isEmpty, "Unfavorite on Device B must propagate back to Device A")
+    }
+
+    func testRepeatedConfirmationKeepsOneDetailAndOnePlayerSession() throws {
+        let storage = TvStorageManager(cachesDirectory: try makeTempDir("remote-debounce"), keychain: InMemoryKeychainStore())
+        let model = AppViewModel(storage: storage)
+        let site = CmsSite(key: "local", name: "本地", type: 1, api: "")
+        let episodes = (1...6).map { CmsEpisode(name: "第\($0)集", url: "/episode/\($0)") }
+        let video = CmsVideo(id: "101", title: "星际漫游记", lines: [CmsLine(name: "主线", episodes: episodes)])
+        model.openDetail(site: site, video: video)
+        model.openDetail(site: site, video: video, autoPlay: true)
+        XCTAssertEqual(model.selectedDetailContext?.autoPlay, false)
+        model.startVodPlayback(site: site, video: video, lineIndex: 0, episodeIndex: 4)
+        let first = try XCTUnwrap(model.activePlayback)
+        model.startVodPlayback(site: site, video: video, lineIndex: 0, episodeIndex: 4)
+        XCTAssertEqual(model.activePlayback?.id, first.id)
     }
 
     // MARK: - Sim Test 3: Private Toggle Cold-Start Zero Poster Requests, Live Shift & LAN QR Scrub

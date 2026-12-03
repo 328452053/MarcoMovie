@@ -119,17 +119,103 @@ class StagedSubscriptionRefreshService {
       );
     }
 
-    final targetUrl = resolveRefreshUrl(entry);
-    try {
-      final resolved = await client
-          .resolveConfigInput(
-            urlInput: targetUrl,
+    final warehouseUrl = entry.warehouseUrl.trim();
+    var targetUrl = resolveRefreshUrl(entry);
+    var latestWarehouseDepots = <CmsDepot>[];
+    var inheritedDefaults = CmsParser.extractWarehouseDefaults(
+      entry.rawContent,
+      origin: entry.url,
+    );
+    final hasDistinctWarehouse = warehouseUrl.isNotEmpty &&
+        warehouseUrl != targetUrl &&
+        (warehouseUrl.startsWith('http://') ||
+            warehouseUrl.startsWith('https://'));
+
+    if (hasDistinctWarehouse) {
+      try {
+        final indexBudget = perSubscriptionTimeout < const Duration(seconds: 8)
+            ? perSubscriptionTimeout
+            : const Duration(seconds: 8);
+        final rawWarehouse =
+            await client.fetchRawConfig(warehouseUrl).timeout(indexBudget);
+        if (!_looksLikeHtmlErrorPage(rawWarehouse.trim())) {
+          final outerDefaults = CmsParser.extractWarehouseDefaults(
+            rawWarehouse,
+            origin: warehouseUrl,
+          );
+          inheritedDefaults = CmsParser.mergeWarehouseDefaults(
+            outerDefaults,
+            inheritedDefaults,
+          );
+          final parsedWarehouse = CmsParser.parseConfig(
+            rawWarehouse,
+            origin: warehouseUrl,
             defaultGroup: entry.group,
             isPrivate: entry.isEffectivelyPrivate,
             subscriptionId: entry.id,
-            defaultName: entry.name,
-          )
-          .timeout(perSubscriptionTimeout);
+          );
+          if (parsedWarehouse.depots.isNotEmpty) {
+            latestWarehouseDepots = [
+              for (final d in parsedWarehouse.depots)
+                CmsDepot(
+                  name: d.name,
+                  url: d.url,
+                  subscriptionId: entry.id,
+                ),
+            ];
+            if (entry.activeDepotName.trim().isNotEmpty) {
+              for (final d in latestWarehouseDepots) {
+                if (d.name == entry.activeDepotName.trim() &&
+                    d.url.isNotEmpty) {
+                  targetUrl = d.url;
+                  break;
+                }
+              }
+            }
+          }
+        }
+      } on Object {
+        // Keep existing directory if outer warehouse index is transiently unreachable.
+      }
+    }
+
+    try {
+      ({
+        String rawConfig,
+        String origin,
+        String activeDepotName,
+        List<CmsDepot> depots,
+        CmsConfig config,
+      }) resolved;
+      var failedOverFromChild = false;
+      final effectiveInherited = CmsParser.hasWarehouseDefaults(inheritedDefaults)
+          ? inheritedDefaults
+          : null;
+      try {
+        resolved = await client
+            .resolveConfigInput(
+              urlInput: targetUrl,
+              defaultGroup: entry.group,
+              isPrivate: entry.isEffectivelyPrivate,
+              subscriptionId: entry.id,
+              defaultName: entry.name,
+              inheritedDefaults: effectiveInherited,
+            )
+            .timeout(perSubscriptionTimeout);
+      } on Object {
+        if (!hasDistinctWarehouse) rethrow;
+        resolved = await client
+            .resolveConfigInput(
+              urlInput: warehouseUrl,
+              defaultGroup: entry.group,
+              isPrivate: entry.isEffectivelyPrivate,
+              subscriptionId: entry.id,
+              defaultName: entry.name,
+              inheritedDefaults: effectiveInherited,
+            )
+            .timeout(perSubscriptionTimeout);
+        failedOverFromChild = true;
+      }
 
       final raw = resolved.rawConfig.trim();
       if (raw.isEmpty) {
@@ -165,11 +251,39 @@ class StagedSubscriptionRefreshService {
       final usableSites = parsed.supportedSites.length;
       final totalSites = parsed.sites.length;
       final totalLives = parsed.lives.length;
-      final mergedDepots = <String, CmsDepot>{
-        for (final d in entry.depots) d.url: d,
-        for (final d in resolved.depots) d.url: d,
-        for (final d in parsed.depots) d.url: d,
-      }.values.toList(growable: false);
+      final baseDepots = latestWarehouseDepots.isNotEmpty
+          ? latestWarehouseDepots
+          : entry.depots;
+      final mergedDepotMap = <String, CmsDepot>{};
+      for (final d in [
+        ...baseDepots,
+        ...resolved.depots,
+        ...parsed.depots,
+      ]) {
+        if (d.url.trim().isEmpty) continue;
+        mergedDepotMap[d.url] = CmsDepot(
+          name: d.name,
+          url: d.url,
+          subscriptionId: entry.id,
+        );
+      }
+      // Preserve any custom/nested branches from previous directory not in index
+      if (latestWarehouseDepots.isNotEmpty) {
+        for (final d in entry.depots) {
+          if (d.url.trim().isEmpty) continue;
+          if (d.name.contains(' / ')) {
+            mergedDepotMap.putIfAbsent(
+              d.url,
+              () => CmsDepot(
+                name: d.name,
+                url: d.url,
+                subscriptionId: entry.id,
+              ),
+            );
+          }
+        }
+      }
+      final mergedDepots = mergedDepotMap.values.toList(growable: false);
 
       if (totalSites == 0 && totalLives == 0 && mergedDepots.isEmpty) {
         return SubscriptionRefreshItemResult(
@@ -205,14 +319,29 @@ class StagedSubscriptionRefreshService {
               origin: resolved.origin.isNotEmpty ? resolved.origin : targetUrl,
             );
 
+      var nextActiveDepotName = resolved.activeDepotName.isNotEmpty
+          ? resolved.activeDepotName
+          : entry.activeDepotName;
+      if (mergedDepots.isNotEmpty && resolved.origin.isNotEmpty) {
+        for (final d in mergedDepots) {
+          if (d.url == resolved.origin && d.name.isNotEmpty) {
+            nextActiveDepotName = d.name;
+            break;
+          }
+        }
+      }
+      final shouldSyncAutoTitle = failedOverFromChild &&
+          entry.activeDepotName.isNotEmpty &&
+          entry.name == entry.activeDepotName &&
+          nextActiveDepotName.isNotEmpty;
+
       final staged = entry.copyWith(
+        name: shouldSyncAutoTitle ? nextActiveDepotName : entry.name,
         url: resolved.origin.isNotEmpty ? resolved.origin : entry.url,
         warehouseUrl: entry.warehouseUrl.isNotEmpty
             ? entry.warehouseUrl
             : (mergedDepots.isNotEmpty ? targetUrl : ''),
-        activeDepotName: resolved.activeDepotName.isNotEmpty
-            ? resolved.activeDepotName
-            : entry.activeDepotName,
+        activeDepotName: nextActiveDepotName,
         depots: mergedDepots,
         format: detectedFormat,
         rawContent: raw,
@@ -223,7 +352,7 @@ class StagedSubscriptionRefreshService {
 
       return SubscriptionRefreshItemResult(
         subscriptionId: entry.id,
-        name: entry.name,
+        name: staged.name,
         succeeded: true,
         previousKept: false,
         siteCount: usableSites,

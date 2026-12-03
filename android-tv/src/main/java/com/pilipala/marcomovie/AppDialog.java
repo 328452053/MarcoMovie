@@ -10,11 +10,18 @@ import android.widget.*;
 import java.util.*;
 
 /** Shared app-owned dialog chrome for lists, confirmations, text and forms. */
-final class AppDialog extends Dialog {
+final class AppDialog extends TvRemoteDialog {
+    // Application-scoped View tag IDs (package byte 0x7f >= 0x02). Android's View.setTag(int,
+    // Object) rejects framework android.R.id.* (0x01xxxxxx) with IllegalArgumentException on real
+    // Android devices.
+    static final int TAG_BUTTON_OPT_OUT = 0x7f0e9001;
+    static final int TAG_COMPOUND_STYLED = 0x7f0e9002;
+    static final int TAG_EDIT_STYLED = 0x7f0e9003;
     final MainActivity a;
     final Map<Integer, Button> actions = new HashMap<>();
     final View anchor;
     final Builder spec;
+    TvDialogFocusCoordinator.Token focusToken;
 
     AppDialog(Builder b) {
         super(b.a);
@@ -81,6 +88,77 @@ final class AppDialog extends Dialog {
                             false,
                             1.015f);
                 });
+    }
+
+    private void styleCompoundButton(CompoundButton cb) {
+        if (!a.isTvDevice()) return;
+        UiCompat.setDefaultFocusHighlightEnabled(cb, false);
+        cb.setFocusable(true);
+        cb.setFocusableInTouchMode(false);
+        if (Boolean.TRUE.equals(cb.getTag(TAG_COMPOUND_STYLED))) {
+            return;
+        }
+        cb.setTag(TAG_COMPOUND_STYLED, Boolean.TRUE);
+        final View.OnFocusChangeListener prev = cb.getOnFocusChangeListener();
+        applyCompoundFocusBg(cb, cb.isFocused());
+        cb.setOnFocusChangeListener(
+                (v, focused) -> {
+                    applyCompoundFocusBg(cb, focused);
+                    if (prev != null) prev.onFocusChange(v, focused);
+                });
+    }
+
+    private void applyCompoundFocusBg(CompoundButton cb, boolean focused) {
+        cb.setBackground(
+                TvV17Surface.rounded(
+                        focused ? 0x2cffffff : 0x12ffffff,
+                        a.dp(10),
+                        focused ? 0xffffffff : 0x24ffffff,
+                        Math.max(1, a.dp(focused ? 1.5f : 1f))));
+    }
+
+    private void styleEditTextForTv(EditText edit) {
+        if (!a.isTvDevice()) return;
+        if (Boolean.TRUE.equals(edit.getTag(TAG_EDIT_STYLED))) return;
+        boolean alreadyWrapped =
+                edit.getParent() instanceof View
+                        && TvQrInputHelper.TAG_WRAPPED_INPUT.equals(
+                                ((View) edit.getParent()).getTag());
+        edit.setTag(TAG_EDIT_STYLED, Boolean.TRUE);
+        if (!alreadyWrapped) {
+            TvQrInputHelper.adaptEditTextForTv(a, edit);
+        }
+    }
+
+    void styleContentSubtree(View view) {
+        if (view == null) return;
+        if (view instanceof CompoundButton) {
+            styleCompoundButton((CompoundButton) view);
+            return;
+        }
+        if (view instanceof EditText) {
+            styleEditTextForTv((EditText) view);
+            return;
+        }
+        if (view instanceof Button) {
+            if (!Boolean.TRUE.equals(view.getTag(TAG_BUTTON_OPT_OUT))) {
+                style((Button) view);
+            }
+            return;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) view;
+            if (a.isTvDevice()
+                    && !(vg instanceof ScrollView)
+                    && !(vg instanceof HorizontalScrollView)
+                    && !(vg instanceof AdapterView)) {
+                vg.setClipChildren(false);
+                vg.setClipToPadding(false);
+            }
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                styleContentSubtree(vg.getChildAt(i));
+            }
+        }
     }
 
     static int resolveInitialFocusActionCode(
@@ -173,8 +251,18 @@ final class AppDialog extends Dialog {
         int padBottom = a.dp(16);
         panel.setPadding(padH, padTop, padH, padBottom);
         if (a.isTvDevice()) {
-            panel.setBackground(
-                    TvV17Surface.rounded(0xf0161e2a, a.dp(24), 0x38ffffff, Math.max(1, a.dp(1))));
+            int glassTier = TvGlassTier.currentTier(a);
+            panel.setBackground(TvGlassTier.createLiquidPanel(a, a.dp(24), glassTier));
+            if (glassTier == TvGlassTier.TIER_CINEMA
+                    && !a.isLowRamTv()
+                    && (a.current == null || !a.current.player)
+                    && a.root != null) {
+                com.pilipala.glass.GlassworkSurface.attach(
+                        panel,
+                        a.root,
+                        a.dp(24),
+                        () -> TvGlassTier.currentTier(a) == TvGlassTier.TIER_MINIMAL);
+            }
         } else {
             a.glass(panel, 28);
         }
@@ -243,11 +331,15 @@ final class AppDialog extends Dialog {
                         : a.windowHeight();
         int marginH = a.isTvDevice() ? a.dp(Math.min(72, Math.max(24, visibleW / 14))) : a.dp(32);
         int defaultOuterMarginY = a.dp(a.isTvDevice() ? 48 : 80);
+        int maxWidthPx =
+                spec.maxWidthDp > 0
+                        ? a.dp(spec.maxWidthDp)
+                        : a.dp(spec.wide ? 840 : (spec.view == null ? 520 : 660));
         DialogWindowBounds bounds =
                 computeDialogWindowBounds(
                         visibleW,
                         visibleH,
-                        a.dp(spec.wide ? 840 : (spec.view == null ? 520 : 660)),
+                        maxWidthPx,
                         marginH,
                         defaultOuterMarginY,
                         padH);
@@ -358,11 +450,15 @@ final class AppDialog extends Dialog {
         final int maxHeight =
                 computeMaxContentHeight(
                         visibleH, chromeHeight, outerMarginY, Math.min(a.dp(96), dialogMaxH / 2));
-        boolean needOuterScroll = maxHeight < Math.min(a.dp(80), Math.max(1, dialogMaxH / 2));
+        boolean needOuterScroll =
+                !spec.disableContentScroll
+                        && maxHeight < Math.min(a.dp(80), Math.max(1, dialogMaxH / 2));
         final int bodyCapH =
                 needOuterScroll
                         ? Math.max(1, Math.min(dialogMaxH, Math.max(a.dp(48), dialogMaxH / 2)))
                         : maxHeight;
+
+        styleContentSubtree(content);
 
         content.measure(
                 View.MeasureSpec.makeMeasureSpec(innerWidth, View.MeasureSpec.EXACTLY),
@@ -372,44 +468,51 @@ final class AppDialog extends Dialog {
             messageView.setFocusable(true);
             messageView.setFocusableInTouchMode(a.isTvDevice());
         }
-        ScrollView scroller = new TvScrollView(a);
-        if (contentScrollable && spec.labels == null && spec.view == null) {
-            ((TvScrollView) scroller).readingMode = true;
+        if (spec.disableContentScroll) {
+            panel.setClipChildren(false);
+            panel.setClipToPadding(false);
+            panel.addView(
+                    content,
+                    new LinearLayout.LayoutParams(
+                            -1, Math.min(bodyCapH, Math.max(a.dp(24), content.getMeasuredHeight()))));
+        } else {
+            ScrollView scroller = new TvScrollView(a);
+            if (contentScrollable && spec.labels == null && spec.view == null) {
+                ((TvScrollView) scroller).readingMode = true;
+            }
+            scroller.setVerticalScrollBarEnabled(false);
+            scroller.addView(content, new ScrollView.LayoutParams(-1, -2));
+            final FrameLayout clip =
+                    new FrameLayout(a) {
+                        protected void dispatchDraw(Canvas c) {
+                            int save = c.save();
+                            c.clipRect(0, 0, getWidth(), getHeight());
+                            super.dispatchDraw(c);
+                            c.restoreToCount(save);
+                        }
+                    };
+            clip.setTag("scroll-viewport-clip");
+            clip.setClipChildren(true);
+            clip.setClipToPadding(true);
+            clip.addView(scroller, new FrameLayout.LayoutParams(-1, -1));
+            panel.addView(
+                    clip,
+                    new LinearLayout.LayoutParams(
+                            -1, Math.min(bodyCapH, Math.max(a.dp(24), content.getMeasuredHeight()))));
+            content.addOnLayoutChangeListener(
+                    (v, l, t, r, b, ol, ot, orr, ob) -> {
+                        int desired = Math.min(bodyCapH, Math.max(a.dp(24), b - t));
+                        ViewGroup.LayoutParams clp = clip.getLayoutParams();
+                        if (clp != null && clp.height != desired) {
+                            clp.height = desired;
+                            clip.setLayoutParams(clp);
+                        }
+                    });
         }
-        scroller.setVerticalScrollBarEnabled(false);
-        scroller.addView(content, new ScrollView.LayoutParams(-1, -2));
-        final FrameLayout clip =
-                new FrameLayout(a) {
-                    protected void dispatchDraw(Canvas c) {
-                        int save = c.save();
-                        c.clipRect(0, 0, getWidth(), getHeight());
-                        super.dispatchDraw(c);
-                        c.restoreToCount(save);
-                    }
-                };
-        clip.setTag("scroll-viewport-clip");
-        clip.setClipChildren(true);
-        clip.setClipToPadding(true);
-        clip.addView(scroller, new FrameLayout.LayoutParams(-1, -1));
-        panel.addView(
-                clip,
-                new LinearLayout.LayoutParams(
-                        -1, Math.min(bodyCapH, Math.max(a.dp(24), content.getMeasuredHeight()))));
-        content.addOnLayoutChangeListener(
-                (v, l, t, r, b, ol, ot, orr, ob) -> {
-                    int desired = Math.min(bodyCapH, Math.max(a.dp(24), b - t));
-                    ViewGroup.LayoutParams clp = clip.getLayoutParams();
-                    if (clp != null && clp.height != desired) {
-                        clp.height = desired;
-                        clip.setLayoutParams(clp);
-                    }
-                });
         if (footer.getChildCount() > 0) {
             a.gap(panel, 12);
             panel.addView(footer, new LinearLayout.LayoutParams(-1, -2));
         }
-        for (int i = 0; i < content.getChildCount(); i++)
-            if (content.getChildAt(i) instanceof Button) style((Button) content.getChildAt(i));
         for (Button button : actions.values()) style(button);
         if (needOuterScroll) {
             ScrollView outer = new TvScrollView(a);
@@ -420,6 +523,10 @@ final class AppDialog extends Dialog {
             setContentView(panel);
         }
         setOnCancelListener(spec.cancel);
+        if (a.isTvDevice() && !NetdiskQrBubble.isBubblePopupShowing()) {
+            AccountPanel.setTvOverlaySuspended(a, true);
+        }
+        focusToken = TvDialogFocusCoordinator.captureAndRegister(a, this, null, null);
         super.show();
         a.appDialog = this;
         Window w = getWindow();
@@ -427,6 +534,7 @@ final class AppDialog extends Dialog {
         w.getDecorView().setMinimumWidth(0);
         w.setLayout(width, needOuterScroll ? dialogMaxH : -2);
         w.setGravity(Gravity.CENTER);
+        TvGlassTier.frostWindow(a, w);
         w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         WindowManager.LayoutParams attrs = w.getAttributes();
         attrs.dimAmount = a.isTvDevice() ? .5f : .62f;
@@ -479,6 +587,7 @@ final class AppDialog extends Dialog {
                     applyLiquidButtonState((Button) first, true);
                 }
                 final View initialTarget = first;
+                TvDialogFocusCoordinator.ensureDialogInitialFocus(this, initialTarget);
                 initialTarget.post(
                         () -> {
                             if (isShowing() && getCurrentFocus() == null) {
@@ -488,24 +597,30 @@ final class AppDialog extends Dialog {
                                 }
                             }
                         });
+            } else {
+                TvDialogFocusCoordinator.ensureDialogInitialFocus(this, null);
             }
         } else {
             w.setSoftInputMode(
                     WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                             | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
         }
-        if (!a.reduced && !a.isTvDevice()) {
+        if (!a.reduced) {
             panel.setAlpha(0.02f);
-            panel.setScaleX(.96f);
-            panel.setScaleY(.96f);
+            panel.setScaleX(a.isTvDevice() ? .975f : .96f);
+            panel.setScaleY(a.isTvDevice() ? .975f : .96f);
             panel.animate()
                     .alpha(1f)
                     .scaleX(1f)
                     .scaleY(1f)
-                    .setDuration(160)
+                    .setDuration(a.isTvDevice() ? 145L : 160L)
+                    .setInterpolator(
+                            a.isTvDevice()
+                                    ? FocusMotion.tvSpringCurve()
+                                    : new android.view.animation.DecelerateInterpolator())
                     .withEndAction(() -> com.pilipala.glass.GlassworkSurface.forceRecapture(panel))
                     .start();
-        } else if (!a.isTvDevice()) {
+        } else {
             panel.post(() -> com.pilipala.glass.GlassworkSurface.forceRecapture(panel));
         }
     }
@@ -514,13 +629,18 @@ final class AppDialog extends Dialog {
     public void dismiss() {
         super.dismiss();
         if (a.appDialog == this) a.appDialog = null;
-        if (anchor != null && anchor.isAttachedToWindow()) anchor.requestFocus();
+        if (a.isTvDevice()) {
+            AccountPanel.setTvOverlaySuspended(a, false);
+        }
+        TvDialogFocusCoordinator.onDismiss(a, this, focusToken, false);
     }
 
     static final class Builder {
         final MainActivity a;
         boolean wrapChoices;
         boolean wide;
+        int maxWidthDp;
+        boolean disableContentScroll;
         String title, message;
         String[] labels;
         int selected = -1;
@@ -557,6 +677,16 @@ final class AppDialog extends Dialog {
 
         Builder setWide(boolean value) {
             wide = value;
+            return this;
+        }
+
+        Builder setMaxWidthDp(int dp) {
+            maxWidthDp = Math.max(0, dp);
+            return this;
+        }
+
+        Builder setDisableContentScroll(boolean value) {
+            disableContentScroll = value;
             return this;
         }
 

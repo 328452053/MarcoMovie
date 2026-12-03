@@ -147,6 +147,7 @@ public final class PhoneticPrivacyChecks {
         late = new PhoneticHost();
         late.initializePhonetic();
         revoke(late);
+        late.phoneticWork.drain();
         late.worker.drain();
         late.ui.drain();
         check(
@@ -155,6 +156,7 @@ public final class PhoneticPrivacyChecks {
         late = new PhoneticHost();
         late.initializePhonetic();
         late.privateMode = true;
+        late.phoneticWork.drain();
         late.worker.drain();
         late.ui.drain();
         check(
@@ -163,6 +165,7 @@ public final class PhoneticPrivacyChecks {
         late = new PhoneticHost();
         late.initializePhonetic();
         late.prefs = new PhoneticHost.MemoryPrefs();
+        late.phoneticWork.drain();
         late.worker.drain();
         late.ui.drain();
         check(late.phonetic == null, "initialization cannot cross replaced preference storage");
@@ -171,6 +174,7 @@ public final class PhoneticPrivacyChecks {
         late.config = new Object();
         late.engineEpoch++;
         TvSearchContext.revokeAll();
+        late.phoneticWork.drain();
         late.worker.drain();
         late.ui.drain();
         check(

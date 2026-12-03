@@ -192,12 +192,12 @@ public final class PlaybackSessionCoordinator: ObservableObject {
     }
 
     public func startInitialLoad() {
-        guard !isTornDown else { return }
+        guard !isTornDown, nextToken == 0 else { return }
         beginResolveCurrentTarget()
     }
 
     public func retryCurrent() {
-        guard !isTornDown else { return }
+        guard !isTornDown, errorMessage != nil, pendingToken == nil else { return }
         persistActiveProgressIfBound()
         beginResolveCurrentTarget()
     }
@@ -215,6 +215,17 @@ public final class PlaybackSessionCoordinator: ObservableObject {
             && errorMessage == nil
             && (isResolving || activeLoaded != nil)
         {
+            return
+        }
+
+        if lineIndex != target.lineIndex,
+           Self.matchingEpisodeIndex(
+               for: target.currentEpisode,
+               currentIndex: target.episodeIndex,
+               sourceEpisodeCount: target.currentLine?.episodes.count ?? 0,
+               in: target.video.lines[lineIndex].episodes
+           ) == episodeIndex {
+            switchVodLine(to: lineIndex)
             return
         }
 

@@ -21,14 +21,18 @@ import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * Mobile multi-source concurrent Search Page (Day/Night {@link MobileTheme} + {@link MobileIcons} +
@@ -43,6 +47,8 @@ import org.json.JSONArray;
  * - Optional title purification ({@link EpisodeNameCleaner#cleanSearchTitle}).
  */
 final class MobileSearchPage {
+    private static final int RESULTS_PER_PAGE = 24;
+
     static final class Hit {
         final Cms.Site site;
         final Cms.Video video;
@@ -68,6 +74,8 @@ final class MobileSearchPage {
         private int doneCount;
         private String status = "";
         private String selectedSiteFilter = "";
+        private int resultPage;
+        private final Map<String, SearchRanking.TitleRank> titleRanks = new LinkedHashMap<>();
         volatile boolean cancelled;
         volatile ExecutorService pool;
         volatile SearchCoordinator coordinator;
@@ -202,6 +210,7 @@ final class MobileSearchPage {
         }
 
         synchronized void setSelectedSiteFilter(String siteKey) {
+            resultPage = 0;
             this.selectedSiteFilter = siteKey == null ? "" : siteKey;
         }
 
@@ -284,12 +293,42 @@ final class MobileSearchPage {
         }
     }
 
+    static final boolean DEFAULT_SEARCH_SIDEBAR = true;
+
+    private interface SiteListCallback {
+        void onReady(List<Cms.Site> sites);
+    }
+
+    private static final Map<String, Cms.Config> DEPOT_CONFIG_CACHE =
+            Collections.synchronizedMap(new LinkedHashMap<String, Cms.Config>());
+    private static final Set<String> SELECTED_DEPOT_URLS = new LinkedHashSet<>();
+    private static final Set<String> SELECTED_SITE_KEYS = new LinkedHashSet<>();
+
     private static final Object SESSION_LOCK = new Object();
     private static final AtomicLong QUERY_SEQ = new AtomicLong(0L);
     private static final AtomicLong PAGE_TOKEN = new AtomicLong(0L);
     private static SearchSession activeSession;
 
     private MobileSearchPage() {}
+
+    static Map<String, Cms.Config> snapshotCachedDepotConfigs() {
+        synchronized (DEPOT_CONFIG_CACHE) {
+            return new LinkedHashMap<String, Cms.Config>(DEPOT_CONFIG_CACHE);
+        }
+    }
+
+    static void putCachedDepotConfig(String url, Cms.Config cfg) {
+        if (url == null || url.trim().isEmpty() || cfg == null) return;
+        synchronized (DEPOT_CONFIG_CACHE) {
+            DEPOT_CONFIG_CACHE.put(url.trim(), cfg);
+        }
+    }
+
+    static int resolveSearchGridColumns(float rightPaneWidthDp) {
+        if (rightPaneWidthDp >= 560f) return 4;
+        if (rightPaneWidthDp >= 380f) return 3;
+        return 2;
+    }
 
     /** Pure-JVM reversible site filter toggle: tapping the active site returns {@code ""} (全部). */
     static String toggleSiteFilter(String currentFilter, String tappedSiteKey) {
@@ -517,6 +556,68 @@ final class MobileSearchPage {
         }
         page.addView(modeRow, new LinearLayout.LayoutParams(-1, -2));
 
+        // 1c. Multi-depot / Multi-source scope selector + One-Tap Search All (多仓多源选源 & 一键全搜)
+        LinearLayout scopeRow = a.row();
+        scopeRow.setGravity(Gravity.CENTER_VERTICAL);
+        scopeRow.setPadding(0, a.dp(6), 0, a.dp(2));
+
+        final TextView multiScopeBtn = a.text("多仓选源", 12f, p.textPrimary);
+        multiScopeBtn.setTag("search-multi-source-btn");
+        multiScopeBtn.setTypeface(null, Typeface.BOLD);
+        multiScopeBtn.setSingleLine(true);
+        multiScopeBtn.setEllipsize(TextUtils.TruncateAt.END);
+        multiScopeBtn.setPadding(a.dp(12), a.dp(6), a.dp(12), a.dp(6));
+        multiScopeBtn.setBackground(MobileTheme.subtleBg(a, 999));
+        MobileMotion.bindPress(multiScopeBtn, 0.94f);
+        LinearLayout.LayoutParams msLp = new LinearLayout.LayoutParams(-2, -2);
+        msLp.rightMargin = a.dp(8);
+        scopeRow.addView(multiScopeBtn, msLp);
+
+        final boolean hasMultiDepots =
+                a.config != null && a.config.depots != null && a.config.depots.length() > 1;
+        final TextView allDepotsBtn = a.text(hasMultiDepots ? "一键全搜 (全仓)" : "一键全搜", 12f, p.accent);
+        allDepotsBtn.setTag("search-all-depots-btn");
+        allDepotsBtn.setTypeface(null, Typeface.BOLD);
+        allDepotsBtn.setSingleLine(true);
+        allDepotsBtn.setPadding(a.dp(12), a.dp(6), a.dp(12), a.dp(6));
+        allDepotsBtn.setBackground(
+                a.bg(MobileTheme.withAlpha(p.accent, p.isDark ? 0x24 : 0x16), 999));
+        MobileMotion.bindPress(allDepotsBtn, 0.94f);
+        LinearLayout.LayoutParams adLp = new LinearLayout.LayoutParams(-2, -2);
+        adLp.rightMargin = a.dp(8);
+        scopeRow.addView(allDepotsBtn, adLp);
+
+        final TextView scopeSummaryTv = a.text("", 11f, p.textTertiary);
+        scopeSummaryTv.setSingleLine(true);
+        scopeSummaryTv.setEllipsize(TextUtils.TruncateAt.END);
+        scopeRow.addView(scopeSummaryTv, new LinearLayout.LayoutParams(0, -2, 1f));
+        if (a.config != null && (!a.config.sites.isEmpty() || hasMultiDepots)) {
+            page.addView(scopeRow, new LinearLayout.LayoutParams(-1, -2));
+        }
+
+        final Runnable updateScopeSummary =
+                () -> {
+                    int depCount = SELECTED_DEPOT_URLS.size();
+                    int siteCount = SELECTED_SITE_KEYS.size();
+                    if (depCount > 0 && siteCount > 0) {
+                        multiScopeBtn.setText("已选 " + depCount + "仓+" + siteCount + "源");
+                        scopeSummaryTv.setText("将同步跨仓检索已勾选资源");
+                    } else if (depCount > 0) {
+                        multiScopeBtn.setText("多仓 · " + depCount + " 个子仓");
+                        scopeSummaryTv.setText("同步搜索多个多仓子仓库");
+                    } else if (siteCount > 0) {
+                        multiScopeBtn.setText("多源 · " + siteCount + " 条线路");
+                        scopeSummaryTv.setText("仅搜索勾选线路");
+                    } else {
+                        multiScopeBtn.setText(hasMultiDepots ? "多仓选源" : "勾选片源");
+                        scopeSummaryTv.setText(
+                                hasMultiDepots
+                                        ? ("当前仓库 · 共" + a.config.depots.length() + "子仓")
+                                        : "当前全部可用线路");
+                    }
+                };
+        updateScopeSummary.run();
+
         final Runnable updateModePills =
                 () -> {
                     boolean exact = exactMode[0];
@@ -571,7 +672,10 @@ final class MobileSearchPage {
                         }
                         List<Hit> snapshot =
                                 SearchRanking.rankAndFilter(
-                                        session.snapshotHits(), session.keyword, session.exactMode);
+                                        session.snapshotHits(),
+                                        session.keyword,
+                                        session.exactMode,
+                                        session.titleRanks);
                         if (snapshot.isEmpty()) {
                             renderPlan.reset();
                             filterContainerRef[0] = null;
@@ -599,7 +703,17 @@ final class MobileSearchPage {
                         }
 
                         boolean useSidebar =
-                                a.mobilePrefs().getBoolean(Prefs.SEARCH_PLATFORM_SIDEBAR, false);
+                                a.mobilePrefs()
+                                        .getBoolean(
+                                                Prefs.SEARCH_PLATFORM_SIDEBAR,
+                                                DEFAULT_SEARCH_SIDEBAR);
+                        float density = Math.max(1f, a.getResources().getDisplayMetrics().density);
+                        float pageInnerDp = (a.windowWidth() / density) - 32f;
+                        int gridCols =
+                                useSidebar
+                                        ? resolveSearchGridColumns(
+                                                Math.max(180f, pageInnerDp - 104f))
+                                        : resolveSearchGridColumns(Math.max(220f, pageInnerDp));
                         IncrementalResultPlan.Diff diff =
                                 renderPlan.planUpdate(
                                         session.querySeq,
@@ -611,7 +725,9 @@ final class MobileSearchPage {
                         // rows when later batches arrive; rebuild in that case so ranking stays
                         // strictly exact-first. In exact mode every hit is exact, so incremental
                         // append preserves scroll position without jitter.
-                        boolean allowIncremental = !diff.fullRebuild && session.exactMode;
+                        boolean paginated = snapshot.size() > RESULTS_PER_PAGE;
+                        boolean allowIncremental =
+                                !diff.fullRebuild && session.exactMode && !paginated;
 
                         if (allowIncremental && listContainerRef[0] != null) {
                             // Incremental path (#45): preserve ScrollView, scrollY, and existing
@@ -658,7 +774,8 @@ final class MobileSearchPage {
                                     listContainerRef[0],
                                     snapshot,
                                     diff.appendFromIndex,
-                                    curFilter);
+                                    curFilter,
+                                    gridCols);
                             return;
                         }
 
@@ -702,14 +819,15 @@ final class MobileSearchPage {
                                 siteFilterChips.put(sKey, chip);
                             }
                             leftSv.addView(leftCol);
-                            split.addView(leftSv, new LinearLayout.LayoutParams(a.dp(106), -1));
+                            split.addView(leftSv, new LinearLayout.LayoutParams(a.dp(96), -1));
 
                             ScrollView rightSv = new ScrollView(a);
                             rightSv.setVerticalScrollBarEnabled(false);
                             shell.bindScrollBehavior(rightSv);
                             LinearLayout rightCol = a.vertical();
                             rightCol.setPadding(a.dp(4), a.dp(4), 0, bottomPad);
-                            populateHitRowsRange(a, rightCol, snapshot, 0, curFilter);
+                            populateResultPage(
+                                    a, rightCol, snapshot, curFilter, gridCols, session, this);
                             rightSv.addView(rightCol);
                             split.addView(rightSv, new LinearLayout.LayoutParams(0, -1, 1f));
                             filterContainerRef[0] = leftCol;
@@ -759,7 +877,8 @@ final class MobileSearchPage {
                             shell.bindScrollBehavior(listSv);
                             LinearLayout listCol = a.vertical();
                             listCol.setPadding(0, a.dp(2), 0, bottomPad);
-                            populateHitRowsRange(a, listCol, snapshot, 0, curFilter);
+                            populateResultPage(
+                                    a, listCol, snapshot, curFilter, gridCols, session, this);
                             listSv.addView(listCol);
                             vBox.addView(listSv, new LinearLayout.LayoutParams(-1, 0, 1f));
                             filterContainerRef[0] = chipRow;
@@ -829,39 +948,19 @@ final class MobileSearchPage {
                     }
                 };
 
-        runSearch[0] =
-                () -> {
-                    final String q = input.getText().toString().trim();
-                    if (q.isEmpty()) {
-                        MobileMotion.shakeInvalid(input);
-                        a.toast("请输入搜索关键词");
+        final ResolvedSearchRunner runWithSites =
+                (q, activeConfig, sites) -> {
+                    if (a.isFinishing()
+                            || a.isDestroyed()
+                            || a.config != activeConfig
+                            || pageTokenHolder[0] != PAGE_TOKEN.get()) {
                         return;
                     }
-                    if (a.config == null || a.config.sites.isEmpty()) {
-                        UiWidgets.showMobileImportDialog(a);
-                        return;
-                    }
-                    hideSoftKeyboard(a, input);
-                    saveSearchHistory(a, q);
-                    renderHistory.run();
-
-                    renderPlan.reset();
-                    filterContainerRef[0] = null;
-                    listContainerRef[0] = null;
-                    allFilterChipRef[0] = null;
-                    siteFilterChips.clear();
-                    resultsStage.removeAllViews();
-
-                    final List<Cms.Site> rawSearchable = new ArrayList<>();
-                    for (Cms.Site s : a.config.sites) {
-                        if (a.available(s) && s.searchable) rawSearchable.add(s);
-                    }
-                    final List<Cms.Site> searchable =
-                            SourcePreferences.prioritized(a, rawSearchable);
+                    final List<Cms.Site> searchable = SourcePreferences.prioritized(a, sites);
                     if (searchable.isEmpty()) {
                         invalidateSession();
                         displayedSession[0] = null;
-                        statusText.setText("当前配置中没有可搜索的片源");
+                        statusText.setText("当前勾选的仓库/片源中没有可搜索的线路");
                         renderZeroHitsEmpty(shell, resultsStage, q);
                         return;
                     }
@@ -880,9 +979,21 @@ final class MobileSearchPage {
                     displayedSession[0] = session;
                     statusText.setText(session.status());
 
+                    final boolean lowHeap = SourceController.isConstrainedHeap(a);
                     final int configuredThreads =
-                            Math.max(2, Math.min(6, a.prefs.getInt(Prefs.SEARCH_THREADS, 6)));
-                    final int poolCap = 16;
+                            Math.max(
+                                    2,
+                                    Math.min(
+                                            lowHeap ? 4 : 6,
+                                            a.prefs.getInt(Prefs.SEARCH_THREADS, 6)));
+                    final int poolCap = lowHeap ? 8 : 16;
+                    SearchCoordinator.onLowMemoryHook =
+                            () -> {
+                                ImmersivePoster.trimMemory(
+                                        android.content.ComponentCallbacks2
+                                                .TRIM_MEMORY_RUNNING_CRITICAL);
+                                SourceController.trimIdleSearchEngines(a);
+                            };
                     SearchCoordinator.configureMaxPoolThreads(poolCap);
                     SearchCoordinator.configureThreads(configuredThreads);
                     final int timeoutSec =
@@ -990,6 +1101,39 @@ final class MobileSearchPage {
                     coordinator.start(searchable, q);
                 };
 
+        runSearch[0] =
+                () -> {
+                    final String q = input.getText().toString().trim();
+                    if (q.isEmpty()) {
+                        MobileMotion.shakeInvalid(input);
+                        a.toast("请输入搜索关键词");
+                        return;
+                    }
+                    if (a.config == null || a.config.sites.isEmpty()) {
+                        UiWidgets.showMobileImportDialog(a);
+                        return;
+                    }
+                    hideSoftKeyboard(a, input);
+                    saveSearchHistory(a, q);
+                    renderHistory.run();
+
+                    renderPlan.reset();
+                    filterContainerRef[0] = null;
+                    listContainerRef[0] = null;
+                    allFilterChipRef[0] = null;
+                    siteFilterChips.clear();
+                    resultsStage.removeAllViews();
+
+                    final Cms.Config activeConfig = a.config;
+                    if (!SELECTED_DEPOT_URLS.isEmpty() && activeConfig.depots != null) {
+                        statusText.setText("正在同步加载勾选的 " + SELECTED_DEPOT_URLS.size() + " 个子仓库…");
+                    } else {
+                        statusText.setText("正在准备片源列表…");
+                    }
+                    resolveSearchTargetsAsync(
+                            a, activeConfig, sites -> runWithSites.start(q, activeConfig, sites));
+                };
+
         View.OnClickListener switchMode =
                 v -> {
                     boolean nextExact = v == exactPill;
@@ -1014,6 +1158,28 @@ final class MobileSearchPage {
                 };
         fuzzyPill.setOnClickListener(switchMode);
         exactPill.setOnClickListener(switchMode);
+        multiScopeBtn.setOnClickListener(v -> showMultiSourceSelectorSheet(a, updateScopeSummary));
+        allDepotsBtn.setOnClickListener(
+                v -> {
+                    SELECTED_SITE_KEYS.clear();
+                    SELECTED_DEPOT_URLS.clear();
+                    if (a.config != null && a.config.depots != null) {
+                        for (int i = 0; i < a.config.depots.length(); i++) {
+                            JSONObject dep = a.config.depots.optJSONObject(i);
+                            String u = dep == null ? "" : dep.optString("url", "").trim();
+                            if (!u.isEmpty()) SELECTED_DEPOT_URLS.add(u);
+                        }
+                    }
+                    updateScopeSummary.run();
+                    String curKeyword = input.getText().toString().trim();
+                    if (curKeyword.isEmpty()) {
+                        a.toast("已选中全部仓库，输入关键词后立即全搜");
+                        input.requestFocus();
+                        showSoftKeyboard(a, input);
+                    } else {
+                        runSearch[0].run();
+                    }
+                });
         if (aiDiscoverPill != null) {
             aiDiscoverPill.setOnClickListener(
                     v ->
@@ -1156,17 +1322,90 @@ final class MobileSearchPage {
         return tv;
     }
 
+    private static void populateResultPage(
+            MainActivity a,
+            LinearLayout parent,
+            List<Hit> ranked,
+            String filter,
+            int columns,
+            SearchSession session,
+            Runnable redraw) {
+        List<Hit> matches = ranked;
+        if (!filter.isEmpty()) {
+            matches = new ArrayList<>();
+            for (Hit hit : ranked) {
+                if (filter.equals(hit.site.key)) matches.add(hit);
+            }
+        }
+        int lastPage = Math.max(0, (matches.size() - 1) / RESULTS_PER_PAGE);
+        int page = Math.min(session.resultPage, lastPage);
+        int start = page * RESULTS_PER_PAGE;
+        int end = Math.min(start + RESULTS_PER_PAGE, matches.size());
+        populateHitRowsRange(a, parent, matches.subList(start, end), 0, "", columns);
+        if (lastPage == 0) return;
+        LinearLayout controls = a.row();
+        if (page > 0) {
+            addPlatformFilterItem(
+                    a,
+                    controls,
+                    "上一页",
+                    false,
+                    false,
+                    () -> {
+                        session.resultPage = page - 1;
+                        redraw.run();
+                    });
+        }
+        controls.addView(
+                a.text((page + 1) + " / " + (lastPage + 1), 13, MobileTheme.of(a).textSecondary));
+        if (page < lastPage) {
+            addPlatformFilterItem(
+                    a,
+                    controls,
+                    "下一页",
+                    false,
+                    false,
+                    () -> {
+                        session.resultPage = page + 1;
+                        redraw.run();
+                    });
+        }
+        parent.addView(controls);
+    }
+
     private static void populateHitRowsRange(
             MainActivity a,
             LinearLayout parent,
             List<Hit> hits,
             int fromIndex,
-            String selectedSiteFilter) {
+            String selectedSiteFilter,
+            int columns) {
         MobileTheme.Palette p = MobileTheme.of(a);
         boolean cleanTitle =
                 AiBetaGate.isUnlocked(a)
                         && a.mobilePrefs().getBoolean(Prefs.AI_CLEAN_SEARCH, false);
         boolean animateBatch = fromIndex > 0 && !MobileMotion.isReduced(a);
+        int cols = Math.max(2, columns);
+        int gapPx = a.dp(8);
+
+        LinearLayout currentRow = null;
+        if (fromIndex > 0 && parent.getChildCount() > 0) {
+            View last = parent.getChildAt(parent.getChildCount() - 1);
+            if (last instanceof LinearLayout) {
+                LinearLayout candidate = (LinearLayout) last;
+                // Remove placeholder spacer views before appending to trailing incomplete grid row
+                for (int c = candidate.getChildCount() - 1; c >= 0; c--) {
+                    View ch = candidate.getChildAt(c);
+                    if (!(ch instanceof LinearLayout)) {
+                        candidate.removeViewAt(c);
+                    }
+                }
+                if (candidate.getChildCount() < cols) {
+                    currentRow = candidate;
+                }
+            }
+        }
+
         int start = Math.max(0, fromIndex);
         for (int i = start; i < hits.size(); i++) {
             final Hit h = hits.get(i);
@@ -1175,68 +1414,19 @@ final class MobileSearchPage {
                     && !selectedSiteFilter.equals(h.site.key)) {
                 continue;
             }
-            LinearLayout card = a.row();
-            card.setGravity(Gravity.CENTER_VERTICAL);
-            card.setPadding(a.dp(11), a.dp(11), a.dp(12), a.dp(11));
-            card.setBackground(MobileTheme.cardBg(a, 16));
-            if (!p.isDark) UiCompat.setElevation(card, a.dp(1.5f));
-            MobileMotion.bindPress(card, 0.97f);
-            final ImageView pic = new ImageView(a);
-            pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            pic.setBackground(MobileTheme.subtleBg(a, 10));
-            pic.setClipToOutline(true);
-            if (h.video.poster != null && !h.video.poster.isEmpty()) {
-                a.poster(h.video.poster, pic);
+            if (currentRow == null || currentRow.getChildCount() >= cols) {
+                currentRow = a.row();
+                currentRow.setBaselineAligned(false);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+                rlp.bottomMargin = gapPx;
+                parent.addView(currentRow, rlp);
             }
-            card.setOnClickListener(
-                    v ->
-                            MobilePosterTransition.openDetailFromCard(
-                                    a, h.site, h.video, pic, 10f, false));
-            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(a.dp(56), a.dp(78));
-            pLp.rightMargin = a.dp(12);
-            card.addView(pic, pLp);
-
-            LinearLayout info = a.vertical();
-            String displayTitle =
-                    cleanTitle ? EpisodeNameCleaner.cleanSearchTitle(h.video.title) : h.video.title;
-            TextView t = a.text(displayTitle, 14.5f, p.textPrimary);
-            t.setTypeface(null, Typeface.BOLD);
-            t.setMaxLines(2);
-            t.setEllipsize(TextUtils.TruncateAt.END);
-            info.addView(t);
-
-            LinearLayout metaRow = a.row();
-            metaRow.setGravity(Gravity.CENTER_VERTICAL);
-            metaRow.setPadding(0, a.dp(6), 0, 0);
-
-            TextView siteTag = a.text(h.site.name, 11.5f, p.accent);
-            siteTag.setTypeface(null, Typeface.BOLD);
-            siteTag.setSingleLine(true);
-            siteTag.setPadding(a.dp(7), a.dp(2), a.dp(7), a.dp(2));
-            siteTag.setBackground(MobileTheme.pillBg(a, true, 6));
-            metaRow.addView(siteTag);
-
-            if (h.video.remarks != null && !h.video.remarks.trim().isEmpty()) {
-                TextView rem = a.text(h.video.remarks.trim(), 12f, p.textSecondary);
-                rem.setSingleLine(true);
-                rem.setEllipsize(TextUtils.TruncateAt.END);
-                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, -2, 1f);
-                rLp.leftMargin = a.dp(8);
-                metaRow.addView(rem, rLp);
+            LinearLayout card = buildCompactHitCard(a, p, h, cleanTitle);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -2, 1f);
+            if (currentRow.getChildCount() + 1 < cols) {
+                clp.rightMargin = gapPx;
             }
-            info.addView(metaRow, new LinearLayout.LayoutParams(-1, -2));
-
-            card.addView(info, new LinearLayout.LayoutParams(0, -2, 1f));
-
-            MobileIcons.IconView chev =
-                    MobileIcons.create(a, MobileIcons.IC_CHEVRON_RIGHT, 14f, p.textTertiary);
-            LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
-            chLp.leftMargin = a.dp(8);
-            card.addView(chev, chLp);
-
-            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(-1, -2);
-            cLp.bottomMargin = a.dp(9);
-            parent.addView(card, cLp);
+            currentRow.addView(card, clp);
 
             if (animateBatch) {
                 card.setAlpha(0f);
@@ -1247,6 +1437,460 @@ final class MobileSearchPage {
                         .start();
             }
         }
+        if (currentRow != null
+                && currentRow.getChildCount() > 0
+                && currentRow.getChildCount() < cols) {
+            int existing = currentRow.getChildCount();
+            for (int pad = existing; pad < cols; pad++) {
+                LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, 1, 1f);
+                if (pad + 1 < cols) plp.rightMargin = gapPx;
+                currentRow.addView(new View(a), plp);
+            }
+        }
+    }
+
+    private static LinearLayout buildCompactHitCard(
+            final MainActivity a, MobileTheme.Palette p, final Hit h, boolean cleanTitle) {
+        LinearLayout card = a.vertical();
+        card.setPadding(a.dp(6), a.dp(6), a.dp(6), a.dp(8));
+        card.setBackground(MobileTheme.cardBg(a, 14));
+        if (!p.isDark) UiCompat.setElevation(card, a.dp(1.2f));
+        MobileMotion.bindPress(card, 0.96f);
+
+        FrameLayout posterWrap = new FrameLayout(a);
+        posterWrap.setBackground(MobileTheme.subtleBg(a, 10));
+        posterWrap.setClipToOutline(true);
+
+        final ImageView pic =
+                new ImageView(a) {
+                    @Override
+                    protected void onMeasure(int wSpec, int hSpec) {
+                        int w = MeasureSpec.getSize(wSpec);
+                        int hPx = Math.max(a.dp(110), Math.round(w * 1.40f));
+                        super.onMeasure(
+                                wSpec, MeasureSpec.makeMeasureSpec(hPx, MeasureSpec.EXACTLY));
+                    }
+                };
+        pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        if (h.video.poster != null && !h.video.poster.isEmpty()) {
+            a.poster(h.video.poster, pic);
+        }
+        posterWrap.addView(pic, new FrameLayout.LayoutParams(-1, -2));
+
+        TextView siteTag = a.text(h.site.name, 9.5f, 0xFFFFFFFF);
+        siteTag.setTypeface(null, Typeface.BOLD);
+        siteTag.setSingleLine(true);
+        siteTag.setEllipsize(TextUtils.TruncateAt.END);
+        siteTag.setMaxWidth(a.dp(92));
+        siteTag.setPadding(a.dp(6), a.dp(2), a.dp(6), a.dp(2));
+        siteTag.setBackground(a.bg(0xB80F172A, 999));
+        FrameLayout.LayoutParams stLp =
+                new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
+        stLp.setMargins(a.dp(5), a.dp(5), a.dp(5), 0);
+        posterWrap.addView(siteTag, stLp);
+
+        if (h.video.remarks != null && !h.video.remarks.trim().isEmpty()) {
+            TextView rem = a.text(h.video.remarks.trim(), 9.5f, 0xFFF3F5F9);
+            rem.setSingleLine(true);
+            rem.setEllipsize(TextUtils.TruncateAt.END);
+            rem.setMaxWidth(a.dp(92));
+            rem.setPadding(a.dp(6), a.dp(2), a.dp(6), a.dp(2));
+            rem.setBackground(a.bg(0xB8000000, 999));
+            FrameLayout.LayoutParams rmLp =
+                    new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.RIGHT);
+            rmLp.setMargins(a.dp(5), 0, a.dp(5), a.dp(5));
+            posterWrap.addView(rem, rmLp);
+        }
+
+        card.addView(posterWrap, new LinearLayout.LayoutParams(-1, -2));
+
+        String displayTitle =
+                cleanTitle ? EpisodeNameCleaner.cleanSearchTitle(h.video.title) : h.video.title;
+        TextView t = a.text(displayTitle, 12.5f, p.textPrimary);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setMaxLines(2);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setPadding(a.dp(2), a.dp(6), a.dp(2), 0);
+        card.addView(t, new LinearLayout.LayoutParams(-1, -2));
+
+        card.setOnClickListener(
+                v ->
+                        MobilePosterTransition.openDetailFromCard(
+                                a, h.site, h.video, pic, 10f, false));
+        return card;
+    }
+
+    private static void showMultiSourceSelectorSheet(
+            final MainActivity a, final Runnable onUpdated) {
+        if (a == null || a.config == null) return;
+        final MobileTheme.Palette p = MobileTheme.of(a);
+        final MobileBottomSheet.SheetHandle[] handleRef = new MobileBottomSheet.SheetHandle[1];
+        LinearLayout content = a.vertical();
+        content.setPadding(0, a.dp(2), 0, a.dp(6));
+
+        final JSONArray depots = a.config.depots;
+        final boolean hasDepots = depots != null && depots.length() > 1;
+        final int[] activeTab = {hasDepots ? 0 : 1};
+        final LinearLayout bodyHost = a.vertical();
+
+        final List<Cms.Site> scopeSites = new ArrayList<>();
+        for (Cms.Site site : a.config.sites) {
+            if (site != null && a.available(site) && site.searchable) scopeSites.add(site);
+        }
+        final int[] pageIndex = {0};
+        final int pageSize = 12;
+        final Runnable[] renderCards = new Runnable[1];
+        renderCards[0] =
+                () -> {
+                    bodyHost.removeAllViews();
+                    int cols = 2;
+                    int gap = a.dp(8);
+                    LinearLayout row = null;
+                    int colIdx = 0;
+                    boolean showDepots = activeTab[0] == 0 && hasDepots;
+                    int count = showDepots ? depots.length() : scopeSites.size();
+                    int pages = Math.max(1, (count + pageSize - 1) / pageSize);
+                    int start = pageIndex[0] * pageSize;
+                    int end = Math.min(count, start + pageSize);
+                    if (pages > 1) {
+                        LinearLayout pager = a.row();
+                        for (int delta : new int[] {-1, 0, 1}) {
+                            TextView button =
+                                    a.text(
+                                            delta < 0
+                                                    ? "上一页"
+                                                    : delta > 0
+                                                            ? "下一页"
+                                                            : (pageIndex[0] + 1) + " / " + pages,
+                                            13,
+                                            p.textPrimary);
+                            button.setGravity(Gravity.CENTER);
+                            pager.addView(button, new LinearLayout.LayoutParams(0, a.dp(44), 1f));
+                            if (delta == 0) continue;
+                            int target = pageIndex[0] + delta;
+                            button.setEnabled(target >= 0 && target < pages);
+                            button.setAlpha(button.isEnabled() ? 1f : 0.35f);
+                            button.setOnClickListener(
+                                    v -> {
+                                        pageIndex[0] = target;
+                                        renderCards[0].run();
+                                    });
+                        }
+                        bodyHost.addView(pager);
+                    }
+                    if (showDepots) {
+                        for (int i = start; i < end; i++) {
+                            JSONObject dep = depots.optJSONObject(i);
+                            if (dep == null) continue;
+                            final String dUrl = dep.optString("url", "").trim();
+                            if (dUrl.isEmpty()) continue;
+                            final String dName = dep.optString("name", "子仓库 " + (i + 1)).trim();
+                            final boolean checked = SELECTED_DEPOT_URLS.contains(dUrl);
+                            if (row == null || colIdx >= cols) {
+                                row = a.row();
+                                LinearLayout.LayoutParams rlp =
+                                        new LinearLayout.LayoutParams(-1, -2);
+                                rlp.bottomMargin = gap;
+                                bodyHost.addView(row, rlp);
+                                colIdx = 0;
+                            }
+                            LinearLayout card =
+                                    buildScopeCheckCard(
+                                            a,
+                                            p,
+                                            dName,
+                                            checked ? "已加入同步搜索" : "点击勾选",
+                                            checked,
+                                            () -> {
+                                                if (checked) SELECTED_DEPOT_URLS.remove(dUrl);
+                                                else SELECTED_DEPOT_URLS.add(dUrl);
+                                                renderCards[0].run();
+                                                if (onUpdated != null) onUpdated.run();
+                                            });
+                            LinearLayout.LayoutParams clp =
+                                    new LinearLayout.LayoutParams(0, -2, 1f);
+                            if (colIdx + 1 < cols) clp.rightMargin = gap;
+                            row.addView(card, clp);
+                            colIdx++;
+                        }
+                    } else {
+                        for (int i = start; i < end; i++) {
+                            final Cms.Site s = scopeSites.get(i);
+                            final boolean checked = SELECTED_SITE_KEYS.contains(s.key);
+                            if (row == null || colIdx >= cols) {
+                                row = a.row();
+                                LinearLayout.LayoutParams rlp =
+                                        new LinearLayout.LayoutParams(-1, -2);
+                                rlp.bottomMargin = gap;
+                                bodyHost.addView(row, rlp);
+                                colIdx = 0;
+                            }
+                            LinearLayout card =
+                                    buildScopeCheckCard(
+                                            a,
+                                            p,
+                                            s.name,
+                                            SourcePicker.siteGroup(s),
+                                            checked,
+                                            () -> {
+                                                if (checked) SELECTED_SITE_KEYS.remove(s.key);
+                                                else SELECTED_SITE_KEYS.add(s.key);
+                                                renderCards[0].run();
+                                                if (onUpdated != null) onUpdated.run();
+                                            });
+                            LinearLayout.LayoutParams clp =
+                                    new LinearLayout.LayoutParams(0, -2, 1f);
+                            if (colIdx + 1 < cols) clp.rightMargin = gap;
+                            row.addView(card, clp);
+                            colIdx++;
+                        }
+                    }
+                    if (row != null && colIdx > 0 && colIdx < cols) {
+                        for (int pad = colIdx; pad < cols; pad++) {
+                            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, 1, 1f);
+                            if (pad + 1 < cols) plp.rightMargin = gap;
+                            row.addView(new View(a), plp);
+                        }
+                    }
+                };
+
+        if (hasDepots) {
+            LinearLayout seg =
+                    MobileSectionGroup.segmentedControl(
+                            a,
+                            new String[] {"多仓子库 (" + depots.length() + ")", "当前仓库线路"},
+                            activeTab[0],
+                            idx -> {
+                                activeTab[0] = idx;
+                                pageIndex[0] = 0;
+                                renderCards[0].run();
+                            });
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+            slp.bottomMargin = a.dp(10);
+            content.addView(seg, slp);
+        }
+        renderCards[0].run();
+        content.addView(bodyHost, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout footer = a.row();
+        footer.setPadding(0, a.dp(6), 0, 0);
+        TextView clearBtn = a.text("恢复全部默认", 12.5f, p.textPrimary);
+        clearBtn.setTypeface(null, Typeface.BOLD);
+        clearBtn.setGravity(Gravity.CENTER);
+        clearBtn.setBackground(MobileTheme.subtleBg(a, 999));
+        MobileMotion.bindPress(clearBtn, 0.95f);
+        clearBtn.setOnClickListener(
+                v -> {
+                    SELECTED_DEPOT_URLS.clear();
+                    SELECTED_SITE_KEYS.clear();
+                    renderCards[0].run();
+                    if (onUpdated != null) onUpdated.run();
+                });
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
+        clp.rightMargin = a.dp(8);
+        footer.addView(clearBtn, clp);
+
+        TextView selectAllBtn = a.text(hasDepots ? "全选多仓" : "全选当前", 12.5f, p.textPrimary);
+        selectAllBtn.setTypeface(null, Typeface.BOLD);
+        selectAllBtn.setGravity(Gravity.CENTER);
+        selectAllBtn.setBackground(MobileTheme.subtleBg(a, 999));
+        MobileMotion.bindPress(selectAllBtn, 0.95f);
+        selectAllBtn.setOnClickListener(
+                v -> {
+                    if (activeTab[0] == 0 && hasDepots) {
+                        for (int i = 0; i < depots.length(); i++) {
+                            JSONObject dep = depots.optJSONObject(i);
+                            String u = dep == null ? "" : dep.optString("url", "").trim();
+                            if (!u.isEmpty()) SELECTED_DEPOT_URLS.add(u);
+                        }
+                    } else {
+                        for (Cms.Site s : scopeSites) SELECTED_SITE_KEYS.add(s.key);
+                    }
+                    renderCards[0].run();
+                    if (onUpdated != null) onUpdated.run();
+                });
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
+        slp.rightMargin = a.dp(8);
+        footer.addView(selectAllBtn, slp);
+
+        TextView doneBtn = a.text("完成", 12.5f, p.accentOnFill);
+        doneBtn.setTypeface(null, Typeface.BOLD);
+        doneBtn.setGravity(Gravity.CENTER);
+        doneBtn.setBackground(MobileTheme.accentPillBg(a, 999));
+        MobileMotion.bindPress(doneBtn, 0.95f);
+        doneBtn.setOnClickListener(
+                v -> {
+                    if (handleRef[0] != null) handleRef[0].dismiss();
+                });
+        footer.addView(doneBtn, new LinearLayout.LayoutParams(0, a.dp(38), 1f));
+        content.addView(footer, new LinearLayout.LayoutParams(-1, -2));
+
+        handleRef[0] =
+                MobileBottomSheet.showHandle(
+                        a,
+                        "多仓与多源同步搜索",
+                        "勾选需要并发检索的仓库或线路，未勾选时默认检索当前全部可用线路",
+                        null,
+                        null,
+                        content,
+                        true);
+    }
+
+    private static LinearLayout buildScopeCheckCard(
+            MainActivity a,
+            MobileTheme.Palette p,
+            String title,
+            String subtitle,
+            boolean checked,
+            Runnable onTap) {
+        LinearLayout card = a.row();
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(a.dp(10), a.dp(9), a.dp(10), a.dp(9));
+        android.graphics.drawable.GradientDrawable bg =
+                a.bg(
+                        checked
+                                ? MobileTheme.withAlpha(p.accent, p.isDark ? 0x2E : 0x1A)
+                                : p.bgSubtle,
+                        12);
+        bg.setStroke(
+                checked ? a.dp(1.2f) : MobileTheme.hairlinePx(a), checked ? p.accent : p.hairline);
+        card.setBackground(bg);
+
+        LinearLayout textCol = a.vertical();
+        TextView t = a.text(title, 12.5f, checked ? p.accent : p.textPrimary);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        textCol.addView(t);
+
+        TextView sub = a.text(subtitle, 10.5f, p.textSecondary);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        textCol.addView(sub);
+        card.addView(textCol, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        MobileIcons.IconView chk =
+                MobileIcons.create(
+                        a,
+                        MobileIcons.IC_CHECK,
+                        14f,
+                        checked ? p.accent : MobileTheme.withAlpha(p.textTertiary, 0x55));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
+        clp.leftMargin = a.dp(6);
+        card.addView(chk, clp);
+
+        MobileMotion.bindPress(card, 0.96f);
+        card.setOnClickListener(v -> onTap.run());
+        return card;
+    }
+
+    private static void resolveSearchTargetsAsync(
+            final MainActivity a, final Cms.Config activeConfig, final SiteListCallback cb) {
+        final List<Cms.Site> baseSites = new ArrayList<>();
+        if (activeConfig != null) {
+            for (Cms.Site s : activeConfig.sites) {
+                if (s == null || !SourceController.available(a, activeConfig, s) || !s.searchable) {
+                    continue;
+                }
+                if (SELECTED_SITE_KEYS.isEmpty() || SELECTED_SITE_KEYS.contains(s.key)) {
+                    baseSites.add(s);
+                }
+            }
+        }
+        final List<String> depotUrls = new ArrayList<>();
+        final List<String> depotNames = new ArrayList<>();
+        if (activeConfig != null && activeConfig.depots != null && !SELECTED_DEPOT_URLS.isEmpty()) {
+            for (int i = 0; i < activeConfig.depots.length(); i++) {
+                JSONObject dep = activeConfig.depots.optJSONObject(i);
+                if (dep == null) continue;
+                String u = dep.optString("url", "").trim();
+                String n = dep.optString("name", "仓库" + (i + 1)).trim();
+                if (!u.isEmpty() && SELECTED_DEPOT_URLS.contains(u)) {
+                    depotUrls.add(u);
+                    depotNames.add(n);
+                }
+            }
+        }
+        if (depotUrls.isEmpty()) {
+            cb.onReady(baseSites);
+            return;
+        }
+        final List<Cms.Site> combined = new ArrayList<>();
+        if (!SELECTED_SITE_KEYS.isEmpty()) {
+            combined.addAll(baseSites);
+        }
+        final int total = depotUrls.size();
+        final List<List<Cms.Site>> perDepot = new ArrayList<>(total);
+        for (int i = 0; i < total; i++) perDepot.add(null);
+        final AtomicInteger remaining = new AtomicInteger(total);
+        for (int i = 0; i < total; i++) {
+            final int dIdx = i;
+            final String dUrl = depotUrls.get(i);
+            final String dName = depotNames.get(i);
+            a.worker.execute(
+                    () -> {
+                        List<Cms.Site> resolved = Collections.emptyList();
+                        try {
+                            Cms.Config depotCfg = DEPOT_CONFIG_CACHE.get(dUrl);
+                            if (depotCfg == null) {
+                                depotCfg =
+                                        Cms.parseConfig(
+                                                SourceController.fetchImport(a, dUrl), dUrl);
+                                SourcePicker.applyEdits(a, depotCfg, dUrl);
+                                DEPOT_CONFIG_CACHE.put(dUrl, depotCfg);
+                            }
+                            List<Cms.Site> cloned = new ArrayList<>();
+                            for (Cms.Site s : depotCfg.sites) {
+                                if (s != null
+                                        && SourceController.available(a, depotCfg, s)
+                                        && s.searchable) {
+                                    cloned.add(cloneDepotSite(s, dIdx, dName, depotCfg));
+                                }
+                            }
+                            resolved = cloned;
+                        } catch (Exception ignored) {
+                        }
+                        synchronized (perDepot) {
+                            perDepot.set(dIdx, resolved);
+                        }
+                        if (remaining.decrementAndGet() == 0) {
+                            a.ui.post(
+                                    () -> {
+                                        for (List<Cms.Site> list : perDepot) {
+                                            if (list != null) combined.addAll(list);
+                                        }
+                                        if (combined.isEmpty()) {
+                                            combined.addAll(baseSites);
+                                        }
+                                        cb.onReady(combined);
+                                    });
+                        }
+                    });
+        }
+    }
+
+    private static Cms.Site cloneDepotSite(
+            Cms.Site src, int depotIdx, String depotName, Cms.Config ownerConfig) {
+        Cms.Site c = new Cms.Site();
+        c.key = "d" + depotIdx + ":" + src.key;
+        c.name =
+                (depotName != null && !depotName.isEmpty() ? ("[" + depotName + "] ") : "")
+                        + src.name;
+        c.api = src.api;
+        c.playUrl = src.playUrl;
+        c.jar = src.jar;
+        c.originalKey = src.originalKey;
+        c.originalApi = src.originalApi;
+        c.group = src.group;
+        c.sourceOrigin = src.sourceOrigin;
+        c.type = src.type;
+        c.headers.putAll(src.headers);
+        c.requiresParser = src.requiresParser;
+        c.searchable = src.searchable;
+        c.ext = src.ext;
+        c.extTooLarge = src.extTooLarge;
+        c.ownerConfig = ownerConfig;
+        return c;
     }
 
     static List<String> readSearchHistory(SharedPreferences prefs, boolean privateMode) {
@@ -1290,6 +1934,10 @@ final class MobileSearchPage {
     private static void saveSearchHistory(MainActivity a, String kw) {
         if (a == null) return;
         saveSearchHistory(a.prefs, a.privateMode, kw);
+    }
+
+    private interface ResolvedSearchRunner {
+        void start(String q, Cms.Config activeConfig, List<Cms.Site> sites);
     }
 
     private static void showSoftKeyboard(MainActivity a, View v) {

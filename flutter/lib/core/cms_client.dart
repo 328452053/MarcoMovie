@@ -1120,7 +1120,7 @@ class CmsClient {
 
   /// Shared by catalogue, detail, and the player's separate CmsClient instance.
   static Future<void> retainScriptSessions(Iterable<CmsSite> sites) {
-    final keys = sites.map(_scriptSessionKey).toSet();
+    final keys = sites.map((site) => _scriptSessionKey(site.resolvedAdapterSite)).toSet();
     PythonSourceHost.instance.retainSessions(keys);
     return JsSourceHost.retainSessions(keys);
   }
@@ -1138,6 +1138,7 @@ class CmsClient {
   }
 
   void Function() pinPlaybackSource(CmsSite site) {
+    site = site.resolvedAdapterSite;
     if (!_usesJs(site)) return () {};
     final key = _scriptSessionKey(site);
     final js = JsSourceHost.pinForPlayback(key);
@@ -1154,18 +1155,9 @@ class CmsClient {
       error.code == 'drpy_verification_required';
 
   void _requireSourceAdapter(CmsSite site) {
-    if (site.isScriptOrJarApi && !site.canBrowse) {
+    if ((site.isScriptOrJarApi || site.needsAndroidCatPaw) && !site.canBrowse) {
       throw FormatException(site.unsupportedReason);
     }
-  }
-
-  /// Strict Local-First adapter pack resolution: native local adapters always
-  /// take priority; only unadapted `csp_*` sites matched by an enabled user
-  /// adapter pack are materialized into local JS/DRPY/Python/T4 sites.
-  CmsSite _resolveAdapterSite(CmsSite site) {
-    if (!site.usesAdapterPack) return site;
-    final rule = SpiderPluginRegistry.instance.matchAdapterRule(site);
-    return rule == null ? site : rule.materializeSite(site);
   }
 
   bool _usesSpiderGateway(CmsSite site) => site.usesSpiderGateway;
@@ -1440,7 +1432,7 @@ class CmsClient {
   String _detailAction(CmsSite site) => site.type == 0 ? 'videolist' : 'detail';
 
   Future<(List<CmsCategory>, CmsListing)> fetchHome(CmsSite site) async {
-    site = _resolveAdapterSite(site);
+    site = site.resolvedAdapterSite;
     _requireSourceAdapter(site);
     if (_usesSpiderGateway(site)) {
       final raw = await _callSpiderGateway(site, 'home', {'filter': true});
@@ -1581,7 +1573,7 @@ class CmsClient {
     List<String> childIds = const [],
     CmsFilter? filter,
   }) async {
-    site = _resolveAdapterSite(site);
+    site = site.resolvedAdapterSite;
     _requireSourceAdapter(site);
     if (_usesSpiderGateway(site)) {
       final filters = <String, String>{
@@ -1805,7 +1797,7 @@ class CmsClient {
     String keyword, {
     int page = 1,
   }) async {
-    site = _resolveAdapterSite(site);
+    site = site.resolvedAdapterSite;
     _requireSourceAdapter(site);
     if (_usesSpiderGateway(site)) {
       final raw = await _callSpiderGateway(site, 'search', {
@@ -2112,6 +2104,9 @@ class CmsClient {
                     id: video.id,
                     title: video.title,
                     poster: video.poster,
+                    backdrop: video.backdrop,
+                    backdropFocus: video.backdropFocus,
+                    clearLogo: video.clearLogo,
                     remarks: video.remarks,
                     year: video.year,
                     area: video.area,
@@ -2232,7 +2227,7 @@ class CmsClient {
   int get debugDetailEmptyCacheSize => _detailEmptyCache.length;
 
   bool isM3uVodSite(CmsSite site) =>
-      site.isM3uVodApi || _resolveAdapterSite(site).isM3uVodApi;
+      site.isM3uVodApi || site.resolvedAdapterSite.isM3uVodApi;
 
   bool hasAuthoritativeEmptyDetail(CmsSite site, CmsVideo video) {
     if (video.id.trim().isEmpty || isM3uVodSite(site)) {
@@ -2500,7 +2495,7 @@ class CmsClient {
               // stale card ignores withdrawn lines and re-queries upstream
               // without writing an authoritative-empty marker.
               _detailCache.remove(cacheKey);
-              if (!site.isM3uVodApi && !_resolveAdapterSite(site).isM3uVodApi) {
+              if (!site.isM3uVodApi && !site.resolvedAdapterSite.isM3uVodApi) {
                 _recordPendingRetry(cacheKey);
               }
             } else {
@@ -2565,7 +2560,7 @@ class CmsClient {
             _detailCache.remove(cacheKey);
             _detailShareCache.remove(cacheKey);
             _detailPendingRetryCache.remove(cacheKey);
-            if (!site.isM3uVodApi && !_resolveAdapterSite(site).isM3uVodApi) {
+            if (!site.isM3uVodApi && !site.resolvedAdapterSite.isM3uVodApi) {
               _recordAuthoritativeEmpty(cacheKey);
             }
           }
@@ -2915,6 +2910,9 @@ class CmsClient {
         id: video.id,
         title: video.title,
         poster: video.poster,
+        backdrop: video.backdrop,
+        backdropFocus: video.backdropFocus,
+        clearLogo: video.clearLogo,
         remarks: video.remarks,
         year: video.year,
         area: video.area,
@@ -2941,7 +2939,7 @@ class CmsClient {
     bool forceRefresh = false,
     bool bypassFallbackLines = false,
   }) async {
-    site = _resolveAdapterSite(site);
+    site = site.resolvedAdapterSite;
     if (fallback.id.startsWith('mmquark://owned?')) {
       return _mergeDetail(CmsVideo(id: fallback.id, title: fallback.title,
           lines: [CmsLine(name: '夸克网盘', episodes: [
@@ -3249,6 +3247,11 @@ class CmsClient {
       poster: CmsParser.isBrokenPosterUrl(detailed.poster)
           ? fallback.poster
           : detailed.poster,
+      backdrop: detailed.backdrop.isEmpty ? fallback.backdrop : detailed.backdrop,
+      backdropFocus: detailed.backdropFocus ??
+          (detailed.backdrop.isEmpty || detailed.backdrop == fallback.backdrop
+              ? fallback.backdropFocus : null),
+      clearLogo: detailed.clearLogo.isEmpty ? fallback.clearLogo : detailed.clearLogo,
       remarks: mergedRemarks,
       year: detailed.year.isEmpty ? fallback.year : detailed.year,
       area: detailed.area.isEmpty ? fallback.area : detailed.area,
@@ -3681,7 +3684,7 @@ class CmsClient {
     List<CmsSniffRule> rules = const [],
     List<String> ads = const [],
   }) async {
-    site = _resolveAdapterSite(site);
+    site = site.resolvedAdapterSite;
     if (episode.url.startsWith('mmshare://') ||
         episode.url.toLowerCase().startsWith('push://') ||
         ResilientHttpClient.cloudProviderForShare(episode.url) != null) {
@@ -3720,9 +3723,8 @@ class CmsClient {
       finally { if (_quark == null) drive.close(); }
     }
     if (episode.isGatewayEpisode) {
-      if (!_usesSpiderGateway(site) &&
-          !SpiderPluginRegistry.instance.gatewayConfig.isActive) {
-        throw const FormatException('蜘蛛网关未启用，无法解析该线路播放地址');
+      if (!_usesSpiderGateway(site)) {
+        throw const FormatException('该线路的网关配置已更改，请刷新影片详情');
       }
       final parameters = Uri.parse(episode.url).queryParameters;
       final raw = jsonDecode(
@@ -3751,10 +3753,15 @@ class CmsClient {
         rules: rules,
         ads: ads,
       );
+      final gatewayHost = Uri.parse(SpiderPluginRegistry.instance.gatewayConfig.normalizedBaseUrl).host;
       return SourcePlayback.decode(
         payload,
         episode,
         localUrl: _scriptHost.resolve,
+        // Loopback in a remote response names the Android device. Only its
+        // LAN relay URL (or a direct upstream URL) is reachable here.
+        allowMediaUri: (uri) => uri.scheme != 'catpaw' &&
+            (LiveCatalogParser.isLoopbackHost(gatewayHost) || !LiveCatalogParser.isLoopbackHost(uri.host)),
         sourceHeaders: site.headers,
         sourceOrigin: _sourceCredentialOrigin(site),
       );
@@ -3998,9 +4005,11 @@ class CmsClient {
         playbackSession: episode.playbackSession, externalAudioUrl: episode.externalAudioUrl,
         variants: episode.variants.map((e) => _localScriptPlaybackHeaders(site, e)).toList());
   }
-  CmsEpisode resolveLiveEpisodeForPlayback(CmsSite site, CmsEpisode episode) =>
-      _localScriptPlaybackHeaders(site, SourcePlayback.inheritSourceHeaders(episode,
-        sourceHeaders: site.headers, sourceOrigin: _sourceCredentialOrigin(site)));
+  CmsEpisode resolveLiveEpisodeForPlayback(CmsSite site, CmsEpisode episode) {
+    site = site.resolvedAdapterSite;
+    return _localScriptPlaybackHeaders(site, SourcePlayback.inheritSourceHeaders(episode,
+      sourceHeaders: site.headers, sourceOrigin: _sourceCredentialOrigin(site)));
+  }
 
   Future<List<LiveGroup>> fetchLiveGroups(LiveSource source) async {
     final u = source.url.trim();
@@ -4010,11 +4019,13 @@ class CmsClient {
     if (source.inlineContent.isNotEmpty) {
       raw = source.inlineContent;
     } else if (source.plugin != null) {
-      if (!_usesJs(source.playbackSite)) {
+      final site = source.playbackSite.resolvedAdapterSite;
+      if (!_usesJs(site)) {
         throw const FormatException('这条直播线路的插件尚未适配当前设备，请选择其他直播来源');
       }
-      raw = await _callJs(source.playbackSite, 'liveContent', [u]);
-      origin = _sourceCredentialOrigin(source.playbackSite)?.toString() ?? origin;
+      raw = await _callJs(site, 'liveContent', [u]);
+      origin = _sourceCredentialOrigin(site)?.toString() ?? origin;
+      playbackHeaders = {...source.headers, ...site.headers};
     } else if (u.startsWith('data:')) {
       final b64Idx = u.indexOf('base64,');
       if (b64Idx < 0) throw const FormatException('内嵌直播列表格式无效');

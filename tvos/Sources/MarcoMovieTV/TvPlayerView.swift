@@ -84,7 +84,7 @@ public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol, Pl
 
     public var hasReadyCurrentItem: Bool {
         guard let item = activeItem, avPlayer.currentItem === item else { return false }
-        return hasEnteredReadyStateForCurrentItem && initialSeekCompleted
+        return item.status == .readyToPlay && initialSeekCompleted
     }
 
     public var currentTimeMs: Int {
@@ -163,7 +163,11 @@ public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol, Pl
                 }
                 switch status {
                 case .readyToPlay:
+                    guard !strongSelf.hasEnteredReadyStateForCurrentItem else { return }
                     strongSelf.hasEnteredReadyStateForCurrentItem = true
+                    if initialSeekMs > 0 {
+                        strongSelf.seekAndResume(initialSeekMs, item: observedItem, token: token)
+                    }
                     strongSelf.updateNaturalSizeBadge(from: observedItem)
                     strongSelf.discoverMediaSelectionTracks(for: observedItem, token: token)
                 case .failed:
@@ -177,22 +181,23 @@ public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol, Pl
         avPlayer.replaceCurrentItem(with: item)
         discoverMediaSelectionTracks(for: item, token: token)
 
-        if initialSeekMs > 0 {
-            let target = CMTime(value: CMTimeValue(initialSeekMs), timescale: 1000)
-            avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let strongSelf = self,
-                          strongSelf.activeItemToken == token,
-                          strongSelf.activeItem === item
-                    else {
-                        return
-                    }
-                    strongSelf.initialSeekCompleted = true
-                    strongSelf.play()
-                }
-            }
-        } else {
+        if initialSeekMs <= 0 {
             play()
+        }
+    }
+
+    private func seekAndResume(_ milliseconds: Int, item: AVPlayerItem, token: UInt64) {
+        let time = CMTime(value: CMTimeValue(milliseconds), timescale: 1000)
+        avPlayer.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeItemToken == token, self.activeItem === item else { return }
+                guard finished else {
+                    self.onPlaybackFailed?(token, "无法定位到原播放进度，请重试或切换线路")
+                    return
+                }
+                self.initialSeekCompleted = true
+                self.play()
+            }
         }
     }
 
@@ -466,7 +471,14 @@ private struct NativeTvOSPlayerRepresentable: UIViewControllerRepresentable {
                 }
                 items.append(episodeAction)
             }
-            if vodLineNames.count > 1 {
+            if vodLineNames.count == 2 {
+                let alternate = activeVodLineIndex == 0 ? 1 : 0
+                let switchLine = UIAction(
+                    title: "切换至\(vodLineNames[alternate])",
+                    image: UIImage(systemName: "arrow.triangle.branch")
+                ) { _ in coordinator.onSelectVodLine(alternate) }
+                items.append(switchLine)
+            } else if vodLineNames.count > 2 {
                 let lineActions = vodLineNames.enumerated().map { idx, name in
                     UIAction(
                         title: name,
@@ -610,11 +622,15 @@ public struct TvPlayerView: View {
                     autoNext: appModel.preferences.autoNext
                 )
                 coordinator = created
+                appModel.attachPlaybackCoordinator(created, sessionID: initialSession.id)
                 created.startInitialLoad()
             }
         }
         .onDisappear {
-            coordinator?.teardownAndPersist()
+            // A full-screen episode picker temporarily hides this view while the session is still active.
+            if appModel.activePlayback?.id != initialSession.id {
+                coordinator?.teardownAndPersist()
+            }
             setIdleTimerDisabled(false)
         }
     }
@@ -641,6 +657,7 @@ private struct TvPlayerContentView: View {
     @State private var pickerDescending: Bool = false
     @State private var missingEpisodePrompt: VodLineSwitchMissingEpisodeInfo?
     @FocusState private var missingPromptStayFocused: Bool
+    @FocusState private var retryFocused: Bool
 
     private let speedChoices: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
 
@@ -673,27 +690,32 @@ private struct TvPlayerContentView: View {
             Color.black.ignoresSafeArea()
 
             #if os(tvOS)
-            NativeTvOSPlayerRepresentable(
-                player: engine.avPlayer,
-                title: currentSession.video.title,
-                subtitle: currentEpisode?.name ?? "",
-                isLiveStream: currentSession.isLiveStream,
-                hasEpisodePicker: !currentSession.isLiveStream && !currentSession.video.lines.isEmpty,
-                vodLineNames: currentSession.video.lines.map(\.name),
-                activeVodLineIndex: currentSession.lineIndex,
-                liveLineCount: currentSession.liveLineCount,
-                activeLiveLineIndex: currentSession.episodeIndex,
-                onOpenEpisodeSelection: {
-                    openEpisodeSelection()
-                },
-                onSelectVodLine: { lineIdx in
-                    handleVodLineSwitch(coordinator.switchVodLine(to: lineIdx))
-                },
-                onSelectLiveLine: { lineIdx in
-                    _ = coordinator.switchLiveLine(to: lineIdx)
-                }
-            )
-            .ignoresSafeArea()
+            // AVKit owns a fullscreen UIKit focus environment. Give the remote
+            // to the recovery controls while preserving the engine and session.
+            if coordinator.errorMessage == nil && missingEpisodePrompt == nil {
+                NativeTvOSPlayerRepresentable(
+                    player: engine.avPlayer,
+                    title: currentSession.video.title,
+                    subtitle: currentEpisode?.name ?? "",
+                    isLiveStream: currentSession.isLiveStream,
+                    hasEpisodePicker: !currentSession.isLiveStream && !currentSession.video.lines.isEmpty,
+                    vodLineNames: currentSession.video.lines.map(\.name),
+                    activeVodLineIndex: currentSession.lineIndex,
+                    liveLineCount: currentSession.liveLineCount,
+                    activeLiveLineIndex: currentSession.episodeIndex,
+                    onOpenEpisodeSelection: {
+                        openEpisodeSelection()
+                    },
+                    onSelectVodLine: { lineIdx in
+                        handleVodLineSwitch(coordinator.switchVodLine(to: lineIdx))
+                    },
+                    onSelectLiveLine: { lineIdx in
+                        _ = coordinator.switchLiveLine(to: lineIdx)
+                    }
+                )
+                .ignoresSafeArea()
+                .onMoveCommand(perform: currentSession.isLiveStream && !currentSession.liveFlatChannels.isEmpty ? moveLiveChannel : nil)
+            }
             #else
             VideoPlayer(player: engine.avPlayer)
                 .ignoresSafeArea()
@@ -710,11 +732,11 @@ private struct TvPlayerContentView: View {
                 .background(.ultraThinMaterial)
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let err = coordinator.errorMessage {
+            } else if missingEpisodePrompt == nil, let err = coordinator.errorMessage {
                 errorOverlayView(errorText: err)
             }
 
-            if showHudBanner {
+            if showHudBanner && coordinator.errorMessage == nil && missingEpisodePrompt == nil {
                 hudBannerView
             }
             #if !os(tvOS)
@@ -778,19 +800,6 @@ private struct TvPlayerContentView: View {
             .frame(minWidth: 1120, minHeight: 680)
         }
         #endif
-        #if os(tvOS)
-        .onMoveCommand { direction in
-            guard missingEpisodePrompt == nil, currentSession.isLiveStream, !currentSession.liveFlatChannels.isEmpty else { return }
-            switch direction {
-            case .up:
-                coordinator.switchLiveChannel(delta: -1)
-            case .down:
-                coordinator.switchLiveChannel(delta: 1)
-            default:
-                break
-            }
-        }
-        #endif
         .tvExitHandler {
             if missingEpisodePrompt != nil {
                 missingEpisodePrompt = nil
@@ -812,6 +821,16 @@ private struct TvPlayerContentView: View {
             hudHideTask = nil
         }
     }
+
+    #if os(tvOS)
+    private func moveLiveChannel(_ direction: MoveCommandDirection) {
+        switch direction {
+        case .up: coordinator.switchLiveChannel(delta: -1)
+        case .down: coordinator.switchLiveChannel(delta: 1)
+        default: break
+        }
+    }
+    #endif
 
     private func errorOverlayView(errorText: String) -> some View {
         let prefix = coordinator.errorIsPlaybackFailure ? "播放失败" : "播放地址解析失败"
@@ -842,7 +861,10 @@ private struct TvPlayerContentView: View {
                 Button("重试") {
                     coordinator.retryCurrent()
                 }
+                .accessibilityIdentifier("player.retry")
                 .buttonStyle(TvPillButtonStyle(prominent: true))
+                .focused($retryFocused)
+                .onAppear { retryFocused = true }
 
                 if currentSession.isLiveStream {
                     if liveLines > 1 {

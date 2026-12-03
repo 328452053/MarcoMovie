@@ -85,7 +85,7 @@ class DanmakuView extends View implements AutoCloseable {
 
     void setMobileStyle(float areaRatio, int opacityPct, int speedPreset) {
         this.area = Math.max(0.15f, Math.min(1.0f, areaRatio));
-        this.opacity = Math.max(0.20f, Math.min(1.0f, opacityPct / 100f));
+        this.opacity = Math.max(0.0f, Math.min(1.0f, opacityPct / 100f));
         this.speedMultiplier = speedPreset == 0 ? 0.78f : (speedPreset == 2 ? 1.32f : 1.0f);
         invalidate();
     }

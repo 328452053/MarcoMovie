@@ -471,14 +471,21 @@ final class DetailScreen {
         d.setCornerRadius(h > 0 ? h / 2f : a.dp(19));
         if (focused) {
             d.setColor(MainActivity.WHITE);
-            b.setTextColor(MainActivity.DARK);
-            float scale = a.reduced ? 1f : 1.04f;
+            d.setStroke(Math.max(2, a.dp(2)), 0xffffffff);
+            b.setTextColor(0xff090c14);
+            float scale = a.reduced ? 1f : 1.05f;
             b.animate().scaleX(scale).scaleY(scale).setDuration(a.reduced ? 0 : 130).start();
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                b.setElevation(a.dp(6));
+            }
         } else {
             d.setColor(activeAccent ? 0xcc3a4e68 : 0x781c202c);
             d.setStroke(Math.max(1, a.dp(1)), activeAccent ? 0x8082b4ff : 0x38ffffff);
             b.setTextColor(MainActivity.WHITE);
             b.animate().scaleX(1f).scaleY(1f).setDuration(a.reduced ? 0 : 130).start();
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                b.setElevation(0f);
+            }
         }
         b.setBackground(d);
         b.setPadding(pl, pt, pr, pb);
@@ -511,23 +518,34 @@ final class DetailScreen {
 
     static void styleHeroPlayButton(MainActivity a, Button b, boolean focused) {
         FocusMotion.unclipAncestors(b);
+        int pl = b.getPaddingLeft() > 0 ? b.getPaddingLeft() : a.dp(24);
+        int pt = b.getPaddingTop() >= 0 ? b.getPaddingTop() : a.dp(9);
+        int pr = b.getPaddingRight() > 0 ? b.getPaddingRight() : a.dp(24);
+        int pb = b.getPaddingBottom() >= 0 ? b.getPaddingBottom() : a.dp(9);
         GradientDrawable d = new GradientDrawable();
         d.setShape(GradientDrawable.RECTANGLE);
         int h = b.getHeight() > 0 ? b.getHeight() : b.getMinimumHeight();
         d.setCornerRadius(h > 0 ? h / 2f : a.dp(23));
         if (focused) {
             d.setColor(MainActivity.WHITE);
+            d.setStroke(Math.max(2, a.dp(2)), 0xffffffff);
             b.setTextColor(0xff090c14);
-            float scale = a.reduced ? 1f : 1.05f;
+            float scale = a.reduced ? 1f : 1.055f;
             b.animate().scaleX(scale).scaleY(scale).setDuration(a.reduced ? 0 : 140).start();
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                b.setElevation(a.dp(6));
+            }
         } else {
-            d.setColor(0xd8ffffff);
-            d.setStroke(Math.max(1, a.dp(1)), 0x66ffffff);
-            b.setTextColor(0xff0c101a);
+            d.setColor(0x68242b3a);
+            d.setStroke(Math.max(1, a.dp(1.25f)), 0x68ffffff);
+            b.setTextColor(0xfff5f5f7);
             b.animate().scaleX(1f).scaleY(1f).setDuration(a.reduced ? 0 : 140).start();
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                b.setElevation(0f);
+            }
         }
         b.setBackground(d);
-        b.setPadding(a.dp(32), a.dp(9), a.dp(32), a.dp(9));
+        b.setPadding(pl, pt, pr, pb);
     }
 
     static List<String> collectMetaPills(Cms.Video v) {
@@ -649,7 +667,7 @@ final class DetailScreen {
         return sb.toString();
     }
 
-    private static void styleAppleShelfPill(
+    static void styleAppleShelfPill(
             MainActivity a, Button b, boolean focused, boolean selected) {
         FocusMotion.unclipAncestors(b);
         GradientDrawable d = new GradientDrawable();
@@ -679,7 +697,7 @@ final class DetailScreen {
         b.setPadding(a.dp(16), a.dp(7), a.dp(16), a.dp(7));
     }
 
-    private static void bindEpisodeCardText(
+    static void bindEpisodeCardText(
             Button b, String titlePart, String specPart, boolean focused) {
         String safeTitle = titlePart == null ? "" : titlePart;
         String safeSpec = specPart == null ? "" : specPart.trim();
@@ -714,7 +732,7 @@ final class DetailScreen {
         b.setText(ssb);
     }
 
-    private static void styleAppleEpisodeCard(
+    static void styleAppleEpisodeCard(
             MainActivity a, Button b, boolean focused, boolean activeBookmark) {
         FocusMotion.unclipAncestors(b);
         GradientDrawable d = new GradientDrawable();
@@ -744,7 +762,7 @@ final class DetailScreen {
         b.setPadding(a.dp(13), a.dp(10), a.dp(13), a.dp(10));
     }
 
-    private static Button makeCompactShelfAction(
+    static Button makeCompactShelfAction(
             MainActivity a, String label, String tag, boolean active, Runnable action) {
         final Button b = a.button(label, tag, action);
         b.setSingleLine(true);
@@ -889,23 +907,6 @@ final class DetailScreen {
                             "detail-line:" + n,
                             () -> {
                                 renderEpisodes(a, site, video, index, 0, panel, null);
-                                View play = a.root.findViewWithTag("detail-play");
-                                if (play instanceof Button) {
-                                    ((Button) play).setText("►  开始播放");
-                                    play.setOnClickListener(
-                                            v -> {
-                                                Cms.Line targetLine = video.lines.get(index);
-                                                if (targetLine == null
-                                                        || targetLine.episodes == null
-                                                        || targetLine.episodes.isEmpty()) return;
-                                                a.resumeAt = 0;
-                                                a.resolvePlayer(
-                                                        site,
-                                                        video,
-                                                        targetLine,
-                                                        targetLine.episodes.get(0));
-                                            });
-                                }
                                 View epFile = a.root.findViewWithTag("detail-episode-file");
                                 if (epFile instanceof TextView
                                         && !video.lines.get(index).episodes.isEmpty()) {
@@ -1209,7 +1210,7 @@ final class DetailScreen {
      * Chooses the optimal number of columns per row on TV so every episode's full name fits
      * comfortably without truncation while maintaining clean Apple grid density.
      */
-    private static int computeColumnsPerRow(
+    static int computeColumnsPerRow(
             TvSeriesScraper.ScrapedLine scrapedLine,
             List<Integer> orderedIndices,
             int start,

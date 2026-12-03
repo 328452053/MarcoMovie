@@ -1166,20 +1166,35 @@ public final class MpvPlayer extends MoviePlayer {
         List<JSONObject> out = new ArrayList<>();
         String target = mpvTrackType(type);
         if (target.isEmpty() || released || !initialized) return out;
-        try {
-            String raw = MPVLib.getPropertyString("track-list");
-            if (raw == null || raw.isEmpty()) return out;
-            JSONArray array = new JSONArray(raw);
-            for (int i = 0; i < array.length(); i++) {
-                JSONObject item = array.optJSONObject(i);
-                if (item != null && target.equals(item.optString("type"))) {
-                    if (type == C.TRACK_TYPE_VIDEO && item.optBoolean("albumart", false)) {
-                        continue;
-                    }
-                    out.add(item);
-                }
+        Integer count = MPVLib.getPropertyInt("track-list/count");
+        if (count == null) return out;
+        for (int n = 0; n < count; n++) {
+            String path = "track-list/" + n + "/";
+            if (!target.equals(MPVLib.getPropertyString(path + "type"))) continue;
+            if (type == C.TRACK_TYPE_VIDEO
+                    && Boolean.TRUE.equals(MPVLib.getPropertyBoolean(path + "albumart"))) continue;
+            Integer id = MPVLib.getPropertyInt(path + "id");
+            if (id == null) continue;
+            JSONObject item = new JSONObject();
+            try {
+                item.put("id", id);
+                item.put("type", target);
+                for (String key : new String[] {"title", "codec", "lang", "external-filename"})
+                    item.put(key, MPVLib.getPropertyString(path + key));
+                for (String key : new String[] {"selected", "external"})
+                    item.put(key, MPVLib.getPropertyBoolean(path + key));
+                for (String key :
+                        new String[] {
+                            "demux-w",
+                            "demux-h",
+                            "demux-bitrate",
+                            "hls-bitrate",
+                            "demux-channel-count"
+                        }) item.put(key, MPVLib.getPropertyInt(path + key));
+                item.put("demux-fps", MPVLib.getPropertyDouble(path + "demux-fps"));
+                out.add(item);
+            } catch (org.json.JSONException ignored) {
             }
-        } catch (Exception ignored) {
         }
         return out;
     }
@@ -1194,7 +1209,7 @@ public final class MpvPlayer extends MoviePlayer {
                         JSONObject t = tracks.get(i);
                         int w = t.optInt("demux-w", 0);
                         int h = t.optInt("demux-h", 0);
-                        int bitrate = t.optInt("demux-bitrate", 0);
+                        int bitrate = t.optInt("demux-bitrate", t.optInt("hls-bitrate", 0));
                         float fps = (float) t.optDouble("demux-fps", 0.0);
                         String codec = t.optString("codec", "").trim().toUpperCase(Locale.ROOT);
                         boolean selected = t.optBoolean("selected", false);
@@ -1279,9 +1294,7 @@ public final class MpvPlayer extends MoviePlayer {
                                             ? "aid"
                                             : type == C.TRACK_TYPE_TEXT ? "sid" : "";
                     if (prop.isEmpty()) return null;
-                    if (type == C.TRACK_TYPE_VIDEO) {
-                        manualVideoTrackIndex = index >= 0 ? index : -1;
-                    }
+                    if (index < 0 && type == C.TRACK_TYPE_VIDEO) manualVideoTrackIndex = -1;
                     if (index == -2) {
                         MPVLib.setPropertyString(prop, "no");
                     } else if (index < 0) {
@@ -1290,7 +1303,8 @@ public final class MpvPlayer extends MoviePlayer {
                         List<JSONObject> tracks = mpvTracks(type);
                         if (index < tracks.size()) {
                             int id = tracks.get(index).optInt("id", index + 1);
-                            MPVLib.setPropertyString(prop, String.valueOf(id));
+                            MPVLib.setPropertyInt(prop, id);
+                            if (type == C.TRACK_TYPE_VIDEO) manualVideoTrackIndex = index;
                         }
                     }
                     return null;

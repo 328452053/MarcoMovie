@@ -320,7 +320,7 @@ final class TvQrInputHelper {
      */
     static void attachToExistingPluginEditText(MainActivity a, EditText input) {
         if (a == null || input == null || !a.isTvDevice()) return;
-        if (Boolean.TRUE.equals(input.getTag(android.R.id.edit))) return;
+        if (Boolean.TRUE.equals(input.getTag(AppDialog.TAG_EDIT_STYLED))) return;
         ViewGroup parent =
                 input.getParent() instanceof ViewGroup ? (ViewGroup) input.getParent() : null;
         if (!(parent instanceof LinearLayout)) return;
@@ -343,7 +343,7 @@ final class TvQrInputHelper {
 
         if (ll.getOrientation() == LinearLayout.HORIZONTAL) {
             if (ll.findViewWithTag(TAG_QR_BUTTON) != null) return;
-            input.setTag(android.R.id.edit, Boolean.TRUE);
+            input.setTag(AppDialog.TAG_EDIT_STYLED, Boolean.TRUE);
             adaptEditTextForTv(a, input);
             ViewGroup.LayoutParams curLp = input.getLayoutParams();
             if (curLp instanceof LinearLayout.LayoutParams) {
@@ -367,7 +367,7 @@ final class TvQrInputHelper {
         }
         if (ll.getOrientation() != LinearLayout.VERTICAL) return;
 
-        input.setTag(android.R.id.edit, Boolean.TRUE);
+        input.setTag(AppDialog.TAG_EDIT_STYLED, Boolean.TRUE);
         adaptEditTextForTv(a, input);
         ViewGroup.LayoutParams oldLp = input.getLayoutParams();
         ll.removeViewAt(idx);

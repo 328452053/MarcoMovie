@@ -35,8 +35,33 @@ final class SourcePreferences {
         for (Cms.Site site : a.config.sites) if (a.available(site)) sites.add(site);
         String[] names = new String[sites.size() + 1];
         names[0] = "跟随上次选择";
-        for (int i = 0; i < sites.size(); i++)
-            names[i + 1] = (isPreferred(a, sites.get(i)) ? "★ " : "") + sites.get(i).name;
+        String curPref = a.prefs.getString(Prefs.PREFERRED_SITE, "");
+        int selected = 0;
+        for (int i = 0; i < sites.size(); i++) {
+            boolean pref = isPreferred(a, sites.get(i));
+            if (pref || (!curPref.isEmpty() && curPref.equals(identity(sites.get(i))))) {
+                selected = i + 1;
+            }
+            names[i + 1] = (pref ? "★ " : "") + sites.get(i).name;
+        }
+        if (!a.isTvDevice()) {
+            MobileBottomSheet.showPicker(
+                    a,
+                    "默认偏好源",
+                    "启动或恢复时优先进入指定的偏好片源",
+                    names,
+                    selected,
+                    index -> {
+                        a.prefs
+                                .edit()
+                                .putString(
+                                        Prefs.PREFERRED_SITE,
+                                        index == 0 ? "" : identity(sites.get(index - 1)))
+                                .apply();
+                        a.toast(index == 0 ? "已取消默认偏好源" : "已保存默认偏好源");
+                    });
+            return;
+        }
         new AppDialog.Builder(a)
                 .wrapChoices()
                 .setTitle("默认偏好源")

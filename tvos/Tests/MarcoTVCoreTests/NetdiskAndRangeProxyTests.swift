@@ -1165,7 +1165,15 @@ final class NetdiskAndRangeProxyTests: XCTestCase {
 
 // MARK: - Controlled Virtual Large-File HTTP 200 (Range-Ignoring) Upstream Server
 
-private final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
+final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
+    // The first 32 KiB of a 256 × 128 black RGB PNG. The IDAT chunk contains a
+    // stored DEFLATE block, so its initial scanlines are literal zero bytes.
+    static let artworkPrefix: Data = {
+        var bytes = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAQAAAACACAIAAABr1yBdAAGAlUlEQVR4AQD7/wQAAAAAAAAAAAA=")!
+        bytes.append(Data(repeating: 0, count: 32 * 1024 - bytes.count))
+        return bytes
+    }()
+
     struct Stats {
         let requestCount: Int
         let totalBytesWritten: Int64
@@ -1176,6 +1184,7 @@ private final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
 
     let virtualSize: Int64
     private let streamBlockSize: Int
+    private let stallAfterPNGPrefix: Bool
     private let queue = DispatchQueue(label: "com.pilipala.marcoMovie.tests.large200", attributes: .concurrent)
     private let lock = NSLock()
     private var listener: NWListener?
@@ -1188,8 +1197,10 @@ private final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
     private var recordedAuthorizations: [String] = []
     private var chunkDelayMs: Int = 0
     private var redirectLocation: String?
+    private var redirectPathMarker = "redirect"
 
-    init(virtualSize: Int64, streamBlockSize: Int = 65_536) {
+    init(virtualSize: Int64, streamBlockSize: Int = 65_536, stallAfterPNGPrefix: Bool = false) {
+        self.stallAfterPNGPrefix = stallAfterPNGPrefix
         self.virtualSize = virtualSize
         self.streamBlockSize = streamBlockSize
     }
@@ -1213,9 +1224,10 @@ private final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
         lock.unlock()
     }
 
-    func setRedirectLocation(_ location: String?) {
+    func setRedirectLocation(_ location: String?, matchingPath marker: String = "redirect") {
         lock.lock()
         redirectLocation = location
+        redirectPathMarker = marker
         lock.unlock()
     }
 
@@ -1229,6 +1241,17 @@ private final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
             recordedCookies: recordedCookies,
             recordedAuthorizations: recordedAuthorizations
         )
+    }
+
+    func statsAfterPrefixWrite() async throws -> Stats {
+        // The client and NWConnection's send completion run on different queues.
+        let deadline = Date().addingTimeInterval(2)
+        var stats = snapshotStats()
+        while stats.totalBytesWritten == 0 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 5_000_000)
+            stats = snapshotStats()
+        }
+        return stats
     }
 
     func start() async throws -> UInt16 {
@@ -1333,7 +1356,7 @@ private final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
             requestCount += 1
             if let c = headers["cookie"], !c.isEmpty { recordedCookies.append(c) }
             if let a = headers["authorization"], !a.isEmpty { recordedAuthorizations.append(a) }
-            return path.contains("redirect") ? redirectLocation : nil
+            return path.contains(redirectPathMarker) ? redirectLocation : nil
         }()
 
         if let location = redirTarget {
@@ -1347,6 +1370,27 @@ private final class LoopbackLargeNonRangeUpstreamServer: @unchecked Sendable {
             ].joined(separator: "\r\n")
             conn.send(content: Data(hdr.utf8), isComplete: true, completion: .contentProcessed { _ in
                 conn.cancel()
+            })
+            return
+        }
+
+        if stallAfterPNGPrefix {
+            // Flush enough PNG data for CFNetwork to deliver the HTTP response,
+            // then leave the incomplete body open until the client cancels it.
+            let header = [
+                "HTTP/1.1 200 OK", "Content-Type: image/png", "X-Content-Type-Options: nosniff",
+                "Content-Length: \(virtualSize)", "Cache-Control: no-store", "Connection: close", "", "",
+            ].joined(separator: "\r\n")
+            var response = Data(header.utf8)
+            response.append(Self.artworkPrefix)
+            conn.send(content: response, completion: .contentProcessed { error in
+                guard error == nil else { conn.cancel(); return }
+                self.lock.lock()
+                self.totalBytesWritten += Int64(Self.artworkPrefix.count)
+                self.lock.unlock()
+                conn.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in
+                    conn.cancel()
+                }
             })
             return
         }

@@ -24,8 +24,10 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
+
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
@@ -37,12 +39,54 @@ import java.util.List;
 final class CatalogScreen {
     private CatalogScreen() {}
 
-    /** Visible back entry so remote and touch users can always leave a library page. */
-    static void addBack(MainActivity a, String tag) {
-        a.body.addView(
-                a.navButton("‹ 返回", tag, a::onBackPressed),
-                new LinearLayout.LayoutParams(a.dp(82), a.dp(32)));
-        a.gap(a.body, 8);
+    /** Modern 10-foot Chinese page header replacing legacy ASCII eyebrows and 82x32dp back buttons. */
+    private static void addModernHeader(
+            MainActivity a, String titleText, String metaText, View... actions) {
+        LinearLayout header = a.row();
+        header.setTag("catalog-modern-header");
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setClipChildren(false);
+        header.setClipToPadding(false);
+
+        TextView heading = a.text(titleText == null ? "" : titleText, 28, TvV17Theme.TEXT);
+        heading.setTypeface(null, Typeface.BOLD);
+        heading.setSingleLine(true);
+        heading.setEllipsize(TextUtils.TruncateAt.END);
+        header.addView(heading, new LinearLayout.LayoutParams(-2, -2));
+
+        if (metaText != null && !metaText.trim().isEmpty()) {
+            TextView pill = a.text(metaText.trim(), 12, 0xccebebf5);
+            pill.setTypeface(null, Typeface.BOLD);
+            pill.setSingleLine(true);
+            pill.setEllipsize(TextUtils.TruncateAt.END);
+            pill.setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(5));
+            pill.setBackground(TvV17Surface.rounded(0x22ffffff, a.dp(999), 0, 0));
+            LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(-2, -2);
+            pillLp.leftMargin = a.dp(14);
+            header.addView(pill, pillLp);
+        }
+
+        header.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        if (actions != null) {
+            for (View act : actions) {
+                if (act == null) continue;
+                LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-2, a.dp(38));
+                alp.leftMargin = a.dp(10);
+                header.addView(act, alp);
+            }
+        }
+        a.body.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(a.body, 18);
+    }
+
+    private static Button buildHeaderPill(
+            MainActivity a, String label, String tag, Runnable onClick) {
+        Button b = a.navButton(label, tag, onClick);
+        b.setMinimumHeight(a.dp(38));
+        b.setMinHeight(a.dp(38));
+        b.setPadding(a.dp(16), 0, a.dp(16), 0);
+        return b;
     }
 
     static void categories(MainActivity a, Cms.Site s) {
@@ -50,21 +94,25 @@ final class CatalogScreen {
             PlaybackControls.resetTvSessionSpeed();
         }
         a.prefs.edit().putString(Prefs.SELECTED_SITE, s.key).apply();
-        a.renderPage(s.name, "CHOOSE A CATEGORY");
-        addBack(a, "catalog-back");
-        LinearLayout actions = a.row();
-        a.addButton(actions, a.button("全局搜索", "search", a::globalSearchDialog));
-        a.addButton(
-                actions,
-                a.button(
+        a.renderPage("", "");
+        a.body.setPadding(a.dp(48), a.dp(24), a.dp(48), a.dp(36));
+        a.body.setClipChildren(false);
+        a.body.setClipToPadding(false);
+
+        Button searchBtn = buildHeaderPill(a, "全局搜索", "search", a::globalSearchDialog);
+        Button latestBtn =
+                buildHeaderPill(
+                        a,
                         "最新内容",
                         "latest",
                         () ->
                                 a.open(
                                         new MainActivity.Screen(
                                                 () -> videos(a, s, "", "最新内容", 1, null)),
-                                        true)));
-        a.body.addView(actions);
+                                        true));
+        Button backBtn = buildHeaderPill(a, "‹ 返回", "catalog-back", a::onBackPressed);
+        addModernHeader(a, s.name, "选择分类", searchBtn, latestBtn, backBtn);
+
         a.load(
                 "正在读取分类…",
                 () -> Cms.categories(a.engine(s).home()),
@@ -73,20 +121,102 @@ final class CatalogScreen {
                         a.paragraph("来源没有返回分类，可尝试“最新内容”或搜索。");
                         return;
                     }
-                    for (Cms.Category c : cats)
-                        a.addButton(
-                                a.body,
-                                a.button(
-                                        c.name,
-                                        "category:" + c.id,
-                                        () ->
-                                                a.open(
-                                                        new MainActivity.Screen(
-                                                                () ->
-                                                                        videos(
-                                                                                a, s, c.id, c.name,
-                                                                                1, null)),
-                                                        true)));
+                    int cols = a.isTvDevice() ? 4 : 2;
+                    List<View> pills = new ArrayList<>(cats.size());
+                    LinearLayout row = null;
+                    for (int i = 0; i < cats.size(); i++) {
+                        final Cms.Category c = cats.get(i);
+                        if (i % cols == 0) {
+                            row = a.row();
+                            row.setClipChildren(false);
+                            row.setClipToPadding(false);
+                            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+                            rlp.bottomMargin = a.dp(12);
+                            a.body.addView(row, rlp);
+                        }
+                        final Button pill = new Button(a);
+                        pill.setId(View.generateViewId());
+                        pill.setTag("category:" + c.id);
+                        pill.setText(c.name);
+                        pill.setAllCaps(false);
+                        pill.setTextSize(15f);
+                        pill.setTypeface(null, Typeface.BOLD);
+                        pill.setSingleLine(true);
+                        pill.setEllipsize(TextUtils.TruncateAt.END);
+                        pill.setGravity(Gravity.CENTER);
+                        pill.setPadding(a.dp(16), a.dp(14), a.dp(16), a.dp(14));
+                        pill.setMinHeight(a.dp(52));
+                        pill.setMinimumHeight(a.dp(52));
+                        pill.setFocusable(true);
+                        pill.setFocusableInTouchMode(true);
+                        pill.setClickable(true);
+                        UiCompat.setDefaultFocusHighlightEnabled(pill, false);
+                        final GradientDrawable bg =
+                                TvV17Surface.rounded(
+                                        TvV17Theme.SURFACE_CARD, a.dp(14), 0, 0);
+                        pill.setBackground(bg);
+                        pill.setTextColor(TvV17Theme.TEXT);
+                        a.pressFeedback(pill);
+                        pill.setOnClickListener(
+                                v ->
+                                        a.open(
+                                                new MainActivity.Screen(
+                                                        () ->
+                                                                videos(
+                                                                        a, s, c.id, c.name, 1,
+                                                                        null)),
+                                                true));
+                        final FocusMotion.SpringHandle spring =
+                                FocusMotion.bindCustomSpring(
+                                        a,
+                                        pill,
+                                        1.045f,
+                                        p -> {
+                                            FocusMotion.unclipAncestors(pill);
+                                            bg.setColor(
+                                                    FocusMotion.lerpColor(
+                                                            TvV17Theme.SURFACE_CARD,
+                                                            TvV17Theme.FOCUS,
+                                                            p));
+                                            pill.setTextColor(
+                                                    FocusMotion.lerpColor(
+                                                            TvV17Theme.TEXT,
+                                                            TvV17Theme.FOCUS_TEXT,
+                                                            p));
+                                        });
+                        pill.setOnFocusChangeListener((v, f) -> spring.setFocused(f));
+                        LinearLayout.LayoutParams lp =
+                                new LinearLayout.LayoutParams(0, a.dp(56), 1f);
+                        if (i % cols < cols - 1) lp.rightMargin = a.dp(12);
+                        row.addView(pill, lp);
+                        pills.add(pill);
+                        if (i == 0 && a.isTvDevice()) a.tvInitialFocus = pill;
+                    }
+                    int rem = cats.size() % cols;
+                    if (rem > 0 && row != null) {
+                        for (int k = rem; k < cols; k++) {
+                            LinearLayout.LayoutParams blank =
+                                    new LinearLayout.LayoutParams(0, 1, 1f);
+                            if (k < cols - 1) blank.rightMargin = a.dp(12);
+                            row.addView(new View(a), blank);
+                        }
+                    }
+                    for (int i = 0; i < pills.size(); i++) {
+                        View cur = pills.get(i);
+                        int r = i / cols;
+                        int col = i % cols;
+                        if (col > 0) cur.setNextFocusLeftId(pills.get(i - 1).getId());
+                        if (col + 1 < cols && i + 1 < pills.size())
+                            cur.setNextFocusRightId(pills.get(i + 1).getId());
+                        if (r > 0) cur.setNextFocusUpId(pills.get((r - 1) * cols + col).getId());
+                        int downIdx = (r + 1) * cols + col;
+                        if (downIdx < pills.size())
+                            cur.setNextFocusDownId(pills.get(downIdx).getId());
+                    }
+                    if (a.tvInitialFocus != null) {
+                        final View focusTarget = a.tvInitialFocus;
+                        a.ui.post(focusTarget::requestFocus);
+                    }
                 });
     }
 
@@ -95,9 +225,14 @@ final class CatalogScreen {
         if (a.isTvDevice()) {
             PlaybackControls.resetTvSessionSpeed();
         }
-        a.renderPage(title, "EXPLORE THE LIBRARY");
-        addBack(a, "catalog-back");
-        a.paragraph(s.name + " · 第 " + page + " 页");
+        a.renderPage("", "");
+        a.body.setPadding(a.dp(48), a.dp(24), a.dp(48), a.dp(36));
+        a.body.setClipChildren(false);
+        a.body.setClipToPadding(false);
+
+        Button backBtn = buildHeaderPill(a, "‹ 返回", "catalog-back", a::onBackPressed);
+        addModernHeader(a, title, s.name + " · 第 " + page + " 页", backBtn);
+
         a.load(
                 "正在读取影片…",
                 () -> {
@@ -114,6 +249,14 @@ final class CatalogScreen {
                                     a.windowWidth() / a.getResources().getDisplayMetrics().density,
                                     a.formFactor,
                                     a.isPortrait());
+                    int availPx = Math.max(a.dp(480), a.windowWidth() - a.dp(48) * 2);
+                    int cellMarginH = a.dp(6);
+                    int cardPadH = a.dp(5);
+                    int posterWPx =
+                            Math.max(
+                                    a.dp(88),
+                                    (availPx / Math.max(1, cols)) - cellMarginH * 2 - cardPadH * 2);
+                    int posterHPx = Math.round(posterWPx * 1.5f);
                     LinearLayout cards = null;
                     for (int i = 0; i < list.videos.size(); i++) {
                         if (i % cols == 0) {
@@ -125,51 +268,65 @@ final class CatalogScreen {
                         }
                         Cms.Video v = list.videos.get(i);
                         LinearLayout card = a.vertical();
-                        card.setPadding(a.dp(5), a.dp(5), a.dp(5), a.dp(10));
+                        card.setPadding(cardPadH, a.dp(5), cardPadH, a.dp(10));
+                        card.setGravity(Gravity.CENTER_HORIZONTAL);
                         card.setClipChildren(false);
+                        card.setClipToPadding(false);
                         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
-                        lp.setMargins(a.dp(5), a.dp(5), a.dp(14), a.dp(19));
+                        lp.setMargins(cellMarginH, a.dp(5), cellMarginH, a.dp(18));
                         cards.addView(card, lp);
-                        FrameLayout art = new FrameLayout(a);
-                        art.setBackground(
-                                new GradientDrawable(
-                                        GradientDrawable.Orientation.TL_BR,
-                                        new int[] {0xff304c70, 0xff141c2c}));
+
                         ImageView img = new ImageView(a);
-                        img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                        art.addView(img, new FrameLayout.LayoutParams(-1, -1));
+                        TvV17PosterCard.artwork(a, img);
+                        FrameLayout art =
+                                TvV17PosterCard.wrapArtworkWithDoubanBadge(a, img, v, false);
                         if (!SourceController.isConfigOrNetdiskActionCard(s, v)) {
                             TvV17PosterCard.attachDoubanBadge(a, art, v);
                         }
-                        card.addView(art, new LinearLayout.LayoutParams(-1, a.dp(185)));
+                        card.addView(art, new LinearLayout.LayoutParams(posterWPx, posterHPx));
                         a.poster(v.poster, img);
-                        TextView label = a.text(v.title, 16, MainActivity.WHITE);
-                        label.setPadding(a.dp(5), a.dp(10), a.dp(5), 0);
-                        label.setLines(2);
+
+                        TextView label = a.text(v.title, 15, TvV17Theme.TEXT);
+                        label.setTypeface(null, Typeface.BOLD);
+                        label.setPadding(a.dp(3), a.dp(9), a.dp(3), 0);
+                        label.setMaxLines(2);
                         label.setEllipsize(TextUtils.TruncateAt.END);
-                        card.addView(label);
-                        TextView remark = a.text(v.remarks, 12, MainActivity.MUTED);
+                        card.addView(label, new LinearLayout.LayoutParams(-1, -2));
+
+                        TextView remark = a.text(v.remarks, 11.5f, TvV17Theme.MUTED);
                         remark.setMaxLines(1);
                         remark.setEllipsize(TextUtils.TruncateAt.END);
-                        card.addView(remark);
+                        remark.setPadding(a.dp(3), a.dp(2), a.dp(3), 0);
+                        card.addView(remark, new LinearLayout.LayoutParams(-1, -2));
+
                         card.setFocusable(a.isTvDevice());
                         card.setFocusableInTouchMode(a.isTvDevice());
                         card.setClickable(true);
+                        UiCompat.setDefaultFocusHighlightEnabled(card, false);
                         card.setTag(i == 0 ? "primary" : "video:" + v.id);
+                        if (i == 0) a.tvInitialFocus = card;
                         card.setOnClickListener(view -> a.openListing(s, v));
+                        if (a.isTvDevice()) {
+                            TvV17PosterCard.focus(a, card, label, false);
+                        }
                         card.setOnFocusChangeListener(
-                                (view, focus) ->
+                                (view, focus) -> {
+                                    if (a.isTvDevice()) {
+                                        TvV17PosterCard.focus(a, card, label, focus);
+                                    } else {
                                         FocusMotion.style(
                                                 a,
                                                 card,
                                                 focus,
-                                                0x00101c30,
-                                                0xff435c7c,
-                                                10,
+                                                0,
+                                                TvV17Theme.SURFACE_CARD,
+                                                12,
                                                 MainActivity.WHITE,
                                                 MainActivity.WHITE,
                                                 true,
-                                                1.035f));
+                                                1.035f);
+                                    }
+                                });
                     }
                     if (cards != null) {
                         int remainder = list.videos.size() % cols;
@@ -177,16 +334,19 @@ final class CatalogScreen {
                             for (int i = remainder; i < cols; i++) {
                                 LinearLayout.LayoutParams blank =
                                         new LinearLayout.LayoutParams(0, 1, 1);
-                                blank.setMargins(a.dp(5), a.dp(5), a.dp(14), a.dp(19));
+                                blank.setMargins(cellMarginH, a.dp(5), cellMarginH, a.dp(18));
                                 cards.addView(new View(a), blank);
                             }
                     }
                     LinearLayout paging = a.row();
-                    if (page > 1)
-                        a.addButton(
-                                paging,
-                                a.button(
-                                        "上一页",
+                    paging.setClipChildren(false);
+                    paging.setClipToPadding(false);
+                    paging.setPadding(0, a.dp(8), 0, a.dp(6));
+                    if (page > 1) {
+                        Button prevBtn =
+                                buildHeaderPill(
+                                        a,
+                                        "‹ 上一页",
                                         "previous",
                                         () ->
                                                 a.open(
@@ -195,12 +355,16 @@ final class CatalogScreen {
                                                                         videos(
                                                                                 a, s, cat, title,
                                                                                 page - 1, search)),
-                                                        false)));
-                    if (page < list.pageCount)
-                        a.addButton(
-                                paging,
-                                a.button(
-                                        "下一页",
+                                                        false));
+                        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, a.dp(38));
+                        plp.rightMargin = a.dp(12);
+                        paging.addView(prevBtn, plp);
+                    }
+                    if (page < list.pageCount) {
+                        Button nextBtn =
+                                buildHeaderPill(
+                                        a,
+                                        "下一页 ›",
                                         "next",
                                         () ->
                                                 a.open(
@@ -209,7 +373,9 @@ final class CatalogScreen {
                                                                         videos(
                                                                                 a, s, cat, title,
                                                                                 page + 1, search)),
-                                                        false)));
+                                                        false));
+                        paging.addView(nextBtn, new LinearLayout.LayoutParams(-2, a.dp(38)));
+                    }
                     a.body.addView(paging);
                     a.restore(a.current);
                 });
@@ -445,6 +611,297 @@ final class CatalogScreen {
             return;
         }
         openHistoryOnSite(a, e, site);
+    }
+
+    private static Cms.Site resolvePreferredHistorySite(MainActivity a, WatchHistory.Entry e) {
+        if (a == null || e == null || a.config == null) return null;
+        if (a.isTvDevice()
+                && a.multiSourceStore != null
+                && a.configStore != null
+                && !a.privateMode) {
+            try {
+                TvMultiSourceStore.State msState = a.multiSourceStore.readState();
+                if (msState.initialized) {
+                    ConfigLibrary lib = new ConfigLibrary(a.configStore.directory);
+                    TvMultiSourceStore.SiteResolution res =
+                            a.multiSourceStore.resolveStoredSiteKey(e.site, a.config, lib);
+                    if (res.status == TvMultiSourceStore.SiteResolution.STATUS_ENABLED
+                            && res.activeSite != null
+                            && a.available(res.activeSite)) {
+                        return res.activeSite;
+                    }
+                    if (res.status == TvMultiSourceStore.SiteResolution.STATUS_DISABLED_SUBSCRIPTION
+                            || res.status == TvMultiSourceStore.SiteResolution.STATUS_DISABLED_SITE
+                            || res.status == TvMultiSourceStore.SiteResolution.STATUS_AMBIGUOUS) {
+                        return null;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        Cms.Site direct = findSiteByKey(a.config, e.site);
+        return (direct != null && a.available(direct)) ? direct : null;
+    }
+
+    static void prefetchHistoryEntry(MainActivity a, WatchHistory.Entry e) {
+        if (a == null || e == null || a.privateMode || "live".equals(e.site)) return;
+        Cms.Site site = resolvePreferredHistorySite(a, e);
+        if (site == null) return;
+        String id =
+                (e.id == null
+                                        || e.id.trim().isEmpty()
+                                        || "0".equals(e.id.trim())
+                                        || "1".equals(e.id.trim()))
+                                && e.shareUrl != null
+                                && !e.shareUrl.trim().isEmpty()
+                        ? e.shareUrl.trim()
+                        : e.id;
+        if (id == null || id.trim().isEmpty() || "0".equals(id.trim()) || "1".equals(id.trim())) {
+            return;
+        }
+        Cms.Video v = new Cms.Video();
+        v.id = id;
+        v.title = e.title == null ? "" : e.title;
+        v.poster = e.poster == null ? "" : e.poster;
+        SourceController.prefetchDetail(a, site, v);
+    }
+
+    /**
+     * Direct-to-player resume used by Home TV's "未完待续" shelf: resolves the saved site & episode
+     * behind an immediate loading overlay and launches fullscreen playback at {@code e.resume()},
+     * failing over to alternative sources if the original link expired.
+     */
+    static void resumeHistoryPlaybackDirect(final MainActivity a, final WatchHistory.Entry e) {
+        if (a == null || e == null || a.isFinishing() || a.playbackLoading != null) return;
+        if ("live".equals(e.site)) {
+            resumeHistory(a, e);
+            return;
+        }
+        if (a.config == null) {
+            resumeHistory(a, e);
+            return;
+        }
+        final Cms.Site resolvedSite = resolvePreferredHistorySite(a, e);
+        if (resolvedSite == null) {
+            // Check whether multiSourceStore wants an enable/disambiguate prompt.
+            if (a.isTvDevice()
+                    && a.multiSourceStore != null
+                    && a.configStore != null
+                    && !a.privateMode) {
+                try {
+                    TvMultiSourceStore.State msState = a.multiSourceStore.readState();
+                    if (msState.initialized) {
+                        ConfigLibrary lib = new ConfigLibrary(a.configStore.directory);
+                        TvMultiSourceStore.SiteResolution res =
+                                a.multiSourceStore.resolveStoredSiteKey(e.site, a.config, lib);
+                        if (res.status
+                                        == TvMultiSourceStore.SiteResolution
+                                                .STATUS_DISABLED_SUBSCRIPTION
+                                || res.status
+                                        == TvMultiSourceStore.SiteResolution.STATUS_DISABLED_SITE
+                                || res.status
+                                        == TvMultiSourceStore.SiteResolution.STATUS_AMBIGUOUS) {
+                            resumeHistory(a, e);
+                            return;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (e.title != null
+                    && !e.title.trim().isEmpty()
+                    && hasAlternativeHistorySources(a, e.site)) {
+                resumeHistoryFromAlternativeSources(a, e, e.site, "原片源不在当前订阅中", false);
+                return;
+            }
+            if (e.title != null && !e.title.trim().isEmpty()) {
+                Cms.Video fallbackVideo = new Cms.Video();
+                fallbackVideo.title = e.title.trim();
+                fallbackVideo.poster = e.poster == null ? "" : e.poster;
+                TvDetailHost.openCurated(a, fallbackVideo);
+                return;
+            }
+            a.notice("这条记录的来源已不可用，记录仍保留在本机。");
+            return;
+        }
+
+        final String targetId =
+                (e.id == null
+                                        || e.id.trim().isEmpty()
+                                        || "0".equals(e.id.trim())
+                                        || "1".equals(e.id.trim()))
+                                && e.shareUrl != null
+                                && !e.shareUrl.trim().isEmpty()
+                        ? e.shareUrl.trim()
+                        : (e.id == null ? "" : e.id.trim());
+        final WatchHistory.Entry forwarded = WatchHistory.cloneEntry(e);
+        if (forwarded != null && resolvedSite.key != null && !resolvedSite.key.isEmpty()) {
+            if (!resolvedSite.key.equals(e.site) && e.id != null && !e.id.isEmpty()) {
+                a.pendingHistoryMigration =
+                        new WatchHistory.PendingMigration(e.key(), resolvedSite.key, e.id);
+            }
+            forwarded.site = resolvedSite.key;
+        }
+        final int ticket = a.generation;
+        if (targetId.isEmpty() || "0".equals(targetId) || "1".equals(targetId)) {
+            if (hasAlternativeHistorySources(a, resolvedSite.key)) {
+                resumeHistoryFromAlternativeSources(
+                        a, forwarded, resolvedSite.key, "正在为您定位续播片源", false);
+                return;
+            }
+            openHistoryOnSite(a, e, resolvedSite);
+            return;
+        }
+
+        PlaybackController.showPlaybackLoading(a);
+        final boolean[] sameSiteSearchTried = {false};
+        final MainActivity.Done<Cms.Video>[] launchVideoRef = new MainActivity.Done[1];
+        final Runnable trySameSiteOrAlternative =
+                () -> {
+                    if (ticket != a.generation || a.isFinishing()) return;
+                    if (!sameSiteSearchTried[0]
+                            && resolvedSite.searchable
+                            && e.title != null
+                            && !e.title.trim().isEmpty()) {
+                        sameSiteSearchTried[0] = true;
+                        a.details.execute(
+                                () -> {
+                                    Cms.Video searched =
+                                            PlaybackController.searchFreshVideoOnSameSite(
+                                                    a, resolvedSite, e.title, targetId);
+                                    a.ui.post(
+                                            () -> {
+                                                if (ticket != a.generation || a.isFinishing()) {
+                                                    return;
+                                                }
+                                                if (searched != null
+                                                        && searched.lines != null
+                                                        && !searched.lines.isEmpty()) {
+                                                    if (searched.id != null
+                                                            && !searched.id.trim().isEmpty()
+                                                            && forwarded != null
+                                                            && !searched.id
+                                                                    .trim()
+                                                                    .equals(forwarded.id)) {
+                                                        forwarded.id = searched.id.trim();
+                                                        a.pendingHistoryMigration =
+                                                                new WatchHistory.PendingMigration(
+                                                                        e.key(),
+                                                                        resolvedSite.key,
+                                                                        searched.id.trim());
+                                                    }
+                                                    try {
+                                                        launchVideoRef[0].accept(searched);
+                                                        return;
+                                                    } catch (Throwable ignored) {
+                                                    }
+                                                }
+                                                PlaybackController.clearPlaybackLoading(a);
+                                                if (hasAlternativeHistorySources(
+                                                        a, resolvedSite.key)) {
+                                                    resumeHistoryFromAlternativeSources(
+                                                            a,
+                                                            forwarded,
+                                                            resolvedSite.key,
+                                                            "原片源暂无可播放线路",
+                                                            false);
+                                                } else {
+                                                    openHistoryOnSite(a, e, resolvedSite);
+                                                }
+                                            });
+                                });
+                        return;
+                    }
+                    PlaybackController.clearPlaybackLoading(a);
+                    if (hasAlternativeHistorySources(a, resolvedSite.key)) {
+                        resumeHistoryFromAlternativeSources(
+                                a, forwarded, resolvedSite.key, "原片源暂无可播放线路", false);
+                    } else {
+                        openHistoryOnSite(a, e, resolvedSite);
+                    }
+                };
+        final MainActivity.Done<Cms.Video> launchVideo =
+                ready -> {
+                    if (ticket != a.generation || a.isFinishing()) return;
+                    if (ready == null) {
+                        trySameSiteOrAlternative.run();
+                        return;
+                    }
+                    if (ready.id == null || ready.id.trim().isEmpty()) ready.id = targetId;
+                    if (ready.title == null || ready.title.trim().isEmpty()) ready.title = e.title;
+                    if (ready.poster == null || ready.poster.trim().isEmpty()) {
+                        ready.poster = e.poster;
+                    }
+                    HistoryResumeMatcher.EpisodeMatch matched =
+                            HistoryResumeMatcher.matchEpisode(ready, forwarded);
+                    Cms.Line targetLine = matched != null ? matched.line : null;
+                    Cms.Episode targetEp = matched != null ? matched.episode : null;
+                    if ((targetLine == null || targetEp == null)
+                            && ready.lines != null
+                            && !ready.lines.isEmpty()) {
+                        String prefLine =
+                                a.prefs != null ? a.prefs.getString(Prefs.PREFERRED_LINE, "") : "";
+                        int prefIdx =
+                                SourcePreferences.matchPreferredLineIndex(ready.lines, prefLine);
+                        Cms.Line candidateLine =
+                                (prefIdx >= 0 && prefIdx < ready.lines.size())
+                                        ? ready.lines.get(prefIdx)
+                                        : null;
+                        if (candidateLine == null
+                                || candidateLine.episodes == null
+                                || candidateLine.episodes.isEmpty()) {
+                            for (Cms.Line ln : ready.lines) {
+                                if (ln != null && ln.episodes != null && !ln.episodes.isEmpty()) {
+                                    candidateLine = ln;
+                                    break;
+                                }
+                            }
+                        }
+                        if (candidateLine != null
+                                && candidateLine.episodes != null
+                                && !candidateLine.episodes.isEmpty()) {
+                            int eIdx =
+                                    Math.max(
+                                            0,
+                                            Math.min(
+                                                    forwarded != null ? forwarded.index : 0,
+                                                    candidateLine.episodes.size() - 1));
+                            targetLine = candidateLine;
+                            targetEp = candidateLine.episodes.get(eIdx);
+                        }
+                    }
+                    if (targetLine == null || targetEp == null) {
+                        trySameSiteOrAlternative.run();
+                        return;
+                    }
+                    PlaybackController.clearPlaybackLoading(a);
+                    a.historyFallbackBookmark = forwarded;
+                    a.historyFallbackInFlight = false;
+                    a.resumeAt = forwarded.resume();
+                    a.resolvePlayer(resolvedSite, ready, targetLine, targetEp);
+                };
+        launchVideoRef[0] = launchVideo;
+
+        // Always bypass stale detail cache when resuming from Watch History so expired token URLs
+        // are refreshed live from the source.
+        String staleCacheKey =
+                a.engineEpoch
+                        + ":"
+                        + resolvedSite.key.length()
+                        + ":"
+                        + resolvedSite.key
+                        + targetId;
+        a.detailCache.remove(staleCacheKey);
+        SourceController.invalidateDetailDiskCache(a, resolvedSite, targetId);
+        SourceController.loadDetail(
+                a,
+                resolvedSite,
+                targetId,
+                launchVideo,
+                error -> {
+                    if (ticket != a.generation || a.isFinishing()) return;
+                    trySameSiteOrAlternative.run();
+                });
     }
 
     private static Cms.Site findSiteByKey(Cms.Config cfg, String key) {
@@ -967,7 +1424,10 @@ final class CatalogScreen {
 
     private static final Object THEME_LOCK = new Object();
 
-    /** Single lightweight leaf view for TV History header (replaces 3 TextViews + 2-pass LinearLayout). */
+    /**
+     * Single lightweight leaf view for TV History header (replaces 3 TextViews + 2-pass
+     * LinearLayout).
+     */
     private static final class TvHistoryHeaderView extends View {
         private final TvHistoryCardTheme t;
         private String summaryText = "";
@@ -987,7 +1447,6 @@ final class CatalogScreen {
 
         @Override
         protected void onDraw(Canvas canvas) {
-            canvas.drawText("CONTINUE WATCHING", 0f, t.headerEyeBaseline, t.headerEyePaint);
             canvas.drawText("观看历史", 0f, t.headerTitleBaseline, t.headerTitlePaint);
             if (!summaryText.isEmpty()) {
                 canvas.drawText(
@@ -1123,12 +1582,18 @@ final class CatalogScreen {
 
     /**
      * Pre-computes {@link TvHistoryCardTheme} paints/atlases, top-12 card text measurements, and
-     * RecyclerView ART class verification on a dedicated daemon thread (never queued behind
-     * startup config/Home I/O on {@code a.worker}), then warms ONLY an empty zero-child
-     * {@link TvHistoryPageHost} shell after Home's first frame while {@code startupIntro} is on
-     * screen so immediate cold entry into Watch History stays well below 50 ms on all frames with
-     * {@code grid_children == 0} and zero Home startup delay.
+     * RecyclerView ART class verification on a dedicated daemon thread (never queued behind startup
+     * config/Home I/O on {@code a.worker}), then warms ONLY an empty zero-child {@link
+     * TvHistoryPageHost} shell after Home's first frame while {@code startupIntro} is on screen so
+     * immediate cold entry into Watch History stays well below 50 ms on all frames with {@code
+     * grid_children == 0} and zero Home startup delay.
      */
+    private static int historyColumns(MainActivity a) {
+        int available = Math.max(1, a.windowWidth() - a.dp(92));
+        int preferred = a.prefs.getInt(Prefs.HOME_COLUMNS, 5);
+        return Math.max(1, Math.min(Math.min(8, Math.max(4, preferred)), available / Math.max(1, a.dp(132))));
+    }
+
     static void prewarmTvHistoryThemeAsync(final MainActivity a) {
         if (a == null || !a.isTvDevice() || a.privateMode) return;
         try {
@@ -1144,15 +1609,10 @@ final class CatalogScreen {
                                     Class.forName(TvHistoryCardView.class.getName());
                                     Class.forName(TvHistoryCardHolder.class.getName());
                                     Class.forName(TvHistoryGridAdapter.class.getName());
-                                    Class.forName(TvFocusFrame.class.getName());
                                     final int columns =
-                                            Math.max(
-                                                    4,
-                                                    Math.min(
-                                                            6,
-                                                            a.prefs.getInt(Prefs.HOME_COLUMNS, 6)));
+                                            historyColumns(a);
                                     final int availPx =
-                                            Math.max(a.dp(720), a.windowWidth() - a.dp(92));
+                                            Math.max(1, a.windowWidth() - a.dp(92));
                                     final int cellPx = Math.max(a.dp(116), availPx / columns);
                                     final int sideMargin = a.dp(4);
                                     final int padH = a.dp(5);
@@ -1173,7 +1633,6 @@ final class CatalogScreen {
                                     theme.ensureCornerAtlas(false);
                                     theme.ensureCornerAtlas(true);
                                     theme.progTextPaint.measureText("已看 99% 已看完 刚刚观看");
-                                    theme.headerEyePaint.measureText("CONTINUE WATCHING");
                                     theme.headerTitlePaint.measureText("观看历史");
                                     theme.headerSummaryPaint.measureText(
                                             "31 部观看记录 · 确认继续观看，长按确认或按菜单键管理");
@@ -1346,17 +1805,18 @@ final class CatalogScreen {
         FrameLayout hostRoot = new FrameLayout(a);
         hostRoot.setClipChildren(false);
         hostRoot.setClipToPadding(false);
-        hostRoot.setBackgroundColor(0xff0d0f14);
+        TvPageSurface.applyBackdrop(a, hostRoot, HomeAmbient.effectiveBgMode(a));
 
         LinearLayout hostBody = a.vertical();
         hostBody.setClipChildren(false);
         hostBody.setClipToPadding(false);
-        hostBody.setPadding(a.dp(46), a.dp(24), a.dp(46), a.dp(18));
+        hostBody.setPadding(a.dp(34), a.dp(24), a.dp(34), a.dp(18));
         hostRoot.addView(hostBody, new FrameLayout.LayoutParams(-1, -1));
 
         FrameLayout headerBox = new FrameLayout(a);
         headerBox.setClipChildren(false);
         headerBox.setClipToPadding(false);
+        headerBox.setPadding(a.dp(12), 0, a.dp(12), 0);
         TvHistoryHeaderView headerView = new TvHistoryHeaderView(a, theme);
         headerBox.addView(headerView, new FrameLayout.LayoutParams(-1, -1));
 
@@ -1390,14 +1850,21 @@ final class CatalogScreen {
         // Defer the two secondary top-right header pill buttons past Frame 1 on first display so
         // Frame 1 draws ONLY TvHistoryHeaderView + card_01 with minimal DisplayList & GPU work.
         LinearLayout.LayoutParams hbLp = new LinearLayout.LayoutParams(-1, theme.headerTotalH);
-        hbLp.bottomMargin = a.dp(8);
+        hbLp.bottomMargin = a.dp(2);
         hostBody.addView(headerBox, hbLp);
+
+        // Dedicated clipping viewport ensures scrolled history rows clip cleanly beneath the
+        // sticky header title & action buttons while preserving 12dp inner focus-halo breathing room.
+        FrameLayout gridViewport = new FrameLayout(a);
+        gridViewport.setTag("history-tv-grid-viewport");
+        gridViewport.setClipChildren(true);
+        gridViewport.setClipToPadding(true);
 
         RecyclerView grid = new RecyclerView(a);
         grid.setTag("history-tv-grid");
         grid.setClipChildren(false);
         grid.setClipToPadding(false);
-        grid.setPadding(0, a.dp(4), 0, a.dp(24));
+        grid.setPadding(a.dp(12), a.dp(12), a.dp(12), a.dp(24));
         grid.setHasFixedSize(true);
         grid.setItemAnimator(null);
         grid.setFocusable(true);
@@ -1426,7 +1893,8 @@ final class CatalogScreen {
                 obtainTvHistoryPool(a, columns, theme.cardW, theme.cardH, profile);
         grid.setRecycledViewPool(pool);
         grid.setAdapter(adapter);
-        hostBody.addView(grid, new LinearLayout.LayoutParams(-1, gridH));
+        gridViewport.addView(grid, new FrameLayout.LayoutParams(-1, -1));
+        hostBody.addView(gridViewport, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         TvHistoryPageHost host =
                 new TvHistoryPageHost(
@@ -1577,8 +2045,8 @@ final class CatalogScreen {
                         }
                         try {
                             final int columns =
-                                    Math.max(4, Math.min(6, a.prefs.getInt(Prefs.HOME_COLUMNS, 6)));
-                            final int availPx = Math.max(a.dp(720), a.windowWidth() - a.dp(92));
+                                    historyColumns(a);
+                            final int availPx = Math.max(1, a.windowWidth() - a.dp(92));
                             final int cellPx = Math.max(a.dp(116), availPx / columns);
                             final int sideMargin = a.dp(4);
                             final int padH = a.dp(5);
@@ -1661,7 +2129,8 @@ final class CatalogScreen {
                                                                             == 0) {
                                                                 String summaryText =
                                                                         curEntries.size()
-                                                                                + " 部观看记录 · 确认继续观看，长按确认或按菜单键管理";
+                                                                                + " 部观看记录 ·"
+                                                                                + " 确认继续观看，长按确认或按菜单键管理";
                                                                 host.setSummaryText(summaryText);
                                                                 host.lastFingerprint = fp;
                                                                 host.adapter
@@ -1727,7 +2196,9 @@ final class CatalogScreen {
         if (entries.isEmpty()) {
             TvHistoryPageHost oldHost = tvHistoryHostRef == null ? null : tvHistoryHostRef.get();
             if (oldHost != null) oldHost.lastFingerprint = "";
-            a.renderPage("观看历史", "CONTINUE WATCHING");
+            a.renderPage("", "");
+            a.body.setPadding(a.dp(48), a.dp(24), a.dp(48), a.dp(36));
+            addModernHeader(a, "观看历史", "暂无记录", buildHeaderPill(a, "‹ 返回", "history-back", a::onBackPressed));
             boolean corrupted =
                     WatchHistory.isCorrupted()
                             || a.prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false);
@@ -1751,8 +2222,8 @@ final class CatalogScreen {
             return;
         }
         if (a.isTvDevice()) {
-            final int columns = Math.max(4, Math.min(6, a.prefs.getInt(Prefs.HOME_COLUMNS, 6)));
-            final int availPx = Math.max(a.dp(720), a.windowWidth() - a.dp(92));
+            final int columns = historyColumns(a);
+            final int availPx = Math.max(1, a.windowWidth() - a.dp(92));
             final int cellPx = Math.max(a.dp(116), availPx / columns);
             final int sideMargin = a.dp(4);
             final int padH = a.dp(5);
@@ -1944,7 +2415,8 @@ final class CatalogScreen {
                             });
             return;
         }
-        a.renderPage("观看历史", "CONTINUE WATCHING");
+        a.renderPage("", "");
+        addModernHeader(a, "观看历史", entries.size() + " 条记录");
         LinearLayout topActions = a.row();
         if (!a.privateMode) {
             a.addButton(
@@ -2069,15 +2541,21 @@ final class CatalogScreen {
         final TextPaint progTextPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         final TextPaint titlePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         final TextPaint subPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        final Paint posterIdleStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint posterFocusStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final float titleTextSize;
         final float subTextSize;
         final float progTextSize;
         final float badgeTextSize;
+        final float liftZPx;
+        final boolean reducedMotion;
 
         TvHistoryCardTheme(MainActivity a, int cardW, int artW, int artH) {
             this.cardW = cardW;
             this.artW = artW;
             this.artH = artH;
+            this.liftZPx = a.dp(4);
+            this.reducedMotion = FocusMotion.isReducedMotion(a);
             this.padH = a.dp(5);
             this.padTop = a.dp(5);
             this.padBottom = a.dp(8);
@@ -2152,13 +2630,21 @@ final class CatalogScreen {
             focusBgPaint.setStyle(Paint.Style.FILL);
             focusBgPaint.setColor(0xff29292f);
 
-            this.focusStrokePx = Math.max(2f, a.dp(2));
+            this.focusStrokePx = Math.max(2f, a.dp(1.9f));
             focusRingFillPaint.setStyle(Paint.Style.FILL);
             focusRingFillPaint.setColor(0xf4ffffff);
 
             focusRingPaint.setStyle(Paint.Style.STROKE);
             focusRingPaint.setColor(0xf4ffffff);
             focusRingPaint.setStrokeWidth(this.focusStrokePx);
+
+            posterIdleStrokePaint.setStyle(Paint.Style.STROKE);
+            posterIdleStrokePaint.setStrokeWidth(Math.max(1f, a.dp(0.8f)));
+            posterIdleStrokePaint.setColor(0x1cffffff);
+
+            posterFocusStrokePaint.setStyle(Paint.Style.STROKE);
+            posterFocusStrokePaint.setStrokeWidth(this.focusStrokePx);
+            posterFocusStrokePaint.setColor(0xfff5f5f7);
 
             placeholderBgPaint.setStyle(Paint.Style.FILL);
             placeholderBgPaint.setColor(0xff202530);
@@ -2175,13 +2661,13 @@ final class CatalogScreen {
             Paint.FontMetrics fmSum = headerSummaryPaint.getFontMetrics();
             float eyeH = fmEye.descent - fmEye.ascent;
             float headH = fmHead.descent - fmHead.ascent;
-            this.headerEyeBaseline = -fmEye.ascent;
-            float headTop = eyeH + a.dp(2);
+            this.headerEyeBaseline = 0f;
+            float headTop = a.dp(4);
             this.headerTitleBaseline = headTop - fmHead.ascent;
             this.headerSummaryBaseline =
                     headTop + (headH - (fmSum.descent - fmSum.ascent)) * 0.55f - fmSum.ascent;
             this.headerSummaryLeft = headerTitlePaint.measureText("观看历史") + a.dp(18);
-            this.headerTotalH = Math.max(a.dp(60), (int) Math.ceil(headTop + headH + a.dp(4)));
+            this.headerTotalH = Math.max(a.dp(48), (int) Math.ceil(headTop + headH + a.dp(6)));
 
             this.cornerSizePx = Math.max(2, (int) Math.ceil(artRadius));
             cornerSrcTl.set(0, 0, cornerSizePx, cornerSizePx);
@@ -2366,7 +2852,7 @@ final class CatalogScreen {
             }
             Bitmap existing = normalCornerAtlas;
             if (existing == null || existing.isRecycled()) {
-                existing = buildCornerAtlas(cornerSizePx, artRadius, 0xff0d0f14);
+                existing = buildCornerAtlas(cornerSizePx, artRadius, TvV17Theme.BACKGROUND);
                 normalCornerAtlas = existing;
             }
             return existing;
@@ -2575,12 +3061,15 @@ final class CatalogScreen {
      * fragment shaders and cold GLSL compilation stalls.
      */
     private static final class TvHistoryCardView extends View {
+        static final float HISTORY_FOCUS_SCALE = 1.060f;
         final TvHistoryCardTheme t;
         final Paint posterPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
         final Rect posterSrcRect = new Rect();
         final RectF cardRect = new RectF();
         final RectF ringRect = new RectF();
         final RectF artRect = new RectF();
+        final RectF artIdleStrokeRect = new RectF();
+        final RectF artStrokeRect = new RectF();
         final RectF scrimRect = new RectF();
         final RectF badgeRect = new RectF();
         final RectF trackRect = new RectF();
@@ -2593,6 +3082,9 @@ final class CatalogScreen {
         final RectF cardCornerDstTr = new RectF();
         final RectF cardCornerDstBl = new RectF();
         final RectF cardCornerDstBr = new RectF();
+        final MotionSpring focusProgress = new MotionSpring(0f, 17.5f, 0.002f);
+        MotionLoop.Step focusStep;
+        float currentFocusP;
 
         Bitmap posterBitmap;
         boolean hasPosterSrcRect;
@@ -2619,12 +3111,28 @@ final class CatalogScreen {
             setFocusableInTouchMode(true);
             setClickable(true);
             UiCompat.setDefaultFocusHighlightEnabled(this, false);
-            TvFocusFrame.attachCard(this, "history-grid");
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                setOutlineProvider(null);
+            }
 
             float halfStroke = t.focusRingPaint.getStrokeWidth() * 0.5f;
             cardRect.set(0f, 0f, t.cardW, t.cardH);
             ringRect.set(halfStroke, halfStroke, t.cardW - halfStroke, t.cardH - halfStroke);
             artRect.set(t.padH, t.padTop, t.padH + t.artW, t.padTop + t.artH);
+            float hIdle = t.posterIdleStrokePaint.getStrokeWidth() * 0.5f;
+            artIdleStrokeRect.set(
+                    artRect.left + hIdle,
+                    artRect.top + hIdle,
+                    artRect.right - hIdle,
+                    artRect.bottom - hIdle);
+            float hFocus = t.focusStrokePx * 0.5f;
+            artStrokeRect.set(
+                    artRect.left + hFocus,
+                    artRect.top + hFocus,
+                    artRect.right - hFocus,
+                    artRect.bottom - hFocus);
+            setPivotX(artRect.centerX());
+            setPivotY(artRect.centerY());
             float cs = t.cornerSizePx;
             cornerDstTl.set(artRect.left, artRect.top, artRect.left + cs, artRect.top + cs);
             cornerDstTr.set(artRect.right - cs, artRect.top, artRect.right, artRect.top + cs);
@@ -2693,6 +3201,11 @@ final class CatalogScreen {
             if (profile != null) {
                 profile.shaderApplyTotalNs += (SystemClock.elapsedRealtimeNanos() - sh0);
             }
+            stopFocusSpring();
+            cardFocused = hasFocus();
+            float initialP = (cardFocused && !t.reducedMotion) ? 1f : 0f;
+            focusProgress.snap(initialP);
+            applyFocusProgress(initialP, false);
             invalidate();
         }
 
@@ -2736,13 +3249,40 @@ final class CatalogScreen {
             setMeasuredDimension(t.cardW, t.cardH);
         }
 
+        private void stopFocusSpring() {
+            if (focusStep != null) {
+                MotionLoop.remove(focusStep);
+                focusStep = null;
+            }
+        }
+
+        private void applyFocusProgress(float p, boolean redraw) {
+            currentFocusP = Math.max(0f, Math.min(1f, p));
+            float s = 1f + (HISTORY_FOCUS_SCALE - 1f) * currentFocusP;
+            setScaleX(s);
+            setScaleY(s);
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                float wantZ = t.liftZPx * currentFocusP;
+                if (Math.abs(getTranslationZ() - wantZ) > 0.05f) {
+                    setTranslationZ(wantZ);
+                }
+            }
+            if (redraw && hasDrawnOnce) {
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            stopFocusSpring();
+            super.onDetachedFromWindow();
+        }
+
         @Override
         protected void onFocusChanged(
                 boolean gainFocus, int direction, android.graphics.Rect previouslyFocusedRect) {
             super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
             cardFocused = gainFocus;
-            setScaleX(gainFocus ? 1.025f : 1f);
-            setScaleY(gainFocus ? 1.025f : 1f);
             if (gainFocus
                     && adapterPosition == 0
                     && openProfile != null
@@ -2761,44 +3301,38 @@ final class CatalogScreen {
                 } catch (Throwable ignored) {
                 }
             }
-            if (hasDrawnOnce) {
-                invalidate();
+            float targetP = (!t.reducedMotion && gainFocus) ? 1f : 0f;
+            if (!hasDrawnOnce || !isAttachedToWindow() || t.reducedMotion) {
+                stopFocusSpring();
+                focusProgress.snap(targetP);
+                applyFocusProgress(targetP, hasDrawnOnce);
+                return;
+            }
+            focusProgress.target(targetP);
+            if (!focusProgress.step(0f)) {
+                stopFocusSpring();
+                applyFocusProgress(focusProgress.value, true);
+                return;
+            }
+            applyFocusProgress(focusProgress.value, true);
+            if (focusStep == null) {
+                focusStep =
+                        dt -> {
+                            if (!isAttachedToWindow()) {
+                                focusStep = null;
+                                return false;
+                            }
+                            boolean moving = focusProgress.step(dt);
+                            applyFocusProgress(focusProgress.value, true);
+                            if (!moving) focusStep = null;
+                            return moving;
+                        };
+                MotionLoop.add(focusStep);
             }
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
-            if (cardFocused) {
-                float ccs = t.cardCornerSizePx;
-                float sw = t.focusStrokePx;
-                // On the very first cold switch frame (!hasDrawnOnce), draw pure solid GPU quads
-                // with ZERO bitmap texture upload so Mali-450 SwapBuffers stays well under 50 ms;
-                // rounded focus corner atlas renders on subsequent frames once settled.
-                Bitmap focusCorners = hasDrawnOnce ? t.peekFocusCardCornerAtlas() : null;
-                if (focusCorners != null) {
-                    // 9-slice solid quads + 4 pre-baked rounded-ring corner blits eliminate cold
-                    // Mali-450 GLSL drawRoundRect SDF shader compilation on Frame 1!
-                    canvas.drawRect(ccs, 0f, t.cardW - ccs, t.cardH, t.focusBgPaint);
-                    canvas.drawRect(0f, ccs, ccs, t.cardH - ccs, t.focusBgPaint);
-                    canvas.drawRect(t.cardW - ccs, ccs, t.cardW, t.cardH - ccs, t.focusBgPaint);
-                    canvas.drawBitmap(focusCorners, t.cardCornerSrcTl, cardCornerDstTl, null);
-                    canvas.drawBitmap(focusCorners, t.cardCornerSrcTr, cardCornerDstTr, null);
-                    canvas.drawBitmap(focusCorners, t.cardCornerSrcBl, cardCornerDstBl, null);
-                    canvas.drawBitmap(focusCorners, t.cardCornerSrcBr, cardCornerDstBr, null);
-                    canvas.drawRect(ccs, 0f, t.cardW - ccs, sw, t.focusRingFillPaint);
-                    canvas.drawRect(
-                            ccs, t.cardH - sw, t.cardW - ccs, t.cardH, t.focusRingFillPaint);
-                    canvas.drawRect(0f, ccs, sw, t.cardH - ccs, t.focusRingFillPaint);
-                    canvas.drawRect(
-                            t.cardW - sw, ccs, t.cardW, t.cardH - ccs, t.focusRingFillPaint);
-                } else {
-                    canvas.drawRect(cardRect, t.focusBgPaint);
-                    canvas.drawRect(0f, 0f, t.cardW, sw, t.focusRingFillPaint);
-                    canvas.drawRect(0f, t.cardH - sw, t.cardW, t.cardH, t.focusRingFillPaint);
-                    canvas.drawRect(0f, 0f, sw, t.cardH, t.focusRingFillPaint);
-                    canvas.drawRect(t.cardW - sw, 0f, t.cardW, t.cardH, t.focusRingFillPaint);
-                }
-            }
             boolean drewPoster = false;
             if (posterBitmap != null && !posterBitmap.isRecycled() && hasPosterSrcRect) {
                 canvas.drawBitmap(posterBitmap, posterSrcRect, artRect, posterPaint);
@@ -2826,7 +3360,7 @@ final class CatalogScreen {
                 if (scrim != null) {
                     canvas.drawBitmap(scrim, null, scrimRect, null);
                 }
-                Bitmap cornerAtlas = t.peekCornerAtlas(cardFocused);
+                Bitmap cornerAtlas = t.peekCornerAtlas(false);
                 if (cornerAtlas != null) {
                     canvas.drawBitmap(cornerAtlas, t.cornerSrcTl, cornerDstTl, null);
                     canvas.drawBitmap(cornerAtlas, t.cornerSrcTr, cornerDstTr, null);
@@ -2848,9 +3382,60 @@ final class CatalogScreen {
             if (fillWidthPx > 0) {
                 canvas.drawRect(fillRect, t.fillPaint);
             }
+            float effectiveP = t.reducedMotion ? (cardFocused ? 1f : 0f) : currentFocusP;
+            if (hasDrawnOnce) {
+                float maxR = Math.min(artStrokeRect.width(), artStrokeRect.height()) * 0.5f;
+                if (effectiveP < 0.995f) {
+                    float idleR =
+                            Math.max(
+                                    0f,
+                                    Math.min(
+                                            t.artRadius
+                                                    - t.posterIdleStrokePaint.getStrokeWidth()
+                                                            * 0.5f,
+                                            maxR));
+                    t.posterIdleStrokePaint.setAlpha(Math.round(0x1c * (1f - effectiveP * 0.7f)));
+                    canvas.drawRoundRect(artIdleStrokeRect, idleR, idleR, t.posterIdleStrokePaint);
+                }
+                if (effectiveP > 0.005f) {
+                    float focusR =
+                            Math.max(0f, Math.min(t.artRadius - t.focusStrokePx * 0.5f, maxR));
+                    t.posterFocusStrokePaint.setAlpha(Math.round(246f * effectiveP));
+                    canvas.drawRoundRect(artStrokeRect, focusR, focusR, t.posterFocusStrokePaint);
+                }
+            } else if (cardFocused) {
+                float sw = t.focusStrokePx;
+                canvas.drawRect(
+                        artRect.left,
+                        artRect.top,
+                        artRect.right,
+                        artRect.top + sw,
+                        t.focusRingFillPaint);
+                canvas.drawRect(
+                        artRect.left,
+                        artRect.bottom - sw,
+                        artRect.right,
+                        artRect.bottom,
+                        t.focusRingFillPaint);
+                canvas.drawRect(
+                        artRect.left,
+                        artRect.top,
+                        artRect.left + sw,
+                        artRect.bottom,
+                        t.focusRingFillPaint);
+                canvas.drawRect(
+                        artRect.right - sw,
+                        artRect.top,
+                        artRect.right,
+                        artRect.bottom,
+                        t.focusRingFillPaint);
+            }
+            int prevTitleColor = t.titlePaint.getColor();
+            t.titlePaint.setColor(FocusMotion.lerpColor(0xff9aa4b4, 0xfff5f5f7, effectiveP));
             float titleTop = artRect.bottom + t.titleTopGap;
             canvas.drawText(
                     titleText, artRect.left + 2f, titleTop + t.titleBaselineOffset, t.titlePaint);
+            t.titlePaint.setColor(prevTitleColor);
             float subTop = titleTop + t.titleLineH + t.subTopGap;
             canvas.drawText(subText, artRect.left + 2f, subTop + t.subBaselineOffset, t.subPaint);
             hasDrawnOnce = true;
@@ -3296,6 +3881,7 @@ final class CatalogScreen {
         public void onViewRecycled(TvHistoryCardHolder h) {
             h.bindSeq++;
             h.bound = null;
+            h.card.stopFocusSpring();
             h.card.setPosterBitmap(null);
             h.card.openProfile = null;
             h.card.hasDrawnOnce = false;

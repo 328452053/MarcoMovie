@@ -10,10 +10,11 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -1497,23 +1498,31 @@ final class CloudSyncDialog {
                             });
                 });
 
-        final CheckBox autoCheck = new CheckBox(a);
-        autoCheck.setText("开启后台自动云同步（启动自动拉取，播放进度、收藏与订阅变更自动推送）");
-        autoCheck.setTextColor(MainActivity.WHITE);
-        autoCheck.setTextSize(13);
-        autoCheck.setChecked(a.prefs.getBoolean(Prefs.WEBDAV_AUTO, true));
-        panel.addView(autoCheck, new LinearLayout.LayoutParams(-1, -2));
+        panel.setClipChildren(false);
+        panel.setClipToPadding(false);
 
-        final CheckBox subsCheck = new CheckBox(a);
-        subsCheck.setTag("cloud-sync-subs-toggle");
-        subsCheck.setText("同时同步我的订阅源配置（新设备一次同步即可拿到公开订阅源 + 进度 + 收藏，不含隐私空间）");
-        subsCheck.setTextColor(MainActivity.WHITE);
-        subsCheck.setTextSize(13);
-        subsCheck.setChecked(a.prefs.getBoolean(Prefs.WEBDAV_SYNC_SUBS, true));
-        subsCheck.setOnCheckedChangeListener(
-                (btn, checked) ->
-                        a.prefs.edit().putBoolean(Prefs.WEBDAV_SYNC_SUBS, checked).apply());
-        panel.addView(subsCheck, new LinearLayout.LayoutParams(-1, -2));
+        final TvToggleRow autoToggle =
+                new TvToggleRow(
+                        a,
+                        "开启后台自动云同步（启动自动拉取，播放进度、收藏与订阅变更自动推送）",
+                        "cloud-sync-auto-toggle",
+                        a.prefs.getBoolean(Prefs.WEBDAV_AUTO, true),
+                        null);
+        panel.addView(autoToggle.row, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(panel, 6);
+
+        final TvToggleRow subsToggle =
+                new TvToggleRow(
+                        a,
+                        "同时同步我的订阅源配置（新设备一次同步即可拿到公开订阅源 + 进度 + 收藏，不含隐私空间）",
+                        "cloud-sync-subs-toggle",
+                        a.prefs.getBoolean(Prefs.WEBDAV_SYNC_SUBS, true),
+                        checked ->
+                                a.prefs
+                                        .edit()
+                                        .putBoolean(Prefs.WEBDAV_SYNC_SUBS, checked)
+                                        .apply());
+        panel.addView(subsToggle.row, new LinearLayout.LayoutParams(-1, -2));
         a.gap(panel, 10);
 
         final AppDialog[] holder = new AppDialog[1];
@@ -1543,8 +1552,8 @@ final class CloudSyncDialog {
                                                 passInput,
                                                 passLoaded.get() || passEditedByUser.get(),
                                                 false,
-                                                autoCheck,
-                                                subsCheck);
+                                                autoToggle.checked,
+                                                subsToggle.checked);
                                         if (holder[0] != null) holder[0].dismiss();
                                         runWebdavSync(
                                                 a,
@@ -1560,12 +1569,37 @@ final class CloudSyncDialog {
                                 proceed.run();
                             }
                         });
-        syncNowBtn.setBackground(a.bg(0xff0a84ff, 12));
-        syncNowBtn.setTextColor(Color.WHITE);
+        syncNowBtn.setTag(AppDialog.TAG_BUTTON_OPT_OUT, Boolean.TRUE);
+        FocusMotion.style(
+                a,
+                syncNowBtn,
+                syncNowBtn.hasFocus(),
+                0xff0a84ff,
+                MainActivity.WHITE,
+                12,
+                Color.WHITE,
+                MainActivity.DARK,
+                true,
+                1.015f);
+        syncNowBtn.setOnFocusChangeListener(
+                (v, f) ->
+                        FocusMotion.style(
+                                a,
+                                syncNowBtn,
+                                f,
+                                0xff0a84ff,
+                                MainActivity.WHITE,
+                                12,
+                                Color.WHITE,
+                                MainActivity.DARK,
+                                true,
+                                1.015f));
         panel.addView(syncNowBtn, new LinearLayout.LayoutParams(-1, a.dp(44)));
         a.gap(panel, 8);
 
         LinearLayout subActions = a.row();
+        subActions.setClipChildren(false);
+        subActions.setClipToPadding(false);
         Button saveOnlyBtn =
                 a.navButton(
                         "仅保存配置",
@@ -1580,8 +1614,8 @@ final class CloudSyncDialog {
                                                 passInput,
                                                 passLoaded.get() || passEditedByUser.get(),
                                                 true,
-                                                autoCheck,
-                                                subsCheck);
+                                                autoToggle.checked,
+                                                subsToggle.checked);
                                         a.toast("已保存多端同步配置");
                                         if (holder[0] != null) holder[0].dismiss();
                                         if (onUpdated != null) onUpdated.run();
@@ -1634,12 +1668,14 @@ final class CloudSyncDialog {
         a.gap(panel, 8);
 
         LinearLayout lanRow = a.vertical();
+        lanRow.setClipChildren(false);
+        lanRow.setClipToPadding(false);
         Button openQrBtn =
                 a.navButton(
                         "打开本机局域网接收码（二维码 5 分钟有效）",
                         "cloud-sync-lan-receive",
                         () -> {
-                            saveToggleOnly(a, autoCheck, subsCheck);
+                            saveToggleOnly(a, autoToggle.checked, subsToggle.checked);
                             if (holder[0] != null) holder[0].dismiss();
                             if (a.phoneConfig != null) a.phoneConfig.close();
                             a.phoneConfig = new PhoneConfigDialog(a);
@@ -1654,7 +1690,7 @@ final class CloudSyncDialog {
                         "连接局域网其他设备并双向同步",
                         "cloud-sync-lan-connect",
                         () -> {
-                            saveToggleOnly(a, autoCheck, subsCheck);
+                            saveToggleOnly(a, autoToggle.checked, subsToggle.checked);
                             if (holder[0] != null) holder[0].dismiss();
                             showLanConnectDialog(a, onUpdated);
                         });
@@ -1664,6 +1700,7 @@ final class CloudSyncDialog {
         AppDialog dialog =
                 new AppDialog.Builder(a)
                         .setTitle("多端网络同步")
+                        .setWide(true)
                         .setView(panel)
                         .setNegativeButton("关闭", null)
                         .create();
@@ -1750,11 +1787,11 @@ final class CloudSyncDialog {
         lanDialog.show();
     }
 
-    private static void saveToggleOnly(MainActivity a, CheckBox autoCheck, CheckBox subsCheck) {
+    private static void saveToggleOnly(MainActivity a, boolean autoSync, boolean syncSubs) {
         a.prefs
                 .edit()
-                .putBoolean(Prefs.WEBDAV_AUTO, autoCheck.isChecked())
-                .putBoolean(Prefs.WEBDAV_SYNC_SUBS, subsCheck.isChecked())
+                .putBoolean(Prefs.WEBDAV_AUTO, autoSync)
+                .putBoolean(Prefs.WEBDAV_SYNC_SUBS, syncSubs)
                 .apply();
     }
 
@@ -1782,16 +1819,16 @@ final class CloudSyncDialog {
             EditText passInput,
             boolean shouldPersistPass,
             boolean notifyReauth,
-            CheckBox autoCheck,
-            CheckBox subsCheck) {
+            boolean autoSync,
+            boolean syncSubs) {
         final String pass = passInput.getText().toString();
         RUNTIME.tracker.resetBackoff();
         a.prefs
                 .edit()
                 .putString(Prefs.WEBDAV_URL, urlInput.getText().toString().trim())
                 .putString(Prefs.WEBDAV_USER, userInput.getText().toString().trim())
-                .putBoolean(Prefs.WEBDAV_AUTO, autoCheck.isChecked())
-                .putBoolean(Prefs.WEBDAV_SYNC_SUBS, subsCheck.isChecked())
+                .putBoolean(Prefs.WEBDAV_AUTO, autoSync)
+                .putBoolean(Prefs.WEBDAV_SYNC_SUBS, syncSubs)
                 .apply();
         if (shouldPersistPass) {
             final Context appCtx =
@@ -1841,6 +1878,87 @@ final class CloudSyncDialog {
         static void add(MainActivity a, LinearLayout row, int dpWidth) {
             android.view.View v = new android.view.View(a);
             row.addView(v, new LinearLayout.LayoutParams(a.dp(dpWidth), 1));
+        }
+    }
+
+    private interface ToggleListener {
+        void onChanged(boolean checked);
+    }
+
+    private static final class TvToggleRow {
+        final LinearLayout row;
+        final TextView titleTv;
+        final TextView statePill;
+        boolean checked;
+
+        TvToggleRow(
+                final MainActivity a,
+                String title,
+                String tag,
+                boolean initialChecked,
+                final ToggleListener listener) {
+            this.checked = initialChecked;
+            this.row = a.row();
+            this.row.setTag(tag);
+            this.row.setGravity(Gravity.CENTER_VERTICAL);
+            this.row.setPadding(a.dp(12), a.dp(9), a.dp(12), a.dp(9));
+            this.row.setFocusable(true);
+            this.row.setFocusableInTouchMode(false);
+            this.row.setClickable(true);
+            UiCompat.setDefaultFocusHighlightEnabled(this.row, false);
+
+            this.titleTv = a.text(title, 12.8f, MainActivity.WHITE);
+            this.titleTv.setMaxLines(2);
+            this.titleTv.setEllipsize(TextUtils.TruncateAt.END);
+            this.titleTv.setLineSpacing(a.dp(2), 1f);
+            this.row.addView(this.titleTv, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            this.statePill = a.text("", 12f, MainActivity.WHITE);
+            this.statePill.setTypeface(null, Typeface.BOLD);
+            this.statePill.setSingleLine(true);
+            this.statePill.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, -2);
+            plp.leftMargin = a.dp(10);
+            this.row.addView(this.statePill, plp);
+
+            applyVisual(a, this.row.hasFocus());
+            this.row.setOnFocusChangeListener((v, f) -> applyVisual(a, f));
+            this.row.setOnClickListener(
+                    v -> {
+                        this.checked = !this.checked;
+                        applyVisual(a, this.row.hasFocus());
+                        if (listener != null) listener.onChanged(this.checked);
+                    });
+        }
+
+        private void applyVisual(MainActivity a, boolean focused) {
+            this.row.setBackground(
+                    TvV17Surface.rounded(
+                            focused ? MainActivity.WHITE : 0x18ffffff,
+                            a.dp(12),
+                            focused ? 0xffffffff : 0x26ffffff,
+                            Math.max(1, a.dp(focused ? 1.5f : 1f))));
+            this.row.setScaleX(focused && !a.reduced ? 1.012f : 1f);
+            this.row.setScaleY(focused && !a.reduced ? 1.012f : 1f);
+            this.titleTv.setTextColor(focused ? MainActivity.DARK : MainActivity.WHITE);
+            this.statePill.setText(this.checked ? "已开启" : "已关闭");
+            if (focused) {
+                this.statePill.setBackground(
+                        TvV17Surface.rounded(
+                                this.checked ? 0x2216a34a : 0x1f000000,
+                                a.dp(999),
+                                this.checked ? 0x5516a34a : 0x33000000,
+                                1));
+                this.statePill.setTextColor(this.checked ? 0xff15803d : MainActivity.DARK);
+            } else if (this.checked) {
+                this.statePill.setBackground(
+                        TvV17Surface.rounded(0x3330d158, a.dp(999), 0x7330d158, 1));
+                this.statePill.setTextColor(0xff4ade80);
+            } else {
+                this.statePill.setBackground(
+                        TvV17Surface.rounded(0xa63a3a42, a.dp(999), 0x28ffffff, 1));
+                this.statePill.setTextColor(0xd9f5f5f7);
+            }
         }
     }
 }

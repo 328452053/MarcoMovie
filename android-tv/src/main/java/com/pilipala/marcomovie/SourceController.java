@@ -7,6 +7,7 @@ import android.os.SystemClock;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -109,6 +110,49 @@ final class SourceController {
         return engine(a, s, null);
     }
 
+    /**
+     * Evicts idle non-playing VOD engines after netdisk credentials sync so newly added or cached
+     * sources immediately reload with updated cookies/tokens.
+     */
+    static int evictIdleVodEnginesForCookieSync(MainActivity a) {
+        if (a == null) return 0;
+        List<SourceEngine> evicted = new ArrayList<>();
+        synchronized (a) {
+            a.engineEpoch++;
+            if (a.engines.isEmpty()) return 0;
+            boolean playing = a.player != null || (a.current != null && a.current.player);
+            String activeSiteKey =
+                    a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
+            String configCenterKey =
+                    a.prefs != null ? a.prefs.getString(Prefs.ACCOUNT_CONFIG_CENTER_KEY, "") : "";
+            boolean accountOpen = a.accountDialog != null && a.accountDialog.isShowing();
+            java.util.Iterator<java.util.Map.Entry<String, SourceEngine>> it =
+                    a.engines.entrySet().iterator();
+            while (it.hasNext()) {
+                java.util.Map.Entry<String, SourceEngine> entry = it.next();
+                String key = entry.getKey();
+                if (playing && key.equals(activeSiteKey)) continue;
+                if (accountOpen && key.equals(configCenterKey)) continue;
+                Cms.Site matched = null;
+                if (a.config != null && a.config.sites != null) {
+                    for (Cms.Site s : a.config.sites) {
+                        if (s != null && key.equals(s.key)) {
+                            matched = s;
+                            break;
+                        }
+                    }
+                }
+                if (accountOpen && isDedicatedConfigSite(matched)) continue;
+                evicted.add(entry.getValue());
+                it.remove();
+            }
+        }
+        if (!evicted.isEmpty()) {
+            closeEnginesAsync(evicted);
+        }
+        return evicted.size();
+    }
+
     static SourceEngine engine(MainActivity a, Cms.Site s, TvSearchContext context)
             throws Exception {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
@@ -142,6 +186,13 @@ final class SourceController {
                             throw new IOException("搜索上下文已失效");
                         SourceEngine existing = a.engines.get(s.key);
                         if (existing != null) return existing;
+                    }
+                    if (s == null) throw new IOException("来源配置无效");
+                    if (!s.supported()
+                            && !HttpT4Engine.eligible(s)
+                            && snapshot != null
+                            && a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)) {
+                        ensureProxy(a, snapshot);
                     }
                     SourceEngine raw;
                     String api = s.api == null ? "" : s.api;
@@ -366,13 +417,19 @@ final class SourceController {
         if ((api.contains("mydrive") || key.contains("mydrive")) && id.startsWith("{")) {
             return false;
         }
+        String title = v.title == null ? "" : v.title.trim();
+        String remarks = v.remarks == null ? "" : v.remarks.trim();
+        // Never hijack real media files inside personal cloud drives (我的夸克 / 我的UC / 我的百度
+        // / 我的阿里 / 我的115 / 我的云盘) as config action cards.
+        if (looksLikePersonalNetdiskMediaFile(title, remarks, id)) {
+            return false;
+        }
         if (isDedicatedConfigSite(site)
                 && !id.contains("/")
                 && !id.startsWith("http://")
                 && !id.startsWith("https://")) {
             return true;
         }
-        String title = v.title == null ? "" : v.title;
         if (title.contains("登入")
                 || title.contains("登录")
                 || title.contains("清除")
@@ -406,6 +463,50 @@ final class SourceController {
                 || lowerId.contains("clear")
                 || lowerId.contains("manual")
                 || lowerId.contains("register");
+    }
+
+    static boolean looksLikePersonalNetdiskMediaFile(String title, String remarks, String id) {
+        String tLower = title == null ? "" : title.trim().toLowerCase(java.util.Locale.ROOT);
+        if (tLower.endsWith(".mp4")
+                || tLower.endsWith(".mkv")
+                || tLower.endsWith(".avi")
+                || tLower.endsWith(".mov")
+                || tLower.endsWith(".ts")
+                || tLower.endsWith(".m2ts")
+                || tLower.endsWith(".flv")
+                || tLower.endsWith(".rmvb")
+                || tLower.endsWith(".wmv")
+                || tLower.endsWith(".webm")
+                || tLower.endsWith(".m4v")
+                || tLower.endsWith(".iso")) {
+            return true;
+        }
+        String remUpper = remarks == null ? "" : remarks.trim().toUpperCase(java.util.Locale.ROOT);
+        if (remUpper.matches(".*\\b\\d+(?:\\.\\d+)?\\s*(?:GB|MB|KB|TB)\\b.*")) {
+            return true;
+        }
+        String trimId = id == null ? "" : id.trim();
+        if (trimId.startsWith("{")) {
+            String low = trimId.toLowerCase(java.util.Locale.ROOT);
+            boolean hasActionCue =
+                    low.contains("\"actionid\"")
+                            || low.contains("\"cookie\"")
+                            || low.contains("\"login\"")
+                            || low.contains("\"qrcode\"");
+            boolean hasFileCue =
+                    low.contains("\"fid\"")
+                            || low.contains("\"file_id\"")
+                            || low.contains("\"fs_id\"")
+                            || low.contains("\"pick_code\"")
+                            || low.contains("\"pwd_id\"")
+                            || low.contains("\"share_id\"")
+                            || low.contains("\"path\"")
+                            || low.contains("\"vod_id\"");
+            if (hasFileCue && !hasActionCue) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static final long DETAIL_DISK_TTL_MS = 15L * 60L * 1000L;
@@ -1349,15 +1450,46 @@ final class SourceController {
         return true;
     }
 
-    static void pickDocument(MainActivity a, int requestCode, String missingPickerNotice) {
+    static boolean isStubDocumentPicker(String packageName, String className) {
+        if (packageName == null || packageName.trim().isEmpty()) return true;
+        String pkg = packageName.trim().toLowerCase(java.util.Locale.ROOT);
+        String cls = className == null ? "" : className.trim().toLowerCase(java.util.Locale.ROOT);
+        if (pkg.contains("frameworkpackagestubs")) return true;
+        if (cls.contains("documentsstub") || cls.contains("stubactivity")) return true;
+        return pkg.contains("stub") && cls.contains("stub");
+    }
+
+    private static boolean tryLaunchSystemDocumentPicker(
+            MainActivity a, String action, int requestCode) {
         try {
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            Intent intent = new Intent(action);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             intent.setType("*/*");
+            android.content.pm.ResolveInfo ri = a.getPackageManager().resolveActivity(intent, 0);
+            if (ri == null
+                    || ri.activityInfo == null
+                    || isStubDocumentPicker(ri.activityInfo.packageName, ri.activityInfo.name)) {
+                return false;
+            }
             a.startActivityForResult(intent, requestCode);
-        } catch (Exception error) {
-            a.notice(missingPickerNotice);
+            return true;
+        } catch (Exception ignored) {
+            return false;
         }
+    }
+
+    static void pickDocument(MainActivity a, int requestCode, String missingPickerNotice) {
+        if (tryLaunchSystemDocumentPicker(a, Intent.ACTION_OPEN_DOCUMENT, requestCode)) {
+            return;
+        }
+        if (requestCode == 41 || requestCode == 47) {
+            if (tryLaunchSystemDocumentPicker(a, Intent.ACTION_GET_CONTENT, requestCode)) {
+                return;
+            }
+            LocalConfigBrowser.open(a, requestCode == 47);
+            return;
+        }
+        a.notice(missingPickerNotice);
     }
 
     static void addressImportDialog(MainActivity a) {
@@ -1489,13 +1621,15 @@ final class SourceController {
                                                                                     appendMerge
                                                                                             ? ("已导入 "
                                                                                                     + merged.sourceCount
-                                                                                                    + " 个源并自动分组（共 "
+                                                                                                    + " 个源并自动分组（共"
+                                                                                                    + " "
                                                                                                     + merged
                                                                                                             .config
                                                                                                             .sites
                                                                                                             .size()
                                                                                                     + " 条线路）")
-                                                                                            : ("已切换为新片源（共 "
+                                                                                            : ("已切换为新片源（共"
+                                                                                                    + " "
                                                                                                     + merged
                                                                                                             .config
                                                                                                             .sites
@@ -1808,7 +1942,9 @@ final class SourceController {
                 new ArrayList<SubscriptionManager.SourceBundle>(ordered.values()));
     }
 
-    /** Merges user-selected saved subscriptions from {@link ConfigLibrary} into auto-grouped tabs. */
+    /**
+     * Merges user-selected saved subscriptions from {@link ConfigLibrary} into auto-grouped tabs.
+     */
     static void mergeSavedSubscriptions(
             final MainActivity a, final List<ConfigLibrary.Entry> chosen) {
         if (a == null || chosen == null || chosen.isEmpty()) return;
@@ -2075,7 +2211,9 @@ final class SourceController {
                                         } else {
                                             AppLog.i(
                                                     "SourceController",
-                                                    "Daily subscription update saved; deferring live reload during active playback/search");
+                                                    "Daily subscription update saved; deferring"
+                                                            + " live reload during active"
+                                                            + " playback/search");
                                         }
                                     });
                         } else if (force) {
@@ -2229,7 +2367,8 @@ final class SourceController {
         panel.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(4));
         TextView tip =
                 a.text(
-                        "填写路由器或 NAS 上的 udpxy / rtp2httpd 单播代理根地址后，列表中 rtp:// 与 udp:// 运营商高清组播源将自动转为 HTTP 单播播放：",
+                        "填写路由器或 NAS 上的 udpxy / rtp2httpd 单播代理根地址后，列表中 rtp:// 与 udp:// 运营商高清组播源将自动转为"
+                                + " HTTP 单播播放：",
                         13,
                         MainActivity.MUTED);
         panel.addView(tip);
@@ -2390,8 +2529,10 @@ final class SourceController {
         TextView tip =
                 a.text(
                         a.isTvDevice()
-                                ? "支持叠加导入多份 M3U / TXT (#genre#) / JSON 直播源；点击右侧二维码图标，手机扫码即可输入网址或直接上传文件："
-                                : "支持叠加导入多份 M3U / TXT (#genre#) / JSON 高清直播源（如 IPv6 源、组播源），同名频道将自动合并优选：",
+                                ? "支持叠加导入多份 M3U / TXT (#genre#) / JSON"
+                                        + " 直播源；点击右侧二维码图标，手机扫码即可输入网址或直接上传文件："
+                                : "支持叠加导入多份 M3U / TXT (#genre#) / JSON 高清直播源（如 IPv6"
+                                        + " 源、组播源），同名频道将自动合并优选：",
                         13,
                         MainActivity.MUTED);
         panel.addView(tip);
@@ -2489,6 +2630,31 @@ final class SourceController {
                 new LinearLayout.LayoutParams(-1, -2));
         a.gap(panel, 8);
 
+        if (a.config != null) {
+            try {
+                List<LiveCatalog.Source> embedded = LiveCatalog.sources(a.config.raw, a.configOrigin);
+                if (!embedded.isEmpty()) panel.addView(liveDialogAction(a, "管理订阅自带直播源", false, () -> {
+                    LinearLayout feedList = a.vertical();
+                    for (LiveCatalog.Source feed : embedded) {
+                        String id = LiveController.liveFeedId(feed);
+                        android.widget.Button choice = a.navButton("", "feed-" + id, () -> {});
+                        Runnable label = () -> choice.setText((a.prefs.getStringSet(Prefs.TV_DISABLED_LIVE_FEEDS,
+                                java.util.Collections.emptySet()).contains(id) ? "已停用 · " : "已启用 · ") + feed.owner + " · " + feed.name);
+                        label.run();
+                        choice.setOnClickListener(v -> {
+                            java.util.Set<String> disabled = new java.util.HashSet<>(a.prefs.getStringSet(
+                                    Prefs.TV_DISABLED_LIVE_FEEDS, java.util.Collections.emptySet()));
+                            if (!disabled.remove(id)) disabled.add(id);
+                            a.prefs.edit().putStringSet(Prefs.TV_DISABLED_LIVE_FEEDS, disabled).apply();
+                            LiveController.invalidateFeedCache();
+                            label.run();
+                        });
+                        feedList.addView(choice);
+                    }
+                    new AppDialog.Builder(a).setTitle("订阅自带直播源").setView(feedList).setPositiveButton("完成", null).show();
+                }));
+            } catch (Exception ignored) { }
+        }
         String epgCur = a.prefs.getString(Prefs.LIVE_EPG_URL, "");
         panel.addView(
                 liveDialogAction(

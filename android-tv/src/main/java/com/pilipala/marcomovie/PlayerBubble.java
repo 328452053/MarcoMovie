@@ -119,7 +119,7 @@ final class PlayerBubble {
             }
         }
 
-        Dialog dialog = new Dialog(a);
+        Dialog dialog = new TvRemoteDialog(a);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout shell = a.vertical();
         shell.setTag("player-bubble");
@@ -140,7 +140,7 @@ final class PlayerBubble {
         glass.setStroke(
                 modernTv ? Math.max(1, Math.round(u * .75f)) : a.dp(1),
                 modernTv ? 0xff3b4456 : 0x38ffffff);
-        panel.setBackground(glass);
+        panel.setBackground(modernTv ? TvGlassTier.createLiquidPanel(a, u * 18f, TvGlassTier.currentTier(a)) : glass);
         // Avoid expensive GPU ambient/spot shadow pass on Android 9 TV Dialog panels.
         if (!modernTv) {
             UiCompat.setElevation(panel, a.dp(8));
@@ -447,26 +447,23 @@ final class PlayerBubble {
                     };
             shell.addView(arrow, new LinearLayout.LayoutParams(-1, a.dp(9)));
         }
+        final TvDialogFocusCoordinator.Token focusToken =
+                TvDialogFocusCoordinator.captureAndRegister(a, dialog, anchor, null);
         dialog.setContentView(shell);
         dialog.setOnDismissListener(
                 d -> {
                     closed.run();
                     if (!pickedOption[0] && onCancelBack != null) {
+                        TvDialogFocusCoordinator.onDismiss(a, dialog, focusToken, true);
                         onCancelBack.run();
                         return;
                     }
-                    if (!pickedOption[0]
-                            && a.isTvDevice()
-                            && anchor != null
-                            && UiCompat.isAttached(anchor)) {
-                        anchor.requestFocus();
-                    } else if (pickedOption[0]
-                            && a.isTvDevice()
-                            && anchor != null
-                            && UiCompat.isAttached(anchor)
-                            && (a.playbackControls == null || !a.playbackControls.dialogOpen)) {
-                        anchor.requestFocus();
-                    }
+                    boolean deferToSubDialog =
+                            pickedOption[0]
+                                    && a.playbackControls != null
+                                    && a.playbackControls.dialogOpen;
+                    TvDialogFocusCoordinator.onDismiss(
+                            a, dialog, focusToken, deferToSubDialog || !a.isTvDevice());
                 });
         Window window = dialog.getWindow();
         if (window != null) {
@@ -475,6 +472,7 @@ final class PlayerBubble {
             window.setGravity(Gravity.TOP | Gravity.LEFT);
             if (a.isTvDevice()) {
                 window.setWindowAnimations(0);
+                TvGlassTier.frostWindow(a, window);
             }
             shell.measure(
                     View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),

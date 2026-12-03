@@ -470,24 +470,11 @@ final class DoubanScoreRepository {
                                 }
                             }
                         });
-        if (a.isTvDevice() && a.current != null && a.current.home && a.ui != null) {
-            final int homeGen = a.generation;
-            a.ui.postDelayed(
-                    () -> {
-                        if (a.isFinishing()
-                                || a.generation != homeGen
-                                || a.current == null
-                                || !a.current.home
-                                || ImageLoader.isScopeCancelled(scopeToken)) {
-                            INFLIGHT.remove(key, created);
-                            return;
-                        }
-                        FETCH_POOL.execute(task);
-                    },
-                    2800L);
-        } else {
-            FETCH_POOL.execute(task);
+        if (a.isFinishing() || ImageLoader.isScopeCancelled(scopeToken)) {
+            INFLIGHT.remove(key, created);
+            return;
         }
+        FETCH_POOL.execute(task);
     }
 
     private static double fetchRemoteDoubanScore(String cleanTitle, String year, String doubanId) {

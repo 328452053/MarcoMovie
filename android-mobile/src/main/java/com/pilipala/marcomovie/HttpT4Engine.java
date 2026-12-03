@@ -65,6 +65,11 @@ public final class HttpT4Engine implements SourceEngine {
         return call("ac", "detail", "t", id, "pg", Integer.toString(page), "ext", encoded);
     }
 
+    public boolean supportsCustomAction() {
+        return false;
+    }
+
+    @Override
     public String detail(String id) throws Exception {
         return call("ac", "detail", "ids", id);
     }

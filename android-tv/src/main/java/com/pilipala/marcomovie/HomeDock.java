@@ -15,6 +15,7 @@ final class HomeDock {
     static final int ICON_CAST = 5;
     static final int ICON_SETTINGS = 6;
     static final int ICON_HISTORY = 8;
+    static final int ICON_SOURCES = 9;
 
     static final int TOP_COLLAPSE_THRESHOLD_DP = 72;
     static final int TOP_EXPAND_THRESHOLD_DP = 36;
@@ -34,13 +35,16 @@ final class HomeDock {
     final MainActivity a;
     final FrameLayout ownerRoot;
     final LinearLayout rail;
-    TextView brandText;
+    View brandText;
+    ImageView brandMark;
+    TextView warehouseStatusView;
     View edgeShade;
     android.graphics.drawable.Drawable edgeShadeCollapsed, edgeShadeExpanded;
     View topScrim;
     LinearLayout topBrandPill;
     final View[] items;
     final GlassSelection selection;
+    final DockLens tvLens;
     final String[] labels;
     final String[] keys;
     final int[] iconKinds;
@@ -55,6 +59,7 @@ final class HomeDock {
     private float displayedTopProgress;
     private float animatingTopTarget = -1f;
     private android.animation.ValueAnimator topTransitionAnimator;
+    private android.animation.ValueAnimator leftExpandAnimator;
     private java.lang.ref.WeakReference<View> menuReturnRef;
     final float navScale, fitScale;
     final int crossDp, mainDp, cellDp;
@@ -110,9 +115,9 @@ final class HomeDock {
         int sideMargin = Math.max(20, Math.min(52, Math.round(widthDp * 0.045f)));
         int topMargin = Math.max(10, Math.min(22, Math.round(heightDp * 0.029f)));
 
-        // Conservative width budget at scale=1.0: brand (~142dp) + 8 labeled pills (~604dp) + gap.
-        float brandAtOneDp = 28f + 9f + 105f * Math.max(1f, safeFont * 0.96f);
-        float itemAtOneDp = 20f + 18f + 4.5f + 27f * Math.max(1f, safeFont * 0.96f) + 4f;
+        // Conservative width budget at scale=1.0: official horizontal brand asset + labeled items + gap.
+        float brandAtOneDp = 158f;
+        float itemAtOneDp = 22f + 15f + 4f + 27f * Math.max(1f, safeFont * 0.96f) + 4f;
         float railAtOneDp = 16f + count * itemAtOneDp;
         float minGapDp = Math.max(18f, Math.min(32f, widthDp * 0.025f));
         float availableWidthDp = Math.max(220f, widthDp - sideMargin * 2f - minGapDp);
@@ -137,22 +142,45 @@ final class HomeDock {
         return a.dp(24);
     }
 
+    int topOverlayInsetDp() {
+        return topSafeInsetDp;
+    }
+
     int leftSafeInsetPx() {
-        if (tvLeft) return a.dp(Math.max(84, crossDp + 34));
+        if (tvLeft) return a.dp(Math.max(64, crossDp + 18));
         return a.dp(sideMarginDp);
+    }
+
+    int contentLeftInsetPx() {
+        return leftSafeInsetPx();
     }
 
     int rightSafeInsetPx() {
         return a.dp(sideMarginDp);
     }
 
+    void handleSourceNav() {
+        a.chooseOrImport();
+    }
+
+    void revealTopBarFromUp() {
+        if (!tvTopLabeled || items.length == 0) return;
+        int targetIdx = Math.max(0, Math.min(homeIndex, items.length - 1));
+        View target = items[targetIdx];
+        if (target != null) {
+            target.requestFocus();
+        }
+        updateTopFocusBoost(true);
+    }
+
     static String[] tvNavLabels() {
-        return new String[] {"首页", "搜索", "历史", "直播", "我的", "网盘", "投屏", "设置"};
+        return new String[] {"首页", "片源", "搜索", "历史", "直播", "我的", "网盘", "投屏", "设置"};
     }
 
     static String[] tvNavKeys() {
         return new String[] {
             "nav-home",
+            "nav-sources",
             "nav-search",
             "nav-history",
             "nav-live",
@@ -175,8 +203,8 @@ final class HomeDock {
     }
 
     /**
-     * Hysteresis state machine for the two-target top navigation bar (expanded vs compact).
-     * Never rests at intermediate scales and avoids jitter near the transition band.
+     * Hysteresis state machine for the two-target top navigation bar (expanded vs compact). Never
+     * rests at intermediate scales and avoids jitter near the transition band.
      */
     static boolean resolveTopCompactTarget(
             boolean currentlyCompact,
@@ -223,7 +251,8 @@ final class HomeDock {
         tvTopLabeled = topMode && a.isTvDevice();
         boolean tvNav = tvLeft || tvTopLabeled;
         if (tvNav) {
-            java.util.List<TvNavConfig.Module> custom = TvNavConfig.load(a);
+            java.util.List<TvNavConfig.Module> custom =
+                    TvNavConfig.visibleModules(TvNavConfig.load(a));
             labels = new String[custom.size()];
             keys = new String[custom.size()];
             iconKinds = new int[custom.size()];
@@ -306,8 +335,8 @@ final class HomeDock {
                                     : navScale;
             sideMarginDp = a.isTvDevice() ? 44 : 18;
             topMarginDp = 16;
-            cellDp = Math.round((a.isTvDevice() ? 42 : 38) * fitScale);
-            crossDp = Math.round((a.isTvDevice() ? 56 : 50) * fitScale);
+            cellDp = Math.round((tvLeft ? 36 : (a.isTvDevice() ? 42 : 38)) * fitScale);
+            crossDp = Math.round((tvLeft ? 46 : (a.isTvDevice() ? 56 : 50)) * fitScale);
             topSafeInsetDp = topMode ? crossDp + 34 : 24;
             mainDp = Math.round(rawMainBase * fitScale);
         }
@@ -315,7 +344,8 @@ final class HomeDock {
                 new LinearLayout(a) {
                     @Override
                     protected void dispatchDraw(Canvas canvas) {
-                        selection.draw(canvas);
+                        if (tvLens != null) tvLens.draw(canvas);
+                        else if (selection != null) selection.draw(canvas);
                         super.dispatchDraw(canvas);
                     }
 
@@ -327,25 +357,26 @@ final class HomeDock {
                             setPivotY(0f);
                             reconcileTopOverflow();
                         }
-                        selection.refresh();
+                        if (tvLens != null) tvLens.refresh();
+                        else if (selection != null) selection.refresh();
                     }
                 };
         rail.setOrientation(horizontal ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        selection =
-                new GlassSelection(
-                        a,
-                        rail,
-                        (tvTopLabeled ? 18f : 10.5f) * fitScale,
-                        true,
-                        tvLeft || tvTopLabeled);
+        if (tvLeft || tvTopLabeled) {
+            selection = null;
+            tvLens = new DockLens(a, rail, (tvTopLabeled ? 999f : 11f) * fitScale);
+        } else {
+            selection = new GlassSelection(a, rail, 10.5f * fitScale, true, false);
+            tvLens = null;
+        }
         rail.setTag("home-dock");
         rail.setGravity(Gravity.CENTER);
         rail.setClipChildren(false);
         rail.setClipToPadding(false);
         rail.setPadding(
-                a.dp(Math.round((tvTopLabeled ? 7 : (horizontal ? 10 : 6)) * fitScale)),
+                a.dp(Math.round((tvTopLabeled ? 4 : (horizontal ? 10 : 5)) * fitScale)),
                 a.dp(Math.round((tvTopLabeled ? 4 : (horizontal ? 6 : 8)) * fitScale)),
-                a.dp(Math.round((tvTopLabeled ? 7 : (horizontal ? 10 : 6)) * fitScale)),
+                a.dp(Math.round((tvTopLabeled ? 4 : (horizontal ? 10 : 5)) * fitScale)),
                 a.dp(Math.round((tvTopLabeled ? 4 : (horizontal ? 6 : 8)) * fitScale)));
         if (tvTopLabeled) {
             topScrim =
@@ -361,12 +392,11 @@ final class HomeDock {
                     new GradientDrawable(
                             GradientDrawable.Orientation.TOP_BOTTOM,
                             new int[] {
-                                0xf40b0e14,
-                                0xd80b0e14,
-                                0xa00b0e14,
-                                0x560b0e14,
-                                0x1c0b0e14,
-                                0x000b0e14
+                                0xe80d0f14,
+                                0xb80d0f14,
+                                0x740d0f14,
+                                0x2c0d0f14,
+                                0x000d0f14
                             });
             topScrim.setBackground(scrimBg);
             topScrim.setAlpha(computeTopScrimAlpha(0f));
@@ -382,16 +412,8 @@ final class HomeDock {
             brandLp.topMargin = a.dp(topMarginDp);
             a.root.addView(topBrandPill, brandLp);
 
-            boolean reducedTrans = a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
-            GradientDrawable capsuleBg =
-                    new GradientDrawable(
-                            GradientDrawable.Orientation.TOP_BOTTOM,
-                            reducedTrans
-                                    ? new int[] {0xee1b202b, 0xee141922}
-                                    : new int[] {0x9c141924, 0x8a0f141e});
-            capsuleBg.setCornerRadius(a.dp(999));
-            capsuleBg.setStroke(Math.max(1, a.dp(0.9f)), 0x38ffffff);
-            rail.setBackground(capsuleBg);
+            // Frameless top bar: no outer capsule box around the nav items.
+            rail.setBackground(null);
         } else if (tvLeft) {
             TvV17Theme theme =
                     new TvV17Theme(
@@ -408,7 +430,8 @@ final class HomeDock {
             a.root.addView(
                     edgeShade,
                     new FrameLayout.LayoutParams(
-                            a.dp(crossDp + 42), -1, Gravity.LEFT | Gravity.TOP));
+                            a.dp(crossDp + 24), -1, Gravity.LEFT | Gravity.TOP));
+            rail.setBackground(null);
         } else {
             a.glass(rail, Math.round(25 * fitScale));
         }
@@ -435,7 +458,7 @@ final class HomeDock {
             size.rightMargin = a.dp(sideMarginDp);
         } else if (topMode) size.topMargin = a.dp(topMarginDp);
         else {
-            size.leftMargin = a.dp(12);
+            size.leftMargin = a.dp(tvLeft ? 8 : 12);
             size.topMargin = a.dp(topMarginDp);
         }
         a.root.addView(rail, size);
@@ -464,6 +487,7 @@ final class HomeDock {
                     if (target != null) target.requestFocus();
                 };
         Runnable searchAction = a::globalSearchDialog;
+        Runnable sourcesAction = this::handleSourceNav;
         Runnable historyAction = () -> a.open(new MainActivity.Screen(a::historyPage), true);
         Runnable liveAction = () -> a.open(new MainActivity.Screen(a::liveSources), true);
         Runnable favoriteAction =
@@ -472,7 +496,7 @@ final class HomeDock {
                                 new MainActivity.Screen(
                                         tvNav ? a::minePage : () -> new FavoritesScreen(a).show()),
                                 true);
-        int resolvedAccountIdx = tvNav ? 5 : 4;
+        int resolvedAccountIdx = -1;
         for (int i = 0; i < keys.length; i++) {
             if ("nav-accounts".equals(keys[i])) {
                 resolvedAccountIdx = i;
@@ -480,7 +504,13 @@ final class HomeDock {
             }
         }
         final int accountIndex = resolvedAccountIdx;
-        Runnable accountAction = () -> AccountPanel.show(a, items[accountIndex]);
+        Runnable accountAction =
+                () ->
+                        AccountPanel.show(
+                                a,
+                                accountIndex >= 0 && accountIndex < items.length
+                                        ? items[accountIndex]
+                                        : null);
         Runnable castAction = () -> a.open(new MainActivity.Screen(a::castScreen), true);
         Runnable settingsAction = () -> a.open(new MainActivity.Screen(a::settings), true);
         Runnable[] actions = new Runnable[keys.length];
@@ -488,6 +518,9 @@ final class HomeDock {
             switch (keys[i]) {
                 case "nav-home":
                     actions[i] = homeAction;
+                    break;
+                case "nav-sources":
+                    actions[i] = sourcesAction;
                     break;
                 case "nav-search":
                     actions[i] = searchAction;
@@ -530,18 +563,19 @@ final class HomeDock {
                 pillItem.setClickable(true);
                 pillItem.setSelected(isHomeSlot);
                 pillItem.setPadding(
-                        a.dp(Math.round(9.5f * fitScale)),
+                        a.dp(Math.round(11f * fitScale)),
                         0,
-                        a.dp(Math.round(10.5f * fitScale)),
+                        a.dp(Math.round(11.5f * fitScale)),
                         0);
                 a.pressFeedback(pillItem);
 
                 Icon glyph = new Icon(i, iconKinds[i]);
                 glyph.setFocusable(false);
                 glyph.setClickable(false);
-                int glyphSide = a.dp(Math.round(18 * fitScale));
+                int glyphSide = a.dp(Math.round(15 * fitScale));
                 LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(glyphSide, glyphSide);
-                gLp.rightMargin = a.dp(Math.round(4.5f * fitScale));
+                gLp.rightMargin = a.dp(Math.round(4f * fitScale));
+                glyph.setAlpha(isHomeSlot ? 1f : 0.72f);
                 pillItem.addView(glyph, gLp);
 
                 // Keep Typeface constant across focus changes so switching top tabs never
@@ -566,14 +600,23 @@ final class HomeDock {
                 cell.rightMargin = cellGap;
                 rail.addView(pillItem, cell);
                 pillItem.setOnClickListener(v -> actions[index].run());
+                final FocusMotion.SpringHandle pillSpring =
+                        FocusMotion.bindCustomSpring(
+                                a,
+                                pillItem,
+                                1.05f,
+                                p -> {
+                                    int base =
+                                            pillItem.isSelected() ? MainActivity.WHITE : 0xbce2ebf7;
+                                    int next = FocusMotion.lerpColor(base, MainActivity.WHITE, p);
+                                    if (lbl.getCurrentTextColor() != next) lbl.setTextColor(next);
+                                    glyph.setAlpha(pillItem.isSelected() ? 1f : (0.72f + 0.28f * p));
+                                    glyph.invalidate();
+                                });
                 pillItem.setOnFocusChangeListener(
                         (v, focused) -> {
-                            lbl.setTextColor(
-                                    focused || pillItem.isSelected()
-                                            ? MainActivity.WHITE
-                                            : 0xbce2ebf7);
-                            glyph.invalidate();
-                            if (focused) selection.select(pillItem);
+                            pillSpring.setFocused(focused);
+                            if (focused) selectLens(pillItem);
                             updateTopFocusBoost(contains(a.getCurrentFocus()));
                         });
                 continue;
@@ -601,27 +644,20 @@ final class HomeDock {
             }
             rail.addView(icon, cell);
             icon.setOnClickListener(v -> actions[index].run());
+            final FocusMotion.SpringHandle iconSpring =
+                    a.isTvDevice()
+                            ? null
+                            : FocusMotion.bindCustomSpring(a, icon, 1.05f, p -> icon.invalidate());
             icon.setOnFocusChangeListener(
                     (v, focused) -> {
-                        icon.invalidate();
-                        if (!tvLeft) {
-                            FocusMotion.style(
-                                    a,
-                                    icon,
-                                    focused,
-                                    Color.TRANSPARENT,
-                                    Color.TRANSPARENT,
-                                    Math.max(8, Math.round(10.5f * fitScale)),
-                                    MainActivity.WHITE,
-                                    MainActivity.WHITE,
-                                    false,
-                                    1.04f);
-                            icon.setBackground(null);
-                        }
-                        if (focused) selection.select(icon);
+                        if (iconSpring != null) iconSpring.setFocused(focused);
+                        if (focused) selectLens(icon);
                     });
         }
-        if (tvLeft) rail.addView(new View(a), new LinearLayout.LayoutParams(1, 0, 1));
+        if (tvLeft) {
+            rail.addView(new View(a), new LinearLayout.LayoutParams(1, 0, 1));
+            addLeftWarehouseStatus();
+        }
         for (int i = 0; i < items.length; i++) {
             if (horizontal) {
                 items[i].setNextFocusLeftId(
@@ -635,34 +671,73 @@ final class HomeDock {
                 else items[i].setNextFocusRightId(items[i].getId());
             }
         }
-        a.root.getViewTreeObserver()
-                .addOnGlobalFocusChangeListener(
-                        (oldFocus, newFocus) -> {
-                            // Ignore focus moves while Home is occluded behind a retained TV stage
-                            // page (e.g. History / Search / Settings) so the dock lens stays parked
-                            // on its active nav item and never glides 16 frames on BACK.
-                            if (a.homeDock != HomeDock.this) return;
-                            if (newFocus != null && !isDescendantOfOwnerRoot(newFocus)) return;
-                            boolean inDock = contains(newFocus);
-                            if (inDock
-                                    && oldFocus != null
-                                    && !contains(oldFocus)
-                                    && oldFocus.getTag() instanceof String
-                                    && a.current != null) {
-                                a.current.homeReturnFocus = (String) oldFocus.getTag();
-                                navigation.remember(oldFocus);
-                            }
-                            if (tvLeft) setExpanded(inDock);
-                            if (tvTopLabeled && contains(oldFocus) != inDock) {
-                                updateTopFocusBoost(inDock);
-                            }
-                            if (newFocus != null
-                                    && !inDock
-                                    && contains(oldFocus)
-                                    && isDescendantOfOwnerRoot(newFocus))
-                                selection.select(items[homeIndex]);
-                        });
-        selection.select(items[homeIndex]);
+        final ViewTreeObserver.OnGlobalFocusChangeListener dockFocusListener =
+                (oldFocus, newFocus) -> {
+                    // Ignore focus moves while Home is occluded behind a retained TV stage
+                    // page (e.g. History / Search / Settings) so the dock lens stays parked
+                    // on its active nav item and never glides 16 frames on BACK.
+                    if (a.homeDock != HomeDock.this) return;
+                    if (newFocus != null && !isDescendantOfOwnerRoot(newFocus)) return;
+                    boolean inDock = contains(newFocus);
+                    if (inDock
+                            && oldFocus != null
+                            && !contains(oldFocus)
+                            && oldFocus.getTag() instanceof String
+                            && a.current != null) {
+                        a.current.homeReturnFocus = (String) oldFocus.getTag();
+                        navigation.remember(oldFocus);
+                    }
+                    if (tvLeft) setExpanded(inDock);
+                    if (tvTopLabeled && contains(oldFocus) != inDock) {
+                        updateTopFocusBoost(inDock);
+                    }
+                    if (newFocus != null
+                            && !inDock
+                            && contains(oldFocus)
+                            && isDescendantOfOwnerRoot(newFocus))
+                        selectLens(items[homeIndex]);
+                };
+        rail.addOnAttachStateChangeListener(
+                new View.OnAttachStateChangeListener() {
+                    @Override
+                    public void onViewAttachedToWindow(View v) {
+                        View host = a.root != null ? a.root : v;
+                        ViewTreeObserver vto = host.getViewTreeObserver();
+                        if (vto != null && vto.isAlive()) {
+                            vto.removeOnGlobalFocusChangeListener(dockFocusListener);
+                            vto.addOnGlobalFocusChangeListener(dockFocusListener);
+                        }
+                    }
+
+                    @Override
+                    public void onViewDetachedFromWindow(View v) {
+                        View host = a.root != null ? a.root : v;
+                        ViewTreeObserver vto = host.getViewTreeObserver();
+                        if (vto != null && vto.isAlive()) {
+                            vto.removeOnGlobalFocusChangeListener(dockFocusListener);
+                        }
+                    }
+                });
+        if (a.root != null) {
+            try {
+                ViewTreeObserver initVto = a.root.getViewTreeObserver();
+                if (initVto != null && initVto.isAlive()) {
+                    initVto.addOnGlobalFocusChangeListener(dockFocusListener);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        selectLens(items[homeIndex]);
+    }
+
+    private void selectLens(View v) {
+        if (tvLens != null) tvLens.select(v);
+        else if (selection != null) selection.select(v);
+    }
+
+    private void snapLens() {
+        if (tvLens != null) tvLens.snapToTarget();
+        else if (selection != null) selection.snapToTarget();
     }
 
     private boolean isDescendantOfOwnerRoot(View view) {
@@ -690,21 +765,15 @@ final class HomeDock {
 
         ImageView mark = new ImageView(a);
         mark.setTag("home-brand-mark");
-        mark.setImageResource(R.drawable.logo_mark);
+        mark.setContentDescription("Marco Movie");
+        mark.setImageResource(R.drawable.mm_brand_horizontal);
         mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        int side = a.dp(Math.round(28 * fitScale));
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(side, side);
-        iconLp.rightMargin = a.dp(Math.round(9 * fitScale));
-        pill.addView(mark, iconLp);
-
-        brandText = a.text("Marco Movie", 16f * fitScale, MainActivity.WHITE);
-        brandText.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, a.dp(16f * fitScale));
-        brandText.setTag("home-brand-word");
-        brandText.setTypeface(null, Typeface.BOLD);
-        brandText.setSingleLine(true);
-        brandText.setIncludeFontPadding(false);
-        UiCompat.setShadowLayer(brandText, a.dp(8), 0, a.dp(2), 0xb8000000);
-        pill.addView(brandText);
+        mark.setAdjustViewBounds(true);
+        // Official 720x125 (5.76:1) horizontal brand lockup PNG (ribbon M + geometric MarcoMovie)
+        pill.addView(
+                mark,
+                new LinearLayout.LayoutParams(
+                        a.dp(Math.round(154 * fitScale)), a.dp(Math.round(27 * fitScale))));
         return pill;
     }
 
@@ -718,7 +787,7 @@ final class HomeDock {
         int marginPx = a.dp(sideMarginDp);
         int minGapPx = a.dp(16);
         int available = rootW - marginPx * 2 - minGapPx;
-        int needed = brandW + railW;
+        int needed = Math.round(brandW * 1.07f) + railW;
         float nextOverflow = needed > available && available > 0 ? available / (float) needed : 1f;
         nextOverflow = Math.max(0.65f, Math.min(1f, nextOverflow));
         if (Math.abs(nextOverflow - runtimeOverflowScale) > 0.01f) {
@@ -730,6 +799,8 @@ final class HomeDock {
     private void updateTopFocusBoost(boolean focused) {
         if (!tvTopLabeled || topFocused == focused) return;
         topFocused = focused;
+        rail.setBackground(null);
+        applyTopGeometry(displayedTopProgress);
         rail.invalidate();
         updateTopTargetState(lastScrollY, true);
     }
@@ -864,21 +935,25 @@ final class HomeDock {
     private void applyTopGeometry(float progress) {
         float p = Math.max(0f, Math.min(1f, progress));
         float targetScale = computeTopScale(p, runtimeOverflowScale);
-        float targetTy = -a.dp(4) * p;
-        float brandAlpha = 1f - 0.08f * p;
-        float railAlpha = topFocused ? 1f : (1f - 0.06f * p);
+        float targetTy = -a.dp(16) * p;
+        float fade = topFocused ? 1f : Math.max(0f, 1f - p);
+        float brandAlpha = fade;
+        float railAlpha = fade;
         float scrimAlpha =
-                topFocused ? Math.max(0.58f, computeTopScrimAlpha(p)) : computeTopScrimAlpha(p);
+                topFocused
+                        ? Math.max(0.46f, computeTopScrimAlpha(0f))
+                        : computeTopScrimAlpha(p) * fade;
 
         if (topScrim != null && Math.abs(topScrim.getAlpha() - scrimAlpha) > 0.001f) {
             topScrim.setAlpha(scrimAlpha);
         }
         if (topBrandPill != null) {
-            if (Math.abs(topBrandPill.getScaleX() - targetScale) > 0.001f) {
-                topBrandPill.setScaleX(targetScale);
+            float brandScale = topFocused ? Math.min(targetScale * 1.07f, runtimeOverflowScale * 1.07f) : targetScale;
+            if (Math.abs(topBrandPill.getScaleX() - brandScale) > 0.001f) {
+                topBrandPill.setScaleX(brandScale);
             }
-            if (Math.abs(topBrandPill.getScaleY() - targetScale) > 0.001f) {
-                topBrandPill.setScaleY(targetScale);
+            if (Math.abs(topBrandPill.getScaleY() - brandScale) > 0.001f) {
+                topBrandPill.setScaleY(brandScale);
             }
             if (Math.abs(topBrandPill.getTranslationY() - targetTy) > 0.01f) {
                 topBrandPill.setTranslationY(targetTy);
@@ -922,23 +997,43 @@ final class HomeDock {
         if (!tvLeft && !tvTopLabeled) return;
         items[homeIndex].setSelected(true);
         items[homeIndex].invalidate();
-        if (!contains(a.getCurrentFocus())) selection.select(items[homeIndex]);
+        if (!contains(a.getCurrentFocus())) selectLens(items[homeIndex]);
     }
 
     void setExpanded(boolean value) {
         if (!tvLeft || expanded == value) return;
         expanded = value;
-        FrameLayout.LayoutParams railLp = (FrameLayout.LayoutParams) rail.getLayoutParams();
-        railLp.width = a.dp(value ? Math.round(164 * fitScale) : crossDp);
-        rail.setLayoutParams(railLp);
+        if (leftExpandAnimator != null) {
+            leftExpandAnimator.cancel();
+            leftExpandAnimator = null;
+        }
+        final FrameLayout.LayoutParams railLp = (FrameLayout.LayoutParams) rail.getLayoutParams();
+        final int startRailW = railLp.width;
+        final int targetRailW = a.dp(value ? Math.round(176 * fitScale) : crossDp);
+        final FrameLayout.LayoutParams shadeLp =
+                edgeShade != null ? (FrameLayout.LayoutParams) edgeShade.getLayoutParams() : null;
+        final int startShadeW = shadeLp != null ? shadeLp.width : 0;
+        final int targetShadeW = a.dp(value ? Math.round(252 * fitScale) : crossDp + 24);
         if (edgeShade != null) {
-            FrameLayout.LayoutParams shadeLp =
-                    (FrameLayout.LayoutParams) edgeShade.getLayoutParams();
-            shadeLp.width = a.dp(value ? Math.round(236 * fitScale) : crossDp + 42);
-            edgeShade.setLayoutParams(shadeLp);
             edgeShade.setBackground(value ? edgeShadeExpanded : edgeShadeCollapsed);
         }
-        if (brandText != null) brandText.setVisibility(value ? View.VISIBLE : View.INVISIBLE);
+        if (brandText != null) {
+            brandText.setVisibility(value ? View.VISIBLE : View.INVISIBLE);
+            brandText.setAlpha(value ? 0f : 1f);
+        }
+        if (brandMark != null) {
+            brandMark.setVisibility(value ? View.INVISIBLE : View.VISIBLE);
+            brandMark.setAlpha(value ? 0f : 1f);
+        }
+        if (warehouseStatusView != null) {
+            if (value) {
+                warehouseStatusView.setText(buildLeftWarehouseStatus());
+                warehouseStatusView.setVisibility(View.VISIBLE);
+                warehouseStatusView.setAlpha(0f);
+            } else {
+                warehouseStatusView.setVisibility(View.GONE);
+            }
+        }
         int itemW = value ? ViewGroup.LayoutParams.MATCH_PARENT : a.dp(cellDp);
         for (View item : items) {
             LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) item.getLayoutParams();
@@ -948,7 +1043,76 @@ final class HomeDock {
             }
             item.invalidate();
         }
-        selection.snapToTarget();
+        if (isSystemAnimationDisabled()) {
+            railLp.width = targetRailW;
+            rail.setLayoutParams(railLp);
+            if (edgeShade != null && shadeLp != null) {
+                shadeLp.width = targetShadeW;
+                edgeShade.setLayoutParams(shadeLp);
+                edgeShade.setAlpha(1f);
+            }
+            if (brandText != null) brandText.setAlpha(value ? 1f : 0f);
+            if (warehouseStatusView != null && value) warehouseStatusView.setAlpha(1f);
+            snapLens();
+            return;
+        }
+        android.animation.ValueAnimator anim = android.animation.ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(180L);
+        anim.setInterpolator(new android.view.animation.DecelerateInterpolator());
+        anim.addUpdateListener(
+                animation -> {
+                    float f = (Float) animation.getAnimatedValue();
+                    railLp.width = Math.round(startRailW + (targetRailW - startRailW) * f);
+                    rail.setLayoutParams(railLp);
+                    if (edgeShade != null && shadeLp != null) {
+                        shadeLp.width =
+                                Math.round(startShadeW + (targetShadeW - startShadeW) * f);
+                        edgeShade.setLayoutParams(shadeLp);
+                        edgeShade.setAlpha(value ? (0.72f + 0.28f * f) : (1f - 0.28f * f));
+                    }
+                    if (brandText != null && value) brandText.setAlpha(f);
+                    if (warehouseStatusView != null && value) warehouseStatusView.setAlpha(f);
+                    snapLens();
+                });
+        anim.addListener(
+                new android.animation.AnimatorListenerAdapter() {
+                    @Override
+                    public void onAnimationEnd(android.animation.Animator animation) {
+                        if (leftExpandAnimator == anim) leftExpandAnimator = null;
+                        if (edgeShade != null) edgeShade.setAlpha(1f);
+                    }
+                });
+        leftExpandAnimator = anim;
+        anim.start();
+    }
+
+    private String buildLeftWarehouseStatus() {
+        if (a.privateMode) return "当前 · 隐私空间";
+        if (a.config != null
+                && a.config.warehouse != null
+                && !a.config.warehouse.trim().isEmpty()) {
+            return "当前仓 · " + a.config.warehouse.trim();
+        }
+        if (a.config != null && a.config.sites != null && !a.config.sites.isEmpty()) {
+            return "当前源 · " + a.config.sites.get(0).name;
+        }
+        return "待配置片源";
+    }
+
+    private void addLeftWarehouseStatus() {
+        warehouseStatusView = a.text(buildLeftWarehouseStatus(), 11.5f * fitScale, 0xa8d6e2f2);
+        warehouseStatusView.setTag("home-dock-warehouse");
+        warehouseStatusView.setFocusable(false);
+        warehouseStatusView.setClickable(false);
+        warehouseStatusView.setSingleLine(true);
+        warehouseStatusView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        warehouseStatusView.setPadding(
+                a.dp(Math.round(8 * fitScale)),
+                a.dp(Math.round(6 * fitScale)),
+                a.dp(Math.round(8 * fitScale)),
+                a.dp(Math.round(4 * fitScale)));
+        warehouseStatusView.setVisibility(View.GONE);
+        rail.addView(warehouseStatusView, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void addBrand() {
@@ -963,26 +1127,30 @@ final class HomeDock {
         header.bottomMargin = a.dp(Math.round(8 * fitScale));
         rail.addView(brand, header);
         ImageView mark = new ImageView(a);
+        brandMark = mark;
         mark.setTag("home-brand-mark");
         mark.setImageResource(R.drawable.logo_mark);
         mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        int side = a.dp(32 * fitScale);
+        int side = a.dp(26 * fitScale);
         FrameLayout.LayoutParams icon =
                 new FrameLayout.LayoutParams(side, side, Gravity.LEFT | Gravity.CENTER_VERTICAL);
         // The header fills the rail. Its left edge/padding never changes when expanded.
         icon.leftMargin = (a.dp(crossDp) - side) / 2 - rail.getPaddingLeft();
         brand.addView(mark, icon);
-        brandText = a.text("MARCO MOVIE", 14 * fitScale, MainActivity.WHITE);
-        brandText.setTag("home-brand-word");
-        brandText.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, a.dp(14 * fitScale));
-        brandText.setTypeface(null, Typeface.BOLD);
-        brandText.setIncludeFontPadding(false);
-        brandText.setSingleLine(true);
-        brandText.setGravity(Gravity.CENTER_VERTICAL);
-        brandText.setVisibility(View.INVISIBLE);
-        FrameLayout.LayoutParams label = new FrameLayout.LayoutParams(-1, -1);
-        label.leftMargin = a.dp(48 * fitScale) - rail.getPaddingLeft();
-        brand.addView(brandText, label);
+        ImageView wordmark = new ImageView(a);
+        wordmark.setTag("home-brand-word");
+        wordmark.setContentDescription("Marco Movie");
+        wordmark.setImageResource(R.drawable.mm_brand_horizontal);
+        wordmark.setScaleType(ImageView.ScaleType.FIT_START);
+        wordmark.setVisibility(View.INVISIBLE);
+        brandText = wordmark;
+        FrameLayout.LayoutParams label =
+                new FrameLayout.LayoutParams(
+                        a.dp(Math.round(146 * fitScale)),
+                        a.dp(Math.round(26 * fitScale)),
+                        Gravity.LEFT | Gravity.CENTER_VERTICAL);
+        label.leftMargin = (a.dp(crossDp) - side) / 2 - rail.getPaddingLeft();
+        brand.addView(wordmark, label);
     }
 
     boolean contains(View view) {
@@ -1361,6 +1529,31 @@ final class HomeDock {
                                 p);
                         break;
                     }
+                case ICON_SOURCES:
+                    {
+                        float dx = r * 0.78f;
+                        float dy = r * 0.32f;
+                        path.reset();
+                        path.moveTo(cx, cy - r * 0.78f);
+                        path.lineTo(cx + dx, cy - r * 0.36f);
+                        path.lineTo(cx, cy + r * 0.06f);
+                        path.lineTo(cx - dx, cy - r * 0.36f);
+                        path.close();
+                        c.drawPath(path, p);
+
+                        path.reset();
+                        path.moveTo(cx - dx, cy + r * 0.04f);
+                        path.lineTo(cx, cy + r * 0.44f);
+                        path.lineTo(cx + dx, cy + r * 0.04f);
+                        c.drawPath(path, p);
+
+                        path.reset();
+                        path.moveTo(cx - dx, cy + r * 0.42f);
+                        path.lineTo(cx, cy + r * 0.80f);
+                        path.lineTo(cx + dx, cy + r * 0.42f);
+                        c.drawPath(path, p);
+                        break;
+                    }
             }
             if (tvLeft && expanded) {
                 p.setStyle(Paint.Style.FILL);
@@ -1369,7 +1562,7 @@ final class HomeDock {
                 p.setTypeface(labelTypeface);
                 c.drawText(
                         labels[itemIndex],
-                        a.dp(48 * fitScale),
+                        a.dp(42 * fitScale),
                         cy - (p.ascent() + p.descent()) / 2,
                         p);
             }
@@ -1388,6 +1581,137 @@ final class HomeDock {
         @Override
         public CharSequence getAccessibilityClassName() {
             return Button.class.getName();
+        }
+    }
+
+    /**
+     * Frameless sliding selection capsule for TV Top and Left navigation modes. Renders a
+     * borderless translucent highlight on the active slot when unfocused and a soft-glow
+     * white-jade capsule when focused—without touching {@link GlassSelection}.
+     */
+    private static final class DockLens {
+        final MainActivity a;
+        final ViewGroup owner;
+        final float cornerDp;
+        final MotionSpring left, top, right, bottom;
+        final RectF drawing = new RectF();
+        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        View target;
+        MotionLoop.Step animator;
+        boolean positioned;
+
+        DockLens(MainActivity activity, ViewGroup parent, float cornerDp) {
+            this.a = activity;
+            this.owner = parent;
+            this.cornerDp = cornerDp;
+            this.left = new MotionSpring(0, 19.5f, 0.25f);
+            this.top = new MotionSpring(0, 19.5f, 0.25f);
+            this.right = new MotionSpring(0, 19.5f, 0.25f);
+            this.bottom = new MotionSpring(0, 19.5f, 0.25f);
+            owner.addOnAttachStateChangeListener(
+                    new View.OnAttachStateChangeListener() {
+                        @Override
+                        public void onViewAttachedToWindow(View view) {
+                            refresh();
+                        }
+
+                        @Override
+                        public void onViewDetachedFromWindow(View view) {
+                            stop();
+                        }
+                    });
+        }
+
+        void select(View view) {
+            target = view;
+            refresh();
+        }
+
+        void snapToTarget() {
+            positioned = false;
+            refresh();
+        }
+
+        void stop() {
+            if (animator != null) MotionLoop.remove(animator);
+            animator = null;
+        }
+
+        void refresh() {
+            if (target == null || target.getParent() != owner || target.getWidth() == 0) return;
+            float inset = a.dp(1);
+            float l = target.getLeft() + inset;
+            float t = target.getTop() + inset;
+            float r = target.getRight() - inset;
+            float b = target.getBottom() - inset;
+            if (!positioned || a.reduced || !owner.isAttachedToWindow()) {
+                stop();
+                left.snap(l);
+                top.snap(t);
+                right.snap(r);
+                bottom.snap(b);
+                positioned = true;
+            } else {
+                left.target(l);
+                top.target(t);
+                right.target(r);
+                bottom.target(b);
+                if (animator == null
+                        && (left.step(0) || top.step(0) || right.step(0) || bottom.step(0))) {
+                    animator =
+                            seconds -> {
+                                if (!owner.isAttachedToWindow()) {
+                                    animator = null;
+                                    return false;
+                                }
+                                boolean moving = left.step(seconds);
+                                moving |= top.step(seconds);
+                                moving |= right.step(seconds);
+                                moving |= bottom.step(seconds);
+                                owner.invalidate();
+                                if (!moving) animator = null;
+                                return moving;
+                            };
+                    MotionLoop.add(animator);
+                }
+            }
+            owner.invalidate();
+        }
+
+        void draw(Canvas canvas) {
+            if (!positioned || target == null || target.getParent() != owner) return;
+            drawing.set(left.value, top.value, right.value, bottom.value);
+            float stretchX =
+                    Math.min(a.dp(2.5f), Math.abs(left.velocity + right.velocity) * .00028f);
+            float stretchY =
+                    Math.min(a.dp(2.0f), Math.abs(top.velocity + bottom.velocity) * .00028f);
+            drawing.inset(-stretchX, -stretchY);
+            float maxRadius = Math.min(drawing.width(), drawing.height()) * 0.5f;
+            float radius = cornerDp > 0 ? Math.min(a.dp(cornerDp), maxRadius) : maxRadius;
+            boolean activeFocus = owner.hasFocus();
+            boolean reducedTrans =
+                    a.reduced || a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
+            paint.setShader(null);
+            paint.setStyle(Paint.Style.FILL);
+            if (reducedTrans) {
+                paint.setColor(activeFocus ? 0xff3b4656 : 0xff222a36);
+                canvas.drawRoundRect(drawing, radius, radius, paint);
+                if (activeFocus) {
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(Math.max(1f, a.dp(1.4f)));
+                    paint.setColor(TvV17Theme.FOCUS);
+                    canvas.drawRoundRect(drawing, radius, radius, paint);
+                }
+                return;
+            }
+            paint.setColor(activeFocus ? 0x42f5f5f7 : 0x1effffff);
+            canvas.drawRoundRect(drawing, radius, radius, paint);
+            if (activeFocus) {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(Math.max(1f, a.dp(1.3f)));
+                paint.setColor(0xb8f5f5f7);
+                canvas.drawRoundRect(drawing, radius, radius, paint);
+            }
         }
     }
 }

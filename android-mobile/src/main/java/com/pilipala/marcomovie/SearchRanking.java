@@ -108,6 +108,15 @@ final class SearchRanking {
      */
     static List<MobileSearchPage.Hit> rankAndFilter(
             List<MobileSearchPage.Hit> hits, String keyword, boolean exactMode) {
+        return rankAndFilter(hits, keyword, exactMode, new HashMap<>());
+    }
+
+    /** The title cache belongs to one keyword for the lifetime of its search session. */
+    static List<MobileSearchPage.Hit> rankAndFilter(
+            List<MobileSearchPage.Hit> hits,
+            String keyword,
+            boolean exactMode,
+            Map<String, TitleRank> titleCache) {
         List<MobileSearchPage.Hit> out = new ArrayList<>();
         if (hits == null || hits.isEmpty()) return out;
 
@@ -127,7 +136,14 @@ final class SearchRanking {
         for (int i = 0; i < hits.size(); i++) {
             MobileSearchPage.Hit h = hits.get(i);
             if (h == null || h.video == null) continue;
-            String tKey = normalizeFuzzyTitle(h.video.title);
+            String raw = h.video.title;
+            TitleRank score = titleCache.get(raw);
+            if (score == null) {
+                String normalized = normalizeFuzzyTitle(raw);
+                score = new TitleRank(normalized, computeFuzzyTier(raw, normalized, normKey));
+                titleCache.put(raw, score);
+            }
+            String tKey = score.normalized;
             if (tKey.isEmpty()) continue;
             Set<String> set = sourcesByTitle.get(tKey);
             if (set == null) {
@@ -142,10 +158,9 @@ final class SearchRanking {
         for (int i = 0; i < hits.size(); i++) {
             MobileSearchPage.Hit h = hits.get(i);
             if (h == null || h.video == null) continue;
-            String rawTitle = h.video.title == null ? "" : h.video.title;
-            String normTitle = normalizeFuzzyTitle(rawTitle);
-            int tier = computeFuzzyTier(rawTitle, normTitle, normKey);
-            Set<String> srcs = sourcesByTitle.get(normTitle);
+            TitleRank score = titleCache.get(h.video.title);
+            int tier = score.tier;
+            Set<String> srcs = sourcesByTitle.get(score.normalized);
             int sourceCount = srcs != null ? srcs.size() : 1;
             ranked.add(new RankedHit(h, tier, sourceCount, i));
         }
@@ -181,6 +196,16 @@ final class SearchRanking {
         if (normTitle.startsWith(normKey)) return 2;
         if (normTitle.contains(normKey)) return 3;
         return 4;
+    }
+
+    static final class TitleRank {
+        final String normalized;
+        final int tier;
+
+        TitleRank(String normalized, int tier) {
+            this.normalized = normalized;
+            this.tier = tier;
+        }
     }
 
     private static final class RankedHit {

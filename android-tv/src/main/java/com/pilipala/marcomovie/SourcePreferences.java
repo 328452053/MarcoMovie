@@ -52,8 +52,11 @@ final class SourcePreferences {
                             }
                             ed.apply();
                             a.toast(index == 0 ? "已取消默认偏好源" : "已保存并切换默认偏好源");
-                            SourcePicker.show(a);
+                            if (!SourcePicker.refreshVisibleShellInPlace(a)) {
+                                SourcePicker.show(a);
+                            }
                         })
+                .setNegativeButton("取消", null)
                 .show();
     }
 
@@ -181,6 +184,7 @@ final class SourcePreferences {
                                             : "已保存，下次打开影片时优先选择；观看记录仍优先续播");
                             if (onChanged != null) onChanged.run();
                         })
+                .setNegativeButton("取消", null)
                 .show();
     }
 }

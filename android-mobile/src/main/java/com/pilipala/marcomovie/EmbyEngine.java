@@ -39,6 +39,22 @@ final class EmbyEngine implements SourceEngine {
             labels[i] = s.optString("name", "Emby") + "  (" + s.optString("base", "") + ")";
         }
         labels[saved.size()] = "＋ 添加新的 Emby 媒体库";
+        if (!a.isTvDevice()) {
+            MobileBottomSheet.showPicker(
+                    a,
+                    "Emby 媒体库管理",
+                    "选择已连接服务器管理或添加新服务器",
+                    labels,
+                    -1,
+                    which -> {
+                        if (which == saved.size()) {
+                            connect(a);
+                        } else if (which >= 0 && which < saved.size()) {
+                            showEmbyActions(a, saved.get(which));
+                        }
+                    });
+            return;
+        }
         new AppDialog.Builder(a)
                 .setTitle("Emby 媒体库管理")
                 .setItems(
@@ -57,6 +73,74 @@ final class EmbyEngine implements SourceEngine {
     private static void showEmbyActions(final MainActivity a, final JSONObject siteJson) {
         final String name = siteJson.optString("name", "Emby");
         final String api = siteJson.optString("api", "");
+        if (!a.isTvDevice()) {
+            MobileBottomSheet.showPicker(
+                    a,
+                    name,
+                    siteJson.optString("base", ""),
+                    new String[] {"立即进入媒体库", "编辑 Emby 配置", "移除此 Emby 连接"},
+                    -1,
+                    which -> {
+                        if (which == 0) {
+                            openEmbySite(a, siteJson);
+                        } else if (which == 1) {
+                            MobileEmbyAccounts.openEditor(
+                                    a,
+                                    siteJson,
+                                    updatedSite -> {
+                                        if (a.config != null && a.config.sites != null) {
+                                            String nextApi = updatedSite.optString("api", "");
+                                            for (java.util.Iterator<Cms.Site> it =
+                                                            a.config.sites.iterator();
+                                                    it.hasNext(); ) {
+                                                Cms.Site s = it.next();
+                                                if (s != null
+                                                        && (api.equals(s.api)
+                                                                || nextApi.equals(s.api))) {
+                                                    it.remove();
+                                                }
+                                            }
+                                        }
+                                        SourceController.mergeOrSaveConfig(
+                                                a,
+                                                Cms.parseConfig(
+                                                        new JSONObject()
+                                                                .put(
+                                                                        "sites",
+                                                                        new JSONArray()
+                                                                                .put(updatedSite))
+                                                                .toString(),
+                                                        ""),
+                                                "",
+                                                true);
+                                        a.closeEngines();
+                                        a.refresh();
+                                    });
+                        } else if (which == 2) {
+                            MobileBottomSheet.showConfirm(
+                                    a,
+                                    "移除 Emby 媒体库？",
+                                    "将断开与「" + name + "」的连接，不会删除服务器上的影片。",
+                                    "移除连接",
+                                    true,
+                                    () -> {
+                                        MobileEmbyAccounts.remove(a, api);
+                                        if (a.config != null && a.config.sites != null) {
+                                            for (java.util.Iterator<Cms.Site> it =
+                                                            a.config.sites.iterator();
+                                                    it.hasNext(); ) {
+                                                Cms.Site s = it.next();
+                                                if (s != null && api.equals(s.api)) it.remove();
+                                            }
+                                        }
+                                        a.closeEngines();
+                                        a.toast("已移除 " + name);
+                                        a.refresh();
+                                    });
+                        }
+                    });
+            return;
+        }
         new AppDialog.Builder(a)
                 .setTitle(name)
                 .setItems(

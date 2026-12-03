@@ -53,6 +53,10 @@ def main():
             items += json.loads(manifest.read_text(encoding='utf-8'))
 
     for item in items:
+        native_members = item.get('native_members') or []
+        if not item.get('java_classes', True) and native_members:
+            if not any(any(m.startswith(f'lib/{abi}/') for abi in ABIS) for m in native_members):
+                continue
         jar = ROOT / 'tools/java-dependencies' / item['url'].rsplit('/', 1)[1]
         jar.parent.mkdir(parents=True, exist_ok=True)
         if not jar.exists():

@@ -2130,6 +2130,16 @@ class CmsParser {
           id: id,
           title: title,
           poster: _cleanPosterUrl((item['vod_pic'] ?? '').toString().trim()),
+          backdrop: _cleanPosterUrl(_firstNonEmptyField([
+            item['vod_backdrop'], item['backdrop'],
+          ])),
+          backdropFocus: _backdropFocus(
+            item['vod_backdrop_focus_x'] ?? item['backdrop_focus_x'],
+            item['vod_backdrop_focus_y'] ?? item['backdrop_focus_y'],
+          ),
+          clearLogo: _cleanPosterUrl(_firstNonEmptyField([
+            item['vod_clearlogo'], item['clearlogo'], item['clearLogo'],
+          ])),
           remarks: remarks,
           year: (item['vod_year'] ?? '').toString().trim(),
           area: (item['vod_area'] ?? '').toString().trim(),
@@ -2309,10 +2319,22 @@ class CmsParser {
     return upgradePosterUrlToHd(cleaned);
   }
   static final RegExp _xmlTagNameRe = RegExp(r'^[a-z_][a-z0-9_:\-.]*$');
+  static CmsBackdropFocus? _backdropFocus(Object? rawX, Object? rawY) {
+    final x = double.tryParse(rawX?.toString().trim() ?? '');
+    final y = double.tryParse(rawY?.toString().trim() ?? '');
+    if (x == null || y == null || !x.isFinite || !y.isFinite ||
+        x < 0 || x > 1 || y < 0 || y > 1) return null;
+    return (x: x, y: y);
+  }
+
   static const _xmlVideoFieldTags = <String>{
     'id',
     'name',
     'pic',
+    'backdrop',
+    'clearlogo',
+    'backdrop_focus_x',
+    'backdrop_focus_y',
     'note',
     'year',
     'area',
@@ -2456,6 +2478,11 @@ class CmsParser {
             title: title,
             poster:
                 _cleanPosterUrl((videoFields['pic']?.toString() ?? '').trim()),
+            backdrop: _cleanPosterUrl(videoFields['backdrop']?.toString() ?? ''),
+            backdropFocus: _backdropFocus(
+              videoFields['backdrop_focus_x'], videoFields['backdrop_focus_y'],
+            ),
+            clearLogo: _cleanPosterUrl(videoFields['clearlogo']?.toString() ?? ''),
             remarks: xmlRemarks,
             year: (videoFields['year']?.toString() ?? '').trim(),
             area: (videoFields['area']?.toString() ?? '').trim(),

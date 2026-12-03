@@ -37,7 +37,31 @@ public final class TvInputChecks {
         }
     }
 
+    private static int upload(String address, String body) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
+        try {
+            c.setDoOutput(true);
+            c.setRequestMethod("POST");
+            c.setRequestProperty("Content-Type", "application/json");
+            try (OutputStream out = c.getOutputStream()) { out.write(body.getBytes("UTF-8")); }
+            return c.getResponseCode();
+        } finally { c.disconnect(); }
+    }
+
     public static void main(String[] args) throws Exception {
+        java.util.concurrent.atomic.AtomicReference<String> file = new java.util.concurrent.atomic.AtomicReference<>();
+        try (ConfigTransferServer server = new ConfigTransferServer(a -> { throw new AssertionError(); })
+                .withFileImporter(body -> {
+                    if (!body.startsWith("{")) throw new java.io.IOException();
+                    file.set(body);
+                })) {
+            String address = server.address("127.0.0.1");
+            String body = "{\"sites\":[]}";
+            check(upload(address + "wrong", body) == 404, "file upload requires exact QR URL");
+            check(upload(address, "invalid") >= 400 && file.get() == null, "invalid file leaves session retryable");
+            check(upload(address, body) == 200 && body.equals(file.get()), "phone file preserves JSON body");
+            check(upload(address, body) == 409, "successful upload cannot replay");
+        }
         AtomicInteger imported = new AtomicInteger();
         try (ConfigTransferServer server =
                 new ConfigTransferServer(a -> imported.incrementAndGet())) {

@@ -465,6 +465,28 @@ final class ExternalParserResolver {
         }
     }
 
+    static boolean inferMissingParserFlag(
+            JSONObject result, String url, Cms.Config config, String line) {
+        if (result == null || url == null || url.isEmpty() || Cms.isDirectStreamUrl(url))
+            return false;
+        if (result.has("parse") || result.has("jx")) return false;
+        return isKnownVipPageUrl(url) || declaredParserLine(config, line);
+    }
+
+    static boolean declaredParserLine(Cms.Config config, String flag) {
+        if (config == null || flag == null || flag.trim().isEmpty()) return false;
+        for (String entry : config.flags) {
+            if (flag.trim().equalsIgnoreCase(entry)) return true;
+        }
+        for (Cms.Parse parser : config.parses) {
+            if (parser == null || parser.flags == null) continue;
+            for (String entry : parser.flags) {
+                if (flag.trim().equalsIgnoreCase(entry)) return true;
+            }
+        }
+        return false;
+    }
+
     static boolean looksLikeHtmlPageUrl(String url) {
         if (url == null || !Cms.isHttp(url)) return false;
         if (isKnownVipPageUrl(url)) return true;

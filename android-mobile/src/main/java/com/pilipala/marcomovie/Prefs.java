@@ -104,6 +104,7 @@ final class Prefs {
     static final String WEBDAV_USER = "webdav_user";
     static final String WEBDAV_PASS = "webdav_pass";
     static final String WEBDAV_AUTO = "webdav_auto";
+    static final String WEBDAV_INTERVAL_MINUTES = "webdav_interval_minutes";
     static final String WEBDAV_SYNC_SUBS = "webdav_sync_subs";
     static final String SYNC_TOMBSTONES = "sync_tombstones";
     static final String SYNC_LAST_TIME = "sync_last_time";
@@ -148,6 +149,7 @@ final class Prefs {
     static final String THEME_MODE = "theme_mode";
     static final String MOBILE_UI_SCALE_PERCENT = "mobile_ui_scale_percent";
     static final String NAV_STYLE = "nav_style";
+    static final String NAV_HIDDEN_TAB = "nav_hidden_tab";
     static final String NAV_SCROLL_BEHAVIOR = "nav_scroll_behavior";
     static final String TABLET_DOCK_POSITION = "tablet_dock_position";
     static final String COVER_AMBIENT = "cover_ambient";
@@ -275,6 +277,7 @@ final class Prefs {
         THEME_MODE,
         MOBILE_UI_SCALE_PERCENT,
         NAV_STYLE,
+        NAV_HIDDEN_TAB,
         NAV_SCROLL_BEHAVIOR,
         TABLET_DOCK_POSITION,
         COVER_AMBIENT,
@@ -458,6 +461,7 @@ final class Prefs {
         mr.put(THEME_MODE, new int[] {0, 2});
         mr.put(MOBILE_UI_SCALE_PERCENT, new int[] {90, 120});
         mr.put(NAV_STYLE, new int[] {0, 1});
+        mr.put(NAV_HIDDEN_TAB, new int[] {-1, 3});
         mr.put(NAV_SCROLL_BEHAVIOR, new int[] {0, 2});
         mr.put(TABLET_DOCK_POSITION, new int[] {0, 4});
         mr.put(ACCENT_PRESET, new int[] {0, 7});
@@ -467,11 +471,11 @@ final class Prefs {
         mr.put(VERTICAL_SWIPE_EPISODE, new int[] {0, 2});
         mr.put(PLAYER_CORNER_HUD, new int[] {0, 31});
         mr.put(PLAYER_CORNER_HUD_ANCHOR, new int[] {0, 4});
-        mr.put(PLAYER_CORNER_HUD_OFFSET_X, new int[] {-400, 400});
-        mr.put(PLAYER_CORNER_HUD_OFFSET_Y, new int[] {-300, 300});
+        mr.put(PLAYER_CORNER_HUD_OFFSET_X, new int[] {-1000, 1000});
+        mr.put(PLAYER_CORNER_HUD_OFFSET_Y, new int[] {-1000, 1000});
         mr.put(MOBILE_HUD_TOGGLES, new int[] {0, 31});
         mr.put(DANMAKU_AREA, new int[] {0, 3});
-        mr.put(DANMAKU_OPACITY, new int[] {20, 100});
+        mr.put(DANMAKU_OPACITY, new int[] {0, 100});
         mr.put(DANMAKU_SPEED, new int[] {0, 2});
         MOBILE_INT_RANGES = Collections.unmodifiableMap(mr);
     }

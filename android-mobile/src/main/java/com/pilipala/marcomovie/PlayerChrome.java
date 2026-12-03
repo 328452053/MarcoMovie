@@ -29,8 +29,12 @@ final class PlayerChrome {
     final LinearLayout dock, progress, heading;
     final LinearLayout actionHost, badgeRow;
     final LinearLayout mobileSpecBadgeRow;
+    final TextView shortDramaBadge;
     final LinearLayout loadingPill;
     final LinearLayout centerRow;
+    final LinearLayout portraitSideRail;
+    final FrameLayout portraitPrevBtn;
+    final FrameLayout portraitNextBtn;
     final LinearLayout topActions;
     final LinearLayout tvTopRightHud;
     final StartSpecBanner startSpecBanner;
@@ -85,6 +89,7 @@ final class PlayerChrome {
     boolean unlockPillShown = false;
     private boolean loadingPillShown = true;
     private int mobileHudAnimGen = 0;
+    private boolean portraitRailShown = false;
     final Rect windowInsets = new Rect();
     boolean layoutPending;
     String lastBadgeSignature = "";
@@ -458,8 +463,10 @@ final class PlayerChrome {
                             "player-back",
                             "返回",
                             () -> {
-                                PlaybackControls.clearSleepTimerOnLeave();
-                                a.leavePlayback();
+                                if (!PlaybackController.returnToPortraitInline(a)) {
+                                    PlaybackControls.clearSleepTimerOnLeave();
+                                    a.leavePlayback();
+                                }
                             });
             topActions.addView(mobileBackBtn, new LinearLayout.LayoutParams(a.dp(36), a.dp(36)));
 
@@ -495,6 +502,23 @@ final class PlayerChrome {
             LinearLayout.LayoutParams specLp = new LinearLayout.LayoutParams(-2, -2);
             specLp.rightMargin = a.dp(6);
             metaSubRow.addView(mobileSpecBadgeRow, specLp);
+
+            shortDramaBadge = a.text("短剧", 9.5f, 0xFFF3F5F9);
+            shortDramaBadge.setTag("player-short-drama-badge");
+            shortDramaBadge.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            shortDramaBadge.setSingleLine(true);
+            shortDramaBadge.setIncludeFontPadding(false);
+            shortDramaBadge.setGravity(Gravity.CENTER);
+            shortDramaBadge.setPadding(a.dp(5.5f), a.dp(1.5f), a.dp(5.5f), a.dp(1.5f));
+            int accent = MobileTheme.of(a).accent;
+            GradientDrawable sdBadgeBg = a.bg(MobileTheme.withAlpha(accent, 0x55), 4.5f);
+            sdBadgeBg.setStroke(MobileTheme.hairlinePx(a), MobileTheme.withAlpha(accent, 0xB8));
+            shortDramaBadge.setBackground(sdBadgeBg);
+            shortDramaBadge.setVisibility(
+                    PlaybackController.isShortDramaMode(a) ? View.VISIBLE : View.GONE);
+            LinearLayout.LayoutParams sdLp = new LinearLayout.LayoutParams(-2, -2);
+            sdLp.rightMargin = a.dp(5);
+            metaSubRow.addView(shortDramaBadge, sdLp);
 
             episodeLabel = a.text(line.isEmpty() ? "" : line, 11.5f, 0xCCD8E0EC);
             episodeLabel.setTag("player-episode");
@@ -659,6 +683,7 @@ final class PlayerChrome {
             backBtn = null;
             mobileBackBtn = null;
             mobileSpecBadgeRow = null;
+            shortDramaBadge = null;
             mobileTopStatusRow = null;
             mobileNetSpeedView = null;
             mobileStatusSep1 = null;
@@ -1093,11 +1118,76 @@ final class PlayerChrome {
                             a.dp(42), a.dp(42), Gravity.LEFT | Gravity.CENTER_VERTICAL);
             lockLp.leftMargin = a.dp(14);
             overlay.addView(lockBtn, lockLp);
+
+            portraitSideRail = a.vertical();
+            portraitSideRail.setTag("mobile-portrait-rail");
+            portraitSideRail.setGravity(Gravity.CENTER_HORIZONTAL);
+            portraitSideRail.setMotionEventSplittingEnabled(false);
+            portraitPrevBtn =
+                    buildPortraitRailButton(
+                            MobileIcons.IC_PREV_EP,
+                            "上集",
+                            "portrait-rail-prev",
+                            () -> {
+                                if (a.playbackControls != null && !a.playbackControls.step(-1)) {
+                                    a.toast("已经是第一集");
+                                }
+                            });
+            portraitNextBtn =
+                    buildPortraitRailButton(
+                            MobileIcons.IC_NEXT_EP,
+                            "下集",
+                            "portrait-rail-next",
+                            () -> {
+                                if (a.playbackControls != null && !a.playbackControls.step(1)) {
+                                    a.toast("已经是最后一集");
+                                }
+                            });
+            FrameLayout portraitEpBtn =
+                    buildPortraitRailButton(
+                            MobileIcons.IC_EPISODES,
+                            "选集",
+                            "portrait-rail-episodes",
+                            () -> {
+                                if (a.playbackControls != null) {
+                                    a.playbackControls.chooseEpisodes();
+                                }
+                            });
+            FrameLayout portraitAspectBtn =
+                    buildPortraitRailButton(
+                            MobileIcons.IC_ASPECT,
+                            "比例",
+                            "portrait-rail-aspect",
+                            () -> {
+                                if (a.playbackControls != null) {
+                                    a.playbackControls.aspect();
+                                }
+                            });
+            LinearLayout.LayoutParams railBtnLp = new LinearLayout.LayoutParams(a.dp(46), a.dp(44));
+            railBtnLp.bottomMargin = a.dp(8);
+            portraitSideRail.addView(portraitPrevBtn, railBtnLp);
+            portraitSideRail.addView(
+                    portraitNextBtn, new LinearLayout.LayoutParams(a.dp(46), a.dp(44)));
+            LinearLayout.LayoutParams railEpLp = new LinearLayout.LayoutParams(a.dp(46), a.dp(44));
+            railEpLp.topMargin = a.dp(8);
+            portraitSideRail.addView(portraitEpBtn, railEpLp);
+            LinearLayout.LayoutParams railAspLp = new LinearLayout.LayoutParams(a.dp(46), a.dp(44));
+            railAspLp.topMargin = a.dp(8);
+            portraitSideRail.addView(portraitAspectBtn, railAspLp);
+            portraitSideRail.setVisibility(View.GONE);
+            FrameLayout.LayoutParams railLp =
+                    new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.RIGHT);
+            railLp.rightMargin = a.dp(14);
+            railLp.bottomMargin = a.dp(106);
+            overlay.addView(portraitSideRail, railLp);
         } else {
             centerRow = null;
             rewindBtn = null;
             forwardBtn = null;
             lockBtn = null;
+            portraitSideRail = null;
+            portraitPrevBtn = null;
+            portraitNextBtn = null;
             overlay.addView(
                     state, new FrameLayout.LayoutParams(a.dp(72), a.dp(72), Gravity.CENTER));
         }
@@ -1144,6 +1234,7 @@ final class PlayerChrome {
 
         loadingPill = a.row();
         loadingPill.setTag("player-loading");
+        if (!a.isTvDevice()) loadingPill.setVisibility(View.GONE);
         loadingPill.setGravity(Gravity.CENTER_VERTICAL);
         loadingPill.setPadding(a.dp(18), a.dp(13), a.dp(20), a.dp(13));
         loadingPill.setBackground(chromeSurface(0xea141822, 18, 0x38ffffff));
@@ -1388,6 +1479,42 @@ final class PlayerChrome {
         syncMobileHudButtonVisibility();
     }
 
+    boolean isPortraitRailShown() {
+        return portraitRailShown;
+    }
+
+    private FrameLayout buildPortraitRailButton(
+            int icon, String label, String tag, Runnable action) {
+        FrameLayout btn = new FrameLayout(a);
+        btn.setTag(tag);
+        btn.setContentDescription(label);
+        btn.setClickable(true);
+        btn.setFocusable(false);
+        GradientDrawable bg = a.bg(a.isReducedTransparency() ? 0xDC141720 : 0x8C141720, 14);
+        bg.setStroke(MobileTheme.hairlinePx(a), 0x2EFFFFFF);
+        btn.setBackground(bg);
+        LinearLayout col = a.vertical();
+        col.setGravity(Gravity.CENTER);
+        MobileIcons.IconView iv = MobileIcons.create(a, icon, 16.5f, MainActivity.WHITE);
+        iv.setStrokeWidthUnits(1.9f);
+        col.addView(iv, new LinearLayout.LayoutParams(a.dp(17), a.dp(17)));
+        TextView tv = a.text(label, 9.5f, 0xEBF3F5F9);
+        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tv.setIncludeFontPadding(false);
+        tv.setSingleLine(true);
+        LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(-2, -2);
+        tvLp.topMargin = a.dp(2);
+        col.addView(tv, tvLp);
+        btn.addView(col, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        MobileMotion.bindPress(btn, 0.92f);
+        btn.setOnClickListener(
+                v -> {
+                    cancelActiveTouchGesture();
+                    if (action != null) action.run();
+                });
+        return btn;
+    }
+
     void syncMobileHudButtonVisibility() {
         if (a.isTvDevice()) return;
         int toggles =
@@ -1396,10 +1523,16 @@ final class PlayerChrome {
                                 .getInt(
                                         Prefs.MOBILE_HUD_TOGGLES,
                                         MobilePlayerHudButtons.TOGGLE_ALL));
+        boolean narrowPortrait =
+                overlay != null
+                        && overlay.getWidth() > 0
+                        && overlay.getWidth() < overlay.getHeight()
+                        && overlay.getWidth() < a.dp(440);
         if (mobilePipBtn != null) {
             mobilePipBtn.setVisibility(
-                    MobilePlayerHudButtons.isToggleEnabled(
-                                    toggles, MobilePlayerHudButtons.TOGGLE_TOP_PIP)
+                    !narrowPortrait
+                                    && MobilePlayerHudButtons.isToggleEnabled(
+                                            toggles, MobilePlayerHudButtons.TOGGLE_TOP_PIP)
                             ? View.VISIBLE
                             : View.GONE);
         }
@@ -1417,6 +1550,28 @@ final class PlayerChrome {
                             && MobilePlayerHudButtons.isToggleEnabled(
                                     toggles, MobilePlayerHudButtons.TOGGLE_LEFT_LOCK);
             lockBtn.setVisibility(showLock ? View.VISIBLE : View.GONE);
+        }
+        if (portraitSideRail != null) {
+            if (!portraitRailShown) {
+                portraitSideRail.setVisibility(View.GONE);
+            } else {
+                portraitSideRail.setVisibility(progressOnlyMode ? View.INVISIBLE : View.VISIBLE);
+                int epCount =
+                        a.activeLine != null && a.activeLine.episodes != null
+                                ? a.activeLine.episodes.size()
+                                : 0;
+                boolean showStep =
+                        PlaybackControls.shouldShowEpisodeSteppers(isLiveStream, epCount)
+                                && MobilePlayerHudButtons.isToggleEnabled(
+                                        toggles, MobilePlayerHudButtons.TOGGLE_LEFT_STEPPERS);
+                int stepVis = showStep ? View.VISIBLE : View.GONE;
+                if (portraitPrevBtn != null) portraitPrevBtn.setVisibility(stepVis);
+                if (portraitNextBtn != null) portraitNextBtn.setVisibility(stepVis);
+            }
+        }
+        if (shortDramaBadge != null) {
+            shortDramaBadge.setVisibility(
+                    PlaybackController.isShortDramaMode(a) ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -1691,9 +1846,9 @@ final class PlayerChrome {
             }
         }
         if (centerRow != null && rewindBtn != null && forwardBtn != null) {
-            int sideSz = a.dp(compact ? 44 : 50);
-            int centerSz = a.dp(compact ? 58 : 64);
-            int gap = a.dp(compact ? 24 : 30);
+            int sideSz = a.dp((compact || portrait) ? 44 : 50);
+            int centerSz = a.dp(portrait ? 56 : (compact ? 58 : 64));
+            int gap = a.dp((compact || portrait) ? 24 : 30);
             LinearLayout.LayoutParams rLp = (LinearLayout.LayoutParams) rewindBtn.getLayoutParams();
             LinearLayout.LayoutParams fLp =
                     (LinearLayout.LayoutParams) forwardBtn.getLayoutParams();
@@ -1805,20 +1960,48 @@ final class PlayerChrome {
                     0);
             if (lockBtn != null) {
                 int lockSz = a.dp(compact ? 40 : 42);
-                int lockBottomOffset = width < a.dp(420) ? a.dp(44) : 0;
-                place(
-                        lockBtn,
-                        lockSz,
-                        lockSz,
-                        Gravity.LEFT | Gravity.CENTER_VERTICAL,
-                        sideMargin,
-                        0,
-                        0,
-                        lockBottomOffset);
+                if (portrait) {
+                    int railBottom = progressBottom + progressHeight + a.dp(14);
+                    place(
+                            lockBtn,
+                            lockSz,
+                            lockSz,
+                            Gravity.BOTTOM | Gravity.LEFT,
+                            sideMargin,
+                            0,
+                            0,
+                            railBottom);
+                } else {
+                    int lockBottomOffset = width < a.dp(420) ? a.dp(44) : 0;
+                    place(
+                            lockBtn,
+                            lockSz,
+                            lockSz,
+                            Gravity.LEFT | Gravity.CENTER_VERTICAL,
+                            sideMargin,
+                            0,
+                            0,
+                            lockBottomOffset);
+                }
             }
+            portraitRailShown =
+                    !isLiveStream && portrait && width >= a.dp(320) && height >= a.dp(540);
+            if (portraitSideRail != null) {
+                int railBottom = progressBottom + progressHeight + a.dp(14);
+                place(
+                        portraitSideRail,
+                        -2,
+                        -2,
+                        Gravity.BOTTOM | Gravity.RIGHT,
+                        0,
+                        0,
+                        sideMargin,
+                        railBottom);
+            }
+            syncMobileHudButtonVisibility();
         }
         if (a.playbackControls != null) {
-            a.playbackControls.relayout(compact);
+            a.playbackControls.relayout(mobileLandscape);
         }
         applyLoadingCardBounds(width);
     }
@@ -2221,9 +2404,12 @@ final class PlayerChrome {
             if (actionHost != null) actionHost.setVisibility(otherVis);
         } else {
             dock.setVisibility(otherVis);
-            if (lockBtn != null) {
+            if (lockBtn != null || portraitSideRail != null) {
                 if (resolved) {
-                    lockBtn.setVisibility(View.INVISIBLE);
+                    if (lockBtn != null) lockBtn.setVisibility(View.INVISIBLE);
+                    if (portraitSideRail != null && portraitRailShown) {
+                        portraitSideRail.setVisibility(View.INVISIBLE);
+                    }
                 } else {
                     syncMobileHudButtonVisibility();
                 }
@@ -2372,6 +2558,13 @@ final class PlayerChrome {
                     !progressOnly && lockBtn != null && lockBtn.getVisibility() == View.VISIBLE,
                     revealAuxiliaryFromHidden,
                     enterInterp);
+            animateScaleLayerIn(
+                    portraitSideRail,
+                    !progressOnly
+                            && portraitSideRail != null
+                            && portraitSideRail.getVisibility() == View.VISIBLE,
+                    revealAuxiliaryFromHidden,
+                    enterInterp);
             return;
         }
 
@@ -2411,6 +2604,7 @@ final class PlayerChrome {
         animateSlideLayerOut(dock, bottomSlide, exitInterp, null);
         animateScaleLayerOut(centerRow, exitInterp);
         animateScaleLayerOut(lockBtn, exitInterp);
+        animateScaleLayerOut(portraitSideRail, exitInterp);
         if (bottomShade != null && bottomShade.getVisibility() == View.VISIBLE) {
             animateSlideLayerOut(bottomShade, bottomSlide, exitInterp, finishHide);
         } else {
@@ -2434,7 +2628,7 @@ final class PlayerChrome {
         topShade.setVisibility(View.VISIBLE);
         heading.setVisibility(View.VISIBLE);
         dock.setVisibility(View.VISIBLE);
-        if (lockBtn != null) syncMobileHudButtonVisibility();
+        if (lockBtn != null || portraitSideRail != null) syncMobileHudButtonVisibility();
         if (seekHint != null) seekHint.setVisibility(View.GONE);
     }
 
@@ -2447,6 +2641,7 @@ final class PlayerChrome {
         cancelAnim(dock);
         cancelAnim(centerRow);
         cancelAnim(lockBtn);
+        cancelAnim(portraitSideRail);
     }
 
     private void resetMobileChromeTransforms() {
@@ -2457,6 +2652,7 @@ final class PlayerChrome {
         resetTransform(dock);
         resetTransform(centerRow);
         resetTransform(lockBtn);
+        resetTransform(portraitSideRail);
     }
 
     private static void cancelAnim(View v) {
@@ -2638,7 +2834,8 @@ final class PlayerChrome {
         int dur = a.player != null && a.prepared ? a.player.getDuration() : 0;
         syncSlimProgressVisibility(dur, isLiveStream);
         syncTvScrubCapsule();
-        boolean showSpinner = loading && !a.prepared && a.playbackLoading == null && !a.miniMode;
+        boolean showSpinner = a.isTvDevice() && loading && !a.prepared
+                && a.playbackLoading == null && !a.miniMode;
         if (!a.isTvDevice() && UiCompat.isAttached(loadingPill)) {
             if (loadingPillShown != showSpinner) {
                 loadingPillShown = showSpinner;

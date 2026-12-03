@@ -1,23 +1,220 @@
 package com.pilipala.marcomovie;
 
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.Outline;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
 
 /** Presentation only: callers own image loading, identity, actions and focus restoration. */
 final class TvV17PosterCard {
+    static final float FOCUS_SCALE = 1.064f;
+    private static final int IDLE_TITLE_COLOR = 0xff949fb0;
+    private static final int FOCUSED_TITLE_COLOR = 0xfff5f5f7;
     private static final int TAG_POSTER_VIEW = 0x5f505354; // "PST"
     private static final int TAG_DOUBAN_BADGE = 0x5f444242; // "DBB"
+    private static final int TAG_RIM_DRAWABLE = 0x5f52494d; // "RIM"
+    private static final int TAG_OUTLINE_INSTALLED = 0x5f4f5554; // "OUT"
+    private static final int TAG_LIFT_CTRL = 0x5f4c4654; // "LFT"
+
+    static View resolveArtworkSurface(View card) {
+        if (card == null) return null;
+        if (card instanceof ViewGroup && ((ViewGroup) card).getChildCount() > 0) {
+            return ((ViewGroup) card).getChildAt(0);
+        }
+        return card;
+    }
+
+    /** Tight 1:1 edge highlight that blooms cleanly with lift progress without detached boxes. */
+    private static final class PosterRimDrawable extends Drawable {
+        private final Paint idlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint focusPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF idleRect = new RectF();
+        private final RectF focusRect = new RectF();
+        private final float radiusPx;
+        private final float idleStrokePx;
+        private final float focusStrokePx;
+        private float focusProgress;
+
+        PosterRimDrawable(float radiusPx, float idleStrokePx, float focusStrokePx) {
+            this.radiusPx = radiusPx;
+            this.idleStrokePx = Math.max(1f, idleStrokePx);
+            this.focusStrokePx = Math.max(2f, focusStrokePx);
+
+            idlePaint.setStyle(Paint.Style.STROKE);
+            idlePaint.setStrokeWidth(this.idleStrokePx);
+            idlePaint.setColor(0x12ffffff);
+
+            focusPaint.setStyle(Paint.Style.STROKE);
+            focusPaint.setStrokeWidth(this.focusStrokePx);
+            focusPaint.setColor(TvV17Theme.FOCUS);
+        }
+
+        void setFocusProgress(float p) {
+            float clamped = Math.max(0f, Math.min(1f, p));
+            if (Math.abs(clamped - focusProgress) < 0.002f) return;
+            focusProgress = clamped;
+            invalidateSelf();
+        }
+
+        @Override
+        protected void onBoundsChange(Rect bounds) {
+            super.onBoundsChange(bounds);
+            float hIdle = idleStrokePx * 0.5f;
+            idleRect.set(
+                    bounds.left + hIdle,
+                    bounds.top + hIdle,
+                    bounds.right - hIdle,
+                    bounds.bottom - hIdle);
+            float hFocus = focusStrokePx * 0.5f;
+            focusRect.set(
+                    bounds.left + hFocus,
+                    bounds.top + hFocus,
+                    bounds.right - hFocus,
+                    bounds.bottom - hFocus);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            float maxR = Math.min(idleRect.width(), idleRect.height()) * 0.5f;
+            float idleR = Math.max(0f, Math.min(radiusPx - idleStrokePx * 0.5f, maxR));
+            if (focusProgress < 0.995f) {
+                idlePaint.setAlpha(Math.round(0x12 * (1f - focusProgress * 0.7f)));
+                canvas.drawRoundRect(idleRect, idleR, idleR, idlePaint);
+            }
+            if (focusProgress > 0.005f) {
+                float focusR = Math.max(0f, Math.min(radiusPx - focusStrokePx * 0.5f, maxR));
+                focusPaint.setAlpha(Math.round(246f * focusProgress));
+                canvas.drawRoundRect(focusRect, focusR, focusR, focusPaint);
+            }
+        }
+
+        @Override
+        public void setAlpha(int alpha) {}
+
+        @Override
+        public void setColorFilter(ColorFilter colorFilter) {}
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    private static final class PosterLiftController {
+        final View card;
+        final View artSurface;
+        final TextView title;
+        final TextView badge;
+        final PosterRimDrawable rim;
+        final MotionSpring progress = new MotionSpring(0f, 17.5f, 0.002f);
+        float maxTyPx;
+        float liftedTzPx;
+        MotionLoop.Step step;
+
+        PosterLiftController(
+                View card, View artSurface, TextView title, TextView badge, PosterRimDrawable rim) {
+            this.card = card;
+            this.artSurface = artSurface;
+            this.title = title;
+            this.badge = badge;
+            this.rim = rim;
+        }
+
+        void update(boolean focused, boolean reduced, float maxTy, float liftedTz) {
+            this.maxTyPx = maxTy;
+            this.liftedTzPx = liftedTz;
+            float targetP = (!reduced && focused) ? 1f : 0f;
+            if (reduced || !artSurface.isAttachedToWindow()) {
+                stop();
+                progress.snap(targetP);
+                apply(targetP);
+                return;
+            }
+            progress.target(targetP);
+            if (!progress.step(0f)) {
+                stop();
+                apply(progress.value);
+                return;
+            }
+            apply(progress.value);
+            if (step == null) {
+                step =
+                        dt -> {
+                            if (!card.isAttachedToWindow() || !artSurface.isAttachedToWindow()) {
+                                step = null;
+                                return false;
+                            }
+                            boolean moving = progress.step(dt);
+                            apply(progress.value);
+                            if (!moving) step = null;
+                            return moving;
+                        };
+                MotionLoop.add(step);
+            }
+        }
+
+        void apply(float p) {
+            float clamped = Math.max(0f, Math.min(1f, p));
+            float scale = 1f + (FOCUS_SCALE - 1f) * clamped;
+            artSurface.setScaleX(scale);
+            artSurface.setScaleY(scale);
+            if (Build.VERSION.SDK_INT >= 21) {
+                float tz = liftedTzPx * clamped;
+                if (Math.abs(artSurface.getTranslationZ() - tz) > 0.05f) {
+                    artSurface.setTranslationZ(tz);
+                }
+                if (card != artSurface && Math.abs(card.getTranslationZ() - tz) > 0.05f) {
+                    card.setTranslationZ(tz);
+                }
+            }
+            if (rim != null) {
+                rim.setFocusProgress(clamped);
+            }
+            if (title != null) {
+                title.setTextColor(
+                        FocusMotion.lerpColor(IDLE_TITLE_COLOR, FOCUSED_TITLE_COLOR, clamped));
+            }
+            if (badge != null) {
+                badge.setAlpha(0.82f + 0.18f * clamped);
+            }
+            if (card instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) card;
+                float ty = maxTyPx * clamped;
+                for (int i = 1, n = vg.getChildCount(); i < n; i++) {
+                    View child = vg.getChildAt(i);
+                    if (child != null) child.setTranslationY(ty);
+                }
+            }
+        }
+
+        void stop() {
+            if (step != null) {
+                MotionLoop.remove(step);
+                step = null;
+            }
+        }
+    }
 
     static void artwork(MainActivity a, ImageView art) {
         art.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        art.setBackground(TvV17Surface.rounded(0xff252c35, a.dp(10), Color.TRANSPARENT, 0));
+        art.setBackground(
+                TvV17Surface.rounded(
+                        TvV17Theme.CARD_PLACEHOLDER, a.dp(12), Color.TRANSPARENT, 0));
         art.setClipToOutline(true);
     }
 
@@ -113,6 +310,10 @@ final class TvV17PosterCard {
      */
     static void unbindCard(View card) {
         if (card == null) return;
+        Object ctrl = card.getTag(TAG_LIFT_CTRL);
+        if (ctrl instanceof PosterLiftController) {
+            ((PosterLiftController) ctrl).stop();
+        }
         ImageView poster = findPosterView(card);
         if (poster != null) {
             ImageLoader.unbind(poster);
@@ -124,17 +325,87 @@ final class TvV17PosterCard {
     }
 
     static void focus(MainActivity a, View card, TextView title, boolean focused) {
-        FocusMotion.style(
-                a,
-                card,
-                focused,
-                Color.TRANSPARENT,
-                Color.TRANSPARENT,
-                12,
-                TvV17Theme.FOCUS,
-                TvV17Theme.FOCUS,
-                true,
-                1.035f);
-        title.setTextColor(focused ? TvV17Theme.TEXT : TvV17Theme.MUTED);
+        focus(a, card, title, focused, 12);
+    }
+
+    static void focus(MainActivity a, View card, TextView title, boolean focused, int cornerDp) {
+        if (card == null || a == null) return;
+        card.animate().cancel();
+        card.setScaleX(1f);
+        card.setScaleY(1f);
+        card.setBackground(null);
+        if (card instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) card;
+            vg.setClipChildren(false);
+            vg.setClipToPadding(false);
+        }
+        if (card.getParent() instanceof ViewGroup) {
+            ViewGroup parent = (ViewGroup) card.getParent();
+            String cls = parent.getClass().getName();
+            if (!cls.contains("RecyclerView")) {
+                parent.setClipChildren(false);
+                parent.setClipToPadding(false);
+            }
+        }
+
+        View artSurface = resolveArtworkSurface(card);
+
+        final int radiusPx = Math.max(1, a.dp(cornerDp));
+        FocusMotion.State fmState = FocusMotion.state(card);
+        fmState.gain = FOCUS_SCALE;
+        fmState.radiusPx = radiusPx;
+
+        if (Build.VERSION.SDK_INT >= 21) {
+            if (card != artSurface && card.getOutlineProvider() != null) {
+                card.setOutlineProvider(null);
+            }
+            if (artSurface.getTag(TAG_OUTLINE_INSTALLED) == null) {
+                artSurface.setTag(TAG_OUTLINE_INSTALLED, Boolean.TRUE);
+                artSurface.setClipToOutline(true);
+                artSurface.setOutlineProvider(
+                        new ViewOutlineProvider() {
+                            @Override
+                            public void getOutline(View view, Outline outline) {
+                                int w = Math.max(1, view.getWidth());
+                                int h = Math.max(1, view.getHeight());
+                                outline.setRoundRect(0, 0, w, h, radiusPx);
+                                outline.setAlpha(0f);
+                            }
+                        });
+                if (Build.VERSION.SDK_INT >= 28) {
+                    artSurface.setOutlineAmbientShadowColor(Color.TRANSPARENT);
+                    artSurface.setOutlineSpotShadowColor(Color.TRANSPARENT);
+                }
+            }
+        }
+
+        PosterRimDrawable rim = null;
+        if (Build.VERSION.SDK_INT >= 23) {
+            Object existingRim = artSurface.getTag(TAG_RIM_DRAWABLE);
+            if (existingRim instanceof PosterRimDrawable) {
+                rim = (PosterRimDrawable) existingRim;
+            } else {
+                rim = new PosterRimDrawable(radiusPx, a.dp(0.8f), a.dp(1.9f));
+                artSurface.setTag(TAG_RIM_DRAWABLE, rim);
+                artSurface.setForeground(rim);
+            }
+        }
+
+        boolean reduced = FocusMotion.isReducedMotion(a);
+        TextView badge = findDoubanBadge(card);
+        Object existingCtrl = card.getTag(TAG_LIFT_CTRL);
+        PosterLiftController ctrl =
+                (existingCtrl instanceof PosterLiftController
+                                && ((PosterLiftController) existingCtrl).artSurface == artSurface
+                                && ((PosterLiftController) existingCtrl).rim == rim)
+                        ? (PosterLiftController) existingCtrl
+                        : new PosterLiftController(card, artSurface, title, badge, rim);
+        if (ctrl != existingCtrl) {
+            if (existingCtrl instanceof PosterLiftController) {
+                ((PosterLiftController) existingCtrl).stop();
+            }
+            card.setTag(TAG_LIFT_CTRL, ctrl);
+        }
+        ctrl.update(focused, reduced, a.dp(4.5f), a.dp(4));
     }
 }

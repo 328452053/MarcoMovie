@@ -257,6 +257,28 @@ public final class Cms {
         public boolean searchable = true;
         public Object ext;
         public boolean extTooLarge;
+        public transient Config ownerConfig;
+
+        Site withRuntimeExt(Object runtimeExt) {
+            Site copy = new Site();
+            copy.key = key;
+            copy.name = name;
+            copy.api = api;
+            copy.playUrl = playUrl;
+            copy.jar = jar;
+            copy.originalKey = originalKey;
+            copy.originalApi = originalApi;
+            copy.group = group;
+            copy.sourceOrigin = sourceOrigin;
+            copy.type = type;
+            copy.headers.putAll(headers);
+            copy.requiresParser = requiresParser;
+            copy.searchable = searchable;
+            copy.ext = runtimeExt;
+            copy.extTooLarge = extTooLarge;
+            copy.ownerConfig = ownerConfig;
+            return copy;
+        }
 
         public String siteId() {
             return originalKey != null && !originalKey.isEmpty() ? originalKey : key;

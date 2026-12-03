@@ -71,7 +71,7 @@ public struct SettingsView: View {
                 Spacer()
 
                 VStack(alignment: .leading, spacing: 8) {
-                    MarcoBrandLogo(iconSize: 30, fontSize: 18)
+                    MarcoBrandLogo(height: 30)
                     Text("tvOS 客厅原画端 · Keychain 自愈存储")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(TvTheme.secondaryText)
@@ -87,8 +87,22 @@ public struct SettingsView: View {
                     switch selectedSection {
                     case .appearance:
                         appearanceSoftGlowSection
+                        settingsCard {
+                            Text("影片剧照与艺术字")
+                                .font(TvFont.sectionTitle)
+                            Text("如片源未提供美术，使用自己的 TMDB 密钥按片名和年份查找。清空密钥可关闭查询。")
+                                .font(TvFont.caption)
+                            TvGlassInputField(
+                                title: "TMDB 只读令牌或 API 密钥",
+                                placeholder: "输入 TMDB 只读令牌或 API 密钥",
+                                text: Binding(get: { appModel.artworkCredential }, set: appModel.saveArtworkCredential),
+                                isSecure: true
+                            )
+                        }
                     case .sources:
                         lanQrAndManualUrlSection
+                        settingsCard { AndroidGatewaySettings() }
+                        MediaLibraryAccountView()
                         multiDepotAndSitesSection
                     case .netdisk:
                         netdiskAndRangeProxySection

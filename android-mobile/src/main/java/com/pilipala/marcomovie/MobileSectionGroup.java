@@ -49,7 +49,7 @@ final class MobileSectionGroup {
             TextView header = a.text(headerTitle.trim(), 12.5f, p.textSecondary);
             header.setTypeface(null, Typeface.BOLD);
             header.setLetterSpacing(0.03f);
-            header.setPadding(a.dp(16), 0, a.dp(16), a.dp(8));
+            header.setPadding(a.dp(16), 0, a.dp(16), a.dp(9));
             outer.addView(header, new LinearLayout.LayoutParams(-1, -2));
         }
 
@@ -103,10 +103,10 @@ final class MobileSectionGroup {
         LinearLayout row = buildBaseRow(a, p, icon, badgeTintColor, title, p.textPrimary);
 
         if (valueText != null && !valueText.isEmpty()) {
-            TextView val = a.text(valueText, 13.5f, p.textSecondary);
+            TextView val = a.text(valueText, 13f, p.textTertiary);
             val.setSingleLine(true);
             val.setEllipsize(TextUtils.TruncateAt.END);
-            val.setMaxWidth(a.dp(160));
+            val.setMaxWidth(a.dp(136));
             val.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-2, -2);
             vlp.leftMargin = a.dp(10);
@@ -167,10 +167,10 @@ final class MobileSectionGroup {
         LinearLayout row = buildBaseRow(a, p, icon, badgeTintColor, title, effectiveTitleColor);
 
         if (valueText != null && !valueText.isEmpty()) {
-            TextView val = a.text(valueText, 13.5f, p.textSecondary);
+            TextView val = a.text(valueText, 13f, p.textTertiary);
             val.setSingleLine(true);
             val.setEllipsize(TextUtils.TruncateAt.END);
-            val.setMaxWidth(a.dp(168));
+            val.setMaxWidth(a.dp(136));
             val.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-2, -2);
             vlp.leftMargin = a.dp(10);
@@ -659,8 +659,8 @@ final class MobileSectionGroup {
             int titleColor) {
         LinearLayout row = a.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(a.dp(52));
-        row.setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10));
+        row.setMinimumHeight(a.dp(56));
+        row.setPadding(a.dp(14), a.dp(13), a.dp(14), a.dp(13));
 
         if (icon != 0) {
             FrameLayout badge = MobileIcons.badge(a, icon, badgeTintColor, 28, 16);

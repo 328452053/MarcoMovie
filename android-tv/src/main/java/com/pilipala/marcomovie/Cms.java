@@ -23,7 +23,7 @@ public final class Cms {
                     + "(KHTML, like Gecko) Version/4.0 Chrome/114.0.0.0 Safari/537.36";
 
     private static final String[] DEFAULT_DOH_ENDPOINTS = {
-        "https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"
+        "https://1.12.12.12/resolve", "https://223.5.5.5/resolve", "https://223.5.5.5/dns-query"
     };
     private static volatile String[] dohEndpoints = DEFAULT_DOH_ENDPOINTS;
     private static final int MAX_DOH_CACHE_ENTRIES = 256;
@@ -318,6 +318,7 @@ public final class Cms {
         public String id,
                 title,
                 poster,
+                backdrop = "",
                 remarks,
                 year,
                 area,
@@ -1110,7 +1111,6 @@ public final class Cms {
         String taggedOrigin = optSafeString(root, Warehouse.ORIGIN, "").trim();
         if (!taggedOrigin.isEmpty()) origin = taggedOrigin;
         if (sites == null || sites.length() == 0) throw new IOException("配置中没有 sites 来源列表");
-        if (sites.length() > 2500) throw new IOException("来源超过 2500 个限制");
         Config out = new Config();
         out.raw = text;
         out.origin = origin == null ? "" : origin;
@@ -2240,8 +2240,8 @@ public final class Cms {
             boolean canFallbackDirect =
                     !forceDirect && dohOverride == null && hasActiveHttpProxy(next);
             HttpURLConnection c = openConnectionWithOverride(next, dohOverride, forceDirect);
-            c.setConnectTimeout(12000);
-            c.setReadTimeout(18000);
+            c.setConnectTimeout(6500);
+            c.setReadTimeout(11000);
             c.setInstanceFollowRedirects(false);
             c.setRequestProperty("User-Agent", effectiveUa != null ? effectiveUa : USER_AGENT);
             for (Map.Entry<String, String> e : forwarded.entrySet()) {
@@ -2394,34 +2394,45 @@ public final class Cms {
         }
         String[] endpoints = dohEndpoints;
         if (endpoints == null || endpoints.length == 0) return Collections.emptyList();
-        CompletionService<DohQueryResult> race = new ExecutorCompletionService<>(DOH_EXECUTOR);
-        List<Future<DohQueryResult>> futures = new ArrayList<>(endpoints.length);
-        for (final String endpoint : endpoints) {
-            futures.add(race.submit(() -> queryDohEndpoint(endpoint, asciiHost)));
+        CompletionService<IndexedDohQueryResult> race =
+                new ExecutorCompletionService<>(DOH_EXECUTOR);
+        List<Future<IndexedDohQueryResult>> futures = new ArrayList<>(endpoints.length);
+        for (int idx = 0; idx < endpoints.length; idx++) {
+            final int epIndex = idx;
+            final String endpoint = endpoints[idx];
+            futures.add(
+                    race.submit(
+                            () ->
+                                    new IndexedDohQueryResult(
+                                            epIndex, queryDohEndpoint(endpoint, asciiHost))));
         }
         long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(4000);
+        IndexedDohQueryResult[] collected = new IndexedDohQueryResult[endpoints.length];
+        boolean hasAnyAnswer = false;
+        long mergeDeadlineNs = 0L;
         try {
             for (int i = 0; i < futures.size(); i++) {
-                long remainingNs = deadlineNs - System.nanoTime();
-                if (remainingNs <= 0) break;
-                Future<DohQueryResult> done = race.poll(remainingNs, TimeUnit.NANOSECONDS);
+                long nowNs = System.nanoTime();
+                long waitNs =
+                        hasAnyAnswer
+                                ? Math.min(deadlineNs - nowNs, mergeDeadlineNs - nowNs)
+                                : (deadlineNs - nowNs);
+                if (waitNs <= 0) break;
+                Future<IndexedDohQueryResult> done = race.poll(waitNs, TimeUnit.NANOSECONDS);
                 if (done == null) break;
                 try {
-                    DohQueryResult res = done.get();
-                    if (res != null && !res.addresses.isEmpty()) {
-                        long ttlMs =
-                                Math.max(
-                                        MIN_DOH_TTL_MS,
-                                        Math.min(MAX_DOH_TTL_MS, res.ttlSeconds * 1000L));
-                        if (DOH_CACHE.size() >= MAX_DOH_CACHE_ENTRIES) {
-                            evictDohCache(System.currentTimeMillis());
+                    IndexedDohQueryResult res = done.get();
+                    if (res != null
+                            && res.result != null
+                            && !res.result.addresses.isEmpty()) {
+                        collected[res.endpointIndex] = res;
+                        if (!hasAnyAnswer) {
+                            hasAnyAnswer = true;
+                            // Wait briefly for remaining resolvers so multi-endpoint answers merge
+                            // cleanly and a single poisoned resolver cannot shadow clean IPs.
+                            mergeDeadlineNs =
+                                    System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(380);
                         }
-                        List<InetAddress> immutable =
-                                Collections.unmodifiableList(new ArrayList<>(res.addresses));
-                        DOH_CACHE.put(
-                                asciiHost,
-                                new DohCacheEntry(immutable, System.currentTimeMillis() + ttlMs));
-                        return immutable;
                     }
                 } catch (Exception ignored) {
                 }
@@ -2429,9 +2440,46 @@ public final class Cms {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
-            for (Future<DohQueryResult> f : futures) f.cancel(true);
+            for (Future<IndexedDohQueryResult> f : futures) f.cancel(true);
+        }
+        if (hasAnyAnswer) {
+            java.util.LinkedHashSet<InetAddress> merged = new java.util.LinkedHashSet<>();
+            long minTtlSec = Long.MAX_VALUE;
+            for (IndexedDohQueryResult item : collected) {
+                if (item == null || item.result == null) continue;
+                merged.addAll(item.result.addresses);
+                if (item.result.ttlSeconds > 0 && item.result.ttlSeconds < minTtlSec) {
+                    minTtlSec = item.result.ttlSeconds;
+                }
+            }
+            if (!merged.isEmpty()) {
+                long ttlSec = minTtlSec == Long.MAX_VALUE ? 120L : minTtlSec;
+                long ttlMs =
+                        Math.max(
+                                MIN_DOH_TTL_MS,
+                                Math.min(MAX_DOH_TTL_MS, ttlSec * 1000L));
+                if (DOH_CACHE.size() >= MAX_DOH_CACHE_ENTRIES) {
+                    evictDohCache(System.currentTimeMillis());
+                }
+                List<InetAddress> immutable =
+                        Collections.unmodifiableList(new ArrayList<>(merged));
+                DOH_CACHE.put(
+                        asciiHost,
+                        new DohCacheEntry(immutable, System.currentTimeMillis() + ttlMs));
+                return immutable;
+            }
         }
         return Collections.emptyList();
+    }
+
+    private static final class IndexedDohQueryResult {
+        final int endpointIndex;
+        final DohQueryResult result;
+
+        IndexedDohQueryResult(int endpointIndex, DohQueryResult result) {
+            this.endpointIndex = endpointIndex;
+            this.result = result;
+        }
     }
 
     private static final class DohQueryResult {
@@ -2499,15 +2547,30 @@ public final class Cms {
 
     private static DohQueryResult queryDohEndpoint(String endpoint, String asciiHost)
             throws Exception {
-        byte[] wireQuery = buildDnsWireQuery(asciiHost, 1);
-        String encoded = encodeBase64UrlNoPad(wireQuery);
-        String urlStr = endpoint + (endpoint.contains("?") ? "&dns=" : "?dns=") + encoded;
+        boolean jsonResolve = endpoint.endsWith("/resolve") || endpoint.contains("/resolve?");
+        String urlStr;
+        if (jsonResolve) {
+            urlStr =
+                    endpoint
+                            + (endpoint.contains("?") ? "&" : "?")
+                            + "name="
+                            + java.net.URLEncoder.encode(asciiHost, "UTF-8")
+                            + "&type=A";
+        } else {
+            byte[] wireQuery = buildDnsWireQuery(asciiHost, 1);
+            String encoded = encodeBase64UrlNoPad(wireQuery);
+            urlStr = endpoint + (endpoint.contains("?") ? "&dns=" : "?dns=") + encoded;
+        }
         boolean allowLoopback = isLoopbackEndpoint(endpoint);
         HttpURLConnection conn = openHttpConnection(new URL(urlStr), allowLoopback);
         conn.setConnectTimeout(3500);
         conn.setReadTimeout(3500);
         conn.setInstanceFollowRedirects(true);
-        conn.setRequestProperty("Accept", "application/dns-message, application/dns-json;q=0.8");
+        conn.setRequestProperty(
+                "Accept",
+                jsonResolve
+                        ? "application/dns-json, application/json"
+                        : "application/dns-message, application/dns-json;q=0.8");
         conn.setRequestProperty("User-Agent", USER_AGENT);
         try {
             if (conn.getResponseCode() != 200) return null;
@@ -3132,8 +3195,8 @@ public final class Cms {
         if (!isHttp(address)) throw new IOException("此剧集不是 HTTP(S) 直连媒体，基础版不能播放");
         HttpURLConnection c = openHttpConnection(new URL(normalizeHttp(address)), false);
         c.setRequestMethod("HEAD");
-        c.setConnectTimeout(12000);
-        c.setReadTimeout(12000);
+        c.setConnectTimeout(7000);
+        c.setReadTimeout(10000);
         c.setInstanceFollowRedirects(true);
         c.setRequestProperty("User-Agent", USER_AGENT);
         for (Map.Entry<String, String> e : headers.entrySet())

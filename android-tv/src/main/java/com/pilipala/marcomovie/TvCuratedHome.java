@@ -55,6 +55,55 @@ final class TvCuratedHome {
             Pattern.compile("第\\s*([一二三四五六七八九十\\d]+)\\s*季");
     private static final Pattern SEASON_EN_PATTERN =
             Pattern.compile("(?i)(?:season\\s*|s0?)(\\d{1,2})\\b");
+    private static final Pattern DOUBAN_PHOTO_SIZE_PATTERN =
+            Pattern.compile("/view/photo/(?:m|s|sqxs|raw|spic|mpic)/");
+    private static final Pattern DOUBAN_UNSTABLE_HOST_PATTERN =
+            Pattern.compile("img[4-8]\\.doubanio\\.com");
+    private static final String SESSION_BID = generateSessionBid();
+
+    private static String generateSessionBid() {
+        final String chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        java.util.Random rnd = new java.util.Random();
+        StringBuilder sb = new StringBuilder(11);
+        for (int i = 0; i < 11; i++) {
+            sb.append(chars.charAt(rnd.nextInt(chars.length())));
+        }
+        return sb.toString();
+    }
+
+    static String normalizeDoubanImageUrl(String raw, boolean upgradeLarge) {
+        if (raw == null) return "";
+        String url = raw.trim();
+        if (url.isEmpty()) return "";
+        if (url.startsWith("//")) {
+            url = "https:" + url;
+        }
+        if (url.contains("doubanio.com")) {
+            if (url.startsWith("http://")) {
+                url = "https://" + url.substring(7);
+            }
+            boolean signedDouban = url.contains("qnmob") && url.contains("-sign.doubanio.com");
+            if (!signedDouban) {
+                url = url.replace("img9.doubanio.com", "img3.doubanio.com");
+                url = DOUBAN_UNSTABLE_HOST_PATTERN.matcher(url).replaceFirst("img1.doubanio.com");
+                if (upgradeLarge) {
+                    url = DOUBAN_PHOTO_SIZE_PATTERN.matcher(url).replaceFirst("/view/photo/l/");
+                    url =
+                            url.replace("/s_ratio_poster/", "/l/")
+                                    .replace("/m_ratio_poster/", "/l/")
+                                    .replace("/view/photo/large/", "/view/photo/l/");
+                    if (url.endsWith(".webp")) {
+                        url = url.substring(0, url.length() - 5) + ".jpg";
+                    }
+                } else {
+                    url =
+                            url.replace("/s_ratio_poster/", "/m_ratio_poster/")
+                                    .replace("/view/photo/spic/", "/view/photo/mpic/");
+                }
+            }
+        }
+        return url;
+    }
 
     static final class Catalog {
         final List<Cms.Video> hero;
@@ -291,6 +340,7 @@ final class TvCuratedHome {
                         id.isEmpty()
                                 ? ("curated:" + (isMovie ? "m:" : "t:") + i)
                                 : ("curated:" + id);
+                v.doubanId = id.matches("^\\d{5,12}$") ? id : "";
                 v.title = title;
 
                 JSONObject pic = item.optJSONObject("pic");
@@ -300,8 +350,41 @@ final class TvCuratedHome {
                     v.poster = !large.isEmpty() ? large : normal;
                 }
                 if (v.poster == null || v.poster.isEmpty()) {
-                    JSONObject cover = item.optJSONObject("cover");
-                    if (cover != null) v.poster = cover.optString("url", "").trim();
+                    Object coverObj = item.opt("cover");
+                    if (coverObj instanceof JSONObject) {
+                        v.poster = ((JSONObject) coverObj).optString("url", "").trim();
+                    } else if (coverObj instanceof String) {
+                        v.poster = ((String) coverObj).trim();
+                    }
+                }
+                v.poster = normalizeDoubanImageUrl(v.poster, false);
+
+                JSONArray photos = item.optJSONArray("photos");
+                if (photos != null) {
+                    for (int pIdx = 0; pIdx < photos.length(); pIdx++) {
+                        Object entry = photos.opt(pIdx);
+                        String rawPhoto = "";
+                        if (entry instanceof String) {
+                            rawPhoto = ((String) entry).trim();
+                        } else if (entry instanceof JSONObject) {
+                            JSONObject pObj = (JSONObject) entry;
+                            rawPhoto = pObj.optString("url", "").trim();
+                            if (rawPhoto.isEmpty()) {
+                                JSONObject pImg = pObj.optJSONObject("image");
+                                if (pImg != null) {
+                                    JSONObject pLarge = pImg.optJSONObject("large");
+                                    if (pLarge == null) pLarge = pImg.optJSONObject("normal");
+                                    if (pLarge != null) {
+                                        rawPhoto = pLarge.optString("url", "").trim();
+                                    }
+                                }
+                            }
+                        }
+                        if (!rawPhoto.isEmpty()) {
+                            v.backdrop = normalizeDoubanImageUrl(rawPhoto, true);
+                            break;
+                        }
+                    }
                 }
 
                 JSONObject rating = item.optJSONObject("rating");
@@ -439,7 +522,9 @@ final class TvCuratedHome {
             String tb = vb.title == null ? "" : vb.title;
             String pa = va.poster == null ? "" : va.poster;
             String pb = vb.poster == null ? "" : vb.poster;
-            if (!ta.equals(tb) || !pa.equals(pb)) return false;
+            String ba = va.backdrop == null ? "" : va.backdrop;
+            String bb = vb.backdrop == null ? "" : vb.backdrop;
+            if (!ta.equals(tb) || !pa.equals(pb) || !ba.equals(bb)) return false;
         }
         return true;
     }
@@ -753,8 +838,10 @@ final class TvCuratedHome {
             if (o == null) continue;
             Cms.Video v = new Cms.Video();
             v.id = o.optString("id", "");
+            v.doubanId = o.optString("doubanId", "");
             v.title = o.optString("title", "");
-            v.poster = o.optString("poster", "");
+            v.poster = normalizeDoubanImageUrl(o.optString("poster", ""), false);
+            v.backdrop = normalizeDoubanImageUrl(o.optString("backdrop", ""), true);
             v.year = o.optString("year", "");
             v.area = o.optString("area", "");
             v.genre = o.optString("genre", "");
@@ -790,8 +877,10 @@ final class TvCuratedHome {
             try {
                 JSONObject o = new JSONObject();
                 o.put("id", v.id == null ? "" : v.id);
+                o.put("doubanId", v.doubanId == null ? "" : v.doubanId);
                 o.put("title", v.title == null ? "" : v.title);
                 o.put("poster", v.poster == null ? "" : v.poster);
+                o.put("backdrop", v.backdrop == null ? "" : v.backdrop);
                 o.put("year", v.year == null ? "" : v.year);
                 o.put("area", v.area == null ? "" : v.area);
                 o.put("genre", v.genre == null ? "" : v.genre);
@@ -819,6 +908,9 @@ final class TvCuratedHome {
                     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1");
             conn.setRequestProperty("Accept", "application/json, */*");
             conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
+            if (urlStr != null && urlStr.contains("douban.com")) {
+                conn.setRequestProperty("Cookie", "bid=" + SESSION_BID);
+            }
             if (referer != null && !referer.isEmpty()) {
                 conn.setRequestProperty("Referer", referer);
             }

@@ -30,7 +30,7 @@ class PhoneticHost {
  boolean isDestroyed(){return destroyed;}boolean isFinishing(){return finishing;}
  static class Assets {InputStream open(String name)throws Exception{return Files.newInputStream(assets.resolve(name));}}
  Assets getAssets(){return new Assets();}
- void initialize(){initializePhonetic();worker.drain();ui.drain();}
+ void initialize(){initializePhonetic();phoneticWork.drain();worker.drain();ui.drain();}
 '''+method('MainActivity.java','void initializePhonetic(').replace('MainActivity.class','PhoneticHost.class').replace('SharedPreferences','MemoryPrefs')+'\n}'
 learn='''package com.pilipala.marcomovie;import java.util.*;
 class LearnSlice {
