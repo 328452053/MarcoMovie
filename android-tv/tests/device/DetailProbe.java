@@ -839,7 +839,9 @@ public final class DetailProbe extends Instrumentation {
                         && title.getString("text").equals(details.optString("title"))
                         && !summary.getString("text").isEmpty()
                         && summary.getString("text").equals(details.optString("overview"));
-            } else if (index == 3) {
+            } else if (index != 3) {
+                ready &= !poster.isEmpty() && posters.add(poster);
+            } else {
                 ready &= header.contains("特别篇") && summary.getString("text").contains("暂无");
             }
             previous = rect;
@@ -878,17 +880,39 @@ public final class DetailProbe extends Instrumentation {
             verifyMove(KeyEvent.KEYCODE_DPAD_DOWN,rows.get(r).get(col),r,col,steps);
         }
         int prev=rows.size()-2;
-        verifyMove(KeyEvent.KEYCODE_DPAD_UP,rows.get(prev).get(2),prev,2,steps);
+        sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP);
+        previewWait(
+                "up returns to the aligned column or the originating fourth column",
+                () -> {
+                    View actual = a.getCurrentFocus();
+                    int col = rows.get(prev).indexOf(actual);
+                    if (col < 2 || !fullyVisible(actual)) return false;
+                    recordGridKey(KeyEvent.KEYCODE_DPAD_UP, actual, prev, col, steps);
+                    return true;
+                });
     }
 
     private void verifyMove(int key, View target, int row, int col, JSONArray path) throws Exception {
         sendKeyDownUpSync(key);
         previewWait("remote moves to row " + (row+1) + " column " + (col+1),
                 () -> target.hasFocus() && fullyVisible(target));
-        ui(() -> { path.put(new JSONObject().put("key",KeyEvent.keyCodeToString(key))
-                .put("row",row+1).put("column",col+1).put("tag",String.valueOf(target.getTag()))
-                .put("label",cardText(target,"episode-card-number"))
-                .put("bounds",bounds(target).flattenToString())); return true; });
+        ui(
+                () -> {
+                    recordGridKey(key, target, row, col, path);
+                    return true;
+                });
+    }
+
+    private void recordGridKey(int key, View target, int row, int col, JSONArray path)
+            throws Exception {
+        path.put(
+                new JSONObject()
+                        .put("key", KeyEvent.keyCodeToString(key))
+                        .put("row", row + 1)
+                        .put("column", col + 1)
+                        .put("tag", String.valueOf(target.getTag()))
+                        .put("label", cardText(target, "episode-card-number"))
+                        .put("bounds", bounds(target).flattenToString()));
     }
 
     private void showcaseGrid(Cms.Line line) throws Exception {

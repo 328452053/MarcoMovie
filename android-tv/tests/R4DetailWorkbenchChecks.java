@@ -817,6 +817,18 @@ public final class R4DetailWorkbenchChecks {
         check(DetailScreen.computeColumnsPerRow(848, 1, 16.25f) == 3
                         && DetailScreen.computeColumnsPerRow(2000, 1, 12.5f) == 5,
                 "Large system text preserves summary width and very wide screens stop at five cards");
+        float ultra = TvLayoutPolicy.deviceDensityDpi(2560, 1080, 100, TvLayoutPolicy.FORM_TV) / 160f;
+        int ultraInner = 2560 - 2 * Math.round(TvV17DetailScreen.heroSidePaddingDp(2560 / ultra) * ultra);
+        check(DetailScreen.computeColumnsPerRow(ultraInner, ultra, 12.5f * ultra) == 5,
+                "A genuinely wide 2560x1080 TV content viewport fits five readable cards");
+        TvV17DetailScreen.WorkbenchState partialRow = new TvV17DetailScreen.WorkbenchState();
+        partialRow.bindSource(0, 1, 0, 6, 4);
+        partialRow.currentSection = TvV17DetailScreen.WorkbenchState.SECTION_TIER3_GRID;
+        partialRow.focusedEpisodeIndex = 3;
+        partialRow.moveDown();
+        check(partialRow.focusedEpisodeIndex == 5, "Down from card four reaches the last card of a partial row");
+        partialRow.moveUp();
+        check(partialRow.focusedEpisodeIndex == 1, "Up from a partial four-column row keeps the actual column");
         check(TvEpisodeFocusCard.frameCount(1, 500) == 0, "A lone per-episode still is never replayed as a moving clip");
         check(TvEpisodeFocusCard.frameCount(200, 150) == 24, "Fast episode preview frames have a fixed decode budget");
         check(TvEpisodeFocusCard.frameCount(30, 1000) == 5, "A timed preview stops within its short duration budget");
