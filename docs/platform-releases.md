@@ -1,5 +1,7 @@
 # Independent platform releases
 
+2026-12-03 Android TV 0.7.1 (113) restores the complete search keyboard, reads older search preferences, keeps the detail page open when a source requests closure, and uses a dedicated video surface for default playback on Android 6 televisions. [Android TV release notes](releases/android-tv-v0.7.1.md)
+
 2026-12-03 HarmonyOS NEXT 0.2.0 (build 1000006, API 12+) adds full-width artwork, adaptive touch navigation, TV focus restoration and playback continuity. The unsigned universal HAP passed package verification. Native device playback and ArkUI material rendering await hardware verification. [Release notes and checksums](releases/harmonyos-v0.2.0.md)
 
 2026-12-03 Apple TV 0.2.0 (build 6, tvOS 16.0+) adds full-width film artwork, remote focus and playback continuity, Android spider gateway pairing, and bounded, origin-scoped image downloads. [Apple TV 0.2.0](releases/appletv-v0.2.0.md)
