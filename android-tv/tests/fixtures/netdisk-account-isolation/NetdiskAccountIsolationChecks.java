@@ -73,12 +73,14 @@ public final class NetdiskAccountIsolationChecks {
         for (boolean clear : new boolean[] {false, true}) {
             NetdiskCookieSync.purgeDriveCredentialsEverywhere(a, DRIVE, null);
             Files.write(pan, data);
+            a.center = site;
+            a.configEngine.verified = true;
+            a.loggedDrives.add(DRIVE);
             Interleave race = new Interleave();
             race.runDuring(
                     () -> {
                         android.os.Environment.beforeExternalRoot.set(race::pause);
-                        NetdiskCookieSync.restoreLegacyPanLogins(
-                                a, java.util.Collections.singletonList(DRIVE));
+                        confirmAndShare(a);
                     },
                     () -> {
                         if (clear) NetdiskCookieSync.clearDriveFromVault(a, DRIVE);
@@ -89,6 +91,19 @@ public final class NetdiskAccountIsolationChecks {
                                     "interactive save");
                     });
             String expected = clear ? null : directLogin;
+            a.loggedDrives.clear();
+            a.center = null;
+            require(
+                    !NetdiskCookieSync.approvedCredentials(a, a.config, site).containsKey(DRIVE),
+                    "confirmation before a concurrent legacy recovery cannot grant the replacement");
+            Path copyAfterRecovery = a.getFilesDir().toPath().resolve("TV/quark.txt");
+            require(
+                    !Files.exists(copyAfterRecovery)
+                            || !directLogin.equals(
+                                    new String(
+                                            Files.readAllBytes(copyAfterRecovery),
+                                            StandardCharsets.UTF_8)),
+                    "replacement is not copied during the old recovery confirmation");
             require(
                     java.util.Objects.equals(
                             expected, NetdiskCookieSync.readVaultMap(a).get(DRIVE)),
@@ -164,6 +179,52 @@ public final class NetdiskAccountIsolationChecks {
                 "returning to an earlier account cannot resurrect its revoked grant");
         System.out.println(
                 "PASS: concurrent legacy restore, interactive save, clear and authorized file mirror");
+    }
+
+    private static void checkQueuedConsent(MainActivity a, Cms.Site site) throws Exception {
+        String accountA = "__pus=fixture-queued-A";
+        String accountB = "__pus=fixture-queued-B";
+        require(
+                NetdiskCookieSync.saveDirectDriveCredential(a, DRIVE, accountA),
+                "save queued fixture A");
+        java.util.List<Runnable> queue = new java.util.ArrayList<>();
+        a.worker = queue::add;
+        confirmAndShare(a);
+        require(
+                NetdiskCookieSync.saveDirectDriveCredential(a, DRIVE, accountB),
+                "save B after click");
+        a.worker = Runnable::run;
+        queue.remove(0).run();
+        Path file = a.getFilesDir().toPath().resolve("TV/quark.txt");
+        require(
+                accountB.equals(NetdiskCookieSync.readVaultMap(a).get(DRIVE))
+                        && !NetdiskCookieSync.approvedCredentials(a, a.config, site)
+                                .containsKey(DRIVE)
+                        && !accountB.equals(
+                                new String(Files.readAllBytes(file), StandardCharsets.UTF_8)),
+                "pre-save queued confirmation cannot share B from the vault or physical copies");
+        require(
+                NetdiskCookieSync.saveDirectDriveCredential(a, DRIVE, accountA),
+                "start out-of-order confirmation");
+        require(
+                NetdiskCookieSync.saveDirectDriveCredential(a, "uc", "__pus=fixture-queued-uc"),
+                "second stable drive");
+        a.worker = queue::add;
+        confirmAndShare(a);
+        require(
+                NetdiskCookieSync.saveDirectDriveCredential(a, DRIVE, accountB),
+                "replace with B again");
+        confirmAndShare(a);
+        a.worker = Runnable::run;
+        queue.remove(1).run(); // The newer confirmation runs first.
+        queue.remove(0).run();
+        require(
+                accountB.equals(NetdiskCookieSync.approvedCredentials(a, a.config, site).get(DRIVE))
+                        && accountB.equals(
+                                new String(Files.readAllBytes(file), StandardCharsets.UTF_8)),
+                "late older confirmation cannot revoke or replace a newer valid grant");
+        System.out.println(
+                "PASS: sharing is bound to the confirm click across queued work and recovery");
     }
 
     private static Cms.Site site(String id, String pointer) {
@@ -454,6 +515,7 @@ public final class NetdiskAccountIsolationChecks {
         checkQrToPlayback(a, two);
         checkProviderMatrix(a, two);
         checkConcurrentWrites(a, two);
+        checkQueuedConsent(a, two);
         System.out.println("PASS: two source accounts are separate until confirmed sharing");
     }
 }
