@@ -936,6 +936,7 @@ public final class DetailProbe extends Instrumentation {
         }));
         previewCapture("showcase-grid");
         navigateShortLastRow();
+        previewCapture("showcase-two-rows");
     }
 
     private boolean fullyVisible(View target) {
