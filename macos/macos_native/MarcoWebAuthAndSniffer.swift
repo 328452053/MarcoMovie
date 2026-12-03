@@ -30,88 +30,152 @@ final class HeadlessMediaWebSniffer: NSObject, WKNavigationDelegate, WKUIDelegat
   private static let desktopSafariUA =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
-  private static let hookScript = #"""
-  (function() {
-    if (window.__marcoMediaSnifferInstalled) return;
-    window.__marcoMediaSnifferInstalled = true;
-    function looksMedia(raw) {
-      if (!raw || typeof raw !== 'string') return false;
-      var s = raw.trim();
-      if (!s || s.indexOf('blob:') === 0 || s.indexOf('data:') === 0 || s.indexOf('javascript:') === 0) return false;
-      var abs = s;
-      try { abs = new URL(s, location.href).href; } catch (_) { return false; }
-      if (abs.indexOf('http://') !== 0 && abs.indexOf('https://') !== 0 && abs.indexOf('rtmp://') !== 0 && abs.indexOf('rtsp://') !== 0) return false;
-      var lower = abs.toLowerCase();
-      if (/\.(?:js|mjs|css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|json|xml|vtt|srt|html?|php)(?:$|[?#])/.test(lower)) return false;
-      return /\.(?:m3u8?|mp4|flv|mkv|mpd|webm|m4v|mov)(?:$|[?#])/.test(lower) || /[?&](?:type|format|mime)=[^&#]*(?:m3u8|mp4|flv|mpegurl|video)/.test(lower);
-    }
-    function report(raw) {
+  private struct SniffRuleRawPayload: Sendable {
+    let hosts: [String]
+    let regexPatterns: [String]
+    let excludePatterns: [String]
+    let clickScript: String
+  }
+
+  private struct SniffRuleEntry {
+    let hosts: [String]
+    let regexPatterns: [String]
+    let excludePatterns: [String]
+    let regexes: [NSRegularExpression]
+    let excludes: [NSRegularExpression]
+    let clickScript: String
+  }
+
+  private static func buildHookScript(
+    customRegexPatterns: [String],
+    excludePatterns: [String],
+    adHosts: [String]
+  ) -> String {
+    let regexJson = (try? String(
+      data: JSONSerialization.data(withJSONObject: customRegexPatterns, options: []),
+      encoding: .utf8
+    )) ?? "[]"
+    let excludeJson = (try? String(
+      data: JSONSerialization.data(withJSONObject: excludePatterns, options: []),
+      encoding: .utf8
+    )) ?? "[]"
+    let adHostsJson = (try? String(
+      data: JSONSerialization.data(withJSONObject: adHosts, options: []),
+      encoding: .utf8
+    )) ?? "[]"
+
+    return """
+    (function() {
+      if (window.__marcoMediaSnifferInstalled) return;
+      window.__marcoMediaSnifferInstalled = true;
+      var customRegexes = (\(regexJson)).map(function(p) {
+        try { return new RegExp(p, 'i'); } catch (_) { return null; }
+      }).filter(Boolean);
+      var excludeRegexes = (\(excludeJson)).map(function(p) {
+        try { return new RegExp(p, 'i'); } catch (_) { return null; }
+      }).filter(Boolean);
+      var adHosts = (\(adHostsJson)).map(function(h) { return String(h || '').toLowerCase(); }).filter(Boolean);
+
+      function isBlocked(u) {
+        if (!u) return true;
+        var lower = u.toLowerCase();
+        for (var i = 0; i < adHosts.length; i++) {
+          if (lower.indexOf(adHosts[i]) >= 0) return true;
+        }
+        for (var j = 0; j < excludeRegexes.length; j++) {
+          if (excludeRegexes[j].test(u)) return true;
+        }
+        return false;
+      }
+
+      function looksMedia(raw) {
+        if (!raw || typeof raw !== 'string') return false;
+        var s = raw.trim();
+        if (!s || s.indexOf('blob:') === 0 || s.indexOf('data:') === 0 || s.indexOf('javascript:') === 0) return false;
+        var abs = s;
+        try { abs = new URL(s, location.href).href; } catch (_) { return false; }
+        if (abs.indexOf('http://') !== 0 && abs.indexOf('https://') !== 0 && abs.indexOf('rtmp://') !== 0 && abs.indexOf('rtsp://') !== 0) return false;
+        if (isBlocked(abs)) return false;
+        for (var i = 0; i < customRegexes.length; i++) {
+          if (customRegexes[i].test(abs)) return true;
+        }
+        var lower = abs.toLowerCase();
+        if (/\\.(?:js|mjs|css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|json|xml|vtt|srt|html?|php)(?:$|[?#])/.test(lower)) return false;
+        return /\\.(?:m3u8?|mp4|flv|mkv|mpd|webm|m4v|mov)(?:$|[?#])/.test(lower) || /[?&](?:type|format|mime)=[^&#]*(?:m3u8|mp4|flv|mpegurl|video)/.test(lower);
+      }
+      function report(raw) {
+        try {
+          if (!looksMedia(raw)) return;
+          var abs = new URL(raw.trim(), location.href).href;
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.marcoSniffer) {
+            window.webkit.messageHandlers.marcoSniffer.postMessage({
+              url: abs,
+              pageUrl: String(location.href || '')
+            });
+          }
+        } catch (_) {}
+      }
       try {
-        if (!looksMedia(raw)) return;
-        var abs = new URL(raw.trim(), location.href).href;
-        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.marcoSniffer) {
-          window.webkit.messageHandlers.marcoSniffer.postMessage({
-            url: abs,
-            pageUrl: String(location.href || '')
+        var origOpen = XMLHttpRequest.prototype.open;
+        XMLHttpRequest.prototype.open = function(m, u) {
+          try { report(String(u || '')); } catch (_) {}
+          return origOpen.apply(this, arguments);
+        };
+      } catch (_) {}
+      try {
+        if (window.fetch) {
+          var origFetch = window.fetch;
+          window.fetch = function() {
+            try {
+              var first = arguments[0];
+              report(String(first && first.url ? first.url : first || ''));
+            } catch (_) {}
+            return origFetch.apply(this, arguments);
+          };
+        }
+      } catch (_) {}
+      try {
+        var desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+        if (desc && desc.set) {
+          Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+            configurable: true,
+            get: desc.get,
+            set: function(v) {
+              try { report(String(v || '')); } catch (_) {}
+              return desc.set.call(this, v);
+            }
           });
         }
       } catch (_) {}
-    }
-    try {
-      var origOpen = XMLHttpRequest.prototype.open;
-      XMLHttpRequest.prototype.open = function(m, u) {
-        try { report(String(u || '')); } catch (_) {}
-        return origOpen.apply(this, arguments);
-      };
-    } catch (_) {}
-    try {
-      if (window.fetch) {
-        var origFetch = window.fetch;
-        window.fetch = function() {
-          try {
-            var first = arguments[0];
-            report(String(first && first.url ? first.url : first || ''));
-          } catch (_) {}
-          return origFetch.apply(this, arguments);
-        };
-      }
-    } catch (_) {}
-    try {
-      var desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
-      if (desc && desc.set) {
-        Object.defineProperty(HTMLMediaElement.prototype, 'src', {
-          configurable: true,
-          get: desc.get,
-          set: function(v) {
-            try { report(String(v || '')); } catch (_) {}
-            return desc.set.call(this, v);
+      function scanDom() {
+        try {
+          var videos = document.querySelectorAll('video, source');
+          for (var i = 0; i < videos.length; i++) {
+            var el = videos[i];
+            if (el.tagName === 'VIDEO') {
+              try { el.muted = true; } catch (_) {}
+              if (el.currentSrc) report(el.currentSrc);
+            }
+            if (el.src) report(el.src);
+            var attr = el.getAttribute && el.getAttribute('src');
+            if (attr) report(attr);
           }
-        });
+        } catch (_) {}
       }
-    } catch (_) {}
-    function scanDom() {
-      try {
-        var videos = document.querySelectorAll('video, source');
-        for (var i = 0; i < videos.length; i++) {
-          var el = videos[i];
-          if (el.tagName === 'VIDEO') {
-            try { el.muted = true; } catch (_) {}
-            if (el.currentSrc) report(el.currentSrc);
-          }
-          if (el.src) report(el.src);
-          var attr = el.getAttribute && el.getAttribute('src');
-          if (attr) report(attr);
-        }
-      } catch (_) {}
-    }
-    setInterval(scanDom, 350);
-    document.addEventListener('DOMContentLoaded', scanDom, true);
-  })();
-  """#
+      setInterval(scanDom, 350);
+      document.addEventListener('DOMContentLoaded', scanDom, true);
+    })();
+    """
+  }
 
   private let targetUrl: URL
   private let headers: [String: String]
   private let timeoutMs: Int
+  private let parsedRules: [SniffRuleEntry]
+  private let ads: [String]
+  private let explicitClickScript: String
+  private var activeCustomRegexes: [NSRegularExpression] = []
+  private var activeExcludeRegexes: [NSRegularExpression] = []
   private var effectiveUa: String
   private var completion: FlutterResult?
   private var completed = false
@@ -123,11 +187,40 @@ final class HeadlessMediaWebSniffer: NSObject, WKNavigationDelegate, WKUIDelegat
     targetUrl: URL,
     headers: [String: String],
     timeoutMs: Int,
+    rules: [SniffRuleRawPayload] = [],
+    ads: [String] = [],
+    clickScript: String = "",
     completion: @escaping FlutterResult
   ) {
     self.targetUrl = targetUrl
     self.headers = headers
     self.timeoutMs = timeoutMs
+    self.ads = ads
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+      .filter { !$0.isEmpty }
+    self.explicitClickScript = clickScript.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    var entries: [SniffRuleEntry] = []
+    for raw in rules {
+      let compiledRegexes = raw.regexPatterns.compactMap {
+        try? NSRegularExpression(pattern: $0, options: [.caseInsensitive])
+      }
+      let compiledExcludes = raw.excludePatterns.compactMap {
+        try? NSRegularExpression(pattern: $0, options: [.caseInsensitive])
+      }
+      entries.append(
+        SniffRuleEntry(
+          hosts: raw.hosts,
+          regexPatterns: raw.regexPatterns,
+          excludePatterns: raw.excludePatterns,
+          regexes: compiledRegexes,
+          excludes: compiledExcludes,
+          clickScript: raw.clickScript
+        )
+      )
+    }
+    self.parsedRules = entries
+
     self.effectiveUa = Self.desktopSafariUA
     for (k, v) in headers {
       if k.lowercased() == "user-agent",
@@ -139,6 +232,7 @@ final class HeadlessMediaWebSniffer: NSObject, WKNavigationDelegate, WKUIDelegat
     }
     self.completion = completion
     super.init()
+    refreshMatchedRules(forHost: targetUrl.host ?? "")
   }
 
   nonisolated static func register(binaryMessenger: FlutterBinaryMessenger) {
@@ -155,12 +249,20 @@ final class HeadlessMediaWebSniffer: NSObject, WKNavigationDelegate, WKUIDelegat
           headers[k] = String(describing: v)
         }
         let timeoutMs = (args["timeoutMs"] as? Int) ?? 12000
+        let rules = (args["rules"] as? [[String: Any]]) ?? []
+        let ads = (args["ads"] as? [String]) ?? []
+        let clickScript = (args["clickScript"] as? String) ?? ""
         HeadlessMediaWebSniffer.sniff(
           urlString: urlStr,
           headers: headers,
           timeoutMs: timeoutMs,
+          rules: rules,
+          ads: ads,
+          clickScript: clickScript,
           completion: result
         )
+      } else if call.method == "clearAdBlockCache" {
+        result(true)
       } else {
         result(FlutterMethodNotImplemented)
       }
@@ -171,8 +273,32 @@ final class HeadlessMediaWebSniffer: NSObject, WKNavigationDelegate, WKUIDelegat
     urlString: String,
     headers: [String: String],
     timeoutMs: Int,
+    rules: [[String: Any]] = [],
+    ads: [String] = [],
+    clickScript: String = "",
     completion: @escaping FlutterResult
   ) {
+    let safeRules: [SniffRuleRawPayload] = rules.map { raw in
+      let hosts = (raw["hosts"] as? [Any])?
+        .compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        .filter { !$0.isEmpty } ?? []
+      let regexStrs = (raw["regex"] as? [Any])?
+        .compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty } ?? []
+      let excludeStrs = (raw["exclude"] as? [Any])?
+        .compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty } ?? []
+      let click = ((raw["click"] as? String) ?? (raw["script"] as? String) ?? "")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      return SniffRuleRawPayload(
+        hosts: hosts,
+        regexPatterns: regexStrs,
+        excludePatterns: excludeStrs,
+        clickScript: click
+      )
+    }
+    let safeAds = ads
+    let safeClick = clickScript
     Task { @MainActor in
       guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
             let scheme = url.scheme?.lowercased(),
@@ -185,6 +311,9 @@ final class HeadlessMediaWebSniffer: NSObject, WKNavigationDelegate, WKUIDelegat
         targetUrl: url,
         headers: headers,
         timeoutMs: timeoutMs,
+        rules: safeRules,
+        ads: safeAds,
+        clickScript: safeClick,
         completion: completion
       )
       activeSniffers.insert(instance)
@@ -192,7 +321,73 @@ final class HeadlessMediaWebSniffer: NSObject, WKNavigationDelegate, WKUIDelegat
     }
   }
 
-  private static func looksLikePlayableMedia(_ raw: String) -> Bool {
+  private static func hostMatches(pattern: String, host: String) -> Bool {
+    if pattern.isEmpty || pattern == "*" { return true }
+    let lowerHost = host.lowercased()
+    let lowerPat = pattern.lowercased()
+    if lowerHost == lowerPat || lowerHost.hasSuffix("." + lowerPat) || lowerHost.contains(lowerPat) {
+      return true
+    }
+    if let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+      let range = NSRange(location: 0, length: lowerHost.utf16.count)
+      if re.firstMatch(in: lowerHost, options: [], range: range) != nil {
+        return true
+      }
+    }
+    return false
+  }
+
+  private func matchedEntries(forHost host: String) -> [SniffRuleEntry] {
+    parsedRules.filter { entry in
+      if entry.hosts.isEmpty { return true }
+      return entry.hosts.contains { Self.hostMatches(pattern: $0, host: host) }
+    }
+  }
+
+  private func refreshMatchedRules(forHost host: String) {
+    let entries = matchedEntries(forHost: host)
+    activeCustomRegexes = entries.flatMap { $0.regexes }
+    activeExcludeRegexes = entries.flatMap { $0.excludes }
+  }
+
+  private func isAdOrExcluded(_ raw: String) -> Bool {
+    let lower = raw.lowercased()
+    let host = URL(string: raw)?.host?.lowercased()
+    let rawRange = NSRange(location: 0, length: raw.utf16.count)
+    for ad in ads {
+      if ad.hasPrefix("regex:") {
+        let body = String(ad.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !body.isEmpty,
+           let re = try? NSRegularExpression(pattern: body, options: [.caseInsensitive]),
+           re.firstMatch(in: raw, options: [], range: rawRange) != nil {
+          return true
+        }
+        continue
+      }
+      if let host = host, (host == ad || host.hasSuffix("." + ad) || lower.contains(ad)) {
+        return true
+      } else if lower.contains(ad) {
+        return true
+      }
+    }
+    for ex in activeExcludeRegexes {
+      if ex.firstMatch(in: raw, options: [], range: rawRange) != nil {
+        return true
+      }
+    }
+    return false
+  }
+
+  private func looksLikePlayableMedia(_ raw: String) -> Bool {
+    if isAdOrExcluded(raw) {
+      return false
+    }
+    let nsRange = NSRange(location: 0, length: raw.utf16.count)
+    for re in activeCustomRegexes {
+      if re.firstMatch(in: raw, options: [], range: nsRange) != nil {
+        return true
+      }
+    }
     let lower = raw.lowercased()
     if lower.range(
       of: #"\.(?:js|mjs|css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|json|xml|vtt|srt|html?|php)(?:$|[?#])"#,
@@ -217,12 +412,19 @@ final class HeadlessMediaWebSniffer: NSObject, WKNavigationDelegate, WKUIDelegat
     let store = WKWebsiteDataStore.nonPersistent()
     self.dataStore = store
     config.websiteDataStore = store
-    config.mediaTypesRequiringUserActionForPlayback = .all
+    // Allow muted autoplay inside headless sniffer so lazy JS players trigger their media XHR/fetch immediately.
+    config.mediaTypesRequiringUserActionForPlayback = []
 
+    let matched = matchedEntries(forHost: targetUrl.host ?? "")
+    let hookSource = Self.buildHookScript(
+      customRegexPatterns: matched.flatMap { $0.regexPatterns },
+      excludePatterns: matched.flatMap { $0.excludePatterns },
+      adHosts: ads.filter { !$0.hasPrefix("regex:") }
+    )
     let contentController = WKUserContentController()
     contentController.add(WeakMarcoWebScriptHandler(self), name: "marcoSniffer")
     contentController.addUserScript(
-      WKUserScript(source: Self.hookScript, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+      WKUserScript(source: hookSource, injectionTime: .atDocumentStart, forMainFrameOnly: false)
     )
     config.userContentController = contentController
 
@@ -250,6 +452,39 @@ final class HeadlessMediaWebSniffer: NSObject, WKNavigationDelegate, WKUIDelegat
 
   func webView(
     _ webView: WKWebView,
+    didReceive challenge: URLAuthenticationChallenge,
+    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+  ) {
+    if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+       let trust = challenge.protectionSpace.serverTrust {
+      completionHandler(.useCredential, URLCredential(trust: trust))
+      return
+    }
+    completionHandler(.performDefaultHandling, nil)
+  }
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    guard !completed else { return }
+    let host = webView.url?.host ?? targetUrl.host ?? ""
+    refreshMatchedRules(forHost: host)
+    var scripts: [String] = []
+    if !explicitClickScript.isEmpty {
+      scripts.append(explicitClickScript)
+    }
+    for entry in matchedEntries(forHost: host) where !entry.clickScript.isEmpty {
+      scripts.append(entry.clickScript)
+    }
+    guard !scripts.isEmpty else { return }
+    let combined = scripts.joined(separator: "\n")
+    Task { @MainActor [weak self, weak webView] in
+      try? await Task.sleep(nanoseconds: 250_000_000)
+      guard let self = self, !self.completed, let wv = webView else { return }
+      wv.evaluateJavaScript(combined, completionHandler: nil)
+    }
+  }
+
+  func webView(
+    _ webView: WKWebView,
     decidePolicyFor navigationAction: WKNavigationAction,
     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
   ) {
@@ -267,7 +502,7 @@ final class HeadlessMediaWebSniffer: NSObject, WKNavigationDelegate, WKUIDelegat
       decisionHandler(.cancel)
       return
     }
-    if (scheme == "http" || scheme == "https") && Self.looksLikePlayableMedia(url.absoluteString) {
+    if (scheme == "http" || scheme == "https") && looksLikePlayableMedia(url.absoluteString) {
       let ref = navigationAction.request.value(forHTTPHeaderField: "Referer")
         ?? webView.url?.absoluteString
         ?? targetUrl.absoluteString
@@ -287,10 +522,11 @@ final class HeadlessMediaWebSniffer: NSObject, WKNavigationDelegate, WKUIDelegat
        let scheme = url.scheme?.lowercased(),
        (scheme == "http" || scheme == "https") {
       let mime = (navigationResponse.response.mimeType ?? "").lowercased()
-      if mime.contains("mpegurl")
-          || mime.hasPrefix("video/")
-          || mime.contains("dash+xml")
-          || Self.looksLikePlayableMedia(url.absoluteString) {
+      if !isAdOrExcluded(url.absoluteString)
+          && (mime.contains("mpegurl")
+              || mime.hasPrefix("video/")
+              || mime.contains("dash+xml")
+              || looksLikePlayableMedia(url.absoluteString)) {
         completeWithMedia(url: url, referer: webView.url?.absoluteString ?? targetUrl.absoluteString)
         decisionHandler(.cancel)
         return
@@ -319,7 +555,7 @@ final class HeadlessMediaWebSniffer: NSObject, WKNavigationDelegate, WKUIDelegat
           let scheme = mediaUrl.scheme?.lowercased(),
           ["http", "https", "rtmp", "rtsp"].contains(scheme),
           mediaUrl.host != nil,
-          Self.looksLikePlayableMedia(mediaUrl.absoluteString) else {
+          looksLikePlayableMedia(mediaUrl.absoluteString) else {
       return
     }
     let pageUrl = (body["pageUrl"] as? String) ?? ""

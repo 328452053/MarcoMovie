@@ -802,6 +802,26 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             bridge_swift,
             "MarcoMpvVideoNSView must use .onSetNeedsDisplay so AppKit never drops non-resize video frames",
         )
+        # Native MDK Metal Dolby Vision engine (Profile 5/7/8 RPU reshaping + VideoToolbox + CAMetalLayer)
+        mdk_bridge_swift = all_swift["MarcoMdkBridge.swift"]
+        for required in (
+            "enum MarcoDolbyVisionDetector",
+            "isLikelyDolbyVision(",
+            "isDolbyVisionRuntimeSignal(",
+            "final class MarcoMdkLibrary",
+            "mdk.framework/Versions/A/mdk",
+            "mdkPlayerAPI_new",
+            "mdkPlayerAPI_delete",
+            "final class MarcoMdkMetalNSView: NSView",
+            "CAMetalLayer",
+            "final class MarcoMdkEngine",
+            "MDK_RENDER_API_METAL | (1 << 30) | (80 << 16)",
+            "avformat.extension_picky",
+            "avformat.allowed_segment_extensions",
+            "doviProfile",
+        ):
+            self.assertIn(required, mdk_bridge_swift)
+
         engine_swift = all_swift["MarcoNativePlayerEngine.swift"]
         for required in (
             "videotoolbox",
@@ -815,6 +835,12 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             'name: "hdr-compute-peak", value: "no"',
             "MPV_EVENT_SEEK",
             "renderLayer?.notifyPlaybackActivity()",
+            "case mdkMetal =",
+            "video-params/colormatrix",
+            "onDolbyVisionDetected",
+            "handoffCurrentSessionToMdkMetal",
+            "switchBackendManually",
+            "isMdkMetalAvailable",
         ):
             self.assertIn(required, engine_swift)
         player_view_swift = all_swift["MarcoNativePlayerView.swift"]
@@ -822,9 +848,17 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         self.assertIn("timelineState", player_view_swift)
         self.assertIn("MarcoWindowTopInsetObserver", player_view_swift)
         self.assertIn("hostView.syncRenderableAndWake()", player_view_swift)
+        self.assertIn("MarcoMdkSurfaceRepresentable", player_view_swift)
+        self.assertIn("mdkView.syncDrawableSizeAndNotify()", player_view_swift)
+        self.assertIn('Menu("渲染内核")', player_view_swift)
+        self.assertIn("videoTitle: detectionTitle", player_view_swift)
         self.assertIn("fetchAnime4kShaderPaths(preset: preset, persist: false)", player_view_swift)
         self.assertIn('updateSettings(["anime4kPreset": MarcoAnime4kPreset.off.rawValue])', player_view_swift)
         self.assertNotIn(".onChange(of: controller.position)", player_view_swift)
+
+        main_dart = (prepare_platform.ROOT / "lib" / "main.dart").read_text(encoding="utf-8")
+        self.assertIn("package:fvp/fvp.dart", main_dart)
+        self.assertIn("fvp.registerWith(", main_dart)
         lifecycle_section = player_view_swift.split(
             "private func withLifecycleAndHudModifiers<Content: View>", 1
         )[1].split("private func withPlaybackClockModifiers", 1)[0]
@@ -1014,6 +1048,65 @@ public class VideoOutput: NSObject {
                 "lastRenderProducedFrame",
             ):
                 self.assertIn(token, vo_first)
+
+    def test_non_netdisk_playback_resilience_contracts(self):
+        native_dir = prepare_platform.MACOS_NATIVE_DIR
+        engine_swift = (native_dir / "MarcoNativePlayerEngine.swift").read_text(encoding="utf-8")
+        models_swift = (native_dir / "MarcoNativeModels.swift").read_text(encoding="utf-8")
+        mdk_swift = (native_dir / "MarcoMdkBridge.swift").read_text(encoding="utf-8")
+        sniffer_swift = (native_dir / "MarcoWebAuthAndSniffer.swift").read_text(encoding="utf-8")
+        proxy_dart = (prepare_platform.ROOT / "lib" / "core" / "local_media_proxy.dart").read_text(encoding="utf-8")
+        core_dart = (prepare_platform.ROOT / "lib" / "core" / "macos_headless_core.dart").read_text(encoding="utf-8")
+
+        # 1. libmpv demuxer-lavf-o must allow all HLS extensions (AES-128 .key / disguised segments) and avoid multiple_requests=1
+        for token in (
+            "allowed_extensions=ALL",
+            "strict=experimental",
+            "seg_max_retry=5",
+            "protocol_whitelist=[udp,rtp,tcp,tls,data,file,http,https,crypto]",
+            "tls_verify=0",
+            'name: "network-timeout", value: "20"',
+            'extraHeaderLines.map { "%\\($0.utf8.count)%\\($0)" }.joined(separator: ",")',
+            "hasAttemptedDirectFallbackForCurrentLoad",
+            "hasAttemptedMpvFallbackToMdkForCurrentLoad",
+            "代理通道异常，已自动切换直连播放",
+            "libmpv 打开失败，已自动切换 MDK 引擎重试",
+        ):
+            self.assertIn(token, engine_swift)
+        self.assertNotIn("multiple_requests=1", engine_swift)
+        self.assertNotIn('extraHeaderLines.map { "%\\($0.utf8.count)%\\($0)" }.joined(separator: ":")', engine_swift)
+        self.assertNotIn('name: "demuxer-lavf-probesize", value: "0"', engine_swift)
+
+        # 2. MarcoPlaybackResolution & headless core carry direct fallback metadata for non-netdisk local proxy streams
+        for token in ("directPlayUrl", "directHeaders", "directAudioFileUrl"):
+            self.assertIn(token, models_swift)
+            self.assertIn(token, core_dart)
+
+        # 3. MDK Metal sets matching HLS/TLS properties
+        for token in (
+            "avformat.allowed_extensions",
+            "avformat.strict",
+            "avformat.protocol_whitelist",
+            "avio.tls_verify",
+        ):
+            self.assertIn(token, mdk_swift)
+
+        # 4. Headless web sniffer allows muted autoplay, rules/ads/clickScript, and self-signed HTTPS trust
+        for token in (
+            "config.mediaTypesRequiringUserActionForPlayback = []",
+            "NSURLAuthenticationMethodServerTrust",
+            "SniffRuleRawPayload: Sendable",
+            'args["clickScript"]',
+        ):
+            self.assertIn(token, sniffer_swift)
+
+        # 5. LocalMediaLease uses CmsDohResolver DoH and TLS handshake resilience
+        for token in (
+            "CmsDohResolver.shared.connect",
+            "_tlsTolerantClient",
+            "_isTlsHandshakeError",
+        ):
+            self.assertIn(token, proxy_dart)
 
 
 if __name__ == "__main__":
