@@ -93,7 +93,13 @@ public final class MarcoMpvMetalView: UIView {
     public private(set) var currentTrackSpec: MediaTrackSpec = MediaTrackSpec()
     public private(set) var currentHwdec: String = ""
     public private(set) var activeDecoderTier: IosDecoderTier = .mpvMetalHardware
-    public private(set) var aspectMode: MarcoVideoAspectMode = .fit
+    private var lockedAspectMode: MarcoVideoAspectMode = .fit
+    public var aspectMode: MarcoVideoAspectMode {
+        stateLock.lock()
+        let current = lockedAspectMode
+        stateLock.unlock()
+        return current
+    }
     public private(set) var anime4kEnabled: Bool = false
     public private(set) var vocalLoudness: VocalLoudnessPreset = .off
     public private(set) var hdrToneMapping: IosHdrToneMappingMode = .auto
@@ -353,11 +359,61 @@ public final class MarcoMpvMetalView: UIView {
         updateDrawableSizeIfNeeded()
     }
 
+    /// Proportionally clamps pixel drawable dimensions so the longest side never exceeds `maxDimension`
+    /// while preserving exact viewport aspect ratio and enforcing a minimum of 64px per axis.
+    public static func proportionalPixelDrawableSize(
+        boundsSize: CGSize,
+        scale: CGFloat,
+        maxDimension: CGFloat = 3840.0
+    ) -> CGSize {
+        let safeScale: CGFloat = (scale.isFinite && scale > 0) ? scale : 1.0
+        let safeMax: CGFloat = (maxDimension.isFinite && maxDimension >= 64.0) ? maxDimension : 3840.0
+        let rawW: CGFloat = (boundsSize.width.isFinite && boundsSize.width > 0) ? (boundsSize.width * safeScale) : 64.0
+        let rawH: CGFloat = (boundsSize.height.isFinite && boundsSize.height > 0) ? (boundsSize.height * safeScale) : 64.0
+        let longest = max(rawW, rawH)
+        let ratio: CGFloat = (longest > safeMax) ? min(1.0, safeMax / longest) : 1.0
+        let width = max(64.0, min(safeMax, (rawW * ratio).rounded()))
+        let height = max(64.0, min(safeMax, (rawH * ratio).rounded()))
+        return CGSize(width: width, height: height)
+    }
+
+    /// Computes normalized Metal vertex scale factors matching `MarcoVideoAspectMode`
+    /// (`.fit` inscribed letterbox/pillarbox, `.fill` proportional center-crop cover, `.stretch` full fill).
+    public static func computeVertexViewportScale(
+        sourceAspect: Float,
+        targetAspect: Float,
+        aspectMode: MarcoVideoAspectMode
+    ) -> (scaleX: Float, scaleY: Float) {
+        guard sourceAspect.isFinite, targetAspect.isFinite, sourceAspect > 0, targetAspect > 0 else {
+            return (1.0, 1.0)
+        }
+        switch aspectMode {
+        case .stretch:
+            return (1.0, 1.0)
+        case .fit:
+            if abs(sourceAspect - targetAspect) <= 1e-5 {
+                return (1.0, 1.0)
+            }
+            if sourceAspect > targetAspect {
+                return (1.0, targetAspect / sourceAspect)
+            } else {
+                return (sourceAspect / targetAspect, 1.0)
+            }
+        case .fill:
+            if abs(sourceAspect - targetAspect) <= 1e-5 {
+                return (1.0, 1.0)
+            }
+            if sourceAspect > targetAspect {
+                return (sourceAspect / targetAspect, 1.0)
+            } else {
+                return (1.0, targetAspect / sourceAspect)
+            }
+        }
+    }
+
     private func currentPixelDrawableSize() -> CGSize {
         let scale = window?.screen.scale ?? UIScreen.main.scale
-        let width = max(64.0, min(3840.0, (bounds.width * scale).rounded()))
-        let height = max(64.0, min(3840.0, (bounds.height * scale).rounded()))
-        return CGSize(width: width, height: height)
+        return Self.proportionalPixelDrawableSize(boundsSize: bounds.size, scale: scale)
     }
 
     private func updateDrawableSizeIfNeeded() {
@@ -403,6 +459,7 @@ public final class MarcoMpvMetalView: UIView {
     private func renderPixelBufferOnMetalQueue(_ pixelBuffer: CVPixelBuffer) {
         stateLock.lock()
         let blocked = isMetalPaused || isDestroyed
+        let currentAspectMode = lockedAspectMode
         stateLock.unlock()
         guard !blocked else { return }
 
@@ -445,14 +502,15 @@ public final class MarcoMpvMetalView: UIView {
             let drawableH = max(1.0, Float(drawable.texture.height))
             let sourceAspect = Float(bufWidth) / Float(bufHeight)
             let targetAspect = drawableW / drawableH
-            var scale = MarcoMetalViewportScale(scaleX: 1.0, scaleY: 1.0)
-            if abs(sourceAspect - targetAspect) > 0.01 {
-                if sourceAspect > targetAspect {
-                    scale.scaleY = targetAspect / sourceAspect
-                } else {
-                    scale.scaleX = sourceAspect / targetAspect
-                }
-            }
+            let viewportScale = Self.computeVertexViewportScale(
+                sourceAspect: sourceAspect,
+                targetAspect: targetAspect,
+                aspectMode: currentAspectMode
+            )
+            var scale = MarcoMetalViewportScale(
+                scaleX: viewportScale.scaleX,
+                scaleY: viewportScale.scaleY
+            )
 
             let passDescriptor = MTLRenderPassDescriptor()
             passDescriptor.colorAttachments[0].texture = drawable.texture
@@ -812,6 +870,8 @@ public final class MarcoMpvMetalView: UIView {
         target.setPropertyString("pause", value: "no")
         isPlaying = true
         target.setPropertyString("speed", value: String(format: "%.2f", isLive ? 1.0 : currentRate))
+        let currentMode = aspectMode
+        applyAspectModeToBridge(currentMode)
         target.command(["loadfile", url.absoluteString, "replace"])
         #endif
     }
@@ -873,11 +933,29 @@ public final class MarcoMpvMetalView: UIView {
     }
 
     public func setAspectMode(_ mode: MarcoVideoAspectMode) {
-        aspectMode = mode
+        var cachedBuffer: CVPixelBuffer?
+        stateLock.lock()
+        lockedAspectMode = mode
+        cachedBuffer = latestPixelBuffer
+        stateLock.unlock()
+
+        switch mode {
+        case .fit:
+            contentMode = .scaleAspectFit
+        case .fill:
+            contentMode = .scaleAspectFill
+        case .stretch:
+            contentMode = .scaleToFill
+        }
+
         #if canImport(MarcoNativeBridges)
         applyAspectModeToBridge(mode)
         bridge?.renderIfNeeded()
         #endif
+
+        if let buffer = cachedBuffer {
+            enqueueRender(pixelBuffer: buffer)
+        }
     }
 
     public func setAnime4kEnabled(_ enabled: Bool, shaderPath: String? = nil) {

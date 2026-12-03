@@ -87,52 +87,239 @@ public enum CloudShareUrlNormalizer {
         return cloudProviderForHost(host)
     }
 
-    /// Extracts and normalizes a supported netdisk share URL (including optional 4-char passcode
-    /// such as `提取码: xxxx`, `pwd=xxxx`, `#pwd=xxxx`, Baidu `/share/init?surl=...` -> `/s/1...`,
+    private static let passcodeQueryKeys: [String] = [
+        "pwd",
+        "passcode",
+        "password",
+        "share_pwd",
+        "sharepwd",
+        "accesscode",
+        "receive_code",
+        "pass_code",
+    ]
+
+    private static let chinesePasscodeRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"(?:提取密码|提取码|访问码|密码|口令)\s*[:：=]?\s*([A-Za-z0-9]{4,6})(?![A-Za-z0-9])"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let englishPasscodeRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"(?:^|[^A-Za-z0-9_])(?:share_pwd|sharepwd|passcode|password|accesscode|receive_code|pass_code|pwd)\s*(?:[:：=]|\s)\s*([A-Za-z0-9]{4,6})(?![A-Za-z0-9])"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let englishCodeKeyRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"(?:^|[^A-Za-z0-9_])code\s*[:：=]\s*([A-Za-z0-9]{4,6})(?![A-Za-z0-9])"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let chinesePasscodeLabelOnlyRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"(?:提取密码|提取码|访问码|密码|口令)"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let englishPasscodeLabelOnlyRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"(?:^|[\s,;|(\[【（])(?:share_pwd|sharepwd|passcode|password|accesscode|receive_code|pass_code|pwd)\s*[:：=]"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let fragmentKeyedPasscodeRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"(?:^|[?&#])(?:share_pwd|sharepwd|passcode|password|accesscode|receive_code|pass_code|pwd)=([A-Za-z0-9]{4,6})(?:&|$)"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let bareFragmentPasscodeRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"https?://[^\s<>"'\u4e00-\u9fff，。；！？（）【】|$]+#([A-Za-z0-9]{4})(?=$|[\s,;)】\]）])"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let trailingDelimiterPasscodeRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"https?://[^\s<>"'\u4e00-\u9fff，。；！？（）【】|$]+[|$]([A-Za-z0-9]{4})(?=$|[\s,;)】\]）])"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let tailOnlyDelimiterPasscodeRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"^[|$]([A-Za-z0-9]{4})(?=$|[\s,;)】\]）])"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static func isValidPasscodeToken(_ value: String) -> Bool {
+        matchesFull(value, pattern: #"^[A-Za-z0-9]{4,6}$"#)
+    }
+
+    private static func isTianyiCodeShareContext(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return lower.contains("189.cn") && (lower.contains("/web/share") || lower.contains("/t?") || lower.contains("#") && lower.contains("code="))
+    }
+
+    private static func firstCapture(_ regex: NSRegularExpression, in text: String, group: Int = 1) -> String? {
+        let range = NSRange(text.startIndex..., in: text)
+        guard let m = regex.firstMatch(in: text, range: range),
+              group < m.numberOfRanges,
+              let r = Range(m.range(at: group), in: text)
+        else {
+            return nil
+        }
+        return String(text[r])
+    }
+
+    private static func allCaptures(_ regex: NSRegularExpression, in text: String, group: Int = 1) -> [String] {
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.matches(in: text, range: range).compactMap { m -> String? in
+            guard group < m.numberOfRanges, let r = Range(m.range(at: group), in: text) else { return nil }
+            return String(text[r])
+        }
+    }
+
+    /// Extracts a 4-6 char alphanumeric share passcode from any common format:
+    /// Chinese labels (`提取码`/`访问码`/`密码`/`提取密码`/`口令`, with or without colon/space),
+    /// English keys (`pwd`/`passcode`/`password`/`code`/`share_pwd`/`sharepwd`/`accesscode`/
+    /// `receive_code`/`pass_code`), hash fragments (`#pwd=xxxx` or bare `#xxxx`),
+    /// trailing single pipe/dollar (`url|xxxx`, `url$xxxx`), or bracketed prefixes (`夸克[提取码:8888]$url`).
+    public static func extractPasscode(from raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // 1. Direct URL query parameter check
+        if let comps = URLComponents(string: trimmed), let items = comps.queryItems {
+            let isTianyi = (comps.host.flatMap { cloudProviderForHost($0) }) == "tianyi"
+            for key in passcodeQueryKeys {
+                if let val = items.first(where: { $0.name.lowercased() == key })?.value?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   isValidPasscodeToken(val)
+                {
+                    return val
+                }
+            }
+            if !isTianyi,
+               let codeVal = items.first(where: { $0.name.lowercased() == "code" })?.value?
+                   .trimmingCharacters(in: .whitespacesAndNewlines),
+               isValidPasscodeToken(codeVal)
+            {
+                return codeVal
+            }
+        }
+
+        // 2. Explicit Chinese passcode labels (including no-colon adjacent & bracketed prefix labels)
+        if let hit = firstCapture(chinesePasscodeRegex, in: trimmed), isValidPasscodeToken(hit) {
+            return hit
+        }
+
+        // 3. Explicit English passcode keys (including ?pwd=, #pwd=, pwd: xxxx, pwd xxxx)
+        if let hit = firstCapture(englishPasscodeRegex, in: trimmed), isValidPasscodeToken(hit) {
+            return hit
+        }
+        if !isTianyiCodeShareContext(trimmed),
+           let hit = firstCapture(englishCodeKeyRegex, in: trimmed),
+           isValidPasscodeToken(hit)
+        {
+            return hit
+        }
+
+        // 4. Bare 4-char hash fragment `#xxxx` (never matching `#/list/share/...`)
+        if let hit = firstCapture(bareFragmentPasscodeRegex, in: trimmed), hit.count == 4 {
+            return hit
+        }
+
+        // 5. Trailing single pipe `|xxxx` or single dollar `$xxxx` (strictly 4 alphanumeric chars, never `$$$`)
+        if let hit = firstCapture(trailingDelimiterPasscodeRegex, in: trimmed), hit.count == 4 {
+            return hit
+        }
+
+        return nil
+    }
+
+    /// Attaches a passcode extracted from `context` (such as episode name or line name) onto `url`
+    /// if `url` does not already contain a passcode.
+    public static func attachPasscodeIfMissing(_ url: String, context: String) -> String {
+        let trimmedUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedUrl.isEmpty else { return url }
+        if extractPasscode(from: trimmedUrl) != nil {
+            return trimmedUrl
+        }
+        guard let passcode = extractPasscode(from: context), !passcode.isEmpty else {
+            return trimmedUrl
+        }
+
+        let lower = trimmedUrl.lowercased()
+        for prefix in ["mmshare://", "push://"] {
+            if lower.hasPrefix(prefix) {
+                let body = String(trimmedUrl.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                let bodyLower = body.lowercased()
+                if bodyLower.hasPrefix("http://") || bodyLower.hasPrefix("https://") {
+                    let attachedInner = attachPasscodeIfMissing(body, context: context)
+                    return "\(String(trimmedUrl.prefix(prefix.count)))\(attachedInner)"
+                }
+            }
+        }
+
+        if var comps = URLComponents(string: trimmedUrl) {
+            var items = comps.queryItems ?? []
+            let alreadyHas = items.contains { item in
+                let key = item.name.lowercased()
+                return passcodeQueryKeys.contains(key) && !(item.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            if !alreadyHas {
+                items.append(URLQueryItem(name: "pwd", value: passcode))
+                comps.queryItems = items
+                if let rebuilt = comps.string {
+                    return rebuilt
+                }
+            }
+            return trimmedUrl
+        }
+
+        return "\(trimmedUrl) 提取码:\(passcode)"
+    }
+
+    /// Extracts and normalizes a supported netdisk share URL (including optional 4-6 char passcode
+    /// such as `提取码: xxxx`, `提取码xxxx`, `访问码`, `密码`, `口令`, `pwd=xxxx`, `#pwd=xxxx`,
+    /// `#xxxx`, `url|xxxx`, `url$xxxx`, `label[提取码:xxxx]$url`, Baidu `/share/init?surl=...` -> `/s/1...`,
     /// and Quark/UC `#/list/share/<dir>` fragments).
     public static func normalizeCloudShareUrl(
         _ raw: String,
         strictClipboard: Bool = false
     ) throws -> String? {
+        try normalizeCloudShareUrlInternal(raw, strictClipboard: strictClipboard, depth: 0)
+    }
+
+    private static func normalizeCloudShareUrlInternal(
+        _ raw: String,
+        strictClipboard: Bool,
+        depth: Int
+    ) throws -> String? {
+        guard depth <= 6 else { return nil }
         if raw.utf8.count > maxInputBytes {
             if strictClipboard { throw MarcoError.invalidFormat("分享信息过长") }
             return nil
         }
 
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
 
-        if !strictClipboard {
-            for _ in 0..<4 {
-                let lowerText = text.lowercased()
-                if lowerText.hasPrefix("mmshare://") {
-                    let body = String(text.dropFirst("mmshare://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let decoded = Self.percentDecodeEmbeddedSchemeIfNeeded(body)
-                    if let unwrapped = Self.unwrapWrappedShareQueryUrl(scheme: "mmshare", body: decoded) {
-                        text = unwrapped
-                    } else {
-                        text = decoded
-                    }
-                    continue
-                }
-                if lowerText.hasPrefix("push://") {
-                    let body = String(text.dropFirst("push://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let decoded = Self.percentDecodeEmbeddedSchemeIfNeeded(body)
-                    if let unwrapped = Self.unwrapWrappedShareQueryUrl(scheme: "push", body: decoded) {
-                        text = unwrapped
-                    } else {
-                        text = decoded
-                    }
-                    continue
-                }
-                if lowerText.hasPrefix("mmquark://") {
-                    if let unwrapped = Self.unwrapMmQuarkUrl(text) {
-                        text = unwrapped
-                        continue
-                    }
-                }
-                break
-            }
+        if !strictClipboard,
+           let unwrapped = Self.unwrapCustomSchemeShareWrapper(text),
+           unwrapped != text
+        {
+            return try normalizeCloudShareUrlInternal(unwrapped, strictClipboard: false, depth: depth + 1)
         }
 
         let schemeRegex = try NSRegularExpression(pattern: #"https?://"#, options: [.caseInsensitive])
@@ -144,7 +331,7 @@ public enum CloudShareUrlNormalizer {
         }
 
         let urlRegex = try NSRegularExpression(
-            pattern: #"https?://[^\s<>"'\u4e00-\u9fff，。；！？（）【】]+"#,
+            pattern: #"https?://[^\s<>"'\u4e00-\u9fff，。；！？（）【】|$]+"#,
             options: [.caseInsensitive]
         )
         guard let urlMatch = urlRegex.firstMatch(in: text, range: fullRange),
@@ -175,21 +362,29 @@ public enum CloudShareUrlNormalizer {
             return strictClipboard ? raw : nil
         }
 
+        let prefixBeforeUrl = String(text[..<urlRange.lowerBound])
         let tailAfterUrl = String(text[urlRange.upperBound...])
-        let labelRegex = try NSRegularExpression(
-            pattern: #"(?:^|[\s,;|])(?:pwd|passcode|password)\s*[:：=]"#,
-            options: [.caseInsensitive]
-        )
-        let hasCodeLabel = text.contains("提取码")
-            || labelRegex.firstMatch(in: tailAfterUrl, range: NSRange(tailAfterUrl.startIndex..., in: tailAfterUrl)) != nil
+        let outsideText = [prefixBeforeUrl, tailAfterUrl].filter { !$0.isEmpty }.joined(separator: " ")
 
-        let codeRegex = try NSRegularExpression(
-            pattern: #"(?:提取码|(?:^|[\s,;|])(?:pwd|passcode|password))\s*[:：=]?\s*([A-Za-z0-9]{4})(?![A-Za-z0-9])"#,
-            options: [.caseInsensitive]
-        )
-        let codeMatches = codeRegex.matches(in: text, range: fullRange)
+        let hasChineseCodeLabel = chinesePasscodeLabelOnlyRegex.firstMatch(
+            in: outsideText,
+            range: NSRange(outsideText.startIndex..., in: outsideText)
+        ) != nil
+        let hasEnglishCodeLabel = englishPasscodeLabelOnlyRegex.firstMatch(
+            in: outsideText,
+            range: NSRange(outsideText.startIndex..., in: outsideText)
+        ) != nil
+        let hasCodeLabel = hasChineseCodeLabel || hasEnglishCodeLabel
 
-        if strictClipboard && text.contains("提取码") && codeMatches.count != 1 {
+        var outsideCodes = allCaptures(chinesePasscodeRegex, in: outsideText)
+        if outsideCodes.isEmpty {
+            outsideCodes = allCaptures(englishPasscodeRegex, in: outsideText)
+        }
+        if outsideCodes.isEmpty && provider != "tianyi" {
+            outsideCodes = allCaptures(englishCodeKeyRegex, in: outsideText)
+        }
+
+        if strictClipboard && text.contains("提取码") && outsideCodes.count != 1 {
             throw MarcoError.invalidFormat("分享地址或提取码不明确")
         }
         let pwdQueryItems = (comps.queryItems ?? []).filter { $0.name.lowercased() == "pwd" }
@@ -198,18 +393,21 @@ public enum CloudShareUrlNormalizer {
         }
 
         var extraPwd: String?
-        if codeMatches.count == 1, let r = Range(codeMatches[0].range(at: 1), in: text) {
-            extraPwd = String(text[r])
+        if outsideCodes.count == 1 {
+            extraPwd = outsideCodes[0]
+        } else if !strictClipboard, let firstOutside = outsideCodes.first {
+            extraPwd = firstOutside
+        }
+        if extraPwd == nil, let tailPipeOrDollar = firstCapture(tailOnlyDelimiterPasscodeRegex, in: tailAfterUrl) {
+            extraPwd = tailPipeOrDollar
         }
         if extraPwd == nil, let fragment = comps.fragment, !fragment.isEmpty {
-            let fragPwdRe = try NSRegularExpression(
-                pattern: #"(?:^|[?&#])(?:pwd|passcode|password)=([A-Za-z0-9]{4})(?:&|$)"#,
-                options: [.caseInsensitive]
-            )
-            if let fm = fragPwdRe.firstMatch(in: fragment, range: NSRange(fragment.startIndex..., in: fragment)),
-               let fr = Range(fm.range(at: 1), in: fragment)
+            if let fragPwd = firstCapture(fragmentKeyedPasscodeRegex, in: fragment) {
+                extraPwd = fragPwd
+            } else if provider != "yidong" && provider != "guangya" && provider != "tianyi",
+                      matchesFull(fragment, pattern: #"^[A-Za-z0-9]{4}$"#)
             {
-                extraPwd = String(fragment[fr])
+                extraPwd = fragment
             }
         }
 
@@ -262,10 +460,20 @@ public enum CloudShareUrlNormalizer {
         }
 
         let currentItems = normalized.queryItems ?? []
-        let existingPwd = currentItems.first(where: { $0.name == "pwd" })?.value
-            ?? currentItems.first(where: { $0.name == "passcode" })?.value
-            ?? currentItems.first(where: { $0.name == "password" })?.value
-            ?? currentItems.first(where: { $0.name.lowercased() == "accesscode" })?.value
+        let existingPwd: String? = {
+            for key in passcodeQueryKeys {
+                if let val = currentItems.first(where: { $0.name.lowercased() == key })?.value, !val.isEmpty {
+                    return val
+                }
+            }
+            if provider != "tianyi",
+               let val = currentItems.first(where: { $0.name.lowercased() == "code" })?.value,
+               isValidPasscodeToken(val)
+            {
+                return val
+            }
+            return nil
+        }()
 
         if let extraPwd = extraPwd, !extraPwd.isEmpty {
             if let existing = existingPwd, !existing.isEmpty, existing != extraPwd {
@@ -282,7 +490,7 @@ public enum CloudShareUrlNormalizer {
         }
 
         let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if candidateLink == trimmedRaw && extraPwd == nil && normalized.path == originalPath {
+        if depth == 0 && candidateLink == trimmedRaw && extraPwd == nil && normalized.path == originalPath {
             return candidateLink
         }
 
@@ -310,18 +518,48 @@ public enum CloudShareUrlNormalizer {
         return normalized.url?.absoluteString
     }
 
+    private static let supportedCustomShareSchemes: [String] = [
+        "mmwogg",
+        "mmcloud",
+        "mmquark",
+        "mmshare",
+        "push",
+        "mm115",
+        "mmxunlei",
+        "mmguangya",
+        "mmtianyi",
+        "mmyidong",
+        "mmpan123",
+        "mm123",
+        "mmpikpak",
+    ]
+
+    private static func hasUnencodedCustomOrHttpSchemePrefix(_ lower: String) -> Bool {
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            return true
+        }
+        return supportedCustomShareSchemes.contains { lower.hasPrefix("\($0)://") }
+    }
+
+    private static func containsUnencodedCustomOrHttpScheme(_ lower: String) -> Bool {
+        if lower.contains("http://") || lower.contains("https://") {
+            return true
+        }
+        return supportedCustomShareSchemes.contains { lower.contains("\($0)://") }
+    }
+
     private static func percentDecodeEmbeddedSchemeIfNeeded(_ raw: String) -> String {
         var current = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         for _ in 0..<2 {
             let lower = current.lowercased()
+            if containsUnencodedCustomOrHttpScheme(lower) {
+                break
+            }
             let looksEncodedScheme = lower.hasPrefix("http%3a")
                 || lower.hasPrefix("https%3a")
-                || lower.hasPrefix("mmwogg%3a")
-                || lower.hasPrefix("mmcloud%3a")
-                || lower.hasPrefix("mmquark%3a")
-                || lower.hasPrefix("mmshare%3a")
-                || lower.hasPrefix("push%3a")
+                || supportedCustomShareSchemes.contains { lower.hasPrefix("\($0)%3a") }
                 || lower.contains("%3a%2f%2f")
+                || lower.contains("%253a%252f%252f")
             guard looksEncodedScheme,
                   let decoded = current.removingPercentEncoding?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !decoded.isEmpty,
@@ -334,46 +572,182 @@ public enum CloudShareUrlNormalizer {
         return current
     }
 
+    private static func unwrapCustomSchemeShareWrapper(_ text: String) -> String? {
+        let lower = text.lowercased()
+        if !containsUnencodedCustomOrHttpScheme(lower) {
+            let decoded = percentDecodeEmbeddedSchemeIfNeeded(text)
+            if decoded != text {
+                return decoded
+            }
+            return nil
+        }
+
+        if lower.hasPrefix("mmshare://") {
+            return unwrapQueryOrDirectBody(text: text, scheme: "mmshare", allowPlainTextFallback: true)
+        }
+        if lower.hasPrefix("push://") {
+            return unwrapQueryOrDirectBody(text: text, scheme: "push", allowPlainTextFallback: true)
+        }
+        if lower.hasPrefix("mmwogg://") {
+            return unwrapQueryOrDirectBody(text: text, scheme: "mmwogg", allowPlainTextFallback: false)
+                ?? synthesizeWrappedProviderShareUrl(text)
+        }
+        if lower.hasPrefix("mmcloud://") {
+            return unwrapQueryOrDirectBody(text: text, scheme: "mmcloud", allowPlainTextFallback: false)
+                ?? synthesizeWrappedProviderShareUrl(text)
+        }
+        if lower.hasPrefix("mmquark://") {
+            return unwrapMmQuarkUrl(text)
+        }
+        if lower.hasPrefix("mm115://") {
+            return unwrapDirectDriveSchemeUrl(text, scheme: "mm115", host: "115.com", pathPrefix: "/s/")
+        }
+        if lower.hasPrefix("mmxunlei://") {
+            return unwrapDirectDriveSchemeUrl(text, scheme: "mmxunlei", host: "pan.xunlei.com", pathPrefix: "/s/")
+        }
+        if lower.hasPrefix("mmguangya://") {
+            return unwrapDirectDriveSchemeUrl(text, scheme: "mmguangya", host: "pan.guangyapan.com", pathPrefix: "/s/")
+        }
+        if lower.hasPrefix("mmtianyi://") {
+            return unwrapDirectDriveSchemeUrl(text, scheme: "mmtianyi", host: "cloud.189.cn", pathPrefix: "/t/")
+        }
+        if lower.hasPrefix("mmyidong://") {
+            return unwrapDirectDriveSchemeUrl(text, scheme: "mmyidong", host: "caiyun.139.com", pathPrefix: "/w/i/")
+        }
+        if lower.hasPrefix("mmpan123://") {
+            return unwrapDirectDriveSchemeUrl(text, scheme: "mmpan123", host: "www.123pan.com", pathPrefix: "/s/")
+        }
+        if lower.hasPrefix("mm123://") {
+            return unwrapDirectDriveSchemeUrl(text, scheme: "mm123", host: "www.123pan.com", pathPrefix: "/s/")
+        }
+        if lower.hasPrefix("mmpikpak://") {
+            return unwrapDirectDriveSchemeUrl(text, scheme: "mmpikpak", host: "mypikpak.com", pathPrefix: "/s/")
+        }
+        return nil
+    }
+
+    private static func unwrapQueryOrDirectBody(
+        text: String,
+        scheme: String,
+        allowPlainTextFallback: Bool
+    ) -> String? {
+        let prefix = "\(scheme)://"
+        let body = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return nil }
+
+        let lowerBody = body.lowercased()
+        if hasUnencodedCustomOrHttpSchemePrefix(lowerBody) {
+            return body
+        }
+
+        if let fromQuery = unwrapWrappedShareQueryUrl(scheme: scheme, body: body) {
+            return fromQuery
+        }
+
+        let decodedBody = percentDecodeEmbeddedSchemeIfNeeded(body)
+        if decodedBody != body {
+            if hasUnencodedCustomOrHttpSchemePrefix(decodedBody.lowercased()) {
+                return decodedBody
+            }
+            if let fromDecodedQuery = unwrapWrappedShareQueryUrl(scheme: scheme, body: decodedBody) {
+                return fromDecodedQuery
+            }
+            if allowPlainTextFallback {
+                return decodedBody
+            }
+        }
+
+        return allowPlainTextFallback ? body : nil
+    }
+
+    private static func extractOuterPasscode(from items: [URLQueryItem], allowCodeKey: Bool) -> String {
+        for key in passcodeQueryKeys {
+            if let val = items.first(where: { $0.name.lowercased() == key })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !val.isEmpty
+            {
+                return val
+            }
+        }
+        if allowCodeKey,
+           let val = items.first(where: { $0.name.lowercased() == "code" })?.value?
+               .trimmingCharacters(in: .whitespacesAndNewlines),
+           isValidPasscodeToken(val)
+        {
+            return val
+        }
+        return ""
+    }
+
     private static func unwrapWrappedShareQueryUrl(scheme: String, body: String) -> String? {
         let lowerBody = body.lowercased()
-        if lowerBody.hasPrefix("http://") || lowerBody.hasPrefix("https://") {
+        if hasUnencodedCustomOrHttpSchemePrefix(lowerBody) {
             return nil
         }
-        guard let comps = URLComponents(string: "\(scheme)://\(body)"),
-              let items = comps.queryItems
-        else {
-            return nil
+        if let comps = URLComponents(string: "\(scheme)://\(body)"),
+           let items = comps.queryItems
+        {
+            let allowCode = comps.host?.lowercased() != "tianyi"
+            let outerPass = extractOuterPasscode(from: items, allowCodeKey: allowCode)
+            for key in ["share", "url", "link"] {
+                if let rawVal = items.first(where: { $0.name.lowercased() == key })?.value?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   !rawVal.isEmpty
+                {
+                    let decoded = percentDecodeEmbeddedSchemeIfNeeded(rawVal)
+                    if decoded.contains("://") {
+                        return outerPass.isEmpty
+                            ? decoded
+                            : attachPasscodeIfMissing(decoded, context: "pwd=\(outerPass)")
+                    }
+                }
+            }
         }
-        for key in ["share", "url"] {
-            if let rawVal = items.first(where: { $0.name.lowercased() == key })?.value?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-               !rawVal.isEmpty
-            {
-                let decoded = percentDecodeEmbeddedSchemeIfNeeded(rawVal)
-                if decoded.contains("://") {
-                    return decoded
+        if let qIdx = body.firstIndex(of: "?") {
+            let queryStr = String(body[body.index(after: qIdx)...])
+            let pairs = queryStr.split(separator: "&", omittingEmptySubsequences: true)
+            for key in ["share", "url", "link"] {
+                for pair in pairs {
+                    guard let eqIdx = pair.firstIndex(of: "=") else { continue }
+                    let name = String(pair[..<eqIdx]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    guard name == key else { continue }
+                    let rawVal = String(pair[pair.index(after: eqIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !rawVal.isEmpty else { continue }
+                    let decoded = percentDecodeEmbeddedSchemeIfNeeded(rawVal)
+                    if decoded.contains("://") {
+                        return decoded
+                    }
                 }
             }
         }
         return nil
     }
 
-    private static func unwrapMmQuarkUrl(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.lowercased().hasPrefix("mmquark://") else { return nil }
-        let body = String(trimmed.dropFirst("mmquark://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-        let decodedBody = percentDecodeEmbeddedSchemeIfNeeded(body)
-        let lowerDecoded = decodedBody.lowercased()
-        if lowerDecoded.hasPrefix("http://")
-            || lowerDecoded.hasPrefix("https://")
-            || lowerDecoded.hasPrefix("mmshare://")
-            || lowerDecoded.hasPrefix("push://")
-            || lowerDecoded.hasPrefix("mmwogg://")
-            || lowerDecoded.hasPrefix("mmcloud://")
-        {
-            return decodedBody
+    private static func buildCanonicalHttpsShareUrl(
+        host: String,
+        pathPrefix: String,
+        shareCode: String,
+        passcode: String
+    ) -> String? {
+        guard matchesFull(shareCode, pattern: #"^[A-Za-z0-9_-]{1,160}$"#) else { return nil }
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = host
+        comps.path = "\(pathPrefix)\(shareCode)"
+        if !passcode.isEmpty {
+            comps.queryItems = [URLQueryItem(name: "pwd", value: passcode)]
         }
-        guard let comps = URLComponents(string: trimmed) else { return nil }
+        return comps.url?.absoluteString
+    }
+
+    /// Synthesizes canonical share URLs for parameter-form custom wrappers such as
+    /// `mmwogg://quark?pwd_id=xxx&passcode=8888`, `mmcloud://uc?pwd_id=xxx`, or `mmwogg://ali?share_id=xxx`.
+    private static func synthesizeWrappedProviderShareUrl(_ raw: String) -> String? {
+        guard let comps = URLComponents(string: raw),
+              let host = comps.host?.lowercased()
+        else {
+            return nil
+        }
         let items = comps.queryItems ?? []
         func qVal(_ names: [String]) -> String {
             for name in names {
@@ -386,40 +760,291 @@ public enum CloudShareUrlNormalizer {
             }
             return ""
         }
-        let inner = qVal(["share", "url"])
-        if !inner.isEmpty {
-            let decodedInner = percentDecodeEmbeddedSchemeIfNeeded(inner)
-            if decodedInner.contains("://") {
-                return decodedInner
+        let pathParts = comps.path.split(separator: "/").map(String.init)
+        let pathTail: String = {
+            if let idx = pathParts.firstIndex(where: { ["s", "share", "t"].contains($0.lowercased()) }),
+               idx + 1 < pathParts.count
+            {
+                return pathParts[idx + 1]
             }
+            return pathParts.last ?? ""
+        }()
+
+        let allowCodeAsPass = host != "tianyi"
+        let passcode = extractOuterPasscode(from: items, allowCodeKey: allowCodeAsPass)
+
+        switch host {
+        case "quark":
+            let pwdId = qVal(["pwd_id", "share_id", "id"])
+            let code = pwdId.isEmpty ? pathTail : pwdId
+            return buildCanonicalHttpsShareUrl(host: "pan.quark.cn", pathPrefix: "/s/", shareCode: code, passcode: passcode)
+        case "uc":
+            let pwdId = qVal(["pwd_id", "share_id", "id"])
+            let code = pwdId.isEmpty ? pathTail : pwdId
+            return buildCanonicalHttpsShareUrl(host: "drive.uc.cn", pathPrefix: "/s/", shareCode: code, passcode: passcode)
+        case "ali":
+            let shareId = qVal(["share_id", "pwd_id", "id"])
+            let code = shareId.isEmpty ? pathTail : shareId
+            return buildCanonicalHttpsShareUrl(host: "www.alipan.com", pathPrefix: "/s/", shareCode: code, passcode: passcode)
+        case "baidu":
+            let rawCode = qVal(["share_code", "share_id", "surl", "id"])
+            let code = rawCode.isEmpty ? pathTail : rawCode
+            guard !code.isEmpty else { return nil }
+            let fullCode = code.hasPrefix("1") ? code : "1\(code)"
+            return buildCanonicalHttpsShareUrl(host: "pan.baidu.com", pathPrefix: "/s/", shareCode: fullCode, passcode: passcode)
+        case "115":
+            let code = qVal(["share_code", "share_id", "id"]).isEmpty ? pathTail : qVal(["share_code", "share_id", "id"])
+            return buildCanonicalHttpsShareUrl(host: "115.com", pathPrefix: "/s/", shareCode: code, passcode: passcode)
+        case "xunlei":
+            let code = qVal(["share_code", "share_id", "id"]).isEmpty ? pathTail : qVal(["share_code", "share_id", "id"])
+            return buildCanonicalHttpsShareUrl(host: "pan.xunlei.com", pathPrefix: "/s/", shareCode: code, passcode: passcode)
+        case "guangya":
+            let code = qVal(["share_code", "share_id", "id"]).isEmpty ? pathTail : qVal(["share_code", "share_id", "id"])
+            return buildCanonicalHttpsShareUrl(host: "pan.guangyapan.com", pathPrefix: "/s/", shareCode: code, passcode: passcode)
+        case "tianyi":
+            let code = qVal(["share_code", "share_id", "code", "id"]).isEmpty ? pathTail : qVal(["share_code", "share_id", "code", "id"])
+            return buildCanonicalHttpsShareUrl(host: "cloud.189.cn", pathPrefix: "/t/", shareCode: code, passcode: passcode)
+        case "yidong":
+            let code = qVal(["share_code", "share_id", "link_id", "id"]).isEmpty ? pathTail : qVal(["share_code", "share_id", "link_id", "id"])
+            return buildCanonicalHttpsShareUrl(host: "caiyun.139.com", pathPrefix: "/w/i/", shareCode: code, passcode: passcode)
+        case "pan123", "123":
+            let code = qVal(["share_code", "share_key", "share_id", "id"]).isEmpty ? pathTail : qVal(["share_code", "share_key", "share_id", "id"])
+            return buildCanonicalHttpsShareUrl(host: "www.123pan.com", pathPrefix: "/s/", shareCode: code, passcode: passcode)
+        case "pikpak":
+            let code = qVal(["share_code", "share_id", "id"]).isEmpty ? pathTail : qVal(["share_code", "share_id", "id"])
+            return buildCanonicalHttpsShareUrl(host: "mypikpak.com", pathPrefix: "/s/", shareCode: code, passcode: passcode)
+        default:
+            return nil
         }
-        var pwdId = qVal(["pwd_id", "share_id", "id"])
-        if pwdId.isEmpty {
-            let parts = comps.path.split(separator: "/").map(String.init)
-            if let idx = parts.firstIndex(where: { ["s", "share"].contains($0.lowercased()) }), idx + 1 < parts.count {
-                pwdId = parts[idx + 1]
-            } else if let last = parts.last, !last.isEmpty {
-                pwdId = last
+    }
+
+    private static func unwrapDirectDriveSchemeUrl(
+        _ raw: String,
+        scheme: String,
+        host: String,
+        pathPrefix: String
+    ) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = "\(scheme)://"
+        guard trimmed.lowercased().hasPrefix(prefix) else { return nil }
+        let body = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        if hasUnencodedCustomOrHttpSchemePrefix(body.lowercased()) {
+            return body
+        }
+        if let comps = URLComponents(string: trimmed) {
+            let items = comps.queryItems ?? []
+            let allowCodeAsPass = scheme != "mmtianyi"
+            let passcode = extractOuterPasscode(from: items, allowCodeKey: allowCodeAsPass)
+            func qVal(_ names: [String]) -> String {
+                for name in names {
+                    if let val = items.first(where: { $0.name.lowercased() == name })?.value?
+                        .trimmingCharacters(in: .whitespacesAndNewlines),
+                       !val.isEmpty
+                    {
+                        return val
+                    }
+                }
+                return ""
             }
-        }
-        if pwdId.isEmpty, let host = comps.host, !host.isEmpty {
-            let lowerHost = host.lowercased()
-            if !["quark", "share", "play", "file"].contains(lowerHost) {
-                pwdId = host
+            let inner = qVal(["share", "url", "link"])
+            if !inner.isEmpty {
+                let decodedInner = percentDecodeEmbeddedSchemeIfNeeded(inner)
+                if decodedInner.contains("://") {
+                    return passcode.isEmpty
+                        ? decodedInner
+                        : attachPasscodeIfMissing(decodedInner, context: "pwd=\(passcode)")
+                }
             }
+            let decodedBody = percentDecodeEmbeddedSchemeIfNeeded(body)
+            if hasUnencodedCustomOrHttpSchemePrefix(decodedBody.lowercased()) {
+                return decodedBody
+            }
+
+            let codeKeys = scheme == "mmtianyi"
+                ? ["share_code", "share_id", "pwd_id", "code", "id"]
+                : ["share_code", "share_id", "share_key", "pwd_id", "id"]
+            var shareCode = qVal(codeKeys)
+            if shareCode.isEmpty {
+                let parts = comps.path.split(separator: "/").map(String.init)
+                if let idx = parts.firstIndex(where: { ["s", "share", "t"].contains($0.lowercased()) }),
+                   idx + 1 < parts.count
+                {
+                    shareCode = parts[idx + 1]
+                } else if let last = parts.last, !last.isEmpty {
+                    shareCode = last
+                }
+            }
+            if shareCode.isEmpty, let h = comps.host, !h.isEmpty {
+                let lh = h.lowercased()
+                let reserved: Set<String> = [
+                    "share", "play", "file", "open",
+                    "115", "xunlei", "guangya", "tianyi", "yidong", "pan123", "123", "pikpak",
+                ]
+                if !reserved.contains(lh) {
+                    shareCode = h
+                }
+            }
+            return buildCanonicalHttpsShareUrl(
+                host: host,
+                pathPrefix: pathPrefix,
+                shareCode: shareCode,
+                passcode: passcode
+            )
         }
-        guard matchesFull(pwdId, pattern: #"^[A-Za-z0-9_-]{1,128}$"#) else { return nil }
-        let passcode = qVal(["passcode", "pwd", "password", "code"])
-        var canonical = "https://pan.quark.cn/s/\(pwdId)"
-        if !passcode.isEmpty {
-            canonical += "?pwd=\(passcode)"
+        let decodedBody = percentDecodeEmbeddedSchemeIfNeeded(body)
+        if hasUnencodedCustomOrHttpSchemePrefix(decodedBody.lowercased()) {
+            return decodedBody
         }
-        return canonical
+        return nil
+    }
+
+    private static func unwrapMmQuarkUrl(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix("mmquark://") else { return nil }
+        let body = String(trimmed.dropFirst("mmquark://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        if hasUnencodedCustomOrHttpSchemePrefix(body.lowercased()) {
+            return body
+        }
+        if let comps = URLComponents(string: trimmed) {
+            let items = comps.queryItems ?? []
+            func qVal(_ names: [String]) -> String {
+                for name in names {
+                    if let val = items.first(where: { $0.name.lowercased() == name })?.value?
+                        .trimmingCharacters(in: .whitespacesAndNewlines),
+                       !val.isEmpty
+                    {
+                        return val
+                    }
+                }
+                return ""
+            }
+            let passcode = extractOuterPasscode(from: items, allowCodeKey: true)
+            let inner = qVal(["share", "url", "link"])
+            if !inner.isEmpty {
+                let decodedInner = percentDecodeEmbeddedSchemeIfNeeded(inner)
+                if decodedInner.contains("://") {
+                    return passcode.isEmpty
+                        ? decodedInner
+                        : attachPasscodeIfMissing(decodedInner, context: "pwd=\(passcode)")
+                }
+            }
+            let decodedBody = percentDecodeEmbeddedSchemeIfNeeded(body)
+            if hasUnencodedCustomOrHttpSchemePrefix(decodedBody.lowercased()) {
+                return decodedBody
+            }
+            var pwdId = qVal(["pwd_id", "share_id", "id"])
+            if pwdId.isEmpty {
+                let parts = comps.path.split(separator: "/").map(String.init)
+                if let idx = parts.firstIndex(where: { ["s", "share"].contains($0.lowercased()) }), idx + 1 < parts.count {
+                    pwdId = parts[idx + 1]
+                } else if let last = parts.last, !last.isEmpty {
+                    pwdId = last
+                }
+            }
+            if pwdId.isEmpty, let host = comps.host, !host.isEmpty {
+                let lowerHost = host.lowercased()
+                if !["quark", "share", "play", "file"].contains(lowerHost) {
+                    pwdId = host
+                }
+            }
+            guard matchesFull(pwdId, pattern: #"^[A-Za-z0-9_-]{1,128}$"#) else { return nil }
+            var canonical = "https://pan.quark.cn/s/\(pwdId)"
+            if !passcode.isEmpty {
+                canonical += "?pwd=\(passcode)"
+            }
+            return canonical
+        }
+        let decodedBody = percentDecodeEmbeddedSchemeIfNeeded(body)
+        if hasUnencodedCustomOrHttpSchemePrefix(decodedBody.lowercased()) {
+            return decodedBody
+        }
+        return nil
     }
 
     private static func matchesFull(_ value: String, pattern: String) -> Bool {
         guard let re = try? NSRegularExpression(pattern: pattern, options: []) else { return false }
         return re.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
+    }
+}
+
+/// Thread-safe persisted Bilibili visitor fingerprint store (`buvid3` + `b_nut`)
+/// preventing HTTP 412 anti-bot rejections while strictly preserving logged-in user cookies.
+public final class BilibiliFingerprintStore: @unchecked Sendable {
+    public static let shared = BilibiliFingerprintStore()
+
+    public static let buvid3DefaultsKey = "marco.bili.buvid3"
+    public static let bNutDefaultsKey = "marco.bili.b_nut"
+
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+    private var cachedBuvid3: String?
+    private var cachedBNut: String?
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    public func currentFingerprint() -> (buvid3: String, bNut: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let b3 = cachedBuvid3, let bn = cachedBNut, Self.isValidBuvid3(b3), Self.isValidBNut(bn) {
+            return (b3, bn)
+        }
+        let storedB3 = defaults.string(forKey: Self.buvid3DefaultsKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let storedBN = defaults.string(forKey: Self.bNutDefaultsKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let b3 = storedB3, let bn = storedBN, Self.isValidBuvid3(b3), Self.isValidBNut(bn) {
+            cachedBuvid3 = b3
+            cachedBNut = bn
+            return (b3, bn)
+        }
+        return generateAndPersistLocked()
+    }
+
+    @discardableResult
+    public func regenerateFingerprint() -> (buvid3: String, bNut: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        return generateAndPersistLocked()
+    }
+
+    public func cookieHeaderValue() -> String {
+        let fp = currentFingerprint()
+        return "buvid3=\(fp.buvid3); b_nut=\(fp.bNut)"
+    }
+
+    public func resetCacheForTesting() {
+        lock.lock()
+        cachedBuvid3 = nil
+        cachedBNut = nil
+        lock.unlock()
+    }
+
+    private func generateAndPersistLocked() -> (buvid3: String, bNut: String) {
+        let buvid3 = "\(UUID().uuidString.uppercased())infoc"
+        let bNut = "\(Int64(Date().timeIntervalSince1970))"
+        cachedBuvid3 = buvid3
+        cachedBNut = bNut
+        defaults.set(buvid3, forKey: Self.buvid3DefaultsKey)
+        defaults.set(bNut, forKey: Self.bNutDefaultsKey)
+        return (buvid3, bNut)
+    }
+
+    private static func isValidBuvid3(_ value: String) -> Bool {
+        guard !value.isEmpty,
+              value.hasSuffix("infoc"),
+              value != "MARCOMOVIE-APPLE-CLIENT-BUVID3-INFOC",
+              !value.contains(";"),
+              !value.contains("\r"),
+              !value.contains("\n")
+        else {
+            return false
+        }
+        let prefix = String(value.dropLast("infoc".count))
+        return UUID(uuidString: prefix) != nil
+    }
+
+    private static func isValidBNut(_ value: String) -> Bool {
+        !value.isEmpty && value.allSatisfy { $0.isASCII && $0.isNumber }
     }
 }
 
@@ -966,6 +1591,103 @@ public final class ResilientHttpClient: @unchecked Sendable {
             || desc.contains("nodename nor servname")
     }
 
+    // MARK: - Bilibili Anti-412 Visitor Fingerprint & Header Healing
+
+    public static let bilibiliDesktopUserAgent =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+    public static let bilibiliReferer = "https://www.bilibili.com/"
+
+    public static func isBilibiliHost(_ host: String) -> Bool {
+        let clean = DohResolver.stripHostBrackets(host)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return clean == "bilibili.com" || clean.hasSuffix(".bilibili.com")
+    }
+
+    public static func bilibiliVisitorCookieHeader() -> String {
+        BilibiliFingerprintStore.shared.cookieHeaderValue()
+    }
+
+    private static func isDesktopBrowserUserAgent(_ raw: String?) -> Bool {
+        guard let ua = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !ua.isEmpty else {
+            return false
+        }
+        let lower = ua.lowercased()
+        guard lower.contains("mozilla/5.0"),
+              (lower.contains("applewebkit") || lower.contains("gecko/")),
+              (lower.contains("chrome/") || lower.contains("safari/") || lower.contains("firefox/"))
+        else {
+            return false
+        }
+        if lower.contains("mobile") || lower.contains("iphone") || lower.contains("android") {
+            return false
+        }
+        return true
+    }
+
+    /// Ensures any request targeting `bilibili.com` or `*.bilibili.com` carries persisted
+    /// legal `buvid3=<UUID>infoc` + `b_nut=<epoch>` visitor cookies (only when `buvid3=` is missing,
+    /// strictly preserving any existing `SESSDATA` / `bili_jct` / `DedeUserID` cookies),
+    /// `Referer: https://www.bilibili.com/` if missing, and a desktop browser `User-Agent`.
+    public static func applyBilibiliHeadersIfNeeded(to request: inout URLRequest) {
+        applyBilibiliHeadersIfNeeded(to: &request, forceRefreshFingerprint: false, store: .shared)
+    }
+
+    internal static func applyBilibiliHeadersIfNeeded(
+        to request: inout URLRequest,
+        forceRefreshFingerprint: Bool,
+        store: BilibiliFingerprintStore = .shared
+    ) {
+        guard let host = request.url?.host, isBilibiliHost(host) else { return }
+
+        let existingCookieHeader = request.value(forHTTPHeaderField: "Cookie") ?? ""
+        let rawSegments = existingCookieHeader
+            .split(separator: ";")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        var hasBuvid3 = false
+        var hasBNut = false
+        for seg in rawSegments {
+            guard let eq = seg.firstIndex(of: "=") else { continue }
+            let key = String(seg[..<eq]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let val = String(seg[seg.index(after: eq)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if key == "buvid3" && !val.isEmpty { hasBuvid3 = true }
+            if key == "b_nut" && !val.isEmpty { hasBNut = true }
+        }
+
+        if forceRefreshFingerprint {
+            let fp = store.regenerateFingerprint()
+            var preserved = rawSegments.filter { seg in
+                guard let eq = seg.firstIndex(of: "=") else { return true }
+                let key = String(seg[..<eq]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return key != "buvid3" && key != "b_nut"
+            }
+            preserved.append("buvid3=\(fp.buvid3)")
+            preserved.append("b_nut=\(fp.bNut)")
+            request.setValue(preserved.joined(separator: "; "), forHTTPHeaderField: "Cookie")
+        } else if !hasBuvid3 {
+            let fp = store.currentFingerprint()
+            var merged = rawSegments
+            merged.append("buvid3=\(fp.buvid3)")
+            if !hasBNut {
+                merged.append("b_nut=\(fp.bNut)")
+            }
+            request.setValue(merged.joined(separator: "; "), forHTTPHeaderField: "Cookie")
+        }
+
+        let existingReferer = (request.value(forHTTPHeaderField: "Referer") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if existingReferer.isEmpty {
+            request.setValue(Self.bilibiliReferer, forHTTPHeaderField: "Referer")
+        }
+
+        if !isDesktopBrowserUserAgent(request.value(forHTTPHeaderField: "User-Agent")) {
+            request.setValue(Self.bilibiliDesktopUserAgent, forHTTPHeaderField: "User-Agent")
+        }
+    }
+
     // MARK: - Main Send Loop
 
     public func send(
@@ -1006,12 +1728,45 @@ public final class ResilientHttpClient: @unchecked Sendable {
                 storage: storage
             )
 
+            let isBiliTarget = Self.isBilibiliHost(currentUrl.host ?? "")
+            if http.statusCode == 412 && isBiliTarget {
+                try Task.checkCancellation()
+                var healedReq = currentRequest
+                Self.applyBilibiliHeadersIfNeeded(to: &healedReq, forceRefreshFingerprint: true)
+                let currentUa = healedReq.value(forHTTPHeaderField: "User-Agent") ?? ""
+                if currentUa == Self.bilibiliDesktopUserAgent,
+                   let altDesktopUa = Self.fallbackUserAgents.first(where: { Self.isDesktopBrowserUserAgent($0) && $0 != currentUa })
+                {
+                    healedReq.setValue(altDesktopUa, forHTTPHeaderField: "User-Agent")
+                } else {
+                    healedReq.setValue(Self.bilibiliDesktopUserAgent, forHTTPHeaderField: "User-Agent")
+                }
+                if let (retryData, retryHttp) = try? await performSingleAttempt(
+                    healedReq,
+                    retryWithDoh: retryWithDoh,
+                    isPrivate: isPrivate,
+                    storage: storage
+                ) {
+                    data = retryData
+                    http = retryHttp
+                    if (200...399).contains(retryHttp.statusCode) {
+                        currentRequest = healedReq
+                    }
+                }
+            }
+
             if retryUaFallback && Self.shouldRetryWithFallbackUa(statusCode: http.statusCode, data: data) {
                 let existingUa = currentRequest.value(forHTTPHeaderField: "User-Agent") ?? ""
-                for candidateUa in Self.fallbackUserAgents where candidateUa != existingUa {
+                let candidates = isBiliTarget
+                    ? Self.fallbackUserAgents.filter { Self.isDesktopBrowserUserAgent($0) && $0 != existingUa }
+                    : Self.fallbackUserAgents.filter { $0 != existingUa }
+                for candidateUa in candidates {
                     try Task.checkCancellation()
                     var retryReq = currentRequest
                     retryReq.setValue(candidateUa, forHTTPHeaderField: "User-Agent")
+                    if isBiliTarget && http.statusCode == 412 {
+                        Self.applyBilibiliHeadersIfNeeded(to: &retryReq, forceRefreshFingerprint: true)
+                    }
                     if let (retryData, retryHttp) = try? await performSingleAttempt(
                         retryReq,
                         retryWithDoh: retryWithDoh,
@@ -1021,7 +1776,7 @@ public final class ResilientHttpClient: @unchecked Sendable {
                         data = retryData
                         http = retryHttp
                         if (200...399).contains(retryHttp.statusCode) {
-                            currentRequest.setValue(candidateUa, forHTTPHeaderField: "User-Agent")
+                            currentRequest = retryReq
                             break
                         }
                     }
@@ -1195,8 +1950,11 @@ public final class ResilientHttpClient: @unchecked Sendable {
             && isPublicHostname
             && !DohResolver.isPrivateOrLocalHost(host)
 
-        var initialRequest = request
-        let baseTimeout = request.timeoutInterval > 0 ? request.timeoutInterval : requestTimeout
+        var preparedRequest = request
+        Self.applyBilibiliHeadersIfNeeded(to: &preparedRequest)
+
+        var initialRequest = preparedRequest
+        let baseTimeout = preparedRequest.timeoutInterval > 0 ? preparedRequest.timeoutInterval : requestTimeout
         let initialProbeTimeout = shouldCapFastProbe
             ? min(baseTimeout, Self.fastDirectProbeTimeoutSeconds)
             : baseTimeout
@@ -1243,7 +2001,7 @@ public final class ResilientHttpClient: @unchecked Sendable {
                 markPreferDirect()
                 usedDirect = true
                 let direct = getOrCreateDirectSession()
-                var directReq = request
+                var directReq = preparedRequest
                 let directTimeout = shouldCapFastProbe
                     ? min(baseTimeout, Self.fastDirectProbeTimeoutSeconds)
                     : baseTimeout
@@ -1292,7 +2050,7 @@ public final class ResilientHttpClient: @unchecked Sendable {
                     ? getOrCreateRelaxedTlsDirectSession()
                     : getOrCreateRelaxedTlsSession()
                 do {
-                    let (data, resp) = try await relaxedSession.marcoData(for: request)
+                    let (data, resp) = try await relaxedSession.marcoData(for: preparedRequest)
                     guard let http = resp as? HTTPURLResponse else {
                         throw MarcoError.networkFailure("服务器未返回有效的 HTTP 响应")
                     }
@@ -1323,9 +2081,9 @@ public final class ResilientHttpClient: @unchecked Sendable {
             if shouldEscapeViaDoh {
                 let dohIps = await dohResolver.resolveViaDohOnly(host: host)
                 if !dohIps.isEmpty {
-                    let timeout = request.timeoutInterval > 0 ? request.timeoutInterval : 12
+                    let timeout = preparedRequest.timeoutInterval > 0 ? preparedRequest.timeoutInterval : 12
                     let (data, http) = try await dohResolver.fetchOverResolvedIp(
-                        request: request,
+                        request: preparedRequest,
                         ips: dohIps,
                         timeoutSeconds: timeout
                     )
@@ -1402,7 +2160,7 @@ public final class ResilientHttpClient: @unchecked Sendable {
 
     public static func shouldRetryWithFallbackUa(statusCode: Int, data: Data) -> Bool {
         _ = data
-        return statusCode == 403 || statusCode == 406 || statusCode == 418 || statusCode == 503
+        return statusCode == 403 || statusCode == 406 || statusCode == 412 || statusCode == 418 || statusCode == 503
     }
 
     private static func headerValue(in response: HTTPURLResponse, named target: String) -> String? {

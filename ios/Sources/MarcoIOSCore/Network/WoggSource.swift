@@ -920,12 +920,17 @@ public final class WoggSource: @unchecked Sendable {
                 }
             }
             try Task.checkCancellation()
+            var successWarnings: [String] = []
+            var failureWarnings: [String] = []
             for idx in 0..<jobs.count {
                 if let line = orderedLines[idx] {
                     lines.append(line)
+                    successWarnings.append(contentsOf: orderedWarnings[idx])
+                } else {
+                    failureWarnings.append(contentsOf: orderedWarnings[idx])
                 }
-                warnings.append(contentsOf: orderedWarnings[idx])
             }
+            warnings = lines.isEmpty ? failureWarnings : successWarnings
         } else {
             for job in parsed.shareJobs {
                 guard let share = job.shareUrl else {
@@ -1330,28 +1335,99 @@ public final class WoggSource: @unchecked Sendable {
             }
         }
 
-        // Extract data-clipboard-text links
-        var rawClipboards: [String] = []
+        // Extract data-clipboard-text links with surrounding HTML ranges for adjacent passcode lookup
+        var rawClipboards: [(text: String, range: Range<String.Index>)] = []
         if let clipRe = try? NSRegularExpression(
             pattern: #"data-clipboard-text=["']([^"']+)["']"#,
             options: [.caseInsensitive]
         ) {
             for m in clipRe.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
-                if let r = Range(m.range(at: 1), in: html) {
+                if let r = Range(m.range(at: 1), in: html),
+                   let fullR = Range(m.range, in: html)
+                {
                     let text = cleanHtmlText(String(html[r]))
-                    if !text.isEmpty { rawClipboards.append(text) }
+                    if !text.isEmpty { rawClipboards.append((text, fullR)) }
                 }
             }
         }
 
+        func baseShareDedupKey(_ urlStr: String) -> String {
+            guard var comps = URLComponents(string: urlStr) else {
+                return urlStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            }
+            comps.query = nil
+            comps.fragment = nil
+            return (comps.string ?? urlStr).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+
+        func adjacentPasscodeContext(around matchRange: Range<String.Index>) -> String {
+            let beforeStart = html.index(matchRange.lowerBound, offsetBy: -180, limitedBy: html.startIndex) ?? html.startIndex
+            var beforeSlice = String(html[beforeStart..<matchRange.lowerBound])
+            let beforeBoundaries = ["</div>", "</li>", "</tr>", "</p>", "</a>", "http://", "https://"]
+            var bestBeforeCut: String.Index?
+            for token in beforeBoundaries {
+                if let r = beforeSlice.range(of: token, options: [.backwards, .caseInsensitive]) {
+                    if bestBeforeCut == nil || r.upperBound > bestBeforeCut! {
+                        bestBeforeCut = r.upperBound
+                    }
+                }
+            }
+            if let cut = bestBeforeCut {
+                beforeSlice = String(beforeSlice[cut...])
+            }
+
+            let afterEnd = html.index(matchRange.upperBound, offsetBy: 180, limitedBy: html.endIndex) ?? html.endIndex
+            var afterSlice = String(html[matchRange.upperBound..<afterEnd])
+            let afterBoundaries = ["</div>", "</li>", "</tr>", "</p>", "data-clipboard-text", "http://", "https://"]
+            var bestAfterCut: String.Index?
+            for token in afterBoundaries {
+                if let r = afterSlice.range(of: token, options: [.caseInsensitive]) {
+                    if bestAfterCut == nil || r.lowerBound < bestAfterCut! {
+                        bestAfterCut = r.lowerBound
+                    }
+                }
+            }
+            if let cut = bestAfterCut {
+                afterSlice = String(afterSlice[..<cut])
+            }
+
+            let cleanAfter = cleanHtmlText(afterSlice)
+            let cleanBefore = cleanHtmlText(beforeSlice)
+            return [cleanAfter, cleanBefore].filter { !$0.isEmpty }.joined(separator: " ")
+        }
+
         var jobs: [(shareUrl: String?, label: String)] = []
-        var seen = Set<String>()
+        var seenExact = Set<String>()
+        var baseKeyToJobIndex: [String: Int] = [:]
         var ordinal = 0
 
-        for (rowIdx, raw) in rawClipboards.enumerated() {
-            let normalized: String? = (try? CloudShareUrlNormalizer.normalizeExtendedCloudShareUrl(raw, strictClipboard: true))
+        for (rowIdx, entry) in rawClipboards.enumerated() {
+            let raw = entry.text
+            var normalized: String? = (try? CloudShareUrlNormalizer.normalizeExtendedCloudShareUrl(raw, strictClipboard: true))
+            if let norm = normalized, CloudShareUrlNormalizer.extractPasscode(from: norm) == nil {
+                let adj = adjacentPasscodeContext(around: entry.range)
+                if !adj.isEmpty {
+                    let enriched = CloudShareUrlNormalizer.attachPasscodeIfMissing(norm, context: adj)
+                    if enriched != norm {
+                        normalized = (try? CloudShareUrlNormalizer.normalizeExtendedCloudShareUrl(enriched, strictClipboard: false)) ?? enriched
+                    }
+                }
+            }
             let dedupKey = normalized ?? raw
-            guard seen.insert(dedupKey).inserted else { continue }
+            guard seenExact.insert(dedupKey).inserted else { continue }
+            if let norm = normalized {
+                let baseKey = baseShareDedupKey(norm)
+                if let existingIdx = baseKeyToJobIndex[baseKey] {
+                    if let existingUrl = jobs[existingIdx].shareUrl,
+                       CloudShareUrlNormalizer.extractPasscode(from: existingUrl) == nil,
+                       CloudShareUrlNormalizer.extractPasscode(from: norm) != nil
+                    {
+                        jobs[existingIdx].shareUrl = norm
+                    }
+                    continue
+                }
+                baseKeyToJobIndex[baseKey] = jobs.count
+            }
             ordinal += 1
 
             var label = (tabLabels.count == rawClipboards.count) ? tabLabels[rowIdx] : ""
@@ -1361,6 +1437,54 @@ public final class WoggSource: @unchecked Sendable {
                 label = providerDisplayLabel(provider)
             }
             jobs.append((normalized, "\(label) \(ordinal)"))
+        }
+
+        // Also scan `<a href="...">` cloud share links and extract passcodes from anchor text / adjacent siblings
+        if let anchorRe = try? NSRegularExpression(
+            pattern: #"<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)</a>"#,
+            options: [.caseInsensitive]
+        ) {
+            for m in anchorRe.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+                guard let hrefRange = Range(m.range(at: 1), in: html),
+                      let textRange = Range(m.range(at: 2), in: html),
+                      let fullRange = Range(m.range, in: html)
+                else { continue }
+                let cleanHref = String(html[hrefRange])
+                    .replacingOccurrences(of: "&amp;", with: "&")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleanHref.isEmpty,
+                      var normalized = (try? CloudShareUrlNormalizer.normalizeExtendedCloudShareUrl(cleanHref, strictClipboard: false)) ?? nil,
+                      let provider = CloudShareUrlNormalizer.extendedCloudProviderForShare(normalized)
+                else { continue }
+
+                let anchorText = cleanHtmlText(String(html[textRange]))
+                if CloudShareUrlNormalizer.extractPasscode(from: normalized) == nil {
+                    let contextCandidates = [anchorText, adjacentPasscodeContext(around: fullRange)]
+                    for ctx in contextCandidates where !ctx.isEmpty {
+                        let enriched = CloudShareUrlNormalizer.attachPasscodeIfMissing(normalized, context: ctx)
+                        if enriched != normalized {
+                            normalized = (try? CloudShareUrlNormalizer.normalizeExtendedCloudShareUrl(enriched, strictClipboard: false)) ?? enriched
+                            break
+                        }
+                    }
+                }
+
+                let baseKey = baseShareDedupKey(normalized)
+                if let existingIdx = baseKeyToJobIndex[baseKey] {
+                    if let existingUrl = jobs[existingIdx].shareUrl,
+                       CloudShareUrlNormalizer.extractPasscode(from: existingUrl) == nil,
+                       CloudShareUrlNormalizer.extractPasscode(from: normalized) != nil
+                    {
+                        jobs[existingIdx].shareUrl = normalized
+                    }
+                    continue
+                }
+                guard seenExact.insert(normalized).inserted else { continue }
+                baseKeyToJobIndex[baseKey] = jobs.count
+                ordinal += 1
+                let label = providerDisplayLabel(provider)
+                jobs.append((normalized, "\(label) \(ordinal)"))
+            }
         }
 
         let headerText = cleanHtmlText(firstMatchGroup(in: html, pattern: #"<div\b[^>]*class=["'][^"']*video-info-header[^"']*["'][^>]*>([\s\S]*?)</div>"#, group: 1) ?? "")

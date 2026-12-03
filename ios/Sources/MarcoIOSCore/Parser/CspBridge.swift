@@ -885,6 +885,7 @@ public final class CspBridge: @unchecked Sendable {
             let biliHeaders: [String: String] = [
                 "User-Agent": Self.desktopSafariUa,
                 "Referer": "https://www.bilibili.com/",
+                "Cookie": ResilientHttpClient.bilibiliVisitorCookieHeader(),
             ]
             let jsonStr = try await fetchText(url: rawUrl, headers: biliHeaders)
             if let data = jsonStr.data(using: .utf8),
@@ -1560,7 +1561,7 @@ public final class CspBridge: @unchecked Sendable {
             headers: [
                 "User-Agent": Self.desktopSafariUa,
                 "Referer": "https://www.bilibili.com/",
-                "Cookie": "buvid3=MARCOMOVIE-APPLE-CLIENT-BUVID3-INFOC;",
+                "Cookie": ResilientHttpClient.bilibiliVisitorCookieHeader(),
             ]
         )
         guard let data = raw.data(using: .utf8),
@@ -1595,12 +1596,13 @@ public final class CspBridge: @unchecked Sendable {
     }
 
     private func fetchBiliDetail(fallback: CmsVideo) async throws -> CmsVideo {
+        let visitorCookie = ResilientHttpClient.bilibiliVisitorCookieHeader()
         let raw = try await fetchText(
             url: "https://api.bilibili.com/x/web-interface/view?bvid=\(Self.queryEncode(fallback.id))",
             headers: [
                 "User-Agent": Self.desktopSafariUa,
                 "Referer": "https://www.bilibili.com/",
-                "Cookie": "buvid3=MARCOMOVIE-APPLE-CLIENT-BUVID3-INFOC;",
+                "Cookie": visitorCookie,
             ]
         )
         guard let data = raw.data(using: .utf8),
@@ -1623,6 +1625,7 @@ public final class CspBridge: @unchecked Sendable {
                         headers: [
                             "User-Agent": Self.desktopSafariUa,
                             "Referer": "https://www.bilibili.com/",
+                            "Cookie": visitorCookie,
                         ]
                     )
                 )
@@ -2486,6 +2489,7 @@ public final class CspBridge: @unchecked Sendable {
         if request.value(forHTTPHeaderField: "User-Agent") == nil {
             request.setValue(Self.mobileSafariUa, forHTTPHeaderField: "User-Agent")
         }
+        ResilientHttpClient.applyBilibiliHeadersIfNeeded(to: &request)
         let (data, http, _) = try await httpClient.send(
             request,
             retryUaFallback: true

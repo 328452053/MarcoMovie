@@ -114,12 +114,21 @@ private final class CinemaDecodedLogoCacheStore: @unchecked Sendable {
 
         let overrideTitle = override?.matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let effectiveTitle = !overrideTitle.isEmpty ? overrideTitle : video.title
-        let normalizedTitle = EpisodeScraperService.cleanSeriesTitle(effectiveTitle)
+        let cleanedTitle = CanonicalTitleCleaner.clean(effectiveTitle)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedTitle = (cleanedTitle.isEmpty
+            ? effectiveTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            : cleanedTitle)
             .lowercased()
 
         let overrideYear = extractFourDigitYear(override?.matchedYear ?? "")
-        let effectiveYear = !overrideYear.isEmpty ? overrideYear : extractFourDigitYear(video.year)
+        let extractedVideoYear = CanonicalTitleCleaner.extractYear(
+            from: effectiveTitle,
+            fallbackYear: video.year
+        ) ?? ""
+        let effectiveYear = !overrideYear.isEmpty
+            ? overrideYear
+            : extractFourDigitYear(extractedVideoYear)
 
         let exactTitleKey = normalizedTitle.isEmpty ? "" : "title|\(normalizedTitle)|\(effectiveYear)"
         let yearlessTitleKey = normalizedTitle.isEmpty ? "" : "title|\(normalizedTitle)|"
@@ -878,7 +887,10 @@ public final class CinemaDepthTitleView: UIView {
         let keys = cacheStore.makeDecodedLogoKeys(for: video, override: override)
         let overrideTitle = override?.matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let resolvedTitle = !overrideTitle.isEmpty ? overrideTitle : video.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayTitle = resolvedTitle.isEmpty ? video.title : resolvedTitle
+        let cleanedDisplayTitle = CanonicalTitleCleaner.clean(resolvedTitle)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveDisplayTitle = cleanedDisplayTitle.isEmpty ? resolvedTitle : cleanedDisplayTitle
+        let displayTitle = effectiveDisplayTitle.isEmpty ? video.title : effectiveDisplayTitle
 
         // No-self-cancel guard: when normalizedTitle, directLogoUrl & privacy scope are unchanged
         // (e.g. async year/metadata backfill or geometry update), preserve active logo / in-flight task with zero flash!
@@ -956,11 +968,18 @@ public final class CinemaDepthTitleView: UIView {
         updateFallbackTitleLayout(title: displayTitle, availableWidth: renderWidth)
 
         let displayScale = max(window?.screen.scale ?? UIScreen.main.scale, 1.0)
+        let extractedYear = CanonicalTitleCleaner.extractYear(from: video.title, fallbackYear: video.year)
         let rawCached = StylizedTitleLogoService.shared.cachedLogo(
             for: video,
             override: override,
             isPrivate: isPrivate
-        )
+        ) ?? (keys.directLogoUrl.isEmpty
+            ? StylizedTitleLogoService.shared.cachedLogo(
+                title: displayTitle,
+                year: extractedYear,
+                isPrivate: isPrivate
+            )
+            : nil)
 
         // Asynchronous resolution + off-main-thread PNG decode, color sampling & dark-field processing
         resolveTask = Task.detached(priority: .userInitiated) { [weak self] in
@@ -1114,10 +1133,10 @@ public final class CinemaDepthTitleView: UIView {
         if isSettledCenter {
             targetAlpha = 1.0
         } else if progress >= 0.75 {
-            let tail = min(1.0, (progress - 0.75) / 0.20)
-            targetAlpha = max(0.0, (1.0 - 0.28 * 0.75) * (1.0 - tail))
+            targetAlpha = 0.0
         } else {
-            targetAlpha = max(0.0, min(1.0, 1.0 - 0.28 * progress))
+            let normalizedFade = min(1.0, max(0.0, progress / 0.75))
+            targetAlpha = max(0.0, min(1.0, 1.0 - normalizedFade * normalizedFade))
         }
 
         // 2. Vertical detach-float lift + optical shadow breathing

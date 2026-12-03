@@ -2601,8 +2601,13 @@ public final class CmsClient: @unchecked Sendable {
     private struct ShareExpansionBatchResult: Sendable {
         let expandedByUrl: [String: [CmsEpisode]]
         let transientFailedUrls: Set<String>
-        let warnings: [String]
+        let successWarnings: [String]
+        let failureWarnings: [String]
         let hadTransientError: Bool
+
+        var warnings: [String] {
+            expandedByUrl.isEmpty ? (successWarnings + failureWarnings) : successWarnings
+        }
     }
 
     private enum ShareExpansionOutcome: Sendable {
@@ -2611,41 +2616,80 @@ public final class CmsClient: @unchecked Sendable {
         case transientError(url: String, reason: String)
     }
 
+    private static func isAlreadyExpandedSingleFileUri(_ rawUrl: String) -> Bool {
+        let lower = rawUrl.lowercased()
+        if lower.hasPrefix("mmshare://") || lower.hasPrefix("push://") {
+            return false
+        }
+        guard let comps = URLComponents(string: rawUrl),
+              let scheme = comps.scheme?.lowercased(),
+              scheme.hasPrefix("mm"),
+              let items = comps.queryItems
+        else {
+            return false
+        }
+        return items.contains { item in
+            let key = item.name.lowercased()
+            return (key == "fid" || key == "file_id")
+                && !(item.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    /// Jointly scans `ep.url` + `ep.name` + `line.name` context so passcodes embedded in
+    /// episode titles (`夸克[提取码:8888]`) or line names (`夸克网盘(提取码8888)`) are extracted
+    /// and attached before calling `listShare`.
+    private static func canonicalShareTarget(
+        for episode: CmsEpisode,
+        lineName: String
+    ) -> (canonicalUrl: String, provider: String)? {
+        let raw = episode.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, !isAlreadyExpandedSingleFileUri(raw) else { return nil }
+        let context = [episode.name, lineName]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let enriched = context.isEmpty
+            ? raw
+            : CloudShareUrlNormalizer.attachPasscodeIfMissing(raw, context: context)
+        guard let normalized = (try? CloudShareUrlNormalizer.normalizeCloudShareUrl(enriched, strictClipboard: false)) ?? nil,
+              let provider = CloudShareUrlNormalizer.cloudProviderForShare(normalized)
+        else {
+            return nil
+        }
+        let finalUrl = context.isEmpty
+            ? normalized
+            : CloudShareUrlNormalizer.attachPasscodeIfMissing(normalized, context: context)
+        return (finalUrl, provider)
+    }
+
     private func collectPrioritizedShareTargets(
         from video: CmsVideo,
         storage: IOSStorageManager?
     ) -> [PrioritizedShareTarget] {
-        let hasShareEpisode = video.lines.contains { line in
-            line.episodes.contains { ep in
-                let trimmed = ep.url.trimmingCharacters(in: .whitespacesAndNewlines)
-                let lower = trimmed.lowercased()
-                return lower.hasPrefix("mmshare://")
-                    || lower.hasPrefix("push://")
-                    || CloudShareUrlNormalizer.cloudProviderForShare(trimmed) != nil
+        var uniqueShares: [PrioritizedShareTarget] = []
+        var seenShares = Set<String>()
+        for line in video.lines {
+            for ep in line.episodes {
+                guard let resolved = Self.canonicalShareTarget(for: ep, lineName: line.name) else {
+                    continue
+                }
+                if seenShares.insert(resolved.canonicalUrl).inserted {
+                    uniqueShares.append(
+                        PrioritizedShareTarget(
+                            canonicalUrl: resolved.canonicalUrl,
+                            provider: resolved.provider
+                        )
+                    )
+                }
             }
         }
-        guard hasShareEpisode else { return [] }
+        guard !uniqueShares.isEmpty else { return [] }
 
         let prefs = storage?.preferences() ?? PlaybackPreferences()
         let driveOrder = prefs.netdiskDriveOrder.isEmpty
             ? NetdiskProvider.defaultOrder.map(\.rawValue)
             : prefs.netdiskDriveOrder
         let loggedIn = Set(storage?.loggedInNetdiskDrives() ?? [])
-
-        var uniqueShares: [PrioritizedShareTarget] = []
-        var seenShares = Set<String>()
-        for line in video.lines {
-            for ep in line.episodes {
-                let raw = ep.url.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard let normalized = (try? CloudShareUrlNormalizer.normalizeCloudShareUrl(raw, strictClipboard: false)) ?? nil,
-                      let provider = CloudShareUrlNormalizer.cloudProviderForShare(normalized)
-                else { continue }
-                if seenShares.insert(normalized).inserted {
-                    uniqueShares.append(PrioritizedShareTarget(canonicalUrl: normalized, provider: provider))
-                }
-            }
-        }
-        guard !uniqueShares.isEmpty else { return [] }
 
         // Prioritize logged-in drives and user drive order before capping to 10 shares.
         uniqueShares.sort { a, b in
@@ -2669,7 +2713,8 @@ public final class CmsClient: @unchecked Sendable {
             return ShareExpansionBatchResult(
                 expandedByUrl: [:],
                 transientFailedUrls: [],
-                warnings: [],
+                successWarnings: [],
+                failureWarnings: [],
                 hadTransientError: false
             )
         }
@@ -2686,7 +2731,8 @@ public final class CmsClient: @unchecked Sendable {
 
         var expandedByUrl: [String: [CmsEpisode]] = [:]
         var transientFailedUrls = Set<String>()
-        var warnings: [String] = []
+        var successWarnings: [String] = []
+        var failureWarnings: [String] = []
         var hadTransient = false
 
         await withTaskGroup(of: ShareExpansionOutcome.self) { group in
@@ -2708,12 +2754,41 @@ public final class CmsClient: @unchecked Sendable {
                     } catch {
                         let msg = error.localizedDescription
                         let lower = msg.lowercased()
-                        let isWithdrawn = lower.contains("失效")
+                        let isTransientOrAuth: Bool = {
+                            if let marcoErr = error as? MarcoError {
+                                switch marcoErr {
+                                case .netdiskAuthRequired, .netdiskSessionExpired, .cancelled:
+                                    return true
+                                default:
+                                    break
+                                }
+                            }
+                            return lower.contains("403")
+                                || lower.contains("429")
+                                || lower.contains("500")
+                                || lower.contains("502")
+                                || lower.contains("503")
+                                || lower.contains("504")
+                                || lower.contains("5xx")
+                                || lower.contains("限流")
+                                || lower.contains("波动")
+                                || lower.contains("超时")
+                                || lower.contains("timeout")
+                                || lower.contains("timed out")
+                                || lower.contains("登录")
+                                || lower.contains("授权")
+                                || lower.contains("繁忙")
+                                || lower.contains("受限")
+                                || lower.contains("临时错误")
+                        }()
+                        let isWithdrawn = !isTransientOrAuth && (
+                            lower.contains("失效")
                             || lower.contains("取消")
                             || lower.contains("不存在")
                             || lower.contains("已删除")
                             || lower.contains("压缩包")
                             || lower.contains("404")
+                        )
                         if isWithdrawn {
                             return .withdrawn(url: target.canonicalUrl, reason: msg)
                         }
@@ -2733,12 +2808,12 @@ public final class CmsClient: @unchecked Sendable {
                     detailCacheLock.lock()
                     detailShareEpisodeCache[url] = episodes
                     detailCacheLock.unlock()
-                    for w in shareWarnings where !w.isEmpty && !warnings.contains(w) {
-                        warnings.append(w)
+                    for w in shareWarnings where !w.isEmpty && !successWarnings.contains(w) {
+                        successWarnings.append(w)
                     }
                 case .withdrawn(_, let reason):
-                    if !reason.isEmpty && !warnings.contains(reason) {
-                        warnings.append(reason)
+                    if !reason.isEmpty && !failureWarnings.contains(reason) {
+                        failureWarnings.append(reason)
                     }
                 case .transientError(let url, let reason):
                     hadTransient = true
@@ -2750,8 +2825,8 @@ public final class CmsClient: @unchecked Sendable {
                     } else {
                         transientFailedUrls.insert(url)
                     }
-                    if !reason.isEmpty && !warnings.contains(reason) {
-                        warnings.append(reason)
+                    if !reason.isEmpty && !failureWarnings.contains(reason) {
+                        failureWarnings.append(reason)
                     }
                 }
                 enqueueOne()
@@ -2761,7 +2836,8 @@ public final class CmsClient: @unchecked Sendable {
         return ShareExpansionBatchResult(
             expandedByUrl: expandedByUrl,
             transientFailedUrls: transientFailedUrls,
-            warnings: warnings,
+            successWarnings: successWarnings,
+            failureWarnings: failureWarnings,
             hadTransientError: hadTransient
         )
     }
@@ -2773,21 +2849,14 @@ public final class CmsClient: @unchecked Sendable {
         extraWarnings: [String],
         fallbackToOriginalWhenEmpty: Bool
     ) -> CmsVideo {
-        var warnings = video.sourceWarnings
-        for w in extraWarnings where !w.isEmpty && !warnings.contains(w) {
-            warnings.append(w)
-        }
-
         var outputLines: [CmsLine] = []
+
         for line in video.lines {
             var directEpisodes: [CmsEpisode] = []
             var shareEntries: [(ep: CmsEpisode, canonical: String, provider: String)] = []
             for ep in line.episodes {
-                let raw = ep.url.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let normalized = (try? CloudShareUrlNormalizer.normalizeCloudShareUrl(raw, strictClipboard: false)) ?? nil,
-                   let provider = CloudShareUrlNormalizer.cloudProviderForShare(normalized)
-                {
-                    shareEntries.append((ep, normalized, provider))
+                if let resolved = Self.canonicalShareTarget(for: ep, lineName: line.name) {
+                    shareEntries.append((ep, resolved.canonicalUrl, resolved.provider))
                 } else {
                     directEpisodes.append(ep)
                 }
@@ -2824,6 +2893,11 @@ public final class CmsClient: @unchecked Sendable {
             }
         }
 
+        var warnings = video.sourceWarnings
+        for w in extraWarnings where !w.isEmpty && !warnings.contains(w) {
+            warnings.append(w)
+        }
+
         let finalLines = outputLines.isEmpty && fallbackToOriginalWhenEmpty ? video.lines : outputLines
         var updated = video
         updated.lines = finalLines
@@ -2831,7 +2905,7 @@ public final class CmsClient: @unchecked Sendable {
         return updated
     }
 
-    /// Expands any `mmshare://` or raw 5-drive share URLs found in ANY engine's `CmsVideo.lines`
+    /// Expands any `mmshare://` or raw 11-drive share URLs found in ANY engine's `CmsVideo.lines`
     /// concurrently into full multi-episode `CmsEpisode` lists, sorted by `netdiskDriveOrder`.
     public func expandMmShareLines(
         _ video: CmsVideo,
@@ -2848,13 +2922,16 @@ public final class CmsClient: @unchecked Sendable {
             maxConcurrency: Self.maxShareExpansionConcurrency,
             timeoutSeconds: Self.shareExpansionTimeoutSeconds
         )
+        let hasValidExpanded = !batch.expandedByUrl.isEmpty
+        let effectiveWarnings = hasValidExpanded ? batch.successWarnings : (batch.successWarnings + batch.failureWarnings)
         let updated = buildVideoWithExpandedShares(
             video,
             expandedByUrl: batch.expandedByUrl,
-            extraWarnings: batch.warnings,
+            extraWarnings: effectiveWarnings,
             fallbackToOriginalWhenEmpty: batch.hadTransientError
         )
-        return (updated, batch.hadTransientError)
+        let effectiveTransient = hasValidExpanded ? false : batch.hadTransientError
+        return (updated, effectiveTransient)
     }
 
     /// Two-stage share expansion: expands the top `primaryLimit` prioritized shares immediately
@@ -2894,18 +2971,23 @@ public final class CmsClient: @unchecked Sendable {
             placeholderUrls = Set(stage2Shares.map(\.canonicalUrl))
         }
 
+        let stage1HasValid = !stage1Batch.expandedByUrl.isEmpty
+        let stage1ExtraWarnings = stage1HasValid
+            ? stage1Batch.successWarnings
+            : (stage1Batch.successWarnings + stage1Batch.failureWarnings)
         let stage1Video = buildVideoWithExpandedShares(
             video,
             expandedByUrl: stage1Batch.expandedByUrl,
             placeholderUrls: placeholderUrls,
-            extraWarnings: stage1Batch.warnings,
+            extraWarnings: stage1ExtraWarnings,
             fallbackToOriginalWhenEmpty: stage1Batch.hadTransientError || !stage2Shares.isEmpty
         )
         let sortedStage1 = sortDetailLines(stage1Video, storage: storage)
 
         if !stage2Shares.isEmpty, let onRemaining = onRemainingExpanded {
             let stage1Expanded = stage1Batch.expandedByUrl
-            let stage1Warnings = stage1Batch.warnings
+            let stage1SuccessWarnings = stage1Batch.successWarnings
+            let stage1FailureWarnings = stage1Batch.failureWarnings
             let stage1Transient = stage1Batch.hadTransientError
             let originalVideo = video
             Task { [weak self] in
@@ -2920,15 +3002,23 @@ public final class CmsClient: @unchecked Sendable {
                 for (url, episodes) in stage2Batch.expandedByUrl {
                     combinedExpanded[url] = episodes
                 }
-                var combinedWarnings = stage1Warnings
-                for w in stage2Batch.warnings where !w.isEmpty && !combinedWarnings.contains(w) {
-                    combinedWarnings.append(w)
+                var combinedSuccessWarnings = stage1SuccessWarnings
+                for w in stage2Batch.successWarnings where !w.isEmpty && !combinedSuccessWarnings.contains(w) {
+                    combinedSuccessWarnings.append(w)
                 }
+                var combinedFailureWarnings = stage1FailureWarnings
+                for w in stage2Batch.failureWarnings where !w.isEmpty && !combinedFailureWarnings.contains(w) {
+                    combinedFailureWarnings.append(w)
+                }
+                let mergedHasValid = !combinedExpanded.isEmpty
+                let mergedExtraWarnings = mergedHasValid
+                    ? combinedSuccessWarnings
+                    : (combinedSuccessWarnings + combinedFailureWarnings)
                 let anyTransient = stage1Transient || stage2Batch.hadTransientError
                 let mergedVideo = self.buildVideoWithExpandedShares(
                     originalVideo,
                     expandedByUrl: combinedExpanded,
-                    extraWarnings: combinedWarnings,
+                    extraWarnings: mergedExtraWarnings,
                     fallbackToOriginalWhenEmpty: anyTransient
                 )
                 let sortedMerged = self.sortDetailLines(mergedVideo, storage: storage)
@@ -2936,7 +3026,8 @@ public final class CmsClient: @unchecked Sendable {
             }
         }
 
-        return (sortedStage1, stage2Shares.count, stage1Batch.hadTransientError)
+        let stage1EffectiveTransient = stage1HasValid ? false : stage1Batch.hadTransientError
+        return (sortedStage1, stage2Shares.count, stage1EffectiveTransient)
     }
 
     private func sortDetailLines(_ video: CmsVideo, storage: IOSStorageManager?) -> CmsVideo {

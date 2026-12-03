@@ -47,14 +47,31 @@ static void *MMMpvGetGLProcAddress(void *ctx, const char *name) {
     return dlsym(RTLD_SELF, name);
 }
 
-static int MMClampDimension(CGFloat value, int fallback) {
-    if (!std::isfinite(value) || value <= 0.0) {
-        return fallback;
+struct MMDrawableSize {
+    int width;
+    int height;
+};
+
+static MMDrawableSize MMClampDrawableSize(CGSize size, int fallbackW, int fallbackH) {
+    double rawW = (std::isfinite(size.width) && size.width > 0.0)
+        ? static_cast<double>(size.width)
+        : static_cast<double>(fallbackW > 0 ? fallbackW : 1280);
+    double rawH = (std::isfinite(size.height) && size.height > 0.0)
+        ? static_cast<double>(size.height)
+        : static_cast<double>(fallbackH > 0 ? fallbackH : 720);
+    double longest = (rawW > rawH) ? rawW : rawH;
+    if (longest > 3840.0) {
+        double ratio = std::fmin(1.0, 3840.0 / longest);
+        rawW *= ratio;
+        rawH *= ratio;
     }
-    int px = (int)std::lround(value);
-    if (px < 64) return 64;
-    if (px > 3840) return 3840;
-    return px;
+    int clampedW = static_cast<int>(std::lround(rawW));
+    int clampedH = static_cast<int>(std::lround(rawH));
+    if (clampedW < 64) clampedW = 64;
+    if (clampedW > 3840) clampedW = 3840;
+    if (clampedH < 64) clampedH = 64;
+    if (clampedH > 3840) clampedH = 3840;
+    return { clampedW, clampedH };
 }
 
 @interface MMMpvNativeBridge () {
@@ -79,6 +96,7 @@ static int MMClampDimension(CGFloat value, int fallback) {
     void (^_onEvent)(NSString *eventName, NSDictionary<NSString *, id> *payload);
 }
 - (void)scheduleRenderFromCallback;
+- (void)renderOnRenderQueueForce:(BOOL)force;
 @end
 
 static void MMMpvRenderUpdateCallback(void *cbCtx) {
@@ -100,8 +118,9 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         _destroyed.store(false);
         _renderPending.store(false);
         _bufferIndex = 0;
-        _width = MMClampDimension(size.width, 1280);
-        _height = MMClampDimension(size.height, 720);
+        MMDrawableSize initial = MMClampDrawableSize(size, 1280, 720);
+        _width = initial.width;
+        _height = initial.height;
         for (int i = 0; i < kMpvRingSlots; i++) {
             _pixelBuffers[i] = NULL;
             _cvTextures[i] = NULL;
@@ -336,11 +355,11 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         MMMpvNativeBridge *strongSelf = weakSelf;
         if (!strongSelf) return;
         strongSelf->_renderPending.store(false);
-        [strongSelf renderOnRenderQueue];
+        [strongSelf renderOnRenderQueueForce:NO];
     });
 }
 
-- (void)renderOnRenderQueue {
+- (void)renderOnRenderQueueForce:(BOOL)force {
     if (_destroyed.load() || !_renderContext || !_eaglContext) {
         return;
     }
@@ -349,7 +368,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     }
 
     uint64_t updateFlags = mpv_render_context_update(_renderContext);
-    if ((updateFlags & MPV_RENDER_UPDATE_FRAME) == 0) {
+    if (!force && (updateFlags & MPV_RENDER_UPDATE_FRAME) == 0) {
         return;
     }
 
@@ -633,16 +652,17 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 }
 
 - (void)resizeDrawable:(CGSize)size {
-    int newW = MMClampDimension(size.width, _width);
-    int newH = MMClampDimension(size.height, _height);
+    if (_destroyed.load()) return;
     __weak typeof(self) weakSelf = self;
     dispatch_async(_renderQueue, ^{
         MMMpvNativeBridge *strongSelf = weakSelf;
         if (!strongSelf || strongSelf->_destroyed.load() || !strongSelf->_eaglContext) return;
-        if (strongSelf->_width == newW && strongSelf->_height == newH) return;
+        MMDrawableSize target = MMClampDrawableSize(size, strongSelf->_width, strongSelf->_height);
+        if (strongSelf->_width == target.width && strongSelf->_height == target.height) return;
         if ([EAGLContext setCurrentContext:strongSelf->_eaglContext]) {
-            [strongSelf rebuildFramebuffersOnRenderQueueWidth:newW height:newH];
-            [strongSelf renderOnRenderQueue];
+            if ([strongSelf rebuildFramebuffersOnRenderQueueWidth:target.width height:target.height]) {
+                [strongSelf renderOnRenderQueueForce:YES];
+            }
         }
     });
 }
@@ -653,7 +673,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     dispatch_async(_renderQueue, ^{
         MMMpvNativeBridge *strongSelf = weakSelf;
         if (!strongSelf) return;
-        [strongSelf renderOnRenderQueue];
+        [strongSelf renderOnRenderQueueForce:YES];
     });
 }
 

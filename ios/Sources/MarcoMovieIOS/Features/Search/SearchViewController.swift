@@ -440,13 +440,20 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
         }
         sourcePillsFlow.setChips(pills)
 
+        let cleanedPosterTitle = CanonicalTitleCleaner.clean(group.displayTitle)
+        let effectivePosterTitle = cleanedPosterTitle.isEmpty ? group.displayTitle : cleanedPosterTitle
+        let effectivePosterYear = CanonicalTitleCleaner.extractYear(
+            from: primaryVideo.title,
+            fallbackYear: group.year
+        ) ?? group.year
+
         // Sync memory cache fast-path prevents placeholder flash on scroll
         if let cached = PosterImageLoader.shared.cachedImage(
             urlString: group.poster,
             headers: headers,
             isPrivate: isPrivate,
-            title: group.displayTitle,
-            year: group.year
+            title: effectivePosterTitle,
+            year: effectivePosterYear
         ) {
             posterImageView.image = cached
             hasLoadedRealArtwork = true
@@ -463,8 +470,8 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
         needsArtworkReload = true
 
         let placeholder = PosterImageLoader.makeStudioPlaceholder(
-            title: group.displayTitle,
-            subtitle: group.year,
+            title: effectivePosterTitle,
+            subtitle: effectivePosterYear,
             seed: group.id,
             aspectRatio: 2.0 / 3.0,
             includeText: false
@@ -476,8 +483,8 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
             urlString: group.poster,
             headers: headers,
             isPrivate: isPrivate,
-            title: group.displayTitle,
-            year: group.year,
+            title: effectivePosterTitle,
+            year: effectivePosterYear,
             maxPixelDimension: 480
         ) { [weak self] img in
             guard let self = self, self.currentGroupId == expectedId else { return }
@@ -488,8 +495,8 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
             } else if !self.hasLoadedRealArtwork {
                 self.needsArtworkReload = true
                 self.posterImageView.image = PosterImageLoader.makeStudioPlaceholder(
-                    title: group.displayTitle,
-                    subtitle: group.year,
+                    title: effectivePosterTitle,
+                    subtitle: effectivePosterYear,
                     seed: group.id,
                     aspectRatio: 2.0 / 3.0,
                     includeText: true
@@ -1286,16 +1293,19 @@ public final class SearchViewController: UIViewController,
                     ?? self.resolvedHotSite()
                 let headers = resolvedSite?.headers ?? self.store.headers(forSiteKey: siteKey)
                 let isPrivate = resolvedSite?.isEffectivelyPrivate ?? self.store.config.isPrivateSiteKey(siteKey)
+                let cleanedTitle = CanonicalTitleCleaner.clean(video.title)
+                let displayTitle = cleanedTitle.isEmpty ? video.title : cleanedTitle
+                let extractedYear = CanonicalTitleCleaner.extractYear(from: video.title, fallbackYear: video.year) ?? video.year
                 cell.configure(with: PosterCardModel(
                     id: "hot|\(siteKey)|\(video.id)",
-                    title: video.title,
-                    subtitle: video.remarks.isEmpty ? video.year : video.remarks,
+                    title: displayTitle,
+                    subtitle: video.remarks.isEmpty ? extractedYear : video.remarks,
                     badge: video.remarks.isEmpty ? nil : video.remarks,
                     rating: rating,
                     posterURL: video.poster,
                     headers: headers,
                     isPrivate: isPrivate,
-                    year: video.year
+                    year: extractedYear
                 ))
                 return cell
 
@@ -1331,16 +1341,19 @@ public final class SearchViewController: UIViewController,
                     for: indexPath
                 ) as! PosterCardCell
                 let rating = hit.video.doubanScore.flatMap { $0 > 0 ? String(format: "%.1f", $0) : nil }
+                let cleanedTitle = CanonicalTitleCleaner.clean(hit.video.title)
+                let displayTitle = cleanedTitle.isEmpty ? hit.video.title : cleanedTitle
+                let extractedYear = CanonicalTitleCleaner.extractYear(from: hit.video.title, fallbackYear: hit.video.year) ?? hit.video.year
                 cell.configure(with: PosterCardModel(
                     id: "hit|\(hit.siteKey)|\(hit.video.id)",
-                    title: hit.video.title,
-                    subtitle: hit.video.remarks.isEmpty ? hit.video.year : hit.video.remarks,
+                    title: displayTitle,
+                    subtitle: hit.video.remarks.isEmpty ? extractedYear : hit.video.remarks,
                     badge: hit.siteName.isEmpty ? hit.video.remarks : hit.siteName,
                     rating: rating,
                     posterURL: hit.video.poster,
                     headers: hit.headers,
                     isPrivate: hit.isPrivate,
-                    year: hit.video.year
+                    year: extractedYear
                 ))
                 return cell
             }
@@ -1372,31 +1385,43 @@ public final class SearchViewController: UIViewController,
             case .hotVideo(let siteKey, let video):
                 let site = store.storage.resolveSite(matching: siteKey, in: store.visibleAvailableSites())
                     ?? resolvedHotSite()
+                let cleanedTitle = CanonicalTitleCleaner.clean(video.title)
+                let lookupTitle = cleanedTitle.isEmpty ? video.title : cleanedTitle
+                let lookupYear = CanonicalTitleCleaner.extractYear(from: video.title, fallbackYear: video.year) ?? video.year
                 PosterImageLoader.shared.prefetch(
                     urlString: video.poster,
                     headers: site?.headers ?? store.headers(forSiteKey: siteKey),
                     isPrivate: site?.isEffectivelyPrivate ?? store.config.isPrivateSiteKey(siteKey),
-                    title: video.title,
-                    year: video.year,
+                    title: lookupTitle,
+                    year: lookupYear,
                     maxPixelDimension: 720
                 )
             case .aggregatedGroup(let group, _):
                 let primarySite = group.primarySource.site
+                let cleanedTitle = CanonicalTitleCleaner.clean(group.displayTitle)
+                let lookupTitle = cleanedTitle.isEmpty ? group.displayTitle : cleanedTitle
+                let lookupYear = CanonicalTitleCleaner.extractYear(
+                    from: group.primarySource.video.title,
+                    fallbackYear: group.year
+                ) ?? group.year
                 PosterImageLoader.shared.prefetch(
                     urlString: group.poster,
                     headers: primarySite.headers,
                     isPrivate: primarySite.isEffectivelyPrivate,
-                    title: group.displayTitle,
-                    year: group.year,
+                    title: lookupTitle,
+                    year: lookupYear,
                     maxPixelDimension: 480
                 )
             case .posterHit(let hit):
+                let cleanedTitle = CanonicalTitleCleaner.clean(hit.video.title)
+                let lookupTitle = cleanedTitle.isEmpty ? hit.video.title : cleanedTitle
+                let lookupYear = CanonicalTitleCleaner.extractYear(from: hit.video.title, fallbackYear: hit.video.year) ?? hit.video.year
                 PosterImageLoader.shared.prefetch(
                     urlString: hit.video.poster,
                     headers: hit.headers,
                     isPrivate: hit.isPrivate,
-                    title: hit.video.title,
-                    year: hit.video.year,
+                    title: lookupTitle,
+                    year: lookupYear,
                     maxPixelDimension: 720
                 )
             }

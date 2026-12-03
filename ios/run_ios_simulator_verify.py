@@ -37,6 +37,8 @@ DUO_CAPTURED_SCREENS = (
     "20_duo_book_home.png",
     "21_duo_book_detail.png",
     "22_duo_tabletop_player.png",
+    "23_duo_outer_vertical_dock.png",
+    "24_duo_inner_landscape_vertical_dock.png",
 )
 
 
@@ -518,9 +520,9 @@ def main() -> int:
     )
     ipad_land_extracted = _extract_container_screenshots(env, ipad_udid, "ipad_landscape", shots_dir)
 
-    # Step 4b: Pass 5 — iPhone Duo Posture Pass (Book 780x820 + Tabletop + Folded)
-    # Executed on the 820x1180 canvas with forced .phone trait override + MARCO_SIM_POSTURE=iphoneDuoBook
-    # so the full 780x820 unfolded Duo Book window fits natively inside physical simulator framebuffer bounds.
+    # Step 4b: Pass 5 — iPhone Duo Full Posture Pass (Outer Vertical Dock + Inner Landscape Vertical Dock + Book 780x820 + Tabletop + Folded)
+    # Executed on the 820x1180 canvas with forced .phone trait override + MARCO_SIM_POSTURE=duoBookFolded
+    # so 440x600, 820x740, and 780x820 Duo windows fit natively inside physical simulator framebuffer bounds.
     time.sleep(2.0)
     iphone_duo_rc, iphone_duo_summary = _run_test_pass(
         base_env=env,
@@ -530,7 +532,7 @@ def main() -> int:
         log_path=out_dir / "xcodebuild-iphone-duo.log",
         prefix="iphone_duo",
         orientation="portrait",
-        posture="iphoneDuoBook",
+        posture="duoBookFolded",
         only_testing="MarcoMovieIOSTests/IOSSimulatorVerificationTests/testSim16_V14PadTopCapsuleUhdClearLogoEpisodePillsNetdiskAndDuoPostures",
     )
     iphone_duo_extracted = _extract_container_screenshots(env, ipad_udid, "iphone_duo", shots_dir)

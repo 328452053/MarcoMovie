@@ -82,11 +82,13 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
     public static func isThirdPartyCloudStorageCdn(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased(),
               scheme == "https" || scheme == "http",
-              let host = url.host?.lowercased(),
-              !host.isEmpty
+              let rawHost = url.host?.lowercased(),
+              !rawHost.isEmpty
         else {
             return false
         }
+        let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !host.isEmpty else { return false }
         return thirdPartyCloudCdnDomains.contains { domain in
             host == domain || host.hasSuffix(".\(domain)")
         }
@@ -121,14 +123,16 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
         if let pass = targetUrl.password, !pass.isEmpty { return false }
 
         guard let targetScheme = targetUrl.scheme?.lowercased(),
-              let targetHost = targetUrl.host?.lowercased(),
-              !targetHost.isEmpty
+              let rawTargetHost = targetUrl.host?.lowercased(),
+              !rawTargetHost.isEmpty
         else {
             return false
         }
+        let targetHost = rawTargetHost.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !targetHost.isEmpty else { return false }
 
         let originScheme = originUrl.scheme?.lowercased() ?? ""
-        let originHost = originUrl.host?.lowercased() ?? ""
+        let originHost = (originUrl.host?.lowercased() ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "."))
         let sameOriginHostAndPort = (targetScheme == originScheme)
             && (targetHost == originHost)
             && (Self.effectivePort(for: targetUrl) == Self.effectivePort(for: originUrl))
@@ -146,6 +150,7 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
             return true
         }
 
+        guard !Self.isThirdPartyCloudStorageCdn(targetUrl) else { return false }
         guard targetScheme == "https" else { return false }
         let originInTrustedDomains = cookieDomains.contains { domain in
             originHost == domain || originHost.hasSuffix(".\(domain)")
@@ -887,7 +892,7 @@ private actor ResourceStreamCoordinator {
         let probe = try await streamOpener(url, "GET", "bytes=0-0", policy, true)
         guard !isRevoked else { throw CancellationError() }
         if probe.statusCode == 206 {
-            let ct = resolvedContentType(from: probe.headers)
+            let ct = resolvedContentType(from: probe.headers, finalUrl: probe.finalUrl)
             if let contentRange = headerValue(probe.headers, name: "content-range"),
                let parsedCR = Self.parseByteContentRange(contentRange),
                parsedCR.start == 0,
@@ -905,7 +910,7 @@ private actor ResourceStreamCoordinator {
         }
         if probe.statusCode == 200 {
             let lenHeader = headerValue(probe.headers, name: "content-length").flatMap { Int64($0) }
-            let ct = resolvedContentType(from: probe.headers)
+            let ct = resolvedContentType(from: probe.headers, finalUrl: probe.finalUrl)
             let meta = UpstreamMediaMetadata(totalSize: lenHeader ?? -1, contentType: ct, supportsRange: false)
             cachedMetadata = meta
             return meta
@@ -921,7 +926,7 @@ private actor ResourceStreamCoordinator {
         }
         let total = headerValue(headResp.headers, name: "content-length").flatMap { Int64($0) } ?? -1
         let acceptRanges = headerValue(headResp.headers, name: "accept-ranges")?.lowercased() ?? ""
-        let ct = resolvedContentType(from: headResp.headers)
+        let ct = resolvedContentType(from: headResp.headers, finalUrl: headResp.finalUrl)
         let meta = UpstreamMediaMetadata(
             totalSize: total,
             contentType: ct,
@@ -1178,8 +1183,19 @@ private actor ResourceStreamCoordinator {
         return headers.first(where: { $0.key.lowercased() == lower })?.value
     }
 
-    func resolvedContentType(from headers: [String: String]) -> String {
-        NetdiskRangeProxyServer.inferMediaContentTypeAndExtension(
+    func resolvedContentType(from headers: [String: String], finalUrl: URL? = nil) -> String {
+        let primaryUrl = finalUrl ?? url
+        let primary = NetdiskRangeProxyServer.inferMediaContentTypeAndExtension(
+            contentTypeHint: contentTypeHint,
+            upstreamContentType: headerValue(headers, name: "content-type"),
+            contentDisposition: headerValue(headers, name: "content-disposition"),
+            url: primaryUrl,
+            originalFileName: originalFileName
+        )
+        if primary.mimeType != "application/octet-stream" || primaryUrl == url {
+            return primary.mimeType
+        }
+        return NetdiskRangeProxyServer.inferMediaContentTypeAndExtension(
             contentTypeHint: contentTypeHint,
             upstreamContentType: headerValue(headers, name: "content-type"),
             contentDisposition: headerValue(headers, name: "content-disposition"),
@@ -1475,7 +1491,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
 
         // 6. Real non-generic upstreamContentType
         if let upstream = upstreamContentType?.trimmingCharacters(in: .whitespacesAndNewlines), !upstream.isEmpty {
-            if let fromUpstream = mediaTupleFromHintOrMime(upstream, ignoreTextPlain: false) {
+            if let fromUpstream = mediaTupleFromHintOrMime(upstream, ignoreTextPlain: true) {
                 return fromUpstream
             }
         }
@@ -2170,7 +2186,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
 
                 let upstreamTotal: Int64 = opened.headers.first(where: { $0.key.lowercased() == "content-length" })
                     .flatMap { Int64($0.value) } ?? meta.totalSize
-                let resolvedFromOpened = await coordinator.resolvedContentType(from: opened.headers)
+                let resolvedFromOpened = await coordinator.resolvedContentType(from: opened.headers, finalUrl: opened.finalUrl)
                 let contentType = (resolvedFromOpened == "application/octet-stream" && meta.contentType != "application/octet-stream")
                     ? meta.contentType
                     : resolvedFromOpened

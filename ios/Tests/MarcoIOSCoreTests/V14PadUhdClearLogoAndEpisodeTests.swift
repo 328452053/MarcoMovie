@@ -1,6 +1,6 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 // Marco Movie iOS — V14 iPad True Retina UHD Poster Pipeline, Zero-VPN Transparent ClearLogo
-// (TMDB w1280 + Wikimedia Stage A + Bing Cookie Warmup/w=1200) & Netdisk Direct Libmpv Tests
+// (TMDB original + Wikimedia Stage A + Bing Cookie Warmup/w=1200) & Netdisk Direct Libmpv Tests
 
 import Foundation
 import XCTest
@@ -410,7 +410,7 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
         XCTAssertEqual(landscapeUrl, "https://image.tmdb.org/t/p/original/v14_landscape_4k.jpg")
     }
 
-    // MARK: 3. TMDB ClearLogo w1280 Upgrade, Automatic w500 Fallback & 1280px Retina Cap
+    // MARK: 3. TMDB ClearLogo Original Upgrade, Automatic w500 Fallback & 1280px Retina Cap
 
     func testTmdbClearLogoW1280UpgradeFallbackAndRetinaValidationCap() async throws {
         XCTAssertGreaterThanOrEqual(
@@ -430,8 +430,8 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
             "Trimmed retina ClearLogo width must remain > 800px instead of being downscaled to 680px"
         )
 
-        // 3A. TMDB w1280 primary fetch succeeds directly
-        let sawW1280 = V14LockedBox(false)
+        // 3A. TMDB original primary fetch succeeds directly (TMDB logo_sizes has no w1280 bucket)
+        let sawOriginal = V14LockedBox(false)
         let sawW500 = V14LockedBox(false)
         V14MockURLProtocol.setHandler { request in
             guard let url = request.url else { return .text("Not Found", statusCode: 404) }
@@ -455,8 +455,8 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
                     ],
                 ])
             }
-            if url.path.hasSuffix("/t/p/w1280/v14_retina_logo.png") {
-                sawW1280.withLock { $0 = true }
+            if url.path.hasSuffix("/t/p/original/v14_retina_logo.png") {
+                sawOriginal.withLock { $0 = true }
                 return .data(retinaLogoPng, statusCode: 200, contentType: "image/png")
             }
             if url.path.hasSuffix("/t/p/w500/v14_retina_logo.png") {
@@ -468,7 +468,7 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
 
         let sessionA = makeMockSession()
         defer { sessionA.invalidateAndCancel() }
-        let serviceA = StylizedTitleLogoService(cacheDirectory: tempRoot.appendingPathComponent("v14_tmdb_w1280", isDirectory: true))
+        let serviceA = StylizedTitleLogoService(cacheDirectory: tempRoot.appendingPathComponent("v14_tmdb_original", isDirectory: true))
         defer { serviceA.clearAllCaches() }
 
         let resolvedA = await serviceA.resolveLogo(
@@ -478,13 +478,13 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
             session: sessionA
         )
         XCTAssertNotNil(resolvedA)
-        XCTAssertTrue(sawW1280.withLock { $0 }, "TMDB ClearLogo must request w1280 first")
-        XCTAssertFalse(sawW500.withLock { $0 }, "When w1280 succeeds, w500 fallback should not be needed")
-        XCTAssertTrue(resolvedA?.sourceUrl.contains("/t/p/w1280/v14_retina_logo.png") == true)
+        XCTAssertTrue(sawOriginal.withLock { $0 }, "TMDB ClearLogo must request /t/p/original/ first")
+        XCTAssertFalse(sawW500.withLock { $0 }, "When original succeeds, w500 fallback should not be needed")
+        XCTAssertTrue(resolvedA?.sourceUrl.contains("/t/p/original/v14_retina_logo.png") == true)
         XCTAssertGreaterThan(resolvedA?.pixelWidth ?? 0, 800)
 
-        // 3B. When w1280 returns 404, TMDB ClearLogo must automatically fall back to w500
-        let sawFallbackW1280 = V14LockedBox(false)
+        // 3B. When original returns 404, TMDB ClearLogo must automatically fall back to w500
+        let sawFallbackOriginal = V14LockedBox(false)
         let sawFallbackW500 = V14LockedBox(false)
         let sdLogoPng = try makeTransparentLogoPng(width: 480, height: 120)
         V14MockURLProtocol.setHandler { request in
@@ -509,8 +509,8 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
                     ],
                 ])
             }
-            if url.path.hasSuffix("/t/p/w1280/v14_fallback_logo.png") {
-                sawFallbackW1280.withLock { $0 = true }
+            if url.path.hasSuffix("/t/p/original/v14_fallback_logo.png") {
+                sawFallbackOriginal.withLock { $0 = true }
                 return .text("Not Found", statusCode: 404)
             }
             if url.path.hasSuffix("/t/p/w500/v14_fallback_logo.png") {
@@ -532,8 +532,8 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
             session: sessionB
         )
         XCTAssertNotNil(resolvedB)
-        XCTAssertTrue(sawFallbackW1280.withLock { $0 }, "TMDB ClearLogo must try w1280 first")
-        XCTAssertTrue(sawFallbackW500.withLock { $0 }, "TMDB ClearLogo must fall back to w500 when w1280 returns 404")
+        XCTAssertTrue(sawFallbackOriginal.withLock { $0 }, "TMDB ClearLogo must try /t/p/original/ first")
+        XCTAssertTrue(sawFallbackW500.withLock { $0 }, "TMDB ClearLogo must fall back to w500 when original returns 404")
         XCTAssertTrue(resolvedB?.sourceUrl.contains("/t/p/w500/v14_fallback_logo.png") == true)
         #endif
     }

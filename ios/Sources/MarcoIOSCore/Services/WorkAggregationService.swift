@@ -355,22 +355,6 @@ public struct InLineSeason: Hashable, Identifiable, Sendable {
 /// Core algorithms for cross-site work identity extraction, search result grouping,
 /// multi-source unified episode slots, and franchise/in-line season discovery.
 public enum WorkAggregationService {
-    private static let leadingChannelTagRe = try! NSRegularExpression(
-        pattern: #"^(?:\s*(?:\[[^\]]{1,14}\]|【[^】]{1,14}】)\s*)+"#,
-        options: []
-    )
-    private static let trailingBracketMetaRe = try! NSRegularExpression(
-        pattern: #"\s*(?:【[^】]*】|\[[^\]]*\])\s*$"#,
-        options: []
-    )
-    private static let trailingParenMetaRe = try! NSRegularExpression(
-        pattern: #"[\s\-_]*[（(]\s*(?:臻彩(?:版|4K|HDR|MAX)?|杜比(?:视界|全景声|版)?|4K[^)）]*|2160[pP][^)）]*|1080[pP][^)）]*|HDR[^)）]*|SDR[^)）]*|高码[^)）]*|原盘[^)）]*|蓝光[^)）]*|国语[^)）]*|粤语[^)）]*|双语[^)）]*|中字[^)）]*|内封[^)）]*|内嵌[^)）]*|未删减[^)）]*|导演剪辑[^)）]*|完整版|纯享版|(?:19|20)\d{2}(?:\s*年)?|更(?:新)?[^)）]*|全\s*\d+\s*[集期话][^)）]*)\s*[)）]\s*$"#,
-        options: [.caseInsensitive]
-    )
-    private static let episodeSuffixRe = try! NSRegularExpression(
-        pattern: #"[\s·\-—:：]*(?:更新至|更至|更新到|连载至|全\s*\d+\s*[集期话篇章]|共\s*\d+\s*[集期话篇章]|已完结|完结).*$"#,
-        options: []
-    )
     private static let qualityTokenRe = try! NSRegularExpression(
         pattern: #"(?<![A-Za-z0-9])(?:4K|2160[pP]|1080[pP]|720[pP]|HD|BD|HDR|SDR|DV|REMUX)(?![A-Za-z0-9])"#,
         options: [.caseInsensitive]
@@ -381,10 +365,6 @@ public enum WorkAggregationService {
     )
     private static let emptyBracketsRe = try! NSRegularExpression(
         pattern: #"\s*(?:\(\s*\)|（\s*）|\[\s*\]|【\s*】)\s*"#,
-        options: []
-    )
-    private static let keyStripRe = try! NSRegularExpression(
-        pattern: #"[\s\-_—–:：,，.。!！?？'"“”‘’()（）\[\]【】《》<>~/\\|]+"#,
         options: []
     )
     private static let fourDigitYearRe = try! NSRegularExpression(
@@ -491,44 +471,21 @@ public enum WorkAggregationService {
 
     /// Strips netdisk release/edition clutter, episode progress tails, and quality tokens.
     public static func cleanDisplayTitle(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        var s = cleanNetdiskSearchTitle(trimmed)
-        s = replaceAll(episodeSuffixRe, in: s, with: "")
-        s = replaceAll(qualityTokenRe, in: s, with: "")
-        s = replaceAll(audioTailRe, in: s, with: "")
-        s = replaceAll(emptyBracketsRe, in: s, with: " ")
-        s = replaceAll(multiSpaceRe, in: s, with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        return s.isEmpty ? trimmed : s
+        CanonicalTitleCleaner.clean(raw)
     }
 
-    /// Folds full-width ASCII / CJK punctuation and strips delimiters for normalized comparison keys.
+    /// Folds Traditional->Simplified Chinese, full-width ASCII / CJK punctuation, and strips delimiters
+    /// for normalized comparison keys.
     public static func normalizeTextKey(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        var folded = String.UnicodeScalarView()
-        for scalar in trimmed.unicodeScalars {
-            let v = scalar.value
-            if v >= 0xFF01 && v <= 0xFF5E, let mapped = UnicodeScalar(v - 0xFEE0) {
-                folded.append(mapped)
-            } else if v == 0x3000 {
-                folded.append(" ")
-            } else if v == 0x30FB || v == 0x2022 || v == 0x2219 {
-                folded.append("·")
-            } else {
-                folded.append(scalar)
-            }
-        }
-        let lower = String(folded).lowercased()
-        let stripped = replaceAll(keyStripRe, in: lower, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return stripped.isEmpty ? trimmed.lowercased() : stripped
+        CanonicalTitleCleaner.normalizeIdentityKey(raw)
     }
 
     // MARK: - Work Identity Extraction & Comparison
 
     /// Extracts canonical title, year, season, split-part number/marker, work type, and work form.
     public static func extractIdentity(from video: CmsVideo) -> WorkIdentity {
-        let display = cleanDisplayTitle(video.title)
+        let parsed = CanonicalTitleCleaner.parse(video.title, year: video.year)
+        let display = parsed.cleanedTitle
         var working = display
 
         let workForm = SeriesScraperService.detectWorkForm(
@@ -546,6 +503,10 @@ public enum WorkAggregationService {
                 next = replaceAll(emptyBracketsRe, in: next, with: " ")
                 next = replaceAll(multiSpaceRe, in: next, with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
                 if !next.isEmpty { working = next }
+                workType = t
+                explicitTypeInTitle = true
+                break
+            } else if matches(pattern, in: video.title) {
                 workType = t
                 explicitTypeInTitle = true
                 break
@@ -586,8 +547,8 @@ public enum WorkAggregationService {
             working = replaceFirst(partNumRe, in: working, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        // 3. Explicit year from `video.year` or leading/bracketed/trailing year in title.
-        var year = parseYear(video.year)
+        // 3. Explicit year from `video.year`, `CanonicalTitleCleaner.parse`, or residual year in title.
+        var year = parseYear(video.year) ?? parsed.extractedYear.flatMap { parseYear($0) }
         if let m = firstMatch(leadingYearEditionRe, in: working),
            let fullR = Range(m.range, in: working)
         {
@@ -1245,25 +1206,6 @@ public enum WorkAggregationService {
             && !u.contains("placeholder")
             && !u.contains("/personage/")
             && !u.contains("/avatar/")
-    }
-
-    private static func cleanNetdiskSearchTitle(_ raw: String) -> String {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !s.isEmpty else { return "" }
-        let strippedPrefix = replaceFirst(leadingChannelTagRe, in: s, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !strippedPrefix.isEmpty {
-            s = strippedPrefix
-        }
-        var prev = ""
-        while prev != s {
-            prev = s
-            var next = replaceFirst(trailingBracketMetaRe, in: s, with: "")
-            next = replaceFirst(trailingParenMetaRe, in: next, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !next.isEmpty {
-                s = next
-            }
-        }
-        return s.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : s
     }
 
     private static func parseYear(_ raw: String) -> Int? {

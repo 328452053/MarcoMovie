@@ -155,22 +155,28 @@ function buildSyntheticDex(classSpecs) {
   const tInt = internType('I');
   const tShortArr = internType('[S');
   const tString = internType('Ljava/lang/String;');
+  const tObject = internType('Ljava/lang/Object;');
   const tHelper = internType('Lcom/marco/test/XorUtil;');
   const sClinit = internString('<clinit>');
+  const sInit = internString('<init>');
   const sDecode = internString('dec');
   const sShortyVoid = internString('V');
   const sShortyDecode = internString('LLIII');
+  const sShortyVL = internString('VL');
 
   // Proto 0: V()
   // Proto 1: Ljava/lang/String;([S,I,I,I)
+  // Proto 2: V(Ljava/lang/String;) (for overload tests)
   const protos = [
     { shortyIdx: sShortyVoid, retTypeIdx: tVoid, paramTypes: [] },
-    { shortyIdx: sShortyDecode, retTypeIdx: tString, paramTypes: [tShortArr, tInt, tInt, tInt] }
+    { shortyIdx: sShortyDecode, retTypeIdx: tString, paramTypes: [tShortArr, tInt, tInt, tInt] },
+    { shortyIdx: sShortyVL, retTypeIdx: tVoid, paramTypes: [tString] }
   ];
 
   const fields = [];
   const methods = [
-    { clsTypeIdx: tHelper, protoIdx: 1, nameIdx: sDecode } // method_idx 0 = XOR decoder
+    { clsTypeIdx: tHelper, protoIdx: 1, nameIdx: sDecode }, // method_idx 0 = XOR decoder
+    { clsTypeIdx: tObject, protoIdx: 0, nameIdx: sInit }    // method_idx 1 = Object.<init>()
   ];
 
   // Prepare per-class fields, methods, and code items
@@ -178,6 +184,7 @@ function buildSyntheticDex(classSpecs) {
   for (const spec of classSpecs) {
     const clsTypeIdx = internType(spec.name);
     let shortFieldIdx = -1;
+    const instanceFieldIdxs = [];
     const directMethods = [];
 
     if (spec.shortValues && spec.shortValues.length) {
@@ -195,13 +202,31 @@ function buildSyntheticDex(classSpecs) {
       ];
       const clinitMethodIdx = methods.length;
       methods.push({ clsTypeIdx, protoIdx: 0, nameIdx: sClinit });
-      directMethods.push({ methodIdx: clinitMethodIdx, units });
+      directMethods.push({ methodIdx: clinitMethodIdx, units, registers: 5, ins: 0 });
+    }
+
+    if (spec.literalFields && typeof spec.literalFields === 'object') {
+      const units = [0x1070, 1, 0x0001]; // invoke-direct {v1}, Object.<init>()
+      for (const [fName, fVal] of Object.entries(spec.literalFields)) {
+        const fNameIdx = internString(fName);
+        const fIdx = fields.length;
+        fields.push({ clsTypeIdx, typeIdx: tString, nameIdx: fNameIdx });
+        instanceFieldIdxs.push(fIdx);
+        const sIdx = internString(String(fVal));
+        units.push(0x001a, sIdx);                    // const-string v0, sIdx
+        units.push((1 << 12) | (0 << 8) | 0x5b, fIdx); // iput-object v0, v1, fIdx
+      }
+      units.push(0x000e); // return-void
+      const initIdx = methods.length;
+      methods.push({ clsTypeIdx, protoIdx: 0, nameIdx: sInit });
+      directMethods.push({ methodIdx: initIdx, units, registers: 2, ins: 1 });
     }
 
     for (const mSpec of (spec.methods || [])) {
       const mNameIdx = internString(mSpec.name);
       const mIdx = methods.length;
-      methods.push({ clsTypeIdx, protoIdx: 0, nameIdx: mNameIdx });
+      const pIdx = mSpec.protoIdx !== undefined ? mSpec.protoIdx : 0;
+      methods.push({ clsTypeIdx, protoIdx: pIdx, nameIdx: mNameIdx });
       const units = [];
       if (mSpec.xorCalls && mSpec.xorCalls.length) {
         assert.ok(shortFieldIdx >= 0, 'xorCalls require shortValues on class');
@@ -218,10 +243,10 @@ function buildSyntheticDex(classSpecs) {
         units.push((4 << 8) | 0x1a, sIdx); // const-string v4, sIdx
       }
       units.push(0x000e); // return-void
-      directMethods.push({ methodIdx: mIdx, units });
+      directMethods.push({ methodIdx: mIdx, units, registers: 5, ins: 0 });
     }
 
-    builtClasses.push({ clsTypeIdx, shortFieldIdx, directMethods });
+    builtClasses.push({ clsTypeIdx, shortFieldIdx, instanceFieldIdxs, directMethods });
   }
 
   // Layout sections sequentially after 112-byte header
@@ -249,12 +274,15 @@ function buildSyntheticDex(classSpecs) {
     return off;
   };
 
-  // Parameter type_list for proto 1
-  align4();
-  const proto1Params = Buffer.alloc(4 + protos[1].paramTypes.length * 2);
-  proto1Params.writeUInt32LE(protos[1].paramTypes.length, 0);
-  protos[1].paramTypes.forEach((t, i) => proto1Params.writeUInt16LE(t, 4 + i * 2));
-  const proto1ParamsOff = appendData(proto1Params);
+  // Parameter type_lists for proto 1 and proto 2
+  const protoParamOffs = [0];
+  for (let pi = 1; pi < protos.length; pi++) {
+    align4();
+    const pBuf = Buffer.alloc(4 + protos[pi].paramTypes.length * 2);
+    pBuf.writeUInt32LE(protos[pi].paramTypes.length, 0);
+    protos[pi].paramTypes.forEach((t, i) => pBuf.writeUInt16LE(t, 4 + i * 2));
+    protoParamOffs.push(appendData(pBuf));
+  }
 
   // String data items
   const stringDataOffs = [];
@@ -271,11 +299,11 @@ function buildSyntheticDex(classSpecs) {
     for (const dm of cls.directMethods) {
       align4();
       const codeBuf = Buffer.alloc(16 + dm.units.length * 2);
-      codeBuf.writeUInt16LE(5, 0);  // registers_size
-      codeBuf.writeUInt16LE(0, 2);  // ins_size
-      codeBuf.writeUInt16LE(4, 4);  // outs_size
-      codeBuf.writeUInt16LE(0, 6);  // tries_size
-      codeBuf.writeUInt32LE(0, 8);  // debug_info_off
+      codeBuf.writeUInt16LE(dm.registers ?? 5, 0);  // registers_size
+      codeBuf.writeUInt16LE(dm.ins ?? 0, 2);        // ins_size
+      codeBuf.writeUInt16LE(4, 4);                  // outs_size
+      codeBuf.writeUInt16LE(0, 6);                  // tries_size
+      codeBuf.writeUInt32LE(0, 8);                  // debug_info_off
       codeBuf.writeUInt32LE(dm.units.length, 12);
       for (let i = 0; i < dm.units.length; i++) {
         codeBuf.writeUInt16LE(dm.units[i] & 0xffff, 16 + i * 2);
@@ -285,13 +313,18 @@ function buildSyntheticDex(classSpecs) {
     }
 
     const parts = [
-      encodeUleb128(cls.shortFieldIdx >= 0 ? 1 : 0), // static_fields_size
-      encodeUleb128(0),                              // instance_fields_size
-      encodeUleb128(encodedMethods.length),          // direct_methods_size
-      encodeUleb128(0)                               // virtual_methods_size
+      encodeUleb128(cls.shortFieldIdx >= 0 ? 1 : 0),    // static_fields_size
+      encodeUleb128(cls.instanceFieldIdxs.length),       // instance_fields_size
+      encodeUleb128(encodedMethods.length),              // direct_methods_size
+      encodeUleb128(0)                                   // virtual_methods_size
     ];
     if (cls.shortFieldIdx >= 0) {
       parts.push(encodeUleb128(cls.shortFieldIdx), encodeUleb128(0x0008));
+    }
+    let prevInstField = 0;
+    for (const fIdx of cls.instanceFieldIdxs) {
+      parts.push(encodeUleb128(fIdx - prevInstField), encodeUleb128(0x0001));
+      prevInstField = fIdx;
     }
     let prevMethodIdx = 0;
     for (const em of encodedMethods) {
@@ -333,7 +366,7 @@ function buildSyntheticDex(classSpecs) {
     const p = protoIdsOff + i * 12;
     dex.writeUInt32LE(pr.shortyIdx, p);
     dex.writeUInt32LE(pr.retTypeIdx, p + 4);
-    dex.writeUInt32LE(i === 1 ? proto1ParamsOff : 0, p + 8);
+    dex.writeUInt32LE(protoParamOffs[i] || 0, p + 8);
   });
   fields.forEach((fl, i) => {
     const p = fieldIdsOff + i * 8;
@@ -365,8 +398,61 @@ function buildSyntheticDex(classSpecs) {
   return dex;
 }
 
+function buildStoredZipWithOptions(entries, opts = {}) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  for (const { name, data } of entries) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const body = Buffer.isBuffer(data) ? data : Buffer.from(data);
+    const crc = guardMod.crc32(body) >>> 0;
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(body.length, 18);
+    local.writeUInt32LE(body.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    nameBuf.copy(local, 30);
+
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(body.length, 20);
+    central.writeUInt32LE(body.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+
+    localParts.push(local, body);
+    centralParts.push(central);
+    offset += local.length + body.length;
+  }
+  const signingBlock = opts.signingBlockBeforeCd ? Buffer.from(opts.signingBlockBeforeCd) : Buffer.alloc(0);
+  const cdOffset = offset + signingBlock.length;
+  const centralBuf = Buffer.concat(centralParts);
+  const gapAfterCd = opts.gapAfterCd ? Buffer.from(opts.gapAfterCd) : Buffer.alloc(0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(cdOffset, 16);
+  eocd.writeUInt16LE(0, 20);
+  return Buffer.concat([...localParts, signingBlock, centralBuf, gapAfterCd, eocd]);
+}
+
 function wrapDexAsFtyGuardJar(dexBytes, extraEntries = []) {
   const innerZip = buildStoredZip([{ name: 'classes.dex', data: dexBytes }]);
+  const guardPayload = guardMod.unwrapGuard(innerZip);
+  return buildStoredZip([{ name: 'assets/ftyshinidie.guard', data: guardPayload }, ...extraEntries]);
+}
+
+function wrapMultiDexAsFtyGuardJar(dexList, extraEntries = []) {
+  const entries = dexList.map((d, i) => ({ name: i === 0 ? 'classes.dex' : `classes${i + 1}.dex`, data: d }));
+  const innerZip = buildStoredZip(entries);
   const guardPayload = guardMod.unwrapGuard(innerZip);
   return buildStoredZip([{ name: 'assets/ftyshinidie.guard', data: guardPayload }, ...extraEntries]);
 }
@@ -401,7 +487,7 @@ class V10CatPawPatchesNodeTests(unittest.TestCase):
     def test_01_guard_extractor_max_mask_and_anti_offset_fallbacks(self) -> None:
         script = r"""
 const guardSrc = fs.readFileSync(path.join(catpawDir, 'drpy-guard-extractor.cjs'), 'utf8');
-assert.ok(guardSrc.startsWith('/* MARCO_IOS_CATPAW_PATCHED_V1 */'), 'Missing MARCO_IOS_CATPAW_PATCHED_V1 marker');
+assert.ok(guardSrc.startsWith('/* MARCO_IOS_CATPAW_PATCHED_V2 */'), 'Missing MARCO_IOS_CATPAW_PATCHED_V2 marker');
 assert.ok(guardMod.MAX >= 48 * 1024 * 1024, 'MAX ceiling must be >= 48MB');
 
 // 1. deriveFtyNativeMask on synthetic 110000-byte ELF64 with unknown SHA and PT_LOAD mapping
@@ -514,7 +600,7 @@ console.log(JSON.stringify({ ok: true, derivedMask, appgzOrigin: appgzCfg.origin
     def test_02_fty_extractor_shifted_triples_and_fuzzy_class_fallback(self) -> None:
         script = r"""
 const ftySrc = fs.readFileSync(path.join(catpawDir, 'drpy-fty-extractor.cjs'), 'utf8');
-assert.ok(ftySrc.startsWith('/* MARCO_IOS_CATPAW_PATCHED_V1 */'), 'Missing MARCO_IOS_CATPAW_PATCHED_V1 marker');
+assert.ok(ftySrc.startsWith('/* MARCO_IOS_CATPAW_PATCHED_V2 */'), 'Missing MARCO_IOS_CATPAW_PATCHED_V2 marker');
 const ftyMod = require(path.join(catpawDir, 'drpy-fty-extractor.cjs'));
 
 // 1. nmyswv-v1 (shifted defaultHost + fuzzy lowercase class name resolution)
@@ -640,7 +726,7 @@ console.log(JSON.stringify({ ok: true, testedAdapters: ['nmyswv-v1', 'jpys-v1', 
     def test_03_wex_extractor_accepts_ftyshinidie_guard_without_wexguard_so(self) -> None:
         script = r"""
 const wexSrc = fs.readFileSync(path.join(catpawDir, 'drpy-wex-extractor.cjs'), 'utf8');
-assert.ok(wexSrc.startsWith('/* MARCO_IOS_CATPAW_PATCHED_V1 */'), 'Missing MARCO_IOS_CATPAW_PATCHED_V1 marker');
+assert.ok(wexSrc.startsWith('/* MARCO_IOS_CATPAW_PATCHED_V2 */'), 'Missing MARCO_IOS_CATPAW_PATCHED_V2 marker');
 const wexMod = require(path.join(catpawDir, 'drpy-wex-extractor.cjs'));
 
 // 1. Plain literal class inside assets/ftyshinidie.guard (NO wexguard_v8.so, NO wexshinidie.guard)
@@ -693,7 +779,7 @@ console.log(JSON.stringify({ ok: true, plainOrigin: plainRes.origin, xorOrigin: 
     def test_04_fy_adapter_redirects_and_catalogue_selectors(self) -> None:
         script = r"""
 const fySrc = fs.readFileSync(path.join(catpawDir, 'drpy-fy-adapter.cjs'), 'utf8');
-assert.ok(fySrc.startsWith('/* MARCO_IOS_CATPAW_PATCHED_V1 */'), 'Missing MARCO_IOS_CATPAW_PATCHED_V1 marker');
+assert.ok(fySrc.startsWith('/* MARCO_IOS_CATPAW_PATCHED_V2 */'), 'Missing MARCO_IOS_CATPAW_PATCHED_V2 marker');
 const fyRule = require(path.join(catpawDir, 'drpy-fy-adapter.cjs'));
 const depsCode = fs.readFileSync(path.join(catpawDir, 'drpy-dependencies.js'), 'utf8');
 
@@ -866,7 +952,7 @@ console.log(JSON.stringify({ ok: true, redirectHopsVerified: hopLog.length, sele
         self.assertTrue(host_js.is_file(), f"Missing patched host.cjs at {host_js}")
         text = host_js.read_text(encoding="utf-8")
         for token in (
-            "MARCO_IOS_CATPAW_PATCHED_V1",
+            "MARCO_IOS_CATPAW_PATCHED_V2",
             "route === '_reset_network'",
             "destroyMainThreadNetworkPools",
             "__iosDestroyWorkerNetworkPools",
@@ -881,6 +967,643 @@ console.log(JSON.stringify({ ok: true, redirectHopsVerified: hopLog.length, sele
             check=False,
         )
         self.assertEqual(proc.returncode, 0, f"node --check failed on patched host.cjs: {proc.stderr}")
+
+    def test_07_dm84_and_auete_full_semantic_fallbacks(self) -> None:
+        script = r"""
+const dm84Rule = require(path.join(catpawDir, 'drpy-dm84-adapter.cjs'));
+const aueteRule = require(path.join(catpawDir, 'drpy-auete-adapter.cjs'));
+const expectedDm84Default = ['https:', '', ['dm84', 'tv'].join('.')].join('/');
+const expectedAueteDefault = ['https:', '', ['auete', 'pro'].join('.')].join('/');
+
+// 1. dm84-v1 with obfuscated field names (fields.a1 / fields.b2) via literalFields
+const dm84FieldsDex = buildSyntheticDex([
+  {
+    name: 'Lcom/github/catvod/spider/Dm84;',
+    literalFields: {
+      a1: 'https://dm84.marco.test',
+      b2: 'https://jx.marco.test/api/parse'
+    }
+  }
+]);
+const dm84FieldsCfg = guardMod.extractKnownPlugin(wrapDexAsFtyGuardJar(dm84FieldsDex), 'dm84-v1');
+assert.equal(dm84FieldsCfg.origin, 'https://dm84.marco.test');
+assert.equal(dm84FieldsCfg.parser, 'https://jx.marco.test/api/parse');
+assert.equal(dm84FieldsCfg.parserOrigin, 'https://jx.marco.test');
+assert.ok(dm84Rule(dm84FieldsCfg).includes('dm84.marco.test'));
+
+// 2. dm84-v1 with XOR <clinit> table and arbitrary method names (no literalFields)
+const dm84XorPack = packShortTable(11, [
+  { method: '<init>', value: 'https://dm84-xor.marco.test', mask: 0x2b },
+  { method: 'p', value: 'https://jx-xor.marco.test/parse', mask: 0x2c },
+  { method: 'h', value: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) MarcoDm84/2.0', mask: 0x2d }
+]);
+const dm84XorDex = buildSyntheticDex([
+  {
+    name: 'Lcom/github/catvod/spider/DM84Spider;',
+    shortValues: dm84XorPack.values,
+    methods: [
+      { name: '<init>', xorCalls: dm84XorPack.placements.filter(p => p.method === '<init>') },
+      { name: 'p', xorCalls: dm84XorPack.placements.filter(p => p.method === 'p') },
+      { name: 'h', xorCalls: dm84XorPack.placements.filter(p => p.method === 'h') }
+    ]
+  }
+]);
+const dm84XorCfg = guardMod.extractKnownPlugin(wrapDexAsFtyGuardJar(dm84XorDex), 'dm84-v1');
+assert.equal(dm84XorCfg.origin, 'https://dm84-xor.marco.test');
+assert.equal(dm84XorCfg.parser, 'https://jx-xor.marco.test/parse');
+assert.equal(dm84XorCfg.userAgent, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) MarcoDm84/2.0');
+
+// 3. dm84-v1 with empty/obfuscated class missing origin -> defaults cleanly to dm84.tv without throwing
+const dm84EmptyDex = buildSyntheticDex([
+  {
+    name: 'Lcom/github/catvod/spider/Dm84;',
+    methods: [{ name: 'a', plainStrings: ['not-a-url', 'foo'] }]
+  }
+]);
+const dm84DefaultCfg = guardMod.extractKnownPlugin(wrapDexAsFtyGuardJar(dm84EmptyDex), 'dm84-v1');
+assert.equal(dm84DefaultCfg.origin, expectedDm84Default);
+assert.equal(dm84DefaultCfg.parser, expectedDm84Default + '/');
+assert.ok(dm84Rule(dm84DefaultCfg).includes(expectedDm84Default));
+
+// 4. auete-v1 with fuzzy class, multiple <init> & playerContent overloads, and XOR constants
+const aueteXorPack = packShortTable(5, [
+  { method: '<init>', value: 'https://auete-xor.marco.test', mask: 0x47 },
+  { method: 'playerContent', value: 'https://media.marco.test/hls/v1/', mask: 0x48 }
+]);
+const aueteMultiDex = buildSyntheticDex([
+  {
+    name: 'Lcom/github/catvod/spider/AuetePro;',
+    shortValues: aueteXorPack.values,
+    methods: [
+      { name: '<init>', protoIdx: 0, plainStrings: ['noop'] },
+      { name: '<init>', protoIdx: 2, xorCalls: aueteXorPack.placements.filter(p => p.method === '<init>') },
+      { name: 'playerContent', protoIdx: 0, plainStrings: ['fallback'] },
+      { name: 'playerContent', protoIdx: 2, xorCalls: aueteXorPack.placements.filter(p => p.method === 'playerContent') }
+    ]
+  }
+]);
+const aueteCfg = guardMod.extractKnownPlugin(wrapDexAsFtyGuardJar(aueteMultiDex), 'auete-v1');
+assert.equal(aueteCfg.origin, 'https://auete-xor.marco.test');
+assert.equal(aueteCfg.mediaBase, 'https://media.marco.test/hls/v1/');
+assert.ok(aueteRule(aueteCfg).includes('auete-xor.marco.test'));
+
+// 5. auete-v1 with missing origin -> defaults cleanly to auete.pro without guard_artifact_invalid
+const aueteEmptyDex = buildSyntheticDex([
+  {
+    name: 'Lcom/github/catvod/spider/Auete;',
+    methods: [{ name: 'init', plainStrings: ['empty'] }]
+  }
+]);
+const aueteDefaultCfg = guardMod.extractKnownPlugin(wrapDexAsFtyGuardJar(aueteEmptyDex), 'auete-v1');
+assert.equal(aueteDefaultCfg.origin, expectedAueteDefault);
+assert.equal(aueteDefaultCfg.mediaBase, expectedAueteDefault + '/');
+assert.ok(aueteRule(aueteDefaultCfg).includes(expectedAueteDefault));
+
+console.log(JSON.stringify({ ok: true, dm84Default: dm84DefaultCfg.origin, aueteDefault: aueteDefaultCfg.origin }));
+"""
+        res = self._run_node(script)
+        self.assertTrue(res["ok"])
+
+    def test_08_kanqiu_and_wexkanqiu_multidex_merge_and_default_origin(self) -> None:
+        script = r"""
+const ftyMod = require(path.join(catpawDir, 'drpy-fty-extractor.cjs'));
+const wexMod = require(path.join(catpawDir, 'drpy-wex-extractor.cjs'));
+const expectedKanqiuDefault = ['http:', '', ['www', '88kanqiu', 'live'].join('.')].join('/');
+
+// 1. kanqiu-v1 in classes2.dex (Multi-DEX!) + fuzzy class name + CSS selectors vs real xxteaKey + merge/* XOR helper in classes3.dex
+const stubDex1 = buildSyntheticDex([
+  { name: 'Lcom/github/catvod/spider/DummyStub;', methods: [{ name: 'a', plainStrings: ['stub'] }] }
+]);
+const kqPack = packShortTable(9, [
+  { method: 'categoryContent', value: '.list-group-item.active', mask: 0x33 },
+  { method: 'categoryContent', value: 'a[href*="/match/"]', mask: 0x34 },
+  { method: 'categoryContent', value: 'match/([0-9]+)/live', mask: 0x35 },
+  { method: 'playerContent', value: 'KanQiuSecret2026V2Key!', mask: 0x36 }
+]);
+const kqDex2 = buildSyntheticDex([
+  {
+    name: 'Lcom/github/catvod/spider/KanQiuLive;',
+    shortValues: kqPack.values,
+    methods: [
+      { name: 'categoryContent', xorCalls: kqPack.placements.filter(p => p.method === 'categoryContent') },
+      { name: 'playerContent', xorCalls: kqPack.placements.filter(p => p.method === 'playerContent') }
+    ]
+  }
+]);
+const kqMergePack = packShortTable(4, [
+  { method: 'cfg', value: 'https://kanqiu-merge.marco.test', mask: 0x37 },
+  { method: 'cfg', value: 'Mozilla/5.0 (X11; Linux x86_64) MarcoKanQiu/2.0', mask: 0x38 }
+]);
+const kqDex3 = buildSyntheticDex([
+  {
+    name: 'Lcom/github/catvod/spider/merge/k/NetHelper;',
+    shortValues: kqMergePack.values,
+    methods: [{ name: 'cfg', xorCalls: kqMergePack.placements }]
+  }
+]);
+const kqMultiJar = wrapMultiDexAsFtyGuardJar([stubDex1, kqDex2, kqDex3]);
+const kqRes = ftyMod.extractFty(kqMultiJar, 'kanqiu-v1', '');
+assert.equal(kqRes.origin, 'https://kanqiu-merge.marco.test');
+assert.equal(kqRes.defaultHost, 'https://kanqiu-merge.marco.test');
+assert.equal(kqRes.xxteaKey, 'KanQiuSecret2026V2Key!', 'CSS selectors/regexes must never be mistaken for xxteaKey');
+assert.equal(kqRes.userAgent, 'Mozilla/5.0 (X11; Linux x86_64) MarcoKanQiu/2.0');
+
+// 2. kanqiu-v1 with missing origin in classes2.dex -> defaults cleanly to 88kanqiu.live
+const kqEmptyJar = wrapMultiDexAsFtyGuardJar([
+  stubDex1,
+  buildSyntheticDex([
+    {
+      name: 'Lcom/github/catvod/spider/Kanqiu;',
+      methods: [{ name: 'init', plainStrings: ['.list-group-item', 'KanQiuFallbackKey99'] }]
+    }
+  ])
+]);
+const kqDefaultRes = ftyMod.extractFty(kqEmptyJar, 'kanqiu-v1', '');
+assert.equal(kqDefaultRes.origin, expectedKanqiuDefault);
+assert.equal(kqDefaultRes.defaultHost, expectedKanqiuDefault);
+
+// 3. wexkanqiu-v1 in classes2.dex with non-16/24/32 xxteaKey (10 chars), defaultPic separated from defaultHost,
+// and missing site host defaulting cleanly to 88kanqiu.live
+const wexKqDex2 = buildSyntheticDex([
+  {
+    name: 'Lcom/github/catvod/spider/SportAiKanqiu;',
+    methods: [
+      {
+        name: 'categoryContent',
+        plainStrings: ['https://cdn.marco.test/static/logo.png', '.list-group-item']
+      },
+      {
+        name: 'playerContent',
+        plainStrings: ['WexKey10Ab', 'a[href*="/match/"]']
+      }
+    ]
+  }
+]);
+const wexKqJar = buildStoredZip([
+  { name: 'classes.dex', data: stubDex1 },
+  { name: 'classes2.dex', data: wexKqDex2 }
+]);
+const wexKqRes = wexMod.extractWex(wexKqJar, 'wexkanqiu-v1', '');
+assert.equal(wexKqRes.origin, expectedKanqiuDefault, 'defaultPic .png must not be mistaken for defaultHost/origin');
+assert.equal(wexKqRes.defaultHost, expectedKanqiuDefault);
+assert.equal(wexKqRes.defaultPic, 'https://cdn.marco.test/static/logo.png');
+assert.equal(wexKqRes.xxteaKey, 'WexKey10Ab', 'Non-16/24/32 xxteaKey length must be accepted');
+assert.equal(wexKqRes.filtersJson, '{}');
+
+// 4. wexduoduo-v1 with XOR-encrypted merge/* remote helper in classes2.dex
+const remotePack = packShortTable(6, [
+  { method: '<clinit>', value: 'https://wex-api.marco.test/api0.txt', mask: 0x55 },
+  { method: '<clinit>', value: 'https://wex-api.marco.test/api1.txt', mask: 0x56 },
+  { method: 'dec', value: 'AES/CBC/PKCS5Padding', mask: 0x57 },
+  { method: 'dec', value: '0123456789abcdef', mask: 0x58 },
+  { method: 'dec', value: 'fedcba9876543210', mask: 0x59 }
+]);
+const wexDdDex1 = buildSyntheticDex([
+  {
+    name: 'Lcom/github/catvod/spider/AiNewDuoDuo;',
+    methods: [{ name: '<init>', plainStrings: ['duoduoKey'] }]
+  }
+]);
+const wexDdDex2 = buildSyntheticDex([
+  {
+    name: 'Lcom/github/catvod/spider/merge/z9/RemoteCfg;',
+    shortValues: remotePack.values,
+    methods: [
+      { name: 'initUrls', xorCalls: remotePack.placements.filter(p => p.method === '<clinit>') },
+      { name: 'dec', xorCalls: remotePack.placements.filter(p => p.method === 'dec') }
+    ]
+  }
+]);
+const wexDdRes = wexMod.extractWex(wrapMultiDexAsFtyGuardJar([wexDdDex1, wexDdDex2]), 'wexduoduo-v1', '');
+assert.equal(wexDdRes.apiTxt0, 'https://wex-api.marco.test/api0.txt');
+assert.equal(wexDdRes.apiTxt1, 'https://wex-api.marco.test/api1.txt');
+assert.equal(wexDdRes.remoteAesKey, '0123456789abcdef');
+assert.equal(wexDdRes.remoteAesIv, 'fedcba9876543210');
+assert.equal(wexDdRes.origin, 'https://wex-api.marco.test');
+
+console.log(JSON.stringify({ ok: true, kqOrigin: kqRes.origin, wexKqDefault: wexKqRes.origin, ddOrigin: wexDdRes.origin }));
+"""
+        res = self._run_node(script)
+        self.assertTrue(res["ok"])
+
+    def test_09_zip_shared_budget_signing_block_and_duplicate_entries(self) -> None:
+        script = r"""
+// 1. Shared-budget multi-probe on a large (~36MB) ZIP archive must NEVER double-count across probes
+const bigBlob = Buffer.alloc(18 * 1024 * 1024, 0x41);
+const probeZip = buildStoredZip([
+  { name: 'assets/blob1.dat', data: bigBlob },
+  { name: 'assets/blob2.dat', data: bigBlob },
+  { name: 'assets/target_a.txt', data: Buffer.from('alpha') },
+  { name: 'assets/target_b.txt', data: Buffer.from('beta') }
+]);
+const sharedBudget = { bytes: 0, entries: 0 };
+// 4 missing probes + 2 hit probes = 6 scans of a 36MB archive (would be 216MB > 128MB if double-counted!)
+for (const miss of ['assets/missing1', 'assets/missing2', 'assets/missing3', 'assets/missing4']) {
+  assert.throws(() => guardMod.zipMember(probeZip, miss, sharedBudget), /invalid_artifact/);
+}
+assert.equal(guardMod.zipMember(probeZip, 'assets/target_a.txt', sharedBudget).toString('utf8'), 'alpha');
+assert.equal(guardMod.zipMember(probeZip, 'assets/target_b.txt', sharedBudget).toString('utf8'), 'beta');
+assert.equal(sharedBudget.seenZipOffsets.size, 1, 'Outer archive must be accounted for exactly once');
+assert.equal(sharedBudget.entries, 4, 'Entry count must not be double-counted across probes');
+assert.ok(sharedBudget.bytes < 40 * 1024 * 1024, 'Uncompressed bytes must be counted once');
+
+// 2. APK Signing Block before CD + trailing gap after CD + duplicate non-target entries (repacked APK)
+const apkZip = buildStoredZipWithOptions(
+  [
+    { name: 'META-INF/MANIFEST.MF', data: Buffer.from('Manifest-Version: 1.0\n') },
+    { name: 'META-INF/MANIFEST.MF', data: Buffer.from('Manifest-Version: 1.0\n') },
+    { name: 'assets/ok.txt', data: Buffer.from('repacked-ok') }
+  ],
+  {
+    signingBlockBeforeCd: Buffer.from('APK Sig Block 42'.repeat(8)),
+    gapAfterCd: Buffer.alloc(32, 0x00)
+  }
+);
+assert.equal(guardMod.zipMember(apkZip, 'assets/ok.txt').toString('utf8'), 'repacked-ok');
+
+// 3. Ambiguous duplicate TARGET entry must still be rejected
+assert.throws(() => guardMod.zipMember(apkZip, 'META-INF/MANIFEST.MF'), /invalid_artifact/);
+
+console.log(JSON.stringify({ ok: true, budgetBytes: sharedBudget.bytes, seenZips: sharedBudget.seenZipOffsets.size }));
+"""
+        res = self._run_node(script)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["seenZips"], 1)
+
+    def test_10_t4_apptt_and_fy_extractor_and_adapter_fallbacks(self) -> None:
+        script = r"""
+const t4Ext = require(path.join(catpawDir, 'drpy-t4-extractor.cjs'));
+const t4Rule = require(path.join(catpawDir, 'drpy-t4-adapter.cjs'));
+const appttExt = require(path.join(catpawDir, 'drpy-apptt-extractor.cjs'));
+const fyExt = require(path.join(catpawDir, 'drpy-fy-extractor.cjs'));
+const fyRule = require(path.join(catpawDir, 'drpy-fy-adapter.cjs'));
+
+// 1. drpy-t4-extractor.cjs: multi-DEX JAR without native .so + plain JSON with extra keys + plain URL
+const dummyDex = buildSyntheticDex([{ name: 'Lcom/marco/Stub;', methods: [{ name: 'a', plainStrings: ['x'] }] }]);
+const noNativeJar = buildStoredZip([
+  { name: 'classes.dex', data: dummyDex },
+  { name: 'classes2.dex', data: dummyDex }
+]);
+const t4CfgJson = t4Ext.extractT4(noNativeJar, JSON.stringify({
+  siteUrl: 'https://t4-new.marco.test/api.php/provide/vod',
+  type: '4',
+  name: 'ExtraNameIgnored',
+  danmu: true,
+  ua: 'MarcoT4Agent/2.0'
+}));
+assert.equal(t4CfgJson.origin, 'https://t4-new.marco.test');
+assert.equal(t4CfgJson.type, 4);
+assert.equal(t4CfgJson.userAgent, 'MarcoT4Agent/2.0');
+
+const t4CfgUrl = t4Ext.extractT4(noNativeJar, 'https://t4-plain.marco.test/t4');
+assert.equal(t4CfgUrl.origin, 'https://t4-plain.marco.test');
+
+// 2. drpy-t4-adapter.cjs: relaxed origin check (http->https upgrade & redirected host) + code:0 + filters + array url + parse:2 + custom schemes
+const redirectedRuleCode = t4Rule({
+  ...t4CfgJson,
+  origin: 'http://t4-old.marco.test'
+});
+assert.ok(redirectedRuleCode.includes('t4-new.marco.test'));
+const sameSchemeRedirectRule = t4Rule({
+  ...t4CfgJson,
+  origin: 'https://t4-other.marco.test'
+});
+assert.ok(sameSchemeRedirectRule.includes('filterable:1'));
+
+const seenReqUrls = [];
+const t4Sandbox = {
+  console, Date, Math, JSON, Object, Array, String, Number, RegExp, Error,
+  encodeURIComponent, decodeURIComponent,
+  __drpy: {},
+  joinUrl: (base, rel) => new URL(rel, base).href,
+  pdfa: () => [],
+  pdfh: html => String(html).replace(/<[^>]+>/g, ''),
+  unsupportedFeature: code => { throw new Error(code); },
+  req: (targetUrl) => {
+    seenReqUrls.push(targetUrl);
+    if (targetUrl.includes('filter=true')) {
+      return {
+        code: 200,
+        content: JSON.stringify({
+          code: 0,
+          class: [{ type_id: '1', type_name: '电影' }],
+          filters: { '1': [{ key: 'area', name: '地区', value: [{ n: '国产', v: 'cn' }] }] },
+          list: [{ vod_id: '101', vod_name: '测试影片', vod_pic: '' }]
+        })
+      };
+    }
+    if (targetUrl.includes('ac=detail')) {
+      return {
+        code: 200,
+        content: JSON.stringify({
+          code: '0',
+          page: 1, pagecount: 1, limit: 20, total: 1,
+          list: [{ vod_id: '102', vod_name: '筛选结果', vod_pic: '' }]
+        })
+      };
+    }
+    if (targetUrl.includes('play=arr')) {
+      return {
+        code: 200,
+        content: JSON.stringify({
+          code: 0,
+          parse: 2,
+          url: ['原画', 'https://cdn.marco.test/4k.m3u8', '高清', 'https://cdn.marco.test/hd.m3u8']
+        })
+      };
+    }
+    if (targetUrl.includes('play=mm')) {
+      return { code: 200, content: JSON.stringify({ code: 0, parse: 0, url: 'mmshare://share_token_1' }) };
+    }
+    if (targetUrl.includes('play=push')) {
+      return { code: 200, content: JSON.stringify({ code: 0, parse: 0, url: 'push://https://pan.quark.cn/s/xyz123' }) };
+    }
+    return { code: 404, content: '' };
+  }
+};
+t4Sandbox.globalThis = t4Sandbox;
+vm.runInNewContext(redirectedRuleCode, t4Sandbox);
+t4Sandbox.rule._install();
+
+const homeRes = t4Sandbox.__drpy.home();
+assert.equal(homeRes.class.length, 1);
+assert.ok(homeRes.filters['1'] && homeRes.filters['1'].length === 1, 'T4 home() must pass through server filters');
+
+const catRes = t4Sandbox.__drpy.category('1', 1, true, { area: 'cn', year: '2026' });
+assert.equal(catRes.list.length, 1);
+const catUrl = seenReqUrls.find(u => u.includes('ac=detail'));
+assert.ok(catUrl.includes('ext='), 'T4 category() must forward filter params instead of throwing drpy_filter_not_supported');
+
+const playArr = t4Sandbox.__drpy.play('line1', 'arr');
+assert.equal(playArr.parse, 2);
+assert.equal(playArr.url, 'https://cdn.marco.test/4k.m3u8');
+assert.ok(Array.isArray(playArr.urls) && playArr.urls.length === 4);
+
+const playMm = t4Sandbox.__drpy.play('line1', 'mm');
+assert.equal(playMm.url, 'mmshare://share_token_1');
+
+const playPush = t4Sandbox.__drpy.play('line1', 'push');
+assert.equal(playPush.url, 'push://https://pan.quark.cn/s/xyz123');
+
+// 3. drpy-apptt-extractor.cjs: null native .so + Multi-DEX (AppTT in classes2.dex) + plain URL ext
+const appttPack = packShortTable(8, [
+  { method: '<init>', value: 'okhttp/4.12.0', mask: 0x61 },
+  { method: 'sign', value: 'AppTTSignSecretKey_0123456789ABCDEFGH', mask: 0x62 }
+]);
+const appttDex2 = buildSyntheticDex([
+  {
+    name: 'Lcom/github/catvod/spider/AppTT;',
+    shortValues: appttPack.values,
+    methods: [
+      { name: '<init>', xorCalls: appttPack.placements.filter(p => p.method === '<init>') },
+      { name: 'sign', xorCalls: appttPack.placements.filter(p => p.method === 'sign') }
+    ]
+  }
+]);
+const appttJar = wrapMultiDexAsFtyGuardJar([dummyDex, appttDex2]);
+const appttCfg = appttExt.extractAppTT(appttJar, 'https://apptt.marco.test/api/');
+assert.equal(appttCfg.origin, 'https://apptt.marco.test');
+assert.equal(appttCfg.api, 'https://apptt.marco.test/api');
+assert.equal(appttCfg.signKey, 'AppTTSignSecretKey_0123456789ABCDEFGH');
+assert.equal(appttCfg.userAgent, 'okhttp/4.12.0');
+
+// 4. drpy-fy-extractor.cjs: Multi-DEX (Fy in classes2.dex) + merge/* XOR constants + relaxed normalizeConfig
+const fyMergePack = packShortTable(3, [
+  { method: 'cfg', value: 'https://fy-xor.marco.test', mask: 0x71 },
+  { method: 'cfg', value: 'https://parser-xor.marco.test/player/mplayer.php', mask: 0x72 },
+  { method: 'cfg', value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) MarcoFyXor/2.0', mask: 0x73 }
+]);
+const fyDex2 = buildSyntheticDex([
+  { name: 'Lcom/github/catvod/spider/Fy;', methods: [{ name: 'init', plainStrings: ['stub'] }] },
+  {
+    name: 'Lcom/github/catvod/spider/merge/f/FyHelper;',
+    shortValues: fyMergePack.values,
+    methods: [{ name: 'cfg', xorCalls: fyMergePack.placements }]
+  }
+]);
+const fyCfg = fyExt.extractFy(wrapMultiDexAsFtyGuardJar([dummyDex, fyDex2]));
+assert.equal(fyCfg.origin, 'https://fy-xor.marco.test');
+assert.equal(fyCfg.parsers[0], 'https://parser-xor.marco.test/player/mplayer.php');
+assert.equal(fyCfg.userAgent, 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) MarcoFyXor/2.0');
+assert.ok(fyRule(fyCfg).includes('fy-xor.marco.test'));
+
+const relaxedFyNorm = fyExt.normalizeConfig({
+  origin: 'https://fy-relaxed.marco.test/index.html',
+  parsers: ['https://custom-jx.marco.test/jx?url='],
+  parserMap: { co: 'https://custom-jx.marco.test/jx?url=' },
+  extraDebugKey: 'ignored'
+});
+assert.equal(relaxedFyNorm.origin, 'https://fy-relaxed.marco.test');
+assert.equal(relaxedFyNorm.parserMap.JD4K, 'https://custom-jx.marco.test/jx?url=');
+
+console.log(JSON.stringify({ ok: true, t4Origin: t4CfgJson.origin, appttApi: appttCfg.api, fyOrigin: fyCfg.origin }));
+"""
+        res = self._run_node(script)
+        self.assertTrue(res["ok"])
+
+    def test_11_bilibili_412_self_healing_in_drpy_http_and_fetch(self) -> None:
+        script = r"""
+const http = require('node:http');
+const net = require('node:net');
+
+(async () => {
+  // Real local HTTP server simulating api.bilibili.com returning 412 on first try, 200 on retry
+  const fetchLogs = [];
+  const drpyLogs = [];
+  const server = http.createServer((req, res) => {
+    const entry = {
+      url: req.url,
+      cookie: req.headers['cookie'] || '',
+      referer: req.headers['referer'] || '',
+      ua: req.headers['user-agent'] || ''
+    };
+    if (req.url.startsWith('/fetch-test')) {
+      fetchLogs.push(entry);
+      if (fetchLogs.length === 1) {
+        res.writeHead(412, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: -412, message: 'risk control' }));
+      } else {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 0, attempt: fetchLogs.length }));
+      }
+      return;
+    }
+    if (req.url.startsWith('/drpy-test')) {
+      drpyLogs.push(entry);
+      if (drpyLogs.length === 1) {
+        res.writeHead(412, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: -412, message: 'risk control' }));
+      } else {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 0, attempt: drpyLogs.length }));
+      }
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+
+  try {
+    // --- Part 1: fetch.cjs ---
+    delete globalThis.__marcoIosBiliFingerprint;
+    const fetchMod = require(path.join(catpawDir, 'fetch.cjs'));
+    const fetchFn = fetchMod.default || fetchMod;
+    const localBiliAgent = new http.Agent();
+    localBiliAgent.createConnection = (_opts, cb) => net.createConnection({ host: '127.0.0.1', port }, cb);
+
+    const resp1 = await fetchFn('http://api.bilibili.com/fetch-test/nav', {
+      agent: localBiliAgent,
+      headers: {
+        Cookie: 'SESSDATA=user_secret_sess_1; bili_jct=csrf_abc',
+        'User-Agent': 'okhttp/4.12.0'
+      }
+    });
+    assert.equal(resp1.status, 200, 'fetch.cjs must self-heal HTTP 412 with automatic one-time retry');
+    const body1 = await resp1.json();
+    assert.equal(body1.attempt, 2);
+    assert.equal(fetchLogs.length, 2);
+
+    const extractBuvid3 = ck => (/(?:^|;\s*)buvid3=([^;]+)/i.exec(ck) || [])[1] || '';
+    const extractBNut = ck => (/(?:^|;\s*)b_nut=([^;]+)/i.exec(ck) || [])[1] || '';
+
+    for (const log of fetchLogs) {
+      assert.ok(log.cookie.includes('SESSDATA=user_secret_sess_1'), 'SESSDATA must be strictly preserved');
+      assert.ok(log.cookie.includes('bili_jct=csrf_abc'), 'Existing user cookies must be preserved');
+      assert.ok(extractBuvid3(log.cookie).endsWith('infoc'), 'buvid3 must end with infoc');
+      assert.ok(/^\d{9,}$/.test(extractBNut(log.cookie)), 'b_nut must be unix epoch seconds');
+      assert.equal(log.referer, 'https://www.bilibili.com/');
+      assert.ok(log.ua.includes('Chrome/') && !log.ua.includes('okhttp/'), 'Desktop browser UA must be injected');
+    }
+    assert.notEqual(
+      extractBuvid3(fetchLogs[0].cookie),
+      extractBuvid3(fetchLogs[1].cookie),
+      'buvid3 fingerprint must rotate on HTTP 412 retry'
+    );
+
+    // Subsequent request reuses persisted rotated fingerprint
+    const resp2 = await fetchFn('http://api.bilibili.com/fetch-test/nav2', {
+      agent: localBiliAgent,
+      headers: { Cookie: 'SESSDATA=user_secret_sess_1' }
+    });
+    assert.equal(resp2.status, 200);
+    assert.equal(fetchLogs.length, 3);
+    assert.equal(extractBuvid3(fetchLogs[2].cookie), extractBuvid3(fetchLogs[1].cookie), 'Fingerprint must persist in process');
+
+    // --- Part 2: drpy-http.cjs ---
+    delete globalThis.__marcoIosBiliFingerprint;
+    const origHttpRequest = http.request;
+    const dns = require('node:dns');
+    const origDnsLookup = dns.lookup;
+    dns.lookup = (host, opts, cb) => {
+      const fn = typeof opts === 'function' ? opts : cb;
+      if (host === 'api.bilibili.com') {
+        if (opts && opts.all) return fn(null, [{ address: '1.1.1.1', family: 4 }]);
+        return fn(null, '1.1.1.1', 4);
+      }
+      return origDnsLookup(host, opts, cb);
+    };
+    http.request = (target, opts, cb) => {
+      const rewritten = new URL(target.toString());
+      rewritten.hostname = '127.0.0.1';
+      rewritten.port = String(port);
+      const cleanOpts = { ...opts };
+      delete cleanOpts.lookup;
+      return origHttpRequest.call(http, rewritten, cleanOpts, cb);
+    };
+    try {
+      const { SourceHttp } = require(path.join(catpawDir, 'drpy-http.cjs'));
+      const { MAX_RESULT } = require(path.join(catpawDir, 'drpy-schema.cjs'));
+      const sh = new SourceHttp({
+        origin: 'http://api.bilibili.com',
+        headers: { Cookie: 'SESSDATA=drpy_sess_42' },
+        requestTimeoutMs: 5000
+      });
+      const sab = new SharedArrayBuffer(MAX_RESULT + 16);
+      const state = new Int32Array(sab, 0, 4);
+      sh.receive({
+        kind: 'http',
+        id: 1,
+        buffer: sab,
+        url: 'http://api.bilibili.com/drpy-test/space',
+        options: { headers: { 'User-Agent': 'okhttp/3.14.9' } },
+        deadline: Date.now() + 5000
+      });
+      await new Promise((resolve, reject) => {
+        const start = Date.now();
+        const poll = () => {
+          if (Atomics.load(state, 0) !== 0) return resolve();
+          if (Date.now() - start > 4000) return reject(new Error('drpy-http timeout'));
+          setTimeout(poll, 10);
+        };
+        poll();
+      });
+      assert.equal(Atomics.load(state, 0), 1, 'drpy-http must succeed after 412 self-healing retry');
+      const len = Atomics.load(state, 1);
+      const payload = JSON.parse(Buffer.from(sab, 16, len).toString('utf8'));
+      assert.equal(payload.code, 200);
+      assert.equal(drpyLogs.length, 2);
+      assert.ok(drpyLogs[0].cookie.includes('SESSDATA=drpy_sess_42'));
+      assert.ok(drpyLogs[1].cookie.includes('SESSDATA=drpy_sess_42'));
+      assert.ok(extractBuvid3(drpyLogs[0].cookie).endsWith('infoc'));
+      assert.notEqual(extractBuvid3(drpyLogs[0].cookie), extractBuvid3(drpyLogs[1].cookie));
+      assert.equal(drpyLogs[0].referer, 'https://www.bilibili.com/');
+      assert.ok(drpyLogs[0].ua.includes('Chrome/'));
+      sh.close();
+    } finally {
+      http.request = origHttpRequest;
+      dns.lookup = origDnsLookup;
+    }
+
+    console.log(JSON.stringify({ ok: true, fetchAttempts: fetchLogs.length, drpyAttempts: drpyLogs.length }));
+  } finally {
+    server.close();
+  }
+})().catch(err => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        res = self._run_node(script)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["fetchAttempts"], 3)
+        self.assertEqual(res["drpyAttempts"], 2)
+
+    def test_12_node_check_all_patched_cjs_files(self) -> None:
+        cjs_files = sorted(CATPAW_DIR.glob("*.cjs"))
+        self.assertGreaterEqual(len(cjs_files), 20, "Expected >= 20 synced .cjs files in Resources/catpaw/")
+        expected_patched = {
+            "host.cjs",
+            "drpy-http.cjs",
+            "fetch.cjs",
+            "drpy-wex-pan-adapter.cjs",
+            "drpy-fty-pan-adapter.cjs",
+            "drpy-guard-extractor.cjs",
+            "drpy-fty-extractor.cjs",
+            "drpy-t4-extractor.cjs",
+            "drpy-t4-adapter.cjs",
+            "drpy-apptt-extractor.cjs",
+            "drpy-fy-extractor.cjs",
+            "drpy-wex-extractor.cjs",
+            "drpy-fy-adapter.cjs",
+        }
+        for cjs in cjs_files:
+            proc = subprocess.run(
+                ["node", "--check", str(cjs)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"node --check failed on {cjs.name}: {proc.stderr}")
+            if cjs.name in expected_patched:
+                head = cjs.read_text(encoding="utf-8")[:128]
+                self.assertIn(
+                    "MARCO_IOS_CATPAW_PATCHED_V2",
+                    head,
+                    f"{cjs.name} missing MARCO_IOS_CATPAW_PATCHED_V2 header marker",
+                )
 
 
 if __name__ == "__main__":

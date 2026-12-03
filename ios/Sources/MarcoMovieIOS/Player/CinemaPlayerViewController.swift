@@ -286,6 +286,8 @@ public final class CinemaPlayerViewController: UIViewController,
     private var portraitBelowStageButtonConstraints: [NSLayoutConstraint] = []
     private var portraitOverlayButtonConstraints: [NSLayoutConstraint] = []
     private var lastAppliedPortraitStageSignature: String = ""
+    private var isUsingPortraitHorizontalDeck = false
+    private var pendingPortraitOrientationRequestUntil: CFTimeInterval = 0
     private var activePostureSnapshot: MarcoPostureSnapshot?
 
     private let gestureOverlayView = UIView()
@@ -309,6 +311,20 @@ public final class CinemaPlayerViewController: UIViewController,
     private var bottomBarTrailingConstraint: NSLayoutConstraint?
     private var bottomBarBottomConstraint: NSLayoutConstraint?
     private var bottomBarTabletopMinTopConstraint: NSLayoutConstraint?
+
+    // Duo Tabletop Inline Compact Cascading Route & Episode Selector Deck (strictly inside bottomDeckPaneRect)
+    private let duoTabletopDeckAccessoryBar = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 18, isInteractive: true)
+    private let tabletopDeckScrollView = UIScrollView()
+    private let tabletopDeckStackView = UIStackView()
+    private let tabletopBackButton = UIButton(type: .system)
+    private let tabletopRouteButton = UIButton(type: .system)
+    private let tabletopPrevEpisodeButton = UIButton(type: .system)
+    private let tabletopEpisodesSheetButton = UIButton(type: .system)
+    private let tabletopEpisodeChipsStack = UIStackView()
+    private let tabletopNextEpisodeButton = UIButton(type: .system)
+    private var tabletopDeckTopConstraint: NSLayoutConstraint?
+    private var tabletopDeckLeadingConstraint: NSLayoutConstraint?
+    private var tabletopDeckTrailingConstraint: NSLayoutConstraint?
 
     // Top bar floating borderless 2-row layout
     private let topPrimaryRow = UIView()
@@ -437,6 +453,10 @@ public final class CinemaPlayerViewController: UIViewController,
         stageContainer.frame
     }
 
+    public var duoTabletopDeckAccessoryBarForTesting: UIView? {
+        duoTabletopDeckAccessoryBar
+    }
+
     public var topRightActionIdentifiersForTesting: [String] {
         topRightControlsStack.arrangedSubviews
             .filter { !$0.isHidden }
@@ -469,6 +489,14 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public var aspectModeForTesting: MarcoVideoAspectMode {
         aspectMode
+    }
+
+    public var isUsingPortraitHorizontalDeckForTesting: Bool {
+        isUsingPortraitHorizontalDeck
+    }
+
+    public func applyAspectModeForTesting(_ mode: MarcoVideoAspectMode) {
+        applyAspectMode(mode, showBannerToast: false)
     }
 
     public var isDanmakuEnabledForTesting: Bool {
@@ -578,8 +606,13 @@ public final class CinemaPlayerViewController: UIViewController,
 
         let resolvedMode = initialPresentationMode ?? context.initialPresentationMode
         self.presentationMode = resolvedMode
-        let initialPosture = MarcoFormFactorPostureCoordinator.shared.simulatedOverride
-        let isDuoUnfoldedOrTabletop = (initialPosture == .iphoneDuoBook || initialPosture == .iphoneDuoTabletop)
+        let initialPosture = MarcoFormFactorPostureCoordinator.shared.effectiveOverride
+        let isDuoUnfoldedOrTabletop = (
+            initialPosture == .duoBookFolded
+                || initialPosture == .duoTabletop
+                || initialPosture == .duoInnerLandscape
+                || initialPosture == .duoInnerPortrait
+        )
         if UIDevice.current.userInterfaceIdiom == .pad || isDuoUnfoldedOrTabletop {
             self.preferredOrientationMask = .all
         } else {
@@ -589,6 +622,15 @@ public final class CinemaPlayerViewController: UIViewController,
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
         modalPresentationCapturesStatusBarAppearance = true
+
+        let liveInitialSnapshot = resolvedPostureSnapshot()
+        if liveInitialSnapshot.isDuoTabletop
+            || liveInitialSnapshot.isDuoBook
+            || liveInitialSnapshot.isDuoInnerLandscape
+            || liveInitialSnapshot.isDuoInnerPortrait
+        {
+            self.preferredOrientationMask = .all
+        }
     }
 
     @available(*, unavailable)
@@ -757,6 +799,10 @@ public final class CinemaPlayerViewController: UIViewController,
             })
             return
         }
+        let transitionSnapshot = resolvedPostureSnapshot(overrideSize: size)
+        if !transitionSnapshot.isDuoTabletop && size.width > size.height && presentationMode == .portraitCinema {
+            normalizePresentationModeToLandscapeFullscreen(snapshot: transitionSnapshot)
+        }
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self else { return }
             self.updateStageLayoutForPresentationMode(force: true, overrideSize: size)
@@ -768,6 +814,17 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        if !isReturningToMiniPortrait {
+            let boundsSize = view.bounds.size
+            if boundsSize.width > 1, boundsSize.height > 1, boundsSize.width > boundsSize.height {
+                let snapshot = resolvedPostureSnapshot(overrideSize: boundsSize)
+                let allowLandscapeNormalization = !context.demoPreviewMode
+                    && (snapshot.isPad || CACurrentMediaTime() >= pendingPortraitOrientationRequestUntil)
+                if !snapshot.isDuoTabletop && presentationMode == .portraitCinema && allowLandscapeNormalization {
+                    normalizePresentationModeToLandscapeFullscreen(snapshot: snapshot)
+                }
+            }
+        }
         updateResponsiveHudMetrics()
         updateStageLayoutForPresentationMode()
         updateScrimFramesForCurrentPosture()
@@ -929,17 +986,71 @@ public final class CinemaPlayerViewController: UIViewController,
 
         let idiom = UIDevice.current.userInterfaceIdiom
         let posture = activePostureSnapshot ?? resolvedPostureSnapshot()
-        if idiom == .pad || posture.isDuoBook || posture.isDuoTabletop {
+        let allowsFreePostureOrientation = idiom == .pad
+            || posture.isDuoBook
+            || posture.isDuoTabletop
+            || posture.isDuoInnerLandscape
+            || posture.isDuoInnerPortrait
+        if allowsFreePostureOrientation {
             preferredOrientationMask = .all
         } else {
             preferredOrientationMask = (mode == .portraitCinema) ? .portrait : .landscape
         }
 
+        if mode == .portraitCinema && idiom == .phone && !allowsFreePostureOrientation && !context.demoPreviewMode {
+            pendingPortraitOrientationRequestUntil = CACurrentMediaTime() + 0.6
+        } else {
+            pendingPortraitOrientationRequestUntil = 0
+        }
+
         applyPresentationModeAppearance(animated: animated)
 
-        if idiom == .phone && !posture.isDuoBook && !posture.isDuoTabletop && !context.demoPreviewMode {
+        if idiom == .phone && !allowsFreePostureOrientation && !context.demoPreviewMode {
             requestDeviceOrientation(preferredOrientationMask)
         }
+    }
+
+    private func normalizePresentationModeToLandscapeFullscreen(snapshot: MarcoPostureSnapshot) {
+        presentationMode = .landscapeCinema
+        pendingPortraitOrientationRequestUntil = 0
+
+        let idiom = UIDevice.current.userInterfaceIdiom
+        let allowsFreePostureOrientation = idiom == .pad
+            || snapshot.isPad
+            || snapshot.isDuoBook
+            || snapshot.isDuoTabletop
+            || snapshot.isDuoInnerLandscape
+            || snapshot.isDuoInnerPortrait
+        preferredOrientationMask = allowsFreePostureOrientation ? .all : .landscape
+
+        portraitAmbientGlowView.isHidden = true
+        portraitAmbientGlowView.alpha = 0
+        portraitToLandscapeButton.isHidden = true
+        portraitToLandscapeButton.alpha = 0
+        if context.isLive {
+            orientationButton.accessibilityLabel = "切换竖屏播放"
+        }
+        if let fsBtn = vodToolbarButtonsById["fullscreen"] {
+            fsBtn.setContent(title: "竖屏影院", symbolName: "rectangle.portrait")
+        }
+    }
+
+    private func shouldUsePortraitHorizontalDeck(
+        snapshot: MarcoPostureSnapshot,
+        effectiveSize: CGSize
+    ) -> Bool {
+        let resolvedSize = (effectiveSize.width > 1 && effectiveSize.height > 1)
+            ? effectiveSize
+            : snapshot.bounds.size
+        let isViewportLandscape = resolvedSize.width > resolvedSize.height
+        let isPortraitMode = (presentationMode == .portraitCinema)
+        let verticalVideo = isVerticalSourceVideo()
+        return !snapshot.isDuoTabletop
+            && isPortraitMode
+            && !verticalVideo
+            && aspectMode == .fit
+            && !isViewportLandscape
+            && !snapshot.isPad
     }
 
     private func resolvedPostureSnapshot(overrideSize: CGSize? = nil) -> MarcoPostureSnapshot {
@@ -1118,9 +1229,11 @@ public final class CinemaPlayerViewController: UIViewController,
         if isReturningToMiniPortrait {
             let safeTop = view.safeAreaInsets.top
             let miniHeight = floor(effectiveSize.width * 9.0 / 16.0)
+            isUsingPortraitHorizontalDeck = false
             stageTopConstraint?.constant = safeTop
             stageHeightConstraint?.constant = miniHeight
             bottomBarTabletopMinTopConstraint?.isActive = false
+            duoTabletopDeckAccessoryBar.isHidden = true
             portraitSubtitleDanmakuDeck.isHidden = true
             portraitToLandscapeButton.isHidden = true
             stageContainer.layer.borderWidth = 0
@@ -1132,16 +1245,23 @@ public final class CinemaPlayerViewController: UIViewController,
         let safeTop = view.safeAreaInsets.top
         let safeBottom = view.safeAreaInsets.bottom
         let isDuoTabletop = snapshot.isDuoTabletop
-        let isDuoBook = snapshot.isDuoBook
+        let isDuoDualCabin = snapshot.isDuoUnfoldedDualCabin
         let isPortraitMode = (presentationMode == .portraitCinema)
         let verticalVideo = isVerticalSourceVideo()
-        let usePortraitHorizontalDeck = !isDuoTabletop && isPortraitMode && !verticalVideo
+        let isViewportLandscape = effectiveSize.width > effectiveSize.height
+        let usePortraitHorizontalDeck = !isDuoTabletop
+            && isPortraitMode
+            && !verticalVideo
+            && aspectMode == .fit
+            && !isViewportLandscape
+            && !snapshot.isPad
 
-        let signature = "\(Int(effectiveSize.width))x\(Int(effectiveSize.height))|\(Int(safeTop))|\(Int(safeBottom))|\(snapshot.posture.rawValue)|\(isPortraitMode)|\(verticalVideo)|\(isHudVisible)|\(isScreenLocked)"
+        let signature = "\(Int(effectiveSize.width))x\(Int(effectiveSize.height))|\(Int(safeTop))|\(Int(safeBottom))|\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(isPortraitMode)|\(verticalVideo)|\(aspectMode.rawValue)|\(isHudVisible)|\(isScreenLocked)"
         if !force && signature == lastAppliedPortraitStageSignature {
             return
         }
         lastAppliedPortraitStageSignature = signature
+        isUsingPortraitHorizontalDeck = usePortraitHorizontalDeck
 
         if isDuoTabletop {
             // Top-Bottom Tabletop Cinema Mode: top screen is 100% pure unobstructed video strictly
@@ -1193,38 +1313,49 @@ public final class CinemaPlayerViewController: UIViewController,
             stageContainer.layer.borderColor = nil
         }
 
-        // HUD horizontal margins & compact top chrome adaptation across Duo Book / Tabletop / Compact.
-        let horizontalMargin: CGFloat = (isDuoBook || isDuoTabletop)
+        // HUD horizontal margins & compact top chrome adaptation across Duo Book / Inner / Tabletop / Compact.
+        let horizontalMargin: CGFloat = (isDuoDualCabin || isDuoTabletop)
             ? max(14.0, snapshot.horizontalContentMargin)
             : 14.0
         topHudLeadingConstraint?.constant = horizontalMargin
         topHudTrailingConstraint?.constant = -horizontalMargin
         bottomBarLeadingConstraint?.constant = horizontalMargin
         bottomBarTrailingConstraint?.constant = -horizontalMargin
+        tabletopDeckLeadingConstraint?.constant = horizontalMargin
+        tabletopDeckTrailingConstraint?.constant = -horizontalMargin
         topHudTopConstraint?.constant = isDuoTabletop ? 4.0 : 8.0
         specBadgeTopConstraint?.constant = isDuoTabletop ? 3.0 : 6.0
 
-        // Dedicated bottom touch control deck in Tabletop Mode (`top >= hingeOcclusionRect.maxY + 12`).
+        // Dedicated bottom touch control console in Tabletop Mode (`top >= hingeOcclusionRect.maxY + 12`).
         if isDuoTabletop {
-            let deckMinTop = snapshot.hingeOcclusionRect.maxY + 12.0
-            bottomBarTabletopMinTopConstraint?.constant = deckMinTop
+            let deckMinTop = max(snapshot.hingeOcclusionRect.maxY, snapshot.bottomDeckPaneRect.minY) + 12.0
+            let accessoryBarHeight: CGFloat = 52.0
+            tabletopDeckTopConstraint?.constant = deckMinTop
+            duoTabletopDeckAccessoryBar.isHidden = false
+            refreshDuoTabletopDeckAccessoryBar()
+
+            let belowAccessoryMinTop = deckMinTop + accessoryBarHeight + 8.0
+            bottomBarTabletopMinTopConstraint?.constant = belowAccessoryMinTop
             bottomBarTabletopMinTopConstraint?.isActive = true
             bottomBarBottomConstraint?.constant = -12.0
 
             let deckBottom = effectiveSize.height - safeBottom - 12.0
-            let deckUsableHeight = max(0.0, deckBottom - deckMinTop)
+            let estimatedBottomBarH: CGFloat = 104.0
+            let transportZoneTop = belowAccessoryMinTop + 4.0
+            let transportZoneBottom = deckBottom - estimatedBottomBarH
+            let transportZoneHeight = max(0.0, transportZoneBottom - transportZoneTop)
             centerTransportDefaultCenterYConstraint?.isActive = false
-            if deckUsableHeight >= 196.0 {
-                let transportZoneHeight = max(64.0, deckUsableHeight - 112.0)
-                centerTransportTabletopCenterYConstraint?.constant = deckMinTop + transportZoneHeight * 0.5
+            if transportZoneHeight >= 58.0 {
+                centerTransportTabletopCenterYConstraint?.constant = transportZoneTop + transportZoneHeight * 0.5
                 centerTransportTabletopCenterYConstraint?.isActive = true
                 centerTransportStack.isHidden = false
             } else {
-                centerTransportTabletopCenterYConstraint?.constant = deckMinTop + 32.0
+                centerTransportTabletopCenterYConstraint?.constant = transportZoneTop + 28.0
                 centerTransportTabletopCenterYConstraint?.isActive = true
                 centerTransportStack.isHidden = true
             }
         } else {
+            duoTabletopDeckAccessoryBar.isHidden = true
             bottomBarTabletopMinTopConstraint?.isActive = false
             bottomBarBottomConstraint?.constant = -10.0
             centerTransportTabletopCenterYConstraint?.isActive = false
@@ -1232,8 +1363,8 @@ public final class CinemaPlayerViewController: UIViewController,
             centerTransportStack.isHidden = false
         }
 
-        // Hinge-safe error recovery card positioning in Duo Book (trailing pane) and Duo Tabletop (bottom deck).
-        if isDuoBook {
+        // Hinge-safe error recovery card positioning in Duo Dual-Cabin (trailing pane) and Duo Tabletop (bottom deck).
+        if isDuoDualCabin {
             let modalRect = snapshot.singlePaneModalRect
             errorOverlayCenterXConstraint?.constant = modalRect.midX - (effectiveSize.width * 0.5)
             errorOverlayCenterYConstraint?.constant = 0
@@ -2026,9 +2157,254 @@ public final class CinemaPlayerViewController: UIViewController,
             scrubPreviewBubble.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
         ])
 
+        buildDuoTabletopDeckAccessoryBar()
+
         refreshDanmakuButtonAppearance()
         refreshEpisodeNavigationVisibility()
         refreshLiveChannelControlsAvailability()
+    }
+
+    private func buildDuoTabletopDeckAccessoryBar() {
+        duoTabletopDeckAccessoryBar.translatesAutoresizingMaskIntoConstraints = false
+        duoTabletopDeckAccessoryBar.accessibilityIdentifier = "marco.player.tabletop_deck_accessory_bar"
+        duoTabletopDeckAccessoryBar.overrideUserInterfaceStyle = .dark
+        duoTabletopDeckAccessoryBar.isHidden = true
+        duoTabletopDeckAccessoryBar.alpha = 0.0
+        hudContainerView.addSubview(duoTabletopDeckAccessoryBar)
+
+        tabletopDeckScrollView.translatesAutoresizingMaskIntoConstraints = false
+        tabletopDeckScrollView.showsHorizontalScrollIndicator = false
+        tabletopDeckScrollView.alwaysBounceHorizontal = true
+        tabletopDeckScrollView.clipsToBounds = true
+        duoTabletopDeckAccessoryBar.contentView.addSubview(tabletopDeckScrollView)
+
+        tabletopDeckStackView.translatesAutoresizingMaskIntoConstraints = false
+        tabletopDeckStackView.axis = .horizontal
+        tabletopDeckStackView.alignment = .center
+        tabletopDeckStackView.spacing = 8
+        tabletopDeckScrollView.addSubview(tabletopDeckStackView)
+
+        styleTabletopDeckPillButton(
+            tabletopBackButton,
+            title: "退出",
+            symbolName: "chevron.backward",
+            accessibilityId: "marco.player.tabletop_back_button",
+            accented: false
+        )
+        tabletopBackButton.addTarget(self, action: #selector(handleCloseTapped), for: .touchUpInside)
+
+        styleTabletopDeckPillButton(
+            tabletopRouteButton,
+            title: "级联换源",
+            symbolName: "slider.horizontal.3",
+            accessibilityId: "marco.player.tabletop_route_pill",
+            accented: true
+        )
+        tabletopRouteButton.addTarget(self, action: #selector(handleOpenCascadingRouteSheetTapped), for: .touchUpInside)
+
+        styleTabletopDeckPillButton(
+            tabletopPrevEpisodeButton,
+            title: "上一集",
+            symbolName: "backward.end.fill",
+            accessibilityId: "marco.player.tabletop_prev_episode",
+            accented: false
+        )
+        tabletopPrevEpisodeButton.addTarget(self, action: #selector(handlePreviousEpisodeTapped), for: .touchUpInside)
+
+        styleTabletopDeckPillButton(
+            tabletopEpisodesSheetButton,
+            title: context.isLive ? "频道列表" : "选集",
+            symbolName: context.isLive ? "tv" : "list.bullet",
+            accessibilityId: "marco.player.tabletop_episodes_button",
+            accented: false
+        )
+        if context.isLive {
+            tabletopEpisodesSheetButton.addTarget(self, action: #selector(handleOpenLiveChannelPickerTapped), for: .touchUpInside)
+        } else {
+            tabletopEpisodesSheetButton.addTarget(self, action: #selector(handleEpisodesTapped), for: .touchUpInside)
+        }
+
+        tabletopEpisodeChipsStack.translatesAutoresizingMaskIntoConstraints = false
+        tabletopEpisodeChipsStack.axis = .horizontal
+        tabletopEpisodeChipsStack.alignment = .center
+        tabletopEpisodeChipsStack.spacing = 6
+
+        styleTabletopDeckPillButton(
+            tabletopNextEpisodeButton,
+            title: "下一集",
+            symbolName: "forward.end.fill",
+            accessibilityId: "marco.player.tabletop_next_episode",
+            accented: false
+        )
+        tabletopNextEpisodeButton.addTarget(self, action: #selector(handleNextEpisodeTapped), for: .touchUpInside)
+
+        tabletopDeckStackView.addArrangedSubview(tabletopBackButton)
+        tabletopDeckStackView.addArrangedSubview(tabletopRouteButton)
+        if !context.isLive {
+            tabletopDeckStackView.addArrangedSubview(tabletopPrevEpisodeButton)
+            tabletopDeckStackView.addArrangedSubview(tabletopEpisodesSheetButton)
+            tabletopDeckStackView.addArrangedSubview(tabletopEpisodeChipsStack)
+            tabletopDeckStackView.addArrangedSubview(tabletopNextEpisodeButton)
+        } else {
+            tabletopDeckStackView.addArrangedSubview(tabletopEpisodesSheetButton)
+        }
+
+        let deckTop = duoTabletopDeckAccessoryBar.topAnchor.constraint(equalTo: view.topAnchor, constant: 432.0)
+        deckTop.priority = UILayoutPriority(999)
+        let deckLeading = duoTabletopDeckAccessoryBar.leadingAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.leadingAnchor,
+            constant: 14.0
+        )
+        let deckTrailing = duoTabletopDeckAccessoryBar.trailingAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.trailingAnchor,
+            constant: -14.0
+        )
+        tabletopDeckTopConstraint = deckTop
+        tabletopDeckLeadingConstraint = deckLeading
+        tabletopDeckTrailingConstraint = deckTrailing
+
+        NSLayoutConstraint.activate([
+            deckTop,
+            deckLeading,
+            deckTrailing,
+            duoTabletopDeckAccessoryBar.heightAnchor.constraint(equalToConstant: 52.0),
+
+            tabletopDeckScrollView.topAnchor.constraint(equalTo: duoTabletopDeckAccessoryBar.contentView.topAnchor, constant: 8),
+            tabletopDeckScrollView.bottomAnchor.constraint(equalTo: duoTabletopDeckAccessoryBar.contentView.bottomAnchor, constant: -8),
+            tabletopDeckScrollView.leadingAnchor.constraint(equalTo: duoTabletopDeckAccessoryBar.contentView.leadingAnchor, constant: 12),
+            tabletopDeckScrollView.trailingAnchor.constraint(equalTo: duoTabletopDeckAccessoryBar.contentView.trailingAnchor, constant: -12),
+
+            tabletopDeckStackView.topAnchor.constraint(equalTo: tabletopDeckScrollView.contentLayoutGuide.topAnchor),
+            tabletopDeckStackView.bottomAnchor.constraint(equalTo: tabletopDeckScrollView.contentLayoutGuide.bottomAnchor),
+            tabletopDeckStackView.leadingAnchor.constraint(equalTo: tabletopDeckScrollView.contentLayoutGuide.leadingAnchor),
+            tabletopDeckStackView.trailingAnchor.constraint(equalTo: tabletopDeckScrollView.contentLayoutGuide.trailingAnchor),
+            tabletopDeckStackView.heightAnchor.constraint(equalTo: tabletopDeckScrollView.frameLayoutGuide.heightAnchor),
+        ])
+
+        refreshDuoTabletopDeckAccessoryBar()
+    }
+
+    private func styleTabletopDeckPillButton(
+        _ button: UIButton,
+        title: String,
+        symbolName: String,
+        accessibilityId: String,
+        accented: Bool
+    ) {
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.accessibilityIdentifier = accessibilityId
+        button.setTitle(title, for: .normal)
+        button.setImage(
+            MarcoSymbols.image(symbolName, pointSize: 12, weight: .semibold)?.withRenderingMode(.alwaysTemplate),
+            for: .normal
+        )
+        button.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        button.tintColor = .white
+        button.setTitleColor(.white, for: .normal)
+        button.setTitleColor(UIColor.white.withAlphaComponent(0.45), for: .disabled)
+        button.backgroundColor = accented
+            ? MarcoColors.accentTint.withAlphaComponent(0.88)
+            : UIColor.white.withAlphaComponent(0.14)
+        button.layer.cornerCurve = .continuous
+        button.layer.cornerRadius = 15.0
+        button.layer.borderWidth = accented ? 0.0 : 0.5
+        button.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        button.clipsToBounds = true
+        button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 11, bottom: 0, right: 11)
+        button.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 3)
+        button.titleEdgeInsets = UIEdgeInsets(top: 0, left: 3, bottom: 0, right: -2)
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        button.heightAnchor.constraint(equalToConstant: 32.0).isActive = true
+    }
+
+    private func refreshDuoTabletopDeckAccessoryBar() {
+        let lineName = currentLine()?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let siteName = context.site?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let routeSummary: String = {
+            if !lineName.isEmpty {
+                let capped = lineName.count > 10 ? String(lineName.prefix(10)) + "…" : lineName
+                return "换源 · \(capped)"
+            }
+            if !siteName.isEmpty {
+                let capped = siteName.count > 10 ? String(siteName.prefix(10)) + "…" : siteName
+                return "换源 · \(capped)"
+            }
+            return "级联换源"
+        }()
+        tabletopRouteButton.setTitle(routeSummary, for: .normal)
+
+        guard !context.isLive else {
+            tabletopEpisodesSheetButton.setTitle("频道列表", for: .normal)
+            return
+        }
+
+        let episodes = currentLine()?.episodes ?? []
+        let total = episodes.count
+        let canPrev = hasPreviousEpisode()
+        let canNext = hasNextEpisode()
+        tabletopPrevEpisodeButton.isEnabled = canPrev
+        tabletopPrevEpisodeButton.alpha = canPrev ? 1.0 : 0.45
+        tabletopNextEpisodeButton.isEnabled = canNext
+        tabletopNextEpisodeButton.alpha = canNext ? 1.0 : 0.45
+        tabletopEpisodesSheetButton.isEnabled = total > 0
+        tabletopEpisodesSheetButton.alpha = total > 0 ? 1.0 : 0.45
+        tabletopEpisodesSheetButton.setTitle(
+            total > 0 ? "选集 \(min(currentEpisodeIndex + 1, total))/\(total)" : "选集",
+            for: .normal
+        )
+
+        for sub in tabletopEpisodeChipsStack.arrangedSubviews {
+            tabletopEpisodeChipsStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+
+        guard total > 1 else {
+            tabletopEpisodeChipsStack.isHidden = true
+            return
+        }
+        tabletopEpisodeChipsStack.isHidden = false
+
+        let windowSize = min(total, 6)
+        let half = windowSize / 2
+        let rawStart = max(0, currentEpisodeIndex - half)
+        let start = min(rawStart, max(0, total - windowSize))
+        let end = min(total, start + windowSize)
+
+        for epIdx in start..<end {
+            let isCurrent = epIdx == currentEpisodeIndex
+            let ep = episodes[epIdx]
+            let trimmedName = ep.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let labelText: String = (!trimmedName.isEmpty && trimmedName.count <= 6)
+                ? trimmedName
+                : "第\(epIdx + 1)集"
+
+            let chip = UIButton(type: .system)
+            chip.translatesAutoresizingMaskIntoConstraints = false
+            chip.accessibilityIdentifier = "marco.player.tabletop_episode_chip_\(epIdx)"
+            chip.setTitle(labelText, for: .normal)
+            chip.titleLabel?.font = MarcoTypography.monospacedDigits(size: 12.0, weight: isCurrent ? .bold : .semibold)
+            chip.setTitleColor(.white, for: .normal)
+            chip.backgroundColor = isCurrent
+                ? MarcoColors.accentTint
+                : UIColor.white.withAlphaComponent(0.12)
+            chip.layer.cornerCurve = .continuous
+            chip.layer.cornerRadius = 15.0
+            chip.layer.borderWidth = isCurrent ? 0.0 : 0.5
+            chip.layer.borderColor = UIColor.white.withAlphaComponent(0.20).cgColor
+            chip.clipsToBounds = true
+            chip.contentEdgeInsets = UIEdgeInsets(top: 0, left: 11, bottom: 0, right: 11)
+            chip.setContentHuggingPriority(.required, for: .horizontal)
+            chip.setContentCompressionResistancePriority(.required, for: .horizontal)
+            chip.heightAnchor.constraint(equalToConstant: 30.0).isActive = true
+            chip.widthAnchor.constraint(greaterThanOrEqualToConstant: 44.0).isActive = true
+            chip.addAction(UIAction { [weak self] _ in
+                guard let self = self, epIdx != self.currentEpisodeIndex else { return }
+                MarcoHaptics.selection()
+                self.switchToEpisode(index: epIdx, startPositionMs: 0)
+            }, for: .touchUpInside)
+            tabletopEpisodeChipsStack.addArrangedSubview(chip)
+        }
     }
 
     private func configureLiveBottomActions() {
@@ -2438,6 +2814,7 @@ public final class CinemaPlayerViewController: UIViewController,
             }
             if touchedView.isDescendant(of: topHudContainer)
                 || touchedView.isDescendant(of: bottomBarSurface)
+                || touchedView.isDescendant(of: duoTabletopDeckAccessoryBar)
                 || touchedView.isDescendant(of: portraitToLandscapeButton)
                 || touchedView.isDescendant(of: skipBannerSurface)
                 || touchedView.isDescendant(of: sleepBannerSurface)
@@ -4191,6 +4568,12 @@ public final class CinemaPlayerViewController: UIViewController,
             showToast("画面比例：\(mode.displayTitle)")
         }
         rebuildMenus()
+        updateStageLayoutForPresentationMode(force: true)
+        view.layoutIfNeeded()
+        avLayerView.setNeedsLayout()
+        avLayerView.layoutIfNeeded()
+        mpvMetalView.setNeedsLayout()
+        mpvMetalView.layoutIfNeeded()
     }
 
     private func applyVocalLoudness(_ preset: VocalLoudnessPreset) {
@@ -5908,6 +6291,15 @@ public final class CinemaPlayerViewController: UIViewController,
         seekRelative(deltaMs: 15_000)
     }
 
+    @objc private func handlePreviousEpisodeTapped() {
+        MarcoHaptics.light()
+        guard hasPreviousEpisode() else {
+            showToast("已是第一集")
+            return
+        }
+        switchToEpisode(index: currentEpisodeIndex - 1, startPositionMs: 0)
+    }
+
     @objc private func handleNextEpisodeTapped() {
         MarcoHaptics.light()
         advanceToNextEpisode(autoTriggered: false)
@@ -5970,7 +6362,7 @@ public final class CinemaPlayerViewController: UIViewController,
         wrapInNavigationController: Bool
     ) -> MarcoModalOptions {
         let snapshot = activePostureSnapshot ?? MarcoFormFactorPostureCoordinator.shared.snapshot(for: self)
-        if snapshot.isDuoBook {
+        if snapshot.isDuoUnfoldedDualCabin {
             let modalRect = snapshot.singlePaneModalRect
             let safeSize = CGSize(
                 width: min(preferredFormSheetSize.width, max(280.0, modalRect.width)),
@@ -6471,9 +6863,12 @@ public final class CinemaPlayerViewController: UIViewController,
         let visible = isHudVisible
 
         alwaysClockSurface.isHidden = !alwaysShowClock
-        let isPortraitHorizontalStage = !isTabletop && (presentationMode == .portraitCinema) && !isVerticalSourceVideo()
+        let isPortraitHorizontalStage = shouldUsePortraitHorizontalDeck(
+            snapshot: snapshot,
+            effectiveSize: view.bounds.size
+        )
         if !isPortraitHorizontalStage {
-            danmakuTopConstraint?.constant = visible ? (isTabletop ? 58 : 88) : 12
+            danmakuTopConstraint?.constant = isTabletop ? 12 : (visible ? 88 : 12)
             let safeOffset = DuoPostureLayoutMath.subtitleSafeBottomOffset(
                 for: snapshot.metrics,
                 safeAreaBottom: Double(view.safeAreaInsets.bottom),
@@ -6483,14 +6878,19 @@ public final class CinemaPlayerViewController: UIViewController,
         }
 
         if isTabletop {
-            // Tabletop Cinema Mode: topHudContainer auto-fades cleanly for a 100% unobstructed top video screen,
-            // while the dedicated lower touch control deck (`bottomBarSurface`) remains touch-accessible!
+            // Tabletop Cinema Mode: top screen stays 100% pure unobstructed video stage (`topHudContainer` hidden),
+            // while the dedicated lower touch console (`duoTabletopDeckAccessoryBar` + transport + `bottomBarSurface`)
+            // remains touch-accessible strictly below the horizontal fold crease!
             hudContainerView.alpha = 1.0
             hudContainerView.isUserInteractionEnabled = true
-            topHudContainer.alpha = visible ? 0.94 : 0.0
-            topHudContainer.isUserInteractionEnabled = visible
-            topScrimLayer.opacity = visible ? 0.85 : 0.0
+            topHudContainer.isHidden = true
+            topHudContainer.alpha = 0.0
+            topHudContainer.isUserInteractionEnabled = false
+            topScrimLayer.opacity = 0.0
             bottomScrimLayer.opacity = 0.0
+            duoTabletopDeckAccessoryBar.isHidden = false
+            duoTabletopDeckAccessoryBar.alpha = isScreenLocked ? 0.45 : 1.0
+            duoTabletopDeckAccessoryBar.isUserInteractionEnabled = !isScreenLocked
             bottomBarSurface.alpha = isScreenLocked ? 0.45 : 1.0
             bottomBarSurface.isUserInteractionEnabled = !isScreenLocked
             centerTransportStack.alpha = isScreenLocked ? 0.0 : 1.0
@@ -6499,10 +6899,14 @@ public final class CinemaPlayerViewController: UIViewController,
         } else {
             hudContainerView.alpha = visible ? 1.0 : 0.0
             hudContainerView.isUserInteractionEnabled = visible
+            topHudContainer.isHidden = false
             topHudContainer.alpha = 1.0
             topHudContainer.isUserInteractionEnabled = true
             topScrimLayer.opacity = 1.0
             bottomScrimLayer.opacity = 1.0
+            duoTabletopDeckAccessoryBar.isHidden = true
+            duoTabletopDeckAccessoryBar.alpha = 0.0
+            duoTabletopDeckAccessoryBar.isUserInteractionEnabled = false
             bottomBarSurface.alpha = 1.0
             bottomBarSurface.isUserInteractionEnabled = true
             centerTransportStack.alpha = 1.0
@@ -6890,6 +7294,7 @@ public final class CinemaPlayerViewController: UIViewController,
             epBtn.alpha = epCount > 0 ? 1.0 : 0.55
         }
         nextEpisodeButton.isHidden = context.isLive || !hasNextEpisode()
+        refreshDuoTabletopDeckAccessoryBar()
     }
 
     private func updateScrubberUI() {

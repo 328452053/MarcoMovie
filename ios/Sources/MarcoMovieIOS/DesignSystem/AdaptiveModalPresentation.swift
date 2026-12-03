@@ -199,9 +199,9 @@ public enum MarcoModalPresenter {
     }
 
     /// Presents `viewController` with true iPhone, iPhone Duo, and iPadOS ergonomics:
-    /// - iPhone Duo Book (`.duoBookDualVertical`): single-pane `.popover` anchored strictly inside
-    ///   `posture.singlePaneModalRect` (`trailingPaneRect`) so modals never straddle the center hinge.
-    /// - iPhone Duo Tabletop (`.duoTabletopHorizontal`): bottom-deck `.pageSheet` clamped to
+    /// - iPhone Duo Book (`posture.isDuoBook`, `.duoPartiallyFolded` / `.bookVertical`): single-pane `.popover` anchored strictly inside
+    ///   `posture.singlePaneModalRect` (`trailingPaneRect`) so modals never straddle the wider center hinge.
+    /// - iPhone Duo Tabletop (`posture.isDuoTabletop`, `.duoPartiallyFolded` / `.tabletopHorizontal`): bottom-deck `.pageSheet` clamped to
     ///   `posture.bottomDeckPaneRect.height - 24` so sheets stay strictly below the horizontal crease.
     /// - iPad / `.regular`: anchored `UIPopoverPresentationController` (when anchor provided) or centered `.formSheet` (`540x620` default).
     /// - iPhone / `.compact`: iOS 15+ `UISheetPresentationController` with configurable detents (and iOS 16+ custom detents), falling back cleanly to `.pageSheet` on iOS 14.

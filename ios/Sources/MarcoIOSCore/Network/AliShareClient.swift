@@ -78,7 +78,13 @@ public final class AliShareClient: @unchecked Sendable {
     }
 
     public static func supportsEpisode(_ rawUrl: String) -> Bool {
-        guard let comps = URLComponents(string: rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)),
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("mmshare://") || lower.hasPrefix("push://") {
+            return parseShareUrl(trimmed) != nil
+        }
+        guard let comps = URLComponents(string: trimmed),
               let scheme = comps.scheme?.lowercased()
         else {
             return false
@@ -94,6 +100,15 @@ public final class AliShareClient: @unchecked Sendable {
         var current = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         for _ in 0..<2 {
             let lower = current.lowercased()
+            if lower.hasPrefix("http://")
+                || lower.hasPrefix("https://")
+                || lower.hasPrefix("mmwogg://")
+                || lower.hasPrefix("mmcloud://")
+                || lower.hasPrefix("mmshare://")
+                || lower.hasPrefix("push://")
+            {
+                break
+            }
             let looksEncoded = lower.hasPrefix("http%3a")
                 || lower.hasPrefix("https%3a")
                 || lower.hasPrefix("mmwogg%3a")
@@ -101,6 +116,7 @@ public final class AliShareClient: @unchecked Sendable {
                 || lower.hasPrefix("mmshare%3a")
                 || lower.hasPrefix("push%3a")
                 || lower.contains("%3a%2f%2f")
+                || lower.contains("%253a%252f%252f")
             guard looksEncoded,
                   let decoded = current.removingPercentEncoding?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !decoded.isEmpty,
@@ -112,6 +128,10 @@ public final class AliShareClient: @unchecked Sendable {
         }
         return current
     }
+
+    private static let aliPasscodeQueryKeys: [String] = [
+        "pwd", "passcode", "password", "share_pwd", "sharepwd", "code", "accesscode", "pass_code",
+    ]
 
     private static func parseShareUrlInternal(_ rawUrl: String, depth: Int) -> ParsedAliShare? {
         guard depth < 6 else { return nil }
@@ -154,13 +174,13 @@ public final class AliShareClient: @unchecked Sendable {
                     }
                     return ""
                 }
-                let inner = qVal(["share", "url"])
+                let inner = qVal(["share", "url", "link"])
                 if !inner.isEmpty,
                    let base = parseShareUrlInternal(percentDecodeUrlIfNeeded(inner), depth: depth + 1)
                 {
                     let outerFid = qVal(["fid", "file_id"])
                     let outerFolder = qVal(["pdir_fid", "folder_id", "folder", "parent", "parent_file_id"])
-                    let outerPass = qVal(["passcode", "pwd", "password", "share_pwd"])
+                    let outerPass = qVal(aliPasscodeQueryKeys)
                     let effPass = outerPass.isEmpty ? base.passcode : outerPass
                     let effFolder = isValidId(outerFolder) ? outerFolder : base.initialFolderId
                     let effFid = isValidId(outerFid) ? outerFid : base.fid
@@ -202,8 +222,8 @@ public final class AliShareClient: @unchecked Sendable {
             }
             let outerFid = qVal(["fid", "file_id"])
             let outerFolder = qVal(["pdir_fid", "folder_id", "folder", "parent", "parent_file_id"])
-            let outerPasscode = qVal(["passcode", "pwd", "password", "share_pwd"])
-            let innerShare = qVal(["share", "url"])
+            let outerPasscode = qVal(aliPasscodeQueryKeys)
+            let innerShare = qVal(["share", "url", "link"])
 
             if !innerShare.isEmpty,
                let base = parseShareUrlInternal(percentDecodeUrlIfNeeded(innerShare), depth: depth + 1)
@@ -268,8 +288,25 @@ public final class AliShareClient: @unchecked Sendable {
         {
             folder = qFolder
         }
-        let password = q.first(where: { ["pwd", "passcode", "password", "share_pwd"].contains($0.name.lowercased()) })?.value ?? ""
+        var password = ""
+        for key in aliPasscodeQueryKeys {
+            if let v = q.first(where: { $0.name.lowercased() == key })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !v.isEmpty
+            {
+                password = v
+                break
+            }
+        }
+        if password.isEmpty {
+            password = CloudShareUrlNormalizer.extractPasscode(from: cleaned)
+                ?? CloudShareUrlNormalizer.extractPasscode(from: trimmed)
+                ?? ""
+        }
         guard password.count <= 64 else { return nil }
+        let finalNormalized = password.isEmpty
+            ? cleaned
+            : CloudShareUrlNormalizer.attachPasscodeIfMissing(cleaned, context: "pwd=\(password)")
         let queryFid = q.first(where: { ["fid", "file_id"].contains($0.name.lowercased()) })?.value ?? ""
 
         return ParsedAliShare(
@@ -277,7 +314,7 @@ public final class AliShareClient: @unchecked Sendable {
             initialFolderId: folder,
             passcode: password,
             fid: isValidId(queryFid) ? queryFid : "",
-            normalizedShareUrl: cleaned
+            normalizedShareUrl: finalNormalized
         )
     }
 
@@ -293,7 +330,7 @@ public final class AliShareClient: @unchecked Sendable {
         return comps.string ?? "mmcloud://ali?fid=\(fid)"
     }
 
-    // MARK: - 1. Anonymous Public Share Listing
+    // MARK: - 1. Public / Dual-Mode Share Listing
 
     private final class RequestCounter {
         var count = 0
@@ -306,20 +343,108 @@ public final class AliShareClient: @unchecked Sendable {
         let requestCounter = RequestCounter()
     }
 
-    public func listShare(shareUrl: String) async throws -> CloudShareListResult {
+    private static func isDeadShareOrWrongPasscodeError(_ error: Error) -> Bool {
+        let msg = error.localizedDescription
+        return msg.contains("已取消或已失效")
+            || msg.contains("需要提取码")
+            || msg.contains("提取码错误")
+    }
+
+    private func resolveOptionalAuthHeaders(from rawCredential: String?) async -> [String: String]? {
+        guard let raw = rawCredential?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let lower = raw.lowercased()
+        if lower.hasPrefix("bearer ") {
+            return ["Authorization": raw]
+        }
+        if raw.hasPrefix("{"),
+           let data = raw.data(using: .utf8),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        {
+            let access = Self.str(obj["access_token"]).isEmpty ? Self.str(obj["accessToken"]) : Self.str(obj["access_token"])
+            if !access.isEmpty {
+                return ["Authorization": "Bearer \(access)"]
+            }
+        }
+        if let cleanRefresh = NetdiskSessionValidator.extractAliRefreshToken(from: raw) {
+            if let session = try? await refreshAccountToken(refreshToken: cleanRefresh, onTokenRotated: nil) {
+                return session.authHeaders
+            }
+        }
+        return nil
+    }
+
+    public func listShare(
+        shareUrl: String,
+        cookieProvider: ((String) -> String?)? = nil
+    ) async throws -> CloudShareListResult {
         guard let parsed = Self.parseShareUrl(shareUrl) else {
             throw MarcoError.invalidFormat("阿里分享地址无效")
         }
-        let shareToken = try await fetchShareToken(shareId: parsed.shareId, passcode: parsed.passcode)
-        let state = WalkState()
+        let rawCredential = cookieProvider?("ali")
+
+        // 1. Try anonymous listing first
+        let anonymousError: Error
+        do {
+            return try await performShareListing(parsed: parsed, extraHeaders: [:])
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if Self.isDeadShareOrWrongPasscodeError(error) {
+                throw error
+            }
+            anonymousError = error
+        }
+
+        // 2. If user credential is available and anonymous hit rate-limit/restriction, retry with Bearer token
+        guard let authHeaders = await resolveOptionalAuthHeaders(from: rawCredential), !authHeaders.isEmpty else {
+            throw anonymousError
+        }
+        do {
+            return try await performShareListing(parsed: parsed, extraHeaders: authHeaders)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if case MarcoError.netdiskSessionExpired = error {
+                // Stale Bearer token returned 401 -> fall back to one clean anonymous retry
+                return try await performShareListing(parsed: parsed, extraHeaders: [:])
+            }
+            throw error
+        }
+    }
+
+    private func performShareListing(
+        parsed: ParsedAliShare,
+        extraHeaders: [String: String]
+    ) async throws -> CloudShareListResult {
+        let shareToken = try await fetchShareToken(
+            shareId: parsed.shareId,
+            passcode: parsed.passcode,
+            extraHeaders: extraHeaders
+        )
+        var state = WalkState()
         try await walkShareFolder(
             parsed: parsed,
             shareToken: shareToken,
+            extraHeaders: extraHeaders,
             folderId: parsed.initialFolderId,
             prefix: "",
             depth: 0,
             state: state
         )
+        if state.files.isEmpty && parsed.initialFolderId != "root" {
+            state = WalkState()
+            try await walkShareFolder(
+                parsed: parsed,
+                shareToken: shareToken,
+                extraHeaders: extraHeaders,
+                folderId: "root",
+                prefix: "",
+                depth: 0,
+                state: state
+            )
+        }
         return CloudShareListResult(
             provider: "ali",
             normalizedShareUrl: parsed.normalizedShareUrl,
@@ -331,6 +456,7 @@ public final class AliShareClient: @unchecked Sendable {
     private func walkShareFolder(
         parsed: ParsedAliShare,
         shareToken: String,
+        extraHeaders: [String: String] = [:],
         folderId: String,
         prefix: String,
         depth: Int,
@@ -342,9 +468,11 @@ public final class AliShareClient: @unchecked Sendable {
         }
         guard state.visited.insert(folderId).inserted else { return }
 
+        var reqHeaders = extraHeaders
+        reqHeaders["x-share-token"] = shareToken
         let pages = try await fetchAllPages(
             body: ["share_id": parsed.shareId, "parent_file_id": folderId],
-            headers: ["x-share-token": shareToken],
+            headers: reqHeaders,
             requestCounter: state.requestCounter
         )
         for row in pages {
@@ -362,6 +490,7 @@ public final class AliShareClient: @unchecked Sendable {
                 try await walkShareFolder(
                     parsed: parsed,
                     shareToken: shareToken,
+                    extraHeaders: extraHeaders,
                     folderId: fid,
                     prefix: fullName,
                     depth: depth + 1,
@@ -463,7 +592,10 @@ public final class AliShareClient: @unchecked Sendable {
 
         // If fid was not provided (raw share URL), list and pick episode hint or first valid video
         if targetFid.isEmpty {
-            let listing = try await listShare(shareUrl: parsed.normalizedShareUrl)
+            let listing = try await listShare(
+                shareUrl: parsed.normalizedShareUrl,
+                cookieProvider: { _ in "Bearer \(session.accessToken)" }
+            )
             guard let picked = CloudShareClient.selectPlaybackFile(
                 from: listing,
                 preferredFid: "",
@@ -713,14 +845,19 @@ public final class AliShareClient: @unchecked Sendable {
         return AliSession(accessToken: access, userId: userId, driveId: driveId, deviceId: deviceId)
     }
 
-    private func fetchShareToken(shareId: String, passcode: String) async throws -> String {
+    private func fetchShareToken(
+        shareId: String,
+        passcode: String,
+        extraHeaders: [String: String] = [:]
+    ) async throws -> String {
         let data = try await postJson(
             urlString: "\(apiBaseUrl)/v2/share_link/get_share_token",
-            body: ["share_id": shareId, "share_pwd": passcode]
+            body: ["share_id": shareId, "share_pwd": passcode],
+            headers: extraHeaders
         )
         let token = Self.str(data["share_token"])
         guard !token.isEmpty, !token.contains("\r"), !token.contains("\n") else {
-            throw MarcoError.networkFailure("阿里分享已失效或提取码不正确")
+            throw MarcoError.networkFailure("阿里分享未返回访问令牌或需要提取码")
         }
         return token
     }
@@ -890,57 +1027,97 @@ public final class AliShareClient: @unchecked Sendable {
         guard let url = URL(string: urlString) else {
             throw MarcoError.invalidFormat("无效的阿里云盘接口地址")
         }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
-        req.httpMethod = "POST"
-        for (k, v) in Self.mediaHeaders {
-            req.setValue(v, forHTTPHeaderField: k)
-        }
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(Self.canaryHeader, forHTTPHeaderField: "X-Canary")
-        for (k, v) in headers {
-            req.setValue(v, forHTTPHeaderField: k)
-        }
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let hasUserAuth = headers.keys.contains { $0.lowercased() == "authorization" }
+            || urlString.contains("/v2/account/token")
+        let bodyData = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, http, _) = try await httpClient.send(req, followRedirects: false)
-        guard data.count <= Self.maxBytes else {
-            throw MarcoError.networkFailure("阿里响应过大")
-        }
-        if http.statusCode == 401 {
-            throw MarcoError.netdiskSessionExpired(driveKey: "ali", message: Self.aliSessionExpiredMessage)
-        }
-
-        let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        if let map = map {
-            let errCode = Self.str(map["code"]).lowercased()
-            let errMsg = Self.str(map["message"]).lowercased()
-            if errCode.contains("quota") || errCode.contains("exceeded") || errCode.contains("capacity")
-                || errMsg.contains("quota") || errMsg.contains("空间不足") || errMsg.contains("容量不足")
-            {
-                throw MarcoError.networkFailure("阿里云盘剩余空间不足，请清理「\(Self.playbackFolderName)」目录后重试")
+        var attemptedTransientRetry = false
+        while true {
+            try Task.checkCancellation()
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+            req.httpMethod = "POST"
+            for (k, v) in Self.mediaHeaders {
+                req.setValue(v, forHTTPHeaderField: k)
             }
-            if errCode.contains("sharelink.forbidden")
-                || errCode.contains("sharelink.cancelled")
-                || errCode.contains("sharelink.expired")
-                || errCode.contains("sharelink.notfound")
-            {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue(Self.canaryHeader, forHTTPHeaderField: "X-Canary")
+            for (k, v) in headers {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+            req.httpBody = bodyData
+
+            let (data, http, _) = try await httpClient.send(req, followRedirects: false)
+            guard data.count <= Self.maxBytes else {
+                throw MarcoError.networkFailure("阿里响应过大")
+            }
+
+            if (http.statusCode == 429 || (500...599).contains(http.statusCode)) && !attemptedTransientRetry {
+                attemptedTransientRetry = true
+                try await Task.sleep(nanoseconds: 300_000_000)
+                continue
+            }
+
+            if http.statusCode == 401 {
+                if hasUserAuth {
+                    throw MarcoError.netdiskSessionExpired(driveKey: "ali", message: Self.aliSessionExpiredMessage)
+                }
+                throw MarcoError.networkFailure("阿里分享访问受限（HTTP 401），请稍后重试")
+            }
+
+            let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if let map = map {
+                let rawCode = Self.str(map["code"])
+                let errCode = rawCode.lowercased()
+                let errMsg = Self.str(map["message"]).lowercased()
+                if errCode.contains("quota") || errCode.contains("exceeded") || errCode.contains("capacity")
+                    || errMsg.contains("quota") || errMsg.contains("空间不足") || errMsg.contains("容量不足")
+                {
+                    throw MarcoError.networkFailure("阿里云盘剩余空间不足，请清理「\(Self.playbackFolderName)」目录后重试")
+                }
+                if errCode.contains("sharelink.invalidpassword")
+                    || errCode.contains("invalidparameter.sharepwd")
+                    || errCode.contains("sharepwd")
+                    || errMsg.contains("提取码")
+                    || errMsg.contains("密码错误")
+                    || errMsg.contains("invalid share_pwd")
+                {
+                    throw MarcoError.invalidFormat("原阿里分享需要提取码或提取码错误")
+                }
+                if errCode.contains("sharelink.forbidden")
+                    || errCode.contains("sharelink.cancelled")
+                    || errCode.contains("sharelink.expired")
+                    || errCode.contains("sharelink.notfound")
+                    || errMsg.contains("分享已取消")
+                    || errMsg.contains("分享已失效")
+                    || errMsg.contains("分享不存在")
+                {
+                    throw MarcoError.networkFailure("原阿里分享链接已取消或已失效")
+                }
+                if errCode.contains("sharelinktokeninvalid") || errCode.contains("sharelink.token") {
+                    throw MarcoError.networkFailure("阿里分享访问令牌无效或访问受限（\(rawCode)），请稍后重试")
+                }
+                if hasUserAuth && (errCode.contains("token") || errCode.contains("unauthorized") || errCode.contains("accessdenied")) {
+                    throw MarcoError.netdiskSessionExpired(driveKey: "ali", message: Self.aliSessionExpiredMessage)
+                }
+            }
+            if http.statusCode == 404 {
                 throw MarcoError.networkFailure("原阿里分享链接已取消或已失效")
             }
-            if errCode.contains("token") || errCode.contains("unauthorized") {
-                throw MarcoError.netdiskSessionExpired(driveKey: "ali", message: Self.aliSessionExpiredMessage)
+            if http.statusCode == 429 || (500...599).contains(http.statusCode) {
+                throw MarcoError.networkFailure("阿里接口临时限流或服务繁忙（HTTP \(http.statusCode)），请稍后重试")
             }
+            if http.statusCode == 403 {
+                throw MarcoError.networkFailure("阿里接口访问受限（HTTP 403），请稍后重试")
+            }
+            guard (200...299).contains(http.statusCode), let validMap = map else {
+                throw MarcoError.networkFailure("阿里请求失败（HTTP \(http.statusCode)），请检查账号或分享权限")
+            }
+            let codeStr = Self.str(validMap["code"])
+            if !codeStr.isEmpty && codeStr != "0" {
+                throw MarcoError.networkFailure("阿里请求未通过（\(codeStr)），请检查账号、分享或会员权限")
+            }
+            return validMap
         }
-        if http.statusCode == 404 {
-            throw MarcoError.networkFailure("原阿里分享链接已取消或已失效")
-        }
-        guard (200...299).contains(http.statusCode), let validMap = map else {
-            throw MarcoError.networkFailure("阿里请求失败，请检查账号或分享权限")
-        }
-        let codeStr = Self.str(validMap["code"])
-        if !codeStr.isEmpty && codeStr != "0" {
-            throw MarcoError.networkFailure("阿里请求未通过，请检查账号、分享或会员权限")
-        }
-        return validMap
     }
 
     // MARK: - Helpers

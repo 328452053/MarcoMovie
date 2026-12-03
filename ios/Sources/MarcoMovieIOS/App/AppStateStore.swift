@@ -252,8 +252,9 @@ public final class AppStateStore {
         // 2b. Prewarm hot Keychain entries (and negative misses) in background to avoid main-thread Mach IPC storms.
         storage.prewarmKeychainCacheInBackground()
 
-        // 3. Apply persisted theme mode across UIKit appearance system.
+        // 3. Apply persisted theme mode and iPhone Duo posture preview mode across UIKit appearance system.
         applyStoredTheme(animated: false)
+        applyStoredDuoPosturePreviewMode()
 
         // 4. Hydrate cached AI Lab passcode status from Keychain.
         reloadAiLabClaims()
@@ -331,6 +332,10 @@ public final class AppStateStore {
         refreshCachedNetdiskCount()
         let pool = visibleAvailableSites()
         let prefs = storage.preferences()
+        let desiredPreviewOverride = MarcoSimulatedPostureOverride.parse(rawValue: prefs.duoPosturePreviewMode)
+        if MarcoFormFactorPostureCoordinator.shared.userPreferenceOverride != desiredPreviewOverride {
+            MarcoFormFactorPostureCoordinator.shared.applyUserPreviewMode(prefs.duoPosturePreviewMode)
+        }
 
         if let current = activeSite,
            let resolvedCurrent = storage.resolveSite(matching: current.key, in: pool)
@@ -1477,6 +1482,45 @@ public final class AppStateStore {
         case .dark: uiMode = .dark
         }
         MarcoThemeManager.shared.apply(uiMode, animated: animated)
+    }
+
+    // MARK: - Playback Preferences & iPhone Duo Posture Preview Synchronization
+
+    /// Persists mutations to `PlaybackPreferences`, syncs `duoPosturePreviewMode` immediately, and notifies observers.
+    public func savePlaybackPreferences(_ transform: (inout PlaybackPreferences) -> Void) {
+        storage.updatePreferences { prefs in
+            transform(&prefs)
+            prefs.duoPosturePreviewMode = PlaybackPreferences.normalizeDuoPosturePreviewMode(prefs.duoPosturePreviewMode)
+        }
+        applyStoredDuoPosturePreviewMode()
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+    }
+
+    /// Persists a full `PlaybackPreferences` value, syncs `duoPosturePreviewMode` immediately, and notifies observers.
+    public func savePlaybackPreferences(_ preferences: PlaybackPreferences) {
+        var sanitized = preferences
+        sanitized.duoPosturePreviewMode = PlaybackPreferences.normalizeDuoPosturePreviewMode(sanitized.duoPosturePreviewMode)
+        storage.updatePreferences { prefs in
+            prefs = sanitized
+        }
+        applyStoredDuoPosturePreviewMode()
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+    }
+
+    /// Updates and persists `PlaybackPreferences.duoPosturePreviewMode`, applying it immediately.
+    public func applyDuoPosturePreviewMode(_ rawMode: String) {
+        let normalized = PlaybackPreferences.normalizeDuoPosturePreviewMode(rawMode)
+        storage.updatePreferences { prefs in
+            prefs.duoPosturePreviewMode = normalized
+        }
+        MarcoFormFactorPostureCoordinator.shared.applyUserPreviewMode(normalized)
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+    }
+
+    /// Syncs persisted `PlaybackPreferences.duoPosturePreviewMode` into `MarcoFormFactorPostureCoordinator`.
+    public func applyStoredDuoPosturePreviewMode() {
+        let mode = storage.preferences().duoPosturePreviewMode
+        MarcoFormFactorPostureCoordinator.shared.applyUserPreviewMode(mode)
     }
 
     // MARK: - 5-Tap Logo Privacy Space Entry & Exit

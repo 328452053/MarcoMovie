@@ -103,11 +103,11 @@ public final class CloudShareClient: @unchecked Sendable {
         let rawResult: CloudShareListResult
         switch provider {
         case "quark":
-            rawResult = try await quarkClient.listShare(shareUrl: normalized)
+            rawResult = try await quarkClient.listShare(shareUrl: normalized, cookieProvider: cookieProvider)
         case "ali":
-            rawResult = try await aliClient.listShare(shareUrl: normalized)
+            rawResult = try await aliClient.listShare(shareUrl: normalized, cookieProvider: cookieProvider)
         case "uc":
-            let ucListing = try await listUcShareInternal(shareUrl: normalized)
+            let ucListing = try await listUcShareInternal(shareUrl: normalized, cookieProvider: cookieProvider)
             rawResult = ucListing.result
         case "baidu":
             let bdListing = try await listBaiduShareInternal(shareUrl: normalized, cookieProvider: cookieProvider)
@@ -397,7 +397,7 @@ public final class CloudShareClient: @unchecked Sendable {
         }
     }
 
-    // MARK: - UC Anonymous Listing & Guest/Authed Resolution
+    // MARK: - UC Public / Dual-Mode Listing & Guest/Authed Resolution
 
     private struct UcShareContext {
         let pwdId: String
@@ -406,26 +406,142 @@ public final class CloudShareClient: @unchecked Sendable {
         let result: CloudShareListResult
     }
 
-    private func listUcShareInternal(shareUrl: String) async throws -> UcShareContext {
+    private final class UcCookieState: @unchecked Sendable {
+        var cookie: String?
+        init(_ cookie: String?) { self.cookie = cookie }
+    }
+
+    private static func isUcAuthExpiredPayload(code: Int?, status: Int?, message: String) -> Bool {
+        if status == 401 { return true }
+        if let c = code, [31001, 31002, 40100, 40101, 41001].contains(c) { return true }
+        let lower = message.lowercased()
+        return lower.contains("未登录")
+            || lower.contains("登录失效")
+            || lower.contains("登录已过期")
+            || lower.contains("unauthorized")
+            || lower.contains("invalid token")
+    }
+
+    private func sendUcShareJsonRequest(
+        url: URL,
+        method: String,
+        jsonBody: [String: Any]? = nil,
+        cookieState: UcCookieState
+    ) async throws -> ([String: Any], HTTPURLResponse) {
+        let bodyData = try jsonBody.map { try JSONSerialization.data(withJSONObject: $0) }
+        var didStripStaleCookie = false
+        var didTransientRetry = false
+
+        while true {
+            try Task.checkCancellation()
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            req.httpMethod = method
+            req.setValue(Self.ucBrowserUA, forHTTPHeaderField: "User-Agent")
+            req.setValue("https://drive.uc.cn/", forHTTPHeaderField: "Referer")
+            req.setValue("https://drive.uc.cn", forHTTPHeaderField: "Origin")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let bodyData = bodyData {
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = bodyData
+            }
+            let sentCookie: String? = {
+                guard let raw = cookieState.cookie?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !raw.isEmpty
+                else { return nil }
+                return raw
+            }()
+            if let sentCookie = sentCookie {
+                req.setValue(sentCookie, forHTTPHeaderField: "Cookie")
+            }
+
+            let data: Data
+            let http: HTTPURLResponse
+            do {
+                let response = try await httpClient.send(req, followRedirects: false)
+                data = response.0
+                http = response.1
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if !didTransientRetry {
+                    didTransientRetry = true
+                    try await Task.sleep(nanoseconds: 350_000_000)
+                    continue
+                }
+                throw MarcoError.networkFailure("UC 接口临时网络波动（\(error.localizedDescription)），请稍后重试")
+            }
+
+            guard data.count <= Self.maxResponseBytes else {
+                throw MarcoError.networkFailure("网盘响应内容过大")
+            }
+            let parsedObj = data.isEmpty ? nil : (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let code = parsedObj.flatMap { Self.optInt($0["code"]) }
+            let status = parsedObj.flatMap { Self.optInt($0["status"]) }
+            let msg = parsedObj.map { Self.str($0["message"] ?? $0["msg"]) } ?? ""
+
+            // Dual-mode stale-cookie recovery: strip stale UC Cookie and silently retry anonymously once
+            if sentCookie != nil,
+               !didStripStaleCookie,
+               (http.statusCode == 401 || Self.isUcAuthExpiredPayload(code: code, status: status, message: msg))
+            {
+                cookieState.cookie = nil
+                didStripStaleCookie = true
+                continue
+            }
+
+            // Transient rate-limit / 5xx single retry after 0.35s backoff
+            if http.statusCode == 429 || (500...599).contains(http.statusCode) {
+                if !didTransientRetry {
+                    didTransientRetry = true
+                    try await Task.sleep(nanoseconds: 350_000_000)
+                    continue
+                }
+                throw MarcoError.networkFailure("UC 接口临时限流或网络波动（HTTP \(http.statusCode)），请稍后重试")
+            }
+
+            if http.statusCode == 404 {
+                throw MarcoError.networkFailure("原 UC 分享链接已取消或已失效")
+            }
+            if http.statusCode == 403 {
+                throw MarcoError.networkFailure("UC 接口访问受限（HTTP 403），请稍后重试")
+            }
+            if http.statusCode == 401 {
+                throw MarcoError.networkFailure("UC 接口访问受限或需要登录验证（HTTP 401），请稍后重试")
+            }
+            guard (200...299).contains(http.statusCode) else {
+                throw MarcoError.networkFailure("UC 接口临时错误（HTTP \(http.statusCode)），请稍后重试")
+            }
+            guard let obj = parsedObj else {
+                throw MarcoError.invalidFormat("网盘服务没有返回有效 JSON 数据")
+            }
+            try checkUcPayload(obj)
+            return (obj, http)
+        }
+    }
+
+    private func listUcShareInternal(
+        shareUrl: String,
+        cookieProvider: ((String) -> String?)? = nil
+    ) async throws -> UcShareContext {
         let parsed = try parseUcDescriptor(shareUrl)
+        let initialCookie: String? = {
+            guard let raw = cookieProvider?("uc") else { return nil }
+            let clean = NetdiskSessionValidator.extractCookieHeader(driveKey: "uc", credential: raw)
+            return clean.isEmpty ? nil : clean
+        }()
+        let cookieState = UcCookieState(initialCookie)
 
         let tokenUrl = try buildUrl(
             base: ucApiBaseUrl,
             path: "/1/clouddrive/share/sharepage/token",
             query: ucCommonQuery()
         )
-        let (tokenObj, _) = try await sendJsonRequest(
+        let (tokenObj, _) = try await sendUcShareJsonRequest(
             url: tokenUrl,
             method: "POST",
-            headers: [
-                "User-Agent": Self.ucBrowserUA,
-                "Referer": "https://drive.uc.cn/",
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-            ],
-            jsonBody: ["pwd_id": parsed.pwdId, "passcode": parsed.passcode]
+            jsonBody: ["pwd_id": parsed.pwdId, "passcode": parsed.passcode],
+            cookieState: cookieState
         )
-        try checkUcPayload(tokenObj)
         let stoken = Self.str((tokenObj["data"] as? [String: Any])?["stoken"])
         guard !stoken.isEmpty else {
             throw MarcoError.networkFailure("UC 分享未返回访问凭据")
@@ -434,13 +550,17 @@ public final class CloudShareClient: @unchecked Sendable {
         var walked = try await walkUcShare(
             parsed: parsed,
             stoken: stoken,
-            rootId: parsed.initialPdirFid
+            rootId: parsed.initialPdirFid,
+            cookieProvider: cookieProvider,
+            cookieState: cookieState
         )
         if walked.files.isEmpty && parsed.initialPdirFid != "0" {
             walked = try await walkUcShare(
                 parsed: parsed,
                 stoken: stoken,
-                rootId: "0"
+                rootId: "0",
+                cookieProvider: cookieProvider,
+                cookieState: cookieState
             )
         }
         if walked.files.isEmpty && walked.archiveSeen {
@@ -460,8 +580,17 @@ public final class CloudShareClient: @unchecked Sendable {
     private func walkUcShare(
         parsed: UcDescriptor,
         stoken: String,
-        rootId: String
+        rootId: String,
+        cookieProvider: ((String) -> String?)? = nil,
+        cookieState: UcCookieState? = nil
     ) async throws -> (files: [CloudShareFileEntry], subtitles: [CloudShareFileEntry], shareTitle: String, archiveSeen: Bool) {
+        let effectiveCookieState: UcCookieState = {
+            if let existing = cookieState { return existing }
+            guard let raw = cookieProvider?("uc") else { return UcCookieState(nil) }
+            let clean = NetdiskSessionValidator.extractCookieHeader(driveKey: "uc", credential: raw)
+            return UcCookieState(clean.isEmpty ? nil : clean)
+        }()
+
         var files: [CloudShareFileEntry] = []
         var subtitles: [CloudShareFileEntry] = []
         var shareTitle = ""
@@ -502,16 +631,11 @@ public final class CloudShareClient: @unchecked Sendable {
                     path: "/1/clouddrive/share/sharepage/detail",
                     query: query
                 )
-                let (detailObj, _) = try await sendJsonRequest(
+                let (detailObj, _) = try await sendUcShareJsonRequest(
                     url: detailUrl,
                     method: "GET",
-                    headers: [
-                        "User-Agent": Self.ucBrowserUA,
-                        "Referer": "https://drive.uc.cn/",
-                        "Accept": "application/json",
-                    ]
+                    cookieState: effectiveCookieState
                 )
-                try checkUcPayload(detailObj)
                 guard let dataObj = detailObj["data"] as? [String: Any],
                       let rows = dataObj["list"] as? [[String: Any]]
                 else {
@@ -607,9 +731,22 @@ public final class CloudShareClient: @unchecked Sendable {
         return (files, subtitles, shareTitle, archiveSeen)
     }
 
-    private func resolveUcPlayback(rawUrl: String, storage: IOSStorageManager?) async throws -> ResolvedPlayback {
+    private func resolveUcPlayback(
+        rawUrl: String,
+        storage: IOSStorageManager?,
+        cookieProvider: ((String) -> String?)? = nil
+    ) async throws -> ResolvedPlayback {
         let descriptor = try parseUcDescriptor(rawUrl)
-        let ctx = try await listUcShareInternal(shareUrl: descriptor.normalizedShareUrl)
+        let effectiveCookieProvider: ((String) -> String?)? = cookieProvider ?? storage.map { st in
+            { key in
+                let cred = st.netdiskCredential(for: key)
+                return cred.isEmpty ? nil : cred
+            }
+        }
+        let ctx = try await listUcShareInternal(
+            shareUrl: descriptor.normalizedShareUrl,
+            cookieProvider: effectiveCookieProvider
+        )
         let selected = Self.selectPlaybackFile(
             from: ctx.result,
             preferredFid: descriptor.fid,
@@ -1773,6 +1910,23 @@ public final class CloudShareClient: @unchecked Sendable {
 
     // MARK: - Descriptor Parsers
 
+    private static let descriptorPasscodeKeys: [String] = [
+        "pwd", "passcode", "password", "share_pwd", "sharepwd", "accesscode", "receive_code", "pass_code", "code",
+    ]
+
+    private static func extractQueryPasscode(from items: [URLQueryItem], allowCodeKey: Bool = true) -> String {
+        let keys = allowCodeKey ? descriptorPasscodeKeys : descriptorPasscodeKeys.filter { $0 != "code" }
+        for key in keys {
+            if let val = items.first(where: { $0.name.lowercased() == key })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !val.isEmpty
+            {
+                return val
+            }
+        }
+        return ""
+    }
+
     private struct UcDescriptor {
         let pwdId: String
         let passcode: String
@@ -1787,25 +1941,29 @@ public final class CloudShareClient: @unchecked Sendable {
            comps.host?.lowercased() == "uc"
         {
             let q = comps.queryItems ?? []
-            let innerShare = q.first(where: { $0.name == "share" })?.value ?? ""
-            let fid = q.first(where: { $0.name == "fid" })?.value ?? ""
+            let innerShare = q.first(where: { ["share", "url", "link"].contains($0.name.lowercased()) })?.value ?? ""
+            let fid = q.first(where: { $0.name == "fid" || $0.name == "file_id" })?.value ?? ""
             let parent = q.first(where: { $0.name == "parent" || $0.name == "pdir_fid" })?.value ?? "0"
+            let outerPwd = Self.extractQueryPasscode(from: q, allowCodeKey: true)
             if !innerShare.isEmpty {
                 let inner = try parseUcDescriptor(innerShare)
+                let effPass = outerPwd.isEmpty ? inner.passcode : outerPwd
+                let effNorm = effPass.isEmpty
+                    ? inner.normalizedShareUrl
+                    : CloudShareUrlNormalizer.attachPasscodeIfMissing(inner.normalizedShareUrl, context: "pwd=\(effPass)")
                 return UcDescriptor(
                     pwdId: inner.pwdId,
-                    passcode: inner.passcode,
+                    passcode: effPass,
                     initialPdirFid: parent.isEmpty ? inner.initialPdirFid : parent,
-                    fid: fid,
-                    normalizedShareUrl: inner.normalizedShareUrl
+                    fid: fid.isEmpty ? inner.fid : fid,
+                    normalizedShareUrl: effNorm
                 )
             }
-            let pwdId = q.first(where: { $0.name == "pwd_id" })?.value ?? ""
-            let passcode = q.first(where: { $0.name == "pwd" || $0.name == "passcode" })?.value ?? ""
+            let pwdId = q.first(where: { ["pwd_id", "share_id", "id"].contains($0.name.lowercased()) })?.value ?? ""
             guard !pwdId.isEmpty else { throw MarcoError.invalidFormat("UC 网盘分享链接缺少 pwd_id") }
             var norm = "https://drive.uc.cn/s/\(pwdId)"
-            if !passcode.isEmpty { norm += "?pwd=\(passcode)" }
-            return UcDescriptor(pwdId: pwdId, passcode: passcode, initialPdirFid: parent.isEmpty ? "0" : parent, fid: fid, normalizedShareUrl: norm)
+            if !outerPwd.isEmpty { norm += "?pwd=\(outerPwd)" }
+            return UcDescriptor(pwdId: pwdId, passcode: outerPwd, initialPdirFid: parent.isEmpty ? "0" : parent, fid: fid, normalizedShareUrl: norm)
         }
 
         let cleaned = (try? CloudShareUrlNormalizer.normalizeCloudShareUrl(rawUrl)) ?? rawUrl
@@ -1830,8 +1988,16 @@ public final class CloudShareClient: @unchecked Sendable {
             initialDir = String(frag[r])
         }
         let q = comps.queryItems ?? []
-        let passcode = q.first(where: { ["pwd", "passcode", "password"].contains($0.name.lowercased()) })?.value ?? ""
-        return UcDescriptor(pwdId: parts[1], passcode: passcode, initialPdirFid: initialDir, fid: "", normalizedShareUrl: cleaned)
+        var passcode = Self.extractQueryPasscode(from: q, allowCodeKey: true)
+        if passcode.isEmpty {
+            passcode = CloudShareUrlNormalizer.extractPasscode(from: cleaned)
+                ?? CloudShareUrlNormalizer.extractPasscode(from: rawUrl)
+                ?? ""
+        }
+        let finalNorm = passcode.isEmpty
+            ? cleaned
+            : CloudShareUrlNormalizer.attachPasscodeIfMissing(cleaned, context: "pwd=\(passcode)")
+        return UcDescriptor(pwdId: parts[1], passcode: passcode, initialPdirFid: initialDir, fid: "", normalizedShareUrl: finalNorm)
     }
 
     private struct BaiduDescriptor {
@@ -1851,15 +2017,20 @@ public final class CloudShareClient: @unchecked Sendable {
            comps.host?.lowercased() == "baidu"
         {
             let q = comps.queryItems ?? []
-            let innerShare = q.first(where: { $0.name == "share" })?.value ?? ""
+            let innerShare = q.first(where: { ["share", "url", "link"].contains($0.name.lowercased()) })?.value ?? ""
             let fid = q.first(where: { $0.name == "fid" || $0.name == "fs_id" })?.value ?? ""
+            let outerPwd = Self.extractQueryPasscode(from: q, allowCodeKey: true)
             if !innerShare.isEmpty {
                 let inner = try parseBaiduDescriptor(innerShare)
+                let effPass = outerPwd.isEmpty ? inner.passcode : outerPwd
+                let effNorm = effPass.isEmpty
+                    ? inner.normalizedShareUrl
+                    : CloudShareUrlNormalizer.attachPasscodeIfMissing(inner.normalizedShareUrl, context: "pwd=\(effPass)")
                 return BaiduDescriptor(
                     shareCode: inner.shareCode,
-                    passcode: inner.passcode,
-                    fid: fid,
-                    normalizedShareUrl: inner.normalizedShareUrl
+                    passcode: effPass,
+                    fid: fid.isEmpty ? inner.fid : fid,
+                    normalizedShareUrl: effNorm
                 )
             }
         }
@@ -1875,8 +2046,16 @@ public final class CloudShareClient: @unchecked Sendable {
             throw MarcoError.invalidFormat("百度网盘分享链接格式无效")
         }
         let q = comps.queryItems ?? []
-        let passcode = q.first(where: { ["pwd", "passcode", "password"].contains($0.name.lowercased()) })?.value ?? ""
-        return BaiduDescriptor(shareCode: parts[1], passcode: passcode, fid: "", normalizedShareUrl: cleaned)
+        var passcode = Self.extractQueryPasscode(from: q, allowCodeKey: true)
+        if passcode.isEmpty {
+            passcode = CloudShareUrlNormalizer.extractPasscode(from: cleaned)
+                ?? CloudShareUrlNormalizer.extractPasscode(from: rawUrl)
+                ?? ""
+        }
+        let finalNorm = passcode.isEmpty
+            ? cleaned
+            : CloudShareUrlNormalizer.attachPasscodeIfMissing(cleaned, context: "pwd=\(passcode)")
+        return BaiduDescriptor(shareCode: parts[1], passcode: passcode, fid: "", normalizedShareUrl: finalNorm)
     }
 
     private struct Drive115Descriptor {
@@ -1892,25 +2071,29 @@ public final class CloudShareClient: @unchecked Sendable {
            (scheme == "mmcloud" || scheme == "mmwogg" || scheme == "mm115")
         {
             let q = comps.queryItems ?? []
-            let innerShare = q.first(where: { $0.name == "share" })?.value ?? ""
+            let innerShare = q.first(where: { ["share", "url", "link"].contains($0.name.lowercased()) })?.value ?? ""
             let fid = q.first(where: { ["fid", "pc", "pick_code", "file_id"].contains($0.name.lowercased()) })?.value ?? ""
+            let outerPwd = Self.extractQueryPasscode(from: q, allowCodeKey: true)
             if !innerShare.isEmpty {
                 let inner = try parse115Descriptor(innerShare)
+                let effPass = outerPwd.isEmpty ? inner.passcode : outerPwd
+                let effNorm = effPass.isEmpty
+                    ? inner.normalizedShareUrl
+                    : CloudShareUrlNormalizer.attachPasscodeIfMissing(inner.normalizedShareUrl, context: "pwd=\(effPass)")
                 return Drive115Descriptor(
                     shareCode: inner.shareCode,
-                    passcode: inner.passcode,
-                    fid: fid,
-                    normalizedShareUrl: inner.normalizedShareUrl
+                    passcode: effPass,
+                    fid: fid.isEmpty ? inner.fid : fid,
+                    normalizedShareUrl: effNorm
                 )
             }
             // Support mm115://share/<shareCode>?pwd=<pwd>&fid=<fid>
             let pathParts = comps.path.split(separator: "/").map(String.init)
             let code = pathParts.last ?? q.first(where: { $0.name == "share_code" })?.value ?? ""
-            let pwd = q.first(where: { ["pwd", "password", "passcode", "receive_code"].contains($0.name.lowercased()) })?.value ?? ""
             guard !code.isEmpty else { throw MarcoError.invalidFormat("115 分享链接缺少 share_code") }
             var norm = "https://115.com/s/\(code)"
-            if !pwd.isEmpty { norm += "?password=\(pwd)" }
-            return Drive115Descriptor(shareCode: code, passcode: pwd, fid: fid, normalizedShareUrl: norm)
+            if !outerPwd.isEmpty { norm += "?password=\(outerPwd)" }
+            return Drive115Descriptor(shareCode: code, passcode: outerPwd, fid: fid, normalizedShareUrl: norm)
         }
 
         let cleaned = (try? CloudShareUrlNormalizer.normalizeCloudShareUrl(rawUrl)) ?? rawUrl
@@ -1925,8 +2108,16 @@ public final class CloudShareClient: @unchecked Sendable {
             throw MarcoError.invalidFormat("115 分享链接缺少 share_code")
         }
         let q = comps.queryItems ?? []
-        let pwd = q.first(where: { ["password", "pwd", "passcode", "receive_code"].contains($0.name.lowercased()) })?.value ?? ""
-        return Drive115Descriptor(shareCode: parts[1], passcode: pwd, fid: "", normalizedShareUrl: cleaned)
+        var pwd = Self.extractQueryPasscode(from: q, allowCodeKey: true)
+        if pwd.isEmpty {
+            pwd = CloudShareUrlNormalizer.extractPasscode(from: cleaned)
+                ?? CloudShareUrlNormalizer.extractPasscode(from: rawUrl)
+                ?? ""
+        }
+        let finalNorm = pwd.isEmpty
+            ? cleaned
+            : CloudShareUrlNormalizer.attachPasscodeIfMissing(cleaned, context: "pwd=\(pwd)")
+        return Drive115Descriptor(shareCode: parts[1], passcode: pwd, fid: "", normalizedShareUrl: finalNorm)
     }
 
     // MARK: - HTTP & Protocol Helpers
@@ -2078,28 +2269,25 @@ public final class CloudShareClient: @unchecked Sendable {
     private func checkUcPayload(_ obj: [String: Any]) throws {
         let code = Self.optInt(obj["code"])
         let status = Self.optInt(obj["status"])
-        let msg = Self.str(obj["message"] ?? obj["msg"]).lowercased()
-        if status == 401
-            || (code.map { [31001, 31002, 40100, 40101, 41001].contains($0) } == true)
-            || msg.contains("未登录")
-            || msg.contains("登录失效")
-            || msg.contains("登录已过期")
-            || msg.contains("unauthorized")
-            || msg.contains("invalid token")
-        {
+        let rawMsg = Self.str(obj["message"] ?? obj["msg"])
+        if Self.isUcAuthExpiredPayload(code: code, status: status, message: rawMsg) {
             throw MarcoError.netdiskSessionExpired(
                 driveKey: "uc",
                 message: "UC 网盘授权已过期，请重新扫码或授权登录"
             )
         }
         if (code != nil && code != 0) || (status != nil && status != 200) {
-            if (code.map { [41006, 41010, 41011, 41012].contains($0) } == true) || status == 404 {
+            if (code.map { [41006, 41010, 41011, 41012].contains($0) } == true)
+                || status == 404
+                || rawMsg.contains("已失效") || rawMsg.contains("已取消") || rawMsg.contains("不存在") || rawMsg.contains("已删除")
+            {
                 throw MarcoError.networkFailure("原 UC 分享链接已取消或已失效")
             }
-            if let c = code, [41008, 41009].contains(c) {
+            if (code.map { [41008, 41009].contains($0) } == true) || rawMsg.contains("提取码") {
                 throw MarcoError.invalidFormat("原 UC 分享需要提取码或提取码错误")
             }
-            throw MarcoError.networkFailure("UC 分享访问失败或已失效，请检查提取码和分享状态")
+            let errNum = code ?? status ?? -1
+            throw MarcoError.networkFailure("UC 分享访问受限或临时错误（code=\(errNum)）")
         }
     }
 
@@ -2112,10 +2300,13 @@ public final class CloudShareClient: @unchecked Sendable {
                     message: "百度网盘授权已过期，请重新登录更新 Cookie"
                 )
             }
+            if errno == -12 {
+                throw MarcoError.invalidFormat("原百度分享需要提取码或提取码错误")
+            }
             if [-7, -9, -21, -144, -145].contains(errno) {
                 throw MarcoError.networkFailure("原百度分享链接已取消或已失效")
             }
-            throw MarcoError.networkFailure("百度分享访问失败或登录已失效（errno=\(errno)），请检查提取码与登录状态")
+            throw MarcoError.networkFailure("百度分享访问受限或临时错误（code=\(errno)）")
         }
     }
 
@@ -2371,34 +2562,39 @@ public final class CloudShareClient: @unchecked Sendable {
         provider: String,
         defaultSharePrefix: String
     ) throws -> GenericShareDescriptor {
+        let allowCodeAsPasscode = provider != "tianyi"
         if let comps = URLComponents(string: rawUrl),
            let scheme = comps.scheme?.lowercased(),
            (scheme == "mmcloud" || scheme == "mmwogg" || scheme == "mm\(provider)" || (provider == "pan123" && scheme == "mm123"))
         {
             let q = comps.queryItems ?? []
-            let innerShare = q.first(where: { $0.name == "share" })?.value ?? ""
+            let innerShare = q.first(where: { ["share", "url", "link"].contains($0.name.lowercased()) })?.value ?? ""
             let fid = q.first(where: { ["fid", "file_id", "id"].contains($0.name.lowercased()) })?.value ?? ""
             let parent = q.first(where: { ["parent", "pdir_fid", "dir"].contains($0.name.lowercased()) })?.value ?? ""
+            let outerPwd = Self.extractQueryPasscode(from: q, allowCodeKey: allowCodeAsPasscode)
             if !innerShare.isEmpty {
                 let inner = try parseGenericShareDescriptor(innerShare, provider: provider, defaultSharePrefix: defaultSharePrefix)
+                let effPass = outerPwd.isEmpty ? inner.passcode : outerPwd
+                let effNorm = effPass.isEmpty
+                    ? inner.normalizedShareUrl
+                    : CloudShareUrlNormalizer.attachPasscodeIfMissing(inner.normalizedShareUrl, context: "pwd=\(effPass)")
                 return GenericShareDescriptor(
                     shareCode: inner.shareCode,
-                    passcode: inner.passcode,
+                    passcode: effPass,
                     fid: fid.isEmpty ? inner.fid : fid,
                     initialDirId: parent.isEmpty ? inner.initialDirId : parent,
-                    normalizedShareUrl: inner.normalizedShareUrl
+                    normalizedShareUrl: effNorm
                 )
             }
             let code = comps.path.split(separator: "/").last.map(String.init)
                 ?? q.first(where: { ["share_code", "share_id", "code", "id"].contains($0.name.lowercased()) })?.value
                 ?? ""
-            let pwd = q.first(where: { ["pwd", "passcode", "password", "accesscode", "sharepwd"].contains($0.name.lowercased()) })?.value ?? ""
             guard !code.isEmpty else {
                 throw MarcoError.invalidFormat("\(NetdiskProvider.fromKey(provider)?.displayName ?? provider)分享链接缺少分享标识")
             }
             var norm = "\(defaultSharePrefix)\(code)"
-            if !pwd.isEmpty { norm += "?pwd=\(pwd)" }
-            return GenericShareDescriptor(shareCode: code, passcode: pwd, fid: fid, initialDirId: parent, normalizedShareUrl: norm)
+            if !outerPwd.isEmpty { norm += "?pwd=\(outerPwd)" }
+            return GenericShareDescriptor(shareCode: code, passcode: outerPwd, fid: fid, initialDirId: parent, normalizedShareUrl: norm)
         }
 
         let cleaned = (try? CloudShareUrlNormalizer.normalizeExtendedCloudShareUrl(rawUrl)) ?? rawUrl
@@ -2406,7 +2602,12 @@ public final class CloudShareClient: @unchecked Sendable {
             throw MarcoError.invalidFormat("网盘分享地址格式无效")
         }
         let q = comps.queryItems ?? []
-        let pwd = q.first(where: { ["pwd", "passcode", "password", "accesscode", "sharepwd"].contains($0.name.lowercased()) })?.value ?? ""
+        var pwd = Self.extractQueryPasscode(from: q, allowCodeKey: allowCodeAsPasscode)
+        if pwd.isEmpty {
+            pwd = CloudShareUrlNormalizer.extractPasscode(from: cleaned)
+                ?? CloudShareUrlNormalizer.extractPasscode(from: rawUrl)
+                ?? ""
+        }
         let parts = comps.path.split(separator: "/").map(String.init)
 
         var code = ""
@@ -2477,7 +2678,10 @@ public final class CloudShareClient: @unchecked Sendable {
         guard !code.isEmpty else {
             throw MarcoError.invalidFormat("\(NetdiskProvider.fromKey(provider)?.displayName ?? provider)分享链接格式无效")
         }
-        return GenericShareDescriptor(shareCode: code, passcode: pwd, fid: "", initialDirId: initialDir, normalizedShareUrl: cleaned)
+        let finalNorm = pwd.isEmpty
+            ? cleaned
+            : CloudShareUrlNormalizer.attachPasscodeIfMissing(cleaned, context: "pwd=\(pwd)")
+        return GenericShareDescriptor(shareCode: code, passcode: pwd, fid: "", initialDirId: initialDir, normalizedShareUrl: finalNorm)
     }
 
     // MARK: 6. Xunlei Cloud Drive
@@ -3829,6 +4033,8 @@ public extension CloudShareUrlNormalizer {
         "www.mypikpak.com",
         "mypikpak.net",
         "www.mypikpak.net",
+        "pikpak.me",
+        "www.pikpak.me",
     ]
 
     static func extraSixCloudProviderForHost(_ host: String) -> String? {

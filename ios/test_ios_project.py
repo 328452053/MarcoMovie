@@ -1363,22 +1363,81 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         }
 
         v14_required_sources = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "CanonicalTitleCleaner.swift",
             IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "DuoPostureLayoutMath.swift",
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoDevicePosture.swift",
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoFormFactorPostureCoordinator.swift",
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoVerticalSideDockView.swift",
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoPadTopTabBarView.swift",
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "SourceResourceTitleBarView.swift",
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "CanonicalTitleCleanerTests.swift",
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "DuoPostureAndVerticalDockTests.swift",
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "FranchiseAttributionAndTmdbClearLogoTests.swift",
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "NetdiskShareCookiePasscodeAndBili412Tests.swift",
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "NetdiskHeaderPolicyAndRangeProxyTests.swift",
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "QuarkAndCloudShareUrlUnwrapTests.swift",
         )
         for v14_src in v14_required_sources:
             self.assertTrue(v14_src.is_file(), f"Missing required V14 source file: {v14_src.relative_to(IOS_DIR)}")
             rel_path = f"../{v14_src.relative_to(IOS_DIR).as_posix()}"
             self.assertIn(rel_path, referenced_paths, f"{rel_path} missing from generated project.pbxproj")
 
-        duo_math_src = v14_required_sources[0].read_text(encoding="utf-8")
+        curated_disc_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "CuratedDiscoveryService.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("FranchiseAttributionEngine", curated_disc_src)
+        self.assertIn("marco_curated_discovery_v2.json", curated_disc_src)
+
+        guard_host_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "JavaScript" / "DrpyGuardHost.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn('"v2"', guard_host_src, "DrpyGuardHost must bump extractCacheVersion to v2")
+
+        mpv_view_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoMpvMetalView.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("proportionalPixelDrawableSize", mpv_view_src)
+        self.assertIn("computeVertexViewportScale", mpv_view_src)
+
+        logo_svc_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "StylizedTitleLogoService.swift"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("/t/p/w1280\\(cdnPath)", logo_svc_src, "TMDB ClearLogo must use /t/p/original instead of invalid /t/p/w1280")
+        self.assertIn("/t/p/original\\(cdnPath)", logo_svc_src)
+
+        cleaner_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "CanonicalTitleCleaner.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIsNone(
+            re.search(r"(?m)^\s*import\s+UIKit\b", cleaner_src),
+            "CanonicalTitleCleaner.swift must remain strictly UIKit-free for macOS swift test",
+        )
+        self.assertIn(
+            "extractLookupCandidates",
+            cleaner_src,
+            "CanonicalTitleCleaner must expose extractLookupCandidates",
+        )
+
+        duo_math_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "DuoPostureLayoutMath.swift"
+        ).read_text(encoding="utf-8")
         self.assertIsNone(
             re.search(r"(?m)^\s*import\s+UIKit\b", duo_math_src),
             "DuoPostureLayoutMath.swift must remain strictly UIKit-free for macOS swift test",
         )
+        for required_posture in (
+            "case duoOuterCompact",
+            "case duoInnerLandscape",
+            "case duoInnerPortrait",
+            "case duoPartiallyFolded",
+        ):
+            self.assertIn(
+                required_posture,
+                duo_math_src,
+                f"DuoPostureLayoutMath must define {required_posture}",
+            )
 
-        # V14 iPad Top Floating Liquid Glass Capsule (zero legacy sidebar / UISplitViewController)
+        # V14 iPad Top Floating Liquid Glass Capsule & iPhone Duo Vertical Side Dock (zero legacy sidebar / UISplitViewController)
         root_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "App" / "RootNavigationCoordinator.swift"
         ).read_text(encoding="utf-8")
@@ -1396,6 +1455,11 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "MarcoPadTopTabBarView",
             root_src,
             "RootNavigationCoordinator must mount MarcoPadTopTabBarView for iPad & Duo top navigation",
+        )
+        self.assertIn(
+            "MarcoVerticalSideDockView",
+            root_src,
+            "RootNavigationCoordinator must mount MarcoVerticalSideDockView for Duo Outer & Inner Landscape",
         )
 
         # V14 Home Hero clipping, clean .groupPaging, and zero sidebar toggle chrome
@@ -1423,7 +1487,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "HomeViewController Hero slide cell must clip bounds to prevent adjacent title/artwork bleed",
         )
 
-        # V14 ClearLogo Plane 2 ±96pt clamp & 0.75 off-screen fade threshold
+        # V14 ClearLogo Plane 2 ±96pt clamp & 0.75 off-screen fade threshold & clean fallback title
         depth_title_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "CinemaDepthTitleView.swift"
         ).read_text(encoding="utf-8")
@@ -1437,8 +1501,13 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             depth_title_src,
             "CinemaDepthTitleView must enforce 0.75 progress fade-out threshold",
         )
+        self.assertIn(
+            "CanonicalTitleCleaner",
+            depth_title_src,
+            "CinemaDepthTitleView must use CanonicalTitleCleaner for clean fallback typography",
+        )
 
-        # V14 Uniform stadium episode pills (>= 54pt width) & Stage 2 visual Netdisk auth recovery overlay
+        # V14 Uniform stadium episode pills (>= 54pt width, contentView.layoutIfNeeded, h * 0.5) & Stage 2 Netdisk recovery
         detail_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "VideoDetailViewController.swift"
         ).read_text(encoding="utf-8")
@@ -1446,6 +1515,16 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "max(54",
             detail_src,
             "VideoDetailViewController episode pills must enforce minimum width max(54, ...)",
+        )
+        self.assertIn(
+            "contentView.layoutIfNeeded()",
+            detail_src,
+            "EpisodeIndexPillCell.layoutSubviews must call contentView.layoutIfNeeded()",
+        )
+        self.assertIn(
+            "h * 0.5",
+            detail_src,
+            "EpisodeIndexPillCell must compute deterministic capsule cornerRadius = h * 0.5",
         )
         split_mini_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "SplitMiniPlayerViewController.swift"
@@ -1460,8 +1539,18 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             split_mini_src,
             "SplitMiniPlayerViewController must expose marco.stage2.netdisk_auth_overlay for visual netdisk recovery",
         )
+        self.assertIn(
+            "isPlaceholderShareEpisode",
+            split_mini_src,
+            "SplitMiniPlayerViewController must expand placeholder share episodes on demand",
+        )
+        self.assertIn(
+            "formatPlaybackFailureStatus",
+            split_mini_src,
+            "SplitMiniPlayerViewController must surface exact netdisk expired/passcode/quota reasons",
+        )
 
-        # V14 UHD Retina Hero original TMDB image tier & Netdisk third-party CDN/extension inference
+        # V14 UHD Retina Hero original TMDB image tier & Netdisk third-party CDN/extension inference & Quark/Cms fallbacks
         tmdb_coord_src = (
             IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "TmdbNetworkCoordinator.swift"
         ).read_text(encoding="utf-8")
@@ -1483,8 +1572,24 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             range_proxy_src,
             "NetdiskRangeProxyServer must expose inferMediaContentTypeAndExtension",
         )
+        quark_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "QuarkDriveClient.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "cleanOldestTempFiles",
+            quark_src,
+            "QuarkDriveClient must define cleanOldestTempFiles for 0000temp quota recovery",
+        )
+        cms_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "CmsClient.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "resolveNetdiskFallbackTarget",
+            cms_src,
+            "CmsClient must define resolveNetdiskFallbackTarget for Spider /play native netdisk fallback",
+        )
 
-        # V14 Simulator verification runner must execute iPhone Duo posture pass
+        # V14 Simulator verification runner must execute iPhone Duo posture pass (including outer & inner landscape vertical dock)
         sim_runner_src = (IOS_DIR / "run_ios_simulator_verify.py").read_text(encoding="utf-8")
         self.assertIn(
             "iphone_duo",
@@ -1495,6 +1600,16 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "TEST_RUNNER_MARCO_SIM_POSTURE",
             sim_runner_src,
             "run_ios_simulator_verify.py must pass TEST_RUNNER_MARCO_SIM_POSTURE to xcodebuild",
+        )
+        self.assertIn(
+            "23_duo_outer_vertical_dock.png",
+            sim_runner_src,
+            "run_ios_simulator_verify.py must verify Duo Outer vertical dock screenshot",
+        )
+        self.assertIn(
+            "24_duo_inner_landscape_vertical_dock.png",
+            sim_runner_src,
+            "run_ios_simulator_verify.py must verify Duo Inner Landscape vertical dock screenshot",
         )
 
 

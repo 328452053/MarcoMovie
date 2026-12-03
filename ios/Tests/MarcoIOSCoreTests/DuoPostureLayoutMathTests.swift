@@ -36,7 +36,7 @@ final class DuoPostureLayoutMathTests: XCTestCase {
         XCTAssertFalse(a.intersects(adjacentBottom))
     }
 
-    // MARK: - Compact Phone & Folded Duo Cover Screen
+    // MARK: - Compact Phone & Folded Duo Override
 
     func testCompactPhoneStandardPortraitLandscapeAndFoldedOverride() {
         // 1. Standard iPhone portrait (iPhone 15/16 Pro)
@@ -50,10 +50,14 @@ final class DuoPostureLayoutMathTests: XCTestCase {
             safeAreaBottom: 34.0
         )
         XCTAssertEqual(portrait.posture, .compactPhone)
+        XCTAssertEqual(portrait.partialFoldMode, .none)
+        XCTAssertEqual(portrait.verticalBarEdge, .none)
         XCTAssertEqual(portrait.hingeOcclusionRect, .zero)
         XCTAssertEqual(portrait.horizontalContentMargin, 16.0, accuracy: 1e-6)
         XCTAssertEqual(portrait.duoGridColumnsPerPane, 0)
+        XCTAssertEqual(portrait.evenGridColumns, 0)
         XCTAssertTrue(portrait.usesBottomFloatingDock)
+        XCTAssertFalse(portrait.usesVerticalSideDock)
         XCTAssertFalse(portrait.usesTopGlassCapsuleNav)
         XCTAssertFalse(portrait.isPad)
         XCTAssertFalse(portrait.isDuoBook)
@@ -75,9 +79,10 @@ final class DuoPostureLayoutMathTests: XCTestCase {
         XCTAssertEqual(proMaxLandscape.hingeOcclusionRect, .zero)
         XCTAssertEqual(proMaxLandscape.horizontalContentMargin, 16.0, accuracy: 1e-6)
         XCTAssertTrue(proMaxLandscape.usesBottomFloatingDock)
+        XCTAssertFalse(proMaxLandscape.usesVerticalSideDock)
         XCTAssertFalse(proMaxLandscape.usesTopGlassCapsuleNav)
 
-        // 3. Explicit -MarcoSimPosture iphoneDuoFolded forces compactPhone even on large unfolded bounds
+        // 3. Explicit legacy -MarcoSimPosture iphoneDuoFolded forces compactPhone even on large unfolded bounds
         let folded = DuoPostureLayoutMath.resolvePosture(
             boundsWidth: 760.0,
             boundsHeight: 820.0,
@@ -93,9 +98,10 @@ final class DuoPostureLayoutMathTests: XCTestCase {
         XCTAssertEqual(folded.horizontalContentMargin, 16.0, accuracy: 1e-6)
         XCTAssertEqual(folded.duoGridColumnsPerPane, 0)
         XCTAssertTrue(folded.usesBottomFloatingDock)
+        XCTAssertFalse(folded.usesVerticalSideDock)
         XCTAssertFalse(folded.usesTopGlassCapsuleNav)
 
-        // 4. verticalCompact iPhone landscape must never misclassify as natural duoBookDualVertical
+        // 4. verticalCompact iPhone landscape must never misclassify as unfolded Duo
         let compactVerticalPhone = DuoPostureLayoutMath.resolvePosture(
             boundsWidth: 804.0,
             boundsHeight: 600.0,
@@ -107,14 +113,15 @@ final class DuoPostureLayoutMathTests: XCTestCase {
         )
         XCTAssertEqual(compactVerticalPhone.posture, .compactPhone)
         XCTAssertEqual(compactVerticalPhone.hingeOcclusionRect, .zero)
+        XCTAssertFalse(compactVerticalPhone.usesVerticalSideDock)
     }
 
-    // MARK: - iPhone Duo Book (Left-Right Dual Vertical Hinge)
+    // MARK: - iPhone Duo Partially Folded Book (Left-Right Dual Vertical Hinge)
 
-    func testDuoBookDualVerticalNaturalDimensionsAndOverride() {
-        let cases: [(Double, Double, MarcoSimulatedPostureOverride?)] = [
-            (760.0, 820.0, nil),
-            (820.0, 800.0, nil),
+    func testDuoBookDualVerticalPartiallyFoldedAndLegacyOverride() {
+        let cases: [(Double, Double, MarcoSimulatedPostureOverride)] = [
+            (760.0, 820.0, .duoBookFolded),
+            (820.0, 800.0, .duoBookFolded),
             (760.0, 820.0, .iphoneDuoBook),
             (393.0, 852.0, .iphoneDuoBook),
         ]
@@ -131,18 +138,24 @@ final class DuoPostureLayoutMathTests: XCTestCase {
                 simulatedOverride: overrideMode
             )
 
-            XCTAssertEqual(metrics.posture, .duoBookDualVertical)
+            XCTAssertEqual(metrics.posture, .duoPartiallyFolded)
+            XCTAssertEqual(metrics.partialFoldMode, .bookVertical)
+            XCTAssertEqual(metrics.verticalBarEdge, .none)
+            XCTAssertTrue(metrics.isDuoPartiallyFolded)
             XCTAssertTrue(metrics.isDuoBook)
+            XCTAssertTrue(metrics.isDuoUnfoldedDualCabin)
             XCTAssertTrue(metrics.hasVerticalHinge)
             XCTAssertFalse(metrics.hasHorizontalCrease)
             XCTAssertFalse(metrics.isPad)
             XCTAssertTrue(metrics.usesTopGlassCapsuleNav)
             XCTAssertFalse(metrics.usesBottomFloatingDock)
+            XCTAssertFalse(metrics.usesVerticalSideDock)
             XCTAssertEqual(metrics.horizontalContentMargin, 20.0, accuracy: 1e-6)
             XCTAssertEqual(metrics.duoGridColumnsPerPane, 2)
+            XCTAssertEqual(metrics.evenGridColumns, 4)
 
-            // Vertical hinge centered at bounds.midX
-            XCTAssertGreaterThanOrEqual(metrics.hingeOcclusionRect.width, 12.0)
+            // Wider center vertical hinge (>= 36pt) centered at bounds.midX
+            XCTAssertGreaterThanOrEqual(metrics.hingeOcclusionRect.width, DuoPostureLayoutMath.defaultBookFoldedHingeWidth)
             XCTAssertEqual(metrics.hingeOcclusionRect.height, height, accuracy: 1e-6)
             XCTAssertEqual(metrics.hingeOcclusionRect.midX, metrics.bounds.midX, accuracy: 1e-6)
 
@@ -206,15 +219,20 @@ final class DuoPostureLayoutMathTests: XCTestCase {
             simulatedOverride: .iphoneDuoTabletop
         )
 
-        XCTAssertEqual(metrics.posture, .duoTabletopHorizontal)
+        XCTAssertEqual(metrics.posture, .duoPartiallyFolded)
+        XCTAssertEqual(metrics.partialFoldMode, .tabletopHorizontal)
+        XCTAssertEqual(metrics.verticalBarEdge, .none)
+        XCTAssertTrue(metrics.isDuoPartiallyFolded)
         XCTAssertTrue(metrics.isDuoTabletop)
         XCTAssertTrue(metrics.hasHorizontalCrease)
         XCTAssertFalse(metrics.hasVerticalHinge)
         XCTAssertFalse(metrics.isPad)
         XCTAssertFalse(metrics.usesTopGlassCapsuleNav)
         XCTAssertFalse(metrics.usesBottomFloatingDock)
+        XCTAssertFalse(metrics.usesVerticalSideDock)
         XCTAssertEqual(metrics.horizontalContentMargin, 20.0, accuracy: 1e-6)
         XCTAssertEqual(metrics.duoGridColumnsPerPane, 0)
+        XCTAssertEqual(metrics.evenGridColumns, 0)
 
         // Horizontal crease centered at bounds.midY
         XCTAssertEqual(metrics.hingeOcclusionRect.width, 760.0, accuracy: 1e-6)
@@ -289,14 +307,18 @@ final class DuoPostureLayoutMathTests: XCTestCase {
             safeAreaBottom: 20.0
         )
         XCTAssertEqual(padPortrait.posture, .padPortrait)
+        XCTAssertEqual(padPortrait.partialFoldMode, .none)
+        XCTAssertEqual(padPortrait.verticalBarEdge, .none)
         XCTAssertTrue(padPortrait.isPad)
         XCTAssertFalse(padPortrait.isDuoBook)
         XCTAssertFalse(padPortrait.isDuoTabletop)
         XCTAssertTrue(padPortrait.usesTopGlassCapsuleNav)
         XCTAssertFalse(padPortrait.usesBottomFloatingDock)
+        XCTAssertFalse(padPortrait.usesVerticalSideDock)
         XCTAssertEqual(padPortrait.hingeOcclusionRect, .zero)
         XCTAssertEqual(padPortrait.horizontalContentMargin, 28.0, accuracy: 1e-6)
         XCTAssertEqual(padPortrait.duoGridColumnsPerPane, 0)
+        XCTAssertEqual(padPortrait.evenGridColumns, 0)
         XCTAssertEqual(padPortrait.topNavAnchorRect.midX, padPortrait.bounds.midX, accuracy: 1e-6)
         XCTAssertEqual(padPortrait.topNavAnchorRect.height, 46.0, accuracy: 1e-6)
         XCTAssertEqual(padPortrait.topNavAnchorRect.minY, 32.0, accuracy: 1e-6)
@@ -315,12 +337,16 @@ final class DuoPostureLayoutMathTests: XCTestCase {
             safeAreaBottom: 20.0
         )
         XCTAssertEqual(padLandscape.posture, .padLandscape)
+        XCTAssertEqual(padLandscape.partialFoldMode, .none)
+        XCTAssertEqual(padLandscape.verticalBarEdge, .none)
         XCTAssertTrue(padLandscape.isPad)
         XCTAssertTrue(padLandscape.usesTopGlassCapsuleNav)
         XCTAssertFalse(padLandscape.usesBottomFloatingDock)
+        XCTAssertFalse(padLandscape.usesVerticalSideDock)
         XCTAssertEqual(padLandscape.hingeOcclusionRect, .zero)
         XCTAssertEqual(padLandscape.horizontalContentMargin, 36.0, accuracy: 1e-6)
         XCTAssertEqual(padLandscape.duoGridColumnsPerPane, 0)
+        XCTAssertEqual(padLandscape.evenGridColumns, 0)
         XCTAssertEqual(padLandscape.topNavAnchorRect.midX, padLandscape.bounds.midX, accuracy: 1e-6)
         XCTAssertEqual(padLandscape.topNavAnchorRect.height, 46.0, accuracy: 1e-6)
         XCTAssertEqual(padLandscape.topNavAnchorRect.minY, 32.0, accuracy: 1e-6)
@@ -329,9 +355,14 @@ final class DuoPostureLayoutMathTests: XCTestCase {
         XCTAssertEqual(padLandscape.singlePaneModalRect.midX, padLandscape.bounds.midX, accuracy: 1e-6)
     }
 
-    // MARK: - Launch Arguments & Environment Parsing
+    // MARK: - Launch Arguments & Environment Parsing (Canonical + Legacy Aliases)
 
     func testSimulatedPostureOverrideArgumentAndEnvironmentParsing() {
+        // Legacy aliases still map identically to canonical cases
+        XCTAssertEqual(MarcoSimulatedPostureOverride.iphoneDuoBook, .duoBookFolded)
+        XCTAssertEqual(MarcoSimulatedPostureOverride.iphoneDuoTabletop, .duoTabletop)
+        XCTAssertEqual(MarcoSimulatedPostureOverride.iphoneDuoFolded, .compactPhone)
+
         XCTAssertEqual(
             MarcoSimulatedPostureOverride.parse(
                 arguments: ["MarcoMovieIOS", "-MarcoSimPosture", "iphoneDuoBook"]
@@ -359,14 +390,14 @@ final class DuoPostureLayoutMathTests: XCTestCase {
             MarcoSimulatedPostureOverride.parse(
                 arguments: ["MarcoMovieIOS", "-MarcoSimPosture=IPHONEDUOBOOK"]
             ),
-            .iphoneDuoBook
+            .duoBookFolded
         )
         XCTAssertEqual(
             MarcoSimulatedPostureOverride.parse(
                 arguments: [],
                 environment: ["MARCO_SIM_POSTURE": "IphoneDuoTabletop"]
             ),
-            .iphoneDuoTabletop
+            .duoTabletop
         )
 
         // CLI argument overrides environment variable
@@ -375,7 +406,16 @@ final class DuoPostureLayoutMathTests: XCTestCase {
                 arguments: ["MarcoMovieIOS", "-MarcoSimPosture", "iphoneDuoBook"],
                 environment: ["MARCO_SIM_POSTURE": "iphoneDuoFolded"]
             ),
-            .iphoneDuoBook
+            .duoBookFolded
+        )
+
+        // Explicit "auto" resolves to nil (and overrides environment)
+        XCTAssertNil(MarcoSimulatedPostureOverride.parse(rawValue: "auto"))
+        XCTAssertNil(
+            MarcoSimulatedPostureOverride.parse(
+                arguments: ["MarcoMovieIOS", "-MarcoSimPosture", "auto"],
+                environment: ["MARCO_SIM_POSTURE": "duoOuter"]
+            )
         )
 
         // Trailing flag without value or unknown string safely resolves to nil

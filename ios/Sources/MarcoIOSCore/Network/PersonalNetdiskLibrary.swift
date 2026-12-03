@@ -228,7 +228,7 @@ public final class PersonalNetdiskLibrary: @unchecked Sendable {
         let policy = NetdiskHeaderPolicy(
             originUrl: URL(string: "https://pan.quark.cn")!,
             baseHeaders: ["Cookie": cookie, "Origin": "https://pan.quark.cn", "Referer": "https://pan.quark.cn/"],
-            cookieDomains: ["quark.cn"]
+            cookieDomains: NetdiskProvider.quark.trustedDomains
         )
         return (url, policy)
     }
@@ -342,7 +342,7 @@ public final class PersonalNetdiskLibrary: @unchecked Sendable {
         let policy = NetdiskHeaderPolicy(
             originUrl: URL(string: "https://drive.uc.cn")!,
             baseHeaders: ["Cookie": finalCookie, "User-Agent": Self.ucUA, "Origin": "https://drive.uc.cn", "Referer": "https://drive.uc.cn/"],
-            cookieDomains: ["uc.cn"],
+            cookieDomains: NetdiskProvider.uc.trustedDomains,
             defaultUserAgent: Self.ucUA
         )
         return (finalUrl, policy)
@@ -430,7 +430,7 @@ public final class PersonalNetdiskLibrary: @unchecked Sendable {
         let policy = NetdiskHeaderPolicy(
             originUrl: URL(string: "https://pan.baidu.com")!,
             baseHeaders: ["Cookie": cookie, "User-Agent": baiduMediaUA, "Referer": "https://pan.baidu.com/"],
-            cookieDomains: ["baidu.com", "baidupcs.com"],
+            cookieDomains: NetdiskProvider.baidu.trustedDomains,
             defaultUserAgent: baiduMediaUA
         )
         return (finalUrl, policy)
@@ -581,7 +581,7 @@ public final class PersonalNetdiskLibrary: @unchecked Sendable {
         let policy = NetdiskHeaderPolicy(
             originUrl: URL(string: "https://www.aliyundrive.com")!,
             baseHeaders: ["Referer": "https://www.aliyundrive.com/", "User-Agent": "Mozilla/5.0"],
-            cookieDomains: ["alipan.com", "aliyundrive.com", "aliyundrive.net", "aliyunpds.com"],
+            cookieDomains: NetdiskProvider.ali.trustedDomains,
             defaultUserAgent: "Mozilla/5.0"
         )
         return (finalUrl, policy)
@@ -628,7 +628,7 @@ public final class PersonalNetdiskLibrary: @unchecked Sendable {
         let policy = NetdiskHeaderPolicy(
             originUrl: URL(string: "https://115.com")!,
             baseHeaders: ["Cookie": cookie, "Origin": "https://115.com", "Referer": "https://115.com/"],
-            cookieDomains: ["115.com", "115cdn.com", "anxia.com"]
+            cookieDomains: NetdiskProvider.drive115.trustedDomains
         )
         return (url, policy)
     }

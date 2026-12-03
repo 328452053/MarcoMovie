@@ -4277,6 +4277,39 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public var doubleTapRightAction: DoubleTapZoneAction
     public var tmdbApiMirror: String
     public var tmdbImageMirror: String
+    public var duoPosturePreviewMode: String
+
+    public static let supportedDuoPosturePreviewModes: [String] = [
+        "auto",
+        "duoOuter",
+        "duoInnerLandscape",
+        "duoInnerPortrait",
+        "duoTabletop",
+        "duoBookFolded",
+    ]
+
+    public static func normalizeDuoPosturePreviewMode(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "auto" }
+        switch trimmed.lowercased() {
+        case "auto":
+            return "auto"
+        case "duoouter", "duooutercompact":
+            return "duoOuter"
+        case "duoinnerlandscape":
+            return "duoInnerLandscape"
+        case "duoinnerportrait":
+            return "duoInnerPortrait"
+        case "duotabletop", "iphoneduotabletop", "duotabletophorizontal":
+            return "duoTabletop"
+        case "duobookfolded", "iphoneduobook", "duobook", "duobookdualvertical":
+            return "duoBookFolded"
+        case "compactphone", "iphoneduofolded":
+            return "compactPhone"
+        default:
+            return "auto"
+        }
+    }
 
     private enum CodingKeys: String, CodingKey {
         case skipIntroSec, skipOutroSec, playSpeed, autoNext, episodesDescending, repeatMode
@@ -4289,7 +4322,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         case homeSectionOrder, homeSectionHidden, iosPlayerToolbarItems
         case netdiskDriveOrder, prioritizeLoggedInDrives, liveAutoCategorize, liveHideUnreachable
         case doubleTapLeftAction, doubleTapCenterAction, doubleTapRightAction
-        case tmdbApiMirror, tmdbImageMirror
+        case tmdbApiMirror, tmdbImageMirror, duoPosturePreviewMode
     }
 
     public static func normalizeNetdiskQuality(_ raw: String) -> String {
@@ -4368,7 +4401,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         doubleTapCenterAction: DoubleTapZoneAction = .togglePlayPause,
         doubleTapRightAction: DoubleTapZoneAction = .seekForward10,
         tmdbApiMirror: String = "",
-        tmdbImageMirror: String = ""
+        tmdbImageMirror: String = "",
+        duoPosturePreviewMode: String = "auto"
     ) {
         self.skipIntroSec = min(max(skipIntroSec, 0), 600)
         self.skipOutroSec = min(max(skipOutroSec, 0), 600)
@@ -4427,6 +4461,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         self.doubleTapRightAction = doubleTapRightAction
         self.tmdbApiMirror = tmdbApiMirror.trimmingCharacters(in: .whitespacesAndNewlines)
         self.tmdbImageMirror = tmdbImageMirror.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.duoPosturePreviewMode = Self.normalizeDuoPosturePreviewMode(duoPosturePreviewMode)
     }
 
     public init(from decoder: Decoder) throws {
@@ -4440,6 +4475,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         let decodedRight = (try? c.decodeIfPresent(DoubleTapZoneAction.self, forKey: .doubleTapRightAction)) ?? .seekForward10
         let decodedTmdbApiMirror = try c.decodeIfPresent(String.self, forKey: .tmdbApiMirror) ?? ""
         let decodedTmdbImageMirror = try c.decodeIfPresent(String.self, forKey: .tmdbImageMirror) ?? ""
+        let decodedDuoPosturePreviewMode = try c.decodeIfPresent(String.self, forKey: .duoPosturePreviewMode) ?? "auto"
         self.init(
             skipIntroSec: try c.decodeIfPresent(Int.self, forKey: .skipIntroSec) ?? 0,
             skipOutroSec: try c.decodeIfPresent(Int.self, forKey: .skipOutroSec) ?? 0,
@@ -4484,7 +4520,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
             doubleTapCenterAction: decodedCenter,
             doubleTapRightAction: decodedRight,
             tmdbApiMirror: decodedTmdbApiMirror,
-            tmdbImageMirror: decodedTmdbImageMirror
+            tmdbImageMirror: decodedTmdbImageMirror,
+            duoPosturePreviewMode: decodedDuoPosturePreviewMode
         )
     }
 }

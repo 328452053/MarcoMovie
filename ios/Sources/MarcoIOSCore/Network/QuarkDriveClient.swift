@@ -91,6 +91,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
     public static let origin = "https://pan.quark.cn"
     public static let incompleteListingWarning = "目录返回不完整或总数不一致，已保留原网盘实际返回的视频，请稍后重试"
 
+    private static let h5FallbackHost = "drive-h.quark.cn"
     private static let maxResponseBytes = 4 * 1024 * 1024
     private static let pageSize = 200
     private static let maxDirectories = 128
@@ -165,6 +166,10 @@ public final class QuarkDriveClient: @unchecked Sendable {
         return current
     }
 
+    private static let quarkPasscodeQueryKeys: [String] = [
+        "passcode", "pwd", "password", "code", "share_pwd", "sharepwd", "accesscode", "pass_code",
+    ]
+
     private static func parseShareUrlInternal(_ rawUrl: String, depth: Int) -> ParsedQuarkShare? {
         guard depth < 6 else { return nil }
         let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -200,7 +205,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
                 {
                     let outerFid = qVal(["fid", "file_id"])
                     let outerPdir = qVal(["pdir_fid", "parent", "parent_fid", "folder_id"])
-                    let outerPass = qVal(["passcode", "pwd", "password", "code"])
+                    let outerPass = qVal(quarkPasscodeQueryKeys)
                     let effPass = outerPass.isEmpty ? base.passcode : outerPass
                     let effPdir = isValidIdentifier(outerPdir) ? outerPdir : base.initialPdirFid
                     let effFid = isValidIdentifier(outerFid) ? outerFid : base.fid
@@ -258,7 +263,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
             }
             let outerFid = qVal(["fid", "file_id"])
             let outerPdir = qVal(["pdir_fid", "parent", "parent_fid", "folder_id"])
-            let outerPasscode = qVal(["passcode", "pwd", "password", "code"])
+            let outerPasscode = qVal(quarkPasscodeQueryKeys)
             let innerShare = qVal(["share", "url"])
 
             if !innerShare.isEmpty,
@@ -344,18 +349,24 @@ public final class QuarkDriveClient: @unchecked Sendable {
             }
         }
 
-        var passcode = q.first(where: { ["pwd", "passcode", "password", "code"].contains($0.name.lowercased()) })?.value ?? ""
-        if passcode.isEmpty {
-            if let re = try? NSRegularExpression(
-                pattern: #"(?:pwd|passcode|password|code|提取码)[=:：\s]*([A-Za-z0-9]{4})"#,
-                options: [.caseInsensitive]
-            ),
-               let m = re.firstMatch(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)),
-               let r = Range(m.range(at: 1), in: cleaned)
+        var passcode = ""
+        for key in quarkPasscodeQueryKeys {
+            if let v = q.first(where: { $0.name.lowercased() == key })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !v.isEmpty
             {
-                passcode = String(cleaned[r])
+                passcode = v
+                break
             }
         }
+        if passcode.isEmpty {
+            passcode = CloudShareUrlNormalizer.extractPasscode(from: cleaned)
+                ?? CloudShareUrlNormalizer.extractPasscode(from: trimmed)
+                ?? ""
+        }
+        let finalNormalized = passcode.isEmpty
+            ? cleaned
+            : CloudShareUrlNormalizer.attachPasscodeIfMissing(cleaned, context: "pwd=\(passcode)")
         let queryFid = q.first(where: { ["fid", "file_id"].contains($0.name.lowercased()) })?.value ?? ""
 
         return ParsedQuarkShare(
@@ -363,7 +374,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
             passcode: passcode,
             initialPdirFid: initialRoot,
             fid: isValidIdentifier(queryFid) ? queryFid : "",
-            normalizedShareUrl: cleaned
+            normalizedShareUrl: finalNormalized
         )
     }
 
@@ -389,13 +400,33 @@ public final class QuarkDriveClient: @unchecked Sendable {
         return comps.string ?? "mmwogg://quark?v=1&pwd_id=\(pwdId)&fid=\(fid)&pdir_fid=\(pdirFid)"
     }
 
-    // MARK: - 1. Anonymous Public Share Listing
+    // MARK: - 1. Public / Dual-Mode Share Listing
 
-    public func listShare(shareUrl: String, maxDepth: Int = 12) async throws -> CloudShareListResult {
+    private final class OptionalCookieBox: @unchecked Sendable {
+        var value: String?
+        init(_ value: String?) { self.value = value }
+    }
+
+    public func listShare(
+        shareUrl: String,
+        maxDepth: Int = 12,
+        cookieProvider: ((String) -> String?)? = nil
+    ) async throws -> CloudShareListResult {
         guard let parsed = Self.parseShareUrl(shareUrl) else {
             throw MarcoError.invalidFormat("夸克分享地址格式无效")
         }
-        let stoken = try await fetchShareToken(pwdId: parsed.pwdId, passcode: parsed.passcode)
+        let initialCookie: String? = {
+            guard let raw = cookieProvider?("quark") else { return nil }
+            let clean = NetdiskSessionValidator.extractCookieHeader(driveKey: "quark", credential: raw)
+            return clean.isEmpty ? nil : clean
+        }()
+        let shareCookieBox = OptionalCookieBox(initialCookie)
+
+        let stoken = try await fetchShareToken(
+            pwdId: parsed.pwdId,
+            passcode: parsed.passcode,
+            shareCookieBox: shareCookieBox
+        )
 
         var walkOut = try await walkShare(
             pwdId: parsed.pwdId,
@@ -404,7 +435,8 @@ public final class QuarkDriveClient: @unchecked Sendable {
             normalizedShareUrl: parsed.normalizedShareUrl,
             rootPdirFid: parsed.initialPdirFid,
             targetFid: nil,
-            maxDepth: max(1, maxDepth)
+            maxDepth: max(1, maxDepth),
+            shareCookieBox: shareCookieBox
         )
 
         // If a sub-folder URL yielded zero videos, retry from share root "0"
@@ -416,7 +448,8 @@ public final class QuarkDriveClient: @unchecked Sendable {
                 normalizedShareUrl: parsed.normalizedShareUrl,
                 rootPdirFid: "0",
                 targetFid: nil,
-                maxDepth: max(1, maxDepth)
+                maxDepth: max(1, maxDepth),
+                shareCookieBox: shareCookieBox
             )
         }
 
@@ -724,7 +757,12 @@ public final class QuarkDriveClient: @unchecked Sendable {
         let effectiveFid = fid.isEmpty ? parsed.fid : fid
         let effectivePdir = (pdirFid.isEmpty || pdirFid == "0") ? parsed.initialPdirFid : pdirFid
 
-        let stoken = try await fetchShareToken(pwdId: parsed.pwdId, passcode: effectivePasscode)
+        let shareCookieBox = OptionalCookieBox(cookieBox.value)
+        let stoken = try await fetchShareToken(
+            pwdId: parsed.pwdId,
+            passcode: effectivePasscode,
+            shareCookieBox: shareCookieBox
+        )
         var walk = try await walkShare(
             pwdId: parsed.pwdId,
             stoken: stoken,
@@ -732,7 +770,8 @@ public final class QuarkDriveClient: @unchecked Sendable {
             normalizedShareUrl: parsed.normalizedShareUrl,
             rootPdirFid: effectivePdir,
             targetFid: effectiveFid.isEmpty ? nil : effectiveFid,
-            maxDepth: 12
+            maxDepth: 12,
+            shareCookieBox: shareCookieBox
         )
         if walk.files.isEmpty && effectivePdir != "0" {
             walk = try await walkShare(
@@ -742,7 +781,8 @@ public final class QuarkDriveClient: @unchecked Sendable {
                 normalizedShareUrl: parsed.normalizedShareUrl,
                 rootPdirFid: "0",
                 targetFid: effectiveFid.isEmpty ? nil : effectiveFid,
-                maxDepth: 12
+                maxDepth: 12,
+                shareCookieBox: shareCookieBox
             )
         }
 
@@ -959,10 +999,15 @@ public final class QuarkDriveClient: @unchecked Sendable {
 
     // MARK: - Internal API Operations
 
-    private func fetchShareToken(pwdId: String, passcode: String) async throws -> String {
-        let payload = try await publicRequest(
+    private func fetchShareToken(
+        pwdId: String,
+        passcode: String,
+        shareCookieBox: OptionalCookieBox? = nil
+    ) async throws -> String {
+        let payload = try await sharePublicRequest(
             path: "/1/clouddrive/share/sharepage/token",
-            body: ["pwd_id": pwdId, "passcode": passcode]
+            body: ["pwd_id": pwdId, "passcode": passcode],
+            shareCookieBox: shareCookieBox
         )
         let dataObj = (payload["data"] as? [String: Any]) ?? [:]
         let stoken = Self.str(dataObj["stoken"])
@@ -988,7 +1033,8 @@ public final class QuarkDriveClient: @unchecked Sendable {
         normalizedShareUrl: String,
         rootPdirFid: String,
         targetFid: String?,
-        maxDepth: Int
+        maxDepth: Int,
+        shareCookieBox: OptionalCookieBox? = nil
     ) async throws -> WalkOutcome {
         let state = WalkState()
         _ = try await walkShareDirectory(
@@ -1002,7 +1048,8 @@ public final class QuarkDriveClient: @unchecked Sendable {
             depth: 0,
             targetFid: targetFid,
             maxDepth: maxDepth,
-            state: state
+            state: state,
+            shareCookieBox: shareCookieBox
         )
         return WalkOutcome(
             files: state.files,
@@ -1025,7 +1072,8 @@ public final class QuarkDriveClient: @unchecked Sendable {
         depth: Int,
         targetFid: String?,
         maxDepth: Int,
-        state: WalkState
+        state: WalkState,
+        shareCookieBox: OptionalCookieBox? = nil
     ) async throws -> Bool {
         try Task.checkCancellation()
         if state.visitedDirs.contains(parent) { return false }
@@ -1048,7 +1096,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
                 throw MarcoError.networkFailure("夸克分享目录超过读取限制，请打开较小的分享目录")
             }
 
-            let payload = try await publicRequest(
+            let payload = try await sharePublicRequest(
                 path: "/1/clouddrive/share/sharepage/detail",
                 query: [
                     "pwd_id": pwdId,
@@ -1061,7 +1109,8 @@ public final class QuarkDriveClient: @unchecked Sendable {
                     "_fetch_share": (parent == rootPdirFid && page == 1) ? "1" : "0",
                     "_fetch_total": "1",
                     "_sort": "file_type:asc,file_name:asc",
-                ]
+                ],
+                shareCookieBox: shareCookieBox
             )
             guard let dataObj = payload["data"] as? [String: Any],
                   let rows = dataObj["list"] as? [[String: Any]]
@@ -1202,7 +1251,8 @@ public final class QuarkDriveClient: @unchecked Sendable {
                 depth: depth + 1,
                 targetFid: targetFid,
                 maxDepth: maxDepth,
-                state: state
+                state: state,
+                shareCookieBox: shareCookieBox
             ) {
                 return true
             }
@@ -1337,52 +1387,124 @@ public final class QuarkDriveClient: @unchecked Sendable {
         return ""
     }
 
-    private func publicRequest(
+    private func sharePublicRequest(
         path: String,
         query: [String: String] = [:],
-        body: [String: Any]? = nil
+        body: [String: Any]? = nil,
+        shareCookieBox: OptionalCookieBox? = nil
     ) async throws -> [String: Any] {
-        let url = try buildApiUrl(path: path, query: query)
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-        req.httpMethod = body == nil ? "GET" : "POST"
-        req.setValue(Self.electronUserAgent, forHTTPHeaderField: "User-Agent")
-        req.setValue(Self.referer, forHTTPHeaderField: "Referer")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let body = body {
-            req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        }
+        let primaryUrl = try buildApiUrl(path: path, query: query)
+        let h5FallbackUrl = buildH5FallbackUrl(path: path, query: query)
+        let bodyData = try body.map { try JSONSerialization.data(withJSONObject: $0) }
 
-        let (data, http, _) = try await httpClient.send(req, followRedirects: false)
-        guard data.count <= Self.maxResponseBytes else {
-            throw MarcoError.networkFailure("夸克响应超过大小限制")
-        }
-        let decoded = data.isEmpty ? nil : (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        if let map = decoded {
-            let code = Self.optInt(map["code"])
-            let status = Self.optInt(map["status"])
-            let msg = Self.str(map["message"])
-            if (code != nil && [41006, 41010, 41011, 41012].contains(code!))
-                || status == 404
-                || msg.contains("已失效") || msg.contains("已取消") || msg.contains("不存在") || msg.contains("已删除")
+        var useH5Fallback = false
+        var didFailoverOrTransientRetry = false
+        var didStripStaleCookie = false
+
+        while true {
+            try Task.checkCancellation()
+            let targetUrl = (useH5Fallback ? h5FallbackUrl : nil) ?? primaryUrl
+            var req = URLRequest(url: targetUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            req.httpMethod = bodyData == nil ? "GET" : "POST"
+            req.setValue(NetdiskService.desktopChromeUA, forHTTPHeaderField: "User-Agent")
+            req.setValue(Self.origin, forHTTPHeaderField: "Origin")
+            req.setValue(Self.referer, forHTTPHeaderField: "Referer")
+            req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+            if let bodyData = bodyData {
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = bodyData
+            }
+            let sentCookie: String? = {
+                guard let raw = shareCookieBox?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !raw.isEmpty
+                else { return nil }
+                return raw
+            }()
+            if let sentCookie = sentCookie {
+                req.setValue(sentCookie, forHTTPHeaderField: "Cookie")
+            }
+
+            let data: Data
+            let http: HTTPURLResponse
+            do {
+                let response = try await httpClient.send(req, followRedirects: false)
+                data = response.0
+                http = response.1
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if !didFailoverOrTransientRetry {
+                    didFailoverOrTransientRetry = true
+                    if h5FallbackUrl != nil {
+                        useH5Fallback = true
+                    }
+                    try await Task.sleep(nanoseconds: 250_000_000)
+                    continue
+                }
+                throw MarcoError.networkFailure("夸克接口临时限流或网络波动（\(error.localizedDescription)）")
+            }
+
+            guard data.count <= Self.maxResponseBytes else {
+                throw MarcoError.networkFailure("夸克响应超过大小限制")
+            }
+            let decoded = data.isEmpty ? nil : (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let code = decoded.flatMap { Self.optInt($0["code"]) }
+            let status = decoded.flatMap { Self.optInt($0["status"]) }
+            let msg: String = {
+                guard let map = decoded else { return "" }
+                let m = Self.str(map["message"])
+                return m.isEmpty ? Self.str(map["msg"]) : m
+            }()
+
+            // Dual-mode stale-cookie recovery: strip stale Cookie and silently retry anonymously once
+            if sentCookie != nil,
+               !didStripStaleCookie,
+               (http.statusCode == 401 || Self.isQuarkAuthExpiredPayload(code: code, status: status, message: msg))
             {
+                shareCookieBox?.value = nil
+                didStripStaleCookie = true
+                continue
+            }
+
+            // Host failover (`drive-pc.quark.cn` -> `drive-h.quark.cn`, `pr=ucpro&fr=h5`) on 403 / 429 / 5xx
+            if http.statusCode == 403 || http.statusCode == 429 || (500...599).contains(http.statusCode) {
+                if !didFailoverOrTransientRetry {
+                    didFailoverOrTransientRetry = true
+                    if h5FallbackUrl != nil {
+                        useH5Fallback = true
+                    }
+                    try await Task.sleep(nanoseconds: 250_000_000)
+                    continue
+                }
+                throw MarcoError.networkFailure("夸克接口临时限流或网络波动（HTTP \(http.statusCode)）")
+            }
+
+            // Genuine dead-share vs genuine passcode classification (never conflate transient/rate-limit!)
+            if decoded != nil {
+                if (code != nil && [41006, 41010, 41011, 41012].contains(code!))
+                    || status == 404
+                    || msg.contains("已失效") || msg.contains("已取消") || msg.contains("不存在") || msg.contains("已删除")
+                {
+                    throw MarcoError.networkFailure("原夸克分享链接已取消或已失效")
+                }
+                if (code != nil && [41008, 41009].contains(code!)) || msg.contains("提取码") {
+                    throw MarcoError.invalidFormat("原夸克分享需要提取码或提取码错误")
+                }
+            }
+            if http.statusCode == 404 {
                 throw MarcoError.networkFailure("原夸克分享链接已取消或已失效")
             }
-            if (code != nil && [41008, 41009].contains(code!)) || msg.contains("提取码") {
-                throw MarcoError.invalidFormat("原夸克分享需要提取码或提取码错误")
+            guard (200...299).contains(http.statusCode) else {
+                throw MarcoError.networkFailure("夸克接口临时限流或网络波动（HTTP \(http.statusCode)）")
             }
+            guard let map = decoded else {
+                throw MarcoError.invalidFormat("夸克接口返回格式无效")
+            }
+            guard code == 0 && (status == nil || status == 200) else {
+                throw MarcoError.networkFailure("夸克接口临时限流或网络波动（code=\(code ?? status ?? -1)）")
+            }
+            return map
         }
-        if http.statusCode == 404 {
-            throw MarcoError.networkFailure("原夸克分享链接已取消或已失效")
-        }
-        guard (200...299).contains(http.statusCode),
-              let map = decoded,
-              Self.optInt(map["code"]) == 0,
-              (Self.optInt(map["status"]) == nil || Self.optInt(map["status"]) == 200)
-        else {
-            throw MarcoError.networkFailure("夸克分享已失效或需要提取码")
-        }
-        return map
     }
 
     private func authedRequest(
@@ -1392,61 +1514,103 @@ public final class QuarkDriveClient: @unchecked Sendable {
         cookieBox: CookieBox,
         onCookieRotated: ((String) -> Void)?
     ) async throws -> [String: Any] {
-        let url = try buildApiUrl(path: path, query: query)
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-        req.httpMethod = body == nil ? "GET" : "POST"
-        req.setValue(cookieBox.value, forHTTPHeaderField: "Cookie")
-        req.setValue(Self.electronUserAgent, forHTTPHeaderField: "User-Agent")
-        req.setValue(Self.referer, forHTTPHeaderField: "Referer")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let body = body {
-            req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        }
+        let primaryUrl = try buildApiUrl(path: path, query: query)
+        let h5FallbackUrl = buildH5FallbackUrl(path: path, query: query)
+        let bodyData = try body.map { try JSONSerialization.data(withJSONObject: $0) }
+        let safeForTransportRetry = bodyData == nil
+            || path == "/1/clouddrive/file/download"
+            || path == "/1/clouddrive/file/v2/play"
 
-        let (data, http, _) = try await httpClient.send(req, followRedirects: false)
-        if (300...399).contains(http.statusCode) {
-            throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
-        }
-        if http.statusCode == 401 {
-            throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
-        }
-        guard data.count <= Self.maxResponseBytes else {
-            throw MarcoError.networkFailure("夸克响应超过大小限制")
-        }
-        let parsedMap = data.isEmpty ? nil : (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        if let map = parsedMap {
-            let status = Self.optInt(map["status"])
-            let code = Self.optInt(map["code"])
-            let rawMsg = Self.str(map["message"]).isEmpty ? Self.str(map["msg"]) : Self.str(map["message"])
-            if Self.isQuarkAuthExpiredPayload(code: code, status: status, message: rawMsg) {
+        var useH5Fallback = false
+        var didTransientRetry = false
+
+        while true {
+            try Task.checkCancellation()
+            let targetUrl = (useH5Fallback ? h5FallbackUrl : nil) ?? primaryUrl
+            var req = URLRequest(url: targetUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            req.httpMethod = bodyData == nil ? "GET" : "POST"
+            req.setValue(cookieBox.value, forHTTPHeaderField: "Cookie")
+            req.setValue(Self.electronUserAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue(Self.origin, forHTTPHeaderField: "Origin")
+            req.setValue(Self.referer, forHTTPHeaderField: "Referer")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let bodyData = bodyData {
+                req.httpBody = bodyData
+            }
+
+            let data: Data
+            let http: HTTPURLResponse
+            do {
+                let response = try await httpClient.send(req, followRedirects: false)
+                data = response.0
+                http = response.1
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if safeForTransportRetry && !didTransientRetry {
+                    didTransientRetry = true
+                    if h5FallbackUrl != nil {
+                        useH5Fallback = true
+                    }
+                    try await Task.sleep(nanoseconds: 250_000_000)
+                    continue
+                }
+                throw error
+            }
+
+            if (300...399).contains(http.statusCode) {
                 throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
             }
-            let lowerMsg = rawMsg.lowercased()
-            if code == 31003 || code == 41016
-                || lowerMsg.contains("capacity") || lowerMsg.contains("space") || lowerMsg.contains("quota")
-                || lowerMsg.contains("空间不足") || lowerMsg.contains("容量不足")
-            {
-                throw MarcoError.networkFailure("夸克网盘剩余空间不足，请清理网盘空间（如 0000temp 目录）后重试")
+            if http.statusCode == 401 {
+                throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
             }
+            if (http.statusCode == 429 || (500...599).contains(http.statusCode)) && !didTransientRetry {
+                didTransientRetry = true
+                if h5FallbackUrl != nil {
+                    useH5Fallback = true
+                }
+                try await Task.sleep(nanoseconds: 250_000_000)
+                continue
+            }
+
+            guard data.count <= Self.maxResponseBytes else {
+                throw MarcoError.networkFailure("夸克响应超过大小限制")
+            }
+            let parsedMap = data.isEmpty ? nil : (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if let map = parsedMap {
+                let status = Self.optInt(map["status"])
+                let code = Self.optInt(map["code"])
+                let rawMsg = Self.str(map["message"]).isEmpty ? Self.str(map["msg"]) : Self.str(map["message"])
+                if Self.isQuarkAuthExpiredPayload(code: code, status: status, message: rawMsg) {
+                    throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
+                }
+                let lowerMsg = rawMsg.lowercased()
+                if code == 31003 || code == 41016
+                    || lowerMsg.contains("capacity") || lowerMsg.contains("space") || lowerMsg.contains("quota")
+                    || lowerMsg.contains("空间不足") || lowerMsg.contains("容量不足")
+                {
+                    throw MarcoError.networkFailure("夸克网盘剩余空间不足，请清理网盘空间（如 0000temp 目录）后重试")
+                }
+            }
+            guard (200...299).contains(http.statusCode) else {
+                throw MarcoError.networkFailure("夸克暂时无法提供此文件（HTTP \(http.statusCode)）")
+            }
+            guard let map = parsedMap else {
+                throw MarcoError.invalidFormat("夸克接口返回格式无效")
+            }
+            let status = Self.optInt(map["status"])
+            let code = Self.optInt(map["code"])
+            if code != 0 || (status != nil && status != 200) {
+                throw MarcoError.networkFailure("夸克暂时无法提供此文件")
+            }
+            let rotated = Self.refreshCookieHeader(cookieBox.value, from: http)
+            if rotated != cookieBox.value {
+                cookieBox.value = rotated
+                onCookieRotated?(rotated)
+            }
+            return map
         }
-        guard (200...299).contains(http.statusCode) else {
-            throw MarcoError.networkFailure("夸克暂时无法提供此文件（HTTP \(http.statusCode)）")
-        }
-        guard let map = parsedMap else {
-            throw MarcoError.invalidFormat("夸克接口返回格式无效")
-        }
-        let status = Self.optInt(map["status"])
-        let code = Self.optInt(map["code"])
-        if code != 0 || (status != nil && status != 200) {
-            throw MarcoError.networkFailure("夸克暂时无法提供此文件")
-        }
-        let rotated = Self.refreshCookieHeader(cookieBox.value, from: http)
-        if rotated != cookieBox.value {
-            cookieBox.value = rotated
-            onCookieRotated?(rotated)
-        }
-        return map
     }
 
     private func buildApiUrl(path: String, query: [String: String]) throws -> URL {
@@ -1462,6 +1626,24 @@ public final class QuarkDriveClient: @unchecked Sendable {
             throw MarcoError.invalidFormat("无法构造夸克接口地址")
         }
         return url
+    }
+
+    private func buildH5FallbackUrl(path: String, query: [String: String]) -> URL? {
+        guard let baseComps = URLComponents(string: apiBaseUrl),
+              baseComps.host?.lowercased() == "drive-pc.quark.cn"
+        else {
+            return nil
+        }
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = Self.h5FallbackHost
+        comps.path = path
+        var merged = query
+        merged["pr"] = "ucpro"
+        merged["fr"] = "h5"
+        merged["uc_param_str"] = ""
+        comps.queryItems = merged.keys.sorted().map { URLQueryItem(name: $0, value: merged[$0]) }
+        return comps.url
     }
 
     // MARK: - Helpers

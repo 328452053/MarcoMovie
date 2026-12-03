@@ -683,7 +683,7 @@ def sync_js_host_assets(
     return copied
 
 
-_IOS_CATPAW_PATCH_MARKER = "/* MARCO_IOS_CATPAW_PATCHED_V1 */"
+_IOS_CATPAW_PATCH_MARKER = "/* MARCO_IOS_CATPAW_PATCHED_V2 */"
 
 _IOS_PAN_HOST_REGEX_SRC = (
     r"(?:pan\.quark\.cn|drive\.uc\.cn|fast\.uc\.cn|pan\.baidu\.com"
@@ -1287,24 +1287,81 @@ def _patch_ios_catpaw_drpy_http(drpy_http_path: Path) -> None:
         return
 
     imports_anchor = "const dns = require('node:dns');\nconst http = require('node:http');"
-    imports_replacement = """const dns = require('node:dns');
+    imports_replacement = r"""const crypto = require('node:crypto');
+const dns = require('node:dns');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 
+const IOS_BILI_HOST_RE = /(?:^|\.)bilibili\.com$/i;
+const IOS_BILI_REFERER = 'https://www.bilibili.com/';
+const IOS_BILI_DEFAULT_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function createIosBiliFingerprint() {
+  const uuid = typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID().toUpperCase()
+    : Array.from(crypto.randomBytes(16), (b, idx) => {
+        if (idx === 6) b = (b & 0x0f) | 0x40;
+        if (idx === 8) b = (b & 0x3f) | 0x80;
+        return b.toString(16).padStart(2, '0').toUpperCase();
+      }).join('').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+  return { buvid3: uuid + 'infoc', bNut: String(Math.floor(Date.now() / 1000)) };
+}
+
+function getIosBiliFingerprint(forceRefresh) {
+  if (forceRefresh || !globalThis.__marcoIosBiliFingerprint) {
+    globalThis.__marcoIosBiliFingerprint = createIosBiliFingerprint();
+  }
+  return globalThis.__marcoIosBiliFingerprint;
+}
+
+function mergeIosBiliCookie(existingCookie, fp, forceReplaceFingerprint) {
+  const parts = String(existingCookie || '').split(';').map(s => s.trim()).filter(Boolean);
+  const kept = [];
+  let hasBuvid3 = false;
+  let hasBNut = false;
+  for (const part of parts) {
+    const eq = part.indexOf('=');
+    const key = (eq >= 0 ? part.slice(0, eq) : part).trim().toLowerCase();
+    if (key === 'buvid3') {
+      if (forceReplaceFingerprint) continue;
+      hasBuvid3 = true;
+    } else if (key === 'b_nut') {
+      if (forceReplaceFingerprint) continue;
+      hasBNut = true;
+    }
+    kept.push(part);
+  }
+  if (!hasBuvid3) kept.push('buvid3=' + fp.buvid3);
+  if (!hasBNut) kept.push('b_nut=' + fp.bNut);
+  return kept.join('; ');
+}
+
+function applyIosBiliHeaders(headers, forceReplaceFingerprint) {
+  const fp = getIosBiliFingerprint(Boolean(forceReplaceFingerprint));
+  headers.cookie = mergeIosBiliCookie(headers.cookie || '', fp, Boolean(forceReplaceFingerprint));
+  if (!headers.referer) {
+    headers.referer = IOS_BILI_REFERER;
+  }
+  const curUa = String(headers['user-agent'] || '').trim();
+  if (!curUa || !/Chrome\/|Safari\/|Firefox\/|Edg\//i.test(curUa) || /Android|iPhone|iPad|Mobile|okhttp|Dalvik|node-fetch|curl|python/i.test(curUa)) {
+    headers['user-agent'] = IOS_BILI_DEFAULT_UA;
+  }
+}
+
 function resolveIosLocalVirtualConfig(rawUrl) {
   if (typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.length > 8192 || /[\\x00-\\x1f\\x7f\\\\]/.test(trimmed)) return null;
+  if (!trimmed || trimmed.length > 8192 || /[\x00-\x1f\x7f\\]/.test(trimmed)) return null;
   let rel = null;
-  if (/^clan:\\/\\/localhost\\//i.test(trimmed)) {
+  if (/^clan:\/\/localhost\//i.test(trimmed)) {
     rel = trimmed.slice('clan://localhost/'.length);
   } else {
     try {
       const u = new URL(trimmed);
       if ((u.protocol === 'http:' || u.protocol === 'https:') &&
           (u.hostname === '127.0.0.1' || u.hostname === 'localhost') &&
-          u.port === '9978' && /^\\/file\\//i.test(u.pathname)) {
+          u.port === '9978' && /^\/file\//i.test(u.pathname)) {
         rel = u.pathname.slice('/file/'.length);
       }
     } catch (_) {}
@@ -1312,8 +1369,8 @@ function resolveIosLocalVirtualConfig(rawUrl) {
   if (!rel) return null;
   rel = rel.split(/[?#]/)[0];
   try { rel = decodeURIComponent(rel); } catch (_) {}
-  const segs = rel.replace(/^\\/+/, '').split('/').filter(Boolean);
-  if (!segs.length || segs.some(s => s === '.' || s === '..' || /[\\x00-\\x1f\\x7f\\\\]/.test(s))) return null;
+  const segs = rel.replace(/^\/+/, '').split('/').filter(Boolean);
+  if (!segs.length || segs.some(s => s === '.' || s === '..' || /[\x00-\x1f\x7f\\]/.test(s))) return null;
   const baseName = segs[segs.length - 1];
   const baseRoot = process.env.MARCO_CATPAW_ROOT || process.cwd();
   const tvboxDir = path.join(baseRoot, 'TVBox');
@@ -1328,7 +1385,7 @@ function resolveIosLocalVirtualConfig(rawUrl) {
       if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
         const bytes = fs.readFileSync(cand);
         if (bytes.length > MAX_RESULT) return null;
-        const contentType = /\\.json$/i.test(cand) ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8';
+        const contentType = /\.json$/i.test(cand) ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8';
         return { bytes, contentType, url: trimmed };
       }
     } catch (_) {}
@@ -1343,7 +1400,7 @@ function resolveIosLocalVirtualConfig(rawUrl) {
           if (fs.statSync(cand).isFile()) {
             const bytes = fs.readFileSync(cand);
             if (bytes.length > MAX_RESULT) return null;
-            const contentType = /\\.json$/i.test(entry) ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8';
+            const contentType = /\.json$/i.test(entry) ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8';
             return { bytes, contentType, url: trimmed };
           }
         }
@@ -1352,7 +1409,7 @@ function resolveIosLocalVirtualConfig(rawUrl) {
   }
   return null;
 }"""
-    text = _patch_replace_once(text, imports_anchor, imports_replacement, "drpy-http.cjs virtual config helper")
+    text = _patch_replace_once(text, imports_anchor, imports_replacement, "drpy-http.cjs virtual config and bilibili helper")
 
     url_anchor = (
         "      entry.timer=setTimeout(()=>fail('drpy_http_timeout'),duration);\n"
@@ -1369,6 +1426,50 @@ function resolveIosLocalVirtualConfig(rawUrl) {
     )
     text = _patch_replace_once(text, url_anchor, url_replacement, "drpy-http.cjs local intercept")
 
+    req_anchor = (
+        "      const request=async(target,redirects,dohRetried=false)=>{\n"
+        "        if(this.pending.get(id)!==entry)return;\n"
+        "        if(!['http:','https:'].includes(target.protocol))return fail('drpy_http_protocol');\n"
+        "        if(target.username||target.password)return fail('drpy_redirect_credentials');"
+    )
+    req_replacement = (
+        "      const request=async(target,redirects,dohRetried=false,biliRetried=false)=>{\n"
+        "        if(this.pending.get(id)!==entry)return;\n"
+        "        if(!['http:','https:'].includes(target.protocol))return fail('drpy_http_protocol');\n"
+        "        if(target.username||target.password)return fail('drpy_redirect_credentials');\n"
+        "        if(IOS_BILI_HOST_RE.test(target.hostname))applyIosBiliHeaders(headers,biliRetried);"
+    )
+    text = _patch_replace_once(text, req_anchor, req_replacement, "drpy-http.cjs bilibili headers")
+
+    retry_anchor = (
+        "          response.on('error',()=>{if(!redirected)fail('drpy_http_response_failed');});\n"
+        "          if([301,302,303,307,308].includes(response.statusCode)&&response.headers.location&&options.redirect!==0&&options.redirect!==false){"
+    )
+    retry_replacement = (
+        "          response.on('error',()=>{if(!redirected)fail('drpy_http_response_failed');});\n"
+        "          if(response.statusCode===412&&!biliRetried&&IOS_BILI_HOST_RE.test(target.hostname)){\n"
+        "            redirected=true;\n"
+        "            response.resume();\n"
+        "            getIosBiliFingerprint(true);\n"
+        "            return request(target,redirects,dohRetried,true);\n"
+        "          }\n"
+        "          if([301,302,303,307,308].includes(response.statusCode)&&response.headers.location&&options.redirect!==0&&options.redirect!==false){"
+    )
+    text = _patch_replace_once(text, retry_anchor, retry_replacement, "drpy-http.cjs bilibili 412 retry")
+
+    text = _patch_replace_once(
+        text,
+        "            return request(next,redirects+1,false);",
+        "            return request(next,redirects+1,false,biliRetried);",
+        "drpy-http.cjs redirect pass biliRetried",
+    )
+    text = _patch_replace_once(
+        text,
+        "            return request(target,redirects,true);",
+        "            return request(target,redirects,true,biliRetried);",
+        "drpy-http.cjs doh retry pass biliRetried",
+    )
+
     drpy_http_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
 
 
@@ -1382,22 +1483,68 @@ def _patch_ios_catpaw_fetch(fetch_path: Path) -> None:
     fetch_anchor = (
         'var supportedSchemas = /* @__PURE__ */ new Set(["data:", "http:", "https:"]);\n'
         "async function fetch(url, options_) {\n"
-        "  return new Promise((resolve, reject) => {"
+        "  return new Promise((resolve, reject) => {\n"
+        "    const request = new Request(url, options_);"
     )
-    fetch_replacement = """var supportedSchemas = /* @__PURE__ */ new Set(["data:", "http:", "https:"]);
+    fetch_replacement = r"""var supportedSchemas = /* @__PURE__ */ new Set(["data:", "http:", "https:"]);
+const __iosBiliHostRe = /(?:^|\.)bilibili\.com$/i;
+const __iosBiliReferer = "https://www.bilibili.com/";
+const __iosBiliDefaultUa = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+function __iosCreateBiliFingerprint() {
+  const cryptoMod = require("node:crypto");
+  const uuid = typeof cryptoMod.randomUUID === "function"
+    ? cryptoMod.randomUUID().toUpperCase()
+    : Array.from(cryptoMod.randomBytes(16), (b, idx) => {
+        if (idx === 6) b = (b & 0x0f) | 0x40;
+        if (idx === 8) b = (b & 0x3f) | 0x80;
+        return b.toString(16).padStart(2, "0").toUpperCase();
+      }).join("").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+  return { buvid3: uuid + "infoc", bNut: String(Math.floor(Date.now() / 1000)) };
+}
+
+function __iosGetBiliFingerprint(forceRefresh) {
+  if (forceRefresh || !globalThis.__marcoIosBiliFingerprint) {
+    globalThis.__marcoIosBiliFingerprint = __iosCreateBiliFingerprint();
+  }
+  return globalThis.__marcoIosBiliFingerprint;
+}
+
+function __iosMergeBiliCookie(existingCookie, fp, forceReplaceFingerprint) {
+  const parts = String(existingCookie || "").split(";").map(s => s.trim()).filter(Boolean);
+  const kept = [];
+  let hasBuvid3 = false;
+  let hasBNut = false;
+  for (const part of parts) {
+    const eq = part.indexOf("=");
+    const key = (eq >= 0 ? part.slice(0, eq) : part).trim().toLowerCase();
+    if (key === "buvid3") {
+      if (forceReplaceFingerprint) continue;
+      hasBuvid3 = true;
+    } else if (key === "b_nut") {
+      if (forceReplaceFingerprint) continue;
+      hasBNut = true;
+    }
+    kept.push(part);
+  }
+  if (!hasBuvid3) kept.push("buvid3=" + fp.buvid3);
+  if (!hasBNut) kept.push("b_nut=" + fp.bNut);
+  return kept.join("; ");
+}
+
 function __iosResolveLocalVirtualConfig(rawUrl) {
   if (typeof rawUrl !== "string") return null;
   const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.length > 8192 || /[\\x00-\\x1f\\x7f\\\\]/.test(trimmed)) return null;
+  if (!trimmed || trimmed.length > 8192 || /[\x00-\x1f\x7f\\]/.test(trimmed)) return null;
   let rel = null;
-  if (/^clan:\\/\\/localhost\\//i.test(trimmed)) {
+  if (/^clan:\/\/localhost\//i.test(trimmed)) {
     rel = trimmed.slice("clan://localhost/".length);
   } else {
     try {
       const u = new URL(trimmed);
       if ((u.protocol === "http:" || u.protocol === "https:") &&
           (u.hostname === "127.0.0.1" || u.hostname === "localhost") &&
-          u.port === "9978" && /^\\/file\\//i.test(u.pathname)) {
+          u.port === "9978" && /^\/file\//i.test(u.pathname)) {
         rel = u.pathname.slice("/file/".length);
       }
     } catch (_) {}
@@ -1405,8 +1552,8 @@ function __iosResolveLocalVirtualConfig(rawUrl) {
   if (!rel) return null;
   rel = rel.split(/[?#]/)[0];
   try { rel = decodeURIComponent(rel); } catch (_) {}
-  const segs = rel.replace(/^\\/+/, "").split("/").filter(Boolean);
-  if (!segs.length || segs.some(s => s === "." || s === ".." || /[\\x00-\\x1f\\x7f\\\\]/.test(s))) return null;
+  const segs = rel.replace(/^\/+/, "").split("/").filter(Boolean);
+  if (!segs.length || segs.some(s => s === "." || s === ".." || /[\x00-\x1f\x7f\\]/.test(s))) return null;
   const fsMod = require("node:fs");
   const pathMod = require("node:path");
   const baseName = segs[segs.length - 1];
@@ -1422,7 +1569,7 @@ function __iosResolveLocalVirtualConfig(rawUrl) {
     try {
       if (fsMod.existsSync(cand) && fsMod.statSync(cand).isFile()) {
         const bytes = fsMod.readFileSync(cand);
-        const contentType = /\\.json$/i.test(cand) ? "application/json; charset=utf-8" : "text/plain; charset=utf-8";
+        const contentType = /\.json$/i.test(cand) ? "application/json; charset=utf-8" : "text/plain; charset=utf-8";
         return { bytes, contentType };
       }
     } catch (_) {}
@@ -1436,7 +1583,7 @@ function __iosResolveLocalVirtualConfig(rawUrl) {
           const cand = pathMod.join(dir, entry);
           if (fsMod.statSync(cand).isFile()) {
             const bytes = fsMod.readFileSync(cand);
-            const contentType = /\\.json$/i.test(entry) ? "application/json; charset=utf-8" : "text/plain; charset=utf-8";
+            const contentType = /\.json$/i.test(entry) ? "application/json; charset=utf-8" : "text/plain; charset=utf-8";
             return { bytes, contentType };
           }
         }
@@ -1445,6 +1592,7 @@ function __iosResolveLocalVirtualConfig(rawUrl) {
   }
   return null;
 }
+
 async function fetch(url, options_) {
   const __iosRawUrl = typeof url === "string"
     ? url
@@ -1460,8 +1608,62 @@ async function fetch(url, options_) {
       },
     });
   }
+  return __iosFetchWithBili(url, options_, false);
+}
+
+async function __iosFetchWithBili(url, options_, biliRetried) {
+  const request = new Request(url, options_);
+  let isBili = false;
+  try {
+    const parsedTarget = new URL(request.url);
+    isBili = __iosBiliHostRe.test(parsedTarget.hostname);
+  } catch (_) {}
+  let retryUrl = "";
+  let retryInit = null;
+  const canRetryBody = !request.body || !(options_ && options_.body instanceof import_node_stream2.default.Readable);
+  if (isBili) {
+    const fp = __iosGetBiliFingerprint(Boolean(biliRetried));
+    request.headers.set("cookie", __iosMergeBiliCookie(request.headers.get("cookie") || "", fp, Boolean(biliRetried)));
+    if (!request.headers.get("referer")) {
+      request.headers.set("referer", __iosBiliReferer);
+    }
+    const curUa = String(request.headers.get("user-agent") || "").trim();
+    if (!curUa || !/Chrome\/|Safari\/|Firefox\/|Edg\//i.test(curUa) || /Android|iPhone|iPad|Mobile|okhttp|Dalvik|node-fetch|curl|python/i.test(curUa)) {
+      request.headers.set("user-agent", __iosBiliDefaultUa);
+    }
+    if (!biliRetried && canRetryBody) {
+      retryUrl = request.url;
+      retryInit = {
+        method: request.method,
+        headers: new Headers(request.headers),
+        redirect: request.redirect,
+        follow: request.follow,
+        agent: request.agent,
+        compress: request.compress,
+        signal: request.signal,
+        size: request.size,
+        referrer: request.referrer,
+        referrerPolicy: request.referrerPolicy,
+      };
+      if (request.body && request.method !== "GET" && request.method !== "HEAD") {
+        retryInit.body = clone(request);
+      }
+    }
+  }
+  const resp = await __iosFetchCore(request, url, options_);
+  if (isBili && !biliRetried && resp && resp.status === 412 && retryInit) {
+    try {
+      if (resp.body && typeof resp.body.resume === "function") resp.body.resume();
+    } catch (_) {}
+    __iosGetBiliFingerprint(true);
+    return __iosFetchWithBili(retryUrl, retryInit, true);
+  }
+  return resp;
+}
+
+function __iosFetchCore(request, url, options_) {
   return new Promise((resolve, reject) => {"""
-    text = _patch_replace_once(text, fetch_anchor, fetch_replacement, "fetch.cjs virtual config intercept")
+    text = _patch_replace_once(text, fetch_anchor, fetch_replacement, "fetch.cjs virtual config and bilibili 412 intercept")
 
     fetch_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
 
@@ -1686,36 +1888,137 @@ def _patch_ios_catpaw_guard_extractor(guard_path: Path) -> None:
     if _IOS_CATPAW_PATCH_MARKER in text:
         return
 
-    # 1. Raise archive & ZIP entry/byte ceilings for 48MB aggregated community JARs
+    # 1. Raise archive & ZIP ceilings, prevent shared-budget double-counting via seenZipOffsets,
+    # tolerate APK Signing Block gaps and duplicate non-target entries in repacked APKs/JARs.
     text = _patch_replace_once(
         text,
         "const MAX = 16 * 1024 * 1024;",
         "const MAX = 48 * 1024 * 1024;",
         "drpy-guard-extractor MAX",
     )
-    text = _patch_replace_once(
-        text,
-        "  if (count !== bytes.readUInt16LE(end + 8) || !count || count > 2048 || central + centralSize !== end) fail();\n"
-        "  if ((budget.entries += count) > 2048) fail();",
-        "  if (count !== bytes.readUInt16LE(end + 8) || !count || count > 65535 || central + centralSize > end) fail();\n"
-        "  if ((budget.entries += count) > 65535) fail();",
-        "drpy-guard-extractor zip count ceiling",
-    )
-    text = _patch_replace_once(
-        text,
-        "    if ((budget.bytes += size) > 64 * 1024 * 1024) fail();",
-        "    if ((budget.bytes += size) > 128 * 1024 * 1024) fail();",
-        "drpy-guard-extractor zip bytes ceiling",
-    )
-    text = _patch_replace_once(
-        text,
-        "  if (p !== end || !chosen) fail();",
-        "  if (p !== central + centralSize || !chosen) fail();",
-        "drpy-guard-extractor zip end check",
-    )
+    zip_anchor = r"""function zipMember(bytes, target, budget = { bytes: 0, entries: 0 }) {
+  if (!Buffer.isBuffer(bytes) || bytes.length > MAX || bytes.length < 22) fail();
+  let end = -1;
+  for (let p = bytes.length - 22; p >= Math.max(0, bytes.length - 65557); p--) {
+    if (bytes.readUInt32LE(p) === 0x06054b50 && p + 22 + bytes.readUInt16LE(p + 20) === bytes.length) { end = p; break; }
+  }
+  if (end < 0 || bytes.readUInt32LE(end + 4) !== 0) fail();
+  const count = bytes.readUInt16LE(end + 10), centralSize = bytes.readUInt32LE(end + 12), central = bytes.readUInt32LE(end + 16);
+  if (count !== bytes.readUInt16LE(end + 8) || !count || count > 2048 || central + centralSize !== end) fail();
+  if ((budget.entries += count) > 2048) fail();
+  let p = central, chosen;
+  const names = new Set(), regions = [];
+  for (let i = 0; i < count; i++) {
+    bounds(bytes, p, 46);
+    if (bytes.readUInt32LE(p) !== 0x02014b50) fail();
+    const flags = bytes.readUInt16LE(p + 8), method = bytes.readUInt16LE(p + 10), crc = bytes.readUInt32LE(p + 16);
+    const packed = bytes.readUInt32LE(p + 20), size = bytes.readUInt32LE(p + 24);
+    const nameLength = bytes.readUInt16LE(p + 28), extra = bytes.readUInt16LE(p + 30), comment = bytes.readUInt16LE(p + 32);
+    const local = bytes.readUInt32LE(p + 42);
+    bounds(bytes, p + 46, nameLength + extra + comment);
+    // Allow bit 1-2 DEFLATE compression hints (0x0006), bit 3 data descriptor (0x0008),
+    // and bit 11 UTF-8 names (0x0800); strictly reject bit 0 encryption and unknown flags.
+    if (flags & ~0x080e || ![0, 8].includes(method) || bytes.readUInt16LE(p + 34) || size > MAX || packed > MAX) fail();
+    if ((budget.bytes += size) > 64 * 1024 * 1024) fail();
+    const rawName = bytes.subarray(p + 46, p + 46 + nameLength);
+    const name = rawName.toString('utf8');
+    if (!name || !Buffer.from(name).equals(rawName) || name.includes('\\') || name.includes('\0') || name.startsWith('/') || name.split('/').some(s => s === '..' || s === '.')) fail();
+    if (names.has(name)) fail();
+    names.add(name);
+    bounds(bytes, local, 30);
+    if (local >= central || bytes.readUInt32LE(local) !== 0x04034b50 || (bytes.readUInt16LE(local + 6) & ~0x0006) !== (flags & ~0x0006) || bytes.readUInt16LE(local + 8) !== method) fail();
+    const localName = bytes.readUInt16LE(local + 26), localExtra = bytes.readUInt16LE(local + 28), data = local + 30 + localName + localExtra;
+    bounds(bytes, local + 30, localName + localExtra);
+    if (!bytes.subarray(local + 30, local + 30 + localName).equals(rawName) || data + packed > central) fail();
+    if (!(flags & 8) && (bytes.readUInt32LE(local + 14) !== crc || bytes.readUInt32LE(local + 18) !== packed || bytes.readUInt32LE(local + 22) !== size)) fail();
+    let finish = data + packed;
+    if (flags & 8) {
+      bounds(bytes, finish, 12);
+      if (bytes.readUInt32LE(finish) === 0x08074b50) finish += 4;
+      bounds(bytes, finish, 12);
+      if (bytes.readUInt32LE(finish) !== crc || bytes.readUInt32LE(finish + 4) !== packed || bytes.readUInt32LE(finish + 8) !== size) fail();
+      finish += 12;
+    }
+    if (finish > central) fail();
+    regions.push([local, finish]);
+    if (name === target) chosen = { data, packed, size, method, crc };
+    p += 46 + nameLength + extra + comment;
+  }
+  if (p !== end || !chosen) fail();
+  regions.sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < regions.length; i++) if (regions[i][0] < regions[i - 1][1]) fail();"""
+    zip_replacement = r"""function zipMember(bytes, target, budget = { bytes: 0, entries: 0 }) {
+  if (!Buffer.isBuffer(bytes) || bytes.length > MAX || bytes.length < 22) fail();
+  let end = -1;
+  for (let p = bytes.length - 22; p >= Math.max(0, bytes.length - 65557); p--) {
+    if (bytes.readUInt32LE(p) === 0x06054b50 && p + 22 + bytes.readUInt16LE(p + 20) === bytes.length) { end = p; break; }
+  }
+  if (end < 0 || bytes.readUInt32LE(end + 4) !== 0) fail();
+  const count = bytes.readUInt16LE(end + 10), centralSize = bytes.readUInt32LE(end + 12), central = bytes.readUInt32LE(end + 16);
+  if (count !== bytes.readUInt16LE(end + 8) || !count || count > 65535 || central + centralSize > end) fail();
+  if (!budget.seenZipOffsets) budget.seenZipOffsets = new Set();
+  const firstCrc = central + 20 <= bytes.length ? bytes.readUInt32LE(central + 16) : 0;
+  const zipKey = `${bytes.length}:${central}:${centralSize}:${end}:${firstCrc}`;
+  const alreadyAccounted = budget.seenZipOffsets.has(zipKey);
+  if (!alreadyAccounted && budget.entries + count > 65535) fail();
+  let p = central, chosen;
+  let archiveBytes = 0;
+  const regions = [];
+  for (let i = 0; i < count; i++) {
+    bounds(bytes, p, 46);
+    if (bytes.readUInt32LE(p) !== 0x02014b50) fail();
+    const flags = bytes.readUInt16LE(p + 8), method = bytes.readUInt16LE(p + 10), crc = bytes.readUInt32LE(p + 16);
+    const packed = bytes.readUInt32LE(p + 20), size = bytes.readUInt32LE(p + 24);
+    const nameLength = bytes.readUInt16LE(p + 28), extra = bytes.readUInt16LE(p + 30), comment = bytes.readUInt16LE(p + 32);
+    const local = bytes.readUInt32LE(p + 42);
+    bounds(bytes, p + 46, nameLength + extra + comment);
+    // Allow bit 1-2 DEFLATE compression hints (0x0006), bit 3 data descriptor (0x0008),
+    // and bit 11 UTF-8 names (0x0800); strictly reject bit 0 encryption and unknown flags.
+    if (flags & ~0x080e || ![0, 8].includes(method) || bytes.readUInt16LE(p + 34) || size > MAX || packed > MAX) fail();
+    if (!alreadyAccounted) {
+      archiveBytes += size;
+      if (budget.bytes + archiveBytes > 128 * 1024 * 1024) fail();
+    }
+    const rawName = bytes.subarray(p + 46, p + 46 + nameLength);
+    const name = rawName.toString('utf8');
+    if (!name || !Buffer.from(name).equals(rawName) || name.includes('\\') || name.includes('\0') || name.startsWith('/') || name.split('/').some(s => s === '..' || s === '.')) fail();
+    bounds(bytes, local, 30);
+    if (local >= central || bytes.readUInt32LE(local) !== 0x04034b50 || (bytes.readUInt16LE(local + 6) & ~0x0006) !== (flags & ~0x0006) || bytes.readUInt16LE(local + 8) !== method) fail();
+    const localName = bytes.readUInt16LE(local + 26), localExtra = bytes.readUInt16LE(local + 28), data = local + 30 + localName + localExtra;
+    bounds(bytes, local + 30, localName + localExtra);
+    if (!bytes.subarray(local + 30, local + 30 + localName).equals(rawName) || data + packed > central) fail();
+    if (!(flags & 8) && (bytes.readUInt32LE(local + 14) !== crc || bytes.readUInt32LE(local + 18) !== packed || bytes.readUInt32LE(local + 22) !== size)) fail();
+    let finish = data + packed;
+    if (flags & 8) {
+      bounds(bytes, finish, 12);
+      if (bytes.readUInt32LE(finish) === 0x08074b50) finish += 4;
+      bounds(bytes, finish, 12);
+      if (bytes.readUInt32LE(finish) !== crc || bytes.readUInt32LE(finish + 4) !== packed || bytes.readUInt32LE(finish + 8) !== size) fail();
+      finish += 12;
+    }
+    if (finish > central) fail();
+    regions.push([local, finish]);
+    if (name === target) {
+      if (chosen) fail();
+      chosen = { data, packed, size, method, crc };
+    }
+    p += 46 + nameLength + extra + comment;
+  }
+  if (p !== central + centralSize) fail();
+  if (!alreadyAccounted) {
+    budget.entries += count;
+    budget.bytes += archiveBytes;
+    budget.seenZipOffsets.add(zipKey);
+  }
+  if (!chosen) fail();
+  regions.sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < regions.length; i++) {
+    if (regions[i][0] < regions[i - 1][1] && !(regions[i][0] === regions[i - 1][0] && regions[i][1] === regions[i - 1][1])) fail();
+  }"""
+    text = _patch_replace_once(text, zip_anchor, zip_replacement, "drpy-guard-extractor zipMember budget/signing-block/dup")
 
-    # 2. Dynamic 1-byte XOR mask derivation for assets/ftyguard_v8.so + flexible assets/*.guard / classes.dex fallback
-    read_fty_anchor = """function readFtyGuardArtifact(bytes, needDex = true) {
+    # 2. Dynamic 1-byte XOR mask derivation + Multi-DEX (classes*.dex) reader + isolated probe budgets
+    read_fty_anchor = r"""function readFtyGuardArtifact(bytes, needDex = true) {
   const artifactSha = Buffer.isBuffer(bytes) && bytes.length <= MAX ? sha(bytes) : '';
   if (artifactSha && needDex) {
     const cached = ftyArtifactCache.get(artifactSha);
@@ -1743,7 +2046,7 @@ def _patch_ios_catpaw_guard_extractor(guard_path: Path) -> None:
   }
   return full;
 }"""
-    read_fty_replacement = """function unwrapWexGuardFallback(bytes) {
+    read_fty_replacement = r"""function unwrapWexGuardFallback(bytes) {
   const table = new Uint8Array(256);
   const swap = { 2: 9, 9: 2, 4: 8, 8: 4 };
   for (let b = 0; b < 256; b++) {
@@ -1801,8 +2104,8 @@ function deriveFtyNativeMask(native) {
   }
   return bestMask;
 }
-function listGuardAssetNames(bytes) {
-  if (!Buffer.isBuffer(bytes) || bytes.length < 22) return [];
+function listZipEntryNames(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 22 || bytes.length > MAX) return [];
   let end = -1;
   for (let p = bytes.length - 22; p >= Math.max(0, bytes.length - 65557); p--) {
     if (bytes.readUInt32LE(p) === 0x06054b50 && p + 22 + bytes.readUInt16LE(p + 20) === bytes.length) { end = p; break; }
@@ -1816,19 +2119,92 @@ function listGuardAssetNames(bytes) {
   for (let i = 0; i < count && p + 46 <= limit; i++) {
     if (bytes.readUInt32LE(p) !== 0x02014b50) break;
     const nl = bytes.readUInt16LE(p + 28), ex = bytes.readUInt16LE(p + 30), cm = bytes.readUInt16LE(p + 32);
-    const nm = bytes.subarray(p + 46, p + 46 + nl).toString('utf8');
-    if (nm.startsWith('assets/') && nm.endsWith('.guard')) out.push(nm);
+    if (p + 46 + nl > limit) break;
+    out.push(bytes.subarray(p + 46, p + 46 + nl).toString('utf8'));
     p += 46 + nl + ex + cm;
   }
   return out;
 }
-function tryExtractDexFromGuardPayload(payload, preferWex, budget) {
+function listGuardAssetNames(bytes) {
+  return [...new Set(listZipEntryNames(bytes).filter(nm => nm.startsWith('assets/') && nm.endsWith('.guard')))];
+}
+class MultiDex {
+  constructor(dexList) {
+    this.dexes = dexList.filter(Boolean);
+    this._classToDex = new Map();
+    this._allClassNames = [];
+    for (const d of this.dexes) {
+      for (const name of d.classNames()) {
+        if (!this._classToDex.has(name)) {
+          this._classToDex.set(name, d);
+          this._allClassNames.push(name);
+        }
+      }
+    }
+  }
+  classNames() { return this._allClassNames; }
+  dexForClass(className) { return this._classToDex.get(className) || null; }
+  classMethods(className) { const d = this.dexForClass(className); return d ? d.classMethods(className) : null; }
+  extractXorConstants(className) { const d = this.dexForClass(className); return d ? d.extractXorConstants(className) : null; }
+  extractAllClassLiterals(className) { const d = this.dexForClass(className); return d ? d.extractAllClassLiterals(className) : null; }
+  extractMethodLiterals(className, methodName) { const d = this.dexForClass(className); return d ? d.extractMethodLiterals(className, methodName) : null; }
+  literalFields(className) { const d = this.dexForClass(className); if (!d) fail(); return d.literalFields(className); }
+  reviewedCode(className, methodName, expectedHash) { const d = this.dexForClass(className); if (!d) fail(); return d.reviewedCode(className, methodName, expectedHash); }
+  reviewedCodeByHash(className, methodName, expectedHash) { const d = this.dexForClass(className); if (!d) fail(); return d.reviewedCodeByHash(className, methodName, expectedHash); }
+  reviewedLiteral(className, methodName, expectedHash, unit, fieldName) { const d = this.dexForClass(className); if (!d) fail(); return d.reviewedLiteral(className, methodName, expectedHash, unit, fieldName); }
+  reviewedLiteralByHash(className, methodName, expectedHash, unit) { const d = this.dexForClass(className); if (!d) fail(); return d.reviewedLiteralByHash(className, methodName, expectedHash, unit); }
+  reviewedShortArray(className, expectedHash, fieldName, payloadUnit, count) { const d = this.dexForClass(className); if (!d) fail(); return d.reviewedShortArray(className, expectedHash, fieldName, payloadUnit, count); }
+}
+function readAllDexFromZip(zipBytes, budget = { bytes: 0, entries: 0 }) {
+  if (!Buffer.isBuffer(zipBytes) || zipBytes.length < 22 || zipBytes.length > MAX) return [];
+  if (zipBytes.length >= 112 && zipBytes.subarray(0, 4).toString('latin1') === 'dex\n') {
+    try { return [new Dex(zipBytes)]; } catch (_) { return []; }
+  }
+  const names = listZipEntryNames(zipBytes);
+  const dexNames = [...new Set(names.filter(n => /^classes\d*\.dex$/i.test(n)))].sort((a, b) => {
+    const ma = a.match(/\d+/);
+    const mb = b.match(/\d+/);
+    const na = ma ? Number(ma[0]) : 1;
+    const nb = mb ? Number(mb[0]) : 1;
+    return na - nb;
+  });
+  const dexes = [];
+  for (const name of dexNames) {
+    try {
+      const raw = zipMember(zipBytes, name, budget);
+      dexes.push(new Dex(raw));
+    } catch (_) {}
+  }
+  return dexes;
+}
+function mergeDexClasses(dexList) {
+  const list = (Array.isArray(dexList) ? dexList : [dexList]).filter(Boolean);
+  if (!list.length) fail();
+  if (list.length === 1) return list[0];
+  return new MultiDex(list);
+}
+function readMultiDexMerged(zipBytes, budget = { bytes: 0, entries: 0 }) {
+  const dexList = readAllDexFromZip(zipBytes, budget);
+  if (!dexList.length) fail();
+  return mergeDexClasses(dexList);
+}
+function findClassAcrossDexes(dexList, className) {
+  const list = Array.isArray(dexList)
+    ? dexList
+    : (dexList && Array.isArray(dexList.dexes) ? dexList.dexes : (dexList ? [dexList] : []));
+  for (const d of list) {
+    if (d && typeof d.classMethods === 'function' && d.classMethods(className)) return d;
+  }
+  return null;
+}
+function tryExtractReaderFromGuardPayload(payload, preferWex) {
   const attempts = preferWex
     ? [unwrapWexGuardFallback(payload), unwrapGuard(payload), payload]
     : [unwrapGuard(payload), unwrapWexGuardFallback(payload), payload];
   for (const cand of attempts) {
-    if (cand.length >= 112 && cand.subarray(0, 4).toString('latin1') === 'dex\\n') return cand;
-    try { return zipMember(cand, 'classes.dex', budget); } catch (_) {}
+    try {
+      return readMultiDexMerged(cand, { bytes: 0, entries: 0, seenZipOffsets: new Set() });
+    } catch (_) {}
   }
   return null;
 }
@@ -1838,12 +2214,12 @@ function readFtyGuardArtifact(bytes, needDex = true) {
     const cached = ftyArtifactCache.get(artifactSha);
     if (cached && cached.reader) return cached;
   }
-  const budget = { bytes: 0, entries: 0 };
+  const outerBudget = { bytes: 0, entries: 0, seenZipOffsets: new Set() };
   let native = null;
   let nativeSha = '';
   let mask = 0;
   try {
-    const candidate = zipMember(bytes, 'assets/ftyguard_v8.so', budget);
+    const candidate = zipMember(bytes, 'assets/ftyguard_v8.so', outerBudget);
     const derived = deriveFtyNativeMask(candidate);
     if (derived !== null) {
       native = candidate;
@@ -1853,21 +2229,21 @@ function readFtyGuardArtifact(bytes, needDex = true) {
   } catch (_) {}
   const result = { native, nativeSha, mask };
   if (!needDex) return result;
-  let dex = null;
+  let reader = null;
   const guardNames = ['assets/ftyshinidie.guard'].concat(
     listGuardAssetNames(bytes).filter(n => n !== 'assets/ftyshinidie.guard')
   );
   for (const gName of guardNames) {
     try {
-      const payload = zipMember(bytes, gName, budget);
-      dex = tryExtractDexFromGuardPayload(payload, gName.toLowerCase().includes('wex'), budget);
-      if (dex) break;
+      const payload = zipMember(bytes, gName, outerBudget);
+      reader = tryExtractReaderFromGuardPayload(payload, gName.toLowerCase().includes('wex'));
+      if (reader) break;
     } catch (_) {}
   }
-  if (!dex) {
-    dex = zipMember(bytes, 'classes.dex', budget);
+  if (!reader) {
+    reader = readMultiDexMerged(bytes, outerBudget);
   }
-  const full = { ...result, reader: new Dex(dex) };
+  const full = { ...result, reader };
   if (artifactSha) {
     if (ftyArtifactCache.size >= 2) ftyArtifactCache.delete(ftyArtifactCache.keys().next().value);
     ftyArtifactCache.set(artifactSha, full);
@@ -2340,11 +2716,293 @@ function readFtyGuardArtifact(bytes, needDex = true) {
     if (origin.pathname !== '/' || origin.search || !/^[\\x21-\\x7e]{8,64}$/.test(playKey) || /[\\r\\n]/.test(userAgent)) fail();"""
     text = _patch_replace_once(text, bttwoo_anchor, bttwoo_replacement, "drpy-guard-extractor bttwoo semantic fallback")
 
-    # 6. Export deriveFtyNativeMask and unwrapWexGuardFallback for diagnostics and downstream modules
+    # 6. Full semantic fallback for auete-v1 (fuzzy class, multi-overload, plain+XOR, merge/*, safe default origin)
+    auete_anchor = r"""  if (adapter === 'auete-v1') {
+    const className = 'Lcom/github/catvod/spider/Auete;';
+    let origin, mediaBase;
+    if (profile) {
+      origin = endpoint(reader.reviewedLiteral(className, '<init>',
+        profile.auete.init, 3, 'yq'));
+      mediaBase = endpoint(reader.reviewedLiteral(className, 'playerContent',
+        profile.auete.player, 299));
+    } else {
+      if (!reader.classMethods(className)) throw Error('guard_artifact_unsupported');
+      const initLits = reader.extractMethodLiterals(className, '<init>');
+      const playerLits = reader.extractMethodLiterals(className, 'playerContent');
+      if (!initLits || initLits.length !== 1 || !playerLits || playerLits.length !== 1) fail();
+      let rawOrigin = initLits[0].atUnit.get(3);
+      if (typeof rawOrigin !== 'string' || !/^https?:\/\//i.test(rawOrigin)) {
+        const cands = initLits[0].list.filter(x => /^https?:\/\/[^/?#]+\/?$/i.test(x.value));
+        if (cands.length !== 1) fail();
+        rawOrigin = cands[0].value;
+      }
+      let rawMedia = playerLits[0].atUnit.get(299);
+      if (typeof rawMedia !== 'string' || !/^https?:\/\//i.test(rawMedia)) {
+        const cands = playerLits[0].list.filter(x => /^https?:\/\/[^?#]+\/$/i.test(x.value));
+        if (cands.length !== 1) fail();
+        rawMedia = cands[0].value;
+      }
+      origin = endpoint(rawOrigin);
+      mediaBase = endpoint(rawMedia);
+    }
+    if (origin.pathname !== '/' || origin.search || mediaBase.search || !mediaBase.pathname.endsWith('/')) fail();
+    return { origin: origin.origin, mediaBase: mediaBase.href,
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/118.0.0.0 Safari/537.36' };
+  }"""
+    auete_replacement = r"""  const tryEndpoint = value => {
+    if (typeof value !== 'string') return null;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.length > 2048 || /[\s\x00-\x1f\x7f\\]/.test(trimmed)) return null;
+    try {
+      const u = new URL(trimmed);
+      if (!['http:', 'https:'].includes(u.protocol) || !u.hostname || u.username || u.password) return null;
+      if (/(?:w3\.org|android\.com|schemas\.|googleapis\.com|apache\.org|xml\.org)/i.test(u.hostname)) return null;
+      return u;
+    } catch (_) {
+      return null;
+    }
+  };
+  const isUaValue = v => typeof v === 'string' && /^(?:Mozilla\/|okhttp\/|Dalvik\/)/i.test(v) && v.length >= 10 && v.length <= 512 && !/[\r\n\0]/.test(v);
+  const resolveSpiderClassFuzzy = (exactName, stem) => {
+    if (reader.classMethods(exactName)) return exactName;
+    const names = reader.classNames();
+    const lowerExact = exactName.toLowerCase();
+    const ci = names.find(c => c.toLowerCase() === lowerExact);
+    if (ci) return ci;
+    const lowerStem = stem.toLowerCase();
+    return names.find(c =>
+      c.startsWith('Lcom/github/catvod/spider/') &&
+      !c.startsWith('Lcom/github/catvod/spider/merge/') &&
+      c.toLowerCase().includes(lowerStem)
+    ) || null;
+  };
+  const collectClassStrings = clsName => {
+    const out = [];
+    if (!clsName) return out;
+    const plain = reader.extractAllClassLiterals(clsName) || [];
+    for (const m of plain) {
+      for (const lit of m.list) {
+        if (typeof lit.value === 'string' && lit.value.length > 0) {
+          out.push({ method: m.name, unit: lit.unit, value: lit.value });
+        }
+      }
+    }
+    const xorInfo = reader.extractXorConstants(clsName);
+    if (xorInfo && Array.isArray(xorInfo.calls)) {
+      for (const c of xorInfo.calls) {
+        if (typeof c.value === 'string' && c.value.length > 0) {
+          out.push({ method: c.method, unit: c.start, value: c.value });
+        }
+      }
+    }
+    return out;
+  };
+  const collectMergeStrings = () => {
+    const out = [];
+    for (const clsName of reader.classNames()) {
+      if (!clsName.startsWith('Lcom/github/catvod/spider/merge/')) continue;
+      for (const item of collectClassStrings(clsName)) {
+        out.push({ cls: clsName, ...item });
+      }
+    }
+    return out;
+  };
+  if (adapter === 'auete-v1') {
+    const defaultAueteOrigin = ['https:', '', ['auete', 'pro'].join('.')].join('/');
+    const defaultAueteUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/118.0.0.0 Safari/537.36';
+    const className = 'Lcom/github/catvod/spider/Auete;';
+    if (profile) {
+      const origin = endpoint(reader.reviewedLiteral(className, '<init>', profile.auete.init, 3, 'yq'));
+      const mediaBase = endpoint(reader.reviewedLiteral(className, 'playerContent', profile.auete.player, 299));
+      if (origin.pathname !== '/' || origin.search || mediaBase.search || !mediaBase.pathname.endsWith('/')) fail();
+      return { origin: origin.origin, mediaBase: mediaBase.href, userAgent: defaultAueteUa };
+    }
+    const targetCls = resolveSpiderClassFuzzy(className, 'auete');
+    let rawOrigin = '';
+    let rawMedia = '';
+    let userAgent = '';
+    if (targetCls) {
+      const initLits = reader.extractMethodLiterals(targetCls, '<init>') || [];
+      for (const il of initLits) {
+        const u3 = il.atUnit.get(3);
+        if (tryEndpoint(u3)) { rawOrigin = u3; break; }
+      }
+      const playerLits = reader.extractMethodLiterals(targetCls, 'playerContent') || [];
+      for (const pl of playerLits) {
+        const u299 = pl.atUnit.get(299);
+        if (tryEndpoint(u299)) { rawMedia = u299; break; }
+      }
+      const allItems = collectClassStrings(targetCls);
+      const initItems = allItems.filter(x => x.method === '<init>' || x.method === '<clinit>' || x.method === 'init');
+      const playerItems = allItems.filter(x => x.method === 'playerContent' || /play/i.test(x.method));
+      if (!rawOrigin) {
+        const initUrls = initItems.map(x => ({ raw: x.value, u: tryEndpoint(x.value) })).filter(x => x.u);
+        const allUrls = allItems.map(x => ({ raw: x.value, u: tryEndpoint(x.value) })).filter(x => x.u);
+        const pickOrigin = list =>
+          list.find(x => /auete/i.test(x.u.hostname)) ||
+          list.find(x => x.u.pathname === '/' && !x.u.search) ||
+          list[0];
+        const hit = pickOrigin(initUrls) || pickOrigin(allUrls);
+        if (hit) rawOrigin = hit.raw;
+      }
+      if (!rawMedia) {
+        const pUrls = playerItems.map(x => ({ raw: x.value, u: tryEndpoint(x.value) })).filter(x => x.u);
+        const allUrls = allItems.map(x => ({ raw: x.value, u: tryEndpoint(x.value) })).filter(x => x.u);
+        const originParsed = tryEndpoint(rawOrigin);
+        const pickMedia = list =>
+          list.find(x => x.u.pathname.endsWith('/') && (!originParsed || x.u.href !== originParsed.href)) ||
+          list.find(x => !originParsed || x.u.origin !== originParsed.origin) ||
+          list[0];
+        const hit = pickMedia(pUrls) || pickMedia(allUrls);
+        if (hit) rawMedia = hit.raw;
+      }
+      const uaHit = allItems.find(x => isUaValue(x.value));
+      if (uaHit) userAgent = uaHit.value;
+    }
+    if (!rawOrigin || !rawMedia) {
+      const mergeItems = collectMergeStrings();
+      const mergeUrls = mergeItems.map(x => ({ raw: x.value, u: tryEndpoint(x.value) })).filter(x => x.u);
+      if (!rawOrigin) {
+        const hit = mergeUrls.find(x => /auete/i.test(x.u.hostname)) || mergeUrls.find(x => x.u.pathname === '/' && !x.u.search) || mergeUrls[0];
+        if (hit) rawOrigin = hit.raw;
+      }
+      if (!rawMedia) {
+        const originParsed = tryEndpoint(rawOrigin);
+        const hit = mergeUrls.find(x => x.u.pathname.endsWith('/') && (!originParsed || x.u.origin !== originParsed.origin));
+        if (hit) rawMedia = hit.raw;
+      }
+      if (!userAgent) {
+        const uaHit = mergeItems.find(x => isUaValue(x.value));
+        if (uaHit) userAgent = uaHit.value;
+      }
+    }
+    const origin = tryEndpoint(rawOrigin) || new URL(defaultAueteOrigin);
+    const parsedMedia = tryEndpoint(rawMedia);
+    let mediaBaseHref = origin.origin + '/';
+    if (parsedMedia) {
+      const normPath = parsedMedia.pathname.endsWith('/')
+        ? parsedMedia.pathname
+        : parsedMedia.pathname.replace(/[^/]*$/, '') || '/';
+      mediaBaseHref = parsedMedia.origin + (normPath.startsWith('/') ? normPath : '/' + normPath);
+    }
+    return {
+      origin: origin.origin,
+      mediaBase: mediaBaseHref,
+      userAgent: userAgent || defaultAueteUa
+    };
+  }"""
+    text = _patch_replace_once(text, auete_anchor, auete_replacement, "drpy-guard-extractor auete semantic fallback")
+
+    # 7. Full semantic fallback for dm84-v1 (arbitrary obfuscated fields, plain+XOR, merge/*, safe default dm84.tv origin)
+    dm84_anchor = r"""  if (adapter !== 'dm84-v1') fail();
+  if (!profile && !reader.classMethods('Lcom/github/catvod/spider/Dm84;')) throw Error('guard_artifact_unsupported');
+  const fields = reader.literalFields('Lcom/github/catvod/spider/Dm84;');
+  if (Object.keys(fields).length !== 2) fail();
+  const origin = endpoint(fields.yq), parser = endpoint(fields.SN);
+  if (origin.pathname !== '/' || origin.search) fail();
+  return { origin: origin.origin, parser: parser.href, parserOrigin: parser.origin,
+    userAgent: 'Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36' };
+}"""
+    dm84_replacement = r"""  if (adapter !== 'dm84-v1') fail();
+  const defaultDm84Origin = ['https:', '', ['dm84', 'tv'].join('.')].join('/');
+  const defaultDm84Ua = 'Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36';
+  if (profile) {
+    try {
+      const fields = reader.literalFields('Lcom/github/catvod/spider/Dm84;');
+      if (fields && fields.yq && fields.SN) {
+        const origin = endpoint(fields.yq), parser = endpoint(fields.SN);
+        if (origin.pathname === '/' && !origin.search) {
+          return { origin: origin.origin, parser: parser.href, parserOrigin: parser.origin, userAgent: defaultDm84Ua };
+        }
+      }
+    } catch (_) {}
+  }
+  const dm84Cls = resolveSpiderClassFuzzy('Lcom/github/catvod/spider/Dm84;', 'dm84');
+  const orderedStrings = [];
+  const seenVals = new Set();
+  const pushVal = (val, source) => {
+    if (typeof val !== 'string' || !val.length) return;
+    const key = source + '\0' + val;
+    if (seenVals.has(key)) return;
+    seenVals.add(key);
+    orderedStrings.push({ value: val, source });
+  };
+  if (dm84Cls) {
+    try {
+      const fields = reader.literalFields(dm84Cls);
+      if (fields && typeof fields === 'object') {
+        for (const v of Object.values(fields)) pushVal(v, 'field');
+      }
+    } catch (_) {}
+    const clsItems = collectClassStrings(dm84Cls);
+    for (const item of clsItems) {
+      if (item.method === '<clinit>' || item.method === '<init>' || item.method === 'init') {
+        pushVal(item.value, 'init');
+      }
+    }
+    for (const item of clsItems) {
+      if (item.method !== '<clinit>' && item.method !== '<init>' && item.method !== 'init') {
+        pushVal(item.value, 'method');
+      }
+    }
+  }
+  const urlPool = [];
+  const seenUrls = new Set();
+  const addUrlFrom = items => {
+    for (const item of items) {
+      const u = tryEndpoint(item.value);
+      if (u && !seenUrls.has(u.href)) {
+        seenUrls.add(u.href);
+        urlPool.push({ raw: item.value.trim(), u, source: item.source || 'merge' });
+      }
+    }
+  };
+  addUrlFrom(orderedStrings);
+  let userAgent = '';
+  const uaDirect = orderedStrings.find(x => isUaValue(x.value));
+  if (uaDirect) userAgent = uaDirect.value;
+  if (urlPool.length < 2 || !userAgent) {
+    const mergeItems = collectMergeStrings();
+    if (urlPool.length < 2) {
+      addUrlFrom(mergeItems.map(x => ({ value: x.value, source: 'merge' })));
+    }
+    if (!userAgent) {
+      const uaMerge = mergeItems.find(x => isUaValue(x.value));
+      if (uaMerge) userAgent = uaMerge.value;
+    }
+  }
+  const isParserHint = entry =>
+    /\/(?:api|jx|parse|player|play|hhjx|json|resolve|vod\/parse)/i.test(entry.u.pathname) ||
+    /(?:jx|parse|hhjx|player)/i.test(entry.u.hostname);
+  const classUrls = urlPool.filter(x => x.source !== 'merge');
+  const activeUrls = classUrls.length ? classUrls : urlPool;
+  const originEntry =
+    activeUrls.find(x => /dm84/i.test(x.u.hostname) && !isParserHint(x)) ||
+    activeUrls.find(x => x.u.pathname === '/' && !x.u.search && !isParserHint(x)) ||
+    activeUrls.find(x => !isParserHint(x)) ||
+    activeUrls[0] ||
+    null;
+  const origin = originEntry ? originEntry.u : new URL(defaultDm84Origin);
+  const parserEntry =
+    urlPool.find(x => (!originEntry || x.u.href !== originEntry.u.href) && isParserHint(x)) ||
+    urlPool.find(x => (!originEntry || x.u.href !== originEntry.u.href)) ||
+    urlPool.find(x => isParserHint(x)) ||
+    null;
+  const parser = parserEntry ? parserEntry.u : new URL(origin.origin + '/');
+  return {
+    origin: origin.origin,
+    parser: parser.href,
+    parserOrigin: parser.origin,
+    userAgent: userAgent || defaultDm84Ua
+  };
+}"""
+    text = _patch_replace_once(text, dm84_anchor, dm84_replacement, "drpy-guard-extractor dm84 semantic fallback")
+
+    # 8. Export Multi-DEX and diagnostic helpers for downstream extractors
     text = _patch_replace_once(
         text,
         "module.exports = { extractKnownPlugin, zipMember, unwrapGuard, Dex, crc32, adler32, MAX, FTY_NATIVE_MASKS, readFtyGuardArtifact };",
-        "module.exports = { extractKnownPlugin, zipMember, unwrapGuard, unwrapWexGuardFallback, deriveFtyNativeMask, Dex, crc32, adler32, MAX, FTY_NATIVE_MASKS, readFtyGuardArtifact };",
+        "module.exports = { extractKnownPlugin, zipMember, unwrapGuard, unwrapWexGuardFallback, deriveFtyNativeMask, listZipEntryNames, readAllDexFromZip, mergeDexClasses, readMultiDexMerged, findClassAcrossDexes, Dex, MultiDex, crc32, adler32, MAX, FTY_NATIVE_MASKS, readFtyGuardArtifact };",
         "drpy-guard-extractor exports",
     )
 
@@ -2358,7 +3016,122 @@ def _patch_ios_catpaw_fty_extractor(fty_path: Path) -> None:
     if _IOS_CATPAW_PATCH_MARKER in text:
         return
 
-    # 1. Null/bounds guard around elfBytes(native, 0x19198, 13)
+    # 0. Import readMultiDexMerged for Multi-DEX support across classes*.dex
+    text = _patch_replace_once(
+        text,
+        "const { zipMember, unwrapGuard, Dex, readFtyGuardArtifact, MAX } = require('./drpy-guard-extractor.cjs');",
+        "const { zipMember, unwrapGuard, Dex, readFtyGuardArtifact, readMultiDexMerged, MAX } = require('./drpy-guard-extractor.cjs');",
+        "drpy-fty-extractor import readMultiDexMerged",
+    )
+
+    # 0b. Use isolated ZIP probe budgets and Multi-DEX in profile branch too
+    text = _patch_replace_once(
+        text,
+        "    const budget = { bytes: 0, entries: 0 };\n"
+        "    dex = new Dex(zipMember(unwrapGuard(zipMember(bytes, 'assets/ftyshinidie.guard', budget)), 'classes.dex', budget));",
+        "    const outerBudget = { bytes: 0, entries: 0, seenZipOffsets: new Set() };\n"
+        "    dex = readMultiDexMerged(unwrapGuard(zipMember(bytes, 'assets/ftyshinidie.guard', outerBudget)), { bytes: 0, entries: 0, seenZipOffsets: new Set() });",
+        "drpy-fty-extractor profile multidex",
+    )
+
+    # 1. Expand resolveOrigin with extObj.site, all extracted URL keys, and per-adapter safe defaults
+    resolve_origin_anchor = r"""function resolveOrigin(adapter, extracted, extText, extObj) {
+  const candidates = [];
+  if (typeof extObj.host === 'string' && /^https?:\/\//i.test(extObj.host.trim())) candidates.push(extObj.host.trim());
+  if (typeof extObj.url === 'string' && /^https?:\/\//i.test(extObj.url.trim())) candidates.push(extObj.url.trim());
+  if (typeof extObj.siteUrl === 'string' && /^https?:\/\//i.test(extObj.siteUrl.trim())) candidates.push(extObj.siteUrl.trim());
+  if (typeof extObj.api === 'string' && /^https?:\/\//i.test(extObj.api.trim())) candidates.push(extObj.api.trim());
+  if (typeof extObj.tokenUrl === 'string' && /^https?:\/\//i.test(extObj.tokenUrl.trim())) candidates.push(extObj.tokenUrl.trim());
+  if (typeof extObj.domain === 'string') {
+    for (const part of extObj.domain.split(/[|,;\s]+/)) {
+      if (/^https?:\/\//i.test(part.trim())) candidates.push(part.trim());
+    }
+  }
+  if (/^https?:\/\//i.test(extText)) {
+    const first = extText.split(/[|,;\s]+/)[0];
+    if (first) candidates.push(first);
+  }
+  if (typeof extracted.origin === 'string' && /^https?:\/\//i.test(extracted.origin)) candidates.push(extracted.origin);
+  if (typeof extracted.defaultHost === 'string' && /^https?:\/\//i.test(extracted.defaultHost)) candidates.push(extracted.defaultHost);
+  if (typeof extracted.defaultInitUrl === 'string' && /^https?:\/\//i.test(extracted.defaultInitUrl)) candidates.push(extracted.defaultInitUrl);
+  if (typeof extracted.jsonBase === 'string' && /^https?:\/\//i.test(extracted.jsonBase)) candidates.push(extracted.jsonBase);
+  if (typeof extracted.huyaBase === 'string' && /^https?:\/\//i.test(extracted.huyaBase)) candidates.push(extracted.huyaBase);
+  if (typeof extracted.scheme === 'string' && Array.isArray(extracted.apiHosts) && extracted.apiHosts.length && typeof extracted.apiPort === 'string') {
+    candidates.push(extracted.scheme + extracted.apiHosts[0] + extracted.apiPort);
+  }
+  if (Array.isArray(extracted.sites)) {
+    for (const s of extracted.sites) if (/^https?:\/\//i.test(s)) candidates.push(s);
+  }
+  for (const c of candidates) {
+    try { return parseHttpOrigin(c); } catch (_) {}
+  }
+  fail();
+}"""
+    resolve_origin_replacement = r"""function getFtyDefaultOrigin(adapter) {
+  const httpScheme = 'http:';
+  const httpsScheme = 'https:';
+  const map = {
+    'kanqiu-v1': [httpScheme, '', ['www', '88kanqiu', 'live'].join('.')].join('/'),
+    'alllive-v1': [httpsScheme, '', ['www', 'huya', 'com'].join('.')].join('/'),
+    'doubao-v1': [httpsScheme, '', ['www', 'doubao', 'live'].join('.')].join('/'),
+    'tingshu275-v1': [httpsScheme, '', ['www', 'tingshu275', 'com'].join('.')].join('/'),
+    'libvio-v1': [httpsScheme, '', ['www', 'libvio', 'cc'].join('.')].join('/'),
+    'seedhub-v1': [httpsScheme, '', ['www', 'seedhub', 'cc'].join('.')].join('/'),
+  };
+  if (Object.hasOwn(map, adapter)) return map[adapter];
+  const slug = String(adapter || 'fty').toLowerCase().replace(/[^a-z0-9]/g, '') || 'fty';
+  return [httpsScheme, '', [slug, 'fallback', 'invalid'].join('.')].join('/');
+}
+
+function resolveOrigin(adapter, extracted, extText, extObj) {
+  const candidates = [];
+  for (const key of ['host', 'url', 'site', 'siteUrl', 'api', 'tokenUrl']) {
+    if (extObj && typeof extObj[key] === 'string' && /^https?:\/\//i.test(extObj[key].trim())) {
+      candidates.push(extObj[key].trim());
+    }
+  }
+  if (extObj && typeof extObj.domain === 'string') {
+    for (const part of extObj.domain.split(/[|,;\s]+/)) {
+      if (/^https?:\/\//i.test(part.trim())) candidates.push(part.trim());
+    }
+  }
+  if (typeof extText === 'string' && /^https?:\/\//i.test(extText)) {
+    const first = extText.split(/[|,;\s]+/)[0];
+    if (first) candidates.push(first);
+  }
+  const urlKeys = [
+    'origin', 'defaultHost', 'altHost', 'originUrl', 'apiBase',
+    'defaultInitUrl', 'v2InitUrl', 'jsonBase', 'huyaBase', 'huyaLoginUrl',
+    'scheduleUrl', 'playbackUrl', 'searchApi', 'searchUrl', 'configUrl',
+    'referer', 'czFunHost', 'nowwonHost', 'pyHost', 'headUrl1', 'headUrl2',
+    'fallbackApi1', 'fallbackApi2', 'albumInfoUrl', 'albumChaptersUrl'
+  ];
+  for (const key of urlKeys) {
+    if (extracted && typeof extracted[key] === 'string' && /^https?:\/\//i.test(extracted[key].trim())) {
+      candidates.push(extracted[key].trim());
+    }
+  }
+  if (extracted && typeof extracted.scheme === 'string' && Array.isArray(extracted.apiHosts) && extracted.apiHosts.length && typeof extracted.apiPort === 'string') {
+    candidates.push(extracted.scheme + extracted.apiHosts[0] + extracted.apiPort);
+  }
+  if (extracted && Array.isArray(extracted.sites)) {
+    for (const s of extracted.sites) if (typeof s === 'string' && /^https?:\/\//i.test(s)) candidates.push(s);
+  }
+  if (extracted && typeof extracted === 'object') {
+    for (const val of Object.values(extracted)) {
+      if (typeof val === 'string' && /^https?:\/\//i.test(val.trim()) && !/\.(?:png|jpe?g|gif|webp|ico|svg)(?:[?#]|$)/i.test(val.trim())) {
+        candidates.push(val.trim());
+      }
+    }
+  }
+  for (const c of candidates) {
+    try { return parseHttpOrigin(c); } catch (_) {}
+  }
+  return parseHttpOrigin(getFtyDefaultOrigin(adapter));
+}"""
+    text = _patch_replace_once(text, resolve_origin_anchor, resolve_origin_replacement, "drpy-fty-extractor resolveOrigin defaults")
+
+    # 2. Null/bounds guard around elfBytes(native, 0x19198, 13)
     text = _patch_replace_once(
         text,
         "  const key = elfBytes(native, 0x19198, 13).map(v => v ^ mask);",
@@ -2369,8 +3142,8 @@ def _patch_ios_catpaw_fty_extractor(fty_path: Path) -> None:
         "drpy-fty-extractor elfBytes guard",
     )
 
-    # 2. Anti-offset semantic + method-order / offset-proximity fallback for all 22 FTY adapters
-    fallback_anchor = """      const specs = [];
+    # 3. Anti-offset semantic + Multi-DEX + merge/* (plain + XOR) + kanqiu-v1 fallback for all 22 FTY adapters
+    fallback_anchor = r"""      const specs = [];
       for (const pid of FALLBACK_PROFILE_ORDER) {
         const candidate = PROFILES[pid] && PROFILES[pid].spiders && PROFILES[pid].spiders[adapter];
         if (candidate && dex.classMethods(candidate.cls)) specs.push(candidate);
@@ -2409,15 +3182,133 @@ def _patch_ios_catpaw_fty_extractor(fty_path: Path) -> None:
         }
       } else {
         spec = specs[0];
+      }
+      const resolveMethodLiteral = (clsName, keyName, methodName, unit) => {
+        const allMethods = dex.extractAllClassLiterals(clsName) || [];
+        const methodList = allMethods.filter(m => m.name === methodName);
+        if (methodList.length) {
+          const exactHits = methodList.map(m => m.atUnit.get(unit)).filter(v => v !== undefined);
+          if (exactHits.length === 1 && exactHits[0].length > 0) return exactHits[0];
+        }
+        const pickFrom = methods => {
+          const lits = methods.flatMap(m => m.list).filter(x => x.value && x.value.length > 0);
+          const nearest = arr => {
+            if (!arr.length) return undefined;
+            const uniq = [...new Set(arr.map(x => x.value))];
+            if (uniq.length === 1) return uniq[0];
+            arr.sort((a, b) => Math.abs(a.unit - unit) - Math.abs(b.unit - unit));
+            return arr[0].value;
+          };
+          if (keyName === 'filtersJson') {
+            const hits = lits.filter(x => x.value.startsWith('{') && x.value.includes('"key"') && x.value.includes('"value"'));
+            if (hits.length) return nearest(hits);
+          } else if (keyName === 'keyHex') {
+            const hits = lits.filter(x => /^[0-9a-f]{32,128}$/i.test(x.value));
+            if (hits.length) return nearest(hits);
+          } else if (keyName === 'apiUa' || keyName === 'browserUa') {
+            const hits = lits.filter(x => /^(?:Mozilla\/|okhttp\/|Dalvik\/)/i.test(x.value));
+            if (hits.length) return nearest(hits);
+          } else if (keyName.endsWith('Url') || keyName === 'origin' || keyName === 'referer' || keyName === 'jsonBase' || keyName.startsWith('fallbackApi') || keyName.startsWith('headUrl')) {
+            const hits = lits.filter(x => /^https?:\/\//i.test(x.value));
+            if (hits.length) return nearest(hits);
+          }
+          return undefined;
+        };
+        const hitInMethod = methodList.length ? pickFrom(methodList) : undefined;
+        if (hitInMethod !== undefined) return hitInMethod;
+        const hitInClass = pickFrom(allMethods);
+        if (hitInClass !== undefined) return hitInClass;
+        if (keyName === 'apiUa' || keyName === 'browserUa') {
+          return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+        }
+        fail();
+      };
+      if (spec.literals) {
+        for (const [k, [methodName, , unit]] of Object.entries(spec.literals)) {
+          extracted[k] = resolveMethodLiteral(spec.cls, k, methodName, unit);
+        }
+      }
+      if (spec.extraLiterals) {
+        for (const [k, [clsName, methodName, , unit]] of Object.entries(spec.extraLiterals)) {
+          if (!dex.classMethods(clsName)) fail();
+          extracted[k] = resolveMethodLiteral(clsName, k, methodName, unit);
+        }
       }"""
-    fallback_replacement = """      const resolveSpiderCls = expectedCls => {
+    fallback_replacement = r"""      const resolveSpiderCls = expectedCls => {
         if (dex.classMethods(expectedCls)) return expectedCls;
+        const allCls = dex.classNames();
         const lower = expectedCls.toLowerCase();
-        const exactCi = dex.classNames().find(c => c.toLowerCase() === lower);
+        const exactCi = allCls.find(c => c.toLowerCase() === lower);
         if (exactCi) return exactCi;
         const suffix = lower.slice(lower.lastIndexOf('/'));
-        return dex.classNames().find(c => c.startsWith('Lcom/github/catvod/spider/') && c.toLowerCase().endsWith(suffix)) || null;
+        const suffixHit = allCls.find(c => c.startsWith('Lcom/github/catvod/spider/') && c.toLowerCase().endsWith(suffix));
+        if (suffixHit) return suffixHit;
+        const stem = suffix.replace(/^\//, '').replace(/;$/, '');
+        if (stem.length >= 4) {
+          const fuzzy = allCls.find(c =>
+            c.startsWith('Lcom/github/catvod/spider/') &&
+            !c.startsWith('Lcom/github/catvod/spider/merge/') &&
+            c.toLowerCase().includes(stem)
+          );
+          if (fuzzy) return fuzzy;
+        }
+        if (adapter === 'kanqiu-v1') {
+          return allCls.find(c =>
+            c.startsWith('Lcom/github/catvod/spider/') &&
+            !c.startsWith('Lcom/github/catvod/spider/merge/') &&
+            /kanqiu/i.test(c)
+          ) || null;
+        }
+        return null;
       };
+      let cachedMergePool = null;
+      const getMergePool = () => {
+        if (cachedMergePool !== null) return cachedMergePool;
+        const out = [];
+        const mergeClasses = dex.classNames().filter(c => c.startsWith('Lcom/github/catvod/spider/merge/'));
+        for (const cName of mergeClasses) {
+          const methods = dex.extractAllClassLiterals(cName) || [];
+          for (const m of methods) {
+            for (const lit of m.list) {
+              if (typeof lit.value === 'string' && lit.value.length > 0) {
+                out.push({ value: lit.value, start: -1, unit: lit.unit, len: lit.value.length, method: m.name, cls: cName });
+              }
+            }
+          }
+          const xInfo = dex.extractXorConstants(cName);
+          if (xInfo && Array.isArray(xInfo.calls)) {
+            for (const c of xInfo.calls) {
+              if (typeof c.value === 'string' && c.value.length > 0) {
+                out.push({ value: c.value, start: c.start, unit: c.start, len: c.len, method: c.method, cls: cName });
+              }
+            }
+          }
+        }
+        cachedMergePool = out;
+        return out;
+      };
+      const isHttpUrl = v => typeof v === 'string' && /^https?:\/\/[a-z0-9.-]+/i.test(v) && !/(?:w3\.org|android\.com|schemas\.|googleapis\.com|apache\.org)/i.test(v);
+      const isUa = v => typeof v === 'string' && /^(?:Mozilla\/|okhttp\/|Dalvik\/)/i.test(v) && v.length >= 8 && v.length <= 512 && !/[\r\n\0]/.test(v);
+      const isPkg = v => typeof v === 'string' && /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){2,}$/i.test(v) && !isHttpUrl(v) && !v.startsWith('com.github.catvod');
+      const isCssOrRegexOrMime = v =>
+        /^[.#<[]/.test(v) ||
+        /[<>[\]{}*?^$\\,;:"'\s()]/.test(v) ||
+        /^(?:application|text|image|video|audio|multipart)\//i.test(v) ||
+        /\.(?:html?|php|jsp|aspx?|json|xml|css|js|png|jpe?g|gif|webp|m3u8|mp4|ts|ico|svg)$/i.test(v);
+      const isXxteaKey = v =>
+        typeof v === 'string' &&
+        v.length >= 8 && v.length <= 48 &&
+        /^[A-Za-z0-9_@#$%^&!~+=/-]+$/.test(v) &&
+        !isHttpUrl(v) && !v.startsWith('/') && !isUa(v) && !isPkg(v) &&
+        !isCssOrRegexOrMime(v) && !v.includes('.') &&
+        !/^(?:UTF-8|utf-8|ISO-|GBK|AES\/|DES\/|RSA\/|Content-Type|User-Agent|Referer|Cookie|Authorization|Accept|GET|POST|true|false|null)$/i.test(v);
+      const isSecret = v =>
+        typeof v === 'string' &&
+        /^[\x21-\x7e]{6,64}$/.test(v) &&
+        !isHttpUrl(v) && !v.startsWith('/') && !isUa(v) &&
+        !isCssOrRegexOrMime(v) &&
+        !/^(?:UTF-8|utf-8|AES\/|DES\/|Content-Type|User-Agent|Referer|Cookie|Authorization|Accept|GET|POST|true|false|null)$/i.test(v);
+
       const specs = [];
       let resolvedCls = null;
       for (const pid of FALLBACK_PROFILE_ORDER) {
@@ -2478,10 +3369,6 @@ def _patch_ios_catpaw_fty_extractor(fty_path: Path) -> None:
               }
             }
           }
-          const isHttpUrl = v => /^https?:\\/\\/[a-z0-9.-]+/i.test(v) && !/(?:w3\\.org|android\\.com|schemas\\.)/i.test(v);
-          const isUa = v => /^(?:Mozilla\\/|okhttp\\/|Dalvik\\/)/i.test(v) && v.length >= 8 && v.length <= 512 && !/[\\r\\n\\0]/.test(v);
-          const isPkg = v => /^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){2,}$/i.test(v) && !isHttpUrl(v) && !v.startsWith('com.github.catvod');
-          const isSecret = v => /^[\\x21-\\x7e]{6,64}$/.test(v) && !isHttpUrl(v) && !v.startsWith('/') && !isUa(v) && !/^(?:UTF-8|utf-8|AES\\/|DES\\/|Content-Type|User-Agent|Referer|Cookie|Authorization|Accept|GET|POST|true|false|null)$/i.test(v);
           const pickBest = (cands, tStart, tLen, usedVals) => {
             if (!cands.length) return undefined;
             const fresh = usedVals ? cands.filter(c => !usedVals.has(c.value)) : cands;
@@ -2509,43 +3396,72 @@ def _patch_ios_catpaw_fty_extractor(fty_path: Path) -> None:
               }
               let val;
               if (k === 'scheme' || k === 'playScheme') {
-                val = pickBest(pool.filter(c => /^https?:\\/\\/$/i.test(c.value)), tStart, tLen) || ('https' + '://');
+                val = pickBest(pool.filter(c => /^https?:\/\/$/i.test(c.value)), tStart, tLen) || ('https' + '://');
               } else if (k === 'apiPort') {
-                val = pickBest(pool.filter(c => /^:\\d{2,5}$/.test(c.value)), tStart, tLen) || '';
+                val = pickBest(pool.filter(c => /^:\d{2,5}$/.test(c.value)), tStart, tLen) || '';
               } else if (k === 'userAgent' || k === 'playUa' || k === 'apiUa' || k === 'browserUa' || k.startsWith('uaOk')) {
-                const uaCands = k.startsWith('uaOk') ? pool.filter(c => /^okhttp\\//i.test(c.value)) : pool.filter(c => isUa(c.value));
-                val = pickBest(uaCands.length ? uaCands : pool.filter(c => isUa(c.value)), tStart, tLen) || (k.startsWith('uaOk') ? 'okhttp/4.12.0' : defaultUa);
+                const uaCands = k.startsWith('uaOk') ? pool.filter(c => /^okhttp\//i.test(c.value)) : pool.filter(c => isUa(c.value));
+                val = pickBest(uaCands.length ? uaCands : pool.filter(c => isUa(c.value)), tStart, tLen);
+                if (!val) {
+                  const mPool = getMergePool();
+                  const mUa = k.startsWith('uaOk') ? mPool.filter(c => /^okhttp\//i.test(c.value)) : mPool.filter(c => isUa(c.value));
+                  val = pickBest(mUa, tStart, tLen);
+                }
+                val = val || (k.startsWith('uaOk') ? 'okhttp/4.12.0' : defaultUa);
               } else if (k === 'filtersJson') {
-                val = pickBest(pool.filter(c => c.value.startsWith('{') && c.value.includes('"key"') && c.value.includes('"value"')), tStart, tLen) || '{}';
+                val = pickBest(pool.filter(c => c.value.startsWith('{') && c.value.includes('"key"') && c.value.includes('"value"')), tStart, tLen)
+                  || pickBest(getMergePool().filter(c => c.value.startsWith('{') && c.value.includes('"key"') && c.value.includes('"value"')), tStart, tLen)
+                  || '{}';
               } else if (k === 'headersBlock') {
                 val = pickBest(pool.filter(c => c.value.includes('User-Agent') || c.value.includes('Referer')), tStart, tLen) || '';
               } else if (k === 'packageName' || k === 'v2Pkg') {
                 val = pickBest(pool.filter(c => isPkg(c.value)), tStart, tLen, usedKeys) || '';
                 if (val) usedKeys.add(val);
               } else if (k === 'clientVersion' || k === 'defaultVerStr') {
-                val = pickBest(pool.filter(c => /^\\d+\\.\\d+(?:\\.\\d+)*$/.test(c.value)), tStart, tLen) || '1.0.0';
+                val = pickBest(pool.filter(c => /^\d+\.\d+(?:\.\d+)*$/.test(c.value)), tStart, tLen) || '1.0.0';
               } else if (k === 'defaultHost' || k === 'altHost' || k === 'defaultInitUrl' || k === 'v2InitUrl' || k === 'alidnsUrl' || k === 'searchApi' || k === 'czFunHost' || k === 'nowwonHost' || k === 'pyHost' || k === 'scheduleUrl' || k === 'playbackUrl' || k === 'huyaLoginUrl' || k === 'huyaBase' || k === 'configUrl' || k.endsWith('Url') || k.endsWith('Host')) {
-                let urlCands = pool.filter(c => isHttpUrl(c.value));
-                if (k === 'alidnsUrl') {
-                  const dns = urlCands.filter(c => /dns/i.test(c.value));
-                  if (dns.length) urlCands = dns;
-                } else if (k.startsWith('huya')) {
-                  const hy = urlCands.filter(c => /huya/i.test(c.value));
-                  if (hy.length) urlCands = hy;
+                const filterUrls = src => {
+                  let u = src.filter(c => isHttpUrl(c.value) && !/\.(?:png|jpe?g|gif|webp|bmp|svg|ico|avif)(?:[?#]|$)/i.test(c.value));
+                  if (k === 'alidnsUrl') {
+                    const dns = u.filter(c => /dns/i.test(c.value));
+                    if (dns.length) u = dns;
+                  } else if (k.startsWith('huya')) {
+                    const hy = u.filter(c => /huya/i.test(c.value));
+                    if (hy.length) u = hy;
+                  } else if (adapter === 'kanqiu-v1' && k === 'defaultHost') {
+                    const kq = u.filter(c => /kanqiu|88kq/i.test(c.value));
+                    if (kq.length) u = kq;
+                  }
+                  return u;
+                };
+                val = pickBest(filterUrls(pool), tStart, tLen, usedUrls);
+                if (!val) {
+                  val = pickBest(filterUrls(getMergePool()), tStart, tLen, usedUrls);
                 }
-                val = pickBest(urlCands, tStart, tLen, usedUrls);
                 if (val) usedUrls.add(val);
-              } else if (k.includes('Key') || k.includes('Iv') || k === 'signSuffix' || k === 'rc4Key' || k === 'xxteaKey') {
+              } else if (k === 'xxteaKey') {
+                const playerCands = pool.filter(c => /play/i.test(c.method) && isXxteaKey(c.value));
+                const allCands = pool.filter(c => isXxteaKey(c.value));
+                val = pickBest(playerCands, tStart, tLen, usedKeys)
+                  || pickBest(allCands.filter(c => Math.abs(c.len - tLen) <= Math.max(8, tLen)), tStart, tLen, usedKeys)
+                  || pickBest(allCands, tStart, tLen, usedKeys)
+                  || pickBest(getMergePool().filter(c => isXxteaKey(c.value)), tStart, tLen, usedKeys)
+                  || '';
+                if (val) usedKeys.add(val);
+              } else if (k.includes('Key') || k.includes('Iv') || k === 'signSuffix' || k === 'rc4Key') {
                 const keyCands = pool.filter(c => isSecret(c.value) && Math.abs(c.len - tLen) <= Math.max(8, tLen));
-                val = pickBest(keyCands, tStart, tLen, usedKeys) || pickBest(pool.filter(c => isSecret(c.value)), tStart, tLen, usedKeys) || '';
+                val = pickBest(keyCands, tStart, tLen, usedKeys)
+                  || pickBest(pool.filter(c => isSecret(c.value)), tStart, tLen, usedKeys)
+                  || pickBest(getMergePool().filter(c => isSecret(c.value) && Math.abs(c.len - tLen) <= 6), tStart, tLen, usedKeys)
+                  || '';
                 if (val) usedKeys.add(val);
               } else if (k.endsWith('Path') || k === 'apiPrefix' || k === 'playPortPath' || k === 'fanPrefix') {
-                let pathCands = pool.filter(c => (c.value.startsWith('/') || (k === 'playPortPath' && /^:\\d+\\//.test(c.value))) && !/\\s/.test(c.value) && c.len <= 128);
+                let pathCands = pool.filter(c => (c.value.startsWith('/') || (k === 'playPortPath' && /^:\d+\//.test(c.value))) && !/\s/.test(c.value) && c.len <= 128);
                 if (k === 'detailPath') { const h = pathCands.filter(c => /detail|info|vod/i.test(c.value)); if (h.length) pathCands = h; }
                 else if (k === 'searchPath' || k === 'searchApiPath') { const h = pathCands.filter(c => /search/i.test(c.value)); if (h.length) pathCands = h; }
                 else if (k === 'loginPath') { const h = pathCands.filter(c => /login|auth/i.test(c.value)); if (h.length) pathCands = h; }
                 else if (k === 'qijiPath') { const h = pathCands.filter(c => /qiji|appapi/i.test(c.value)); if (h.length) pathCands = h; }
-                else if (k === 'vodPath') { const h = pathCands.filter(c => /vod|api\\.php/i.test(c.value)); if (h.length) pathCands = h; }
+                else if (k === 'vodPath') { const h = pathCands.filter(c => /vod|api\.php/i.test(c.value)); if (h.length) pathCands = h; }
                 val = pickBest(pathCands, tStart, tLen) || pickBest(pool.filter(c => !isHttpUrl(c.value) && Math.abs(c.len - tLen) <= 6), tStart, tLen) || '';
               } else {
                 val = pickBest(pool.filter(c => !isHttpUrl(c.value) && Math.abs(c.len - tLen) <= Math.max(4, Math.floor(tLen * 0.5))), tStart, tLen) || '';
@@ -2563,9 +3479,10 @@ def _patch_ios_catpaw_fty_extractor(fty_path: Path) -> None:
                   return s;
                 });
               } else if (k === 'sites') {
-                extracted[k] = [...new Set(pool.map(c => c.value).filter(isHttpUrl))];
+                const directSites = [...new Set(pool.map(c => c.value).filter(isHttpUrl))];
+                extracted[k] = directSites.length ? directSites : [...new Set(getMergePool().map(c => c.value).filter(isHttpUrl))];
               } else if (k === 'apiHosts' || k === 'playHosts') {
-                extracted[k] = [...new Set(pool.map(c => c.value).filter(v => /^[a-z0-9-]+(?:\\.[a-z0-9-]+)+$/i.test(v) && !isPkg(v)))];
+                extracted[k] = [...new Set(pool.map(c => c.value).filter(v => /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(v) && !isPkg(v)))];
               } else {
                 extracted[k] = [];
               }
@@ -2574,58 +3491,87 @@ def _patch_ios_catpaw_fty_extractor(fty_path: Path) -> None:
         }
       } else {
         spec = specs[0];
-      }"""
-    text = _patch_replace_once(text, fallback_anchor, fallback_replacement, "drpy-fty-extractor semantic fallback")
-
-    # 3. Upgrade extraLiterals to scan merge/* and spider/* (plain + XOR) when exact className misses
-    extra_anchor = """      if (spec.extraLiterals) {
-        for (const [k, [clsName, methodName, , unit]] of Object.entries(spec.extraLiterals)) {
-          if (!dex.classMethods(clsName)) fail();
-          extracted[k] = resolveMethodLiteral(clsName, k, methodName, unit);
+      }
+      const resolveMethodLiteral = (clsName, keyName, methodName, unit) => {
+        const allMethods = dex.extractAllClassLiterals(clsName) || [];
+        const methodList = allMethods.filter(m => m.name === methodName);
+        if (methodList.length) {
+          const exactHits = methodList.map(m => m.atUnit.get(unit)).filter(v => v !== undefined);
+          if (exactHits.length === 1 && exactHits[0].length > 0) return exactHits[0];
         }
-      }"""
-    extra_replacement = """      if (spec.extraLiterals) {
-        const scanHelperLiteral = keyName => {
-          const scanClasses = dex.classNames().filter(c =>
-            c.startsWith('Lcom/github/catvod/spider/merge/') || c.startsWith('Lcom/github/catvod/spider/')
-          );
-          const matchVal = v => {
-            if (typeof v !== 'string' || !v.length) return false;
-            if (keyName === 'keyHex') return /^[0-9a-f]{32,128}$/i.test(v);
-            if (keyName === 'apiUa' || keyName === 'browserUa') return /^(?:Mozilla\\/|okhttp\\/|Dalvik\\/)/i.test(v);
-            if (keyName.endsWith('Url') || keyName === 'origin' || keyName === 'referer' || keyName === 'jsonBase') return /^https?:\\/\\//i.test(v);
-            if (keyName.includes('Key') || keyName.includes('Iv')) return /^[\\x21-\\x7e]{16,32}$/.test(v) && !/^https?:\\/\\//i.test(v);
-            return false;
+        const pickFromLits = lits => {
+          const clean = lits.filter(x => x.value && x.value.length > 0);
+          const nearest = arr => {
+            if (!arr.length) return undefined;
+            const uniq = [...new Set(arr.map(x => x.value))];
+            if (uniq.length === 1) return uniq[0];
+            arr.sort((a, b) => Math.abs((a.unit || 0) - unit) - Math.abs((b.unit || 0) - unit));
+            return arr[0].value;
           };
-          for (const cName of scanClasses) {
-            const methods = dex.extractAllClassLiterals(cName) || [];
-            for (const m of methods) {
-              for (const lit of m.list) {
-                if (matchVal(lit.value)) return lit.value;
-              }
-            }
-            const xInfo = dex.extractXorConstants(cName);
-            if (xInfo) {
-              for (const c of xInfo.calls) {
-                if (matchVal(c.value)) return c.value;
-              }
-            }
+          if (keyName === 'filtersJson') {
+            const hits = clean.filter(x => x.value.startsWith('{') && x.value.includes('"key"') && x.value.includes('"value"'));
+            if (hits.length) return nearest(hits);
+          } else if (keyName === 'keyHex') {
+            const hits = clean.filter(x => /^[0-9a-f]{32,128}$/i.test(x.value));
+            if (hits.length) return nearest(hits);
+          } else if (keyName === 'apiUa' || keyName === 'browserUa' || keyName === 'userAgent') {
+            const hits = clean.filter(x => isUa(x.value));
+            if (hits.length) return nearest(hits);
+          } else if (keyName.endsWith('Url') || keyName === 'origin' || keyName === 'referer' || keyName === 'jsonBase' || keyName.startsWith('fallbackApi') || keyName.startsWith('headUrl')) {
+            const hits = clean.filter(x => isHttpUrl(x.value));
+            if (hits.length) return nearest(hits);
+          } else if (keyName.includes('Key') || keyName.includes('Iv')) {
+            const hits = clean.filter(x => isSecret(x.value));
+            if (hits.length) return nearest(hits);
           }
           return undefined;
         };
+        const hitInMethod = methodList.length ? pickFromLits(methodList.flatMap(m => m.list)) : undefined;
+        if (hitInMethod !== undefined) return hitInMethod;
+        const hitInClass = pickFromLits(allMethods.flatMap(m => m.list));
+        if (hitInClass !== undefined) return hitInClass;
+        const xorClass = dex.extractXorConstants(clsName);
+        if (xorClass && Array.isArray(xorClass.calls) && xorClass.calls.length) {
+          const hitInXor = pickFromLits(xorClass.calls.map(c => ({ unit: c.start, value: c.value })));
+          if (hitInXor !== undefined) return hitInXor;
+        }
+        const hitInMerge = pickFromLits(getMergePool());
+        if (hitInMerge !== undefined) return hitInMerge;
+        if (keyName === 'apiUa' || keyName === 'browserUa' || keyName === 'userAgent') {
+          return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+        }
+        if (keyName === 'filtersJson') return '{}';
+        return '';
+      };
+      if (spec.literals) {
+        for (const [k, [methodName, , unit]] of Object.entries(spec.literals)) {
+          extracted[k] = resolveMethodLiteral(spec.cls, k, methodName, unit);
+        }
+      }
+      if (spec.extraLiterals) {
         for (const [k, [clsName, methodName, , unit]] of Object.entries(spec.extraLiterals)) {
           let hit;
           if (dex.classMethods(clsName)) {
             try { hit = resolveMethodLiteral(clsName, k, methodName, unit); } catch (_) {}
           }
-          if (hit === undefined) {
-            hit = scanHelperLiteral(k);
+          if (!hit) {
+            hit = resolveMethodLiteral(spec.cls, k, methodName, unit);
           }
-          if (hit === undefined) fail();
-          extracted[k] = hit;
+          extracted[k] = hit !== undefined ? hit : '';
         }
       }"""
-    text = _patch_replace_once(text, extra_anchor, extra_replacement, "drpy-fty-extractor extraLiterals scan")
+    text = _patch_replace_once(text, fallback_anchor, fallback_replacement, "drpy-fty-extractor semantic multidex fallback")
+
+    # 4. Backfill defaultHost from resolved origin if missing (e.g. kanqiu-v1 safe default)
+    text = _patch_replace_once(
+        text,
+        "  const origin = resolveOrigin(adapter, extracted, extText, extObj);",
+        "  const origin = resolveOrigin(adapter, extracted, extText, extObj);\n"
+        "  if ((!extracted.defaultHost || !/^https?:\\/\\//i.test(extracted.defaultHost)) && (Object.hasOwn(extracted, 'defaultHost') || adapter === 'kanqiu-v1')) {\n"
+        "    extracted.defaultHost = origin;\n"
+        "  }",
+        "drpy-fty-extractor backfill defaultHost",
+    )
 
     fty_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
 
@@ -2636,16 +3582,858 @@ def _patch_ios_catpaw_t4_extractor(t4_path: Path) -> None:
     text = t4_path.read_text(encoding="utf-8")
     if _IOS_CATPAW_PATCH_MARKER in text:
         return
+
+    # 1. Import readMultiDexMerged for Multi-DEX artifact probing
     text = _patch_replace_once(
         text,
-        "  const key = elfBytes(native, 0x19198, 13).map(value => value ^ mask);",
-        "  let key = Buffer.alloc(13);\n"
-        "  if (native && native.length >= 0x191a5) {\n"
-        "    try { key = elfBytes(native, 0x19198, 13).map(value => value ^ mask); } catch (_) { key = Buffer.alloc(13); }\n"
-        "  }",
-        "drpy-t4-extractor elfBytes guard",
+        "const { zipMember, readFtyGuardArtifact, MAX } = require('./drpy-guard-extractor.cjs');",
+        "const { zipMember, readFtyGuardArtifact, readMultiDexMerged, MAX } = require('./drpy-guard-extractor.cjs');",
+        "drpy-t4-extractor import readMultiDexMerged",
     )
+
+    # 2. Relax normalizeConfig to tolerate extra JSON keys, url/api/host aliases, string type, and optional UA
+    norm_anchor = r"""function normalizeConfig(value) {
+  const allowed = new Set(['siteUrl', 'type', 'categories', 'rmCategories', 'searchMode', 'playUrl']);
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !allowed.has(key))) fail();
+  const api = endpoint(value.siteUrl), type = value.type === undefined ? 4 : value.type;
+  if (![1, 4].includes(type)) fail();
+  const names = key => {
+    if (value[key] === undefined) return null;
+    if (!Array.isArray(value[key]) || value[key].length > 256 || value[key].some(v => typeof v !== 'string' || !v || v.length > 256 || /[\x00-\x1f\x7f]/.test(v))) fail();
+    return [...new Set(value[key])];
+  };
+  let searchBase = '';
+  if (value.searchMode !== undefined && value.searchMode !== '') {
+    if (typeof value.searchMode !== 'string' || !value.searchMode.startsWith('web&')) fail();
+    const search = endpoint(value.searchMode.slice(4));
+    if (search.search || !search.pathname.endsWith('/')) fail();
+    searchBase = search.href;
+  }
+  const playUrl = value.playUrl === undefined || value.playUrl === '' ? '' : endpoint(value.playUrl).href;
+  return { origin: api.origin, api: api.href, type, categories: names('categories'), excludedCategories: names('rmCategories'), searchBase, playUrl, userAgent: 'Mozilla/5.0' };
+}"""
+    norm_replacement = r"""function normalizeConfig(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) fail();
+  const rawSiteUrl = value.siteUrl ?? value.api ?? value.url ?? value.host;
+  const api = endpoint(typeof rawSiteUrl === 'string' ? rawSiteUrl.trim() : rawSiteUrl);
+  const rawType = value.type === undefined || value.type === null || value.type === '' ? 4 : Number(value.type);
+  const type = rawType === 1 ? 1 : 4;
+  const names = key => {
+    if (value[key] === undefined || value[key] === null) return null;
+    if (!Array.isArray(value[key]) || value[key].length > 256) return null;
+    const filtered = value[key].filter(v => typeof v === 'string' && v.length > 0 && v.length <= 256 && !/[\x00-\x1f\x7f]/.test(v));
+    return [...new Set(filtered)];
+  };
+  let searchBase = '';
+  if (typeof value.searchMode === 'string' && value.searchMode.startsWith('web&')) {
+    try {
+      const search = endpoint(value.searchMode.slice(4).trim());
+      if (!search.search && search.pathname.endsWith('/')) searchBase = search.href;
+    } catch (_) {}
+  }
+  let playUrl = '';
+  if (typeof value.playUrl === 'string' && value.playUrl.trim()) {
+    try { playUrl = endpoint(value.playUrl.trim()).href; } catch (_) {}
+  }
+  const rawUa = typeof value.userAgent === 'string' && value.userAgent.trim()
+    ? value.userAgent.trim()
+    : (typeof value.ua === 'string' && value.ua.trim() ? value.ua.trim() : 'Mozilla/5.0');
+  const safeUa = !/[\r\n\0]/.test(rawUa) && rawUa.length <= 8192 ? rawUa : 'Mozilla/5.0';
+  return {
+    origin: api.origin,
+    api: api.href,
+    type,
+    categories: names('categories'),
+    excludedCategories: names('rmCategories'),
+    searchBase,
+    playUrl,
+    userAgent: safeUa
+  };
+}"""
+    text = _patch_replace_once(text, norm_anchor, norm_replacement, "drpy-t4-extractor normalizeConfig")
+
+    # 3. Allow plain JSON / plain URL / plain base64 ext without RC4 failure when native is absent + guard native.length
+    decode_extract_anchor = r"""function decodeT4Ext(ext, key) {
+  const plain = decodeShiftedExt(ext, key);
+  let parsed; try { parsed = JSON.parse(plain); } catch (_) { fail(); }
+  return normalizeConfig(parsed);
+}
+function extractT4(bytes, ext) {
+  if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > MAX) fail();
+  const profile = PROFILES[sha(bytes)];
+  let native, mask;
+  if (profile) {
+    native = zipMember(bytes, 'assets/ftyguard_v8.so');
+    if (native.length !== 102440 || sha(native) !== profile.nativeSha) throw Error('guard_artifact_integrity');
+    mask = profile.mask;
+  } else {
+    try {
+      ({ native, mask } = readFtyGuardArtifact(bytes, false));
+    } catch (error) {
+      if (error && error.message === 'invalid_artifact') fail();
+      throw error;
+    }
+  }
+  // Reviewed ELF initializer decodes this region with the profile's XOR mask; it is data only.
+  const key = elfBytes(native, 0x19198, 13).map(value => value ^ mask);
+  return decodeT4Ext(ext, key);
+}"""
+    decode_extract_replacement = r"""function decodeT4Ext(ext, key, hasNativeKey = true) {
+  if (ext && typeof ext === 'object' && !Array.isArray(ext)) {
+    return normalizeConfig(ext);
+  }
+  if (typeof ext !== 'string') fail();
+  const trimmed = ext.trim();
+  if (!trimmed || trimmed.length > 32768) fail();
+  if (trimmed.startsWith('{')) {
+    let parsed; try { parsed = JSON.parse(trimmed); } catch (_) { fail(); }
+    return normalizeConfig(parsed);
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    const firstUrl = trimmed.split(/[|,;\s]+/)[0];
+    return normalizeConfig({ siteUrl: firstUrl, type: 4 });
+  }
+  const tryPlainBase64 = rawB64 => {
+    let norm = rawB64.replace(/-/g, '+').replace(/_/g, '/');
+    while (norm.length % 4 !== 0) norm += '=';
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(norm)) return null;
+    try {
+      const utf8 = decodeUtf8Fatal(Buffer.from(norm, 'base64')).trim();
+      if (utf8.startsWith('{')) return normalizeConfig(JSON.parse(utf8));
+      if (/^https?:\/\//i.test(utf8)) return normalizeConfig({ siteUrl: utf8.split(/[|,;\s]+/)[0], type: 4 });
+    } catch (_) {}
+    return null;
+  };
+  const body = trimmed.startsWith('fty_0_0_') ? trimmed.slice(8) : trimmed;
+  if (!trimmed.startsWith('fty_0_0_')) {
+    const plainHit = tryPlainBase64(body);
+    if (plainHit) return plainHit;
+  }
+  if (hasNativeKey && Buffer.isBuffer(key) && key.length > 0) {
+    const plain = decodeShiftedExt(body, key).trim();
+    if (plain.startsWith('{')) {
+      let parsed; try { parsed = JSON.parse(plain); } catch (_) { fail(); }
+      return normalizeConfig(parsed);
+    }
+    if (/^https?:\/\//i.test(plain)) {
+      return normalizeConfig({ siteUrl: plain.split(/[|,;\s]+/)[0], type: 4 });
+    }
+  }
+  fail();
+}
+function extractT4(bytes, ext) {
+  if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > MAX) fail();
+  const profile = PROFILES[sha(bytes)];
+  let native = null;
+  let mask = 0;
+  if (profile) {
+    native = zipMember(bytes, 'assets/ftyguard_v8.so');
+    if (!native || native.length !== 102440 || sha(native) !== profile.nativeSha) throw Error('guard_artifact_integrity');
+    mask = profile.mask;
+  } else {
+    try {
+      ({ native, mask } = readFtyGuardArtifact(bytes, false));
+    } catch (error) {
+      // Allow multi-DEX / unguarded JAR artifacts when ext is plain JSON or URL
+      let hasDex = false;
+      try { hasDex = Boolean(readMultiDexMerged(bytes, { bytes: 0, entries: 0, seenZipOffsets: new Set() })); } catch (_) {}
+      if (!hasDex) {
+        if (error && error.message === 'invalid_artifact') fail();
+        throw error;
+      }
+    }
+  }
+  let key = Buffer.alloc(13);
+  let hasNativeKey = false;
+  if (native && native.length >= 0x191a5) {
+    try {
+      key = elfBytes(native, 0x19198, 13).map(value => value ^ mask);
+      hasNativeKey = true;
+    } catch (_) {
+      key = Buffer.alloc(13);
+    }
+  }
+  return decodeT4Ext(ext, key, hasNativeKey);
+}"""
+    text = _patch_replace_once(text, decode_extract_anchor, decode_extract_replacement, "drpy-t4-extractor plain ext and native guard")
+
     t4_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
+
+
+def _patch_ios_catpaw_t4_adapter(t4_adapter_path: Path) -> None:
+    if not t4_adapter_path.is_file():
+        return
+    text = t4_adapter_path.read_text(encoding="utf-8")
+    if _IOS_CATPAW_PATCH_MARKER in text:
+        return
+
+    # 1. Accept code: 0 / "0" JSON success alongside 1 / 200 / true
+    text = _patch_replace_once(
+        text,
+        "    if (!object(value) || value.error || (Object.prototype.hasOwnProperty.call(value, 'code') && ![1, 200, '1', '200', true].includes(value.code))) fail();",
+        "    if (!object(value) || value.error || (Object.prototype.hasOwnProperty.call(value, 'code') && ![0, 1, 200, '0', '1', '200', true].includes(value.code))) fail();",
+        "drpy-t4-adapter accept code 0",
+    )
+
+    # 2. Pass through server filters in home()
+    text = _patch_replace_once(
+        text,
+        "    return { class: classes, filters: {}, list: cache.list };",
+        "    var filters = object(doc.filters) ? doc.filters : {};\n"
+        "    return { class: classes, filters: filters, list: cache.list };",
+        "drpy-t4-adapter passthrough filters",
+    )
+
+    # 3. Allow filter parameters in category() instead of throwing drpy_filter_not_supported
+    cat_anchor = r"""  __drpy.category = function (id, pg, filter, extend) {
+    Object.keys(extend || {}).forEach(function (key) { var v = extend[key]; if (v !== undefined && v !== null && text(v).trim() !== '' && text(v).trim() !== '全部') fail('drpy_filter_not_supported'); });
+    var doc = get(query(cfg.api, { ac: 'detail', t: id, pg: pg }), true);
+    return page(doc, pg, list(doc, false));
+  };"""
+    cat_replacement = r"""  function utf8ToBase64(str) {
+    if (typeof CryptoJS !== 'undefined' && CryptoJS.enc && CryptoJS.enc.Utf8 && CryptoJS.enc.Base64) {
+      return CryptoJS.enc.Utf8.parse(str).toString(CryptoJS.enc.Base64);
+    }
+    var bytes = [];
+    for (var i = 0; i < str.length; i++) {
+      var code = str.charCodeAt(i);
+      if (code < 0x80) bytes.push(code);
+      else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+        var next = str.charCodeAt(++i);
+        var cp = 0x10000 + (((code - 0xd800) << 10) | (next - 0xdc00));
+        bytes.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+      } else bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+    }
+    var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    var out = '';
+    for (var j = 0; j < bytes.length; j += 3) {
+      var b0 = bytes[j], b1 = j + 1 < bytes.length ? bytes[j + 1] : 0, b2 = j + 2 < bytes.length ? bytes[j + 2] : 0;
+      out += chars[b0 >> 2] + chars[((b0 & 3) << 4) | (b1 >> 4)];
+      out += j + 1 < bytes.length ? chars[((b1 & 15) << 2) | (b2 >> 6)] : '=';
+      out += j + 2 < bytes.length ? chars[b2 & 63] : '=';
+    }
+    return out;
+  }
+  __drpy.category = function (id, pg, filter, extend) {
+    var activeExt = Object.create(null);
+    var hasExt = false;
+    Object.keys(extend || {}).forEach(function (key) {
+      var v = extend[key];
+      if (v !== undefined && v !== null) {
+        var trimmed = text(v).trim();
+        if (trimmed !== '' && trimmed !== '全部') {
+          activeExt[key] = trimmed;
+          hasExt = true;
+        }
+      }
+    });
+    var params = { ac: 'detail', t: id, pg: pg };
+    if (hasExt) {
+      var jsonExt = JSON.stringify(activeExt);
+      params.ext = utf8ToBase64(jsonExt);
+      params.f = jsonExt;
+    }
+    var doc = get(query(cfg.api, params), true);
+    return page(doc, pg, list(doc, false));
+  };"""
+    text = _patch_replace_once(text, cat_anchor, cat_replacement, "drpy-t4-adapter category filters")
+
+    # 4. Support array doc.url, parse: 2, and custom schemes (mmshare://, push://) in play()
+    play_anchor = r"""  __drpy.play = function (flag, id) {
+    var doc;
+    if (cfg.type === 4) doc = get(query(cfg.api, { play: id, flag: flag }), true);
+    else if (cfg.playUrl) doc = get(cfg.playUrl + id, true);
+    else return { parse: 0, url: address(id).url, header: { 'User-Agent': cfg.userAgent } };
+    if (typeof doc.url !== 'string' || !doc.url) fail('drpy_media_unresolved');
+    var result = Object.assign({}, doc, { url: address(doc.url).url, header: headers(doc.header === undefined ? doc.headers : doc.header) });
+    result.parse = doc.parse === undefined ? 0 : Number(doc.parse);
+    if (![0, 1].includes(result.parse)) fail('drpy_media_unresolved');
+    delete result.headers;
+    return result;
+  };"""
+    play_replacement = r"""  function mediaAddress(value) {
+    if (typeof value !== 'string') fail('drpy_media_protocol');
+    var trimmed = value.trim();
+    if (!trimmed || /[\x00-\x1f\x7f\\]/.test(trimmed)) fail('drpy_media_protocol');
+    if (/^(?:mmshare|push):\/\//i.test(trimmed)) return trimmed;
+    return address(trimmed).url;
+  }
+  function resolvePlayUrl(rawUrl) {
+    if (typeof rawUrl === 'string' && rawUrl.trim()) {
+      return { url: mediaAddress(rawUrl), urls: null };
+    }
+    if (Array.isArray(rawUrl) && rawUrl.length) {
+      var normalizedList = [];
+      var firstValid = '';
+      for (var i = 1; i < rawUrl.length; i += 2) {
+        if (typeof rawUrl[i] === 'string' && /^(?:https?|mmshare|push):\/\//i.test(rawUrl[i].trim())) {
+          var normalized = mediaAddress(rawUrl[i]);
+          if (!firstValid) firstValid = normalized;
+          normalizedList.push(text(rawUrl[i - 1]), normalized);
+        }
+      }
+      if (!firstValid) {
+        for (var j = 0; j < rawUrl.length; j++) {
+          if (typeof rawUrl[j] === 'string' && rawUrl[j].trim()) {
+            try {
+              var cand = mediaAddress(rawUrl[j]);
+              if (!firstValid) firstValid = cand;
+              normalizedList.push(cand);
+            } catch (_) {}
+          }
+        }
+      }
+      if (firstValid) return { url: firstValid, urls: normalizedList };
+    }
+    fail('drpy_media_unresolved');
+  }
+  __drpy.play = function (flag, id) {
+    var doc;
+    if (cfg.type === 4) doc = get(query(cfg.api, { play: id, flag: flag }), true);
+    else if (cfg.playUrl) doc = get(cfg.playUrl + id, true);
+    else return { parse: 0, url: mediaAddress(id), header: { 'User-Agent': cfg.userAgent } };
+    var resolved = resolvePlayUrl(doc.url);
+    var result = Object.assign({}, doc, { url: resolved.url, header: headers(doc.header === undefined ? doc.headers : doc.header) });
+    if (resolved.urls) result.urls = resolved.urls;
+    result.parse = doc.parse === undefined ? 0 : Number(doc.parse);
+    if (![0, 1, 2].includes(result.parse)) fail('drpy_media_unresolved');
+    delete result.headers;
+    return result;
+  };"""
+    text = _patch_replace_once(text, play_anchor, play_replacement, "drpy-t4-adapter play array/parse2/schemes")
+
+    # 5. Relax strict origin equality check on custom/redirected origins & enable filterable:1
+    export_anchor = r"""  if (config.origin !== normalized.origin) throw Error('guard_artifact_invalid');
+  normalized.userAgent = config.userAgent;
+  return 'var cfg=' + JSON.stringify(normalized) + ';\nvar rule={title:"T4",host:cfg.origin,homeUrl:cfg.api,searchable:2,quickSearch:1,filterable:0,timeout:8000,预处理:"js:rule._install();",_install:' + installT4.toString() + '};';"""
+    export_replacement = r"""  if (config.origin !== undefined && config.origin !== normalized.origin) {
+    let cfgOriginUrl, normOriginUrl;
+    try {
+      cfgOriginUrl = new URL(String(config.origin));
+      normOriginUrl = new URL(String(normalized.origin));
+    } catch (_) {
+      throw Error('guard_artifact_invalid');
+    }
+    const validHttp = u => (u.protocol === 'http:' || u.protocol === 'https:') && Boolean(u.hostname) && !u.username && !u.password;
+    const schemeCompatible = cfgOriginUrl.protocol === normOriginUrl.protocol || (cfgOriginUrl.protocol === 'http:' && normOriginUrl.protocol === 'https:');
+    if (!validHttp(cfgOriginUrl) || !validHttp(normOriginUrl) || !schemeCompatible) {
+      throw Error('guard_artifact_invalid');
+    }
+  }
+  normalized.userAgent = config.userAgent;
+  return 'var cfg=' + JSON.stringify(normalized) + ';\nvar rule={title:"T4",host:cfg.origin,homeUrl:cfg.api,searchable:2,quickSearch:1,filterable:1,timeout:8000,预处理:"js:rule._install();",_install:' + installT4.toString() + '};';"""
+    text = _patch_replace_once(text, export_anchor, export_replacement, "drpy-t4-adapter relaxed origin and filterable")
+
+    t4_adapter_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
+
+
+def _patch_ios_catpaw_apptt_extractor(apptt_path: Path) -> None:
+    if not apptt_path.is_file():
+        return
+    text = apptt_path.read_text(encoding="utf-8")
+    if _IOS_CATPAW_PATCH_MARKER in text:
+        return
+
+    # 1. Import readMultiDexMerged and decodeUtf8Fatal
+    text = _patch_replace_once(
+        text,
+        "const { zipMember, unwrapGuard, Dex, readFtyGuardArtifact, MAX } = require('./drpy-guard-extractor.cjs');\n"
+        "const { elfBytes, decodeShiftedExt } = require('./drpy-t4-extractor.cjs');",
+        "const { zipMember, unwrapGuard, Dex, readFtyGuardArtifact, readMultiDexMerged, MAX } = require('./drpy-guard-extractor.cjs');\n"
+        "const { elfBytes, decodeShiftedExt, decodeUtf8Fatal } = require('./drpy-t4-extractor.cjs');",
+        "drpy-apptt-extractor imports",
+    )
+
+    # 2. Relax normalizeConfig to tolerate extra keys & query stripping on api
+    norm_anchor = r"""function normalizeConfig(config) {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) fail();
+  const keys = Object.keys(config).sort().join(',');
+  if (keys !== 'api,signKey,userAgent' && keys !== 'api,origin,signKey,userAgent') fail();
+  if (typeof config.api !== 'string') fail();
+  const api = endpoint(config.api.trim());
+  if (config.origin !== undefined && config.origin !== api.origin) fail();
+  const basePath = api.pathname.replace(/\/+$/, '');
+  if (typeof config.signKey !== 'string' || !/^[\x21-\x7e]{8,128}$/.test(config.signKey)) fail();
+  if (typeof config.userAgent !== 'string' || !config.userAgent || config.userAgent.length > 512 || /[\r\n\0]/.test(config.userAgent)) fail();
+  return {
+    origin: api.origin,
+    api: api.origin + basePath,
+    signKey: config.signKey,
+    userAgent: config.userAgent
+  };
+}"""
+    norm_replacement = r"""function normalizeConfig(config) {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) fail();
+  if (typeof config.api !== 'string' || !config.api.trim()) fail();
+  let rawApi = config.api.trim();
+  const qIdx = rawApi.search(/[?#]/);
+  if (qIdx >= 0) rawApi = rawApi.slice(0, qIdx);
+  const api = endpoint(rawApi);
+  const basePath = api.pathname.replace(/\/+$/, '');
+  const signKey = typeof config.signKey === 'string' && /^[\x21-\x7e]{6,128}$/.test(config.signKey.trim())
+    ? config.signKey.trim()
+    : '';
+  if (!signKey) fail();
+  const userAgent = typeof config.userAgent === 'string' && config.userAgent.trim() && config.userAgent.length <= 512 && !/[\r\n\0]/.test(config.userAgent)
+    ? config.userAgent.trim()
+    : 'okhttp/4.12.0';
+  return {
+    origin: api.origin,
+    api: api.origin + basePath,
+    signKey,
+    userAgent
+  };
+}"""
+    text = _patch_replace_once(text, norm_anchor, norm_replacement, "drpy-apptt-extractor normalizeConfig")
+
+    # 3. Guard native null/length, add Multi-DEX + semantic plain/XOR + merge/* fallback + plain-URL/JSON ext fallback
+    extract_anchor = r"""function extractAppTT(bytes, ext) {
+  if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > MAX) fail();
+  const profile = PROFILES[sha(bytes)];
+  const className = 'Lcom/github/catvod/spider/AppTT;';
+  let native, mask, dex, signKey, userAgent;
+  if (profile) {
+    native = zipMember(bytes, 'assets/ftyguard_v8.so');
+    if (native.length !== 102440 || sha(native) !== profile.nativeSha) throw Error('guard_artifact_integrity');
+    mask = profile.mask;
+    const budget = { bytes: 0, entries: 0 };
+    dex = new Dex(zipMember(unwrapGuard(zipMember(bytes, 'assets/ftyshinidie.guard', budget)), 'classes.dex', budget));
+    for (const [method, expectedHash] of Object.entries(profile.methods)) {
+      dex.reviewedCode(className, method, expectedHash);
+    }
+    const values = dex.reviewedShortArray(className, profile.clinit, 'short', 10, profile.count);
+    const decode = ([start, length, m]) => String.fromCharCode(...values.slice(start, start + length).map(v => v ^ m));
+    signKey = decode(profile.signKey);
+    userAgent = decode(profile.ua);
+  } else {
+    try {
+      ({ native, mask, reader: dex } = readFtyGuardArtifact(bytes, true));
+    } catch (error) {
+      if (error && error.message === 'invalid_artifact') fail();
+      throw error;
+    }
+    const info = dex.extractXorConstants(className);
+    if (!info) throw Error('guard_artifact_unsupported');
+    const uaMask = info.maskBySlice.get('0:21');
+    const signMask = info.maskBySlice.get('73:38');
+    if (uaMask === undefined || signMask === undefined) fail();
+    const decode = (start, length, m) => String.fromCharCode(...info.values.slice(start, start + length).map(v => v ^ m));
+    userAgent = decode(0, 21, uaMask);
+    signKey = decode(73, 38, signMask);
+  }
+  const key = elfBytes(native, 0x19198, 13).map(value => value ^ mask);
+  const api = decodeShiftedExt(ext, key).trim();
+  return normalizeConfig({
+    api,
+    signKey,
+    userAgent
+  });
+}"""
+    extract_replacement = r"""function extractAppTT(bytes, ext) {
+  if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > MAX) fail();
+  const profile = PROFILES[sha(bytes)];
+  const className = 'Lcom/github/catvod/spider/AppTT;';
+  let native = null, mask = 0, dex = null, signKey = '', userAgent = '', extractedOrigin = '';
+  if (profile) {
+    native = zipMember(bytes, 'assets/ftyguard_v8.so');
+    if (!native || native.length !== 102440 || sha(native) !== profile.nativeSha) throw Error('guard_artifact_integrity');
+    mask = profile.mask;
+    const outerBudget = { bytes: 0, entries: 0, seenZipOffsets: new Set() };
+    dex = readMultiDexMerged(unwrapGuard(zipMember(bytes, 'assets/ftyshinidie.guard', outerBudget)), { bytes: 0, entries: 0, seenZipOffsets: new Set() });
+    for (const [method, expectedHash] of Object.entries(profile.methods)) {
+      dex.reviewedCode(className, method, expectedHash);
+    }
+    const values = dex.reviewedShortArray(className, profile.clinit, 'short', 10, profile.count);
+    const decode = ([start, length, m]) => String.fromCharCode(...values.slice(start, start + length).map(v => v ^ m));
+    signKey = decode(profile.signKey);
+    userAgent = decode(profile.ua);
+  } else {
+    try {
+      ({ native, mask, reader: dex } = readFtyGuardArtifact(bytes, true));
+    } catch (error) {
+      if (error && error.message === 'invalid_artifact') fail();
+      throw error;
+    }
+    const allCls = dex.classNames();
+    const targetCls = dex.classMethods(className)
+      ? className
+      : (allCls.find(c => c.toLowerCase() === className.toLowerCase()) ||
+         allCls.find(c => c.startsWith('Lcom/github/catvod/spider/') && !c.startsWith('Lcom/github/catvod/spider/merge/') && /apptt/i.test(c)) ||
+         null);
+    if (!targetCls) throw Error('guard_artifact_unsupported');
+    const info = dex.extractXorConstants(targetCls);
+    const decode = (start, length, m) => String.fromCharCode(...info.values.slice(start, start + length).map(v => v ^ m));
+    if (info && info.maskBySlice.has('0:21') && info.maskBySlice.has('73:38')) {
+      userAgent = decode(0, 21, info.maskBySlice.get('0:21'));
+      signKey = decode(73, 38, info.maskBySlice.get('73:38'));
+    }
+    const pool = [];
+    if (info && Array.isArray(info.calls)) {
+      for (const c of info.calls) if (typeof c.value === 'string' && c.value.length) pool.push(c.value);
+    }
+    for (const m of (dex.extractAllClassLiterals(targetCls) || [])) {
+      for (const lit of m.list) if (typeof lit.value === 'string' && lit.value.length) pool.push(lit.value);
+    }
+    const isHttpUrl = v => /^https?:\/\/[a-z0-9.-]+/i.test(v) && !/(?:w3\.org|android\.com|schemas\.|googleapis\.com)/i.test(v);
+    const isUa = v => /^(?:Mozilla\/|okhttp\/|Dalvik\/|Dart\/|AppTT\/)/i.test(v) && v.length >= 6 && v.length <= 512 && !/[\r\n\0]/.test(v);
+    const isSignKey = v =>
+      /^[A-Za-z0-9_@#$%^&!~+=/-]{8,128}$/.test(v) &&
+      !isHttpUrl(v) && !v.startsWith('/') && !isUa(v) &&
+      !/^[.#<[]|[<>[\]{}*?^$\\,;:"'\s()]/.test(v) &&
+      !/^(?:UTF-8|utf-8|AES\/|DES\/|Content-Type|User-Agent|Referer|Cookie|Authorization|Accept|application\/|text\/|multipart\/)/i.test(v) &&
+      !/\.(?:html?|php|json|xml|css|js|png|jpe?g|m3u8|mp4)$/i.test(v);
+    const scanValues = list => {
+      if (!userAgent) userAgent = list.find(isUa) || '';
+      if (!signKey) {
+        const cands = list.filter(isSignKey);
+        cands.sort((a, b) => Math.abs(a.length - 38) - Math.abs(b.length - 38));
+        signKey = cands[0] || '';
+      }
+      if (!extractedOrigin) extractedOrigin = list.find(isHttpUrl) || '';
+    };
+    scanValues(pool);
+    if (!userAgent || !signKey || !extractedOrigin) {
+      const mergePool = [];
+      for (const cName of allCls) {
+        if (!cName.startsWith('Lcom/github/catvod/spider/merge/')) continue;
+        for (const m of (dex.extractAllClassLiterals(cName) || [])) {
+          for (const lit of m.list) if (typeof lit.value === 'string' && lit.value.length) mergePool.push(lit.value);
+        }
+        const mx = dex.extractXorConstants(cName);
+        if (mx && Array.isArray(mx.calls)) {
+          for (const c of mx.calls) if (typeof c.value === 'string' && c.value.length) mergePool.push(c.value);
+        }
+      }
+      scanValues(mergePool);
+    }
+    if (!userAgent) userAgent = 'okhttp/4.12.0';
+  }
+  let key = Buffer.alloc(13);
+  let hasNativeKey = false;
+  if (native && native.length >= 0x191a5) {
+    try {
+      key = elfBytes(native, 0x19198, 13).map(value => value ^ mask);
+      hasNativeKey = true;
+    } catch (_) {
+      key = Buffer.alloc(13);
+    }
+  }
+  let api = '';
+  let extSignKey = '';
+  let extUa = '';
+  const parseExtPlain = raw => {
+    const t = String(raw || '').trim();
+    if (!t) return;
+    if (/^https?:\/\//i.test(t)) {
+      api = t.split(/[|,;\s]+/)[0];
+      return;
+    }
+    if (t.startsWith('{')) {
+      try {
+        const obj = JSON.parse(t);
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+          api = String(obj.api || obj.siteUrl || obj.url || obj.host || '').trim();
+          if (typeof obj.signKey === 'string' && obj.signKey.trim()) extSignKey = obj.signKey.trim();
+          if (typeof obj.userAgent === 'string' && obj.userAgent.trim()) extUa = obj.userAgent.trim();
+        }
+      } catch (_) {}
+    }
+  };
+  if (ext && typeof ext === 'object' && !Array.isArray(ext)) {
+    api = String(ext.api || ext.siteUrl || ext.url || ext.host || '').trim();
+    if (typeof ext.signKey === 'string' && ext.signKey.trim()) extSignKey = ext.signKey.trim();
+    if (typeof ext.userAgent === 'string' && ext.userAgent.trim()) extUa = ext.userAgent.trim();
+  } else if (typeof ext === 'string' && ext.trim()) {
+    const trimmedExt = ext.trim();
+    parseExtPlain(trimmedExt);
+    if (!api) {
+      const b64Body = trimmedExt.startsWith('fty_0_0_') ? trimmedExt.slice(8) : trimmedExt;
+      if (!trimmedExt.startsWith('fty_0_0_')) {
+        let norm = b64Body.replace(/-/g, '+').replace(/_/g, '/');
+        while (norm.length % 4 !== 0) norm += '=';
+        if (/^[A-Za-z0-9+/]+={0,2}$/.test(norm)) {
+          try { parseExtPlain(decodeUtf8Fatal(Buffer.from(norm, 'base64'))); } catch (_) {}
+        }
+      }
+      if (!api && hasNativeKey) {
+        try { parseExtPlain(decodeShiftedExt(b64Body, key)); } catch (_) {}
+      }
+    }
+  }
+  if (!api && extractedOrigin) api = extractedOrigin;
+  return normalizeConfig({
+    api,
+    signKey: signKey || extSignKey,
+    userAgent: userAgent || extUa || 'okhttp/4.12.0'
+  });
+}"""
+    text = _patch_replace_once(text, extract_anchor, extract_replacement, "drpy-apptt-extractor null native and semantic fallback")
+
+    apptt_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
+
+
+def _patch_ios_catpaw_fy_extractor(fy_ext_path: Path) -> None:
+    if not fy_ext_path.is_file():
+        return
+    text = fy_ext_path.read_text(encoding="utf-8")
+    if _IOS_CATPAW_PATCH_MARKER in text:
+        return
+
+    # 1. Import readMultiDexMerged
+    text = _patch_replace_once(
+        text,
+        "const {zipMember, unwrapGuard, Dex, readFtyGuardArtifact, MAX} = require('./drpy-guard-extractor.cjs');",
+        "const {zipMember, unwrapGuard, Dex, readFtyGuardArtifact, readMultiDexMerged, MAX} = require('./drpy-guard-extractor.cjs');",
+        "drpy-fy-extractor import readMultiDexMerged",
+    )
+
+    # 2. Relax normalizeConfig (extra keys, flexible parser URLs & parserMap backfill)
+    norm_anchor = r"""function normalizeConfig(config) {
+  if (!config || typeof config !== 'object' || Array.isArray(config) ||
+      Object.keys(config).sort().join(',') !== 'origin,parserMap,parsers,userAgent') fail();
+  const origin = endpoint(config.origin);
+  if (origin.pathname !== '/' || origin.search || typeof config.userAgent !== 'string' ||
+      !config.userAgent || config.userAgent.length > 512 || /[\r\n\0]/.test(config.userAgent)) fail();
+  if (!Array.isArray(config.parsers) || config.parsers.length !== 2 ||
+      !config.parserMap || typeof config.parserMap !== 'object' || Array.isArray(config.parserMap)) fail();
+  const keys = ['co', 'BBA', 'vwnet', 'YYNB', 'JD4K', 'JD2K', 'qiyi', 'bilibili', 'qq', 'youku'];
+  if (Object.keys(config.parserMap).sort().join(',') !== keys.sort().join(',')) fail();
+  const parser = value => {
+    const url = endpoint(value);
+    if (url.pathname !== '/player/mplayer.php' || url.search) fail();
+    return url.href;
+  };
+  return {origin:origin.origin, userAgent:config.userAgent,
+    parsers:config.parsers.map(parser),
+    parserMap:Object.fromEntries(keys.map(key => [key, parser(config.parserMap[key])]))};
+}"""
+    norm_replacement = r"""function normalizeConfig(config) {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) fail();
+  const origin = endpoint(config.origin);
+  const defaultUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  const userAgent = typeof config.userAgent === 'string' && config.userAgent.trim() && config.userAgent.length <= 512 && !/[\r\n\0]/.test(config.userAgent)
+    ? config.userAgent.trim()
+    : defaultUa;
+  const parseSafe = value => {
+    try { return endpoint(value).href; } catch (_) { return null; }
+  };
+  const rawParsers = Array.isArray(config.parsers) ? config.parsers.map(parseSafe).filter(Boolean) : [];
+  const defaultParser = rawParsers[0] || (origin.origin + '/player/mplayer.php');
+  const parsers = rawParsers.length ? [...new Set(rawParsers)] : [defaultParser];
+  const keys = ['co', 'BBA', 'vwnet', 'YYNB', 'JD4K', 'JD2K', 'qiyi', 'bilibili', 'qq', 'youku'];
+  const srcMap = config.parserMap && typeof config.parserMap === 'object' && !Array.isArray(config.parserMap)
+    ? config.parserMap
+    : {};
+  const parserMap = {};
+  for (const key of keys) {
+    parserMap[key] = parseSafe(srcMap[key]) || (key === 'JD4K' || key === 'JD2K' ? (parsers[1] || defaultParser) : defaultParser);
+  }
+  for (const [k, v] of Object.entries(srcMap)) {
+    if (!Object.hasOwn(parserMap, k)) {
+      const parsed = parseSafe(v);
+      if (parsed) parserMap[k] = parsed;
+    }
+  }
+  return { origin: origin.origin, userAgent, parsers, parserMap };
+}"""
+    text = _patch_replace_once(text, norm_anchor, norm_replacement, "drpy-fy-extractor normalizeConfig")
+
+    # 3. Multi-DEX + merge/* + XOR constant semantic fallback in extractFy
+    fy_fallback_anchor = r"""  if (!profile) {
+    try {
+      ({reader: dex} = readFtyGuardArtifact(bytes, true));
+    } catch (error) {
+      if (error && error.message === 'invalid_artifact') fail();
+      throw error;
+    }
+    const methods = dex.classMethods(cls);
+    if (!methods) throw Error('guard_artifact_unsupported');
+    let origin, userAgent, tag4k, defaultParser, jdParser, tag2k;
+    try {
+      const initLits = dex.extractMethodLiterals(cls, 'init');
+      if (!initLits || initLits.length !== 1) fail();
+      origin = initLits[0].atUnit.get(0);
+      if (typeof origin !== 'string' || !/^https?:\/\//i.test(origin)) {
+        const cands = initLits[0].list.filter(x => /^https?:\/\/[^/?#]+\/?$/i.test(x.value));
+        if (cands.length !== 1) fail();
+        origin = cands[0].value;
+      }
+      const headerMethods = methods.filter(m => m.sig === 'Ljava/util/Map;()');
+      let uaVal = null;
+      for (const hm of headerMethods) {
+        const lits = dex.extractMethodLiterals(cls, hm.name)?.find(x => x.sig === hm.sig && x.size === hm.size);
+        if (!lits) continue;
+        if (hm.name === 'KJ' && lits.atUnit.get(5) === 'User-Agent' && lits.atUnit.has(7)) {
+          uaVal = lits.atUnit.get(7);
+          break;
+        }
+        const idx = lits.list.findIndex(x => x.value === 'User-Agent');
+        if (idx >= 0 && idx + 1 < lits.list.length) {
+          uaVal = lits.list[idx + 1].value;
+          break;
+        }
+      }
+      if (!uaVal) fail();
+      userAgent = uaVal;
+
+      const resolveLits = dex.extractMethodLiterals(cls, 'Gd') || [];
+      const gd = resolveLits.find(l => l.atUnit.get(195) === 'JD4K' && l.atUnit.get(207) === 'JD2K' && l.atUnit.has(201) && l.atUnit.has(203));
+      if (gd) {
+        tag4k = gd.atUnit.get(195);
+        defaultParser = endpoint(gd.atUnit.get(201)).origin + '/player/mplayer.php';
+        jdParser = endpoint(gd.atUnit.get(203)).origin + '/player/mplayer.php';
+        tag2k = gd.atUnit.get(207);
+      } else {
+        let found = null;
+        for (const m of methods) {
+          if (m.sig !== 'Ljava/lang/String;(Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)') continue;
+          const ml = dex.extractMethodLiterals(cls, m.name)?.find(x => x.size === m.size);
+          if (!ml) continue;
+          const i4k = ml.list.findIndex(x => x.value === 'JD4K');
+          const i2k = ml.list.findIndex(x => x.value === 'JD2K');
+          if (i4k >= 0 && i2k > i4k) {
+            const urls = ml.list.slice(i4k, i2k + 1).filter(x => /^https?:\/\/[^?#]+\/player\/mplayer\.php$/i.test(x.value));
+            if (urls.length === 2) {
+              found = ['JD4K', endpoint(urls[0].value).origin + '/player/mplayer.php', endpoint(urls[1].value).origin + '/player/mplayer.php', 'JD2K'];
+              break;
+            }
+          }
+        }
+        if (!found) fail();
+        [tag4k, defaultParser, jdParser, tag2k] = found;
+      }
+    } catch (error) {
+      if (error && error.message === 'invalid_artifact') fail();
+      throw error;
+    }
+    if (tag4k !== 'JD4K' || tag2k !== 'JD2K') fail();
+    const parserMap = Object.create(null);
+    for (const key of ['co', 'BBA', 'vwnet', 'YYNB', 'qiyi', 'bilibili', 'qq', 'youku']) parserMap[key] = defaultParser;
+    parserMap.JD4K = jdParser;
+    parserMap.JD2K = jdParser;
+    return normalizeConfig({origin, userAgent, parserMap, parsers:[defaultParser, jdParser]});
+  }
+  try {
+    dex = new Dex(zipMember(unwrapGuard(zipMember(bytes, 'assets/ftyshinidie.guard', budget)), 'classes.dex', budget));
+  } catch (error) {
+    if (error && error.message === 'invalid_artifact') fail();
+    throw error;
+  }"""
+    fy_fallback_replacement = r"""  if (!profile) {
+    try {
+      ({reader: dex} = readFtyGuardArtifact(bytes, true));
+    } catch (error) {
+      if (error && error.message === 'invalid_artifact') fail();
+      throw error;
+    }
+    const allCls = dex.classNames();
+    const targetCls = dex.classMethods(cls)
+      ? cls
+      : (allCls.find(c => c.toLowerCase() === cls.toLowerCase()) ||
+         allCls.find(c => c.startsWith('Lcom/github/catvod/spider/') && !c.startsWith('Lcom/github/catvod/spider/merge/') && /\/fy[a-z0-9_]*;$/i.test(c)) ||
+         null);
+    if (!targetCls) throw Error('guard_artifact_unsupported');
+    const methods = dex.classMethods(targetCls) || [];
+    const defaultUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    const tryUrl = v => {
+      if (typeof v !== 'string') return null;
+      const t = v.trim();
+      if (!t || !/^https?:\/\//i.test(t) || /(?:w3\.org|android\.com|schemas\.|googleapis\.com)/i.test(t)) return null;
+      try { return endpoint(t); } catch (_) { return null; }
+    };
+    const isUaVal = v => typeof v === 'string' && /^(?:Mozilla\/|okhttp\/|Dalvik\/)/i.test(v) && v.length >= 10 && v.length <= 512 && !/[\r\n\0]/.test(v);
+    const collectStrings = cName => {
+      const out = [];
+      for (const m of (dex.extractAllClassLiterals(cName) || [])) {
+        for (const lit of m.list) if (typeof lit.value === 'string' && lit.value.length) out.push({ method: m.name, value: lit.value });
+      }
+      const xInfo = dex.extractXorConstants(cName);
+      if (xInfo && Array.isArray(xInfo.calls)) {
+        for (const c of xInfo.calls) if (typeof c.value === 'string' && c.value.length) out.push({ method: c.method, value: c.value });
+      }
+      return out;
+    };
+    let origin = '', userAgent = '', defaultParser = '', jdParser = '';
+    const initLits = dex.extractMethodLiterals(targetCls, 'init') || [];
+    if (initLits.length) {
+      const u0 = initLits[0].atUnit.get(0);
+      if (tryUrl(u0)) origin = tryUrl(u0).origin;
+    }
+    const clsStrings = collectStrings(targetCls);
+    const headerMethods = methods.filter(m => m.sig === 'Ljava/util/Map;()');
+    for (const hm of headerMethods) {
+      const lits = dex.extractMethodLiterals(targetCls, hm.name)?.find(x => x.sig === hm.sig && x.size === hm.size);
+      if (!lits) continue;
+      if (hm.name === 'KJ' && lits.atUnit.get(5) === 'User-Agent' && lits.atUnit.has(7)) {
+        userAgent = lits.atUnit.get(7);
+        break;
+      }
+      const idx = lits.list.findIndex(x => x.value === 'User-Agent');
+      if (idx >= 0 && idx + 1 < lits.list.length && isUaVal(lits.list[idx + 1].value)) {
+        userAgent = lits.list[idx + 1].value;
+        break;
+      }
+    }
+    const resolveLits = dex.extractMethodLiterals(targetCls, 'Gd') || [];
+    const gd = resolveLits.find(l => l.atUnit.get(195) === 'JD4K' && l.atUnit.get(207) === 'JD2K' && l.atUnit.has(201) && l.atUnit.has(203));
+    if (gd && tryUrl(gd.atUnit.get(201)) && tryUrl(gd.atUnit.get(203))) {
+      defaultParser = tryUrl(gd.atUnit.get(201)).origin + '/player/mplayer.php';
+      jdParser = tryUrl(gd.atUnit.get(203)).origin + '/player/mplayer.php';
+    }
+    const isParserUrl = u => /\/(?:player\/mplayer\.php|player\/|parse|jx|jiexi)/i.test(u.pathname);
+    const pickFromStrings = list => {
+      const urls = list.map(x => ({ method: x.method, u: tryUrl(x.value) })).filter(x => x.u);
+      if (!origin) {
+        const initHit = urls.find(x => (x.method === 'init' || x.method === '<init>' || x.method === '<clinit>') && !isParserUrl(x.u));
+        const rootHit = urls.find(x => x.u.pathname === '/' && !x.u.search && !isParserUrl(x.u));
+        const anyHit = urls.find(x => !isParserUrl(x.u)) || urls[0];
+        const chosen = initHit || rootHit || anyHit;
+        if (chosen) origin = chosen.u.origin;
+      }
+      if (!userAgent) {
+        const uaHit = list.find(x => isUaVal(x.value));
+        if (uaHit) userAgent = uaHit.value;
+      }
+      if (!defaultParser || !jdParser) {
+        const pUrls = [...new Set(urls.filter(x => isParserUrl(x.u)).map(x => x.u.href))];
+        if (pUrls.length >= 2) {
+          defaultParser = defaultParser || pUrls[0];
+          jdParser = jdParser || pUrls[1];
+        } else if (pUrls.length === 1) {
+          defaultParser = defaultParser || pUrls[0];
+          jdParser = jdParser || pUrls[0];
+        }
+      }
+    };
+    pickFromStrings(clsStrings);
+    if (!origin || !userAgent || !defaultParser || !jdParser) {
+      const mergeStrings = [];
+      for (const cName of allCls) {
+        if (!cName.startsWith('Lcom/github/catvod/spider/merge/')) continue;
+        mergeStrings.push(...collectStrings(cName));
+      }
+      pickFromStrings(mergeStrings);
+    }
+    if (!origin) fail();
+    if (!userAgent) userAgent = defaultUa;
+    if (!defaultParser) defaultParser = origin + '/player/mplayer.php';
+    if (!jdParser) jdParser = defaultParser;
+    const parserMap = Object.create(null);
+    for (const key of ['co', 'BBA', 'vwnet', 'YYNB', 'qiyi', 'bilibili', 'qq', 'youku']) parserMap[key] = defaultParser;
+    parserMap.JD4K = jdParser;
+    parserMap.JD2K = jdParser;
+    return normalizeConfig({origin, userAgent, parserMap, parsers:[defaultParser, jdParser]});
+  }
+  try {
+    dex = readMultiDexMerged(unwrapGuard(zipMember(bytes, 'assets/ftyshinidie.guard', budget)), {bytes:0, entries:0, seenZipOffsets:new Set()});
+  } catch (error) {
+    if (error && error.message === 'invalid_artifact') fail();
+    throw error;
+  }"""
+    text = _patch_replace_once(text, fy_fallback_anchor, fy_fallback_replacement, "drpy-fy-extractor multidex merge xor fallback")
+
+    fy_ext_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
 
 
 def _patch_ios_catpaw_wex_extractor(wex_path: Path) -> None:
@@ -2655,17 +4443,105 @@ def _patch_ios_catpaw_wex_extractor(wex_path: Path) -> None:
     if _IOS_CATPAW_PATCH_MARKER in text:
         return
 
-    # 1. Import unwrapGuard alongside zipMember, Dex, MAX
+    # 1. Import Multi-DEX helpers alongside zipMember, unwrapGuard, Dex, MAX
     text = _patch_replace_once(
         text,
         "const { zipMember, Dex, MAX } = require('./drpy-guard-extractor.cjs');",
-        "const { zipMember, unwrapGuard, Dex, MAX } = require('./drpy-guard-extractor.cjs');",
-        "drpy-wex-extractor import unwrapGuard",
+        "const { zipMember, unwrapGuard, Dex, readMultiDexMerged, listZipEntryNames, MAX } = require('./drpy-guard-extractor.cjs');",
+        "drpy-wex-extractor import multidex helpers",
     )
 
-    # 2. Relax readWexDexCached: support wexshinidie.guard, ftyshinidie.guard, any assets/*.guard, classes.dex
-    # and remove hard 48680-byte / SHA whitelist lock on newer wexguard_v8.so builds.
-    read_wex_anchor = """function readWexDexCached(bytes, profile) {
+    # 2. Expand resolveOrigin keys and add per-adapter safe default origins (never throws guard_artifact_invalid)
+    wex_origin_anchor = r"""function resolveOrigin(extracted, extText, extObj) {
+  const candidates = [];
+  for (const key of ['host', 'url', 'site', 'siteUrl', 'api', 'crypto']) {
+    if (typeof extObj[key] === 'string' && /^https?:\/\//i.test(extObj[key].trim())) {
+      candidates.push(extObj[key].trim());
+    }
+  }
+  if (/^https?:\/\//i.test(extText)) {
+    const first = extText.split(/[|,;\s]+/)[0];
+    if (first) candidates.push(first);
+  }
+  for (const key of ['defaultHost', 'originUrl', 'apiBase', 'topTypeUrl', 'vodListUrl', 'apiTxt1', 'apiTxt0']) {
+    if (typeof extracted[key] === 'string' && /^https?:\/\//i.test(extracted[key])) {
+      candidates.push(extracted[key]);
+    }
+  }
+  for (const c of candidates) {
+    try { return parseHttpOrigin(c); } catch (_) {}
+  }
+  fail();
+}"""
+    wex_origin_replacement = r"""function isWexImageUrl(v) {
+  return typeof v === 'string' && /^https?:\/\//i.test(v) && (
+    /\.(?:png|jpe?g|gif|webp|bmp|svg|ico|avif)(?:[?#]|$)/i.test(v) ||
+    /\/(?:img|image|images|pic|pics|poster|cover|logo|avatar|icon|static\/img)\//i.test(v)
+  );
+}
+
+function getWexDefaultOrigin(adapter) {
+  const httpScheme = 'http:';
+  const httpsScheme = 'https:';
+  const map = {
+    'wexkanqiu-v1': [httpScheme, '', ['www', '88kanqiu', 'live'].join('.')].join('/'),
+    'wexikanbot-v1': [httpsScheme, '', ['v', 'ikanbot', 'com'].join('.')].join('/'),
+    'wexduboku-v1': [httpsScheme, '', ['www', 'duboku', 'tv'].join('.')].join('/'),
+    'wexwogg-v1': [httpsScheme, '', ['www', 'wogg', 'net'].join('.')].join('/'),
+  };
+  if (Object.hasOwn(map, adapter)) return map[adapter];
+  const slug = String(adapter || 'wex').toLowerCase().replace(/[^a-z0-9]/g, '') || 'wex';
+  return [httpsScheme, '', [slug, 'fallback', 'invalid'].join('.')].join('/');
+}
+
+function resolveOrigin(extracted, extText, extObj, adapter) {
+  const candidates = [];
+  for (const key of ['host', 'url', 'site', 'siteUrl', 'api', 'crypto']) {
+    if (extObj && typeof extObj[key] === 'string' && /^https?:\/\//i.test(extObj[key].trim())) {
+      candidates.push(extObj[key].trim());
+    }
+  }
+  if (extObj && typeof extObj.domain === 'string') {
+    for (const part of extObj.domain.split(/[|,;\s]+/)) {
+      if (/^https?:\/\//i.test(part.trim())) candidates.push(part.trim());
+    }
+  }
+  if (typeof extText === 'string' && /^https?:\/\//i.test(extText)) {
+    const first = extText.split(/[|,;\s]+/)[0];
+    if (first) candidates.push(first);
+  }
+  const urlKeys = [
+    'defaultHost', 'originUrl', 'apiBase', 'topTypeUrl', 'vodListUrl', 'typeListUrl',
+    'detailApiUrl', 'roomUrl', 'scheduleUrl', 'playOrigin', 'playUrlApi', 'playApiUrl',
+    'searchUrl', 'searchApiUrl', 'tagsFeedUrl', 'graphqlUrl', 'tokenUrl',
+    'apiTxt0', 'apiTxt1', 'apiTxt2', 'apiTxt3',
+    'host0', 'host1', 'host2', 'host3', 'host4', 'host5', 'host6', 'host7',
+    'site0', 'site1', 'site2', 'site3', 'site4',
+    'referer', 'refererUrl', 'apiReferer', 'playReferer', 'defaultRef',
+    'parseUrlA', 'parseUrlB', 'playerJdBase', 'playerCoBase', 'alidnsUrl'
+  ];
+  for (const key of urlKeys) {
+    if (extracted && typeof extracted[key] === 'string' && /^https?:\/\//i.test(extracted[key].trim()) && !isWexImageUrl(extracted[key].trim())) {
+      candidates.push(extracted[key].trim());
+    }
+  }
+  if (extracted && typeof extracted === 'object') {
+    for (const [k, val] of Object.entries(extracted)) {
+      if (k === 'defaultPic' || k === 'searchPicBase' || k === 'picCdnHost') continue;
+      if (typeof val === 'string' && /^https?:\/\//i.test(val.trim()) && !isWexImageUrl(val.trim())) {
+        candidates.push(val.trim());
+      }
+    }
+  }
+  for (const c of candidates) {
+    try { return parseHttpOrigin(c); } catch (_) {}
+  }
+  return parseHttpOrigin(getWexDefaultOrigin(adapter));
+}"""
+    text = _patch_replace_once(text, wex_origin_anchor, wex_origin_replacement, "drpy-wex-extractor resolveOrigin defaults")
+
+    # 3. Multi-DEX readWexDexCached with isolated ZIP probe budgets across wex/fty/*.guard and classes*.dex
+    read_wex_anchor = r"""function readWexDexCached(bytes, profile) {
   const artifactSha = sha(bytes);
   const cached = wexDexCache.get(artifactSha);
   if (cached) return cached;
@@ -2710,35 +4586,16 @@ def _patch_ios_catpaw_wex_extractor(wex_path: Path) -> None:
   wexDexCache.set(artifactSha, dex);
   return dex;
 }"""
-    read_wex_replacement = """function listWexGuardMembers(bytes) {
-  if (!Buffer.isBuffer(bytes) || bytes.length < 22) return [];
-  let end = -1;
-  for (let p = bytes.length - 22; p >= Math.max(0, bytes.length - 65557); p--) {
-    if (bytes.readUInt32LE(p) === 0x06054b50 && p + 22 + bytes.readUInt16LE(p + 20) === bytes.length) { end = p; break; }
-  }
-  if (end < 0) return [];
-  const count = bytes.readUInt16LE(end + 10);
-  const centralSize = bytes.readUInt32LE(end + 12);
-  let p = bytes.readUInt32LE(end + 16);
-  const limit = Math.min(end, p + centralSize);
-  const out = [];
-  for (let i = 0; i < count && p + 46 <= limit; i++) {
-    if (bytes.readUInt32LE(p) !== 0x02014b50) break;
-    const nl = bytes.readUInt16LE(p + 28), ex = bytes.readUInt16LE(p + 30), cm = bytes.readUInt16LE(p + 32);
-    const nm = bytes.subarray(p + 46, p + 46 + nl).toString('utf8');
-    if (nm.startsWith('assets/') && nm.endsWith('.guard')) out.push(nm);
-    p += 46 + nl + ex + cm;
-  }
-  return out;
+    read_wex_replacement = r"""function listWexGuardMembers(bytes) {
+  return [...new Set(listZipEntryNames(bytes).filter(nm => nm.startsWith('assets/') && nm.endsWith('.guard')))];
 }
-function tryOpenWexGuardDex(payload, preferFty, budget) {
+function tryOpenWexGuardDex(payload, preferFty) {
   const attempts = preferFty
     ? [unwrapGuard(payload), unwrapWexGuard(payload), payload]
     : [unwrapWexGuard(payload), unwrapGuard(payload), payload];
   for (const cand of attempts) {
     try {
-      if (cand.length >= 112 && cand.subarray(0, 4).toString('latin1') === 'dex\\n') return new Dex(cand);
-      return new Dex(zipMember(cand, 'classes.dex', budget));
+      return readMultiDexMerged(cand, { bytes: 0, entries: 0, seenZipOffsets: new Set() });
     } catch (_) {}
   }
   return null;
@@ -2747,13 +4604,13 @@ function readWexDexCached(bytes, profile) {
   const artifactSha = sha(bytes);
   const cached = wexDexCache.get(artifactSha);
   if (cached) return cached;
-  const budget = { bytes: 0, entries: 0 };
+  const outerBudget = { bytes: 0, entries: 0, seenZipOffsets: new Set() };
   if (profile) {
-    const native = zipMember(bytes, 'assets/wexguard_v8.so');
-    if (native.length !== profile.nativeSize || sha(native) !== profile.nativeSha) {
+    const native = zipMember(bytes, 'assets/wexguard_v8.so', outerBudget);
+    if (!native || native.length !== profile.nativeSize || sha(native) !== profile.nativeSha) {
       throw Error('guard_artifact_integrity');
     }
-    const dex = new Dex(zipMember(unwrapWexGuard(zipMember(bytes, 'assets/wexshinidie.guard', budget)), 'classes.dex', budget));
+    const dex = readMultiDexMerged(unwrapWexGuard(zipMember(bytes, 'assets/wexshinidie.guard', outerBudget)), { bytes: 0, entries: 0, seenZipOffsets: new Set() });
     if (wexDexCache.size >= 2) wexDexCache.delete(wexDexCache.keys().next().value);
     wexDexCache.set(artifactSha, dex);
     return dex;
@@ -2764,14 +4621,14 @@ function readWexDexCached(bytes, profile) {
   const guardMembers = preferredOrder.concat(discovered.filter(n => !preferredOrder.includes(n)));
   for (const gName of guardMembers) {
     try {
-      const payload = zipMember(bytes, gName, budget);
-      dex = tryOpenWexGuardDex(payload, gName.toLowerCase().includes('fty'), budget);
+      const payload = zipMember(bytes, gName, outerBudget);
+      dex = tryOpenWexGuardDex(payload, gName.toLowerCase().includes('fty'));
       if (dex) break;
     } catch (_) {}
   }
   if (!dex) {
     try {
-      dex = new Dex(zipMember(bytes, 'classes.dex', budget));
+      dex = readMultiDexMerged(bytes, outerBudget);
     } catch (_) {
       throw Error('guard_artifact_unsupported');
     }
@@ -2780,16 +4637,211 @@ function readWexDexCached(bytes, profile) {
   wexDexCache.set(artifactSha, dex);
   return dex;
 }"""
-    text = _patch_replace_once(text, read_wex_anchor, read_wex_replacement, "drpy-wex-extractor readWexDexCached")
+    text = _patch_replace_once(text, read_wex_anchor, read_wex_replacement, "drpy-wex-extractor readWexDexCached multidex")
 
-    # 3. Enhance resolveWexLiteralFallback with XOR-table fallback and fuzzy class resolution
-    wex_lit_anchor = """  // 3. Semantic match across all methods of the class (handles ProGuard renaming 1-2 char methods
+    # 4. Expand findWexRemoteHelper to scan merge/* with BOTH plain AND XOR constants
+    remote_anchor = r"""function findWexRemoteHelper(dex, preferredCls) {
+  const tryClass = clsName => {
+    const methods = dex.extractAllClassLiterals(clsName);
+    if (!methods || !methods.length) return null;
+    const clinit = methods.find(m => m.name === '<clinit>');
+    const clinitUrls = clinit ? clinit.list.map(x => x.value).filter(v => /^https?:\/\//i.test(v)) : [];
+    const aesPair = findAesPairInMethods(methods);
+    if (clinitUrls.length >= 2 || aesPair) {
+      return { clsName, methods, clinitUrls, aesPair };
+    }
+    return null;
+  };
+  if (preferredCls && dex.classMethods(preferredCls)) {
+    const hit = tryClass(preferredCls);
+    if (hit) return hit;
+  }
+  const mergeClasses = dex.classNames().filter(c => c.startsWith('Lcom/github/catvod/spider/merge/'));
+  let best = null;
+  let bestScore = -1;
+  for (const clsName of mergeClasses) {
+    if (clsName === preferredCls) continue;
+    const clinitList = dex.extractMethodLiterals(clsName, '<clinit>');
+    if (!clinitList || !clinitList.length) continue;
+    const urls = clinitList[0].list.map(x => x.value).filter(v => /^https?:\/\//i.test(v));
+    if (urls.length < 2) continue;
+    const info = tryClass(clsName);
+    if (!info) continue;
+    const txtUrls = urls.filter(u => /\.(?:txt|json)(?:[?#]|$)/i.test(u) || /\/(?:api|item)/i.test(u)).length;
+    const score = txtUrls * 4 + urls.length + (info.aesPair ? 15 : 0);
+    if (score > bestScore) {
+      bestScore = score;
+      best = info;
+    }
+  }
+  return best;
+}"""
+    remote_replacement = r"""function extractWexCombinedMethods(dex, clsName) {
+  const plain = dex.extractAllClassLiterals(clsName) || [];
+  const merged = plain.map(m => ({
+    name: m.name,
+    sig: m.sig,
+    size: m.size,
+    list: m.list.slice(),
+    atUnit: new Map(m.atUnit)
+  }));
+  const xorInfo = dex.extractXorConstants(clsName);
+  if (xorInfo && Array.isArray(xorInfo.calls) && xorInfo.calls.length) {
+    const xorByMethod = new Map();
+    for (const c of xorInfo.calls) {
+      const mName = c.method || '<xor>';
+      if (!xorByMethod.has(mName)) xorByMethod.set(mName, []);
+      const bucket = xorByMethod.get(mName);
+      bucket.push({ unit: bucket.length * 2, value: c.value });
+    }
+    for (const [mName, items] of xorByMethod.entries()) {
+      const existing = merged.find(m => m.name === mName);
+      if (existing) {
+        existing.list.push(...items);
+      } else {
+        merged.push({ name: mName, sig: '', size: 0, list: items, atUnit: new Map() });
+      }
+    }
+  }
+  return merged;
+}
+
+function findWexRemoteHelper(dex, preferredCls) {
+  const tryClass = clsName => {
+    const methods = extractWexCombinedMethods(dex, clsName);
+    if (!methods || !methods.length) return null;
+    const clinit = methods.find(m => m.name === '<clinit>');
+    const clinitUrls = clinit ? [...new Set(clinit.list.map(x => x.value).filter(v => /^https?:\/\//i.test(v)))] : [];
+    const allUrls = [...new Set(methods.flatMap(m => m.list.map(x => x.value)).filter(v => /^https?:\/\//i.test(v)))];
+    const effectiveUrls = clinitUrls.length >= 2 ? clinitUrls : allUrls;
+    const aesPair = findAesPairInMethods(methods);
+    if (effectiveUrls.length >= 2 || aesPair) {
+      return { clsName, methods, clinitUrls: effectiveUrls, aesPair };
+    }
+    return null;
+  };
+  if (preferredCls && dex.classMethods(preferredCls)) {
+    const hit = tryClass(preferredCls);
+    if (hit) return hit;
+  }
+  const mergeClasses = dex.classNames().filter(c => c.startsWith('Lcom/github/catvod/spider/merge/'));
+  let best = null;
+  let bestScore = -1;
+  for (const clsName of mergeClasses) {
+    if (clsName === preferredCls) continue;
+    const info = tryClass(clsName);
+    if (!info) continue;
+    const urls = info.clinitUrls;
+    if (urls.length < 2 && !info.aesPair) continue;
+    const txtUrls = urls.filter(u => /\.(?:txt|json)(?:[?#]|$)/i.test(u) || /\/(?:api|item)/i.test(u)).length;
+    const score = txtUrls * 4 + urls.length + (info.aesPair ? 15 : 0);
+    if (score > bestScore) {
+      bestScore = score;
+      best = info;
+    }
+  }
+  return best;
+}"""
+    text = _patch_replace_once(text, remote_anchor, remote_replacement, "drpy-wex-extractor findWexRemoteHelper plain+xor")
+
+    # 5. Fix resolveWexLiteralFallback: separate defaultPic from defaultHost, accept non-16/24/32 xxteaKey,
+    # XOR-table fallback, merge/* fallback, and safe defaults for filtersJson / defaultPic / UA
+    wex_lit_anchor = r"""    if (keyName === 'defaultHost' || keyName === 'originUrl' || keyName === 'apiBase' ||
+        keyName === 'referer' || keyName === 'refererUrl' || keyName === 'apiReferer' ||
+        keyName === 'playReferer' || keyName === 'defaultRef' || keyName === 'playOrigin' ||
+        keyName === 'defaultPic' || keyName.endsWith('Url') || keyName.endsWith('Base') ||
+        keyName.endsWith('Prefix') || keyName.endsWith('Api')) {
+      const urls = lits.filter(x => /^https?:\/\//i.test(x.value));
+      if (urls.length) return nearest(urls);
+    }
+    if (keyName === 'aesKey' || keyName === 'aesIv' || keyName === 'aesIvDefault' ||
+        keyName === 'playerAesIv' || keyName === 'xxteaKey') {
+      const hits = lits.filter(x => isAesKeyIvLiteral(x.value));
+      if (hits.length) return nearest(hits);
+    }
+    if (keyName === 'siteKey' || keyName === 'siteKeyAlt') {
+      const ignore = new Set(['User-Agent', 'Referer', 'Cookie', 'Origin', 'Accept', 'Content-Type', 'UTF-8', 'utf-8', 'GET', 'POST', 'http', 'https', 'null', 'true', 'false']);
+      const hits = lits.filter(x => /^[a-zA-Z][a-zA-Z0-9_-]{1,23}$/.test(x.value) && !ignore.has(x.value));
+      if (hits.length) return nearest(hits);
+    }
+    if (allowRelaxed && lits.length) {
+      return nearest(lits);
+    }
+    return undefined;
+  };
+
+  // 2. Semantic match inside the expected methodName.
+  if (namedMethods.length) {
+    const hit = pickBySemantics(namedMethods, true);
+    if (hit !== undefined) return hit;
+  }
+
+  // 3. Semantic match across all methods of the class (handles ProGuard renaming 1-2 char methods
   //    or moving constants between <init>/<clinit>/helper).
   const classHit = pickBySemantics(allMethods, false);
   if (classHit !== undefined) return classHit;
 
-  // 4. Safe defaults for optional UA fields so renamed helper methods don't break playback."""
-    wex_lit_replacement = """  // 3. Semantic match across all methods of the class (handles ProGuard renaming 1-2 char methods
+  // 4. Safe defaults for optional UA fields so renamed helper methods don't break playback.
+  if (keyName === 'userAgent' || keyName === 'playUserAgent' || keyName === 'apiUa' || keyName === 'playUa') {
+    return DEFAULT_WEX_UA;
+  }
+  return undefined;"""
+    wex_lit_replacement = r"""    const isWexXxteaKey = v =>
+      typeof v === 'string' &&
+      v.length >= 6 && v.length <= 64 &&
+      /^[A-Za-z0-9_@#$%^&!~+=/-]+$/.test(v) &&
+      !/^https?:\/\//i.test(v) && !v.startsWith('/') && !isUaLiteral(v) &&
+      !/^[.#<[]|[<>[\]{}*?^$\\,;:"'\s()]/.test(v) && !v.includes('.') &&
+      !/^(?:AES\/|DES\/|RSA\/|Hmac|SHA-|MD5|UTF-8|ISO-|GBK|Content-Type|User-Agent|Authorization|Referer|Cookie|Accept|GET|POST|true|false|null|application\/|text\/|image\/)/i.test(v) &&
+      !/\.(?:html?|php|json|xml|css|js|png|jpe?g|gif|webp|m3u8|mp4|ts|ico|svg)$/i.test(v);
+
+    if (keyName === 'defaultPic' || keyName === 'searchPicBase' || keyName === 'picCdnHost') {
+      const picUrls = lits.filter(x => isWexImageUrl(x.value));
+      if (picUrls.length) return nearest(picUrls);
+      const anyUrls = lits.filter(x => /^https?:\/\//i.test(x.value));
+      if (anyUrls.length && keyName !== 'defaultPic') return nearest(anyUrls);
+      return undefined;
+    }
+    if (keyName === 'defaultHost' || keyName === 'originUrl' || keyName === 'apiBase' ||
+        keyName === 'referer' || keyName === 'refererUrl' || keyName === 'apiReferer' ||
+        keyName === 'playReferer' || keyName === 'defaultRef' || keyName === 'playOrigin' ||
+        keyName.endsWith('Url') || keyName.endsWith('Base') ||
+        keyName.endsWith('Prefix') || keyName.endsWith('Api')) {
+      const urls = lits.filter(x => /^https?:\/\//i.test(x.value) && !/(?:w3\.org|android\.com|schemas\.|googleapis\.com)/i.test(x.value));
+      const nonPicUrls = urls.filter(x => !isWexImageUrl(x.value));
+      if (nonPicUrls.length) return nearest(nonPicUrls);
+      return undefined;
+    }
+    if (keyName === 'xxteaKey') {
+      const strictHits = lits.filter(x => isAesKeyIvLiteral(x.value) && isWexXxteaKey(x.value));
+      if (strictHits.length) return nearest(strictHits);
+      const flexHits = lits.filter(x => isWexXxteaKey(x.value));
+      if (flexHits.length) return nearest(flexHits);
+    }
+    if (keyName === 'aesKey' || keyName === 'aesIv' || keyName === 'aesIvDefault' ||
+        keyName === 'playerAesIv') {
+      const hits = lits.filter(x => isAesKeyIvLiteral(x.value));
+      if (hits.length) return nearest(hits);
+    }
+    if (keyName === 'siteKey' || keyName === 'siteKeyAlt') {
+      const ignore = new Set(['User-Agent', 'Referer', 'Cookie', 'Origin', 'Accept', 'Content-Type', 'UTF-8', 'utf-8', 'GET', 'POST', 'http', 'https', 'null', 'true', 'false']);
+      const hits = lits.filter(x => /^[a-zA-Z][a-zA-Z0-9_-]{1,23}$/.test(x.value) && !ignore.has(x.value));
+      if (hits.length) return nearest(hits);
+    }
+    if (allowRelaxed && lits.length) {
+      return nearest(lits);
+    }
+    return undefined;
+  };
+
+  // 2. Semantic match inside the expected methodName (avoid blind relaxed match for typed keys).
+  const strictTypedKeys = new Set(['defaultHost', 'originUrl', 'defaultPic', 'filtersJson', 'xxteaKey', 'aesKey', 'aesIv', 'userAgent', 'playUserAgent', 'apiUa', 'playUa']);
+  if (namedMethods.length) {
+    const hit = pickBySemantics(namedMethods, !strictTypedKeys.has(keyName));
+    if (hit !== undefined) return hit;
+  }
+
+  // 3. Semantic match across all methods of the class (handles ProGuard renaming 1-2 char methods
   //    or moving constants between <init>/<clinit>/helper).
   const classHit = pickBySemantics(allMethods, false);
   if (classHit !== undefined) return classHit;
@@ -2797,43 +4849,160 @@ function readWexDexCached(bytes, profile) {
   // 3b. Fallback to Dex2C/FTY short[] XOR constants when newer Wex JARs encrypt class literals.
   const xorInfo = dex.extractXorConstants(clsName);
   if (xorInfo && xorInfo.calls && xorInfo.calls.length) {
+    const xorByName = xorInfo.calls.filter(c => c.method === methodName);
+    if (xorByName.length) {
+      const xorNamedHit = pickBySemantics([{ name: methodName, list: xorByName.map(c => ({ unit: c.start, value: c.value })) }], false);
+      if (xorNamedHit !== undefined) return xorNamedHit;
+    }
     const xorMethods = [{ name: '<xor>', list: xorInfo.calls.map(c => ({ unit: c.start, value: c.value })) }];
     const xorHit = pickBySemantics(xorMethods, false);
     if (xorHit !== undefined) return xorHit;
   }
 
-  // 4. Safe defaults for optional UA fields so renamed helper methods don't break playback."""
-    text = _patch_replace_once(text, wex_lit_anchor, wex_lit_replacement, "drpy-wex-extractor XOR literal fallback")
+  // 3c. Fallback scan across merge/* helper classes (plain + XOR) for missing constants.
+  if (keyName === 'defaultHost' || keyName === 'originUrl' || keyName === 'defaultPic' ||
+      keyName === 'xxteaKey' || keyName === 'aesKey' || keyName === 'aesIv' ||
+      keyName === 'filtersJson' || keyName === 'userAgent' || keyName === 'playUserAgent' ||
+      keyName === 'apiUa' || keyName === 'playUa' || keyName.endsWith('Url') || keyName.endsWith('Base')) {
+    if (!allMethodsCache.has('__merge_pool__')) {
+      const mList = [];
+      for (const mCls of dex.classNames()) {
+        if (!mCls.startsWith('Lcom/github/catvod/spider/merge/')) continue;
+        for (const mm of extractWexCombinedMethods(dex, mCls)) {
+          mList.push(mm);
+        }
+      }
+      allMethodsCache.set('__merge_pool__', mList);
+    }
+    const mergeHit = pickBySemantics(allMethodsCache.get('__merge_pool__'), false);
+    if (mergeHit !== undefined) return mergeHit;
+  }
 
-    wex_cls_anchor = """      const dex = readWexDexCached(bytes, null);
+  // 4. Safe defaults for optional UA / filtersJson / defaultPic fields so renamed helper methods don't break playback.
+  if (keyName === 'userAgent' || keyName === 'playUserAgent' || keyName === 'apiUa' || keyName === 'playUa') {
+    return DEFAULT_WEX_UA;
+  }
+  if (keyName === 'filtersJson') return '{}';
+  if (keyName === 'defaultPic') return '';
+  return undefined;"""
+    text = _patch_replace_once(text, wex_lit_anchor, wex_lit_replacement, "drpy-wex-extractor literal and wexkanqiu fallback")
+
+    # 6. Fuzzy spider class lookup across Multi-DEX, non-fatal literal/extraLiteral fallback, and resolveOrigin(adapter)
+    wex_extract_anchor = r"""      const dex = readWexDexCached(bytes, null);
       if (!dex.classMethods(spec.cls)) throw Error('guard_artifact_unsupported');
       const allMethodsCache = new Map();
       if (spec.literals) {
         for (const [k, [methodName, , unit]] of Object.entries(spec.literals)) {
-          const val = resolveWexLiteralFallback(dex, spec.cls, k, methodName, unit, allMethodsCache);"""
-    wex_cls_replacement = """      const dex = readWexDexCached(bytes, null);
+          const val = resolveWexLiteralFallback(dex, spec.cls, k, methodName, unit, allMethodsCache);
+          if (val === undefined) {
+            if ((k === 'defaultHost' || k === 'originUrl') && (extText || Object.keys(extObj).length)) {
+              extracted[k] = '';
+            } else {
+              fail();
+            }
+          } else {
+            extracted[k] = val;
+          }
+        }
+      }
+      if (spec.extraLiterals) {
+        const hasRemoteKeys = Object.keys(spec.extraLiterals).some(k => WEX_REMOTE_KEYS.has(k));
+        let remoteValues = {};
+        if (hasRemoteKeys) {
+          const helper = findWexRemoteHelper(dex, WEX_REMOTE_MERGE_CLS);
+          if (helper) {
+            remoteValues = resolveWexRemoteLiterals(dex, helper, spec.extraLiterals);
+          }
+        }
+        for (const [k, [clsName, methodName, , unit]] of Object.entries(spec.extraLiterals)) {
+          if (WEX_REMOTE_KEYS.has(k)) {
+            extracted[k] = remoteValues[k] !== undefined ? remoteValues[k] : (k === 'remoteUa' ? DEFAULT_WEX_UA : '');
+            continue;
+          }
+          let val;
+          if (dex.classMethods(clsName)) {
+            val = resolveWexLiteralFallback(dex, clsName, k, methodName, unit, allMethodsCache);
+          }
+          if (val === undefined) {
+            val = resolveWexLiteralFallback(dex, spec.cls, k, methodName, unit, allMethodsCache);
+          }
+          if (val === undefined) fail();
+          extracted[k] = val;
+        }
+      }
+    } catch (error) {
+      if (error && error.message === 'invalid_artifact') fail();
+      throw error;
+    }
+  }
+
+  const origin = resolveOrigin(extracted, extText, extObj);"""
+    wex_extract_replacement = r"""      const dex = readWexDexCached(bytes, null);
       let targetCls = spec.cls;
       if (!dex.classMethods(targetCls)) {
+        const allCls = dex.classNames();
         const lowerCls = targetCls.toLowerCase();
         const suffix = lowerCls.slice(lowerCls.lastIndexOf('/'));
-        targetCls = dex.classNames().find(c => c.toLowerCase() === lowerCls)
-          || dex.classNames().find(c => c.startsWith('Lcom/github/catvod/spider/') && c.toLowerCase().endsWith(suffix))
+        const stem = suffix.replace(/^\//, '').replace(/;$/, '').replace(/^(?:wex|sport|anime|duanju|music|so|ai|new)+/, '');
+        targetCls = allCls.find(c => c.toLowerCase() === lowerCls)
+          || allCls.find(c => c.startsWith('Lcom/github/catvod/spider/') && c.toLowerCase().endsWith(suffix))
+          || (stem.length >= 4 ? allCls.find(c => c.startsWith('Lcom/github/catvod/spider/') && !c.startsWith('Lcom/github/catvod/spider/merge/') && c.toLowerCase().includes(stem)) : null)
+          || (adapter === 'wexkanqiu-v1' ? allCls.find(c => c.startsWith('Lcom/github/catvod/spider/') && !c.startsWith('Lcom/github/catvod/spider/merge/') && /kanqiu/i.test(c)) : null)
           || null;
       }
       if (!targetCls || !dex.classMethods(targetCls)) throw Error('guard_artifact_unsupported');
       const allMethodsCache = new Map();
       if (spec.literals) {
         for (const [k, [methodName, , unit]] of Object.entries(spec.literals)) {
-          const val = resolveWexLiteralFallback(dex, targetCls, k, methodName, unit, allMethodsCache);"""
-    text = _patch_replace_once(text, wex_cls_anchor, wex_cls_replacement, "drpy-wex-extractor fuzzy spider class lookup")
-
-    wex_extra_anchor = """          if (val === undefined) {
-            val = resolveWexLiteralFallback(dex, spec.cls, k, methodName, unit, allMethodsCache);
-          }"""
-    wex_extra_replacement = """          if (val === undefined) {
+          const val = resolveWexLiteralFallback(dex, targetCls, k, methodName, unit, allMethodsCache);
+          if (val === undefined) {
+            if (k === 'userAgent' || k === 'playUserAgent' || k === 'apiUa' || k === 'playUa') {
+              extracted[k] = DEFAULT_WEX_UA;
+            } else if (k === 'filtersJson') {
+              extracted[k] = '{}';
+            } else {
+              extracted[k] = '';
+            }
+          } else {
+            extracted[k] = val;
+          }
+        }
+      }
+      if (spec.extraLiterals) {
+        const hasRemoteKeys = Object.keys(spec.extraLiterals).some(k => WEX_REMOTE_KEYS.has(k));
+        let remoteValues = {};
+        if (hasRemoteKeys) {
+          const helper = findWexRemoteHelper(dex, WEX_REMOTE_MERGE_CLS);
+          if (helper) {
+            remoteValues = resolveWexRemoteLiterals(dex, helper, spec.extraLiterals);
+          }
+        }
+        for (const [k, [clsName, methodName, , unit]] of Object.entries(spec.extraLiterals)) {
+          if (WEX_REMOTE_KEYS.has(k)) {
+            extracted[k] = remoteValues[k] !== undefined ? remoteValues[k] : (k === 'remoteUa' ? DEFAULT_WEX_UA : '');
+            continue;
+          }
+          let val;
+          if (dex.classMethods(clsName)) {
+            val = resolveWexLiteralFallback(dex, clsName, k, methodName, unit, allMethodsCache);
+          }
+          if (val === undefined) {
             val = resolveWexLiteralFallback(dex, targetCls, k, methodName, unit, allMethodsCache);
-          }"""
-    text = _patch_replace_once(text, wex_extra_anchor, wex_extra_replacement, "drpy-wex-extractor extraLiterals targetCls")
+          }
+          extracted[k] = val !== undefined ? val : (k === 'userAgent' || k === 'remoteUa' ? DEFAULT_WEX_UA : '');
+        }
+      }
+    } catch (error) {
+      if (error && error.message === 'invalid_artifact') fail();
+      throw error;
+    }
+  }
+
+  const origin = resolveOrigin(extracted, extText, extObj, adapter);
+  if ((!extracted.defaultHost || !/^https?:\/\//i.test(extracted.defaultHost)) && (Object.hasOwn(extracted, 'defaultHost') || adapter === 'wexkanqiu-v1')) {
+    extracted.defaultHost = origin;
+  }"""
+    text = _patch_replace_once(text, wex_extract_anchor, wex_extract_replacement, "drpy-wex-extractor fuzzy class and resolveOrigin")
 
     wex_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
 
@@ -2961,6 +5130,9 @@ def apply_ios_catpaw_patches(dst_dir: Path) -> None:
     _patch_ios_catpaw_guard_extractor(dst_dir / "drpy-guard-extractor.cjs")
     _patch_ios_catpaw_fty_extractor(dst_dir / "drpy-fty-extractor.cjs")
     _patch_ios_catpaw_t4_extractor(dst_dir / "drpy-t4-extractor.cjs")
+    _patch_ios_catpaw_t4_adapter(dst_dir / "drpy-t4-adapter.cjs")
+    _patch_ios_catpaw_apptt_extractor(dst_dir / "drpy-apptt-extractor.cjs")
+    _patch_ios_catpaw_fy_extractor(dst_dir / "drpy-fy-extractor.cjs")
     _patch_ios_catpaw_wex_extractor(dst_dir / "drpy-wex-extractor.cjs")
     _patch_ios_catpaw_fy_adapter(dst_dir / "drpy-fy-adapter.cjs")
 

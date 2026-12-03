@@ -1017,7 +1017,8 @@ public enum LogoTitleContentVerifier {
     }
 
     private static func stripNoisePreservingBoundaries(_ raw: String) -> String {
-        var text = normalizeScriptAndCase(raw)
+        let cleaned = CanonicalTitleCleaner.clean(raw)
+        var text = normalizeScriptAndCase(cleaned.isEmpty ? raw : cleaned)
         guard !text.isEmpty else { return "" }
         for regex in noiseRegexes {
             let range = NSRange(text.startIndex..., in: text)
@@ -1089,8 +1090,15 @@ public enum LogoTitleContentVerifier {
         }
 
         let roots = [targetTitle, originalTitle]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+            .compactMap { raw -> String? in
+                guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !trimmed.isEmpty
+                else {
+                    return nil
+                }
+                let cleaned = CanonicalTitleCleaner.clean(trimmed)
+                return cleaned.isEmpty ? trimmed : cleaned
+            }
 
         for root in roots {
             addForm(root)
@@ -1596,12 +1604,73 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
     }
 
+    /// Actor-isolated reachability circuit breaker for Wikimedia / Wikipedia hosts:
+    /// trips for 5 minutes after 2 consecutive network/timeout/TLS failures so zero-VPN
+    /// mainland networks skip blocked Wikimedia hosts without repeated stalls.
+    private actor WikimediaCircuitBreaker {
+        private static let failureThreshold = 2
+        private static let cooldownSeconds: TimeInterval = 300
+
+        private var wikimediaConsecutiveNetworkFailures: Int = 0
+        private var wikimediaUnreachableUntil: Date?
+        private var appliedResetGeneration: UInt64 = 0
+
+        private func syncGeneration(_ generation: UInt64) {
+            if generation != appliedResetGeneration {
+                appliedResetGeneration = generation
+                wikimediaConsecutiveNetworkFailures = 0
+                wikimediaUnreachableUntil = nil
+            }
+        }
+
+        func canAttempt(generation: UInt64, now: Date = Date()) -> Bool {
+            syncGeneration(generation)
+            if let until = wikimediaUnreachableUntil {
+                if now < until {
+                    return false
+                }
+                wikimediaUnreachableUntil = nil
+                wikimediaConsecutiveNetworkFailures = 0
+            }
+            return true
+        }
+
+        func recordSuccess(generation: UInt64) {
+            syncGeneration(generation)
+            wikimediaConsecutiveNetworkFailures = 0
+            wikimediaUnreachableUntil = nil
+        }
+
+        func recordNetworkFailure(generation: UInt64, now: Date = Date()) {
+            syncGeneration(generation)
+            wikimediaConsecutiveNetworkFailures += 1
+            if wikimediaConsecutiveNetworkFailures >= Self.failureThreshold {
+                wikimediaUnreachableUntil = now.addingTimeInterval(Self.cooldownSeconds)
+            }
+        }
+
+        func reset(generation: UInt64) {
+            appliedResetGeneration = generation
+            wikimediaConsecutiveNetworkFailures = 0
+            wikimediaUnreachableUntil = nil
+        }
+    }
+
+    private let wikimediaBreaker = WikimediaCircuitBreaker()
+    private var wikimediaResetGeneration: UInt64 = 0
+
     private var missCache: [String: Date] = [:]
     private var inFlightResolutions: [String: CoalescedLogoEntry] = [:]
     private var hasWarmedBingCookie: Bool = false
     private var diskFilenameIndex: Set<String>?
     private var diskIndexGeneration: UInt64 = 0
     private let diskCacheDirectory: URL?
+
+    private func currentWikimediaResetGeneration() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return wikimediaResetGeneration
+    }
 
     private final class SessionPoolBox: @unchecked Sendable {
         private let lock = NSLock()
@@ -1698,7 +1767,13 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         lock.lock()
         missCache.removeAll()
         hasWarmedBingCookie = false
+        wikimediaResetGeneration &+= 1
+        let resetGen = wikimediaResetGeneration
         lock.unlock()
+        let breaker = wikimediaBreaker
+        Task {
+            await breaker.reset(generation: resetGen)
+        }
     }
 
     public init(cacheDirectory: URL? = nil, userDefaults: UserDefaults = .standard) {
@@ -1726,7 +1801,13 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             self.lock.lock()
             self.missCache.removeAll()
             self.hasWarmedBingCookie = false
+            self.wikimediaResetGeneration &+= 1
+            let resetGen = self.wikimediaResetGeneration
             self.lock.unlock()
+            let breaker = self.wikimediaBreaker
+            Task {
+                await breaker.reset(generation: resetGen)
+            }
         }
 
         if let dir = resolvedDir {
@@ -1840,6 +1921,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         lock.lock()
         missCache.removeAll()
         hasWarmedBingCookie = false
+        wikimediaResetGeneration &+= 1
+        let resetGen = wikimediaResetGeneration
         diskIndexGeneration &+= 1
         diskFilenameIndex = Set<String>()
         for entry in inFlightResolutions.values {
@@ -1849,6 +1932,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
         inFlightResolutions.removeAll()
         lock.unlock()
+
+        let breaker = wikimediaBreaker
+        Task {
+            await breaker.reset(generation: resetGen)
+        }
 
         for entry in uniqueEntries {
             entry.cancelAll()
@@ -1862,11 +1950,13 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     /// Canonical normalized title/year cache key shared across Home Hero and Detail
     /// so navigating from Home Hero to Detail gets a 0ms instant memory hit.
     public static func normalizedTitleCacheKey(title: String, year: String? = nil) -> String {
-        let cleaned = EpisodeScraperService.cleanSeriesTitle(title)
+        let parsed = CanonicalTitleCleaner.parse(title, year: year)
+        let cleaned = parsed.cleanedTitle
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         guard !cleaned.isEmpty else { return "" }
-        let effectiveYear = extractFourDigitYear(year ?? "")
+        let explicitYear = extractFourDigitYear(year ?? "")
+        let effectiveYear = !explicitYear.isEmpty ? explicitYear : (parsed.extractedYear ?? "")
         return "title|\(cleaned)|\(effectiveYear)"
     }
 
@@ -1876,12 +1966,14 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         year: String? = nil,
         isPrivate: Bool = false
     ) -> StylizedLogoResolved? {
-        let cleaned = EpisodeScraperService.cleanSeriesTitle(title)
+        let parsed = CanonicalTitleCleaner.parse(title, year: year)
+        let cleaned = parsed.cleanedTitle
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         guard !cleaned.isEmpty else { return nil }
 
-        let effectiveYear = Self.extractFourDigitYear(year ?? "")
+        let explicitYear = Self.extractFourDigitYear(year ?? "")
+        let effectiveYear = !explicitYear.isEmpty ? explicitYear : (parsed.extractedYear ?? "")
         let exactKey = "title|\(cleaned)|\(effectiveYear)"
         let cache = isPrivate ? privateMemoryCache : publicMemoryCache
 
@@ -2108,35 +2200,45 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let overrideTitle = override?.matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return !overrideTitle.isEmpty ? overrideTitle : video.title
         }()
-        let cleanedTitle = EpisodeScraperService.cleanSeriesTitle(effectiveTitle)
+        let explicitYear: String = {
+            let overrideYear = Self.extractFourDigitYear(override?.matchedYear ?? "")
+            if !overrideYear.isEmpty { return overrideYear }
+            return Self.extractFourDigitYear(video.year)
+        }()
+        let parsedTitle = CanonicalTitleCleaner.parse(
+            effectiveTitle,
+            year: explicitYear.isEmpty ? nil : explicitYear
+        )
+        let cleanedTitle = parsedTitle.cleanedTitle
         guard !cleanedTitle.isEmpty else {
             recordMiss(missKey)
             return nil
         }
 
-        let effectiveYear: String = {
-            let overrideYear = Self.extractFourDigitYear(override?.matchedYear ?? "")
-            if !overrideYear.isEmpty { return overrideYear }
-            return Self.extractFourDigitYear(video.year)
+        let effectiveYear: String = !explicitYear.isEmpty
+            ? explicitYear
+            : (CanonicalTitleCleaner.extractYear(from: effectiveTitle, fallbackYear: nil) ?? "")
+
+        let lookupCandidates: [String] = {
+            let rawCandidates = CanonicalTitleCleaner.extractLookupCandidates(
+                rawTitle: effectiveTitle,
+                year: effectiveYear.isEmpty ? nil : effectiveYear
+            )
+            return rawCandidates.isEmpty ? [cleanedTitle] : rawCandidates
         }()
+        let primaryCandidate = lookupCandidates[0]
+        let secondaryCandidates = Array(lookupCandidates.dropFirst().prefix(2))
+        let stagedCandidates = [primaryCandidate] + secondaryCandidates
 
         let coordinator = TmdbNetworkCoordinator.shared
         let canUseTmdbChannel = !trimmedTmdbKey.isEmpty
             || coordinator.hasCustomApiMirror()
             || coordinator.supportsReadOnlyFallback
-        let shouldQueryTmdb = canUseTmdbChannel
-            && coordinator.canAttemptApi()
-            && coordinator.isImageLikelyReachable()
-        let baseExpectsChinese = Self.expectsChineseScript(
-            title: cleanedTitle,
-            area: video.area,
-            tag: video.tag
-        )
 
         let fallbackOriginalTitle: String? = {
             let overrideTitle = override?.matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !overrideTitle.isEmpty else { return nil }
-            let cleanedVideoTitle = EpisodeScraperService.cleanSeriesTitle(video.title)
+            let cleanedVideoTitle = CanonicalTitleCleaner.clean(video.title)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleanedVideoTitle.isEmpty,
                   cleanedVideoTitle.lowercased() != cleanedTitle.lowercased()
@@ -2148,24 +2250,36 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let originalTitleBox = OriginalTitleBox()
 
         // Stage A (Authoritative Sources — NO Bing/web scraper racing or cancelling TMDB!)
-        // - Tier 2A: TMDB `/images` `logos[]` (w1280 with w500 fallback, user key / keyless mirror / read-only web)
+        // - Tier 2A: TMDB `/images` `logos[]` (`original` with automatic `w500` fallback, user key / keyless mirror / read-only web)
         // - Tier 2B: Bilibili PGC official explicit logo fields ONLY
         // - Tier 2C: Wikimedia / Wikipedia transparent logo channel (zero-VPN authoritative rescue when 2A & 2B miss)
-        if let stageAResolved = await resolveStageAAuthoritative(
-            cleanedTitle: cleanedTitle,
-            fallbackOriginalTitle: fallbackOriginalTitle,
-            year: effectiveYear,
-            videoArea: video.area,
-            videoTag: video.tag,
-            expectsChineseScript: baseExpectsChinese,
-            tmdbApiKey: trimmedTmdbKey,
-            shouldQueryTmdb: shouldQueryTmdb,
-            originalTitleBox: originalTitleBox,
-            apiSession: apiSession
-        ) {
-            await storeCacheAsync(stageAResolved, keys: keys, isPrivate: false)
-            clearMiss(missKey)
-            return stageAResolved
+        // Always try primary cleaned title first; fall back to stripped-subtitle/core candidates only on miss.
+        for candidate in stagedCandidates {
+            guard !Task.isCancelled else { return nil }
+            let shouldQueryTmdb = canUseTmdbChannel
+                && coordinator.canAttemptApi()
+                && coordinator.isImageLikelyReachable()
+            let candExpectsChinese = Self.expectsChineseScript(
+                title: candidate,
+                area: video.area,
+                tag: video.tag
+            )
+            if let stageAResolved = await resolveStageAAuthoritative(
+                cleanedTitle: candidate,
+                fallbackOriginalTitle: fallbackOriginalTitle,
+                year: effectiveYear,
+                videoArea: video.area,
+                videoTag: video.tag,
+                expectsChineseScript: candExpectsChinese,
+                tmdbApiKey: trimmedTmdbKey,
+                shouldQueryTmdb: shouldQueryTmdb,
+                originalTitleBox: originalTitleBox,
+                apiSession: apiSession
+            ) {
+                await storeCacheAsync(stageAResolved, keys: keys, isPrivate: false)
+                clearMiss(missKey)
+                return stageAResolved
+            }
         }
 
         guard !Task.isCancelled else { return nil }
@@ -2174,16 +2288,27 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         // 100% of Stage B candidates MUST pass `LogoTitleContentVerifier.verify(...)` OCR title verification.
         let bingSession = session ?? Self.sharedBingSession
         let effectiveOriginalTitle = originalTitleBox.value ?? fallbackOriginalTitle
-        if let stageBResolved = await resolveStageBControlledFallback(
-            cleanedTitle: cleanedTitle,
-            year: effectiveYear,
-            originalTitle: effectiveOriginalTitle,
-            expectsChineseScript: baseExpectsChinese,
-            bingSession: bingSession
-        ) {
-            await storeCacheAsync(stageBResolved, keys: keys, isPrivate: false)
-            clearMiss(missKey)
-            return stageBResolved
+        for (idx, candidate) in stagedCandidates.enumerated() {
+            guard !Task.isCancelled else { return nil }
+            let candExpectsChinese = Self.expectsChineseScript(
+                title: candidate,
+                area: video.area,
+                tag: video.tag
+            )
+            let candidateOriginal: String? = (idx == 0)
+                ? effectiveOriginalTitle
+                : (effectiveOriginalTitle ?? (candidate.lowercased() != primaryCandidate.lowercased() ? primaryCandidate : nil))
+            if let stageBResolved = await resolveStageBControlledFallback(
+                cleanedTitle: candidate,
+                year: effectiveYear,
+                originalTitle: candidateOriginal,
+                expectsChineseScript: candExpectsChinese,
+                bingSession: bingSession
+            ) {
+                await storeCacheAsync(stageBResolved, keys: keys, isPrivate: false)
+                clearMiss(missKey)
+                return stageBResolved
+            }
         }
 
         recordMiss(missKey)
@@ -2375,7 +2500,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     }
 
     /// Rewrites a trailing `.svg` TMDB logo `file_path` (case-insensitive) to `.png` so TMDB's image
-    /// CDN rasterizes vector logos into crisp transparent PNGs at `/t/p/w1280/<path>` (with `w500` fallback).
+    /// CDN rasterizes vector logos into crisp transparent PNGs at `/t/p/original/<path>` (with `w500` fallback).
     public static func rewriteTmdbLogoPathForCdn(_ filePath: String) -> String {
         let trimmed = filePath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
@@ -3147,9 +3272,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     // MARK: - Private Stage A / Stage B Channel Fetchers
 
     /// Stage A — Tier 2A: TMDB `/3/{movie|tv}/{id}/images` `logos[]` (with built-in read-only fallback
-    /// and keyless mirror support). Downloads crisp `w1280` ClearLogos with automatic `w500` fallback
-    /// when `w1280` returns non-2xx. Explicit language tags are authoritative (`TransparentLogoValidator` +
-    /// `LogoScriptVerifier`); untagged `iso_639_1 == null` logos 100% MUST pass `LogoTitleContentVerifier`.
+    /// and keyless mirror support). Downloads crisp `original` ClearLogos (TMDB's official `logo_sizes`
+    /// has no `w1280` bucket) with automatic `w500` fallback whenever `original` returns 400/404/empty
+    /// or exceeds `maxDownloadBytes`. Explicit language tags are authoritative (`TransparentLogoValidator`
+    /// with 1280px hardware ImageIO downsampling + `LogoScriptVerifier`); untagged `iso_639_1 == null`
+    /// logos 100% MUST pass `LogoTitleContentVerifier`.
     private func resolveFromTmdb(
         cleanedTitle: String,
         year: String,
@@ -3221,25 +3348,25 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let cdnPath = Self.rewriteTmdbLogoPathForCdn(path)
             guard !cdnPath.isEmpty else { continue }
 
-            let rawW1280Url = "https://image.tmdb.org/t/p/w1280\(cdnPath)"
-            let effectiveW1280Url = coordinator.normalizeTmdbImageUrl(rawW1280Url, preferredSize: .hero)
+            let rawOriginalUrl = "https://image.tmdb.org/t/p/original\(cdnPath)"
+            let effectiveOriginalUrl = coordinator.normalizeTmdbImageUrl(rawOriginalUrl, preferredSize: .heroOriginal)
 
             var fetchedData: Data?
-            var effectiveUrl = effectiveW1280Url
+            var effectiveUrl = effectiveOriginalUrl
 
-            if let (data1280, resp1280) = await coordinator.fetchImageData(
-                rawUrl: rawW1280Url,
-                preferredSize: .hero,
+            if let (dataOrig, respOrig) = await coordinator.fetchImageData(
+                rawUrl: rawOriginalUrl,
+                preferredSize: .heroOriginal,
                 session: session
             ),
                !Task.isCancelled,
-               let http1280 = resp1280 as? HTTPURLResponse,
-               (200...299).contains(http1280.statusCode),
-               !data1280.isEmpty,
-               data1280.count <= Self.maxDownloadBytes
+               let httpOrig = respOrig as? HTTPURLResponse,
+               (200...299).contains(httpOrig.statusCode),
+               !dataOrig.isEmpty,
+               dataOrig.count <= Self.maxDownloadBytes
             {
-                fetchedData = data1280
-                effectiveUrl = effectiveW1280Url
+                fetchedData = dataOrig
+                effectiveUrl = effectiveOriginalUrl
             } else if !Task.isCancelled, coordinator.isImageLikelyReachable() {
                 let rawW500Url = "https://image.tmdb.org/t/p/w500\(cdnPath)"
                 let effectiveW500Url = coordinator.normalizeTmdbImageUrl(rawW500Url, preferredSize: .card)
@@ -3306,11 +3433,94 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         return nil
     }
 
+    private static let wikimediaHardTimeoutSeconds: TimeInterval = 2.5
+
+    private enum WikimediaHardTimeoutError: Error, Sendable {
+        case timedOut
+    }
+
+    private enum WikimediaFetchOutcome: Sendable {
+        case success(Data)
+        case httpError(Int)
+        case networkError
+        case cancelled
+    }
+
+    private struct WikimediaDiscoveryStepResult: Sendable {
+        let host: String
+        let titles: [String]
+        let hadHttpResponse: Bool
+        let hadNetworkError: Bool
+    }
+
+    private struct WikimediaImageInfoStepResult: Sendable {
+        let index: Int
+        let urls: [String]
+        let hadHttpResponse: Bool
+        let hadNetworkError: Bool
+    }
+
+    private static func isWikimediaNetworkOrTlsError(_ error: Error) -> Bool {
+        if error is WikimediaHardTimeoutError {
+            return true
+        }
+        if let urlError = error as? URLError {
+            return urlError.code != .cancelled
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            return nsError.code != NSURLErrorCancelled
+        }
+        return false
+    }
+
+    private static func fetchWikimediaData(
+        url: URL,
+        session: URLSession
+    ) async -> WikimediaFetchOutcome {
+        if Task.isCancelled { return .cancelled }
+        var req = URLRequest(
+            url: url,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: wikimediaHardTimeoutSeconds
+        )
+        req.httpMethod = "GET"
+        req.setValue(Self.wikimediaUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let request = req
+        do {
+            return try await marcoWithHardTimeout(
+                seconds: wikimediaHardTimeoutSeconds,
+                timeoutError: WikimediaHardTimeoutError.timedOut
+            ) { () async throws -> WikimediaFetchOutcome in
+                let (data, resp) = try await session.marcoData(for: request)
+                if Task.isCancelled { return .cancelled }
+                guard let http = resp as? HTTPURLResponse else {
+                    return .networkError
+                }
+                guard (200...299).contains(http.statusCode) else {
+                    return .httpError(http.statusCode)
+                }
+                return .success(data)
+            }
+        } catch is CancellationError {
+            return .cancelled
+        } catch {
+            if Task.isCancelled { return .cancelled }
+            if isWikimediaNetworkOrTlsError(error) {
+                return .networkError
+            }
+            return .httpError(0)
+        }
+    }
+
     /// Stage A — Tier 2C: Wikimedia / Wikipedia zero-VPN transparent Logo channel.
     /// Queries MediaWiki `prop=images` (`zh.wikipedia.org` / `en.wikipedia.org`) and Commons `list=search`
     /// (`commons.wikimedia.org`) via `URLComponents`, resolves 1280px PNG/rasterized-SVG URLs via `prop=imageinfo`,
     /// and strictly validates EVERY candidate with `TransparentLogoValidator(..., strict: true)` +
     /// `LogoTitleContentVerifier.verify(...)` (plus `LogoScriptVerifier` when `expectsChineseScript == true`).
+    /// Protected by an actor-isolated reachability circuit breaker (5-min cooldown after 2 consecutive
+    /// network/timeout/TLS failures) and 2.5s hard timeouts per Wikimedia HTTP request.
     public func resolveFromWikimediaLogo(
         title: String,
         originalTitle: String? = nil,
@@ -3319,7 +3529,12 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         session: URLSession
     ) async -> StylizedLogoResolved? {
         if Task.isCancelled { return nil }
-        let cleanedTitle = EpisodeScraperService.cleanSeriesTitle(title)
+        let breakerGen = currentWikimediaResetGeneration()
+        guard await wikimediaBreaker.canAttempt(generation: breakerGen) else {
+            return nil
+        }
+
+        let cleanedTitle = CanonicalTitleCleaner.clean(title)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveTitle = cleanedTitle.isEmpty ? title.trimmingCharacters(in: .whitespacesAndNewlines) : cleanedTitle
         guard !effectiveTitle.isEmpty else { return nil }
@@ -3330,7 +3545,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             else {
                 return nil
             }
-            let c = EpisodeScraperService.cleanSeriesTitle(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            let c = CanonicalTitleCleaner.clean(raw).trimmingCharacters(in: .whitespacesAndNewlines)
             return c.isEmpty ? raw : c
         }()
 
@@ -3405,40 +3620,72 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             discoveryRequests.append((Self.wikimediaCommonsHost, true, commonsOrigUrl))
         }
 
-        let discoveredByHost: [String: [String]] = await withTaskGroup(of: (String, [String]).self) { group in
-            for spec in discoveryRequests {
-                group.addTask {
-                    guard !Task.isCancelled else { return (spec.host, []) }
-                    var req = URLRequest(
-                        url: spec.url,
-                        cachePolicy: .reloadIgnoringLocalCacheData,
-                        timeoutInterval: 2.8
-                    )
-                    req.httpMethod = "GET"
-                    req.setValue(Self.wikimediaUserAgent, forHTTPHeaderField: "User-Agent")
-                    req.setValue("application/json", forHTTPHeaderField: "Accept")
-
-                    guard let (data, resp) = try? await session.marcoData(for: req),
-                          !Task.isCancelled,
-                          let http = resp as? HTTPURLResponse,
-                          (200...299).contains(http.statusCode),
-                          !data.isEmpty
-                    else {
-                        return (spec.host, [])
+        let discoveryAggregate: (byHost: [String: [String]], hadHttpResponse: Bool, hadNetworkError: Bool) =
+            await withTaskGroup(of: WikimediaDiscoveryStepResult.self) { group in
+                for spec in discoveryRequests {
+                    group.addTask {
+                        let outcome = await Self.fetchWikimediaData(url: spec.url, session: session)
+                        switch outcome {
+                        case .success(let data):
+                            let titles: [String]
+                            if data.isEmpty {
+                                titles = []
+                            } else {
+                                titles = spec.isCommonsSearch
+                                    ? Self.parseWikimediaCommonsSearchFileTitles(data: data)
+                                    : Self.parseWikimediaPageImagesFileTitles(data: data)
+                            }
+                            return WikimediaDiscoveryStepResult(
+                                host: spec.host,
+                                titles: titles,
+                                hadHttpResponse: true,
+                                hadNetworkError: false
+                            )
+                        case .httpError:
+                            return WikimediaDiscoveryStepResult(
+                                host: spec.host,
+                                titles: [],
+                                hadHttpResponse: true,
+                                hadNetworkError: false
+                            )
+                        case .networkError:
+                            return WikimediaDiscoveryStepResult(
+                                host: spec.host,
+                                titles: [],
+                                hadHttpResponse: false,
+                                hadNetworkError: true
+                            )
+                        case .cancelled:
+                            return WikimediaDiscoveryStepResult(
+                                host: spec.host,
+                                titles: [],
+                                hadHttpResponse: false,
+                                hadNetworkError: false
+                            )
+                        }
                     }
-                    let titles = spec.isCommonsSearch
-                        ? Self.parseWikimediaCommonsSearchFileTitles(data: data)
-                        : Self.parseWikimediaPageImagesFileTitles(data: data)
-                    return (spec.host, titles)
                 }
+                var merged: [String: [String]] = [:]
+                var anyHttp = false
+                var anyNetErr = false
+                for await item in group {
+                    if item.hadHttpResponse { anyHttp = true }
+                    if item.hadNetworkError { anyNetErr = true }
+                    if !item.titles.isEmpty {
+                        merged[item.host, default: []].append(contentsOf: item.titles)
+                    }
+                }
+                return (merged, anyHttp, anyNetErr)
             }
-            var merged: [String: [String]] = [:]
-            for await (host, titles) in group where !titles.isEmpty {
-                merged[host, default: []].append(contentsOf: titles)
-            }
-            return merged
+
+        if discoveryAggregate.hadHttpResponse {
+            await wikimediaBreaker.recordSuccess(generation: breakerGen)
+        } else if discoveryAggregate.hadNetworkError && !Task.isCancelled {
+            await wikimediaBreaker.recordNetworkFailure(generation: breakerGen)
+            return nil
         }
 
+        let discoveredByHost = discoveryAggregate.byHost
         guard !Task.isCancelled, !discoveredByHost.isEmpty else { return nil }
 
         // 2. Resolve imageinfo (iiurlwidth=1280) per host for top ranked candidate File: names
@@ -3480,45 +3727,71 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
         guard !imageInfoRequests.isEmpty else { return nil }
 
-        let resolvedUrls: [String] = await withTaskGroup(of: (Int, [String]).self) { group in
-            for (idx, spec) in imageInfoRequests.enumerated() {
-                group.addTask {
-                    guard !Task.isCancelled else { return (idx, []) }
-                    var req = URLRequest(
-                        url: spec.url,
-                        cachePolicy: .reloadIgnoringLocalCacheData,
-                        timeoutInterval: 2.8
-                    )
-                    req.httpMethod = "GET"
-                    req.setValue(Self.wikimediaUserAgent, forHTTPHeaderField: "User-Agent")
-                    req.setValue("application/json", forHTTPHeaderField: "Accept")
-
-                    guard let (data, resp) = try? await session.marcoData(for: req),
-                          !Task.isCancelled,
-                          let http = resp as? HTTPURLResponse,
-                          (200...299).contains(http.statusCode),
-                          !data.isEmpty
-                    else {
-                        return (idx, [])
+        let imageInfoAggregate: (urls: [String], hadHttpResponse: Bool, hadNetworkError: Bool) =
+            await withTaskGroup(of: WikimediaImageInfoStepResult.self) { group in
+                for (idx, spec) in imageInfoRequests.enumerated() {
+                    group.addTask {
+                        let outcome = await Self.fetchWikimediaData(url: spec.url, session: session)
+                        switch outcome {
+                        case .success(let data):
+                            let urls = data.isEmpty ? [] : Self.parseWikimediaImageInfoUrls(data: data)
+                            return WikimediaImageInfoStepResult(
+                                index: idx,
+                                urls: urls,
+                                hadHttpResponse: true,
+                                hadNetworkError: false
+                            )
+                        case .httpError:
+                            return WikimediaImageInfoStepResult(
+                                index: idx,
+                                urls: [],
+                                hadHttpResponse: true,
+                                hadNetworkError: false
+                            )
+                        case .networkError:
+                            return WikimediaImageInfoStepResult(
+                                index: idx,
+                                urls: [],
+                                hadHttpResponse: false,
+                                hadNetworkError: true
+                            )
+                        case .cancelled:
+                            return WikimediaImageInfoStepResult(
+                                index: idx,
+                                urls: [],
+                                hadHttpResponse: false,
+                                hadNetworkError: false
+                            )
+                        }
                     }
-                    return (idx, Self.parseWikimediaImageInfoUrls(data: data))
                 }
-            }
-            var orderedBuckets: [(Int, [String])] = []
-            for await item in group {
-                orderedBuckets.append(item)
-            }
-            orderedBuckets.sort { $0.0 < $1.0 }
-            var unique: [String] = []
-            var seenUrls = Set<String>()
-            for (_, urls) in orderedBuckets {
-                for u in urls where seenUrls.insert(u).inserted {
-                    unique.append(u)
+                var orderedBuckets: [(Int, [String])] = []
+                var anyHttp = false
+                var anyNetErr = false
+                for await item in group {
+                    if item.hadHttpResponse { anyHttp = true }
+                    if item.hadNetworkError { anyNetErr = true }
+                    orderedBuckets.append((item.index, item.urls))
                 }
+                orderedBuckets.sort { $0.0 < $1.0 }
+                var unique: [String] = []
+                var seenUrls = Set<String>()
+                for (_, urls) in orderedBuckets {
+                    for u in urls where seenUrls.insert(u).inserted {
+                        unique.append(u)
+                    }
+                }
+                return (unique, anyHttp, anyNetErr)
             }
-            return unique
+
+        if imageInfoAggregate.hadHttpResponse {
+            await wikimediaBreaker.recordSuccess(generation: breakerGen)
+        } else if imageInfoAggregate.hadNetworkError && !Task.isCancelled {
+            await wikimediaBreaker.recordNetworkFailure(generation: breakerGen)
+            return nil
         }
 
+        let resolvedUrls = imageInfoAggregate.urls
         guard !Task.isCancelled else { return nil }
         let topCandidates = Array(resolvedUrls.prefix(Self.maxWikimediaCandidatesToProbe))
         guard !topCandidates.isEmpty else { return nil }
@@ -4318,12 +4591,25 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
         let overrideTitle = override?.matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let effectiveTitle = !overrideTitle.isEmpty ? overrideTitle : video.title
-        let cleaned = EpisodeScraperService.cleanSeriesTitle(effectiveTitle)
+
+        let overrideYear = extractFourDigitYear(override?.matchedYear ?? "")
+        let videoYear = extractFourDigitYear(video.year)
+        let parsed = CanonicalTitleCleaner.parse(
+            effectiveTitle,
+            year: !overrideYear.isEmpty ? overrideYear : (videoYear.isEmpty ? nil : videoYear)
+        )
+        let cleaned = parsed.cleanedTitle
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
 
-        let overrideYear = extractFourDigitYear(override?.matchedYear ?? "")
-        let effectiveYear = !overrideYear.isEmpty ? overrideYear : extractFourDigitYear(video.year)
+        let effectiveYear: String
+        if !overrideYear.isEmpty {
+            effectiveYear = overrideYear
+        } else if !videoYear.isEmpty {
+            effectiveYear = videoYear
+        } else {
+            effectiveYear = CanonicalTitleCleaner.extractYear(from: effectiveTitle, fallbackYear: nil) ?? ""
+        }
 
         let titleKey = cleaned.isEmpty ? "" : "title|\(cleaned)|\(effectiveYear)"
         let yearlessKey = cleaned.isEmpty ? "" : "title|\(cleaned)|"

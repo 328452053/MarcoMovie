@@ -1143,7 +1143,7 @@ public final class PrivacyPinViewController: UIViewController,
         let snapshot = MarcoFormFactorPostureCoordinator.shared.snapshot(for: self, overrideSize: overrideSize)
         let safeTop = view.safeAreaInsets.top
         let safeBottom = view.safeAreaInsets.bottom
-        let key = "\(snapshot.posture.rawValue)|\(Int(boundsW.rounded()))x\(Int(boundsH.rounded()))|\(Int(safeTop.rounded()))|\(Int(safeBottom.rounded()))"
+        let key = "\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(Int(boundsW.rounded()))x\(Int(boundsH.rounded()))|\(Int(safeTop.rounded()))|\(Int(safeBottom.rounded()))"
         guard key != lastPostureLayoutKey else { return }
         lastPostureLayoutKey = key
 

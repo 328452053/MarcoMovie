@@ -158,7 +158,7 @@ public actor GuardInitLimiter {
 /// pipeline inside a short-lived `QuickJSBridge` (`CQuickJS`) on iOS & macOS.
 public enum GuardPluginExtractor {
     public static let maxArtifactBytes = 48 * 1024 * 1024
-    private static let extractCacheVersion = "v1"
+    private static let extractCacheVersion = "v2"
 
     public struct ExtractedRule: Codable, Equatable, Sendable {
         public let rule: String
@@ -325,10 +325,10 @@ public enum GuardPluginExtractor {
     }
 
     /// Minimal defensive in-memory fallback when bundled `catpaw/*.cjs` assets were NOT pre-patched
-    /// by `ios/prepare_ios.py` (`MARCO_IOS_CATPAW_PATCHED_V1`). When the patch marker is present,
+    /// by `ios/prepare_ios.py` (`MARCO_IOS_CATPAW_PATCHED_V2`). When the patch marker is present,
     /// returns `source` untouched.
     private static func patchGuardExtractorSource(named rawName: String, source: String) -> String {
-        if source.contains("MARCO_IOS_CATPAW_PATCHED_V1") {
+        if source.contains("MARCO_IOS_CATPAW_PATCHED_V2") {
             return source
         }
         var name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -352,12 +352,16 @@ public enum GuardPluginExtractor {
                 of: "if ((budget.bytes += size) > 64 * 1024 * 1024) fail();",
                 with: "if ((budget.bytes += size) > 128 * 1024 * 1024) fail();"
             )
+            patched = patched.replacingOccurrences(
+                of: "if (p !== end || !chosen) fail();",
+                with: "if (p !== central + centralSize || !chosen) fail();"
+            )
         } else if name == "drpy-fty-extractor.cjs" {
             patched = patched.replacingOccurrences(
                 of: "const key = elfBytes(native, 0x19198, 13).map(v => v ^ mask);",
                 with: "const key = (native && native.length >= 0x191a5) ? elfBytes(native, 0x19198, 13).map(v => v ^ mask) : Buffer.alloc(13);"
             )
-        } else if name == "drpy-t4-extractor.cjs" {
+        } else if name == "drpy-t4-extractor.cjs" || name == "drpy-apptt-extractor.cjs" {
             patched = patched.replacingOccurrences(
                 of: "const key = elfBytes(native, 0x19198, 13).map(value => value ^ mask);",
                 with: "const key = (native && native.length >= 0x191a5) ? elfBytes(native, 0x19198, 13).map(value => value ^ mask) : Buffer.alloc(13);"
@@ -923,7 +927,25 @@ public final class DrpySourceHost: @unchecked Sendable {
         guard let obj = (try? JSONSerialization.jsonObject(with: Data(cleaned.utf8))) as? [String: Any] else {
             return JsResolvedPlayStream(url: id)
         }
-        let url = (obj["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? id
+        let url: String = {
+            if let direct = (obj["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !direct.isEmpty {
+                return direct
+            }
+            if let arr = obj["url"] as? [Any] {
+                let strings = arr.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                for idx in stride(from: 1, to: strings.count, by: 2) {
+                    let cand = strings[idx]
+                    if cand.contains("://") { return cand }
+                }
+                if let anyUrl = strings.first(where: { $0.contains("://") }) {
+                    return anyUrl
+                }
+                if let first = strings.first {
+                    return first
+                }
+            }
+            return id
+        }()
         let rawParse = (obj["parse"] as? NSNumber)?.intValue
             ?? (obj["parse"] as? String).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
             ?? 0

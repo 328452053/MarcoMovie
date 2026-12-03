@@ -486,6 +486,116 @@ final class QuarkAndCloudShareUrlUnwrapTests: XCTestCase {
         XCTAssertEqual(normMmQuark, "https://pan.quark.cn/s/abc123def456?pwd=1234")
     }
 
+    func testCloudShareUrlNormalizerCustomWrappersAndAliSupportsEpisode() throws {
+        let encodedQuarkShare = "https%3A%2F%2Fpan.quark.cn%2Fs%2Fabc123def456%3Fpwd%3D1234"
+        let doubleEncodedQuarkShare = "https%253A%252F%252Fpan.quark.cn%252Fs%252Fabc123def456%253Fpwd%253D1234"
+        let encodedAliShare = "https%3A%2F%2Fwww.alipan.com%2Fs%2FaliShare001%2Ffolder%2Ffld001%3Fpwd%3Dabcd"
+        let doubleEncodedAliShare = "https%253A%252F%252Fwww.alipan.com%252Fs%252FaliShare001%252Ffolder%252Ffld001%253Fpwd%253Dabcd"
+
+        // 1. Direct mmwogg:// and mmcloud:// unwrapping (share=, url=, link=, single & double percent-encoding)
+        XCTAssertEqual(
+            try CloudShareUrlNormalizer.normalizeCloudShareUrl("mmwogg://quark?share=\(encodedQuarkShare)&fid=fid99"),
+            "https://pan.quark.cn/s/abc123def456?pwd=1234"
+        )
+        XCTAssertEqual(
+            try CloudShareUrlNormalizer.normalizeCloudShareUrl("mmwogg://quark?share=\(doubleEncodedQuarkShare)&fid=fid99"),
+            "https://pan.quark.cn/s/abc123def456?pwd=1234"
+        )
+        XCTAssertEqual(
+            try CloudShareUrlNormalizer.normalizeCloudShareUrl("mmwogg://quark?link=\(encodedQuarkShare)"),
+            "https://pan.quark.cn/s/abc123def456?pwd=1234"
+        )
+        XCTAssertEqual(
+            try CloudShareUrlNormalizer.normalizeCloudShareUrl("mmcloud://ali?share=\(encodedAliShare)&file_id=aliFile2"),
+            "https://www.alipan.com/s/aliShare001/folder/fld001?pwd=abcd"
+        )
+        XCTAssertEqual(
+            try CloudShareUrlNormalizer.normalizeCloudShareUrl("mmcloud://ali?url=\(doubleEncodedAliShare)"),
+            "https://www.alipan.com/s/aliShare001/folder/fld001?pwd=abcd"
+        )
+        XCTAssertEqual(
+            try CloudShareUrlNormalizer.normalizeCloudShareUrl("mmcloud://ali?link=\(encodedAliShare)"),
+            "https://www.alipan.com/s/aliShare001/folder/fld001?pwd=abcd"
+        )
+
+        // 2. Percent-encoded outer mmwogg:// & mmcloud:// wrappers
+        XCTAssertEqual(
+            try CloudShareUrlNormalizer.normalizeCloudShareUrl("mmwogg%3A%2F%2Fquark%3Fshare%3D\(doubleEncodedQuarkShare)%26fid%3D99"),
+            "https://pan.quark.cn/s/abc123def456?pwd=1234"
+        )
+        XCTAssertEqual(
+            try CloudShareUrlNormalizer.normalizeCloudShareUrl("mmcloud%3A%2F%2Fali%3Fshare%3D\(doubleEncodedAliShare)"),
+            "https://www.alipan.com/s/aliShare001/folder/fld001?pwd=abcd"
+        )
+
+        // 3. mmquark://, mmshare://, and push:// (raw, encoded, query-wrapped, and nested up to depth 6)
+        XCTAssertEqual(
+            try CloudShareUrlNormalizer.normalizeCloudShareUrl("mmquark://share/abc123def456?pwd=1234"),
+            "https://pan.quark.cn/s/abc123def456?pwd=1234"
+        )
+        XCTAssertEqual(
+            try CloudShareUrlNormalizer.normalizeCloudShareUrl("mmquark://?link=\(encodedQuarkShare)"),
+            "https://pan.quark.cn/s/abc123def456?pwd=1234"
+        )
+        XCTAssertEqual(
+            try CloudShareUrlNormalizer.normalizeCloudShareUrl("mmshare://open?link=\(encodedAliShare)"),
+            "https://www.alipan.com/s/aliShare001/folder/fld001?pwd=abcd"
+        )
+        XCTAssertEqual(
+            try CloudShareUrlNormalizer.normalizeCloudShareUrl("push://\(encodedAliShare)"),
+            "https://www.alipan.com/s/aliShare001/folder/fld001?pwd=abcd"
+        )
+        XCTAssertEqual(
+            try CloudShareUrlNormalizer.normalizeCloudShareUrl("push://mmshare://mmwogg://quark?share=\(encodedQuarkShare)&fid=nested"),
+            "https://pan.quark.cn/s/abc123def456?pwd=1234"
+        )
+
+        // Recursive depth cap: 6 layers succeed, 7+ layers safely return nil
+        let sixLayers = String(repeating: "mmshare://", count: 6) + "https://pan.quark.cn/s/abc123def456?pwd=1234"
+        let sevenLayers = String(repeating: "mmshare://", count: 7) + "https://pan.quark.cn/s/abc123def456?pwd=1234"
+        XCTAssertEqual(
+            try CloudShareUrlNormalizer.normalizeCloudShareUrl(sixLayers),
+            "https://pan.quark.cn/s/abc123def456?pwd=1234"
+        )
+        XCTAssertNil(try CloudShareUrlNormalizer.normalizeCloudShareUrl(sevenLayers))
+
+        // strictClipboard remains strict and does not unwrap custom-scheme wrappers
+        XCTAssertNil(
+            try CloudShareUrlNormalizer.normalizeCloudShareUrl(
+                "mmwogg://quark?share=\(encodedQuarkShare)",
+                strictClipboard: true
+            )
+        )
+
+        // 4. AliShareClient.supportsEpisode returns true for mmshare:// & push:// wrapped Ali links, false for Quark/115
+        XCTAssertTrue(AliShareClient.supportsEpisode("mmshare://https://www.alipan.com/s/aliShare001"))
+        XCTAssertTrue(AliShareClient.supportsEpisode("mmshare://\(encodedAliShare)"))
+        XCTAssertTrue(AliShareClient.supportsEpisode("mmshare://open?share=\(encodedAliShare)&fid=aliFile1"))
+        XCTAssertTrue(AliShareClient.supportsEpisode("mmshare://open?link=\(encodedAliShare)"))
+        XCTAssertTrue(AliShareClient.supportsEpisode("push://https://www.aliyundrive.com/s/aliShare001?pwd=abcd"))
+        XCTAssertTrue(AliShareClient.supportsEpisode("push://\(encodedAliShare)"))
+        XCTAssertTrue(AliShareClient.supportsEpisode("mmwogg://ali?share=\(encodedAliShare)&fid=aliFile1"))
+        XCTAssertTrue(AliShareClient.supportsEpisode("mmcloud://ali?share=\(encodedAliShare)&file_id=aliFile2"))
+
+        var comps115 = URLComponents()
+        comps115.scheme = "https"
+        comps115.host = "115.com"
+        comps115.path = "/s/sw115share01"
+        comps115.queryItems = [URLQueryItem(name: "password", value: "ab12")]
+        let raw115Share = try XCTUnwrap(comps115.string)
+        let encoded115Share = try XCTUnwrap(raw115Share.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed))
+
+        XCTAssertFalse(AliShareClient.supportsEpisode("mmshare://https://pan.quark.cn/s/abc123def456?pwd=1234"))
+        XCTAssertFalse(AliShareClient.supportsEpisode("mmshare://\(encodedQuarkShare)"))
+        XCTAssertFalse(AliShareClient.supportsEpisode("push://https://pan.quark.cn/s/abc123def456?pwd=1234"))
+        XCTAssertFalse(AliShareClient.supportsEpisode("mmquark://share/abc123def456"))
+        XCTAssertFalse(AliShareClient.supportsEpisode("mmcloud://quark?share=\(encodedQuarkShare)"))
+        XCTAssertFalse(AliShareClient.supportsEpisode("mmshare://\(raw115Share)"))
+        XCTAssertFalse(AliShareClient.supportsEpisode("push://\(raw115Share)"))
+        XCTAssertFalse(AliShareClient.supportsEpisode("mm115://share/sw115share01"))
+        XCTAssertFalse(AliShareClient.supportsEpisode("mmcloud://115?share=\(encoded115Share)"))
+    }
+
     // MARK: 2. Quark 0000temp Quota-Full Auto-Cleanup & Retry
 
     func testQuarkQuotaFullAutoCleansOnlyOldestTempFilesAndRetriesSave() async throws {

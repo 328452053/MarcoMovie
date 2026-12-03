@@ -481,7 +481,7 @@ final class V9UhdClearLogoAndSourceCompatTests: XCTestCase {
                     ],
                 ])
             }
-            if url.path.hasSuffix("/t/p/w1280/zanghai_zh.png") {
+            if url.path.hasSuffix("/t/p/original/zanghai_zh.png") {
                 sawRasterizedPngRequest.withLock { $0 = true }
                 return .data(validLogoPng, statusCode: 200, contentType: "image/png")
             }
@@ -499,8 +499,8 @@ final class V9UhdClearLogoAndSourceCompatTests: XCTestCase {
             session: session
         )
         XCTAssertNotNil(resolved, "TMDB .svg logo must be rasterized to .png and resolved cleanly")
-        XCTAssertTrue(sawRasterizedPngRequest.withLock { $0 }, "TMDB CDN fetch must rewrite .svg -> .png at w1280")
-        XCTAssertTrue(resolved?.sourceUrl.hasSuffix("/t/p/w1280/zanghai_zh.png") == true)
+        XCTAssertTrue(sawRasterizedPngRequest.withLock { $0 }, "TMDB CDN fetch must rewrite .svg -> .png at original")
+        XCTAssertTrue(resolved?.sourceUrl.hasSuffix("/t/p/original/zanghai_zh.png") == true)
         #endif
 
         // 2E. Bing turl upgrade must NOT include c=7 (preserves PNG alpha channel) and upgrades to w=1200

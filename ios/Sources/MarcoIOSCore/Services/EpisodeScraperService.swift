@@ -371,10 +371,6 @@ public enum EpisodeScraperService {
         pattern: #"(?:杜比视界|Dolby[\s._\-]*Vision|\bDoVi\b|\bdvhe\b|\bdvh1\b|(?:^|[\s._\-\[\(【（])DV(?=$|[\s._\-\]\)】）]))"#,
         options: [.caseInsensitive]
     )
-    private static let noiseTagsRegex = try! NSRegularExpression(
-        pattern: #"(\[[^\]]*\]|【[^】]*】|\((?:19|20)\d{2}\)|\b(?:2160p|4K|1080p|720p|HDR10\+?|HDR|DoVi|DV|REMUX|BluRay|WEB-DL|WEBRip|x265|HEVC|H\.?265|x264|H\.?264|10bit|DDP5\.1|Atmos|AAC|FLAC)\b.*$)"#,
-        options: [.caseInsensitive]
-    )
     private static let htmlTagRegex = try! NSRegularExpression(pattern: #"<[^>]+>"#, options: [])
     private static let styleBlockRegex = try! NSRegularExpression(
         pattern: #"<style[^>]*>([\s\S]*?)</style>"#,
@@ -506,18 +502,7 @@ public enum EpisodeScraperService {
     // MARK: - Preserved Filename & Badge Scrapers
 
     public static func cleanSeriesTitle(_ rawTitle: String) -> String {
-        var s = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !s.isEmpty else { return "" }
-        s = noiseTagsRegex.stringByReplacingMatches(
-            in: s,
-            range: NSRange(s.startIndex..., in: s),
-            withTemplate: ""
-        )
-        s = s
-            .replacingOccurrences(of: ".", with: " ")
-            .replacingOccurrences(of: "_", with: " ")
-        while s.contains("  ") { s = s.replacingOccurrences(of: "  ", with: " ") }
-        return s.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-–—")))
+        CanonicalTitleCleaner.clean(rawTitle)
     }
 
     public static func isLikelyDolbyVision(
@@ -2645,14 +2630,18 @@ public enum SeriesScraperService {
     }
 
     public static func cleanSearchTitle(_ rawTitle: String) -> String {
-        var s = rawTitle
-        s = replaceAll(htmlTagRe, in: s, with: "")
-        s = replaceAll(bracketedRe, in: s, with: "")
-        s = replaceAll(motionComicRe, in: s, with: "")
-        s = replaceAll(broadcastTailRe, in: s, with: "")
-        s = replaceAll(shortQualityRe, in: s, with: "")
-        s = replaceAll(cnEditionTailRe, in: s, with: "")
-        s = replaceAll(trailingYearRe, in: s, with: "")
+        let strippedHtml = replaceAll(htmlTagRe, in: rawTitle, with: "")
+        var s = CanonicalTitleCleaner.clean(strippedHtml)
+        guard !s.isEmpty else { return "" }
+        let withoutMotion = replaceAll(motionComicRe, in: s, with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !withoutMotion.isEmpty { s = withoutMotion }
+        let withoutBroadcast = replaceAll(broadcastTailRe, in: s, with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !withoutBroadcast.isEmpty { s = withoutBroadcast }
+        let withoutEdition = replaceAll(cnEditionTailRe, in: s, with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !withoutEdition.isEmpty { s = withoutEdition }
         s = replaceAll(multiSpaceRe, in: s, with: " ")
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }

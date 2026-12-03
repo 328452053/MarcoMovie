@@ -246,6 +246,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private let duoTrailingBlurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
     private let duoTrailingTintView = UIView()
     private let duoTrailingAlphaMaskLayer = CAGradientLayer()
+    private let padLeftNarrativeScrimLayer = CAGradientLayer()
     private let editorialReadabilityScrimLayer = CAGradientLayer()
     private let editorialBackdropGlowLayer = CAGradientLayer()
 
@@ -258,8 +259,18 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private let castLabel = UILabel()
     private let overviewLabel = UILabel()
 
+    // iPad-only Apple TV+ inline CTA row (strictly detached from view hierarchy on iPhone / Duo)
+    private let padHeroActionRow = UIStackView()
+    private let padHeroPlayButton = UIButton(type: .system)
+    private let padHeroFavoriteGlass = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
+    private let padHeroFavoriteButton = UIButton(type: .system)
+    private var isPadSpatialHeroMounted: Bool = false
+    private var currentIsFavorite: Bool = false
+    private var lastAppliedTitleAlignment: NSTextAlignment = .center
+
     private var editorialCenterXConstraint: NSLayoutConstraint?
     private var editorialLeadingConstraint: NSLayoutConstraint?
+    private var editorialLeadingFixedConstraint: NSLayoutConstraint?
     private var editorialTrailingConstraint: NSLayoutConstraint?
     private var editorialMaxWidthConstraint: NSLayoutConstraint?
     private var editorialPreferredWidthConstraint: NSLayoutConstraint?
@@ -276,7 +287,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private var currentPosterUrl: String = ""
     private var currentPreferPortrait: Bool?
     private var currentIsPrivate: Bool = false
-    private var currentIsDuoBook: Bool = false
+    private var currentIsDuoDualCabin: Bool = false
+    private var trailingDockClearanceOverride: CGFloat = 0
     private var hasLoadedRealImage: Bool = false
     private var needsArtworkReload: Bool = false
     private var rawArtworkImage: UIImage?
@@ -301,9 +313,14 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private var lastTilt: DeviceTiltParallaxDriver.TiltOffset = .zero
 
     var onDominantColorResolved: ((String, UIColor) -> Void)?
+    var onPadHeroPlayTapped: (() -> Void)?
+    var onPadHeroFavoriteTapped: (() -> Void)?
 
     var zoomSourceView: UIView { artworkView }
     var isEditorialCentered: Bool { editorialStack.alignment == .center }
+    var isPadSpatialHeroActive: Bool { isPadSpatialHeroMounted && editorialStack.alignment == .leading }
+    var mountedPadHeroPlayButton: UIButton? { isPadSpatialHeroMounted ? padHeroPlayButton : nil }
+    var mountedPadHeroFavoriteButton: UIButton? { isPadSpatialHeroMounted ? padHeroFavoriteButton : nil }
     var isDuoBookSplitActive: Bool { !duoTrailingBackdropContainer.isHidden }
     var artworkContainerFrameInCell: CGRect { artworkContainer.frame }
     var editorialStackFrameInCell: CGRect { editorialStack.frame }
@@ -314,6 +331,14 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     var currentPlane1Transform: CATransform3D { metaLabel.layer.transform }
     var currentPlane2Transform: CATransform3D { depthTitleView.currentPlane2TransformForTesting }
     var currentTitleShadowRadius: CGFloat { depthTitleView.currentShadowRadiusForTesting }
+
+    func applyTrailingDockClearance(_ inset: CGFloat) {
+        let clamped = max(0.0, inset)
+        guard abs(clamped - trailingDockClearanceOverride) > 0.5 else { return }
+        trailingDockClearanceOverride = clamped
+        updateTraitMetrics()
+        setNeedsLayout()
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -373,7 +398,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         artworkAlphaMaskLayer.locations = [0.0, 0.44, 0.58, 0.70, 0.82, 0.92, 1.0]
         artworkContainer.layer.mask = artworkAlphaMaskLayer
 
-        // iPhone Duo Book trailing-pane atmospheric backdrop (visible ONLY in `.duoBookDualVertical`)
+        // iPhone Duo unfolded dual-cabin trailing-pane atmospheric backdrop (visible in `.duoInnerLandscape` & `duoBookFolded`)
         duoTrailingBackdropContainer.backgroundColor = .clear
         duoTrailingBackdropContainer.clipsToBounds = true
         duoTrailingBackdropContainer.isHidden = true
@@ -402,6 +427,19 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         ]
         duoTrailingAlphaMaskLayer.locations = [0.0, 0.58, 0.78, 0.92, 1.0]
         duoTrailingBackdropContainer.layer.mask = duoTrailingAlphaMaskLayer
+
+        // Left-to-right cinema scrim active ONLY for iPad spatial left-aligned narrative Hero
+        padLeftNarrativeScrimLayer.startPoint = CGPoint(x: 0.0, y: 0.5)
+        padLeftNarrativeScrimLayer.endPoint = CGPoint(x: 0.72, y: 0.5)
+        padLeftNarrativeScrimLayer.colors = [
+            UIColor.black.withAlphaComponent(0.62).cgColor,
+            UIColor.black.withAlphaComponent(0.38).cgColor,
+            UIColor.black.withAlphaComponent(0.14).cgColor,
+            UIColor.clear.cgColor,
+        ]
+        padLeftNarrativeScrimLayer.locations = [0.0, 0.36, 0.70, 1.0]
+        padLeftNarrativeScrimLayer.isHidden = true
+        contentView.layer.addSublayer(padLeftNarrativeScrimLayer)
 
         // 6-stop smooth easing readability scrim mounted directly on `contentView.layer` (outside the
         // alpha-masked artworkContainer) so bright/white posters never double-attenuate text legibility,
@@ -502,6 +540,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         overviewLabel.accessibilityIdentifier = "marco.home.hero.overview"
         Self.configureAtmosphericTextShadow(on: overviewLabel)
 
+        configurePadHeroActionControls()
+
         editorialStack.addArrangedSubview(badgeRow)
         editorialStack.addArrangedSubview(depthTitleView)
         editorialStack.addArrangedSubview(metaLabel)
@@ -514,6 +554,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         )
         centerX.priority = .defaultHigh
         let leadingC = editorialStack.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 20)
+        let leadingFixedC = editorialStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 36)
+        leadingFixedC.priority = .defaultHigh
         let trailingC = editorialStack.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -20)
         let maxW = editorialStack.widthAnchor.constraint(lessThanOrEqualToConstant: 540)
         let preferredStackWidth = editorialStack.widthAnchor.constraint(
@@ -531,6 +573,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
         editorialCenterXConstraint = centerX
         editorialLeadingConstraint = leadingC
+        editorialLeadingFixedConstraint = leadingFixedC
         editorialTrailingConstraint = trailingC
         editorialMaxWidthConstraint = maxW
         editorialPreferredWidthConstraint = preferredStackWidth
@@ -566,6 +609,125 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         updateTraitMetrics()
     }
 
+    private func configurePadHeroActionControls() {
+        padHeroActionRow.translatesAutoresizingMaskIntoConstraints = false
+        padHeroActionRow.axis = .horizontal
+        padHeroActionRow.spacing = 12
+        padHeroActionRow.alignment = .center
+
+        let obsidianInk = UIColor(red: 0.043, green: 0.047, blue: 0.063, alpha: 1.0)
+        padHeroPlayButton.translatesAutoresizingMaskIntoConstraints = false
+        padHeroPlayButton.accessibilityIdentifier = "marco.home.pad_hero.play_cta"
+        padHeroPlayButton.accessibilityLabel = "立即播放"
+        let playGlyph = MarcoSymbols.image("play.fill", pointSize: 13.5, weight: .bold)
+        if #available(iOS 15.0, *) {
+            var cfg = UIButton.Configuration.filled()
+            cfg.title = "立即播放"
+            cfg.image = playGlyph
+            cfg.imagePadding = 8
+            cfg.baseBackgroundColor = .white
+            cfg.baseForegroundColor = obsidianInk
+            cfg.cornerStyle = .capsule
+            cfg.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 22, bottom: 10, trailing: 24)
+            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = UIFont.systemFont(ofSize: 15.5, weight: .semibold)
+                return out
+            }
+            padHeroPlayButton.configuration = cfg
+        } else {
+            padHeroPlayButton.setTitle("立即播放", for: .normal)
+            padHeroPlayButton.setImage(playGlyph?.withRenderingMode(.alwaysTemplate), for: .normal)
+            padHeroPlayButton.setTitleColor(obsidianInk, for: .normal)
+            padHeroPlayButton.tintColor = obsidianInk
+            padHeroPlayButton.backgroundColor = .white
+            padHeroPlayButton.titleLabel?.font = UIFont.systemFont(ofSize: 15.5, weight: .semibold)
+            padHeroPlayButton.contentEdgeInsets = UIEdgeInsets(top: 10, left: 22, bottom: 10, right: 24)
+            padHeroPlayButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -4, bottom: 0, right: 4)
+            padHeroPlayButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: -4)
+            padHeroPlayButton.applyContinuousCorners(22)
+        }
+        padHeroPlayButton.addTarget(self, action: #selector(handlePadHeroPlayTap), for: .touchUpInside)
+
+        padHeroFavoriteGlass.translatesAutoresizingMaskIntoConstraints = false
+        padHeroFavoriteGlass.overrideUserInterfaceStyle = .dark
+
+        padHeroFavoriteButton.translatesAutoresizingMaskIntoConstraints = false
+        padHeroFavoriteButton.accessibilityIdentifier = "marco.home.pad_hero.favorite_cta"
+        padHeroFavoriteButton.addTarget(self, action: #selector(handlePadHeroFavoriteTap), for: .touchUpInside)
+        padHeroFavoriteGlass.contentView.addSubview(padHeroFavoriteButton)
+
+        NSLayoutConstraint.activate([
+            padHeroPlayButton.heightAnchor.constraint(equalToConstant: 44),
+            padHeroFavoriteGlass.heightAnchor.constraint(equalToConstant: 44),
+            padHeroFavoriteButton.topAnchor.constraint(equalTo: padHeroFavoriteGlass.contentView.topAnchor),
+            padHeroFavoriteButton.bottomAnchor.constraint(equalTo: padHeroFavoriteGlass.contentView.bottomAnchor),
+            padHeroFavoriteButton.leadingAnchor.constraint(equalTo: padHeroFavoriteGlass.contentView.leadingAnchor),
+            padHeroFavoriteButton.trailingAnchor.constraint(equalTo: padHeroFavoriteGlass.contentView.trailingAnchor),
+        ])
+
+        padHeroActionRow.addArrangedSubview(padHeroPlayButton)
+        padHeroActionRow.addArrangedSubview(padHeroFavoriteGlass)
+        updatePadHeroFavoriteState(isFavorite: false)
+    }
+
+    func updatePadHeroFavoriteState(isFavorite: Bool) {
+        currentIsFavorite = isFavorite
+        let title = isFavorite ? "已收藏" : "收藏"
+        let symbolName = isFavorite ? "checkmark" : "plus"
+        let glyph = MarcoSymbols.image(symbolName, pointSize: 13.5, weight: .semibold)
+        let inkColor: UIColor = isFavorite ? MarcoColors.ratingGold : .white
+        padHeroFavoriteButton.accessibilityLabel = title
+        if #available(iOS 15.0, *) {
+            var cfg = UIButton.Configuration.plain()
+            cfg.title = title
+            cfg.image = glyph
+            cfg.imagePadding = 6
+            cfg.baseForegroundColor = inkColor
+            cfg.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 18, bottom: 10, trailing: 20)
+            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = UIFont.systemFont(ofSize: 15.0, weight: .semibold)
+                return out
+            }
+            padHeroFavoriteButton.configuration = cfg
+        } else {
+            padHeroFavoriteButton.setTitle(title, for: .normal)
+            padHeroFavoriteButton.setImage(glyph?.withRenderingMode(.alwaysTemplate), for: .normal)
+            padHeroFavoriteButton.setTitleColor(inkColor, for: .normal)
+            padHeroFavoriteButton.tintColor = inkColor
+            padHeroFavoriteButton.titleLabel?.font = UIFont.systemFont(ofSize: 15.0, weight: .semibold)
+            padHeroFavoriteButton.contentEdgeInsets = UIEdgeInsets(top: 10, left: 18, bottom: 10, right: 20)
+            padHeroFavoriteButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -3, bottom: 0, right: 3)
+            padHeroFavoriteButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 3, bottom: 0, right: -3)
+        }
+    }
+
+    private func syncPadSpatialActionRowMounted(_ shouldMount: Bool) {
+        if shouldMount {
+            if !isPadSpatialHeroMounted || padHeroActionRow.superview !== editorialStack {
+                editorialStack.addArrangedSubview(padHeroActionRow)
+                isPadSpatialHeroMounted = true
+            }
+        } else {
+            if isPadSpatialHeroMounted || padHeroActionRow.superview != nil {
+                editorialStack.removeArrangedSubview(padHeroActionRow)
+                padHeroActionRow.removeFromSuperview()
+                isPadSpatialHeroMounted = false
+            }
+        }
+    }
+
+    @objc private func handlePadHeroPlayTap() {
+        MarcoHaptics.selection()
+        onPadHeroPlayTapped?()
+    }
+
+    @objc private func handlePadHeroFavoriteTap() {
+        MarcoHaptics.light()
+        onPadHeroFavoriteTapped?()
+    }
+
     private func resolvedPostureSnapshot() -> MarcoPostureSnapshot {
         let b = contentView.bounds
         let winSize = window?.bounds.size ?? UIScreen.main.bounds.size
@@ -578,20 +740,59 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         )
     }
 
+    private func isDualCabinLayout(for snapshot: MarcoPostureSnapshot) -> Bool {
+        snapshot.isDuoUnfoldedDualCabin
+            && snapshot.leadingPaneRect.width > 100
+            && snapshot.trailingPaneRect.width > 100
+    }
+
+    private func isPadSpatialHeroLayout(for snapshot: MarcoPostureSnapshot) -> Bool {
+        snapshot.posture == .padLandscape || snapshot.posture == .padPortrait
+    }
+
+    private func effectiveTrailingDockClearance(for snapshot: MarcoPostureSnapshot) -> CGFloat {
+        guard snapshot.usesVerticalSideDock else { return 0.0 }
+        return max(trailingDockClearanceOverride, safeAreaInsets.right, snapshot.contentRightInsetForVerticalDock)
+    }
+
     private func titleDimensions(for snapshot: MarcoPostureSnapshot) -> (maxWidth: CGFloat, maxHeight: CGFloat, fallbackMaxFont: CGFloat) {
         let isCompactVertical = traitCollection.verticalSizeClass == .compact
+        let w = contentView.bounds.width > 1 ? contentView.bounds.width : snapshot.bounds.width
         switch snapshot.posture {
         case .padLandscape:
-            return (580.0, 104.0, 42.0)
+            let availableWidth = max(280.0, w - 72.0)
+            let maxW = min(580.0, availableWidth)
+            return (maxW, 104.0, 42.0)
         case .padPortrait:
-            return (540.0, 96.0, 38.0)
-        case .duoBookDualVertical:
+            let availableWidth = max(260.0, w - 56.0)
+            let maxW = min(540.0, availableWidth)
+            return (maxW, 96.0, 38.0)
+        case .duoInnerLandscape:
             let trailingW = snapshot.trailingPaneRect.width
             let pad: CGFloat = trailingW >= 300 ? 20.0 : 12.0
             let paneMaxW = max(160.0, min(380.0, trailingW - pad * 2.0))
             return (paneMaxW, 84.0, 34.0)
-        case .compactPhone, .duoTabletopHorizontal:
-            let w = contentView.bounds.width > 1 ? contentView.bounds.width : snapshot.bounds.width
+        case .duoPartiallyFolded:
+            if snapshot.isDuoBook {
+                let trailingW = snapshot.trailingPaneRect.width
+                let pad: CGFloat = trailingW >= 300 ? 20.0 : 12.0
+                let paneMaxW = max(160.0, min(380.0, trailingW - pad * 2.0))
+                return (paneMaxW, 84.0, 34.0)
+            }
+            let titleMaxWidth = min(max(w - 40.0, 260.0), 350.0)
+            let titleMaxHeight: CGFloat = isCompactVertical ? 48.0 : 74.0
+            return (titleMaxWidth, titleMaxHeight, 32.0)
+        case .duoOuterCompact:
+            let rightClearance = effectiveTrailingDockClearance(for: snapshot)
+            let usableW = max(180.0, w - rightClearance)
+            let titleMaxWidth = min(max(usableW - 36.0, 180.0), 340.0)
+            let titleMaxHeight: CGFloat = isCompactVertical ? 48.0 : 74.0
+            return (titleMaxWidth, titleMaxHeight, 30.0)
+        case .duoInnerPortrait:
+            let titleMaxWidth = min(max(w - 40.0, 260.0), 480.0)
+            let titleMaxHeight: CGFloat = isCompactVertical ? 48.0 : 88.0
+            return (titleMaxWidth, titleMaxHeight, 36.0)
+        case .compactPhone:
             let titleMaxWidth = min(max(w - 40.0, 260.0), 350.0)
             let titleMaxHeight: CGFloat = isCompactVertical ? 48.0 : 74.0
             return (titleMaxWidth, titleMaxHeight, 32.0)
@@ -611,7 +812,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         _ text: String,
         font: UIFont,
         color: UIColor,
-        lineSpacing: CGFloat = 0
+        lineSpacing: CGFloat = 0,
+        alignment: NSTextAlignment = .center
     ) -> NSAttributedString {
         let contactShadow = NSShadow()
         contactShadow.shadowColor = UIColor.black.withAlphaComponent(0.72)
@@ -619,7 +821,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         contactShadow.shadowBlurRadius = 2.0
 
         let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .center
+        paragraph.alignment = alignment
         paragraph.lineBreakMode = .byTruncatingTail
         if lineSpacing > 0 {
             paragraph.lineSpacing = lineSpacing
@@ -653,7 +855,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         currentPosterUrl = ""
         currentPreferPortrait = nil
         currentIsPrivate = false
-        currentIsDuoBook = false
+        currentIsDuoDualCabin = false
+        trailingDockClearanceOverride = 0
         hasLoadedRealImage = false
         needsArtworkReload = false
         rawArtworkImage = nil
@@ -663,6 +866,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         lastAppliedTitleMaxHeight = 0
         lastHeroConfig = nil
         artworkView.image = nil
+        artworkView.layer.contentsRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
         duoTrailingBackdropImageView.image = nil
         overscrollAmount = 0
         lastHorizontalRel = 0
@@ -676,6 +880,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         metaLabel.layer.transform = CATransform3DIdentity
         castLabel.layer.transform = CATransform3DIdentity
         overviewLabel.layer.transform = CATransform3DIdentity
+        padHeroActionRow.layer.transform = CATransform3DIdentity
         CATransaction.commit()
         metaLabel.attributedText = nil
         metaLabel.text = nil
@@ -687,6 +892,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         overviewLabel.isHidden = true
         depthTitleView.prepareForReuse()
         onDominantColorResolved = nil
+        onPadHeroPlayTapped = nil
+        onPadHeroFavoriteTapped = nil
     }
 
     override func layoutSubviews() {
@@ -733,19 +940,36 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private func updateTraitMetrics() {
         let snapshot = resolvedPostureSnapshot()
         let isCompactVertical = traitCollection.verticalSizeClass == .compact
+        let isPadSpatial = isPadSpatialHeroLayout(for: snapshot)
+        let targetTitleAlignment: NSTextAlignment = isPadSpatial ? .left : .center
+        let targetTextAlignment: NSTextAlignment = isPadSpatial ? .left : .center
         let b = contentView.bounds
         let effectiveW = b.width > 1 ? b.width : snapshot.bounds.width
         let titleSpec = titleDimensions(for: snapshot)
+
+        syncPadSpatialActionRowMounted(isPadSpatial)
+
+        let targetStackAlignment: UIStackView.Alignment = isPadSpatial ? .leading : .center
+        let alignmentFlipped = (editorialStack.alignment != targetStackAlignment)
+        if alignmentFlipped {
+            editorialStack.alignment = targetStackAlignment
+            metaLabel.textAlignment = targetTextAlignment
+            castLabel.textAlignment = targetTextAlignment
+            overviewLabel.textAlignment = targetTextAlignment
+        }
 
         if abs(depthTitleView.preferredFallbackMaxFontSize - titleSpec.fallbackMaxFont) > 0.1 {
             depthTitleView.preferredFallbackMaxFontSize = titleSpec.fallbackMaxFont
         }
         if let cfg = lastHeroConfig,
            currentVideoId == cfg.video.id,
-           (abs(lastAppliedTitleMaxWidth - titleSpec.maxWidth) > 2.0 || abs(lastAppliedTitleMaxHeight - titleSpec.maxHeight) > 2.0)
+           (abs(lastAppliedTitleMaxWidth - titleSpec.maxWidth) > 2.0
+               || abs(lastAppliedTitleMaxHeight - titleSpec.maxHeight) > 2.0
+               || lastAppliedTitleAlignment != targetTitleAlignment)
         {
             lastAppliedTitleMaxWidth = titleSpec.maxWidth
             lastAppliedTitleMaxHeight = titleSpec.maxHeight
+            lastAppliedTitleAlignment = targetTitleAlignment
             depthTitleView.configure(
                 video: cfg.video,
                 override: cfg.override,
@@ -754,15 +978,25 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 isPrivate: cfg.isPrivate,
                 maxWidth: titleSpec.maxWidth,
                 maxHeight: titleSpec.maxHeight,
-                alignment: .center
+                alignment: targetTitleAlignment
             )
+            if alignmentFlipped {
+                applyEditorialMetadata(video: cfg.video)
+            }
         }
 
-        if snapshot.isDuoBook && snapshot.trailingPaneRect.width > 120 {
+        if isDualCabinLayout(for: snapshot) {
             let trailing = snapshot.trailingPaneRect
             let pad: CGFloat = trailing.width >= 300 ? 20.0 : 12.0
             let paneMaxW = max(160.0, min(420.0, trailing.width - pad * 2.0))
+            let trailingEdgeClearance = max(0.0, effectiveW - trailing.maxX) + pad
 
+            if editorialLeadingFixedConstraint?.isActive == true {
+                editorialLeadingFixedConstraint?.isActive = false
+            }
+            if editorialCenterXConstraint?.isActive == false {
+                editorialCenterXConstraint?.isActive = true
+            }
             if editorialPreferredWidthConstraint?.isActive == true {
                 editorialPreferredWidthConstraint?.isActive = false
             }
@@ -782,8 +1016,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             if let c = editorialLeadingConstraint, abs(c.constant - targetLead) > 0.5 {
                 c.constant = targetLead
             }
-            if let c = editorialTrailingConstraint, abs(c.constant - (-pad)) > 0.5 {
-                c.constant = -pad
+            if let c = editorialTrailingConstraint, abs(c.constant - (-trailingEdgeClearance)) > 0.5 {
+                c.constant = -trailingEdgeClearance
             }
             if editorialBottomConstraint?.isActive == true {
                 editorialBottomConstraint?.isActive = false
@@ -796,23 +1030,32 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             if let c = overviewMaxWidthConstraint, abs(c.constant - targetOverviewW) > 0.5 {
                 c.constant = targetOverviewW
             }
-        } else {
-            let targetStackMaxW: CGFloat
-            let targetOverviewW: CGFloat
-            switch snapshot.posture {
-            case .padLandscape:
-                targetStackMaxW = 620.0
-                targetOverviewW = 540.0
-            case .padPortrait:
-                targetStackMaxW = 560.0
-                targetOverviewW = 480.0
-            case .compactPhone, .duoTabletopHorizontal, .duoBookDualVertical:
-                targetStackMaxW = 540.0
-                targetOverviewW = isCompactVertical ? 420.0 : 330.0
-            }
+        } else if isPadSpatial {
+            let leadingMargin: CGFloat = (snapshot.posture == .padLandscape) ? 36.0 : 28.0
+            let targetStackMaxW: CGFloat = (snapshot.posture == .padLandscape) ? 580.0 : 540.0
+            let targetOverviewW: CGFloat = (snapshot.posture == .padLandscape) ? 520.0 : 480.0
 
             if editorialDuoPreferredWidthConstraint?.isActive == true {
                 editorialDuoPreferredWidthConstraint?.isActive = false
+            }
+            if editorialCenterXConstraint?.isActive == true {
+                editorialCenterXConstraint?.isActive = false
+            }
+            if let c = editorialLeadingFixedConstraint, abs(c.constant - leadingMargin) > 0.5 {
+                c.constant = leadingMargin
+            }
+            if editorialLeadingFixedConstraint?.isActive == false {
+                editorialLeadingFixedConstraint?.isActive = true
+            }
+            if let c = editorialLeadingConstraint, abs(c.constant - leadingMargin) > 0.5 {
+                c.constant = leadingMargin
+            }
+            if let c = editorialTrailingConstraint, abs(c.constant - (-leadingMargin)) > 0.5 {
+                c.constant = -leadingMargin
+            }
+            let preferredWidthDelta = -(leadingMargin * 2.0)
+            if let c = editorialPreferredWidthConstraint, abs(c.constant - preferredWidthDelta) > 0.5 {
+                c.constant = preferredWidthDelta
             }
             if editorialPreferredWidthConstraint?.isActive == false {
                 editorialPreferredWidthConstraint?.isActive = true
@@ -820,15 +1063,63 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             if let c = editorialMaxWidthConstraint, abs(c.constant - targetStackMaxW) > 0.5 {
                 c.constant = targetStackMaxW
             }
-            let targetCenterX = effectiveW * 0.5
+            if editorialCenterYConstraint?.isActive == true {
+                editorialCenterYConstraint?.isActive = false
+            }
+            if editorialBottomConstraint?.isActive == false {
+                editorialBottomConstraint?.isActive = true
+            }
+            if let c = overviewMaxWidthConstraint, abs(c.constant - targetOverviewW) > 0.5 {
+                c.constant = targetOverviewW
+            }
+        } else {
+            let rightClearance: CGFloat = snapshot.isDuoOuter ? effectiveTrailingDockClearance(for: snapshot) : 0.0
+            let horizontalPad: CGFloat = snapshot.isDuoOuter ? 16.0 : 20.0
+            let usableW = max(160.0, effectiveW - rightClearance)
+
+            let targetStackMaxW: CGFloat
+            let targetOverviewW: CGFloat
+            switch snapshot.posture {
+            case .duoInnerPortrait:
+                targetStackMaxW = 540.0
+                targetOverviewW = 440.0
+            case .duoOuterCompact:
+                targetStackMaxW = max(160.0, min(540.0, usableW - horizontalPad * 2.0))
+                targetOverviewW = max(160.0, min(isCompactVertical ? 360.0 : 320.0, usableW - horizontalPad * 2.0))
+            case .compactPhone, .duoInnerLandscape, .duoPartiallyFolded, .padLandscape, .padPortrait:
+                targetStackMaxW = 540.0
+                targetOverviewW = isCompactVertical ? 420.0 : 330.0
+            }
+
+            if editorialLeadingFixedConstraint?.isActive == true {
+                editorialLeadingFixedConstraint?.isActive = false
+            }
+            if editorialCenterXConstraint?.isActive == false {
+                editorialCenterXConstraint?.isActive = true
+            }
+            if editorialDuoPreferredWidthConstraint?.isActive == true {
+                editorialDuoPreferredWidthConstraint?.isActive = false
+            }
+            let preferredWidthDelta = -(rightClearance + horizontalPad * 2.0)
+            if let c = editorialPreferredWidthConstraint, abs(c.constant - preferredWidthDelta) > 0.5 {
+                c.constant = preferredWidthDelta
+            }
+            if editorialPreferredWidthConstraint?.isActive == false {
+                editorialPreferredWidthConstraint?.isActive = true
+            }
+            if let c = editorialMaxWidthConstraint, abs(c.constant - targetStackMaxW) > 0.5 {
+                c.constant = targetStackMaxW
+            }
+            let targetCenterX = usableW * 0.5
             if let c = editorialCenterXConstraint, abs(c.constant - targetCenterX) > 0.5 {
                 c.constant = targetCenterX
             }
-            if let c = editorialLeadingConstraint, abs(c.constant - 20.0) > 0.5 {
-                c.constant = 20.0
+            if let c = editorialLeadingConstraint, abs(c.constant - horizontalPad) > 0.5 {
+                c.constant = horizontalPad
             }
-            if let c = editorialTrailingConstraint, abs(c.constant - (-20.0)) > 0.5 {
-                c.constant = -20.0
+            let targetTrailing = -(rightClearance + horizontalPad)
+            if let c = editorialTrailingConstraint, abs(c.constant - targetTrailing) > 0.5 {
+                c.constant = targetTrailing
             }
             if editorialCenterYConstraint?.isActive == true {
                 editorialCenterYConstraint?.isActive = false
@@ -842,7 +1133,9 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             }
         }
 
-        let targetBottom: CGFloat = isCompactVertical ? -16 : -28
+        let targetBottom: CGFloat = isCompactVertical
+            ? -16
+            : (snapshot.posture == .padLandscape ? -38 : -28)
         if editorialBottomConstraint?.constant != targetBottom {
             editorialBottomConstraint?.constant = targetBottom
         }
@@ -862,6 +1155,9 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         editorialStack.setCustomSpacing(isCompactVertical ? 6 : 9, after: depthTitleView)
         editorialStack.setCustomSpacing(isCompactVertical ? 3 : 5, after: metaLabel)
         editorialStack.setCustomSpacing(isCompactVertical ? 4 : 6, after: castLabel)
+        if isPadSpatialHeroMounted {
+            editorialStack.setCustomSpacing(14, after: overviewLabel)
+        }
     }
 
     /// Pure-GPU 120Hz 3-plane CATransform3D parallax (Plane 0 poster, Plane 1 metadata, Plane 2 depth title + gyro tilt).
@@ -879,7 +1175,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         lastTilt = tilt
 
         let snapshot = resolvedPostureSnapshot()
-        let isDuoBook = snapshot.isDuoBook && snapshot.leadingPaneRect.width > 100 && snapshot.trailingPaneRect.width > 100
+        let isDualCabin = isDualCabinLayout(for: snapshot)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -889,19 +1185,22 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         let b = contentView.bounds
         if b.width > 1 && b.height > 1 && abs(nextOverscroll - overscrollAmount) > 0.25 {
             overscrollAmount = nextOverscroll
-            let artworkW = isDuoBook ? snapshot.leadingPaneRect.width : b.width
+            let artworkW = isDualCabin ? snapshot.leadingPaneRect.width : b.width
             artworkContainer.frame = CGRect(x: 0, y: -nextOverscroll, width: artworkW, height: b.height + nextOverscroll)
             artworkView.bounds = CGRect(origin: .zero, size: CGSize(width: artworkW, height: b.height))
             artworkView.center = CGPoint(x: artworkW * 0.5, y: nextOverscroll + b.height * 0.5)
             artworkAlphaMaskLayer.frame = artworkContainer.bounds
             let safeTop = max(safeAreaInsets.top, window?.safeAreaInsets.top ?? 0)
             topVignetteLayer.frame = CGRect(x: 0, y: 0, width: artworkW, height: safeTop + 86.0)
-            if isDuoBook {
-                let trailing = snapshot.trailingPaneRect
+            if isDualCabin {
+                let trailingX = snapshot.isDuoInnerLandscape ? snapshot.leadingPaneRect.maxX : snapshot.trailingPaneRect.minX
+                let trailingW = snapshot.isDuoInnerLandscape
+                    ? max(0.0, b.width - trailingX)
+                    : snapshot.trailingPaneRect.width
                 duoTrailingBackdropContainer.frame = CGRect(
-                    x: trailing.minX,
+                    x: trailingX,
                     y: -nextOverscroll,
-                    width: trailing.width,
+                    width: trailingW,
                     height: b.height + nextOverscroll
                 )
                 duoTrailingBackdropImageView.frame = duoTrailingBackdropContainer.bounds
@@ -917,6 +1216,9 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             metaLabel.layer.transform = CATransform3DIdentity
             castLabel.layer.transform = CATransform3DIdentity
             overviewLabel.layer.transform = CATransform3DIdentity
+            if isPadSpatialHeroMounted {
+                padHeroActionRow.layer.transform = CATransform3DIdentity
+            }
             depthTitleView.applyPlane2Motion(
                 horizontalRelativeOffset: 0,
                 containerWidth: effectiveWidth,
@@ -928,7 +1230,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         }
 
         // Plane 0 (artworkView.layer, z = 0): 0.36x horizontal lag with 1.08x overscan & top-anchored pull elastic zoom
-        let tx = boundedRel * (isDuoBook ? 0.22 : 0.36)
+        let tx = boundedRel * (isDualCabin ? 0.22 : 0.36)
         let baseScale: CGFloat = 1.08
         let finalScale: CGFloat
         let ty: CGFloat
@@ -946,13 +1248,16 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         artworkView.layer.transform = CATransform3DConcat(scaleTransform, translateTransform)
 
         // Plane 1 (midground metadata, z = +18)
-        let midTx = -boundedRel * (isDuoBook ? 0.10 : 0.18)
+        let midTx = -boundedRel * (isDualCabin ? 0.10 : 0.18)
         let midTy: CGFloat = offsetY < 0 ? (-offsetY * 0.06) : (-offsetY * 0.14)
         let midTransform = CATransform3DMakeTranslation(midTx, midTy, 0)
         badgeRow.layer.transform = midTransform
         metaLabel.layer.transform = midTransform
         castLabel.layer.transform = midTransform
         overviewLabel.layer.transform = midTransform
+        if isPadSpatialHeroMounted {
+            padHeroActionRow.layer.transform = midTransform
+        }
 
         // Plane 2 (depthTitleView, z = +40)
         depthTitleView.applyPlane2Motion(
@@ -967,11 +1272,12 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private func layoutArtworkBaseGeometry() {
         let b = contentView.bounds
         let snapshot = resolvedPostureSnapshot()
-        let isDuoBook = snapshot.isDuoBook && snapshot.leadingPaneRect.width > 100 && snapshot.trailingPaneRect.width > 100
+        let isDualCabin = isDualCabinLayout(for: snapshot)
+        let isPadSpatial = isPadSpatialHeroLayout(for: snapshot)
         let overscroll = max(0, -lastVerticalOffset)
         overscrollAmount = overscroll
         let stretchedH = b.height + overscroll
-        let artworkW = isDuoBook ? snapshot.leadingPaneRect.width : b.width
+        let artworkW = isDualCabin ? snapshot.leadingPaneRect.width : b.width
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -982,39 +1288,53 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         topVignetteLayer.frame = CGRect(x: 0, y: 0, width: artworkW, height: safeTop + 86.0)
         artworkAlphaMaskLayer.frame = artworkContainer.bounds
 
-        if isDuoBook {
-            let trailing = snapshot.trailingPaneRect
+        if isDualCabin {
+            // In Duo Inner Landscape, extend atmospheric trailing backdrop full width (`leadingPane.maxX...b.width`)
+            // underneath the right vertical dock (ZERO black bar); in Duo Book Folded, stay clear of the wider center hinge.
+            let trailingX = snapshot.isDuoInnerLandscape ? snapshot.leadingPaneRect.maxX : snapshot.trailingPaneRect.minX
+            let trailingW = snapshot.isDuoInnerLandscape
+                ? max(0.0, b.width - trailingX)
+                : snapshot.trailingPaneRect.width
             duoTrailingBackdropContainer.isHidden = false
             duoTrailingBackdropContainer.frame = CGRect(
-                x: trailing.minX,
+                x: trailingX,
                 y: -overscroll,
-                width: trailing.width,
+                width: trailingW,
                 height: stretchedH
             )
             duoTrailingBackdropImageView.frame = duoTrailingBackdropContainer.bounds
             duoTrailingBlurView.frame = duoTrailingBackdropContainer.bounds
             duoTrailingTintView.frame = duoTrailingBackdropContainer.bounds
             duoTrailingAlphaMaskLayer.frame = duoTrailingBackdropContainer.bounds
+            padLeftNarrativeScrimLayer.isHidden = true
             editorialReadabilityScrimLayer.frame = CGRect(
-                x: trailing.minX,
+                x: trailingX,
                 y: 0,
-                width: trailing.width,
+                width: trailingW,
                 height: b.height
             )
         } else {
             duoTrailingBackdropContainer.isHidden = true
             editorialReadabilityScrimLayer.frame = b
+            if isPadSpatial && b.width > 1 && b.height > 1 {
+                padLeftNarrativeScrimLayer.isHidden = false
+                padLeftNarrativeScrimLayer.frame = CGRect(x: 0, y: 0, width: b.width, height: b.height * 0.94)
+            } else {
+                padLeftNarrativeScrimLayer.isHidden = true
+            }
         }
 
         let stackFrame = editorialStack.frame
         if stackFrame.width > 1, stackFrame.height > 1, b.width > 1, b.height > 1 {
-            let boundMinX: CGFloat = isDuoBook ? snapshot.trailingPaneRect.minX : 0
-            let boundMaxX: CGFloat = isDuoBook ? snapshot.trailingPaneRect.maxX : b.width
+            let boundMinX: CGFloat = isDualCabin ? snapshot.trailingPaneRect.minX : 0
+            let boundMaxX: CGFloat = isDualCabin
+                ? snapshot.trailingPaneRect.maxX
+                : (snapshot.isDuoOuter ? max(1.0, b.width - effectiveTrailingDockClearance(for: snapshot)) : b.width)
             let boundWidth = max(1.0, boundMaxX - boundMinX)
             var glowRect = stackFrame.insetBy(dx: -44, dy: -28)
             if glowRect.minX < boundMinX || glowRect.maxX > boundMaxX {
                 let clampedWidth = min(glowRect.width, boundWidth)
-                glowRect.origin.x = boundMinX + floor((boundWidth - clampedWidth) * 0.5)
+                glowRect.origin.x = isPadSpatial ? boundMinX : (boundMinX + floor((boundWidth - clampedWidth) * 0.5))
                 glowRect.size.width = clampedWidth
             }
             if glowRect.maxY > b.height {
@@ -1031,7 +1351,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
     private func currentArtworkStageSize(for snapshot: MarcoPostureSnapshot) -> CGSize {
         let b = contentView.bounds
-        if snapshot.isDuoBook && snapshot.leadingPaneRect.width > 100 {
+        if isDualCabinLayout(for: snapshot) {
             let h = b.height > 1 ? b.height : max(snapshot.bounds.height * 0.70, 420.0)
             return CGSize(width: snapshot.leadingPaneRect.width, height: h)
         }
@@ -1060,8 +1380,12 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
         let snapshot = resolvedPostureSnapshot()
         let stageSize = currentArtworkStageSize(for: snapshot)
+        let isPadLandscape = (snapshot.posture == .padLandscape)
+        // Strictly disable vertical-poster-box widescreen compositing on iPad Landscape:
+        // iPad Landscape Hero is ALWAYS 100% full-bleed 16:9 (upper-third subject-framed crop during fallback).
         let shouldComposite = !isPlaceholder
-            && !snapshot.isDuoBook
+            && !snapshot.isDuoUnfoldedDualCabin
+            && !isPadLandscape
             && PosterImageLoader.shouldUseWidescreenCinemaComposite(
                 imageSize: rawImage.size,
                 stageSize: stageSize
@@ -1070,6 +1394,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         if shouldComposite {
             isUsingWidescreenComposite = true
             lastWidescreenStageSize = stageSize
+            artworkView.layer.contentsRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
             if artworkView.image == nil {
                 artworkView.contentMode = .scaleAspectFill
                 artworkView.image = rawImage
@@ -1086,6 +1411,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 else { return }
                 self.widescreenCompositeTask = nil
                 self.artworkView.contentMode = .scaleAspectFill
+                self.artworkView.layer.contentsRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
                 if composed !== self.artworkView.image {
                     if animated && !UIAccessibility.isReduceMotionEnabled {
                         UIView.transition(
@@ -1104,7 +1430,16 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         } else {
             isUsingWidescreenComposite = false
             lastWidescreenStageSize = stageSize
-            artworkView.contentMode = .scaleAspectFill
+            if isPadLandscape {
+                PosterImageLoader.applyUpperThirdCinematicCrop(
+                    to: artworkView,
+                    image: rawImage,
+                    stageSize: stageSize
+                )
+            } else {
+                artworkView.contentMode = .scaleAspectFill
+                artworkView.layer.contentsRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
+            }
             if rawImage !== artworkView.image {
                 if animated && !UIAccessibility.isReduceMotionEnabled {
                     UIView.transition(
@@ -1126,7 +1461,19 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         guard hasLoadedRealImage, let raw = rawArtworkImage else { return }
         let snapshot = resolvedPostureSnapshot()
         let stageSize = currentArtworkStageSize(for: snapshot)
-        let shouldCompositeNow = !snapshot.isDuoBook
+        let isPadLandscape = (snapshot.posture == .padLandscape)
+        if isPadLandscape {
+            PosterImageLoader.applyUpperThirdCinematicCrop(
+                to: artworkView,
+                image: raw,
+                stageSize: stageSize
+            )
+            if isUsingWidescreenComposite {
+                applyArtworkImage(raw, animated: false, isPlaceholder: false)
+            }
+            return
+        }
+        let shouldCompositeNow = !snapshot.isDuoUnfoldedDualCabin
             && PosterImageLoader.shouldUseWidescreenCinemaComposite(
                 imageSize: raw.size,
                 stageSize: stageSize
@@ -1140,10 +1487,20 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
     func updateEnrichedMetadata(video: CmsVideo) {
         guard currentVideoId == video.id else { return }
+        if var cfg = lastHeroConfig, cfg.video.id == video.id {
+            cfg.video = video
+            lastHeroConfig = cfg
+        }
         applyEditorialMetadata(video: video)
     }
 
     private func applyEditorialMetadata(video: CmsVideo) {
+        let snapshot = resolvedPostureSnapshot()
+        let textAlignment: NSTextAlignment = isPadSpatialHeroLayout(for: snapshot) ? .left : .center
+        metaLabel.textAlignment = textAlignment
+        castLabel.textAlignment = textAlignment
+        overviewLabel.textAlignment = textAlignment
+
         if let score = video.doubanScore, score > 0 {
             ratingPill.text = String(format: "★ %.1f", score)
             ratingPill.isHidden = false
@@ -1172,7 +1529,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         metaLabel.attributedText = Self.makeEditorialAttributedText(
             metaText,
             font: MarcoTypography.cardSubtitle,
-            color: UIColor.white.withAlphaComponent(0.92)
+            color: UIColor.white.withAlphaComponent(0.92),
+            alignment: textAlignment
         )
 
         let rawActor = Self.firstNonEmpty(video.actor, cardSubParsed?.actor)
@@ -1184,14 +1542,16 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             castLabel.attributedText = Self.makeEditorialAttributedText(
                 "主演：" + actors.joined(separator: " · "),
                 font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
-                color: UIColor.white.withAlphaComponent(0.88)
+                color: UIColor.white.withAlphaComponent(0.88),
+                alignment: textAlignment
             )
             castLabel.isHidden = false
         } else if !directors.isEmpty {
             castLabel.attributedText = Self.makeEditorialAttributedText(
                 "导演：" + directors.joined(separator: " · "),
                 font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
-                color: UIColor.white.withAlphaComponent(0.88)
+                color: UIColor.white.withAlphaComponent(0.88),
+                alignment: textAlignment
             )
             castLabel.isHidden = false
         } else {
@@ -1212,7 +1572,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 cleanSynopsis,
                 font: UIFont.systemFont(ofSize: 13.5, weight: .regular),
                 color: UIColor.white.withAlphaComponent(0.84),
-                lineSpacing: 2.0
+                lineSpacing: 2.0,
+                alignment: textAlignment
             )
             overviewLabel.isHidden = false
         } else {
@@ -1231,10 +1592,20 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         headers: [String: String],
         tmdbApiKey: String,
         isPrivate: Bool,
-        preferPortrait explicitPreferPortrait: Bool? = nil
+        preferPortrait explicitPreferPortrait: Bool? = nil,
+        trailingDockInset: CGFloat = 0,
+        isFavorite: Bool = false
     ) {
+        trailingDockClearanceOverride = max(0.0, trailingDockInset)
         let snapshot = resolvedPostureSnapshot()
-        let preferPortrait = snapshot.isDuoBook ? true : (explicitPreferPortrait ?? (bounds.width <= bounds.height))
+        let isDualCabin = snapshot.isDuoUnfoldedDualCabin
+        let isPadSpatial = isPadSpatialHeroLayout(for: snapshot)
+        let isPadLandscape = (snapshot.posture == .padLandscape)
+        let preferPortrait: Bool = {
+            if isDualCabin { return true }
+            if isPadLandscape { return false }
+            return explicitPreferPortrait ?? (bounds.width <= bounds.height)
+        }()
         let isPad = snapshot.isPad || UIDevice.current.userInterfaceIdiom == .pad
         let heroMaxPixelDim: CGFloat = isPad ? 2800 : 2600
 
@@ -1242,17 +1613,20 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             && (currentPosterUrl == video.poster)
             && (currentPreferPortrait == preferPortrait)
             && (currentIsPrivate == isPrivate)
-            && (currentIsDuoBook == snapshot.isDuoBook)
+            && (currentIsDuoDualCabin == isDualCabin)
 
         lastHeroConfig = (video, override, headers, tmdbApiKey, isPrivate, explicitPreferPortrait)
+        updatePadHeroFavoriteState(isFavorite: isFavorite)
 
         let rawBadge = video.remarks.trimmingCharacters(in: .whitespacesAndNewlines)
         remarksPill.text = rawBadge.isEmpty ? "影院推荐" : rawBadge
 
         let titleSpec = titleDimensions(for: snapshot)
+        let titleAlignment: NSTextAlignment = isPadSpatial ? .left : .center
         depthTitleView.preferredFallbackMaxFontSize = titleSpec.fallbackMaxFont
         lastAppliedTitleMaxWidth = titleSpec.maxWidth
         lastAppliedTitleMaxHeight = titleSpec.maxHeight
+        lastAppliedTitleAlignment = titleAlignment
         depthTitleView.configure(
             video: video,
             override: override,
@@ -1261,15 +1635,15 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             isPrivate: isPrivate,
             maxWidth: titleSpec.maxWidth,
             maxHeight: titleSpec.maxHeight,
-            alignment: .center
+            alignment: titleAlignment
         )
 
         applyEditorialMetadata(video: video)
+        updateTraitMetrics()
 
         // Zero in-flight cancellation guard: if video identity, poster URL, orientation mode, privacy,
-        // and DuoBook posture are unchanged, keep existing loaded artwork or in-flight requests alive!
+        // and Duo dual-cabin posture are unchanged, keep existing loaded artwork or in-flight requests alive!
         if isSameVideoIdentity && (hasLoadedRealImage || imageToken != nil || textlessLoadToken != nil) {
-            updateTraitMetrics()
             reevaluateWidescreenCompositeIfNeeded()
             return
         }
@@ -1295,7 +1669,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         currentPosterUrl = video.poster
         currentPreferPortrait = preferPortrait
         currentIsPrivate = isPrivate
-        currentIsDuoBook = snapshot.isDuoBook
+        currentIsDuoDualCabin = isDualCabin
         lastHorizontalRel = 0
 
         let expectedId = video.id
@@ -1303,12 +1677,11 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         let overrideTitle = override?.matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let lookupTitle = !overrideTitle.isEmpty
             ? overrideTitle
-            : video.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            : CanonicalTitleCleaner.clean(video.title)
         let overrideYear = override?.matchedYear.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let rawLookupYear = !overrideYear.isEmpty
+        let lookupYear: String? = !overrideYear.isEmpty
             ? overrideYear
-            : video.year.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lookupYear: String? = rawLookupYear.isEmpty ? nil : rawLookupYear
+            : CanonicalTitleCleaner.extractYear(from: video.title, fallbackYear: video.year)
 
         // 0. 0ms Clean Textless Key-Art memory cache fast-path (ZERO flicker, ZERO second network request)
         if !isPrivate,
@@ -1432,7 +1805,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 title: video.title,
                 subtitle: video.remarks,
                 seed: video.id,
-                aspectRatio: 4.0 / 5.0,
+                aspectRatio: isPadLandscape ? (16.0 / 9.0) : (4.0 / 5.0),
                 includeText: false
             )
             applyArtworkImage(placeholder, animated: false, isPlaceholder: true)
@@ -1711,6 +2084,8 @@ private final class HomeHeroPageIndicatorFooterView: UICollectionReusableView {
     static let elementKind = "HomeHeroPageIndicatorFooter"
 
     private let pageControl = UIPageControl()
+    private var centerXConstraint: NSLayoutConstraint?
+    private var trailingConstraint: NSLayoutConstraint?
     var onPageSelected: ((Int) -> Void)?
 
     override init(frame: CGRect) {
@@ -1721,8 +2096,14 @@ private final class HomeHeroPageIndicatorFooterView: UICollectionReusableView {
         pageControl.addTarget(self, action: #selector(handlePageChanged), for: .valueChanged)
         addSubview(pageControl)
 
+        let centerC = pageControl.centerXAnchor.constraint(equalTo: centerXAnchor)
+        let trailingC = pageControl.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -36)
+        trailingC.isActive = false
+        centerXConstraint = centerC
+        trailingConstraint = trailingC
+
         NSLayoutConstraint.activate([
-            pageControl.centerXAnchor.constraint(equalTo: centerXAnchor),
+            centerC,
             pageControl.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
@@ -1732,10 +2113,21 @@ private final class HomeHeroPageIndicatorFooterView: UICollectionReusableView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(numberOfPages: Int, currentPage: Int, useLightInk: Bool) {
+    func configure(numberOfPages: Int, currentPage: Int, useLightInk: Bool, alignsTrailing: Bool = false) {
         pageControl.numberOfPages = numberOfPages
         pageControl.currentPage = min(max(currentPage, 0), max(0, numberOfPages - 1))
+        updateAlignment(alignsTrailing: alignsTrailing)
         updateForegroundPolarity(useLightInk: useLightInk)
+    }
+
+    func updateAlignment(alignsTrailing: Bool) {
+        if alignsTrailing {
+            centerXConstraint?.isActive = false
+            trailingConstraint?.isActive = true
+        } else {
+            trailingConstraint?.isActive = false
+            centerXConstraint?.isActive = true
+        }
     }
 
     func updateCurrentPage(_ page: Int) {
@@ -1769,6 +2161,316 @@ private final class HomeHeroPageIndicatorFooterView: UICollectionReusableView {
 
     @objc private func handlePageChanged() {
         onPageSelected?(pageControl.currentPage)
+    }
+}
+
+// MARK: - iPad Cinematic 16:9 Bento Feature Cell (Separate from 2:3 PosterCardCell)
+
+private final class HomeBentoFeatureCell: UICollectionViewCell, UIPointerInteractionDelegate {
+    static let reuseIdentifier = "HomeBentoFeatureCell"
+
+    private let cardContainer = UIView()
+    private let artworkImageView = UIImageView()
+    private let scrimLayer = CAGradientLayer()
+    private let badgeLabel = PaddedBadgeLabel()
+    private let playCircle = UIView()
+    private let playGlyphView = UIImageView()
+    private let titleLabel = UILabel()
+    private let subtitleLabel = UILabel()
+    private let progressTrack = UIView()
+    private let progressFill = UIView()
+    private var progressFillWidthConstraint: NSLayoutConstraint?
+
+    private var imageToken: PosterImageLoadToken?
+    private var currentModelID: String?
+    private var rawArtwork: UIImage?
+    private var hasLoadedRealArtwork = false
+
+    var zoomSourceView: UIView { cardContainer }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        imageToken?.cancel()
+    }
+
+    private func setup() {
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
+
+        cardContainer.translatesAutoresizingMaskIntoConstraints = false
+        cardContainer.backgroundColor = MarcoColors.posterPlaceholderBase
+        cardContainer.applyContinuousCorners(MarcoRadii.card)
+        cardContainer.applyHairlineBorder()
+        contentView.addSubview(cardContainer)
+
+        artworkImageView.translatesAutoresizingMaskIntoConstraints = false
+        artworkImageView.contentMode = .scaleAspectFill
+        artworkImageView.clipsToBounds = true
+        cardContainer.addSubview(artworkImageView)
+
+        scrimLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        scrimLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        scrimLayer.colors = [
+            UIColor.clear.cgColor,
+            UIColor.black.withAlphaComponent(0.14).cgColor,
+            UIColor.black.withAlphaComponent(0.56).cgColor,
+            UIColor.black.withAlphaComponent(0.84).cgColor,
+        ]
+        scrimLayer.locations = [0.0, 0.36, 0.70, 1.0]
+        cardContainer.layer.addSublayer(scrimLayer)
+
+        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeLabel.font = MarcoTypography.badge
+        badgeLabel.textColor = .white
+        badgeLabel.backgroundColor = UIColor.black.withAlphaComponent(0.52)
+        badgeLabel.layer.cornerCurve = .continuous
+        badgeLabel.clipsToBounds = true
+        badgeLabel.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        badgeLabel.layer.borderWidth = 0.75
+        badgeLabel.contentInsets = UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
+        badgeLabel.isHidden = true
+        cardContainer.addSubview(badgeLabel)
+
+        playCircle.translatesAutoresizingMaskIntoConstraints = false
+        playCircle.backgroundColor = UIColor.white.withAlphaComponent(0.92)
+        playCircle.applyContinuousCorners(16)
+        playCircle.isHidden = true
+        cardContainer.addSubview(playCircle)
+
+        playGlyphView.translatesAutoresizingMaskIntoConstraints = false
+        playGlyphView.contentMode = .scaleAspectFit
+        playGlyphView.image = MarcoSymbols.image("play.fill", pointSize: 12, weight: .bold)?
+            .withRenderingMode(.alwaysTemplate)
+        playGlyphView.tintColor = UIColor(red: 0.043, green: 0.047, blue: 0.063, alpha: 1.0)
+        playCircle.addSubview(playGlyphView)
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = UIFont.systemFont(ofSize: 16.0, weight: .bold)
+        titleLabel.textColor = .white
+        titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
+        cardContainer.addSubview(titleLabel)
+
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
+        subtitleLabel.textColor = UIColor.white.withAlphaComponent(0.82)
+        subtitleLabel.numberOfLines = 1
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.isHidden = true
+        cardContainer.addSubview(subtitleLabel)
+
+        progressTrack.translatesAutoresizingMaskIntoConstraints = false
+        progressTrack.backgroundColor = UIColor.white.withAlphaComponent(0.24)
+        progressTrack.applyContinuousCorners(2)
+        progressTrack.isHidden = true
+        cardContainer.addSubview(progressTrack)
+
+        progressFill.translatesAutoresizingMaskIntoConstraints = false
+        progressFill.backgroundColor = .white
+        progressFill.applyContinuousCorners(2)
+        progressTrack.addSubview(progressFill)
+
+        let pWidth = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: 0.01)
+        progressFillWidthConstraint = pWidth
+
+        NSLayoutConstraint.activate([
+            cardContainer.topAnchor.constraint(equalTo: contentView.topAnchor),
+            cardContainer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            cardContainer.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            cardContainer.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+
+            artworkImageView.topAnchor.constraint(equalTo: cardContainer.topAnchor),
+            artworkImageView.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
+            artworkImageView.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
+            artworkImageView.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor),
+
+            badgeLabel.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: 10),
+            badgeLabel.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -10),
+            badgeLabel.heightAnchor.constraint(equalToConstant: 21),
+
+            playCircle.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
+            playCircle.bottomAnchor.constraint(equalTo: progressTrack.topAnchor, constant: -10),
+            playCircle.widthAnchor.constraint(equalToConstant: 32),
+            playCircle.heightAnchor.constraint(equalToConstant: 32),
+
+            playGlyphView.centerXAnchor.constraint(equalTo: playCircle.centerXAnchor, constant: 1),
+            playGlyphView.centerYAnchor.constraint(equalTo: playCircle.centerYAnchor),
+            playGlyphView.widthAnchor.constraint(equalToConstant: 12),
+            playGlyphView.heightAnchor.constraint(equalToConstant: 12),
+
+            progressTrack.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 14),
+            progressTrack.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -14),
+            progressTrack.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor, constant: -10),
+            progressTrack.heightAnchor.constraint(equalToConstant: 3.5),
+
+            progressFill.topAnchor.constraint(equalTo: progressTrack.topAnchor),
+            progressFill.bottomAnchor.constraint(equalTo: progressTrack.bottomAnchor),
+            progressFill.leadingAnchor.constraint(equalTo: progressTrack.leadingAnchor),
+            pWidth,
+
+            subtitleLabel.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 14),
+            subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: playCircle.leadingAnchor, constant: -10),
+            subtitleLabel.bottomAnchor.constraint(equalTo: progressTrack.topAnchor, constant: -8),
+
+            titleLabel.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 14),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: playCircle.leadingAnchor, constant: -10),
+            titleLabel.bottomAnchor.constraint(equalTo: subtitleLabel.topAnchor, constant: -2),
+        ])
+
+        addInteraction(UIPointerInteraction(delegate: self))
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        scrimLayer.frame = cardContainer.bounds
+        CATransaction.commit()
+        if let raw = rawArtwork {
+            PosterImageLoader.applyUpperThirdCinematicCrop(
+                to: artworkImageView,
+                image: raw,
+                stageSize: cardContainer.bounds.size
+            )
+        }
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        imageToken?.cancel()
+        imageToken = nil
+        currentModelID = nil
+        rawArtwork = nil
+        hasLoadedRealArtwork = false
+        artworkImageView.image = nil
+        artworkImageView.layer.contentsRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
+        badgeLabel.isHidden = true
+        playCircle.isHidden = true
+        progressTrack.isHidden = true
+    }
+
+    func configure(with model: PosterCardModel, showPlayGlyph: Bool) {
+        imageToken?.cancel()
+        imageToken = nil
+        currentModelID = model.id
+        hasLoadedRealArtwork = false
+
+        titleLabel.text = CanonicalTitleCleaner.clean(model.title)
+        if let sub = model.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty {
+            subtitleLabel.text = sub
+            subtitleLabel.isHidden = false
+        } else {
+            subtitleLabel.text = nil
+            subtitleLabel.isHidden = true
+        }
+
+        if let badge = model.badge?.trimmingCharacters(in: .whitespacesAndNewlines), !badge.isEmpty {
+            badgeLabel.text = badge
+            badgeLabel.isHidden = false
+        } else {
+            badgeLabel.text = nil
+            badgeLabel.isHidden = true
+        }
+
+        playCircle.isHidden = !showPlayGlyph
+        if let progress = model.progressFraction, progress > 0.005 {
+            progressTrack.isHidden = false
+            let clamped = CGFloat(min(max(progress, 0.02), 1.0))
+            progressFillWidthConstraint?.isActive = false
+            let next = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: clamped)
+            progressFillWidthConstraint = next
+            next.isActive = true
+        } else {
+            progressTrack.isHidden = true
+        }
+
+        let stageSize = cardContainer.bounds.width > 1 ? cardContainer.bounds.size : CGSize(width: 360, height: 202)
+        if let cached = PosterImageLoader.shared.cachedImage(
+            urlString: model.posterURL,
+            headers: model.headers,
+            isPrivate: model.isPrivate,
+            title: model.title,
+            year: model.year,
+            preferHighRes: false,
+            maxPixelDimension: 960
+        ) {
+            rawArtwork = cached
+            hasLoadedRealArtwork = true
+            PosterImageLoader.applyUpperThirdCinematicCrop(to: artworkImageView, image: cached, stageSize: stageSize)
+            artworkImageView.image = cached
+            return
+        }
+
+        let placeholder = PosterImageLoader.makeStudioPlaceholder(
+            title: model.title,
+            subtitle: model.subtitle,
+            seed: model.id,
+            aspectRatio: 16.0 / 9.0,
+            includeText: false
+        )
+        rawArtwork = placeholder
+        artworkImageView.layer.contentsRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
+        artworkImageView.image = placeholder
+
+        let expectedID = model.id
+        imageToken = PosterImageLoader.shared.loadImage(
+            urlString: model.posterURL,
+            headers: model.headers,
+            isPrivate: model.isPrivate,
+            title: model.title,
+            year: model.year,
+            preferHighRes: false,
+            maxPixelDimension: 960,
+            priority: .visibleCard,
+            preferPortrait: false
+        ) { [weak self] loaded in
+            guard let self = self, self.currentModelID == expectedID, let loaded = loaded else { return }
+            self.rawArtwork = loaded
+            self.hasLoadedRealArtwork = true
+            let currentSize = self.cardContainer.bounds.width > 1 ? self.cardContainer.bounds.size : stageSize
+            PosterImageLoader.applyUpperThirdCinematicCrop(to: self.artworkImageView, image: loaded, stageSize: currentSize)
+            if UIAccessibility.isReduceMotionEnabled {
+                self.artworkImageView.image = loaded
+            } else {
+                UIView.transition(
+                    with: self.artworkImageView,
+                    duration: 0.20,
+                    options: [.transitionCrossDissolve, .allowUserInteraction]
+                ) {
+                    self.artworkImageView.image = loaded
+                }
+            }
+        }
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            guard !UIAccessibility.isReduceMotionEnabled else { return }
+            UIView.animate(
+                withDuration: isHighlighted ? 0.14 : 0.28,
+                delay: 0,
+                usingSpringWithDamping: 0.76,
+                initialSpringVelocity: 0.25,
+                options: [.allowUserInteraction, .beginFromCurrentState]
+            ) {
+                self.cardContainer.transform = self.isHighlighted
+                    ? CGAffineTransform(scaleX: 0.972, y: 0.972)
+                    : .identity
+            }
+        }
+    }
+
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+        UIPointerStyle(effect: .lift(UITargetedPreview(view: cardContainer)))
     }
 }
 
@@ -2980,6 +3682,7 @@ public final class HomeViewController: UIViewController,
 
     // Floating Inline Top Header (NO UINavigationBar, NO UIBarButtonItem; progressive borderless blur shield on scroll)
     private let topHeaderBlurShieldView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+    private let topHeaderScrimGradientLayer = CAGradientLayer()
     private let topHeaderBlurMaskLayer = CAGradientLayer()
     private let topEdgeFeatherView = UIView()
     private let topEdgeFeatherLayer = CAGradientLayer()
@@ -3052,6 +3755,7 @@ public final class HomeViewController: UIViewController,
     private var lastAppliedBackdropFadeProgress: CGFloat = -1.0
     private var lastAppliedTopFeatherProgress: CGFloat = -1.0
     private var lastSafeAreaTop: CGFloat = 0
+    private var lastSafeAreaRight: CGFloat = 0
     private var lastLayoutHeroHeight: CGFloat = 0
     private var lastLayoutBoundsWidth: CGFloat = 0
     private var lastAppliedGridDensity: String = ""
@@ -3171,6 +3875,7 @@ public final class HomeViewController: UIViewController,
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         topHeaderBlurMaskLayer.frame = topHeaderBlurShieldView.bounds
+        topHeaderScrimGradientLayer.frame = topHeaderBlurShieldView.bounds
         topEdgeFeatherLayer.frame = topEdgeFeatherView.bounds
         CATransaction.commit()
 
@@ -3199,6 +3904,7 @@ public final class HomeViewController: UIViewController,
             collectionView.collectionViewLayout.invalidateLayout()
         }
         if widthChanged {
+            heroPageIndicatorView?.updateAlignment(alignsTrailing: currentHomePostureSnapshot().posture == .padLandscape)
             realignVisibleHeroCellsAfterWidthChange(targetWidth: currentWidth, scrollToActiveSlide: false)
         }
         syncRexAtmosphereConfiguration()
@@ -3227,6 +3933,7 @@ public final class HomeViewController: UIViewController,
             self.lastHeroPageWidth = finalWidth
             self.lastHeroHorizontalOffsetX = CGFloat(self.activeHeroSlideIndex) * finalWidth
             self.lastLayoutHeroHeight = self.heroHeightForCurrentTraits
+            self.heroPageIndicatorView?.updateAlignment(alignsTrailing: self.currentHomePostureSnapshot().posture == .padLandscape)
             self.collectionView?.collectionViewLayout.invalidateLayout()
             self.collectionView?.layoutIfNeeded()
             self.realignVisibleHeroCellsAfterWidthChange(targetWidth: finalWidth, scrollToActiveSlide: true)
@@ -3260,6 +3967,7 @@ public final class HomeViewController: UIViewController,
             } else {
                 rel = 0.0
             }
+            heroCell.applyTrailingDockClearance(view.safeAreaInsets.right)
             heroCell.refreshForPostureChange()
             heroCell.applyThreePlaneParallax(
                 horizontalRelativeOffset: rel,
@@ -3273,9 +3981,21 @@ public final class HomeViewController: UIViewController,
     public override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
         updateCollectionInsets()
-        if abs(view.safeAreaInsets.top - lastSafeAreaTop) > 0.5 {
+        let topChanged = abs(view.safeAreaInsets.top - lastSafeAreaTop) > 0.5
+        let rightChanged = abs(view.safeAreaInsets.right - lastSafeAreaRight) > 0.5
+        if topChanged || rightChanged {
             lastSafeAreaTop = view.safeAreaInsets.top
+            lastSafeAreaRight = view.safeAreaInsets.right
+            updateBrandTitleVisibility()
             collectionView?.collectionViewLayout.invalidateLayout()
+            if rightChanged, let cv = collectionView {
+                for cell in cv.visibleCells {
+                    if let heroCell = cell as? HomeHeroSlideCell {
+                        heroCell.applyTrailingDockClearance(view.safeAreaInsets.right)
+                        heroCell.refreshForPostureChange()
+                    }
+                }
+            }
         }
     }
 
@@ -3295,13 +4015,25 @@ public final class HomeViewController: UIViewController,
             lastAppliedBackdropFadeProgress = -1.0
             lastAppliedTopFeatherProgress = -1.0
             topHeaderBlurShieldView.effect = UIBlurEffect(style: .systemChromeMaterial)
+            updateTopHeaderScrimColors()
             updateTopEdgeFeatherColors(fadeProgress: hasActiveHero ? currentBackdropFadeProgress : 1.0, force: true)
             updateFloatingHeaderInkForCurrentOffset()
             updateHeroPageIndicatorPolarity()
         }
     }
 
-    private func currentHomePostureSnapshot(overrideWidth: CGFloat? = nil, traits: UITraitCollection? = nil) -> MarcoPostureSnapshot {
+    private func currentHomePostureSnapshot(
+        overrideSize: CGSize? = nil,
+        overrideWidth: CGFloat? = nil,
+        traits: UITraitCollection? = nil
+    ) -> MarcoPostureSnapshot {
+        if let overrideSize, overrideSize.width > 1.0, overrideSize.height > 1.0 {
+            return MarcoFormFactorPostureCoordinator.shared.snapshot(
+                for: overrideSize,
+                traitCollection: traits ?? traitCollection,
+                safeAreaInsets: isViewLoaded ? view.safeAreaInsets : .zero
+            )
+        }
         if let overrideWidth, overrideWidth > 1.0 {
             let h: CGFloat
             if view.bounds.height > 1.0 {
@@ -3327,6 +4059,10 @@ public final class HomeViewController: UIViewController,
         let snapshot = currentHomePostureSnapshot()
         let isRegular = traitCollection.horizontalSizeClass == .regular
         let effectiveW = view.bounds.width > 1.0 ? view.bounds.width : snapshot.bounds.width
+        let verticalDockClearance: CGFloat = snapshot.usesVerticalSideDock
+            ? max(view.safeAreaInsets.right, snapshot.contentRightInsetForVerticalDock)
+            : 0.0
+        let effectiveContentW = max(0.0, effectiveW - verticalDockClearance)
         let needsSecondRowBelowPadCapsule = snapshot.isPad && effectiveW < 940.0
 
         // In iPhone Duo Book, MarcoPadTopTabBarView sits inside leadingPaneRect top safe area;
@@ -3345,8 +4081,9 @@ public final class HomeViewController: UIViewController,
             let isPadPortraitNarrow = snapshot.posture == .padPortrait
             brandHeaderView.compact = (traitCollection.horizontalSizeClass == .compact
                 || traitCollection.verticalSizeClass == .compact
-                || isPadPortraitNarrow)
-            brandHeaderView.showsWordmark = (view.bounds.width <= 0 || view.bounds.width >= 340)
+                || isPadPortraitNarrow
+                || snapshot.isDuoOuter)
+            brandHeaderView.showsWordmark = (effectiveContentW <= 0 || effectiveContentW >= 340)
             let topSafeConstant: CGFloat
             if needsSecondRowBelowPadCapsule {
                 topSafeConstant = 60.0
@@ -3429,12 +4166,29 @@ public final class HomeViewController: UIViewController,
         collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.contentInset.top), animated: animated)
     }
 
-    /// QA verification accessors confirming centered Rex Hero, zero bottom dissolve seam, uniform top-right pills, and borderless floating header.
+    /// QA verification accessors confirming centered Rex Hero on iPhone/Duo or valid Apple TV+ spatial Hero on iPad,
+    /// zero bottom dissolve seam, uniform top-right pills, and borderless floating header.
     public var isHeroCenteredForTesting: Bool {
         if let heroCell = collectionView?.visibleCells.compactMap({ $0 as? HomeHeroSlideCell }).first {
-            return heroCell.isEditorialCentered
+            return heroCell.isEditorialCentered || heroCell.isPadSpatialHeroActive
         }
         return true
+    }
+
+    public var isPadSpatialHeroActiveForTesting: Bool {
+        if let heroCell = activeHeroSlideCellForTesting as? HomeHeroSlideCell {
+            return heroCell.isPadSpatialHeroActive
+        }
+        let posture = currentHomePostureSnapshot().posture
+        return posture == .padLandscape || posture == .padPortrait
+    }
+
+    public var padHeroPlayButtonForTesting: UIButton? {
+        (activeHeroSlideCellForTesting as? HomeHeroSlideCell)?.mountedPadHeroPlayButton
+    }
+
+    public var padHeroFavoriteButtonForTesting: UIButton? {
+        (activeHeroSlideCellForTesting as? HomeHeroSlideCell)?.mountedPadHeroFavoriteButton
     }
 
     public var activeHeroSlideCellForTesting: UICollectionViewCell? {
@@ -3479,6 +4233,10 @@ public final class HomeViewController: UIViewController,
     public var heroPlayButtonTitleForTesting: String? { nil }
 
     // MARK: - V8 Header Shield, Z-Order & Pull-to-Refresh Testing Hooks
+
+    public var topHeaderScrimViewForTesting: UIView {
+        topHeaderBlurShieldView
+    }
 
     public var topHeaderBlurShieldAlphaForTesting: CGFloat {
         topHeaderBlurShieldView.alpha
@@ -3609,6 +4367,7 @@ public final class HomeViewController: UIViewController,
         )
         collectionView.register(HomeEmptySourceCardCell.self, forCellWithReuseIdentifier: HomeEmptySourceCardCell.reuseIdentifier)
         collectionView.register(HomeMountedLibraryPillCell.self, forCellWithReuseIdentifier: HomeMountedLibraryPillCell.reuseIdentifier)
+        collectionView.register(HomeBentoFeatureCell.self, forCellWithReuseIdentifier: HomeBentoFeatureCell.reuseIdentifier)
         collectionView.register(LandscapeCardCell.self, forCellWithReuseIdentifier: LandscapeCardCell.reuseIdentifier)
         collectionView.register(PosterCardCell.self, forCellWithReuseIdentifier: PosterCardCell.reuseIdentifier)
         collectionView.register(CuratedEditorialCardCell.self, forCellWithReuseIdentifier: CuratedEditorialCardCell.reuseIdentifier)
@@ -3624,18 +4383,23 @@ public final class HomeViewController: UIViewController,
         )
         view.addSubview(collectionView)
 
-        // Layer 2 (z = 150): Progressive borderless blur shield (alpha 0 at Hero rest -> 1.0 on scroll; soft vertical feather mask)
+        // Layer 2 (z = 150): Progressive borderless frosted scrim shield (alpha 0 at Hero rest -> 1.0 on scroll; soft vertical feather mask)
         topHeaderBlurShieldView.translatesAutoresizingMaskIntoConstraints = false
         topHeaderBlurShieldView.isUserInteractionEnabled = false
         topHeaderBlurShieldView.alpha = 0.0
         topHeaderBlurShieldView.layer.zPosition = 150
+        topHeaderScrimGradientLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        topHeaderScrimGradientLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        topHeaderScrimGradientLayer.locations = [0.0, 0.52, 0.84, 1.0]
+        topHeaderBlurShieldView.contentView.layer.addSublayer(topHeaderScrimGradientLayer)
+        updateTopHeaderScrimColors()
         topHeaderBlurMaskLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
         topHeaderBlurMaskLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
-        topHeaderBlurMaskLayer.locations = [0.0, 0.58, 0.84, 1.0]
+        topHeaderBlurMaskLayer.locations = [0.0, 0.62, 0.86, 1.0]
         topHeaderBlurMaskLayer.colors = [
             UIColor.white.withAlphaComponent(1.0).cgColor,
-            UIColor.white.withAlphaComponent(0.92).cgColor,
-            UIColor.white.withAlphaComponent(0.35).cgColor,
+            UIColor.white.withAlphaComponent(0.94).cgColor,
+            UIColor.white.withAlphaComponent(0.38).cgColor,
             UIColor.white.withAlphaComponent(0.0).cgColor,
         ]
         topHeaderBlurShieldView.layer.mask = topHeaderBlurMaskLayer
@@ -3835,6 +4599,21 @@ public final class HomeViewController: UIViewController,
         updateFloatingHeaderControls()
     }
 
+    private func updateTopHeaderScrimColors() {
+        let isDark = traitCollection.userInterfaceStyle != .light
+        let canvas = MarcoColors.canvasBackground.resolvedColor(with: traitCollection)
+        let base = isDark ? UIColor.black : canvas
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        topHeaderScrimGradientLayer.colors = [
+            base.withAlphaComponent(isDark ? 0.82 : 0.90).cgColor,
+            base.withAlphaComponent(isDark ? 0.58 : 0.72).cgColor,
+            base.withAlphaComponent(isDark ? 0.22 : 0.30).cgColor,
+            base.withAlphaComponent(0.0).cgColor,
+        ]
+        CATransaction.commit()
+    }
+
     private func updateTopEdgeFeatherColors(fadeProgress: CGFloat, force: Bool = false) {
         let t = min(max(fadeProgress, 0.0), 1.0)
         if !force && abs(t - lastAppliedTopFeatherProgress) < 0.004 {
@@ -3876,18 +4655,29 @@ public final class HomeViewController: UIViewController,
         let bottomInset: CGFloat = isCompact
             ? (112 + view.safeAreaInsets.bottom)
             : (36 + view.safeAreaInsets.bottom)
+        let rightIndicatorInset: CGFloat = snapshot.usesVerticalSideDock
+            ? max(view.safeAreaInsets.right, snapshot.contentRightInsetForVerticalDock)
+            : view.safeAreaInsets.right
         let oldTop = collectionView.contentInset.top
-        if abs(oldTop - topInset) > 0.5 || abs(collectionView.contentInset.bottom - bottomInset) > 0.5 {
+        if abs(oldTop - topInset) > 0.5
+            || abs(collectionView.contentInset.bottom - bottomInset) > 0.5
+            || abs(collectionView.scrollIndicatorInsets.right - rightIndicatorInset) > 0.5
+        {
             let wasAtTop = collectionView.contentOffset.y <= -oldTop + 4
             collectionView.contentInset = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
-            collectionView.scrollIndicatorInsets = UIEdgeInsets(top: view.safeAreaInsets.top + 56, left: 0, bottom: bottomInset, right: 0)
+            collectionView.scrollIndicatorInsets = UIEdgeInsets(
+                top: view.safeAreaInsets.top + 56,
+                left: 0,
+                bottom: bottomInset,
+                right: rightIndicatorInset
+            )
             if wasAtTop {
                 collectionView.contentOffset = CGPoint(x: 0, y: -topInset)
             }
         }
     }
 
-    /// Immersive giant full-bleed Hero height (`290...360pt` iPhone landscape, `70%` viewport iPad, `76%` / `630...710pt` iPhone portrait).
+    /// Immersive full-bleed Hero height (`290...360pt` iPhone landscape, `50%` / `420...560pt` iPad portrait, `70%` iPad landscape, `76%` / `630...710pt` iPhone portrait).
     private var heroHeightForCurrentTraits: CGFloat {
         let size = view.bounds.height > 0 ? view.bounds.size : UIScreen.main.bounds.size
         return heroHeight(forViewportSize: size)
@@ -3895,10 +4685,19 @@ public final class HomeViewController: UIViewController,
 
     private func heroHeight(forViewportSize size: CGSize) -> CGFloat {
         let h = size.height > 0 ? size.height : UIScreen.main.bounds.height
+        let w = size.width > 0 ? size.width : UIScreen.main.bounds.width
+        let effectiveSize = CGSize(width: w, height: h)
+        let snapshot = currentHomePostureSnapshot(overrideSize: effectiveSize)
         if traitCollection.verticalSizeClass == .compact {
             return min(max(floor(h * 0.80), 290), 360)
         }
-        if traitCollection.horizontalSizeClass == .regular || currentHomePostureSnapshot(overrideWidth: size.width).isDuoBook {
+        if snapshot.posture == .padPortrait {
+            return min(max(round(h * 0.50), 420.0), 560.0)
+        }
+        if snapshot.posture == .padLandscape {
+            return round(h * 0.70)
+        }
+        if traitCollection.horizontalSizeClass == .regular || snapshot.isDuoUnfoldedDualCabin {
             return round(h * 0.70)
         }
         let target = floor(h * 0.76)
@@ -3915,10 +4714,15 @@ public final class HomeViewController: UIViewController,
     }
 
     /// Unified portrait/landscape key rule shared with Stage-1 Detail so Home -> Detail hits 0ms textless cache.
-    /// In `.duoBookDualVertical`, the leading pane displays a crisp 2:3 UHD portrait poster.
+    /// In Duo unfolded dual-cabin postures (`.duoInnerLandscape` & `duoBookFolded`), the leading pane displays a crisp 2:3 UHD portrait poster.
+    /// On iPad Landscape (`.padLandscape`), strictly request 16:9 true landscape key art (`preferPortrait == false`).
     private var isPortraitHeroLayout: Bool {
-        if currentHomePostureSnapshot().isDuoBook {
+        let snapshot = currentHomePostureSnapshot()
+        if snapshot.isDuoUnfoldedDualCabin {
             return true
+        }
+        if snapshot.posture == .padLandscape {
+            return false
         }
         let size = view.bounds.size
         if size.width > 1 && size.height > 1 {
@@ -4195,10 +4999,22 @@ public final class HomeViewController: UIViewController,
             let isFirstSection = (sectionIndex == 0)
             let isRegular = env.traitCollection.horizontalSizeClass == .regular
             let margin = MarcoSpacing.horizontalMargin(for: env.traitCollection)
+            let fullWidth = env.container.effectiveContentSize.width
+            let containerSize = env.container.effectiveContentSize
+            let posture = self.currentHomePostureSnapshot(
+                overrideSize: containerSize.height > 1 ? containerSize : nil,
+                overrideWidth: fullWidth,
+                traits: env.traitCollection
+            )
+            let rightDockInset: CGFloat = posture.usesVerticalSideDock
+                ? max(self.view.safeAreaInsets.right, posture.contentRightInsetForVerticalDock)
+                : self.view.safeAreaInsets.right
+            let trailingMargin = margin + rightDockInset
 
             switch kind {
             case .hero:
-                let height = self.heroHeightForCurrentTraits
+                let heroViewportSize = containerSize.height > 1 ? containerSize : self.view.bounds.size
+                let height = self.heroHeight(forViewportSize: heroViewportSize)
                 let item = NSCollectionLayoutItem(
                     layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(height))
                 )
@@ -4235,7 +5051,7 @@ public final class HomeViewController: UIViewController,
                     subitems: [item]
                 )
                 let sec = NSCollectionLayoutSection(group: group)
-                sec.contentInsets = NSDirectionalEdgeInsets(top: topPad, leading: margin, bottom: 20, trailing: margin)
+                sec.contentInsets = NSDirectionalEdgeInsets(top: topPad, leading: margin, bottom: 20, trailing: trailingMargin)
                 return sec
 
             case .mountedLibraries:
@@ -4251,11 +5067,33 @@ public final class HomeViewController: UIViewController,
                 let sec = NSCollectionLayoutSection(group: group)
                 sec.orthogonalScrollingBehavior = .continuous
                 sec.interGroupSpacing = 10
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 20, trailing: margin)
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 20, trailing: trailingMargin)
                 sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
                 return sec
 
             case .continueWatching, .curatedWidescreenRadar:
+                if posture.isPad {
+                    // iPadOS Spatial Bento shelf: 3-column widescreen 16:9 Bento cards on Landscape,
+                    // 2-column widescreen 16:9 Bento cards on Portrait (using dedicated `HomeBentoFeatureCell`).
+                    let bentoCols: CGFloat = posture.posture == .padLandscape ? 3.0 : 2.0
+                    let spacing: CGFloat = posture.posture == .padLandscape ? 16.0 : 14.0
+                    let usableW = max(fullWidth - margin - trailingMargin, posture.posture == .padLandscape ? 540.0 : 420.0)
+                    let cardW = floor((usableW - spacing * (bentoCols - 1.0)) / bentoCols)
+                    let cardH = round(cardW * (9.0 / 16.0))
+                    let item = NSCollectionLayoutItem(
+                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .fractionalHeight(1.0))
+                    )
+                    let group = NSCollectionLayoutGroup.horizontal(
+                        layoutSize: NSCollectionLayoutSize(widthDimension: .absolute(cardW), heightDimension: .absolute(cardH)),
+                        subitems: [item]
+                    )
+                    let sec = NSCollectionLayoutSection(group: group)
+                    sec.orthogonalScrollingBehavior = .continuousGroupLeadingBoundary
+                    sec.interGroupSpacing = spacing
+                    sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 26, trailing: trailingMargin)
+                    sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
+                    return sec
+                }
                 let cardW: CGFloat = isRegular ? 292 : 248
                 let cardH: CGFloat = cardW * (9.0 / 16.0) + 52
                 let item = NSCollectionLayoutItem(
@@ -4268,11 +5106,36 @@ public final class HomeViewController: UIViewController,
                 let sec = NSCollectionLayoutSection(group: group)
                 sec.orthogonalScrollingBehavior = .continuousGroupLeadingBoundary
                 sec.interGroupSpacing = 14
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 24, trailing: margin)
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 24, trailing: trailingMargin)
                 sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
                 return sec
 
             case .curatedEditorialPicks, .curatedStudioGalleries:
+                let itemCount = self.dataSource?.snapshot().numberOfItems(inSection: kind) ?? 0
+                if posture.isPad && itemCount >= 2 {
+                    // iPadOS 2-row grouped horizontal grid shelf for Editorial Picks & Studio Galleries
+                    let cardW: CGFloat = posture.posture == .padLandscape ? 316 : 290
+                    let rowH: CGFloat = 128
+                    let rowGap: CGFloat = 12
+                    let item = NSCollectionLayoutItem(
+                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(rowH))
+                    )
+                    let columnGroup = NSCollectionLayoutGroup.vertical(
+                        layoutSize: NSCollectionLayoutSize(
+                            widthDimension: .absolute(cardW),
+                            heightDimension: .absolute(rowH * 2.0 + rowGap)
+                        ),
+                        subitem: item,
+                        count: 2
+                    )
+                    columnGroup.interItemSpacing = .fixed(rowGap)
+                    let sec = NSCollectionLayoutSection(group: columnGroup)
+                    sec.orthogonalScrollingBehavior = .continuousGroupLeadingBoundary
+                    sec.interGroupSpacing = 14
+                    sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 26, trailing: trailingMargin)
+                    sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
+                    return sec
+                }
                 let cardW: CGFloat = isRegular ? 296 : 264
                 let cardH: CGFloat = 132
                 let item = NSCollectionLayoutItem(
@@ -4285,11 +5148,36 @@ public final class HomeViewController: UIViewController,
                 let sec = NSCollectionLayoutSection(group: group)
                 sec.orthogonalScrollingBehavior = .continuousGroupLeadingBoundary
                 sec.interGroupSpacing = 12
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 24, trailing: margin)
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 24, trailing: trailingMargin)
                 sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
                 return sec
 
             case .curatedHotStream:
+                let itemCount = self.dataSource?.snapshot().numberOfItems(inSection: kind) ?? 0
+                if posture.isPad && itemCount >= 2 {
+                    // iPadOS 2-row grouped horizontal poster shelf keeping strict 2:3 PosterCardCell aspect ratio
+                    let cardW: CGFloat = posture.posture == .padLandscape ? 156 : 148
+                    let cardH: CGFloat = round(cardW * 1.5) + 68
+                    let rowGap: CGFloat = 14
+                    let item = NSCollectionLayoutItem(
+                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(cardH))
+                    )
+                    let columnGroup = NSCollectionLayoutGroup.vertical(
+                        layoutSize: NSCollectionLayoutSize(
+                            widthDimension: .absolute(cardW),
+                            heightDimension: .absolute(cardH * 2.0 + rowGap)
+                        ),
+                        subitem: item,
+                        count: 2
+                    )
+                    columnGroup.interItemSpacing = .fixed(rowGap)
+                    let sec = NSCollectionLayoutSection(group: columnGroup)
+                    sec.orthogonalScrollingBehavior = .continuousGroupLeadingBoundary
+                    sec.interGroupSpacing = 14
+                    sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 26, trailing: trailingMargin)
+                    sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
+                    return sec
+                }
                 let cardW: CGFloat = isRegular ? 162 : 128
                 let cardH: CGFloat = cardW * 1.5 + 68
                 let item = NSCollectionLayoutItem(
@@ -4302,7 +5190,7 @@ public final class HomeViewController: UIViewController,
                 let sec = NSCollectionLayoutSection(group: group)
                 sec.orthogonalScrollingBehavior = .continuousGroupLeadingBoundary
                 sec.interGroupSpacing = 12
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 24, trailing: margin)
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 24, trailing: trailingMargin)
                 sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
                 return sec
 
@@ -4319,7 +5207,7 @@ public final class HomeViewController: UIViewController,
                 let sec = NSCollectionLayoutSection(group: group)
                 sec.orthogonalScrollingBehavior = .continuous
                 sec.interGroupSpacing = 10
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 24, trailing: margin)
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 24, trailing: trailingMargin)
                 sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
                 return sec
 
@@ -4336,7 +5224,7 @@ public final class HomeViewController: UIViewController,
                 let sec = NSCollectionLayoutSection(group: group)
                 sec.orthogonalScrollingBehavior = .continuousGroupLeadingBoundary
                 sec.interGroupSpacing = 14
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 24, trailing: margin)
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 24, trailing: trailingMargin)
                 sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
                 return sec
 
@@ -4351,7 +5239,7 @@ public final class HomeViewController: UIViewController,
                 let sec = NSCollectionLayoutSection(group: group)
                 sec.orthogonalScrollingBehavior = .continuous
                 sec.interGroupSpacing = 8
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: margin, bottom: 14, trailing: margin)
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: margin, bottom: 14, trailing: trailingMargin)
                 sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
                 return sec
 
@@ -4365,20 +5253,18 @@ public final class HomeViewController: UIViewController,
                         subitems: [item]
                     )
                     let sec = NSCollectionLayoutSection(group: group)
-                    sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 28, trailing: margin)
+                    sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 28, trailing: trailingMargin)
                     if self.categories.isEmpty && self.activeFilters.isEmpty {
                         sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
                     }
                     return sec
                 }
 
-                let fullWidth = env.container.effectiveContentSize.width
-                let posture = self.currentHomePostureSnapshot(overrideWidth: fullWidth, traits: env.traitCollection)
                 if posture.isDuoBook,
                    posture.leadingPaneRect.width > 120,
                    posture.trailingPaneRect.width > 120
                 {
-                    // iPhone Duo Book: 2+2 symmetric 4-column dual-pane grid with center hinge bridge gap
+                    // iPhone Duo Book Folded: 2+2 symmetric 4-column dual-pane grid with wider center hinge bridge gap
                     // guaranteeing ZERO poster cards ever cross `hingeOcclusionRect`.
                     let colsPerPane = max(2, posture.duoGridColumnsPerPane)
                     let effectiveOuterMargin: CGFloat = posture.leadingPaneRect.width >= 300
@@ -4447,20 +5333,91 @@ public final class HomeViewController: UIViewController,
                         sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
                     }
                     return sec
+                } else if posture.evenGridColumns == 4 {
+                    // iPhone Duo Inner Landscape & Inner Portrait: even 4-column (2+2) crease-avoiding grid
+                    // staying strictly clear of the right vertical dock on `.duoInnerLandscape`.
+                    let usableWidth = max(fullWidth - margin - trailingMargin, 240.0)
+                    let innerGap: CGFloat = usableWidth >= 560.0 ? 12.0 : 8.0
+                    let centerCreaseGap: CGFloat = usableWidth >= 560.0 ? 18.0 : 12.0
+                    let colWidth = max(44.0, floor((usableWidth - innerGap * 2.0 - centerCreaseGap) / 4.0))
+                    let itemHeight = colWidth * 1.5 + 68.0
+                    let halfWidth = colWidth * 2.0 + innerGap
+                    let outerRowWidth = halfWidth * 2.0 + centerCreaseGap
+
+                    let cardItem = NSCollectionLayoutItem(
+                        layoutSize: NSCollectionLayoutSize(
+                            widthDimension: .absolute(colWidth),
+                            heightDimension: .absolute(itemHeight)
+                        )
+                    )
+                    let halfSize = NSCollectionLayoutSize(
+                        widthDimension: .absolute(halfWidth),
+                        heightDimension: .absolute(itemHeight)
+                    )
+                    let leftHalf = NSCollectionLayoutGroup.horizontal(
+                        layoutSize: halfSize,
+                        subitem: cardItem,
+                        count: 2
+                    )
+                    leftHalf.interItemSpacing = .fixed(innerGap)
+
+                    let rightHalf = NSCollectionLayoutGroup.horizontal(
+                        layoutSize: halfSize,
+                        subitem: cardItem,
+                        count: 2
+                    )
+                    rightHalf.interItemSpacing = .fixed(innerGap)
+
+                    let outerRow = NSCollectionLayoutGroup.horizontal(
+                        layoutSize: NSCollectionLayoutSize(
+                            widthDimension: .absolute(outerRowWidth),
+                            heightDimension: .absolute(itemHeight)
+                        ),
+                        subitems: [leftHalf, rightHalf]
+                    )
+                    outerRow.interItemSpacing = .fixed(centerCreaseGap)
+
+                    let sec = NSCollectionLayoutSection(group: outerRow)
+                    sec.interGroupSpacing = 18
+                    sec.contentInsets = NSDirectionalEdgeInsets(
+                        top: 4,
+                        leading: margin,
+                        bottom: 28,
+                        trailing: trailingMargin
+                    )
+                    if self.categories.isEmpty && self.activeFilters.isEmpty {
+                        sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
+                    }
+                    return sec
                 }
 
-                let containerWidth = max(fullWidth - margin * 2, 300)
+                let containerWidth = max(fullWidth - margin - trailingMargin, 220)
                 let density = self.store.storage.preferences().gridDensity
                 let cols: Int
-                switch density {
-                case "compact":
-                    cols = isRegular ? 6 : 4
-                case "comfortable":
-                    cols = isRegular ? 4 : 2
-                default:
-                    cols = isRegular ? 5 : 3
+                if posture.posture == .padLandscape {
+                    switch density {
+                    case "compact": cols = 7
+                    case "comfortable": cols = 5
+                    default: cols = 6
+                    }
+                } else if posture.posture == .padPortrait {
+                    let portraitBase = fullWidth >= 900 ? 5 : 4
+                    switch density {
+                    case "compact": cols = portraitBase + 1
+                    case "comfortable": cols = max(3, portraitBase - 1)
+                    default: cols = portraitBase
+                    }
+                } else {
+                    switch density {
+                    case "compact":
+                        cols = isRegular ? 6 : 4
+                    case "comfortable":
+                        cols = isRegular ? 4 : 2
+                    default:
+                        cols = isRegular ? 5 : 3
+                    }
                 }
-                let spacing: CGFloat = isRegular ? 16 : (cols >= 4 ? 9 : 11)
+                let spacing: CGFloat = (posture.isPad || isRegular) ? 16 : (cols >= 4 ? 9 : 11)
                 let itemWidth = floor((containerWidth - spacing * CGFloat(cols - 1)) / CGFloat(cols))
                 let itemHeight = itemWidth * 1.5 + 68
 
@@ -4479,7 +5436,7 @@ public final class HomeViewController: UIViewController,
 
                 let sec = NSCollectionLayoutSection(group: group)
                 sec.interGroupSpacing = 18
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: margin, bottom: 28, trailing: margin)
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: margin, bottom: 28, trailing: trailingMargin)
                 if self.categories.isEmpty && self.activeFilters.isEmpty {
                     sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
                 }
@@ -4560,13 +5517,16 @@ public final class HomeViewController: UIViewController,
                 } else {
                     seriesOverride = nil
                 }
+                let isFav = self.isHeroVideoFavorite(video, isCurated: slideIsCurated, isPrivate: effectivePrivate)
                 cell.configure(
                     video: video,
                     override: seriesOverride,
                     headers: slideIsCurated ? [:] : activeHeaders,
                     tmdbApiKey: self.cachedTmdbApiKey,
                     isPrivate: effectivePrivate,
-                    preferPortrait: self.isPortraitHeroLayout
+                    preferPortrait: self.isPortraitHeroLayout,
+                    trailingDockInset: self.view.safeAreaInsets.right,
+                    isFavorite: isFav
                 )
                 let heroWidth = max(self.lastHeroPageWidth, collectionView.bounds.width, 1.0)
                 let initialRel: CGFloat
@@ -4585,6 +5545,21 @@ public final class HomeViewController: UIViewController,
                 )
                 cell.onDominantColorResolved = { [weak self] videoId, color in
                     self?.handleHeroSlideDominantColor(videoId: videoId, color: color)
+                }
+                cell.onPadHeroPlayTapped = { [weak self, weak cell] in
+                    self?.handlePadHeroPlay(
+                        video: video,
+                        slideIsCurated: slideIsCurated,
+                        sourceView: cell?.zoomSourceView
+                    )
+                }
+                cell.onPadHeroFavoriteTapped = { [weak self, weak cell] in
+                    self?.handlePadHeroFavorite(
+                        video: video,
+                        slideIsCurated: slideIsCurated,
+                        isPrivate: effectivePrivate,
+                        cell: cell
+                    )
                 }
                 return cell
 
@@ -4633,10 +5608,6 @@ public final class HomeViewController: UIViewController,
                 return cell
 
             case .history(let hist):
-                let cell = collectionView.dequeueReusableCell(
-                    withReuseIdentifier: LandscapeCardCell.reuseIdentifier,
-                    for: indexPath
-                ) as! LandscapeCardCell
                 let model = PosterCardModel(
                     id: hist.key,
                     title: hist.title,
@@ -4647,17 +5618,25 @@ public final class HomeViewController: UIViewController,
                     isPrivate: self.store.config.isPrivateSiteKey(hist.site),
                     progressFraction: hist.progressFraction > 0.01 ? hist.progressFraction : 0.08
                 )
-                cell.configure(with: model, showPlayGlyph: true)
-                return cell
-
-            case .radarVideo(let video):
+                if self.currentHomePostureSnapshot().isPad {
+                    let cell = collectionView.dequeueReusableCell(
+                        withReuseIdentifier: HomeBentoFeatureCell.reuseIdentifier,
+                        for: indexPath
+                    ) as! HomeBentoFeatureCell
+                    cell.configure(with: model, showPlayGlyph: true)
+                    return cell
+                }
                 let cell = collectionView.dequeueReusableCell(
                     withReuseIdentifier: LandscapeCardCell.reuseIdentifier,
                     for: indexPath
                 ) as! LandscapeCardCell
+                cell.configure(with: model, showPlayGlyph: true)
+                return cell
+
+            case .radarVideo(let video):
                 let sub = self.formattedCardSubtitle(for: video, siteName: "精选发现", mode: subtitleMode)
                 let backdrop = CuratedDiscoveryService.backdropFor(video)
-                cell.configure(with: PosterCardModel(
+                let model = PosterCardModel(
                     id: "radar|\(video.id)",
                     title: video.title,
                     subtitle: sub,
@@ -4665,7 +5644,20 @@ public final class HomeViewController: UIViewController,
                     posterURL: backdrop.isEmpty ? video.poster : backdrop,
                     isPrivate: false,
                     year: video.year
-                ), showPlayGlyph: false)
+                )
+                if self.currentHomePostureSnapshot().isPad {
+                    let cell = collectionView.dequeueReusableCell(
+                        withReuseIdentifier: HomeBentoFeatureCell.reuseIdentifier,
+                        for: indexPath
+                    ) as! HomeBentoFeatureCell
+                    cell.configure(with: model, showPlayGlyph: false)
+                    return cell
+                }
+                let cell = collectionView.dequeueReusableCell(
+                    withReuseIdentifier: LandscapeCardCell.reuseIdentifier,
+                    for: indexPath
+                ) as! LandscapeCardCell
+                cell.configure(with: model, showPlayGlyph: false)
                 return cell
 
             case .editorialCard(let spec), .studioCard(let spec):
@@ -4811,7 +5803,8 @@ public final class HomeViewController: UIViewController,
                 footer.configure(
                     numberOfPages: self.heroSlides.count,
                     currentPage: self.activeHeroSlideIndex,
-                    useLightInk: useLight
+                    useLightInk: useLight,
+                    alignsTrailing: self.currentHomePostureSnapshot().posture == .padLandscape
                 )
                 footer.applyInkFadeProgress(self.currentBackdropFadeProgress, traitCollection: self.traitCollection)
                 footer.onPageSelected = { [weak self] page in
@@ -5132,15 +6125,15 @@ public final class HomeViewController: UIViewController,
             let slideIsCurated = heroSlidesAreCuratedFallback || item.id.hasPrefix("curated:")
             let effectivePrivate = slideIsCurated ? false : isPrivateSite
             guard !effectivePrivate else { continue }
-            let cleanTitle = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanTitle = CanonicalTitleCleaner.clean(item.title)
             guard !cleanTitle.isEmpty else { continue }
-            let cleanYear = item.year.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanYear = CanonicalTitleCleaner.extractYear(from: item.title, fallbackYear: item.year)
             let rawBackdrop = item.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedPoster = item.poster.trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanBackdrop: String? = (!rawBackdrop.isEmpty && rawBackdrop != trimmedPoster) ? rawBackdrop : nil
             PosterImageLoader.shared.prefetchTextlessKeyArtAndLogo(
                 title: cleanTitle,
-                year: cleanYear.isEmpty ? nil : cleanYear,
+                year: cleanYear,
                 preferPortrait: preferPortrait,
                 tmdbApiKey: tmdbKey,
                 videoId: item.id,
@@ -5378,8 +6371,9 @@ public final class HomeViewController: UIViewController,
     }
 
     private func fetchDoubanMetadataForHero(video: CmsVideo) async -> CmsVideo? {
-        let cleanTitle = video.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTitle = CanonicalTitleCleaner.clean(video.title)
         guard !cleanTitle.isEmpty else { return nil }
+        let extractedYear = CanonicalTitleCleaner.extractYear(from: video.title, fallbackYear: video.year) ?? ""
 
         let desktopUA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -5387,7 +6381,7 @@ public final class HomeViewController: UIViewController,
             "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
         var subjectId: String?
-        var suggestYear = ""
+        var suggestYear = extractedYear
 
         if video.id.hasPrefix("curated:") {
             let tail = video.id.components(separatedBy: ":").last ?? ""
@@ -5412,7 +6406,7 @@ public final class HomeViewController: UIViewController,
                (200...299).contains(http.statusCode),
                let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
             {
-                let targetYear = Int(video.year.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
+                let targetYear = Int(extractedYear.prefix(4))
                 var bestScore = 0
                 var bestId: String?
                 var bestYear = ""
@@ -6120,9 +7114,12 @@ public final class HomeViewController: UIViewController,
             resolvedSlides = []
             heroSlidesAreCuratedFallback = false
         }
+        let previousHeroIds = heroSlides.map(\.id)
         heroSlides = resolvedSlides
-        if activeHeroSlideIndex >= heroSlides.count {
+        let heroSlidesChanged = (previousHeroIds != resolvedSlides.map(\.id))
+        if heroSlidesChanged || activeHeroSlideIndex >= heroSlides.count {
             activeHeroSlideIndex = 0
+            lastHeroHorizontalOffsetX = 0
         }
 
         if prefs.showHeroBanner && !heroSlides.isEmpty {
@@ -6623,12 +7620,16 @@ public final class HomeViewController: UIViewController,
             AddResourceLibraryViewController.presentSheet(from: self, store: store)
         case .history(let hist):
             MarcoHaptics.selection()
-            let cell = collectionView.cellForItem(at: indexPath) as? LandscapeCardCell
-            resumeHistory(hist, autoResume: true, sourceView: cell?.zoomSourceView)
+            let rawCell = collectionView.cellForItem(at: indexPath)
+            let zoomView = (rawCell as? HomeBentoFeatureCell)?.zoomSourceView
+                ?? (rawCell as? LandscapeCardCell)?.zoomSourceView
+            resumeHistory(hist, autoResume: true, sourceView: zoomView)
         case .radarVideo(let video):
             MarcoHaptics.selection()
-            let cell = collectionView.cellForItem(at: indexPath) as? LandscapeCardCell
-            openCuratedVideo(video, sourceView: cell?.zoomSourceView)
+            let rawCell = collectionView.cellForItem(at: indexPath)
+            let zoomView = (rawCell as? HomeBentoFeatureCell)?.zoomSourceView
+                ?? (rawCell as? LandscapeCardCell)?.zoomSourceView
+            openCuratedVideo(video, sourceView: zoomView)
         case .hotStreamVideo(_, let video):
             MarcoHaptics.selection()
             let cell = collectionView.cellForItem(at: indexPath) as? PosterCardCell
@@ -6846,6 +7847,65 @@ public final class HomeViewController: UIViewController,
         }
         #endif
         return nil
+    }
+
+    private func resolveHeroSite(for video: CmsVideo, slideIsCurated: Bool) -> CmsSite? {
+        if slideIsCurated {
+            #if DEBUG || targetEnvironment(simulator)
+            if store.isSimulatorDemoMode {
+                return SimulatorDemoFixtures.demoSite
+            }
+            #endif
+            return video.id.hasPrefix("curated:")
+                ? CuratedDiscoveryService.curatedSiteSentinel
+                : (store.activeSite ?? CuratedDiscoveryService.curatedSiteSentinel)
+        }
+        return resolveActiveSite()
+    }
+
+    private func isHeroVideoFavorite(_ video: CmsVideo, isCurated: Bool, isPrivate: Bool) -> Bool {
+        guard let site = resolveHeroSite(for: video, slideIsCurated: isCurated) else { return false }
+        let isPrivateContext = isPrivate || site.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
+        return store.storage.isFavorite(site: site.key, id: video.id, isPrivateSpace: isPrivateContext)
+    }
+
+    private func handlePadHeroPlay(video: CmsVideo, slideIsCurated: Bool, sourceView: UIView?) {
+        MarcoHaptics.selection()
+        if slideIsCurated {
+            openCuratedVideo(video, sourceView: sourceView)
+        } else {
+            openDetail(for: video, site: nil, sourceView: sourceView)
+        }
+    }
+
+    private func handlePadHeroFavorite(
+        video: CmsVideo,
+        slideIsCurated: Bool,
+        isPrivate: Bool,
+        cell: HomeHeroSlideCell?
+    ) {
+        guard let site = resolveHeroSite(for: video, slideIsCurated: slideIsCurated) else { return }
+        MarcoHaptics.light()
+        let isPrivateContext = isPrivate || site.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
+        let nowFav = store.storage.toggleFavorite(
+            site: site.key,
+            video: video,
+            isPrivateSpace: isPrivateContext
+        )
+        if isPrivateContext {
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        } else {
+            store.notifyMutatedPublicData()
+        }
+        cell?.updatePadHeroFavoriteState(isFavorite: nowFav)
+        if let window = view.window {
+            FavoritePostcardFlightOverlay.play(
+                in: window,
+                video: video,
+                posterImage: (cell?.zoomSourceView as? UIImageView)?.image,
+                isFavorite: nowFav
+            )
+        }
     }
 
     private func openCuratedVideo(_ video: CmsVideo, sourceView: UIView?) {

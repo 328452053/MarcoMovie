@@ -41,6 +41,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     public static let circuitBreakerDurationSeconds: TimeInterval = 120.0
 
     private static let dohFallbackTimeoutSeconds: TimeInterval = 3.0
+    private static let recentApiSuccessWindowSeconds: TimeInterval = 300.0
     private static let sharedImagesCacheLimit = 64
     private static let sharedImagesCacheTtlSeconds: TimeInterval = 900.0
     private static let sharedIncludeImageLanguage = "zh,cn,null,en,ja"
@@ -88,7 +89,19 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         options: [.caseInsensitive]
     )
     private static let webImageFilePathRegex = try! NSRegularExpression(
-        pattern: #"/t/p/(original|w\d+)/([A-Za-z0-9_\-]+\.(?:png|svg|jpg|jpeg|webp))"#,
+        pattern: #"/t/p/(original|w\d+(?:_and_h\d+_[A-Za-z0-9_]+)?)/([A-Za-z0-9_\-]+\.(?:png|svg|jpg|jpeg|webp))"#,
+        options: [.caseInsensitive]
+    )
+    private static let webCompositeSizeRegex = try! NSRegularExpression(
+        pattern: #"^w(\d+)_and_h(\d+)(?:_[A-Za-z0-9_]+)?$"#,
+        options: [.caseInsensitive]
+    )
+    private static let webJsonBackdropPathRegex = try! NSRegularExpression(
+        pattern: #""backdrop_path"\s*:\s*"(\/?[A-Za-z0-9_\-]+\.(?:jpg|jpeg|png|webp))""#,
+        options: [.caseInsensitive]
+    )
+    private static let webOgImageMetaRegex = try! NSRegularExpression(
+        pattern: #"<meta[^>]+(?:property|name)\s*=\s*["']og:image["'][^>]+content\s*=\s*["']([^"']+)["']|<meta[^>]+content\s*=\s*["']([^"']+)["'][^>]+(?:property|name)\s*=\s*["']og:image["']"#,
         options: [.caseInsensitive]
     )
     private static let webDimensionRegex = try! NSRegularExpression(
@@ -246,6 +259,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     private let lock = NSLock()
     private var apiCircuitOpenUntil: Date?
     private var imageCircuitOpenUntil: Date?
+    private var lastApiSuccessAt: Date?
     private var _overrideApiMirror: String?
     private var _overrideImageMirror: String?
     private var _supportsReadOnlyFallback: Bool = true
@@ -545,6 +559,28 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         hasCustomImageMirror(storage: storage) || canAttemptDirect(host: .image, now: now)
     }
 
+    public func hasRecentApiSuccess(now: Date = Date()) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let ts = lastApiSuccessAt else { return false }
+        let elapsed = now.timeIntervalSince(ts)
+        return elapsed >= 0 && elapsed <= Self.recentApiSuccessWindowSeconds
+    }
+
+    private static func isReachableHttpClientStatus(_ statusCode: Int) -> Bool {
+        (400..<500).contains(statusCode) && statusCode != 408 && statusCode != 429
+    }
+
+    private struct ApiFallbackOutcome: Sendable {
+        let data: Data?
+        let sawReachableClientStatus: Bool
+    }
+
+    private struct ImageFallbackOutcome: @unchecked Sendable {
+        let response: (Data, URLResponse)?
+        let sawReachableClientStatus: Bool
+    }
+
     public func recordFailure(for host: TmdbHostKind, now: Date = Date()) {
         let openUntil = now.addingTimeInterval(Self.circuitBreakerDurationSeconds)
         lock.lock()
@@ -559,10 +595,12 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     }
 
     public func recordSuccess(for host: TmdbHostKind) {
+        let now = Date()
         lock.lock()
         switch host {
         case .api:
             apiCircuitOpenUntil = nil
+            lastApiSuccessAt = now
         case .image:
             imageCircuitOpenUntil = nil
         }
@@ -574,6 +612,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         lock.lock()
         apiCircuitOpenUntil = nil
         imageCircuitOpenUntil = nil
+        lastApiSuccessAt = nil
         imagesJsonCache.removeAll()
         imagesJsonCacheOrder.removeAll()
         imageEntriesToCancel = Array(inFlightImagesTasks.values)
@@ -704,20 +743,27 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 : max(0.2, min(probeTimeout, remainingNoVpnBudget))
             let eligible = Self.isFallbackEligibleError(error) || allowDohFallbackWithCustomProtocol
 
+            var sawReachableApiClientStatus = false
             if eligible && (canUseDoh || backupUrl != nil) {
                 let directRequest = req
                 let bearerForBackup = trimmedBearer
-                let recoveredData: Data? = await withTaskGroup(of: Data?.self) { group in
+                let (recoveredData, sawClientStatus): (Data?, Bool) = await withTaskGroup(of: ApiFallbackOutcome.self) { group in
                     if canUseDoh && !directHost.isEmpty {
                         group.addTask { [self] in
                             guard let (fallbackData, fallbackHttp) = await self.fetchViaDohFallback(
                                 request: directRequest,
                                 host: directHost,
                                 connectTimeoutSeconds: Self.dohFallbackTimeoutSeconds
-                            ), (200...299).contains(fallbackHttp.statusCode) else {
-                                return nil
+                            ) else {
+                                return ApiFallbackOutcome(data: nil, sawReachableClientStatus: false)
                             }
-                            return fallbackData
+                            if (200...299).contains(fallbackHttp.statusCode) {
+                                return ApiFallbackOutcome(data: fallbackData, sawReachableClientStatus: false)
+                            }
+                            return ApiFallbackOutcome(
+                                data: nil,
+                                sawReachableClientStatus: Self.isReachableHttpClientStatus(fallbackHttp.statusCode)
+                            )
                         }
                     }
 
@@ -741,44 +787,61 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                                     session: session,
                                     timeoutSeconds: backupTimeout
                                 )
-                                if let http = backupResp as? HTTPURLResponse,
-                                   (200...299).contains(http.statusCode)
-                                {
-                                    return backupData
+                                if let http = backupResp as? HTTPURLResponse {
+                                    if (200...299).contains(http.statusCode) {
+                                        return ApiFallbackOutcome(data: backupData, sawReachableClientStatus: false)
+                                    }
+                                    return ApiFallbackOutcome(
+                                        data: nil,
+                                        sawReachableClientStatus: Self.isReachableHttpClientStatus(http.statusCode)
+                                    )
                                 }
-                                return nil
+                                return ApiFallbackOutcome(data: nil, sawReachableClientStatus: false)
                             } catch is CancellationError {
-                                return nil
+                                return ApiFallbackOutcome(data: nil, sawReachableClientStatus: false)
                             } catch {
-                                guard !Task.isCancelled, canUseDoh else { return nil }
+                                guard !Task.isCancelled, canUseDoh else {
+                                    return ApiFallbackOutcome(data: nil, sawReachableClientStatus: false)
+                                }
                                 guard let (dohBackupData, dohBackupHttp) = await self.fetchViaDohFallback(
                                     request: backupReq,
                                     host: Self.officialApiBackupHost,
                                     connectTimeoutSeconds: Self.dohFallbackTimeoutSeconds
-                                ), (200...299).contains(dohBackupHttp.statusCode) else {
-                                    return nil
+                                ) else {
+                                    return ApiFallbackOutcome(data: nil, sawReachableClientStatus: false)
                                 }
-                                return dohBackupData
+                                if (200...299).contains(dohBackupHttp.statusCode) {
+                                    return ApiFallbackOutcome(data: dohBackupData, sawReachableClientStatus: false)
+                                }
+                                return ApiFallbackOutcome(
+                                    data: nil,
+                                    sawReachableClientStatus: Self.isReachableHttpClientStatus(dohBackupHttp.statusCode)
+                                )
                             }
                         }
                     }
 
+                    var sawClient = false
                     while let outcome = await group.next() {
-                        if let validData = outcome {
+                        if let validData = outcome.data {
                             group.cancelAll()
-                            return validData
+                            return (validData, false)
+                        }
+                        if outcome.sawReachableClientStatus {
+                            sawClient = true
                         }
                     }
-                    return nil
+                    return (nil, sawClient)
                 }
 
+                sawReachableApiClientStatus = sawClientStatus
                 if let recoveredData = recoveredData {
                     recordSuccess(for: .api)
                     return recoveredData
                 }
             }
 
-            if !Task.isCancelled {
+            if !sawReachableApiClientStatus && !Task.isCancelled {
                 recordFailure(for: .api)
             }
             return nil
@@ -786,9 +849,11 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     }
 
     /// Fetches a TMDB image after normalizing it to `preferredSize` and swapping to any configured
-    /// custom image mirror, applying a 0.9s fast probe when VPN is inactive (or 2.6s direct fetch
-    /// + `media.themoviedb.org` / DoH recovery while VPN is active) before tripping the 2-minute
-    /// `.image` circuit breaker, and 0ms short-circuit when the `.image` circuit is already open.
+    /// custom image mirror, applying a 0.9s fast probe when VPN is inactive with no recent API
+    /// reachability (or 2.6s direct fetch + concurrent `media.themoviedb.org` / DoH recovery while
+    /// VPN is active, `.api` succeeded recently such as inside LiveContainer/transparent router VPN,
+    /// or direct transport failed fast within budget). HTTP 4xx client responses (e.g. 400/404)
+    /// prove CDN reachability and NEVER trip the `.image` circuit breaker.
     public func fetchImageData(
         rawUrl: String,
         preferredSize: TmdbImageSize,
@@ -841,7 +906,11 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             ensurePathMonitorStarted()
 
             let vpnActive = networkCoordinator.isVpnOrProxyActive
-            let probeTimeout = vpnActive ? Self.directProbeTimeoutSeconds : Self.noVpnDirectProbeTimeoutSeconds
+            let recentApiSuccess = hasRecentApiSuccess()
+            let probeTimeout = (vpnActive || recentApiSuccess)
+                ? Self.directProbeTimeoutSeconds
+                : Self.noVpnDirectProbeTimeoutSeconds
+            let directStart = CFAbsoluteTimeGetCurrent()
             var req = URLRequest(
                 url: url,
                 cachePolicy: .reloadIgnoringLocalCacheData,
@@ -862,6 +931,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                         recordSuccess(for: .image)
                         return (data, resp)
                     }
+                    // HTTP 400/404 (and other non-timeout server responses) prove the image CDN
+                    // is reachable over the network; return nil WITHOUT tripping `.image` breaker.
                     return nil
                 }
                 return nil
@@ -870,31 +941,53 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             } catch {
                 if Task.isCancelled { return nil }
 
-                // When VPN/proxy is inactive and no custom image mirror is configured, skip the
-                // slow secondary `media.themoviedb.org` serial wait and immediately trip the `.image`
-                // circuit breaker so `PosterImageLoader` step 5 seamlessly backfills Douban HD covers
-                // in <0.9s (0ms after breaker trips).
-                let allowSecondaryFallback = vpnActive || allowDohFallbackWithCustomProtocol
+                let directElapsed = CFAbsoluteTimeGetCurrent() - directStart
+                let remainingNoVpnBudget = probeTimeout - directElapsed
+                // Allow concurrent `media.themoviedb.org` + DoH fallback whenever:
+                // 1) VPN/proxy is active, OR
+                // 2) `.api` succeeded recently (LiveContainer / transparent router VPN where
+                //    `isVpnOrProxyActive` reads false), OR
+                // 3) Direct probe failed fast with a network/DNS/TLS error leaving >= 0.25s budget
+                //    (whereas a slow blackholed hang with VPN off & no API success trips breaker in ~0.9s).
+                let allowSecondaryFallback = vpnActive
+                    || recentApiSuccess
+                    || allowDohFallbackWithCustomProtocol
+                    || remainingNoVpnBudget >= 0.25
                 let canUseDoh = allowSecondaryFallback && shouldAttemptDohFallback(for: session)
                 let backupImageUrl = allowSecondaryFallback ? Self.makeBackupImageUrl(from: url) : nil
+                let backupTimeout: TimeInterval = (vpnActive || recentApiSuccess)
+                    ? Self.directProbeTimeoutSeconds
+                    : max(0.25, min(Self.directProbeTimeoutSeconds, remainingNoVpnBudget))
+                let dohTimeout: TimeInterval = (vpnActive || recentApiSuccess)
+                    ? Self.dohFallbackTimeoutSeconds
+                    : max(0.25, min(Self.dohFallbackTimeoutSeconds, remainingNoVpnBudget))
                 let eligible = Self.isFallbackEligibleError(error) || allowDohFallbackWithCustomProtocol
 
+                var sawReachableHttpClientStatus = false
                 if eligible && (canUseDoh || backupImageUrl != nil) {
                     let directRequest = req
-                    let recovered: (Data, URLResponse)? = await withTaskGroup(of: (Data, URLResponse)?.self) { group in
+                    let (recovered, sawClientStatus): ((Data, URLResponse)?, Bool) = await withTaskGroup(
+                        of: ImageFallbackOutcome.self
+                    ) { group in
                         if canUseDoh {
                             group.addTask { [self] in
                                 guard let (fallbackData, fallbackHttp) = await self.fetchViaDohFallback(
                                     request: directRequest,
                                     host: TmdbHostKind.image.officialHost,
-                                    connectTimeoutSeconds: Self.dohFallbackTimeoutSeconds
-                                ),
-                                    (200...299).contains(fallbackHttp.statusCode),
-                                    !fallbackData.isEmpty
-                                else {
-                                    return nil
+                                    connectTimeoutSeconds: dohTimeout
+                                ) else {
+                                    return ImageFallbackOutcome(response: nil, sawReachableClientStatus: false)
                                 }
-                                return (fallbackData, fallbackHttp)
+                                if (200...299).contains(fallbackHttp.statusCode), !fallbackData.isEmpty {
+                                    return ImageFallbackOutcome(
+                                        response: (fallbackData, fallbackHttp as URLResponse),
+                                        sawReachableClientStatus: false
+                                    )
+                                }
+                                return ImageFallbackOutcome(
+                                    response: nil,
+                                    sawReachableClientStatus: Self.isReachableHttpClientStatus(fallbackHttp.statusCode)
+                                )
                             }
                         }
 
@@ -903,7 +996,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                                 var backupReq = URLRequest(
                                     url: backupImageUrl,
                                     cachePolicy: .reloadIgnoringLocalCacheData,
-                                    timeoutInterval: Self.directProbeTimeoutSeconds
+                                    timeoutInterval: backupTimeout
                                 )
                                 backupReq.httpMethod = "GET"
                                 backupReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
@@ -913,50 +1006,69 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                                     let (backupData, backupResp) = try await Self.performTimedRequest(
                                         backupReq,
                                         session: session,
-                                        timeoutSeconds: Self.directProbeTimeoutSeconds
+                                        timeoutSeconds: backupTimeout
                                     )
-                                    if let http = backupResp as? HTTPURLResponse,
-                                       (200...299).contains(http.statusCode),
-                                       !backupData.isEmpty
-                                    {
-                                        return (backupData, backupResp)
+                                    if let http = backupResp as? HTTPURLResponse {
+                                        if (200...299).contains(http.statusCode), !backupData.isEmpty {
+                                            return ImageFallbackOutcome(
+                                                response: (backupData, backupResp),
+                                                sawReachableClientStatus: false
+                                            )
+                                        }
+                                        return ImageFallbackOutcome(
+                                            response: nil,
+                                            sawReachableClientStatus: Self.isReachableHttpClientStatus(http.statusCode)
+                                        )
                                     }
-                                    return nil
+                                    return ImageFallbackOutcome(response: nil, sawReachableClientStatus: false)
                                 } catch is CancellationError {
-                                    return nil
+                                    return ImageFallbackOutcome(response: nil, sawReachableClientStatus: false)
                                 } catch {
-                                    guard !Task.isCancelled, canUseDoh else { return nil }
+                                    guard !Task.isCancelled, canUseDoh else {
+                                        return ImageFallbackOutcome(response: nil, sawReachableClientStatus: false)
+                                    }
                                     guard let (dohData, dohHttp) = await self.fetchViaDohFallback(
                                         request: backupReq,
                                         host: Self.officialImageBackupHost,
-                                        connectTimeoutSeconds: Self.dohFallbackTimeoutSeconds
-                                    ),
-                                        (200...299).contains(dohHttp.statusCode),
-                                        !dohData.isEmpty
-                                    else {
-                                        return nil
+                                        connectTimeoutSeconds: dohTimeout
+                                    ) else {
+                                        return ImageFallbackOutcome(response: nil, sawReachableClientStatus: false)
                                     }
-                                    return (dohData, dohHttp)
+                                    if (200...299).contains(dohHttp.statusCode), !dohData.isEmpty {
+                                        return ImageFallbackOutcome(
+                                            response: (dohData, dohHttp as URLResponse),
+                                            sawReachableClientStatus: false
+                                        )
+                                    }
+                                    return ImageFallbackOutcome(
+                                        response: nil,
+                                        sawReachableClientStatus: Self.isReachableHttpClientStatus(dohHttp.statusCode)
+                                    )
                                 }
                             }
                         }
 
+                        var sawClient = false
                         while let outcome = await group.next() {
-                            if let valid = outcome {
+                            if let valid = outcome.response {
                                 group.cancelAll()
-                                return valid
+                                return (valid, false)
+                            }
+                            if outcome.sawReachableClientStatus {
+                                sawClient = true
                             }
                         }
-                        return nil
+                        return (nil, sawClient)
                     }
 
+                    sawReachableHttpClientStatus = sawClientStatus
                     if let recovered = recovered {
                         recordSuccess(for: .image)
                         return recovered
                     }
                 }
 
-                if !Task.isCancelled {
+                if !sawReachableHttpClientStatus && !Task.isCancelled {
                     recordFailure(for: .image)
                 }
                 return nil
@@ -1262,10 +1374,11 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any]
         }
         let primaryLogosEmpty = ((primaryRoot?["logos"] as? [[String: Any]]) ?? []).isEmpty
+        let primaryBackdropsEmpty = ((primaryRoot?["backdrops"] as? [[String: Any]]) ?? []).isEmpty
 
         var finalData: Data? = primaryData
 
-        if (primaryData == nil || primaryLogosEmpty),
+        if (primaryData == nil || primaryLogosEmpty || primaryBackdropsEmpty),
            let parentTitle = Self.stripSeasonSuffix(from: effectiveTitle),
            !Task.isCancelled
         {
@@ -1273,8 +1386,10 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 if var mergedRoot = primaryRoot,
                    let parentRoot = (try? JSONSerialization.jsonObject(with: parentData)) as? [String: Any]
                 {
-                    let parentLogos = (parentRoot["logos"] as? [[String: Any]]) ?? []
-                    if !parentLogos.isEmpty {
+                    if primaryLogosEmpty,
+                       let parentLogos = parentRoot["logos"] as? [[String: Any]],
+                       !parentLogos.isEmpty
+                    {
                         mergedRoot["logos"] = parentLogos
                     }
                     if ((mergedRoot["posters"] as? [[String: Any]]) ?? []).isEmpty,
@@ -1392,6 +1507,18 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         guard var root = (try? JSONSerialization.jsonObject(with: imagesData)) as? [String: Any] else {
             return nil
         }
+        let existingBackdrops = (root["backdrops"] as? [[String: Any]]) ?? []
+        if existingBackdrops.isEmpty && !match.backdropPath.isEmpty {
+            root["backdrops"] = [[
+                "file_path": match.backdropPath,
+                "iso_639_1": NSNull(),
+                "aspect_ratio": 1.778,
+                "width": 1920,
+                "height": 1080,
+                "vote_average": 5.0,
+                "vote_count": 1,
+            ]]
+        }
         root["_marco_original_language"] = match.originalLanguage
         root["_marco_origin_country"] = match.originCountries
         if !match.originalTitle.isEmpty {
@@ -1473,7 +1600,17 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
         let logos: [[String: Any]] = logosHtml.map { Self.parseReadOnlyTmdbImagesPage(html: $0, kind: "logos") } ?? []
         let posters: [[String: Any]] = postersHtml.map { Self.parseReadOnlyTmdbImagesPage(html: $0, kind: "posters") } ?? []
-        let backdrops: [[String: Any]] = backdropsHtml.map { Self.parseReadOnlyTmdbImagesPage(html: $0, kind: "backdrops") } ?? []
+        var backdrops: [[String: Any]] = backdropsHtml.map { Self.parseReadOnlyTmdbImagesPage(html: $0, kind: "backdrops") } ?? []
+
+        if includePosters && backdrops.isEmpty && !Task.isCancelled {
+            if let detailUrl = Self.makeOfficialWebUrl(path: "/\(match.mediaType)/\(match.id)"),
+               let detailHtml = await self.fetchReadOnlyWebHtml(url: detailUrl, session: session),
+               !Task.isCancelled
+            {
+                backdrops = Self.parseReadOnlyTmdbDetailPageBackdrops(html: detailHtml)
+            }
+        }
+
         guard !logos.isEmpty || !posters.isEmpty || !backdrops.isEmpty else {
             return nil
         }
@@ -1696,7 +1833,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         // Group occurrences by normalized file_path while preserving discovery order,
         // preferring `/t/p/original/` over `/t/p/w.../` and merging surrounding card metadata.
         var orderedPaths: [String] = []
-        var byPath: [String: (isOriginal: Bool, snippet: String)] = [:]
+        var byPath: [String: (isOriginal: Bool, snippet: String, compositeDims: (Int, Int)?)] = [:]
 
         for (matchIdx, match) in rawMatches.enumerated() {
             guard let sizeRange = Range(match.range(at: 1), in: html),
@@ -1778,15 +1915,27 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
             let snippet = prevBoundary <= nextBoundary ? String(html[prevBoundary..<nextBoundary]) : ""
             let isOriginal = (sizeBucket == "original")
+            let bucketDims = parseCompositeSizeBucketDimensions(sizeBucket)
 
             if let existing = byPath[normalizedPath] {
                 let mergedSnippet = existing.snippet.count < 1600
                     ? (existing.snippet + "\n" + snippet)
                     : existing.snippet
-                byPath[normalizedPath] = (existing.isOriginal || isOriginal, mergedSnippet)
+                let mergedDims: (Int, Int)?
+                switch (existing.compositeDims, bucketDims) {
+                case let (a?, b?):
+                    mergedDims = (b.0 * b.1 > a.0 * a.1) ? b : a
+                case let (a?, nil):
+                    mergedDims = a
+                case let (nil, b?):
+                    mergedDims = b
+                case (nil, nil):
+                    mergedDims = nil
+                }
+                byPath[normalizedPath] = (existing.isOriginal || isOriginal, mergedSnippet, mergedDims)
             } else {
                 orderedPaths.append(normalizedPath)
-                byPath[normalizedPath] = (isOriginal, snippet)
+                byPath[normalizedPath] = (isOriginal, snippet, bucketDims)
             }
         }
 
@@ -1796,7 +1945,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         for path in orderedPaths {
             guard let info = byPath[path] else { continue }
             let lang = extractReadOnlyImageLanguage(from: info.snippet)
-            let dims = extractReadOnlyImageDimensions(from: info.snippet)
+            let dims = extractReadOnlyImageDimensions(from: info.snippet) ?? info.compositeDims
 
             var entry: [String: Any] = [
                 "file_path": path,
@@ -1815,6 +1964,98 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             entries.append(entry)
         }
         return entries
+    }
+
+    /// Extracts landscape backdrop candidates from a `www.themoviedb.org/{movie|tv}/{id}` detail page
+    /// when `/images/backdrops` returns empty, checking inline `"backdrop_path"`, composite landscape
+    /// hero paths (`w1920_and_h800_multi_faces`, `w1066_and_h600_bestv2`, etc.), and landscape `og:image`.
+    public static func parseReadOnlyTmdbDetailPageBackdrops(html: String) -> [[String: Any]] {
+        guard !html.isEmpty else { return [] }
+        let fullRange = NSRange(html.startIndex..., in: html)
+        var seen = Set<String>()
+        var entries: [[String: Any]] = []
+
+        func appendBackdrop(rawPath: String, width: Int, height: Int) {
+            let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let lower = trimmed.lowercased()
+            guard !lower.hasSuffix(".svg") else { return }
+            guard width > 0, height > 0, Double(width) >= Double(height) * 1.35 else { return }
+            let normalizedPath = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
+            guard seen.insert(normalizedPath).inserted else { return }
+            entries.append([
+                "file_path": normalizedPath,
+                "iso_639_1": NSNull(),
+                "width": width,
+                "height": height,
+                "aspect_ratio": Double(width) / Double(height),
+                "vote_average": 5.0,
+                "vote_count": 1,
+            ])
+        }
+
+        // 1. Inline JSON `"backdrop_path": "/..."`
+        for match in webJsonBackdropPathRegex.matches(in: html, range: fullRange) {
+            if let pathRange = Range(match.range(at: 1), in: html) {
+                appendBackdrop(rawPath: String(html[pathRange]), width: 1920, height: 1080)
+            }
+        }
+
+        // 2. Composite landscape backdrop paths such as `w1920_and_h800_multi_faces` / `w1066_and_h600_bestv2`
+        for match in webImageFilePathRegex.matches(in: html, range: fullRange) {
+            guard let sizeRange = Range(match.range(at: 1), in: html),
+                  let fileRange = Range(match.range(at: 2), in: html)
+            else {
+                continue
+            }
+            let sizeBucket = String(html[sizeRange]).lowercased()
+            guard let (w, h) = parseCompositeSizeBucketDimensions(sizeBucket),
+                  Double(w) >= Double(h) * 1.35
+            else {
+                continue
+            }
+            appendBackdrop(rawPath: "/\(html[fileRange])", width: w, height: h)
+        }
+
+        // 3. Landscape `og:image` meta tag fallback (rejects portrait sizes like w300_and_h450 / w500)
+        for match in webOgImageMetaRegex.matches(in: html, range: fullRange) {
+            let capRange = match.range(at: 1).location != NSNotFound
+                ? match.range(at: 1)
+                : match.range(at: 2)
+            guard let contentRange = Range(capRange, in: html) else { continue }
+            let contentUrl = decodeBasicHtmlEntities(String(html[contentRange]))
+            let contentNsRange = NSRange(contentUrl.startIndex..., in: contentUrl)
+            guard let imgMatch = webImageFilePathRegex.firstMatch(in: contentUrl, range: contentNsRange),
+                  let sizeRange = Range(imgMatch.range(at: 1), in: contentUrl),
+                  let fileRange = Range(imgMatch.range(at: 2), in: contentUrl)
+            else {
+                continue
+            }
+            let sizeBucket = String(contentUrl[sizeRange]).lowercased()
+            if let (w, h) = parseCompositeSizeBucketDimensions(sizeBucket) {
+                if Double(w) >= Double(h) * 1.35 {
+                    appendBackdrop(rawPath: "/\(contentUrl[fileRange])", width: w, height: h)
+                }
+            } else if sizeBucket == "w1280" || sizeBucket == "original" || sizeBucket == "w780" {
+                appendBackdrop(rawPath: "/\(contentUrl[fileRange])", width: 1920, height: 1080)
+            }
+        }
+
+        return entries
+    }
+
+    private static func parseCompositeSizeBucketDimensions(_ sizeBucket: String) -> (Int, Int)? {
+        let range = NSRange(sizeBucket.startIndex..., in: sizeBucket)
+        guard let match = webCompositeSizeRegex.firstMatch(in: sizeBucket, range: range),
+              let wRange = Range(match.range(at: 1), in: sizeBucket),
+              let hRange = Range(match.range(at: 2), in: sizeBucket),
+              let w = Int(sizeBucket[wRange]),
+              let h = Int(sizeBucket[hRange]),
+              w >= 100, h >= 40, w <= 8192, h <= 8192
+        else {
+            return nil
+        }
+        return (w, h)
     }
 
     private static func extractReadOnlyImageLanguage(
@@ -2099,6 +2340,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let language: String?
         let isTextless: Bool
         let isStrictPortraitAspect: Bool
+        let width: Int
         let qualityScore: Double
         let index: Int
     }
@@ -2109,6 +2351,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let originalLanguage: String
         let originCountries: [String]
         let originalTitle: String
+        let backdropPath: String
     }
 
     private static func normalizedIso639Language(_ raw: Any?) -> String? {
@@ -2158,12 +2401,13 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             let height = max(0, (entry["height"] as? NSNumber)?.intValue ?? 0)
             let explicitAspect = (entry["aspect_ratio"] as? NSNumber)?.doubleValue ?? 0.0
 
-            // Strict orientation filter whenever geometry metadata is provided
+            // Strict orientation filter whenever geometry metadata is provided:
+            // Backdrops MUST satisfy widescreen landscape ratio `width >= height * 1.35`.
             if isBackdrop {
                 if width > 0 && height > 0 {
-                    guard width > height else { continue }
+                    guard Double(width) >= Double(height) * 1.35 else { continue }
                 } else if explicitAspect > 0.0 {
-                    guard explicitAspect > 1.0 else { continue }
+                    guard explicitAspect >= 1.35 else { continue }
                 }
             } else {
                 if width > 0 && height > 0 {
@@ -2219,6 +2463,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                     language: lang,
                     isTextless: isTextless,
                     isStrictPortraitAspect: isStrictPortraitAspect,
+                    width: width,
                     qualityScore: qualityScore,
                     index: idx
                 )
@@ -2231,6 +2476,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         candidates.min { lhs, rhs in
             if lhs.qualityScore != rhs.qualityScore {
                 return lhs.qualityScore > rhs.qualityScore
+            }
+            if lhs.width != rhs.width {
+                return lhs.width > rhs.width
             }
             return lhs.index < rhs.index
         }
@@ -2245,6 +2493,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             }
             if lhs.qualityScore != rhs.qualityScore {
                 return lhs.qualityScore > rhs.qualityScore
+            }
+            if lhs.width != rhs.width {
+                return lhs.width > rhs.width
             }
             return lhs.index < rhs.index
         }
@@ -2327,12 +2578,18 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                         ?? (item["original_name"] as? String)
                         ?? ""
                 ).trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawBackdrop = ((item["backdrop_path"] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let normalizedBackdrop = rawBackdrop.isEmpty
+                    ? ""
+                    : (rawBackdrop.hasPrefix("/") ? rawBackdrop : "/\(rawBackdrop)")
                 let match = MultiSearchMatch(
                     mediaType: mediaType,
                     id: id,
                     originalLanguage: origLang,
                     originCountries: originCountries,
-                    originalTitle: origTitle
+                    originalTitle: origTitle,
+                    backdropPath: normalizedBackdrop
                 )
                 best = (match, totalScore)
             }
@@ -2396,6 +2653,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             lastPathFingerprint = fingerprint
             apiCircuitOpenUntil = nil
             imageCircuitOpenUntil = nil
+            lastApiSuccessAt = nil
         }
         lock.unlock()
     }
