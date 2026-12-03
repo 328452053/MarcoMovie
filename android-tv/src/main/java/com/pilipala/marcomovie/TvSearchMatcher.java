@@ -19,20 +19,25 @@ import java.util.regex.Pattern;
  */
 final class TvSearchMatcher {
     enum Mode {
-        EXACT("exact", "精准搜索"),
-        FUZZY("fuzzy", "模糊搜索");
+        EXACT("exact", "精准搜索", 1),
+        FUZZY("fuzzy", "模糊搜索", 0);
 
         final String prefValue;
         final String label;
+        final int remoteValue;
 
-        Mode(String prefValue, String label) {
+        Mode(String prefValue, String label, int remoteValue) {
             this.prefValue = prefValue;
             this.label = label;
+            this.remoteValue = remoteValue;
         }
 
-        static Mode fromPref(String raw) {
-            if (FUZZY.prefValue.equalsIgnoreCase(raw == null ? "" : raw.trim())) {
-                return FUZZY;
+        static Mode fromPref(Object raw) {
+            // Older remote settings saved their numeric selector directly to SharedPreferences.
+            if (raw instanceof Integer && ((Integer) raw) == FUZZY.remoteValue) return FUZZY;
+            if (raw instanceof String) {
+                String value = ((String) raw).trim();
+                if (FUZZY.prefValue.equalsIgnoreCase(value) || "0".equals(value)) return FUZZY;
             }
             return EXACT;
         }

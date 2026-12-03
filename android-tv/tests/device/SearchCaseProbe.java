@@ -13,10 +13,12 @@ public final class SearchCaseProbe extends Instrumentation {
     final CountDownLatch launched = new CountDownLatch(1);
     final JSONObject report = new JSONObject();
     final List<String> requests = Collections.synchronizedList(new ArrayList<>());
+    boolean keyboardOnly;
 
     @Override
     public void onCreate(Bundle b) {
         super.onCreate(b);
+        keyboardOnly = b != null && "keyboard".equals(b.getString("suite"));
         start();
     }
 
@@ -70,6 +72,66 @@ public final class SearchCaseProbe extends Instrumentation {
         return new JSONObject().put("list", list).toString();
     }
 
+    boolean completeKeyboard(GlobalSearchScreen screen) {
+        int originalColumns = screen.columns;
+        PinyinKeyboardModel.Mode originalMode = screen.keyboard.mode();
+        try {
+            for (int posterColumns = 2; posterColumns <= 6; posterColumns++) {
+                screen.columns = posterColumns;
+                for (PinyinKeyboardModel.Mode mode : PinyinKeyboardModel.Mode.values()) {
+                    screen.keyboard.mode(mode);
+                    screen.rebuildKeys();
+                    String expected =
+                            mode == PinyinKeyboardModel.Mode.NUMBERS
+                                    ? "1234567890-_:.,!?@#&/"
+                                    : "abcdefghijklmnopqrstuvwxyz";
+                    if (mode == PinyinKeyboardModel.Mode.PINYIN) expected += "'";
+                    StringBuilder actual = new StringBuilder();
+                    for (int r = 0; r < screen.keys.getChildCount(); r++) {
+                        ViewGroup row = (ViewGroup) screen.keys.getChildAt(r);
+                        if (row.getChildCount() != 6) return false;
+                        for (int c = 0; c < row.getChildCount(); c++) {
+                            View key = row.getChildAt(c);
+                            if (key instanceof android.widget.Button) {
+                                if (!key.isFocusable() || !key.isClickable()) return false;
+                                actual.append(((android.widget.Button) key).getText());
+                            }
+                        }
+                    }
+                    if (!expected.toUpperCase(Locale.ROOT).contentEquals(actual)) return false;
+                }
+            }
+            return true;
+        } finally {
+            screen.columns = originalColumns;
+            screen.keyboard.mode(originalMode);
+            screen.rebuildKeys();
+        }
+    }
+
+    void checkLegacyMatchModes(SharedPreferences fixture) throws Exception {
+        for (int value = 0; value <= 1; value++) {
+            TvSearchMatcher.Mode expected =
+                    value == 0 ? TvSearchMatcher.Mode.FUZZY : TvSearchMatcher.Mode.EXACT;
+            check(
+                    "fixture_saved_legacy_integer_" + value,
+                    fixture.edit().putInt(Prefs.SEARCH_MATCH_MODE, value).commit());
+            check(
+                    "open_search_with_legacy_integer_" + value + "_" + expected,
+                    ui(
+                            () -> {
+                                GlobalSearchScreen previous = a.searchScreen;
+                                a.openSearch("");
+                                return a.searchScreen != null
+                                        && a.searchScreen != previous
+                                        && a.searchScreen.keys != null
+                                        && a.searchScreen.matchMode == expected;
+                            }));
+        }
+        check("all_search_keys_across_poster_columns", ui(() -> completeKeyboard(a.searchScreen)));
+        fixture.edit().remove(Prefs.SEARCH_MATCH_MODE).commit();
+    }
+
     @Override
     public void onStart() {
         SharedPreferences original = null;
@@ -89,7 +151,9 @@ public final class SearchCaseProbe extends Instrumentation {
                             context.getAssets().open("search/pinyin-characters.tsv"),
                             context.getAssets().open("search/pinyin-phrases.dict.yaml"),
                             context.getAssets().open("search/title-phrases.txt"));
-            SharedPreferences fixture = context.getSharedPreferences("search_case_fixture", 0);
+            SharedPreferences fixture =
+                    context.getSharedPreferences(
+                            keyboardOnly ? "search_keyboard_fixture" : "search_case_fixture", 0);
             fixture.edit().clear().commit();
             runOnMainSync(
                     () -> {
@@ -99,7 +163,7 @@ public final class SearchCaseProbe extends Instrumentation {
                         if (a.startupIntro != null) a.startupIntro.cancel();
                         Cms.Config cfg = new Cms.Config();
                         cfg.raw = "{}";
-                        for (int i = 0; i < 2; i++) {
+                        for (int i = 0; !keyboardOnly && i < 2; i++) {
                             final boolean chinese = i == 0;
                             Cms.Site site = new Cms.Site();
                             site.key = "case-" + i;
@@ -138,8 +202,12 @@ public final class SearchCaseProbe extends Instrumentation {
                                     });
                         }
                         a.config = cfg;
-                        a.globalSearchDialog();
                     });
+            checkLegacyMatchModes(fixture);
+            if (keyboardOnly) {
+                report.put("passed", true);
+                return;
+            }
             final GlobalSearchScreen screen = a.searchScreen;
             runOnMainSync(
                     () -> {
@@ -206,7 +274,7 @@ public final class SearchCaseProbe extends Instrumentation {
             } catch (Exception ignored) {
             }
         } finally {
-            if (a != null) {
+            if (a != null && original != null) {
                 SharedPreferences prefs = original;
                 Cms.Config saved = config;
                 PhoneticSearchIndex index = previous;
@@ -218,15 +286,16 @@ public final class SearchCaseProbe extends Instrumentation {
                             a.prefs = prefs;
                             a.config = saved;
                             a.phonetic = index;
-                            a.engines.keySet().removeIf(key -> key.startsWith("case-"));
+                            if (!keyboardOnly)
+                                a.engines.keySet().removeIf(key -> key.startsWith("case-"));
                             a.back.clear();
-                            a.open(new MainActivity.Screen(a::home), false);
+                            if (!keyboardOnly) a.open(new MainActivity.Screen(a::home), false);
                         });
             }
+            Bundle result = new Bundle();
+            result.putString("result", report.toString());
+            sendStatus(0, result);
+            finish(Activity.RESULT_OK, new Bundle());
         }
-        Bundle result = new Bundle();
-        result.putString("result", report.toString());
-        sendStatus(0, result);
-        finish(Activity.RESULT_OK, new Bundle());
     }
 }

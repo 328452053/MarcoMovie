@@ -690,8 +690,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         if (a == null || a.privateMode || a.prefs == null) {
             return TvSearchMatcher.Mode.EXACT;
         }
-        return TvSearchMatcher.Mode.fromPref(
-                a.prefs.getString(Prefs.SEARCH_MATCH_MODE, TvSearchMatcher.Mode.EXACT.prefValue));
+        return TvSearchMatcher.Mode.fromPref(a.prefs.getAll().get(Prefs.SEARCH_MATCH_MODE));
     }
 
     private void persistMatchModeIfAllowed(TvSearchMatcher.Mode mode) {
@@ -3369,22 +3368,22 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         : (a.isTvDevice() ? a.dp(34) : a.dp(28));
         int keyMarginHPx = tvGrid ? a.dp(tvLeftMetrics.keyMarginHDp) : a.dp(2);
         int keyMarginVPx = tvGrid ? a.dp(tvLeftMetrics.keyMarginVDp) : a.dp(1.5f);
-        int totalRows =
-                tvGrid
-                        ? Math.max(tvLeftMetrics.keyRows, (characters.length() + 5) / 6)
-                        : ((characters.length() + 5) / 6);
+        final int keyColumns = 6;
+        int totalRows = (characters.length() + keyColumns - 1) / keyColumns;
+        if (tvGrid) totalRows = Math.max(tvLeftMetrics.keyRows, totalRows);
         int fixedKeyW =
                 (!tvGrid && a.isTvDevice() && tvLeftInnerWidthPx > 0)
-                        ? Math.max(a.dp(28), (tvLeftInnerWidthPx - a.dp(4) * 6) / 6)
+                        ? Math.max(
+                                a.dp(28), (tvLeftInnerWidthPx - a.dp(4) * keyColumns) / keyColumns)
                         : 0;
         for (int rowIdx = 0; rowIdx < totalRows; rowIdx++) {
-            int start = rowIdx * 6;
+            int start = rowIdx * keyColumns;
             LinearLayout row = a.row();
             row.setClipChildren(false);
             row.setClipToPadding(false);
             keys.addView(row);
-            int rowEnd = Math.min(characters.length(), start + columns);
-            for (int column = 0; column < columns; column++) {
+            int rowEnd = Math.min(characters.length(), start + keyColumns);
+            for (int column = 0; column < keyColumns; column++) {
                 int index = start + column;
                 if (index >= characters.length()) {
                     LinearLayout.LayoutParams blankLp =

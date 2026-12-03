@@ -331,12 +331,24 @@ public final class TvSearchAcceptanceChecks {
             corpusBySite.computeIfAbsent(sk, k -> new ArrayList<>()).add(parseRecordViaCms(rec));
         }
 
-        // Default mode check
+        // Both historical storage formats must survive loading the screen and saving remote
+        // settings.
         check(
                 TvSearchMatcher.Mode.fromPref(null) == TvSearchMatcher.Mode.EXACT
                         && TvSearchMatcher.Mode.fromPref("") == TvSearchMatcher.Mode.EXACT
-                        && TvSearchMatcher.Mode.fromPref("fuzzy") == TvSearchMatcher.Mode.FUZZY,
-                "default search mode is EXACT and pref round-trip works");
+                        && TvSearchMatcher.Mode.fromPref(9) == TvSearchMatcher.Mode.EXACT
+                        && TvSearchMatcher.Mode.fromPref(Boolean.FALSE)
+                                == TvSearchMatcher.Mode.EXACT,
+                "missing and malformed search preferences select exact search");
+        for (TvSearchMatcher.Mode mode : TvSearchMatcher.Mode.values()) {
+            int remoteValue = mode == TvSearchMatcher.Mode.EXACT ? 1 : 0;
+            check(
+                    mode.remoteValue == remoteValue
+                            && TvSearchMatcher.Mode.fromPref(remoteValue) == mode
+                            && TvSearchMatcher.Mode.fromPref(String.valueOf(remoteValue)) == mode
+                            && TvSearchMatcher.Mode.fromPref(mode.prefValue) == mode,
+                    "legacy integer, remote selector and persisted string agree for " + mode);
+        }
 
         JSONArray reportCases = new JSONArray();
         JSONArray specChecks = spec.getJSONArray("checks");
