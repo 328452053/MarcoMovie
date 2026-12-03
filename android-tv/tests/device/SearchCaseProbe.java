@@ -81,8 +81,10 @@ public final class SearchCaseProbe extends Instrumentation {
                 for (PinyinKeyboardModel.Mode mode : PinyinKeyboardModel.Mode.values()) {
                     screen.keyboard.mode(mode);
                     screen.rebuildKeys();
-                    String expected = mode == PinyinKeyboardModel.Mode.NUMBERS
-                            ? "1234567890-_:.,!?@#&/" : "abcdefghijklmnopqrstuvwxyz";
+                    String expected =
+                            mode == PinyinKeyboardModel.Mode.NUMBERS
+                                    ? "1234567890-_:.,!?@#&/"
+                                    : "abcdefghijklmnopqrstuvwxyz";
                     if (mode == PinyinKeyboardModel.Mode.PINYIN) expected += "'";
                     StringBuilder actual = new StringBuilder();
                     for (int r = 0; r < screen.keys.getChildCount(); r++) {
@@ -109,16 +111,22 @@ public final class SearchCaseProbe extends Instrumentation {
 
     void checkLegacyMatchModes(SharedPreferences fixture) throws Exception {
         for (int value = 0; value <= 1; value++) {
-            TvSearchMatcher.Mode expected = value == 0 ? TvSearchMatcher.Mode.FUZZY : TvSearchMatcher.Mode.EXACT;
-            check("fixture_saved_legacy_integer_" + value,
+            TvSearchMatcher.Mode expected =
+                    value == 0 ? TvSearchMatcher.Mode.FUZZY : TvSearchMatcher.Mode.EXACT;
+            check(
+                    "fixture_saved_legacy_integer_" + value,
                     fixture.edit().putInt(Prefs.SEARCH_MATCH_MODE, value).commit());
-            check("open_search_with_legacy_integer_" + value + "_" + expected,
-                    ui(() -> {
-                        GlobalSearchScreen previous = a.searchScreen;
-                        a.openSearch("");
-                        return a.searchScreen != null && a.searchScreen != previous
-                                && a.searchScreen.keys != null && a.searchScreen.matchMode == expected;
-                    }));
+            check(
+                    "open_search_with_legacy_integer_" + value + "_" + expected,
+                    ui(
+                            () -> {
+                                GlobalSearchScreen previous = a.searchScreen;
+                                a.openSearch("");
+                                return a.searchScreen != null
+                                        && a.searchScreen != previous
+                                        && a.searchScreen.keys != null
+                                        && a.searchScreen.matchMode == expected;
+                            }));
         }
         check("all_search_keys_across_poster_columns", ui(() -> completeKeyboard(a.searchScreen)));
         fixture.edit().remove(Prefs.SEARCH_MATCH_MODE).commit();
@@ -143,8 +151,9 @@ public final class SearchCaseProbe extends Instrumentation {
                             context.getAssets().open("search/pinyin-characters.tsv"),
                             context.getAssets().open("search/pinyin-phrases.dict.yaml"),
                             context.getAssets().open("search/title-phrases.txt"));
-            SharedPreferences fixture = context.getSharedPreferences(
-                    keyboardOnly ? "search_keyboard_fixture" : "search_case_fixture", 0);
+            SharedPreferences fixture =
+                    context.getSharedPreferences(
+                            keyboardOnly ? "search_keyboard_fixture" : "search_case_fixture", 0);
             fixture.edit().clear().commit();
             runOnMainSync(
                     () -> {
@@ -277,7 +286,8 @@ public final class SearchCaseProbe extends Instrumentation {
                             a.prefs = prefs;
                             a.config = saved;
                             a.phonetic = index;
-                            if (!keyboardOnly) a.engines.keySet().removeIf(key -> key.startsWith("case-"));
+                            if (!keyboardOnly)
+                                a.engines.keySet().removeIf(key -> key.startsWith("case-"));
                             a.back.clear();
                             if (!keyboardOnly) a.open(new MainActivity.Screen(a::home), false);
                         });

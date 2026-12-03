@@ -37,13 +37,17 @@ public final class TvPlaybackAndRatingsChecks {
     }
 
     private static void testLegacyTvVideoOutput() {
-        check(!VideoOutput.shouldUseTextureView(23, true, false),
+        check(
+                !VideoOutput.shouldUseTextureView(23, true, false),
                 "Android 6 TV fidelity mode selects a separate SurfaceView");
-        check(VideoOutput.shouldUseTextureView(23, true, true),
+        check(
+                VideoOutput.shouldUseTextureView(23, true, true),
                 "Android 6 TV compatibility mode still selects a TextureView");
-        check(VideoOutput.shouldUseTextureView(23, false, false),
+        check(
+                VideoOutput.shouldUseTextureView(23, false, false),
                 "Legacy non-TV context keeps its compatibility output");
-        check(!VideoOutput.shouldUseTextureView(24, true, false)
+        check(
+                !VideoOutput.shouldUseTextureView(24, true, false)
                         && VideoOutput.shouldUseTextureView(24, true, true),
                 "Newer TV output still follows fidelity and compatibility choices");
     }

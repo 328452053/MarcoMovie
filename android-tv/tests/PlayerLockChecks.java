@@ -52,12 +52,17 @@ public final class PlayerLockChecks {
             tv.finish();
             tv.finishAffinity();
             tv.finishAndRemoveTask();
-            check(!tv.isFinishing() && tv.current == detail && tv.back.peek() == home
-                            && tv.generation == 7 && !request.isCancelled(),
+            check(
+                    !tv.isFinishing()
+                            && tv.current == detail
+                            && tv.back.peek() == home
+                            && tv.generation == 7
+                            && !request.isCancelled(),
                     "An extension cannot close detail, discard its request, or consume Back");
             detail.player = true;
             tv.finish();
-            check(!tv.isFinishing() && tv.current == detail && tv.generation == 7,
+            check(
+                    !tv.isFinishing() && tv.current == detail && tv.generation == 7,
                     "A late extension finish cannot interrupt playback");
             detail.player = false;
             tv.onBackPressed();

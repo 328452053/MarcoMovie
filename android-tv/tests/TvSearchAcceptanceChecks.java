@@ -331,12 +331,14 @@ public final class TvSearchAcceptanceChecks {
             corpusBySite.computeIfAbsent(sk, k -> new ArrayList<>()).add(parseRecordViaCms(rec));
         }
 
-        // Both historical storage formats must survive loading the screen and saving remote settings.
+        // Both historical storage formats must survive loading the screen and saving remote
+        // settings.
         check(
                 TvSearchMatcher.Mode.fromPref(null) == TvSearchMatcher.Mode.EXACT
                         && TvSearchMatcher.Mode.fromPref("") == TvSearchMatcher.Mode.EXACT
                         && TvSearchMatcher.Mode.fromPref(9) == TvSearchMatcher.Mode.EXACT
-                        && TvSearchMatcher.Mode.fromPref(Boolean.FALSE) == TvSearchMatcher.Mode.EXACT,
+                        && TvSearchMatcher.Mode.fromPref(Boolean.FALSE)
+                                == TvSearchMatcher.Mode.EXACT,
                 "missing and malformed search preferences select exact search");
         for (TvSearchMatcher.Mode mode : TvSearchMatcher.Mode.values()) {
             int remoteValue = mode == TvSearchMatcher.Mode.EXACT ? 1 : 0;

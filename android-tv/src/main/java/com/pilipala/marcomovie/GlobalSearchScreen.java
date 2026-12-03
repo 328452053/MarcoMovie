@@ -3373,7 +3373,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         if (tvGrid) totalRows = Math.max(tvLeftMetrics.keyRows, totalRows);
         int fixedKeyW =
                 (!tvGrid && a.isTvDevice() && tvLeftInnerWidthPx > 0)
-                        ? Math.max(a.dp(28), (tvLeftInnerWidthPx - a.dp(4) * keyColumns) / keyColumns)
+                        ? Math.max(
+                                a.dp(28), (tvLeftInnerWidthPx - a.dp(4) * keyColumns) / keyColumns)
                         : 0;
         for (int rowIdx = 0; rowIdx < totalRows; rowIdx++) {
             int start = rowIdx * keyColumns;

@@ -34,7 +34,8 @@ public final class DetailProbe extends Instrumentation {
                         new ContextWrapper(base) {
                             public SharedPreferences getSharedPreferences(String name, int mode) {
                                 if ("true".equals(args.getString("pluginFinish"))) {
-                                    return super.getSharedPreferences("detail_finish_probe_" + name, mode);
+                                    return super.getSharedPreferences(
+                                            "detail_finish_probe_" + name, mode);
                                 }
                                 return super.getSharedPreferences(
                                         name.equals("movie") ? "detail_layout_bootstrap" : name,
@@ -43,15 +44,17 @@ public final class DetailProbe extends Instrumentation {
 
                             public java.io.File getFilesDir() {
                                 java.io.File file =
-                                        new java.io.File(
-                                                getCacheDir(), "detail-layout-empty");
+                                        new java.io.File(getCacheDir(), "detail-layout-empty");
                                 file.mkdirs();
                                 return file;
                             }
 
                             public java.io.File getCacheDir() {
-                                if (!"true".equals(args.getString("pluginFinish"))) return super.getCacheDir();
-                                java.io.File file = new java.io.File(super.getCacheDir(), "detail-finish-probe");
+                                if (!"true".equals(args.getString("pluginFinish")))
+                                    return super.getCacheDir();
+                                java.io.File file =
+                                        new java.io.File(
+                                                super.getCacheDir(), "detail-finish-probe");
                                 file.mkdirs();
                                 return file;
                             }
@@ -181,44 +184,67 @@ public final class DetailProbe extends Instrumentation {
         CountDownLatch releaseSource = new CountDownLatch(1);
         String failure = "此资源已失效";
         AtomicInteger calls = new AtomicInteger();
-        SourceEngine source = new SourceEngine() {
-            public String home() { return "{}"; }
-            public String category(String id, int page) { return "{}"; }
-            public String search(String query, int page) { return "{}"; }
-            public boolean requiresExternalRuntime() { return false; }
+        SourceEngine source =
+                new SourceEngine() {
+                    public String home() {
+                        return "{}";
+                    }
 
-            public String detail(String id) throws Exception {
-                calls.incrementAndGet();
-                if (!releaseSource.await(15, TimeUnit.SECONDS)) throw new AssertionError("fixture timeout");
-                a.finish();
-                a.ui.post(a::finishAffinity);
-                a.ui.post(a::finishAndRemoveTask);
-                throw new CspEngine.EngineException(failure, null);
-            }
-        };
+                    public String category(String id, int page) {
+                        return "{}";
+                    }
+
+                    public String search(String query, int page) {
+                        return "{}";
+                    }
+
+                    public boolean requiresExternalRuntime() {
+                        return false;
+                    }
+
+                    public String detail(String id) throws Exception {
+                        calls.incrementAndGet();
+                        if (!releaseSource.await(15, TimeUnit.SECONDS))
+                            throw new AssertionError("fixture timeout");
+                        a.finish();
+                        a.ui.post(a::finishAffinity);
+                        a.ui.post(a::finishAndRemoveTask);
+                        throw new CspEngine.EngineException(failure, null);
+                    }
+                };
         MainActivity.Screen home = a.current;
-        runOnMainSync(() -> {
-            a.config = new Cms.Config();
-            a.engines.put(site.key, source);
-        });
+        runOnMainSync(
+                () -> {
+                    a.config = new Cms.Config();
+                    a.engines.put(site.key, source);
+                });
         try {
             enter(site, video);
             MainActivity.Screen detail = a.current;
             int generation = a.generation;
             releaseSource.countDown();
-            await(() -> {
-                View status = tag("detail-loading");
-                return status instanceof android.widget.TextView
-                        && failure.contentEquals(((android.widget.TextView) status).getText());
-            });
-            check("expired_source_keeps_detail_and_back_stack", ui(() ->
-                    calls.get() == 1 && !a.isFinishing() && a.current == detail
-                            && a.generation == generation && a.back.peek() == home
-                            && tag("detail-play") != null));
+            await(
+                    () -> {
+                        View status = tag("detail-loading");
+                        return status instanceof android.widget.TextView
+                                && failure.contentEquals(
+                                        ((android.widget.TextView) status).getText());
+                    });
+            check(
+                    "expired_source_keeps_detail_and_back_stack",
+                    ui(
+                            () ->
+                                    calls.get() == 1
+                                            && !a.isFinishing()
+                                            && a.current == detail
+                                            && a.generation == generation
+                                            && a.back.peek() == home
+                                            && tag("detail-play") != null));
             sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
             await(() -> a.current == home);
-            check("user_back_returns_to_original_home", ui(() ->
-                    a.current.home && tag("detail-play") == null));
+            check(
+                    "user_back_returns_to_original_home",
+                    ui(() -> a.current.home && tag("detail-play") == null));
         } finally {
             releaseSource.countDown();
             runOnMainSync(() -> a.engines.remove(site.key));
