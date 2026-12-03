@@ -127,12 +127,18 @@ final class VideoOutput extends FrameLayout
         }
     }
 
+    static boolean shouldUseTextureView(int sdkInt, boolean tvDevice, boolean compatible) {
+        // API 23 TVs can feed MediaCodec directly into a SurfaceView. Forcing a TextureView
+        // here sends 4K Main10 frames through GPU composition even in fidelity mode.
+        return compatible || (!tvDevice && sdkInt < 24);
+    }
+
     VideoOutput(Context context, boolean compatible) {
         super(context);
         this.tvDevice = detectTvContext(context);
         setTag("video-output");
         setFocusable(false);
-        if (compatible || Build.VERSION.SDK_INT < 24) {
+        if (shouldUseTextureView(Build.VERSION.SDK_INT, tvDevice, compatible)) {
             texture = new TextureView(context);
             addView(texture, new LayoutParams(-1, -1));
             texture.setSurfaceTextureListener(

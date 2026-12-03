@@ -3092,35 +3092,13 @@ public final class MainActivity extends Activity {
         super.finish();
     }
 
-    static boolean shouldPopScreenOnPluginFinish(
-            boolean isHome, boolean isPlayer, boolean hasBackStack) {
-        return !isHome && !isPlayer && hasBackStack;
-    }
-
-    private void interceptPluginFinish() {
+    private void interceptPluginFinish(String method) {
+        // Source extensions share the host Activity. A failed or stale source request can
+        // call finish from any thread, even after the user has opened a different screen.
         AppLog.w(
                 "PluginGuard",
-                "intercepted unexpected Activity.finish() from extension",
+                "ignored unexpected Activity." + method + "() from extension",
                 new Throwable());
-        // Never disrupt an active playback session when a background spider/netdisk extension
-        // unexpectedly calls Activity.finish().
-        if (current != null && current.player) {
-            return;
-        }
-        generation++;
-        ui.post(
-                () -> {
-                    if (isDestroyed() || allowSystemFinish) return;
-                    if (current != null
-                            && shouldPopScreenOnPluginFinish(
-                                    current.home, current.player, !back.isEmpty())) {
-                        cancelPageRequests();
-                        generation++;
-                        current = back.pop();
-                        renderReturn(current);
-                        restore(current);
-                    }
-                });
     }
 
     @Override
@@ -3129,7 +3107,7 @@ public final class MainActivity extends Activity {
             super.finish();
             return;
         }
-        interceptPluginFinish();
+        interceptPluginFinish("finish");
     }
 
     @Override
@@ -3138,7 +3116,7 @@ public final class MainActivity extends Activity {
             super.finishAffinity();
             return;
         }
-        interceptPluginFinish();
+        interceptPluginFinish("finishAffinity");
     }
 
     @Override
@@ -3147,7 +3125,7 @@ public final class MainActivity extends Activity {
             super.finishAndRemoveTask();
             return;
         }
-        interceptPluginFinish();
+        interceptPluginFinish("finishAndRemoveTask");
     }
 
     void minimizePlayback() {

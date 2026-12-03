@@ -7,11 +7,13 @@ import android.net.Uri;
 import android.os.*;
 import android.view.*;
 import android.widget.FrameLayout;
+
+import org.json.*;
+
 import java.io.*;
 import java.net.*;
 import java.util.*;
 import java.util.concurrent.*;
-import org.json.*;
 
 /** Same-signed test APK only. Synthetic fixture URLs are passed by the operator. */
 public final class DecoderProbe extends Instrumentation {
@@ -53,42 +55,21 @@ public final class DecoderProbe extends Instrumentation {
                     new Intent(context, MainActivity.class)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             if (!launched.await(15, TimeUnit.SECONDS)) throw new IOException("Activity timeout");
-            result.put("capabilities", DecoderSupport.capabilities());
-            JSONArray cases = new JSONArray(read(args.getString("base") + "cases.json"));
-            JSONArray outcomes = new JSONArray();
-            result.put("cases", outcomes);
-            boolean all = true;
-            for (int i = 0; i < cases.length(); i++) {
-                JSONObject spec = cases.getJSONObject(i),
-                        item =
-                                new JSONObject()
-                                        .put("file", spec.getString("file"))
-                                        .put("mode", spec.getInt("mode"));
-                outcomes.put(item);
-                try {
-                    runCase(spec, item);
-                    all &= item.optBoolean("passed");
-                } catch (Throwable error) {
-                    item.put("passed", false).put("exception", error.getClass().getSimpleName());
-                    all = false;
-                } finally {
-                    if (player != null) {
-                        player.release();
-                        player = null;
-                    }
-                }
-                report("case", item.toString());
+            if (args.containsKey("surfaceCase")) {
+                runSurfaceCase(args.getString("surfaceCase"), result);
+            } else {
+                runDecoderCases(result);
             }
-            result.put("passed", all);
         } catch (Throwable error) {
             try {
+                result.put("passed", false);
                 result.put("error", error.getClass().getSimpleName() + ": " + error.getMessage());
             } catch (Exception ignored) {
             }
         } finally {
             if (player != null) player.release();
             if (surface != null) surface.release();
-            if (activity != null)
+            if (activity != null && !args.containsKey("surfaceCase"))
                 runOnMainSync(
                         () ->
                                 activity.getWindow()
@@ -102,6 +83,132 @@ public final class DecoderProbe extends Instrumentation {
         for (int n = 0; n < encoded.length(); n += 60000)
             report("result_part", encoded.substring(n, Math.min(n + 60000, encoded.length())));
         finish(Activity.RESULT_OK, new Bundle());
+    }
+
+    void runDecoderCases(JSONObject result) throws Exception {
+        result.put("capabilities", DecoderSupport.capabilities());
+        JSONArray cases = new JSONArray(read(args.getString("base") + "cases.json"));
+        JSONArray outcomes = new JSONArray();
+        result.put("cases", outcomes);
+        boolean all = true;
+        for (int i = 0; i < cases.length(); i++) {
+            JSONObject spec = cases.getJSONObject(i),
+                    item =
+                            new JSONObject()
+                                    .put("file", spec.getString("file"))
+                                    .put("mode", spec.getInt("mode"));
+            outcomes.put(item);
+            try {
+                runCase(spec, item);
+                all &= item.optBoolean("passed");
+            } catch (Throwable error) {
+                item.put("passed", false).put("exception", error.getClass().getSimpleName());
+                all = false;
+            } finally {
+                if (player != null) {
+                    player.release();
+                    player = null;
+                }
+            }
+            report("case", item.toString());
+        }
+        result.put("passed", all);
+    }
+
+    /**
+     * Plays a local fixture from the target's external files directory without changing settings.
+     */
+    void runSurfaceCase(String filename, JSONObject result) throws Exception {
+        if (filename == null || !filename.matches("[A-Za-z0-9][A-Za-z0-9._-]*"))
+            throw new IOException("Expected a local fixture filename");
+        File external = activity.getExternalFilesDir(null);
+        if (external == null || !new File(external, filename).isFile())
+            throw new IOException("Missing surface fixture " + filename);
+        File file = new File(external, filename);
+        CountDownLatch attached = new CountDownLatch(1);
+        VideoOutput[] output = new VideoOutput[1];
+        java.util.concurrent.atomic.AtomicReference<Surface> live =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        try {
+            runOnMainSync(
+                    () -> {
+                        output[0] = new VideoOutput(activity, false);
+                        output[0].setKeepScreenOn(true);
+                        output[0].listen(
+                                new VideoOutput.Listener() {
+                                    public void available(Surface value) {
+                                        live.set(value);
+                                        attached.countDown();
+                                    }
+
+                                    public void destroyed() {
+                                        live.set(null);
+                                    }
+                                });
+                        activity.addContentView(output[0], new FrameLayout.LayoutParams(-1, -1));
+                    });
+            if (!attached.await(10, TimeUnit.SECONDS)) throw new IOException("No output surface");
+            Surface target = live.get();
+            boolean dedicated = output[0].usesSurfaceView();
+            result.put("file", filename)
+                    .put("output", output[0].outputName())
+                    .put("surface_view", dedicated);
+            if (!dedicated || target == null || !target.isValid())
+                throw new IOException("Expected a live SurfaceView");
+            player = new MoviePlayer(activity, 0);
+            player.setSurface(target);
+            player.setDataSource(activity, Uri.fromFile(file), Collections.emptyMap());
+            player.setOnPreparedListener(p -> p.start());
+            java.util.concurrent.atomic.AtomicBoolean failed =
+                    new java.util.concurrent.atomic.AtomicBoolean();
+            player.setOnErrorListener(
+                    (p, code, extra) -> {
+                        failed.set(true);
+                        return true;
+                    });
+            player.prepareAsync();
+            long until = SystemClock.elapsedRealtime() + 30000;
+            while (!player.hasRenderedFirstFrameOnCurrentSurface()
+                    && !failed.get()
+                    && SystemClock.elapsedRealtime() < until) SystemClock.sleep(75);
+            int start = player.getCurrentPosition();
+            if (player.hasRenderedFirstFrameOnCurrentSurface()) SystemClock.sleep(2200);
+            int advanced = player.getCurrentPosition() - start;
+            JSONObject info = player.decoderDiagnostics();
+            boolean firstFrame =
+                    player.hasRenderedFirstFrameOnCurrentSurface()
+                            && live.get() == target
+                            && target.isValid();
+            boolean hevc4k =
+                    "video/hevc".equals(info.optString("video_mime"))
+                            && info.optInt("width") == 3840
+                            && info.optInt("height") == 2160;
+            int lumaBits = info.optInt("luma_bitdepth", -1);
+            // Some old platform codecs omit bit depth. Use the independently identified Main10
+            // fixture in that case, but reject any selected track reported as another bit depth.
+            result.put("decoder", info)
+                    .put("first_frame_on_surface", firstFrame)
+                    .put("advanced_ms", advanced)
+                    .put("error", player.getLastError())
+                    .put(
+                            "passed",
+                            firstFrame
+                                    && hevc4k
+                                    && advanced >= 1000
+                                    && (lumaBits <= 0 || lumaBits == 10)
+                                    && info.optInt("video_rendered") > 1
+                                    && !failed.get());
+        } finally {
+            if (player != null) {
+                player.release();
+                player = null;
+            }
+            runOnMainSync(
+                    () -> {
+                        if (output[0] != null && output[0].getParent() instanceof ViewGroup)
+                            ((ViewGroup) output[0].getParent()).removeView(output[0]);
+                    });
+        }
     }
 
     void freshSurface() throws Exception {

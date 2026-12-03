@@ -1238,15 +1238,6 @@ public final class TvUxOptimizationChecks {
     }
 
     private static void testOnlineMkvResiliencePolicies() throws Exception {
-        // 1. Rogue extension Activity.finish() must never pop an active playback screen
-        check(
-                !MainActivity.shouldPopScreenOnPluginFinish(false, true, true)
-                        && !MainActivity.shouldPopScreenOnPluginFinish(true, false, true)
-                        && MainActivity.shouldPopScreenOnPluginFinish(false, false, true)
-                        && !MainActivity.shouldPopScreenOnPluginFinish(false, false, false),
-                "MainActivity.shouldPopScreenOnPluginFinish protects active playback from rogue"
-                        + " plugin finish()");
-
         // 2. Premature progressive EOF detection on multi-GB online MKV streams
         check(
                 MoviePlayer.isPrematureProgressiveEnd(false, 600_000, 2_700_000)
