@@ -334,15 +334,20 @@ public final class SubtitleProbe extends Instrumentation {
                                                     && a.player.getDuration() >= 59000));
             checkPlayerDanmuDialog();
             runOnMainSync(() -> a.showControls(true));
-            clickTag("more");
-            await("player_more_menu_visible", () -> textVisible("字幕与显示"));
-            await("player_subtitle_entry_focused", () -> focusText("字幕与显示"));
-            key(KeyEvent.KEYCODE_DPAD_CENTER);
-            await("player_subtitle_menu_visible", () -> textVisible("方向键直调字幕"));
-            await("player_subtitle_adjuster_focused", () -> focusText("方向键直调字幕"));
+            clickTag(TvPlayerToolbarOrder.KEY_TRACKS);
+            await("player_tracks_menu_visible", () -> textVisible("字幕（本剧记忆）"));
+            await("player_subtitle_adjuster_focused", () -> focusText("字幕大小与位置（播放中预览 · 以后播放沿用）"));
             key(KeyEvent.KEYCODE_DPAD_CENTER);
             adjust("player");
-            check("player_survives_subtitle_dialog", ui(() -> a.prepared && a.player != null));
+            check(
+                    "player_survives_subtitle_dialog",
+                    ui(
+                            () ->
+                                    a.current != null
+                                            && a.current.player
+                                            && "player-surface".equals(a.root.getTag())
+                                            && a.prepared
+                                            && a.player != null));
             result.put("passed", true);
         } catch (Throwable error) {
             try {
