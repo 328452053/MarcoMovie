@@ -459,6 +459,7 @@ public final class TvStorageManager: @unchecked Sendable {
     }
 
     private static let accountAnchorSnapshot = "anchor_snapshot_zlib_v1"
+    private static let accountArtworkCredential = "tmdb_artwork_credential"
     private static let accountWebDavSecret = "webdav_credentials_v1"
     private static let accountPrivacyPinHash = "privacy_pin_sha256_v1"
 
@@ -893,7 +894,8 @@ public final class TvStorageManager: @unchecked Sendable {
         from allSubsSnapshot: [SubscriptionEntry],
         knownPrivateSubscriptionIds: Set<String>,
         knownPrivateSiteKeys: Set<String>,
-        ambiguousLegacyRawKeys: Set<String>
+        ambiguousLegacyRawKeys: Set<String>,
+        gatewayPaired: Bool = false
     ) -> CmsConfig {
         var allSites: [CmsSite] = []
         var allLives: [LiveSource] = []
@@ -952,6 +954,7 @@ public final class TvStorageManager: @unchecked Sendable {
                 let disambiguatedRaw = occurrence == 0 ? originalRawKey : "\(originalRawKey)#\(occurrence + 1)"
                 let canonicalKey = CmsSite.canonicalScopedKey(rawKey: disambiguatedRaw, subscriptionId: sub.id)
 
+                site.gatewayPaired = gatewayPaired && site.androidGatewayEligible
                 site.rawKey = originalRawKey
                 site.key = canonicalKey
                 site.subscriptionId = sub.id
@@ -1024,12 +1027,20 @@ public final class TvStorageManager: @unchecked Sendable {
         let ambigRaw = ambiguousLegacyRawKeysCache
         lock.unlock()
 
-        return Self.buildOwnershipConfig(
+        var config = Self.buildOwnershipConfig(
             from: allSubsSnapshot,
             knownPrivateSubscriptionIds: privSubs,
             knownPrivateSiteKeys: privKeys,
-            ambiguousLegacyRawKeys: ambigRaw
+            ambiguousLegacyRawKeys: ambigRaw,
+            gatewayPaired: SpiderGatewayClient.loadPairing(from: keychain) != nil
         )
+        if let site = MediaLibraryClient(keychain: keychain).site {
+            config.siteOwners.append(SiteOwnershipRecord(canonicalKey: site.key, rawKey: site.rawKey,
+                subscriptionId: "", subscriptionName: "", siteName: site.name, isEnabled: true,
+                isPrivate: false, isSupported: true))
+            config.sites.append(site)
+        }
+        return config
     }
 
     // MARK: - Watch History & Favorites
@@ -1507,6 +1518,20 @@ public final class TvStorageManager: @unchecked Sendable {
         return mergedConfig()
     }
 
+    public func artworkCredential() -> String {
+        guard let data = try? keychain.data(forAccount: Self.accountArtworkCredential) else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    public func saveArtworkCredential(_ credential: String) throws {
+        let value = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.isEmpty {
+            try keychain.removeData(forAccount: Self.accountArtworkCredential)
+        } else {
+            try keychain.setData(Data(value.utf8), forAccount: Self.accountArtworkCredential)
+        }
+    }
+
     public func resetAllData() throws {
         lock.lock()
         defer { lock.unlock() }
@@ -1525,8 +1550,11 @@ public final class TvStorageManager: @unchecked Sendable {
         needsSubscriptionContentRefresh = false
         try? FileManager.default.removeItem(at: cachesDirectory)
         try? FileManager.default.createDirectory(at: cachesDirectory, withIntermediateDirectories: true)
+        try keychain.removeData(forAccount: SpiderGatewayClient.pairingAccount)
         try? keychain.removeData(forAccount: Self.accountAnchorSnapshot)
         try? keychain.removeData(forAccount: Self.accountWebDavSecret)
+        try? keychain.removeData(forAccount: Self.accountArtworkCredential)
+        try keychain.removeData(forAccount: MediaLibraryClient.key)
         try? keychain.removeData(forAccount: Self.accountPrivacyPinHash)
         for drive in NetdiskDriveInfo.allDrives {
             try? keychain.removeData(forAccount: Self.netdiskAccountKey(for: drive.key))

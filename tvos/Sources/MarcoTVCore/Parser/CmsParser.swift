@@ -69,6 +69,14 @@ public enum CmsParser {
         return "\(scheme)://\(userInfo)\(host)\(port)\(rest)"
     }
 
+    static func sameHTTPOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
+        guard let scheme = lhs.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = lhs.host?.lowercased(), !host.isEmpty else { return false }
+        let defaultPort = scheme == "https" ? 443 : 80
+        return scheme == rhs.scheme?.lowercased() && host == rhs.host?.lowercased()
+            && (lhs.port ?? defaultPort) == (rhs.port ?? defaultPort)
+    }
+
     public static func resolveUrl(base: String, relative: String) -> String {
         let trimmed = relative.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
@@ -76,7 +84,7 @@ public enum CmsParser {
         if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
             return normalizeUrl(trimmed)
         }
-        if lower.hasPrefix("csp_") {
+        if lower.hasPrefix("csp_") || lower.hasPrefix("py_") || lower.hasPrefix("catpaw://") {
             return trimmed
         }
         let cleanBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -442,6 +450,10 @@ public enum CmsParser {
         let trimmedUnpacked = unpacked.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedUnpacked.isEmpty {
             throw MarcoError.emptyConfiguration
+        }
+
+        if !trimmedUnpacked.hasPrefix("{"), !trimmedUnpacked.hasPrefix("["), ConfigDecoder.isCatPawBundle(trimmedUnpacked) {
+            throw MarcoError.unsupportedSite("请在 Android 安装此 CatPaw 服务包，将安装后含 catpaw:// 站点的订阅导入 Apple TV，并配对该设备")
         }
 
         if ConfigDecoder.looksLikeScript(trimmedUnpacked) {
@@ -869,7 +881,7 @@ public enum CmsParser {
         return categories
     }
 
-    public static func parseListing(_ rawText: String) throws -> CmsListing {
+    public static func parseListing(_ rawText: String, preserveSourceFlags: Bool = false) throws -> CmsListing {
         let trimmed = String(rawText.drop(while: { $0.isWhitespace }))
         if trimmed.hasPrefix("<") {
             return parseXmlListing(trimmed)
@@ -959,7 +971,9 @@ public enum CmsParser {
                     }
                     guard !u.isEmpty else { continue }
                     let pInfo = p["player_info"] as? [String: Any]
-                    let showName = firstNonEmpty(pInfo?["show"], pInfo?["from"])
+                    let showName = preserveSourceFlags
+                        ? firstNonEmpty(pInfo?["from"], p["from"], pInfo?["show"])
+                        : firstNonEmpty(pInfo?["show"], pInfo?["from"])
                     let fallbackFrom = firstNonEmpty(p["from"], p["name"])
                     let finalFrom = !showName.isEmpty
                         ? showName
@@ -979,7 +993,7 @@ public enum CmsParser {
             if let structured = item["lines"] as? [Any] {
                 parsedLines = parseStructuredLines(structured)
             } else {
-                parsedLines = parseLines(playFrom: playFrom, playUrl: playUrl)
+                parsedLines = parseLines(playFrom: playFrom, playUrl: playUrl, preserveSourceFlags: preserveSourceFlags)
             }
 
             videos.append(
@@ -987,6 +1001,12 @@ public enum CmsParser {
                     id: id,
                     title: title,
                     poster: cleanPosterUrl(nonNullString(item["vod_pic"])),
+                    backdrop: nonEmptyArtwork(item["vod_backdrop"] ?? item["backdrop"]),
+                    clearLogo: nonEmptyArtwork(item["vod_clearlogo"] ?? item["clearlogo"] ?? item["clearLogo"]),
+                    tmdb: TmdbReference(
+                        kind: nonNullString(item["tmdb_media_type"]),
+                        id: Int(nonNullString(item["vod_tmdb_id"] ?? item["tmdb_id"]))
+                    ),
                     remarks: remarks,
                     year: nonNullString(item["vod_year"]).trimmingCharacters(in: .whitespacesAndNewlines),
                     area: nonNullString(item["vod_area"]).trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1059,7 +1079,7 @@ public enum CmsParser {
 
     // MARK: - Line & Episode Helpers
 
-    public static func parseLines(playFrom: String, playUrl: String) -> [CmsLine] {
+    public static func parseLines(playFrom: String, playUrl: String, preserveSourceFlags: Bool = false) -> [CmsLine] {
         guard !playUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
         let fromParts = playFrom.components(separatedBy: "$$$")
         let urlParts = playUrl.components(separatedBy: "$$$")
@@ -1069,7 +1089,7 @@ public enum CmsParser {
             let rawGroup = rawGroupPart.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !rawGroup.isEmpty else { continue }
             let rawFrom = i < fromParts.count ? fromParts[i].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-            let lineName = !rawFrom.isEmpty ? friendlyLineName(rawFrom) : "线路 \(i + 1)"
+            let lineName = !rawFrom.isEmpty ? (preserveSourceFlags ? rawFrom : friendlyLineName(rawFrom)) : "线路 \(i + 1)"
             var episodes: [CmsEpisode] = []
 
             for segment in rawGroup.components(separatedBy: "#") {
@@ -1084,7 +1104,7 @@ public enum CmsParser {
                     epName = "正片"
                     rawEpUrl = s
                 }
-                let epUrl = cleanStreamUrl(rawEpUrl)
+                let epUrl = preserveSourceFlags ? rawEpUrl : cleanStreamUrl(rawEpUrl)
                 if !epUrl.isEmpty {
                     episodes.append(
                         CmsEpisode(
@@ -1245,6 +1265,8 @@ public enum CmsParser {
                     id: id,
                     title: title,
                     poster: cleanPosterUrl(extractXmlTag(block, tag: "pic")),
+                    backdrop: nonEmptyArtwork(extractXmlTag(block, tag: "backdrop")),
+                    clearLogo: nonEmptyArtwork(extractXmlTag(block, tag: "clearlogo")),
                     remarks: remarks,
                     year: extractXmlTag(block, tag: "year"),
                     area: extractXmlTag(block, tag: "area"),
@@ -1324,6 +1346,12 @@ public enum CmsParser {
             }
         }
         return trimmed
+    }
+
+    private static func nonEmptyArtwork(_ value: Any?) -> String? {
+        guard let raw = value as? String else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private static func cleanPosterUrl(_ raw: String) -> String {

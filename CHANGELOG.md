@@ -1,3 +1,7 @@
+## 2026-12-03 Apple TV 0.2.0
+
+发现首页改为铺到导航背后的全宽剧照，配合影片透明片名和「继续观看」。遥控器切换推荐、选集和换线时保留影片、集数、进度和返回焦点。本版加入 Android 蜘蛛网关配对，并统一保护海报请求的认证信息和下载大小。[Apple TV 0.2.0 发行说明](docs/releases/appletv-v0.2.0.md)
+
 ## 2026-12-03 Android Lite 0.5.12 全类型片源兼容引擎重构与正式版核心特性下放（Android Lite 0.5.12）
 
 - [Android Lite 0.5.12](docs/releases/android-lite-v0.5.12.md)

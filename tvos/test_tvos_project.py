@@ -4,8 +4,10 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import plistlib
+import shutil
 import struct
 import sys
 import tempfile
@@ -109,6 +111,9 @@ class TvOSWorkspaceTests(unittest.TestCase):
         expected_js_host = set(prepare_tvos.REQUIRED_SHARED_JS_HOST_FILES) | set(prepare_tvos.REQUIRED_CATPAW_JS_HOST_FILES)
         for script_name in sorted(expected_js_host):
             self.assertTrue((js_host_dir / script_name).is_file(), f"Missing js-host/{script_name}")
+        for name in patch_tvos_ipa.PYTHON_HOST_FILES:
+            source = prepare_tvos.SHARED_PYTHON_HOST_DIR / name
+            self.assertEqual((js_host_dir / "python-host" / name).read_bytes(), source.read_bytes())
         actual_js_host = {p.name for p in js_host_dir.iterdir() if p.is_file()}
         self.assertEqual(actual_js_host, expected_js_host)
 
@@ -173,6 +178,19 @@ class TvOSWorkspaceTests(unittest.TestCase):
                 prepare_tvos.resolve_logo_mark_png((tmp_path / "missing_logo_mark.png",))
             self.assertIn("logo_mark.png", str(logo_ctx.exception))
 
+    def test_brand_catalog_contains_original_lockups_and_metal_mark(self) -> None:
+        originals = TVOS_DIR.parent / "macos" / "assets" / "brand"
+        horizontal = prepare_tvos.BRAND_CATALOG / "BrandHorizontal.imageset"
+        entries = json.loads((horizontal / "Contents.json").read_text())["images"]
+        expected = {
+            "brand-horizontal-light.png": [],
+            "brand-horizontal-dark.png": [{"appearance": "luminosity", "value": "dark"}],
+        }
+        self.assertEqual({e["filename"]: e.get("appearances", []) for e in entries}, expected)
+        for filename in expected:
+            self.assertEqual((horizontal / filename).read_bytes(), (originals / filename).read_bytes())
+        self.assertEqual(prepare_tvos.resolve_logo_mark_png().read_bytes(), (originals / "logo_mark.png").read_bytes())
+
     def test_tvos_layered_icons_and_top_shelf_dimensions(self) -> None:
         brand = (
             TVOS_DIR
@@ -195,16 +213,19 @@ class TvOSWorkspaceTests(unittest.TestCase):
             self.assertEqual(prepare_tvos.png_dimensions(png_path), expected_wh)
 
     def test_public_content_guardrail_compliance(self) -> None:
+        import ast
         import re
         import subprocess
 
         repo_root = TVOS_DIR.parent
         guard_script = repo_root / "scripts" / "check_public_content.py"
-        ns: dict[str, object] = {}
-        guard_lines = guard_script.read_text(encoding="utf-8").splitlines()[:20]
-        exec("\n".join(guard_lines), {"__file__": str(guard_script)}, ns)
-        excluded = set(ns["EXCLUDED"])  # type: ignore[arg-type]
-        allowed_hosts = set(ns["ALLOWED_HOSTS"])  # type: ignore[arg-type]
+        policy = {}
+        for node in ast.parse(guard_script.read_text(encoding="utf-8")).body:
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                key = node.targets[0].id
+                if key in {"EXCLUDED", "ALLOWED_HOSTS", "EXPERIMENT_HOSTS"}:
+                    policy[key] = ast.literal_eval(node.value)
+        excluded = policy["EXCLUDED"]
 
         proc_status = subprocess.run(
             ["git", "status", "--porcelain", "-uall", "tvos"],
@@ -255,6 +276,7 @@ class TvOSWorkspaceTests(unittest.TestCase):
             text = p.read_bytes().decode("utf-8")
             for pat in secret_patterns:
                 self.assertIsNone(re.search(pat, text), f"{rel}: matched private pattern {pat}")
+            allowed_hosts = policy["ALLOWED_HOSTS"] | policy["EXPERIMENT_HOSTS"].get(rel.as_posix(), set())
             for m in url_re.finditer(text):
                 authority = m.group(1)
                 if re.fullmatch(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_.]*\})", authority):
@@ -322,6 +344,17 @@ class TvOSWorkspaceTests(unittest.TestCase):
             for obj in objects.values()
             if isinstance(obj, dict) and obj.get("isa") == "PBXNativeTarget" and obj.get("name") == "MarcoMovieTV"
         )
+        resource_phase = next(objects[pid] for pid in app_target["buildPhases"]
+                              if objects[pid]["isa"] == "PBXResourcesBuildPhase")
+        packaged = {objects[objects[fid]["fileRef"]]["path"] for fid in resource_phase["files"]}
+        self.assertIn("../Sources/MarcoMovieTV/Brand.xcassets", packaged)
+        showcase = "../Tests/DiscoverShowcaseAssets"
+        self.assertNotIn(showcase, packaged)
+        remote_target = next(obj for obj in objects.values() if obj.get("isa") == "PBXNativeTarget"
+                             and obj.get("name") == "MarcoMovieTVRemoteTests")
+        remote_resources = next(objects[k] for k in remote_target["buildPhases"]
+                                if objects[k]["isa"] == "PBXResourcesBuildPhase")
+        self.assertIn(showcase, {objects[objects[f]["fileRef"]]["path"] for f in remote_resources["files"]})
         app_cfg_list = objects[app_target["buildConfigurationList"]]
         app_rel_cfg = next(
             objects[cid] for cid in app_cfg_list["buildConfigurations"] if objects[cid]["name"] == "Release"
@@ -459,6 +492,9 @@ class TvOSWorkspaceTests(unittest.TestCase):
             bin_path.write_bytes(mach_header + lc_build + b"\x00" * 64)
 
             ipa_out = tmp_path / "MarcoMovieTV.ipa"
+            with self.assertRaisesRegex(ValueError, "Packaged tvOS Python runtime missing"):
+                patch_tvos_ipa.pack_ipa(app_dir, ipa_out)
+            shutil.copytree(prepare_tvos.SHARED_PYTHON_HOST_DIR, app_dir / "js-host" / "python-host")
             patch_tvos_ipa.main([str(app_dir), "--skip-codesign", "--ipa", str(ipa_out)])
 
             self.assertFalse(dsym_dir.exists(), ".dSYM directory must be stripped")
