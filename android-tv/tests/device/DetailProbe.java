@@ -538,7 +538,8 @@ public final class DetailProbe extends Instrumentation {
             storyboardPreview(base);
             return;
         }
-        if (!"progress".equals(args.getString("previewCase"))) checkFocusedEpisodes();
+        if (!"progress".equals(args.getString("previewCase"))
+                && !"long".equals(args.getString("previewCase"))) checkFocusedEpisodes();
         if ("cards".equals(args.getString("previewCase"))) {
             report.put("passed", true);
             return;
@@ -614,6 +615,19 @@ public final class DetailProbe extends Instrumentation {
                         tag("tv-seek-frame-preview") != null
                                 && tag("tv-seek-frame-preview").isShown());
         int target = previewInt(() -> a.seekGesture.target);
+        if ("long".equals(args.getString("previewCase"))) {
+            int duration = previewInt(() -> a.player.getDuration());
+            report.put("first_in_motion_target_ms", target);
+            android.graphics.Bitmap[] first = new android.graphics.Bitmap[1];
+            runOnMainSync(() -> first[0] = displayedPreviewBitmap());
+            check("frame_before_end_of_long_episode", duration >= 600000 && target < duration * .8f);
+            previewWait("second image while remote is still advancing", () -> {
+                android.graphics.Bitmap next = displayedPreviewBitmap();
+                return a.seekGesture.active && a.seekGesture.target > target
+                        && a.seekGesture.target < duration - 1000 && next != null && next != first[0];
+            });
+            report.put("second_in_motion_target_ms", previewInt(() -> a.seekGesture.target));
+        }
         int originalDuring = previewInt(() -> a.player.getCurrentPosition());
         check("main_position_during_preview", Math.abs(originalDuring - original) < 1100);
         report.put("seek_target_ms", target);
@@ -652,6 +666,16 @@ public final class DetailProbe extends Instrumentation {
                                 && Math.abs(a.player.getCurrentPosition() - committed) < 1100);
         report.put("canceled_kept_position", true);
         report.put("passed", true);
+    }
+
+    private android.graphics.Bitmap displayedPreviewBitmap() {
+        View panel = tag("tv-seek-frame-preview");
+        if (!(panel instanceof android.view.ViewGroup) || !panel.isShown()) return null;
+        View image = ((android.view.ViewGroup) panel).getChildAt(0);
+        if (!(image instanceof android.widget.ImageView)) return null;
+        android.graphics.drawable.Drawable drawable = ((android.widget.ImageView) image).getDrawable();
+        return drawable instanceof android.graphics.drawable.BitmapDrawable
+                ? ((android.graphics.drawable.BitmapDrawable) drawable).getBitmap() : null;
     }
 
     @Override

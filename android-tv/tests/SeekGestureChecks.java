@@ -9,7 +9,38 @@ public final class SeekGestureChecks {
         System.out.println("PASS " + name);
     }
 
+    static void movingFrameChecks(int direction) {
+        SeekGesture remote = new SeekGesture();
+        remote.begin(direction, 3600000, 7200000, 0);
+        check(
+                remote.frameReadPosition(200, 420) == remote.target
+                        && !remote.nearFrame(remote.target, 200),
+                "a tap reads its exact target, direction " + direction);
+        int visible = 0;
+        for (int dispatch = 800; dispatch <= 14000; dispatch += 700) {
+            remote.advance(dispatch);
+            int oldTarget = remote.target;
+            int sample = (remote.frameReadPosition(dispatch, 420) / 5000) * 5000;
+            if (remote.target != oldTarget) throw new AssertionError("read moved the cursor");
+            // A 420 ms worker return lands between two of the real 100 ms cursor pulses.
+            remote.advance(dispatch + 400);
+            if (remote.nearFrame(sample, dispatch + 420)) visible++;
+            if (dispatch > 7500 && remote.nearFrame(oldTarget, dispatch + 420))
+                throw new AssertionError("remote would show a sample about 100 seconds away");
+        }
+        check(
+                visible == 19,
+                "moving cursor can show samples before the end of a long film, direction "
+                        + direction);
+        remote.cancel();
+        check(
+                !remote.nearFrame(remote.target, 15000),
+                "cancel rejects pending nearby samples, direction " + direction);
+    }
+
     public static void main(String[] args) {
+        movingFrameChecks(1);
+        movingFrameChecks(-1);
         SeekGesture s = new SeekGesture();
         s.begin(1, 120000, 3600000, 1000);
         s.advance(1100);

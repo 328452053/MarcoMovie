@@ -54,8 +54,9 @@ final class TvSeekFramePreview {
     private ImageView image;
     private TextView caption;
     private boolean closed, busy;
-    private int wanted = -1, shown = -1, target, duration;
-    private long nextRead, retryAfter;
+    private int wanted = -1, shown = -1, lastReady = -1, target, duration;
+    private long nextRead, retryAfter, readMs;
+    private SeekGesture remoteGesture;
     private volatile int gesture;
     private TvPreviewRangeFile.Budget budget;
 
@@ -119,30 +120,62 @@ final class TvSeekFramePreview {
         this.address = address;
         this.network = network;
         this.storyboard = track;
+        readMs = network ? 400 : 100;
         width = PlayerChrome.vp(host, 192);
         height = PlayerChrome.vp(host, 108);
         top = PlayerChrome.vp(host, 112);
     }
 
     void request(int positionMs, int durationMs) {
+        remoteGesture = null;
+        update(positionMs, durationMs);
+    }
+
+    void requestRemote(SeekGesture remote) {
+        remoteGesture = remote;
+        update(remote.target, remote.duration);
+    }
+
+    private int keyAt(int time) {
+        if (storyboard != null) return storyboard.ready() ? storyboard.find(time) : time;
+        int bucketMs = network ? 5000 : 2000;
+        return (time / bucketMs) * bucketMs;
+    }
+
+    private int sampleTime(int key) {
+        return storyboard == null ? key : storyboard.cue(key).start;
+    }
+
+    private boolean near(int key, long now) {
+        return key >= 0 && remoteGesture != null && remoteGesture.nearFrame(sampleTime(key), now);
+    }
+
+    private void update(int positionMs, int durationMs) {
         if (closed || durationMs <= 0) return;
         duration = durationMs;
         target = Math.max(0, Math.min(positionMs, durationMs - 1));
-        int bucketMs = network ? 5000 : 2000;
-        int bucket =
-                storyboard != null
-                        ? (storyboard.ready() ? storyboard.find(target) : target)
-                        : (target / bucketMs) * bucketMs;
+        wanted = keyAt(target);
         if (budget == null) budget = new TvPreviewRangeFile.Budget();
-        if (bucket != wanted) {
-            wanted = bucket;
-            if (shown != wanted) hide();
+        if (wanted < 0) {
+            hide();
+            return;
         }
-        if (wanted < 0) return;
         Bitmap hit = cache.get(wanted);
         if (hit != null) {
-            show(hit);
-            return;
+            show(wanted, hit);
+            if (remoteGesture == null || !remoteGesture.accelerated(SystemClock.uptimeMillis()))
+                return;
+        } else {
+            long now = SystemClock.uptimeMillis();
+            int closest = near(shown, now) ? shown : -1;
+            if (near(lastReady, now)
+                    && (closest < 0
+                            || Math.abs((long) sampleTime(lastReady) - target)
+                                    < Math.abs((long) sampleTime(closest) - target)))
+                closest = lastReady;
+            Bitmap nearby = closest < 0 ? null : cache.get(closest);
+            if (nearby != null) show(closest, nearby);
+            else if (shown >= 0) hide();
         }
         if (!busy && !missing.get(wanted) && SystemClock.uptimeMillis() >= retryAfter) {
             // Keep a single pending dispatch. Repeated key pulses replace the target, never queue
@@ -160,10 +193,14 @@ final class TvSeekFramePreview {
                 || wanted < 0
                 || budget == null
                 || !budget.active()
-                || cache.get(wanted) != null
-                || missing.get(wanted)
                 || SystemClock.uptimeMillis() < retryAfter) return;
-        final int key = wanted, token = gesture;
+        final int token = gesture;
+        long now = SystemClock.uptimeMillis();
+        int requested =
+                remoteGesture == null ? target : remoteGesture.frameReadPosition(now, readMs);
+        int predicted = keyAt(Math.min(requested, duration - 1));
+        final int key = predicted < 0 ? wanted : predicted;
+        if (cache.get(key) != null || missing.get(key)) return;
         final TvPreviewRangeFile.Budget currentBudget = budget;
         busy = true;
         if (storyboard != null && !storyboard.ready()) {
@@ -187,12 +224,13 @@ final class TvSeekFramePreview {
                                         storyboard.install(cues);
                                         wanted = -1;
                                     }
-                                    request(target, duration);
+                                    update(target, duration);
                                 });
                     });
             return;
         }
-        nextRead = SystemClock.uptimeMillis() + (network && storyboard == null ? 650 : 130);
+        final long started = now;
+        nextRead = now + (network && storyboard == null ? 650 : 130);
         WORKER.execute(
                 () -> {
                     Bitmap frame = null;
@@ -204,7 +242,11 @@ final class TvSeekFramePreview {
                                 if (!closed && token == gesture) {
                                     if (result != null) {
                                         cache.put(key, result);
-                                        if (wanted == key) show(result);
+                                        lastReady = key;
+                                        readMs =
+                                                Math.min(
+                                                        1500L,
+                                                        SystemClock.uptimeMillis() - started);
                                     } else if (network) {
                                         // One failure must not trigger a request storm on a server
                                         // without Range.
@@ -213,8 +255,7 @@ final class TvSeekFramePreview {
                                         missing.put(key, true);
                                     }
                                 }
-                                if (!closed && wanted >= 0 && (token != gesture || wanted != key))
-                                    request(target, duration);
+                                if (!closed && wanted >= 0) update(target, duration);
                             });
                 });
     }
@@ -322,7 +363,7 @@ final class TvSeekFramePreview {
         }
     }
 
-    private void show(Bitmap frame) {
+    private void show(int key, Bitmap frame) {
         if (panel == null) {
             Context context = layer.getContext();
             panel = new LinearLayout(context);
@@ -352,9 +393,13 @@ final class TvSeekFramePreview {
             lp.topMargin = top;
             layer.addView(panel, lp);
         }
-        if (shown != wanted) image.setImageBitmap(frame);
-        shown = wanted;
-        caption.setText(PlaybackController.formatTime(target));
+        if (shown != key) {
+            image.setImageBitmap(frame);
+            caption.setText(
+                    (storyboard == null ? "约 " : "")
+                            + PlaybackController.formatTime(sampleTime(key)));
+        }
+        shown = key;
         panel.setVisibility(View.VISIBLE);
     }
 
@@ -372,6 +417,8 @@ final class TvSeekFramePreview {
         if (budget != null) budget.cancel();
         budget = null;
         wanted = -1;
+        lastReady = -1;
+        remoteGesture = null;
         nextRead = 0;
         hide();
     }

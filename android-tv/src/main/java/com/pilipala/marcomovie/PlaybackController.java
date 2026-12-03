@@ -420,8 +420,7 @@ final class PlaybackController {
         return port > 0 && !isLoopbackPortReachable(port);
     }
 
-    static String unwrapUnreachableLoopbackProxyUrl(
-            String rawUrl, Map<String, String> headersOut) {
+    static String unwrapUnreachableLoopbackProxyUrl(String rawUrl, Map<String, String> headersOut) {
         int deadPort = extractExternalLoopbackPort(rawUrl);
         if (deadPort <= 0) return "";
         try {
@@ -505,7 +504,8 @@ final class PlaybackController {
                     && rawQuery != null
                     && !rawQuery.isEmpty()) {
                 String rerouted =
-                        LocalProxy.rewrite("http://127.0.0.1:" + ProxyAddress.port + "/proxy?" + rawQuery);
+                        LocalProxy.rewrite(
+                                "http://127.0.0.1:" + ProxyAddress.port + "/proxy?" + rawQuery);
                 if (Cms.isMedia(rerouted)) {
                     return rerouted;
                 }
@@ -608,8 +608,11 @@ final class PlaybackController {
         if (lower.contains("uc") || lower.contains("优汐") || lower.contains("youxi")) {
             return "uc";
         }
-        if (lower.contains("百度") || lower.contains("摆渡") || lower.contains("嘟嘟")
-                || lower.contains("baidu") || lower.contains("dudu")) {
+        if (lower.contains("百度")
+                || lower.contains("摆渡")
+                || lower.contains("嘟嘟")
+                || lower.contains("baidu")
+                || lower.contains("dudu")) {
             return "baidu";
         }
         if (lower.contains("阿里") || lower.contains("阿狸") || lower.contains("ali")) {
@@ -803,7 +806,10 @@ final class PlaybackController {
         for (int off = 0; off < n; off++) {
             int idx = startIdx >= 0 ? (startIdx + 1 + off) % n : off;
             Cms.Line cand = allLines.get(idx);
-            if (cand == null || cand == failedLine || cand.episodes == null || cand.episodes.isEmpty()) {
+            if (cand == null
+                    || cand == failedLine
+                    || cand.episodes == null
+                    || cand.episodes.isEmpty()) {
                 continue;
             }
             String candFam = extractCloudDriveFamily(cand.name);
@@ -864,12 +870,7 @@ final class PlaybackController {
                 loaded = picked;
             } else if (picked.id != null && !picked.id.trim().isEmpty()) {
                 String cacheKey =
-                        a.engineEpoch
-                                + ":"
-                                + s.key.length()
-                                + ":"
-                                + s.key
-                                + picked.id.trim();
+                        a.engineEpoch + ":" + s.key.length() + ":" + s.key + picked.id.trim();
                 a.detailCache.remove(cacheKey);
                 SourceController.invalidateDetailDiskCache(a, s, picked.id.trim());
                 String rawDet = eng.detail(picked.id.trim());
@@ -883,7 +884,10 @@ final class PlaybackController {
             }
             if (loaded != null) {
                 if (loaded.title == null || loaded.title.trim().isEmpty()) {
-                    loaded.title = picked.title != null && !picked.title.isEmpty() ? picked.title : title.trim();
+                    loaded.title =
+                            picked.title != null && !picked.title.isEmpty()
+                                    ? picked.title
+                                    : title.trim();
                 }
                 if (loaded.poster == null || loaded.poster.trim().isEmpty()) {
                     loaded.poster = picked.poster;
@@ -2735,7 +2739,12 @@ final class PlaybackController {
         a.playbackLayer.setTag("playback-layer");
         a.root.addView(a.playbackLayer, new FrameLayout.LayoutParams(-1, -1));
         a.playbackLayer.addView(surface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-        a.playerChrome = new PlayerChrome(a, v, ep, "live".equals(s.key) && !ep.media.optBoolean("catchupReplay", false));
+        a.playerChrome =
+                new PlayerChrome(
+                        a,
+                        v,
+                        ep,
+                        "live".equals(s.key) && !ep.media.optBoolean("catchupReplay", false));
         if (!a.isTvDevice()) {
             final PlayerChrome chrome = a.playerChrome;
             a.root.setOnApplyWindowInsetsListener(
@@ -4656,6 +4665,8 @@ final class PlaybackController {
                             a.playerChrome != null && a.playerChrome.modernTv,
                             a.controlsVisible,
                             a.playerChrome != null && a.playerChrome.progressOnlyMode);
+        } else if (a.playbackControls != null && a.playbackControls.seekFramePreview != null) {
+            a.playbackControls.seekFramePreview.cancel();
         }
         a.seekGestureSerial++;
         if (a.playerChrome != null) {
@@ -4677,8 +4688,7 @@ final class PlaybackController {
     static void previewSeek(MainActivity a) {
         if (!a.seekGesture.active) return;
         if (a.playbackControls != null && a.playbackControls.seekFramePreview != null) {
-            a.playbackControls.seekFramePreview.request(
-                    a.seekGesture.target, a.seekGesture.duration);
+            a.playbackControls.seekFramePreview.requestRemote(a.seekGesture);
         }
         if (a.seekLightCapsuleMode) {
             if (a.playerChrome != null) {
