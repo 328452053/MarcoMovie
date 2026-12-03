@@ -4,6 +4,7 @@ on:
   push:
     branches: [feat/appletv-integration-20261202]
     paths:
+      - 'flutter/edition-versions.json'
       - 'tvos/Tests/JNIGatewayFixture/**'
       - 'tvos/Tests/MarcoMovieTVSimulatorTests/JNIReplayTests.swift'
       - 'tvos/Sources/MarcoTVCore/Network/SpiderGatewayClient.swift'
