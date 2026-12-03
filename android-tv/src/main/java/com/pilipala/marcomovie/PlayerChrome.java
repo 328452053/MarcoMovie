@@ -2708,6 +2708,7 @@ final class PlayerChrome {
                 shouldSuppressLiveHudRedraws(a.isTvDevice(), hdrSurfaceActive, a.controlsVisible);
         boolean showSlim =
                 !suppressLiveHud
+                        && !(a.seekGesture.active && a.seekLightCapsuleMode)
                         && shouldShowSlimProgressBar(
                                 a.controlsVisible,
                                 a.miniMode,

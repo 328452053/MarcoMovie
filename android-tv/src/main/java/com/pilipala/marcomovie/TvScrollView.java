@@ -103,46 +103,26 @@ final class TvScrollView extends ScrollView {
     final MainActivity a;
     final MotionSpring spring = new MotionSpring(0, 25, .4f);
     final Rect tempRect = new Rect();
-    private View companionGrid, companionCard;
-    private final Rect companionGridArea = new Rect();
-    private final Rect companionRowArea = new Rect();
-
-    /** For the detail grid only: focus reads both the selected row and its adjacent preview. */
-    void setFocusCompanion(View grid, View card) {
-        companionGrid = grid;
-        companionCard = card;
+    /** Keep the entire focused episode art, title and summary on screen with minimal movement. */
+    static int episodeRevealTarget(int reference, int height, int maxY, int top, int bottom, int margin) {
+        int target;
+        if (bottom - top > height - 2 * margin) target = top - margin;
+        else target = Math.min(top - margin, Math.max(reference, bottom + margin - height));
+        return Math.max(0, Math.min(maxY, target));
     }
 
-    static int companionRevealTarget(
-            int reference, int height, int maxY, int gridTop, int gridHeight,
-            int cardHeight, int rowTop, int rowBottom, int margin) {
-        // For a long grid the card sticks to the viewport between the grid's first and last rows.
-        // In a short grid the card may be taller than all rows combined; reserve its actual bottom.
-        int lower = Math.max(rowBottom, gridTop + cardHeight) + margin - height;
-        int cardLastTop = gridTop + Math.max(0, gridHeight - cardHeight);
-        int upper = Math.min(rowTop, cardLastTop) - margin;
-        if (lower > upper) { // A row/card larger than the usable viewport: keep the focus visible.
-            lower = rowBottom + margin - height;
-            upper = rowTop - margin;
-        }
-        return Math.max(0, Math.min(maxY, Math.min(upper, Math.max(lower, reference))));
-    }
-
-    private boolean revealFocusCompanion(View focused) {
-        if (companionGrid == null || companionCard == null || !isDescendantOf(focused, companionGrid)
-                || !companionCard.isShown() || companionCard.getHeight() <= 0
-                || focused == null || focused.getHeight() <= 0 || getHeight() <= 0) return false;
-        companionGridArea.set(0, 0, companionGrid.getWidth(), companionGrid.getHeight());
-        offsetDescendantRectToMyCoords(companionGrid, companionGridArea);
-        companionRowArea.set(0, 0, focused.getWidth(), focused.getHeight());
-        offsetDescendantRectToMyCoords(focused, companionRowArea);
+    private boolean revealEpisodeCard(View focused) {
+        if (!(focused instanceof TvEpisodeFocusCard) || focused.getHeight() <= 0 || getHeight() <= 0)
+            return false;
+        tempRect.set(0, 0, focused.getWidth(), focused.getHeight());
+        offsetDescendantRectToMyCoords(focused, tempRect);
         int reference = motion == null ? getScrollY() : goal;
-        int target = companionRevealTarget(reference, getHeight(), limit(),
-                companionGridArea.top, companionGridArea.height(), companionCard.getHeight(),
-                companionRowArea.top, companionRowArea.bottom, a.dp(12));
+        int target = episodeRevealTarget(reference, getHeight(), limit(),
+                tempRect.top, tempRect.bottom, a.dp(12));
         if (target != reference) moveTo(target);
         return true;
     }
+
     final TvFocusFrame focusFrame;
     private final ArrayList<ViewportLinearLayout> cullingGroups = new ArrayList<>();
     MotionLoop.Step motion;
@@ -267,7 +247,7 @@ final class TvScrollView extends ScrollView {
             return;
         }
         if (focused == null || getHeight() == 0) return;
-        if (revealFocusCompanion(focused)) return;
+        if (revealEpisodeCard(focused)) return;
         tempRect.set(0, 0, focused.getWidth(), focused.getHeight());
         offsetDescendantRectToMyCoords(focused, tempRect);
         if (shouldPinFocusToTopFold(
@@ -370,13 +350,13 @@ final class TvScrollView extends ScrollView {
             layingOut = false;
         }
         if (motion != null && goal > limit()) moveTo(limit());
-        if (companionGrid != null) revealFocusCompanion(findFocus());
+        revealEpisodeCard(findFocus());
     }
 
     @Override
     public boolean requestChildRectangleOnScreen(View child, Rect rectangle, boolean immediate) {
         if (focusing) return false;
-        if (companionGrid != null && revealFocusCompanion(findFocus())) return true;
+        if (revealEpisodeCard(findFocus())) return true;
         Rect area = new Rect(rectangle);
         offsetDescendantRectToMyCoords(child, area);
         int old = goal;
@@ -412,7 +392,7 @@ final class TvScrollView extends ScrollView {
         }
         if (!moreText && next != null && next != this && next != focused) {
             if (next.requestFocus(direction)) {
-                if (revealFocusCompanion(next)) return true;
+                if (revealEpisodeCard(next)) return true;
                 Rect area = new Rect(0, 0, next.getWidth(), next.getHeight());
                 offsetDescendantRectToMyCoords(next, area);
                 if (direction == FOCUS_UP && area.height() > getHeight() - a.dp(28)) {

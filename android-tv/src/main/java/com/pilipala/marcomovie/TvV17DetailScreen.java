@@ -408,8 +408,6 @@ final class TvV17DetailScreen {
     private final HorizontalScrollView tier3ControlScroll;
     private final LinearLayout tier3ControlStrip;
     private final LinearLayout tier3Cells;
-    private final TvEpisodeFocusCard episodePreview;
-    private final android.graphics.Rect episodeGridBounds = new android.graphics.Rect();
 
     private final LinearLayout castSection;
     private final LinearLayout castRow;
@@ -441,7 +439,8 @@ final class TvV17DetailScreen {
     private final List<Button> tier1Buttons = new ArrayList<>();
     private final List<Button> tier2Buttons = new ArrayList<>();
     private final List<Button> tier3ControlButtons = new ArrayList<>();
-    private final List<List<Button>> tier3GridRows = new ArrayList<>();
+    private final List<List<View>> tier3GridRows = new ArrayList<>();
+    private View lastFocusedEpisodeCard;
     private int activeInlineLineIdx = 0;
     private int activeInlinePage = 0;
     private long lastTier2HorizontalDpadTime = 0L;
@@ -539,7 +538,6 @@ final class TvV17DetailScreen {
                     int sy = scroll.getScrollY();
                     cover.backdrop.setScrollOffset(sy);
                     updateScrollCueForScrollY(sy);
-                    syncEpisodePreviewPosition();
                 };
         scroll.addOnAttachStateChangeListener(
                 new View.OnAttachStateChangeListener() {
@@ -1198,19 +1196,7 @@ final class TvV17DetailScreen {
         tier3Cells.setTag("detail-tier3-grid");
         tier3Cells.setClipChildren(false);
         tier3Cells.setClipToPadding(false);
-        LinearLayout episodeWorkbench = a.row();
-        episodeWorkbench.setGravity(Gravity.TOP);
-        episodeWorkbench.setBaselineAligned(false);
-        episodeWorkbench.addView(tier3Cells, new LinearLayout.LayoutParams(0, -2, 1f));
-        episodePreview = new TvEpisodeFocusCard(a, site, video, true);
-        int previewWidth = Math.min(a.dp(220), Math.max(a.dp(140), a.windowWidth() / 4));
-        LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(previewWidth, -2);
-        previewLp.leftMargin = a.dp(12);
-        episodeWorkbench.addView(episodePreview, previewLp);
-        tier3Section.addView(episodeWorkbench, new LinearLayout.LayoutParams(-1, -2));
-        scroll.setFocusCompanion(tier3Cells, episodePreview);
-        tier3Cells.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
-                syncEpisodePreviewPosition());
+        tier3Section.addView(tier3Cells, new LinearLayout.LayoutParams(-1, -2));
 
         // 7. Display-Only Cast Strip
         castSection = a.vertical();
@@ -1614,7 +1600,8 @@ final class TvV17DetailScreen {
         boolean playable =
                 video != null && video.lines != null && !video.lines.isEmpty();
         if (!playable) {
-            episodePreview.clear();
+            lastFocusedEpisodeCard = null;
+            tier3Cells.removeAllViews();
             tier2Section.setVisibility(View.GONE);
             tier3Section.setVisibility(View.GONE);
             tier2Buttons.clear();
@@ -1637,7 +1624,9 @@ final class TvV17DetailScreen {
     }
 
     private String focusTagAfterRefresh(Cms.Site nextSite, Cms.Video nextVideo) {
-        Cms.Episode focused = episodePreview.focusedEpisode();
+        View card = tier3Cells.findFocus();
+        Cms.Episode focused = card instanceof TvEpisodeFocusCard
+                ? ((TvEpisodeFocusCard) card).boundEpisode() : null;
         if (focused == null || video == null || activeInlineLineIdx < 0
                 || activeInlineLineIdx >= video.lines.size()) return null;
         return refreshedEpisodeTag(site, video, video.lines.get(activeInlineLineIdx), focused,
@@ -1802,9 +1791,7 @@ final class TvV17DetailScreen {
     }
 
     private void renderTier3Episodes(String focusTag) {
-        episodePreview.setSource(site, video);
-        episodePreview.clear();
-        episodePreview.setTranslationY(0f);
+        lastFocusedEpisodeCard = null;
         tier3ControlStrip.removeAllViews();
         tier3ControlButtons.clear();
         tier3Cells.removeAllViews();
@@ -1966,8 +1953,8 @@ final class TvV17DetailScreen {
         tier3ControlStrip.addView(scrapeEpBtn, scrapeLp);
         tier3ControlButtons.add(scrapeEpBtn);
 
-        final int columns = Math.max(2, DetailScreen.computeColumnsPerRow(
-                scrapedLine, orderedIndices, start, end, hasOverrideOrScrambled) - 1);
+        int contentWidth = host.windowWidth() - content.getPaddingLeft() - content.getPaddingRight();
+        final int columns = DetailScreen.computeColumnsPerRow(contentWidth, host.dp(210), host.dp(12));
         workbenchState.descending = descending;
         workbenchState.selectLine(activeInlineLineIdx, totalEpisodes, safePage, columns);
 
@@ -1975,47 +1962,12 @@ final class TvV17DetailScreen {
                 currentBookmark != null && safeLineName.equals(currentBookmark.line)
                         ? currentBookmark.episode
                         : "";
-        int defaultIndex = start < end ? orderedIndices.get(start) : -1;
-        for (int i = start; i < end; i++) {
-            int idx = orderedIndices.get(i);
-            if (host.current != null && idx == host.current.episodeFocus
-                    && safeLineName.equals(host.current.episodeFocusLine)) {
-                defaultIndex = idx;
-                break;
-            }
-            if (bookmarkedEpisode != null && !bookmarkedEpisode.isEmpty()
-                    && bookmarkedEpisode.equals(line.episodes.get(idx).name)) {
-                defaultIndex = idx;
-            }
-        }
-        if (defaultIndex >= 0) {
-            TvSeriesScraper.ScrapedEpisode initial = scrapedLine.atSourceIndex(defaultIndex);
-            String[] parts = TvSeriesScraper.formatGridEpisodeCardParts(initial, false, hasOverrideOrScrambled);
-            episodePreview.showDefault(line.episodes.get(defaultIndex), initial, parts[0]);
-        }
-
-        boolean anySpecLine = false;
-        boolean anyLongLabel = false;
-        for (int i = start; i < end; i++) {
-            TvSeriesScraper.ScrapedEpisode probe = scrapedLine.atSourceIndex(orderedIndices.get(i));
-            String[] p =
-                    TvSeriesScraper.formatGridEpisodeCardParts(
-                            probe, false, hasOverrideOrScrambled);
-            if (!p[1].isEmpty()) anySpecLine = true;
-            if (p[0].length() > 12) anyLongLabel = true;
-        }
-        final int cardGravity =
-                (columns <= 4 || anySpecLine || anyLongLabel)
-                        ? (Gravity.START | Gravity.CENTER_VERTICAL)
-                        : Gravity.CENTER;
-        final int minCardHeightPx = anySpecLine ? aDp(62) : aDp(52);
-
         DetailScreen.EqualHeightEpisodeRow row = null;
-        List<Button> rowButtons = null;
+        List<View> rowButtons = null;
         for (int i = start; i < end; i++) {
             int col = (i - start) % columns;
             if (col == 0) {
-                row = new DetailScreen.EqualHeightEpisodeRow(host, minCardHeightPx);
+                row = new DetailScreen.EqualHeightEpisodeRow(host);
                 tier3Cells.addView(row, new LinearLayout.LayoutParams(-1, -2));
                 rowButtons = new ArrayList<>();
                 tier3GridRows.add(rowButtons);
@@ -2024,56 +1976,20 @@ final class TvV17DetailScreen {
             final Cms.Episode episode = line.episodes.get(originalIndex);
             final TvSeriesScraper.ScrapedEpisode scrapedEp =
                     scrapedLine.atSourceIndex(originalIndex);
-            final boolean isBookmarked =
-                    bookmarkedEpisode != null
-                            && !bookmarkedEpisode.isEmpty()
-                            && bookmarkedEpisode.equals(episode.name);
-            final String[] cardParts =
-                    TvSeriesScraper.formatGridEpisodeCardParts(
-                            scrapedEp, isBookmarked, hasOverrideOrScrambled);
-            final Button button =
-                    host.button(
-                            cardParts[0],
-                            "episode:" + safeLineName + ":" + originalIndex,
-                            () -> {
-                                episodePreview.clear();
-                                host.resumeAt = 0;
-                                host.resolvePlayer(site, video, line, episode);
-                            });
-            button.setId(View.generateViewId());
-            button.setContentDescription(episode.name);
-            button.setSingleLine(false);
-            button.setMaxLines(6);
-            button.setEllipsize(null);
-            button.setIncludeFontPadding(false);
-            button.setTextSize(TypedValue.COMPLEX_UNIT_SP, columns <= 3 ? 13.5f : 14f);
-            button.setLineSpacing(aDp(2.5f), 1.06f);
-            button.setGravity(cardGravity);
-            button.setMinHeight(minCardHeightPx);
-            button.setMinimumHeight(minCardHeightPx);
-            DetailScreen.styleAppleEpisodeCard(host, button, false, isBookmarked);
-            DetailScreen.bindEpisodeCardText(button, cardParts[0], cardParts[1], false);
-            button.setOnFocusChangeListener(
-                    (v, focus) -> {
-                        DetailScreen.styleAppleEpisodeCard(host, button, focus, isBookmarked);
-                        DetailScreen.bindEpisodeCardText(button, cardParts[0], cardParts[1], focus);
-                        if (focus) episodePreview.focus(button, episode, scrapedEp, cardParts[0]);
-                        else episodePreview.blur(button);
-                        if (focus && host.current != null) {
-                            host.current.focus = (String) button.getTag();
-                            host.current.episodeFocus = originalIndex;
-                            host.current.episodeFocusLine = safeLineName;
-                        }
+            TvEpisodeFocusCard card = DetailScreen.episodeCard(
+                    host, site, video, line, originalIndex, episode, scrapedEp,
+                    hasOverrideOrScrambled, bookmarkedEpisode, false, (v, focused) -> {
+                        if (!focused) return;
+                        lastFocusedEpisodeCard = v;
+                        for (Button control : tier3ControlButtons) control.setNextFocusDownId(v.getId());
                     });
             LinearLayout.LayoutParams cell =
                     new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             cell.setMargins(
                     col == 0 ? 0 : aDp(5), aDp(5), col == columns - 1 ? 0 : aDp(5), aDp(6));
-            row.addView(button, cell);
-            rowButtons.add(button);
-            if (focusTag != null && focusTag.equals(button.getTag())) {
-                button.requestFocus();
-            }
+            row.addView(card, cell);
+            rowButtons.add(card);
+            if (focusTag != null && focusTag.equals(card.getTag())) card.requestFocus();
         }
         if (row != null) {
             int rem = (end - start) % columns;
@@ -2087,19 +2003,6 @@ final class TvV17DetailScreen {
                 }
             }
         }
-    }
-
-    /** Keep one preview alongside the visible grid even on a fifty-episode page. */
-    private void syncEpisodePreviewPosition() {
-        if (episodePreview == null || tier3Cells == null || !tier3Section.isShown()) return;
-        episodeGridBounds.set(0, 0, tier3Cells.getWidth(), tier3Cells.getHeight());
-        scroll.offsetDescendantRectToMyCoords(tier3Cells, episodeGridBounds);
-        int max = Math.max(0, tier3Cells.getHeight() - episodePreview.getHeight());
-        // The scroll viewport already starts below the pinned top bar. These coordinates
-        // are local to that viewport, so adding the window inset again would move the
-        // card a second time on long lists.
-        int target = Math.max(0, Math.min(max, scroll.getScrollY() + aDp(8) - episodeGridBounds.top));
-        if (episodePreview.getTranslationY() != target) episodePreview.setTranslationY(target);
     }
 
     private void ensureHorizontalReveal(HorizontalScrollView hsv, View target) {
@@ -2140,8 +2043,9 @@ final class TvV17DetailScreen {
                         ? lastFocusedTier2Id
                         : (tier2Buttons.isEmpty() ? View.NO_ID : tier2Buttons.get(0).getId());
         int tier3ControlsEntryId = resolveTier3ControlsEntryId();
-        int tier3GridEntryId =
-                !tier3GridRows.isEmpty() && !tier3GridRows.get(0).isEmpty()
+        int tier3GridEntryId = lastFocusedEpisodeCard != null
+                ? lastFocusedEpisodeCard.getId()
+                : !tier3GridRows.isEmpty() && !tier3GridRows.get(0).isEmpty()
                         ? tier3GridRows.get(0).get(0).getId()
                         : View.NO_ID;
 
@@ -2206,9 +2110,9 @@ final class TvV17DetailScreen {
         wireHorizontalRow(tier3ControlButtons, aboveTier3CtrlId, tier3GridEntryId);
 
         for (int r = 0; r < tier3GridRows.size(); r++) {
-            List<Button> row = tier3GridRows.get(r);
+            List<View> row = tier3GridRows.get(r);
             for (int c = 0; c < row.size(); c++) {
-                Button btn = row.get(c);
+                View btn = row.get(c);
                 btn.setNextFocusLeftId(c == 0 ? btn.getId() : row.get(c - 1).getId());
                 btn.setNextFocusRightId(
                         c == row.size() - 1 ? btn.getId() : row.get(c + 1).getId());
@@ -2219,11 +2123,11 @@ final class TvV17DetailScreen {
                                     : aboveTier3CtrlId;
                     btn.setNextFocusUpId(upId);
                 } else {
-                    List<Button> prevRow = tier3GridRows.get(r - 1);
+                    List<View> prevRow = tier3GridRows.get(r - 1);
                     btn.setNextFocusUpId(prevRow.get(Math.min(c, prevRow.size() - 1)).getId());
                 }
                 if (r < tier3GridRows.size() - 1) {
-                    List<Button> nextRow = tier3GridRows.get(r + 1);
+                    List<View> nextRow = tier3GridRows.get(r + 1);
                     btn.setNextFocusDownId(nextRow.get(Math.min(c, nextRow.size() - 1)).getId());
                 } else {
                     btn.setNextFocusDownId(btn.getId());

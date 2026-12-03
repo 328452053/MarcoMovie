@@ -534,8 +534,7 @@ final class TvDetailHost {
                 targetLine == null || targetLine.episodes == null ? 0 : targetLine.episodes.size();
         int safePage = EpisodeSelection.boundPage(initialPage, epCount);
 
-        TvEpisodeFocusCard preview = new TvEpisodeFocusCard(a, site, video);
-        TvEpisodePickerView picker = new TvEpisodePickerView(a, preview);
+        TvEpisodePickerView picker = new TvEpisodePickerView(a);
         LinearLayout host = picker.grid;
         host.setTag("detail-episodes");
         host.setClipChildren(false);
@@ -545,7 +544,10 @@ final class TvDetailHost {
             host.setMinimumHeight(Math.max(a.dp(280), a.windowHeight() - a.dp(220)));
         }
 
-        DetailScreen.renderEpisodes(a, site, video, safeLine, safePage, host, null);
+        String savedEpisodeTag = a.current != null && targetLine != null && targetLine.name != null
+                && targetLine.name.equals(a.current.episodeFocusLine)
+                ? "episode:" + targetLine.name + ":" + a.current.episodeFocus : null;
+        DetailScreen.renderEpisodes(a, site, video, safeLine, safePage, host, savedEpisodeTag);
 
         AppDialog dialog =
                 new AppDialog.Builder(a)
@@ -556,15 +558,10 @@ final class TvDetailHost {
                         .setNegativeButton("关闭", null)
                         .create();
         dialog.setOnDismissListener(d -> {
-            preview.clear();
             if (onDismiss != null) onDismiss.run();
         });
         dialog.show();
-        View firstEp = null;
-        if (a.current != null && targetLine != null && targetLine.name != null
-                && targetLine.name.equals(a.current.episodeFocusLine)) {
-            firstEp = host.findViewWithTag("episode:" + targetLine.name + ":" + a.current.episodeFocus);
-        }
+        View firstEp = savedEpisodeTag == null ? null : host.findViewWithTag(savedEpisodeTag);
         if (firstEp == null) firstEp = picker.firstEpisodeButton(host);
         if (firstEp == null) firstEp = host.findViewWithTag("detail-line:" + safeLine);
         if (firstEp != null) firstEp.requestFocus();

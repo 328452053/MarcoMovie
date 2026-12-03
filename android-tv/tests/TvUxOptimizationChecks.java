@@ -3640,9 +3640,9 @@ public final class TvUxOptimizationChecks {
                 detailSrcTv.contains(
                                 "protected void onLayout(boolean changed, int l, int t, int r, int"
                                         + " b)")
-                        && detailSrcTv.contains("bindEpisodeCardText("),
+                        && detailSrcTv.contains("card.bindEpisode(episode, scraped, parts[0], state);"),
                 "TV DetailScreen EqualHeightEpisodeRow enforces exact card alignment in onLayout"
-                        + " and two-line spec display");
+                        + " and binds each card to its own episode");
 
         // 3. Spider Config Center homophone drive names & login status pills
         check(

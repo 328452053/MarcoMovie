@@ -784,12 +784,19 @@ public final class R4DetailWorkbenchChecks {
                 args != null && args.length > 0
                         ? new File(args[0])
                         : Files.createTempDirectory("r4-workbench-test-").toFile();
-        check(TvScrollView.companionRevealTarget(490, 600, 1700, 1020, 55, 195, 1025, 1075, 12) == 627,
-                "Short series reveals the full companion card even when the focused row is already visible");
-        check(TvScrollView.companionRevealTarget(1600, 500, 5000, 700, 3500, 200, 2300, 2350, 12) == 1862,
-                "Long series reveals the next focused row and keeps the adjacent card in the same viewport");
-        check(TvScrollView.companionRevealTarget(1862, 500, 5000, 700, 3500, 200, 2300, 2350, 12) == 1862,
-                "Repeated reveal for a stable episode cannot reverse its scroll target");
+        check(TvScrollView.episodeRevealTarget(490, 600, 1700, 1020, 1215, 12) == 627,
+                "The focused episode's art and summary move completely inside the viewport");
+        check(TvScrollView.episodeRevealTarget(1600, 500, 5000, 2300, 2500, 12) == 2012,
+                "Advancing across rows reveals the complete next card");
+        check(TvScrollView.episodeRevealTarget(2012, 500, 5000, 2300, 2500, 12) == 2012,
+                "Moving horizontally within a visible row leaves the scroll position unchanged");
+        check(TvScrollView.episodeRevealTarget(2012, 500, 5000, 1850, 2050, 12) == 1838,
+                "Moving up reveals the top of the previous card");
+        check(DetailScreen.computeColumnsPerRow(410, 210, 12) == 1
+                        && DetailScreen.computeColumnsPerRow(620, 210, 12) == 2
+                        && DetailScreen.computeColumnsPerRow(880, 210, 12) == 4
+                        && DetailScreen.computeColumnsPerRow(1800, 210, 12) == 5,
+                "Card columns follow available content width and retain readable images and text");
         check(TvEpisodeFocusCard.frameCount(1, 500) == 0, "A lone per-episode still is never replayed as a moving clip");
         check(TvEpisodeFocusCard.frameCount(200, 150) == 24, "Fast episode preview frames have a fixed decode budget");
         check(TvEpisodeFocusCard.frameCount(30, 1000) == 5, "A timed preview stops within its short duration budget");

@@ -697,71 +697,6 @@ final class DetailScreen {
         b.setPadding(a.dp(16), a.dp(7), a.dp(16), a.dp(7));
     }
 
-    static void bindEpisodeCardText(
-            Button b, String titlePart, String specPart, boolean focused) {
-        String safeTitle = titlePart == null ? "" : titlePart;
-        String safeSpec = specPart == null ? "" : specPart.trim();
-        if (safeSpec.isEmpty()) {
-            b.setText(safeTitle);
-            return;
-        }
-        android.text.SpannableStringBuilder ssb = new android.text.SpannableStringBuilder();
-        ssb.append(safeTitle);
-        int titleEnd = ssb.length();
-        ssb.append('\n');
-        int specStart = ssb.length();
-        ssb.append(safeSpec);
-        int specEnd = ssb.length();
-        int titleColor = focused ? 0xff0b0e14 : 0xfff5f5f7;
-        int specColor = focused ? 0xcc1e293b : 0xccbfd0e6;
-        ssb.setSpan(
-                new android.text.style.ForegroundColorSpan(titleColor),
-                0,
-                titleEnd,
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        ssb.setSpan(
-                new android.text.style.ForegroundColorSpan(specColor),
-                specStart,
-                specEnd,
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        ssb.setSpan(
-                new android.text.style.RelativeSizeSpan(0.84f),
-                specStart,
-                specEnd,
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        b.setText(ssb);
-    }
-
-    static void styleAppleEpisodeCard(
-            MainActivity a, Button b, boolean focused, boolean activeBookmark) {
-        FocusMotion.unclipAncestors(b);
-        GradientDrawable d = new GradientDrawable();
-        d.setShape(GradientDrawable.RECTANGLE);
-        d.setCornerRadius(a.dp(13));
-        if (focused) {
-            d.setColor(0xfff5f5f7);
-            d.setStroke(Math.max(1, a.dp(1)), 0xffffffff);
-            b.setTextColor(0xff0b0e14);
-            b.setTypeface(null, Typeface.BOLD);
-            float scale = a.reduced ? 1f : 1.03f;
-            b.animate().scaleX(scale).scaleY(scale).setDuration(a.reduced ? 0 : 130).start();
-        } else if (activeBookmark) {
-            d.setColor(0x340a84ff);
-            d.setStroke(Math.max(1, a.dp(1)), 0x883898ff);
-            b.setTextColor(0xfff5f5f7);
-            b.setTypeface(null, Typeface.BOLD);
-            b.animate().scaleX(1f).scaleY(1f).setDuration(a.reduced ? 0 : 130).start();
-        } else {
-            d.setColor(0x1effffff);
-            d.setStroke(Math.max(1, a.dp(1)), 0x20ffffff);
-            b.setTextColor(0xedf5f5f7);
-            b.setTypeface(null, Typeface.NORMAL);
-            b.animate().scaleX(1f).scaleY(1f).setDuration(a.reduced ? 0 : 130).start();
-        }
-        b.setBackground(d);
-        b.setPadding(a.dp(13), a.dp(10), a.dp(13), a.dp(10));
-    }
-
     static Button makeCompactShelfAction(
             MainActivity a, String label, String tag, boolean active, Runnable action) {
         final Button b = a.button(label, tag, action);
@@ -786,9 +721,6 @@ final class DetailScreen {
             int page,
             LinearLayout panel,
             String focusTag) {
-        final TvEpisodeFocusCard preview = panel instanceof TvEpisodePickerView.Grid
-                ? ((TvEpisodePickerView.Grid) panel).preview : null;
-        if (preview != null) preview.clear();
         panel.removeAllViews();
         if (video == null || video.lines == null || video.lines.isEmpty()) {
             panel.addView(a.text("当前内容没有可选择的剧集。", 15, MainActivity.MUTED));
@@ -1137,30 +1069,19 @@ final class DetailScreen {
             Button allBtn =
                     makeCompactShelfAction(
                             a,
-                            "全部 (" + totalEpisodes + ")",
+                            "跳组选集",
                             "episodes-all",
                             false,
                             () -> {
-                                String[] labels = new String[totalEpisodes];
-                                for (int n = 0; n < labels.length; n++) {
-                                    int srcIdx = orderedIndices.get(n);
-                                    TvSeriesScraper.ScrapedEpisode se =
-                                            scrapedLine.atSourceIndex(srcIdx);
-                                    labels[n] =
-                                            TvSeriesScraper.formatGridEpisodeLabel(
-                                                    se, false, hasOverrideOrScrambled);
+                                String[] labels = new String[pageCount];
+                                for (int n = 0; n < pageCount; n++) {
+                                    labels[n] = (n * 50 + 1) + " – " + Math.min((n + 1) * 50, totalEpisodes);
                                 }
                                 new AppDialog.Builder(a)
-                                        .setTitle(line.name)
-                                        .setItems(
-                                                labels,
-                                                (dialog, n) ->
-                                                        a.resolvePlayer(
-                                                                site,
-                                                                video,
-                                                                line,
-                                                                line.episodes.get(
-                                                                        orderedIndices.get(n))))
+                                        .setTitle("跳到选集分组")
+                                        .setItems(labels, (dialog, n) -> renderEpisodes(
+                                                a, site, video, safeLineIdx, n, panel,
+                                                "episode:" + safeLineName + ":" + orderedIndices.get(n * 50)))
                                         .setNegativeButton("取消", null)
                                         .show();
                             });
@@ -1172,10 +1093,14 @@ final class DetailScreen {
             panel.addView(rangeScroll, new LinearLayout.LayoutParams(-1, -2));
         }
 
-        // 3. Adaptive Apple-Minimalist Episode Grid
-        final int columns =
-                computeColumnsPerRow(
-                        scrapedLine, orderedIndices, start, end, hasOverrideOrScrambled);
+        // Use the actual panel width after its first layout. The picker is capped by AppDialog.
+        int width = panel.getWidth() - panel.getPaddingLeft() - panel.getPaddingRight();
+        if (width <= 0) {
+            width = panel instanceof TvEpisodePickerView.Grid
+                    ? Math.min(a.dp(792), a.windowWidth() - a.dp(120))
+                    : a.windowWidth() - a.dp(96);
+        }
+        final int columns = computeColumnsPerRow(width, a.dp(210), a.dp(12));
         Object batchToken = new Object();
         panel.setTag(batchToken);
         LinearLayout cells = a.vertical();
@@ -1196,7 +1121,6 @@ final class DetailScreen {
                 columns,
                 cells,
                 panel,
-                preview,
                 batchToken,
                 a.generation,
                 focusTag);
@@ -1210,29 +1134,41 @@ final class DetailScreen {
         }
     }
 
-    /**
-     * Chooses the optimal number of columns per row on TV so every episode's full name fits
-     * comfortably without truncation while maintaining clean Apple grid density.
-     */
-    static int computeColumnsPerRow(
-            TvSeriesScraper.ScrapedLine scrapedLine,
-            List<Integer> orderedIndices,
-            int start,
-            int end,
-            boolean hasOverrideOrScrambled) {
-        int maxLen = 0;
-        for (int i = start; i < end; i++) {
-            int idx = orderedIndices.get(i);
-            TvSeriesScraper.ScrapedEpisode se = scrapedLine.atSourceIndex(idx);
-            String name = TvSeriesScraper.formatGridEpisodeLabel(se, false, hasOverrideOrScrambled);
-            if (name != null && name.length() > maxLen) {
-                maxLen = name.length();
+    /** Keep stills, titles and short summaries readable from the couch at every TV scale. */
+    static int computeColumnsPerRow(int availableWidth, int minimumCardWidth, int gap) {
+        int spacing = Math.max(0, gap);
+        return Math.max(1, Math.min(5, (Math.max(0, availableWidth) + spacing)
+                / Math.max(1, minimumCardWidth + spacing)));
+    }
+
+    static TvEpisodeFocusCard episodeCard(
+            MainActivity a, Cms.Site site, Cms.Video video, Cms.Line line, int originalIndex,
+            Cms.Episode episode, TvSeriesScraper.ScrapedEpisode scraped, boolean scrapedOrder,
+            String bookmarkedEpisode, boolean inPicker, View.OnFocusChangeListener onFocus) {
+        boolean bookmarked = bookmarkedEpisode != null && !bookmarkedEpisode.isEmpty()
+                && bookmarkedEpisode.equals(episode.name);
+        String[] parts = TvSeriesScraper.formatGridEpisodeCardParts(scraped, false, scrapedOrder);
+        String lineName = line.name == null ? "" : line.name;
+        TvEpisodeFocusCard card = new TvEpisodeFocusCard(a, site, video);
+        card.setId(View.generateViewId());
+        card.setTag("episode:" + lineName + ":" + originalIndex);
+        String state = bookmarked ? "上次观看" : "";
+        if (!parts[1].isEmpty()) state = state.isEmpty() ? parts[1] : state + " · " + parts[1];
+        card.bindEpisode(episode, scraped, parts[0], state);
+        card.setOnClickListener(v -> {
+            if (inPicker && a.appDialog != null) a.appDialog.dismiss();
+            a.resumeAt = 0;
+            a.resolvePlayer(site, video, line, episode);
+        });
+        card.setOnFocusChangeListener((v, focused) -> {
+            if (focused && a.current != null) {
+                a.current.focus = (String) card.getTag();
+                a.current.episodeFocus = originalIndex;
+                a.current.episodeFocusLine = lineName;
             }
-        }
-        if (maxLen >= 24) return 3;
-        if (maxLen >= 13) return 4;
-        if (maxLen >= 7) return 5;
-        return 6;
+            if (onFocus != null) onFocus.onFocusChange(v, focused);
+        });
+        return card;
     }
 
     /**
@@ -1241,12 +1177,10 @@ final class DetailScreen {
      * and bottom edges inside both the detail shelf and {@link TvDetailHost#showEpisodesDialog}.
      */
     static final class EqualHeightEpisodeRow extends LinearLayout {
-        private final int minCardHeightPx;
         private int resolvedCardHeightPx;
 
-        EqualHeightEpisodeRow(MainActivity a, int minCardHeightPx) {
+        EqualHeightEpisodeRow(MainActivity a) {
             super(a);
-            this.minCardHeightPx = Math.max(0, minCardHeightPx);
             setOrientation(HORIZONTAL);
             setBaselineAligned(false);
             setGravity(Gravity.TOP);
@@ -1257,26 +1191,26 @@ final class DetailScreen {
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
-            int maxButtonH = minCardHeightPx;
+            int maxCardH = 0;
             int count = getChildCount();
             for (int i = 0; i < count; i++) {
                 View ch = getChildAt(i);
                 if (ch.getVisibility() == GONE) continue;
-                if (ch instanceof Button && ch.getMeasuredHeight() > maxButtonH) {
-                    maxButtonH = ch.getMeasuredHeight();
+                if (ch instanceof TvEpisodeFocusCard && ch.getMeasuredHeight() > maxCardH) {
+                    maxCardH = ch.getMeasuredHeight();
                 }
             }
-            resolvedCardHeightPx = maxButtonH;
-            if (maxButtonH <= 0) return;
+            resolvedCardHeightPx = maxCardH;
+            if (maxCardH <= 0) return;
             int maxRowSpanH = 0;
             for (int i = 0; i < count; i++) {
                 View ch = getChildAt(i);
                 if (ch.getVisibility() == GONE) continue;
-                if (ch.getMeasuredHeight() != maxButtonH) {
+                if (ch.getMeasuredHeight() != maxCardH) {
                     int childWSpec =
                             MeasureSpec.makeMeasureSpec(
                                     Math.max(0, ch.getMeasuredWidth()), MeasureSpec.EXACTLY);
-                    int childHSpec = MeasureSpec.makeMeasureSpec(maxButtonH, MeasureSpec.EXACTLY);
+                    int childHSpec = MeasureSpec.makeMeasureSpec(maxCardH, MeasureSpec.EXACTLY);
                     ch.measure(childWSpec, childHSpec);
                 }
                 int vertMargins = 0;
@@ -1285,7 +1219,7 @@ final class DetailScreen {
                     MarginLayoutParams mlp = (MarginLayoutParams) rawLp;
                     vertMargins = mlp.topMargin + mlp.bottomMargin;
                 }
-                int span = maxButtonH + vertMargins;
+                int span = maxCardH + vertMargins;
                 if (span > maxRowSpanH) maxRowSpanH = span;
             }
             int finalH =
@@ -1296,7 +1230,7 @@ final class DetailScreen {
 
         @Override
         protected void onLayout(boolean changed, int l, int t, int r, int b) {
-            int cardH = Math.max(minCardHeightPx, resolvedCardHeightPx);
+            int cardH = resolvedCardHeightPx;
             int x = getPaddingLeft();
             int padTop = getPaddingTop();
             int count = getChildCount();
@@ -1337,88 +1271,43 @@ final class DetailScreen {
             int columns,
             LinearLayout cells,
             LinearLayout panel,
-            TvEpisodeFocusCard preview,
             Object token,
             int ticket,
             String focusTag) {
         if (ticket != a.generation || panel.getTag() != token) return;
         int batchSize = columns * 4;
         int stop = Math.min(end, start + batchSize);
-        boolean anySpecLine = false;
-        boolean anyLongLabel = false;
-        for (int i = start; i < stop; i++) {
-            TvSeriesScraper.ScrapedEpisode probe = scrapedLine.atSourceIndex(orderedIndices.get(i));
-            String[] p =
-                    TvSeriesScraper.formatGridEpisodeCardParts(
-                            probe, false, hasOverrideOrScrambled);
-            if (!p[1].isEmpty()) anySpecLine = true;
-            if (p[0].length() > 12) anyLongLabel = true;
+        // Make a previously selected card available before the dialog's initial focus pass.
+        // Remaining cards can still be laid out in later frames.
+        if (focusTag != null && focusTag.startsWith("episode:")) {
+            for (int i = stop; i < end; i++) {
+                if (focusTag.equals("episode:" + line.name + ":" + orderedIndices.get(i))) {
+                    stop = Math.min(end, start + ((i - start) / columns + 1) * columns);
+                    break;
+                }
+            }
         }
-        final int cardGravity =
-                (columns <= 4 || anySpecLine || anyLongLabel)
-                        ? (Gravity.START | Gravity.CENTER_VERTICAL)
-                        : Gravity.CENTER;
+        final int nextStart = stop;
         LinearLayout row = null;
-        final int minCardHeightPx = anySpecLine ? a.dp(62) : a.dp(52);
         for (int i = start; i < stop; i++) {
             int col = (i - start) % columns;
             if (col == 0) {
-                row = new EqualHeightEpisodeRow(a, minCardHeightPx);
+                row = new EqualHeightEpisodeRow(a);
                 cells.addView(row, new LinearLayout.LayoutParams(-1, -2));
             }
             final int originalIndex = orderedIndices.get(i);
             final Cms.Episode episode = line.episodes.get(originalIndex);
             final TvSeriesScraper.ScrapedEpisode scrapedEp =
                     scrapedLine.atSourceIndex(originalIndex);
-            final boolean isBookmarked =
-                    bookmarkedEpisode != null
-                            && !bookmarkedEpisode.isEmpty()
-                            && bookmarkedEpisode.equals(episode.name);
-            final String[] cardParts =
-                    TvSeriesScraper.formatGridEpisodeCardParts(
-                            scrapedEp, isBookmarked, hasOverrideOrScrambled);
-            final Button button =
-                    a.button(
-                            cardParts[0],
-                            "episode:" + line.name + ":" + originalIndex,
-                            () -> {
-                                if (preview != null) preview.clear();
-                                if (a.appDialog != null) a.appDialog.dismiss();
-                                a.resumeAt = 0;
-                                a.resolvePlayer(site, video, line, episode);
-                            });
-            button.setContentDescription(episode.name);
-            if (preview != null) button.setTag(AppDialog.TAG_BUTTON_OPT_OUT, Boolean.TRUE);
-            button.setSingleLine(false);
-            button.setMaxLines(6);
-            button.setEllipsize(null);
-            button.setIncludeFontPadding(false);
-            button.setTextSize(TypedValue.COMPLEX_UNIT_SP, columns <= 3 ? 13.5f : 14f);
-            button.setLineSpacing(a.dp(2.5f), 1.06f);
-            button.setGravity(cardGravity);
-            button.setMinHeight(minCardHeightPx);
-            button.setMinimumHeight(minCardHeightPx);
-            styleAppleEpisodeCard(a, button, false, isBookmarked);
-            bindEpisodeCardText(button, cardParts[0], cardParts[1], false);
-            button.setOnFocusChangeListener(
-                    (view, focus) -> {
-                        styleAppleEpisodeCard(a, button, focus, isBookmarked);
-                        bindEpisodeCardText(button, cardParts[0], cardParts[1], focus);
-                        if (preview != null) {
-                            if (focus) preview.focus(button, episode, scrapedEp, cardParts[0]);
-                            else preview.blur(button);
-                        }
-                        if (focus && a.current != null) {
-                            a.current.episodeFocus = originalIndex;
-                            a.current.episodeFocusLine = line.name;
-                        }
-                    });
+            TvEpisodeFocusCard card = episodeCard(a, site, video, line, originalIndex,
+                    episode, scrapedEp, hasOverrideOrScrambled, bookmarkedEpisode,
+                    panel instanceof TvEpisodePickerView.Grid, null);
             LinearLayout.LayoutParams cell =
                     new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             cell.setMargins(
                     col == 0 ? 0 : a.dp(5), a.dp(5), col == columns - 1 ? 0 : a.dp(5), a.dp(6));
-            row.addView(button, cell);
-            if (focusTag != null && focusTag.equals(button.getTag())) button.requestFocus();
+            row.addView(card, cell);
+            if (focusTag != null && focusTag.equals(card.getTag())) card.requestFocus();
         }
         if (row != null) {
             int rem = (stop - start) % columns;
@@ -1444,16 +1333,15 @@ final class DetailScreen {
                                     orderedIndices,
                                     hasOverrideOrScrambled,
                                     bookmarkedEpisode,
-                                    stop,
+                                    nextStart,
                                     end,
                                     columns,
                                     cells,
                                     panel,
-                                    preview,
                                     token,
                                     ticket,
                                     focusTag));
-        else if (a.current != null
+        else if (!panel.hasFocus() && a.current != null
                 && a.current.focus != null
                 && a.current.focus.startsWith("episode:")) {
             View focus = a.getCurrentFocus();

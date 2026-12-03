@@ -12,5 +12,5 @@ TEST = ROOT / "android-tv/tests/TvPreviewRangeChecks.java"
 
 with tempfile.TemporaryDirectory(prefix="tv-preview-range-") as out:
     subprocess.run([JDK / ("javac" + SUFFIX), "-encoding", "UTF-8", "-d", out, SOURCE / "TvPreviewRangeFile.java",
-                    SOURCE / "TvSeekStoryboard.java", TEST], check=True)
+                    SOURCE / "TvSeekStoryboard.java", SOURCE / "TvSeekPreviewGeometry.java", TEST], check=True)
     subprocess.run([JDK / ("java" + SUFFIX), "-cp", out, "com.pilipala.marcomovie.TvPreviewRangeChecks"], check=True)

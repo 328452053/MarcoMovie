@@ -4665,8 +4665,8 @@ final class PlaybackController {
                             a.playerChrome != null && a.playerChrome.modernTv,
                             a.controlsVisible,
                             a.playerChrome != null && a.playerChrome.progressOnlyMode);
-        } else if (a.playbackControls != null && a.playbackControls.seekFramePreview != null) {
-            a.playbackControls.seekFramePreview.cancel();
+        } else if (a.playbackControls != null) {
+            a.playbackControls.cancelSeekPreview();
         }
         a.seekGestureSerial++;
         if (a.playerChrome != null) {
@@ -4687,6 +4687,10 @@ final class PlaybackController {
 
     static void previewSeek(MainActivity a) {
         if (!a.seekGesture.active) return;
+        if (a.playbackControls != null && a.playbackControls.seekPreviewAnchor != null) {
+            a.playbackControls.seekPreviewAnchor.update(
+                    a.seekGesture.target, a.seekGesture.duration);
+        }
         if (a.playbackControls != null && a.playbackControls.seekFramePreview != null) {
             a.playbackControls.seekFramePreview.requestRemote(a.seekGesture);
         }
@@ -4721,9 +4725,7 @@ final class PlaybackController {
 
     static void finishSeek(MainActivity a, boolean commit) {
         if (!a.seekGesture.active) return;
-        if (a.playbackControls != null && a.playbackControls.seekFramePreview != null) {
-            a.playbackControls.seekFramePreview.cancel();
-        }
+        if (a.playbackControls != null) a.playbackControls.cancelSeekPreview();
         int dir = a.seekGesture.direction;
         a.seekGesture.advance(SystemClock.uptimeMillis());
         int target = a.seekGesture.target;

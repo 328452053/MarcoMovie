@@ -29,6 +29,36 @@ public final class TvPreviewRangeChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        for (int scale : new int[] {1, 2, 4}) {
+            int safeLeft = 24 * scale, safeRight = 936 * scale, nodeTop = 440 * scale;
+            int gap = 6 * scale, label = 18 * scale, safeTop = 16 * scale;
+            int width =
+                    TvSeekPreviewGeometry.width(
+                            192 * scale, safeRight - safeLeft, safeTop, nodeTop, gap, label);
+            check(width == 192 * scale);
+            check(TvSeekPreviewGeometry.left(42 * scale, width, safeLeft, safeRight) == safeLeft);
+            check(
+                    TvSeekPreviewGeometry.left(910 * scale, width, safeLeft, safeRight)
+                            == safeRight - width);
+            for (int center : new int[] {270 * scale, 510 * scale, 660 * scale}) {
+                check(
+                        TvSeekPreviewGeometry.left(center, width, safeLeft, safeRight) + width / 2
+                                == center);
+            }
+            int highNode = 95 * scale;
+            int compact =
+                    TvSeekPreviewGeometry.width(
+                            width, safeRight - safeLeft, safeTop, highNode, gap, label);
+            check(compact < width && compact > 0);
+            check(highNode - gap - label - compact * 9 / 16 >= safeTop);
+            check(
+                    TvSeekPreviewGeometry.width(width, 100 * scale, safeTop, nodeTop, gap, label)
+                            == 100 * scale);
+            check(
+                    TvSeekPreviewGeometry.width(
+                                    width, safeRight - safeLeft, safeTop, 20 * scale, gap, label)
+                            == 0);
+        }
         check(TvPreviewRangeFile.isPublicFile("https://media.example/movie.MP4", null));
         for (String url :
                 new String[] {

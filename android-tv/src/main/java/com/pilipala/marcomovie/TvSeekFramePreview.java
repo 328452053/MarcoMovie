@@ -43,10 +43,11 @@ final class TvSeekFramePreview {
     private final Context app;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final FrameLayout layer;
+    private final TvSeekPreviewAnchor anchor;
     private final String address;
     private final boolean network;
     private final TvSeekStoryboard storyboard;
-    private final int width, height, top;
+    private final int width, height;
     private final LruCache<Integer, Bitmap> cache = new LruCache<>(12);
     private final Runnable dispatch = this::startLatest;
     private final android.util.SparseBooleanArray missing = new android.util.SparseBooleanArray();
@@ -60,7 +61,8 @@ final class TvSeekFramePreview {
     private volatile int gesture;
     private TvPreviewRangeFile.Budget budget;
 
-    static TvSeekFramePreview create(MainActivity host, Cms.Site site, Cms.Episode episode) {
+    static TvSeekFramePreview create(
+            MainActivity host, Cms.Site site, Cms.Episode episode, TvSeekPreviewAnchor anchor) {
         if (host == null
                 || host.playbackLayer == null
                 || host.switchingPrivacy
@@ -110,20 +112,24 @@ final class TvSeekFramePreview {
             Cms.mergeHeaders(headers, episode.headers);
             if (!TvPreviewRangeFile.isPublicFile(address, headers)) return null;
         }
-        return new TvSeekFramePreview(host, address, !local, track);
+        return new TvSeekFramePreview(host, address, !local, track, anchor);
     }
 
     private TvSeekFramePreview(
-            MainActivity host, String address, boolean network, TvSeekStoryboard track) {
+            MainActivity host,
+            String address,
+            boolean network,
+            TvSeekStoryboard track,
+            TvSeekPreviewAnchor anchor) {
         this.app = host.getApplicationContext();
         this.layer = host.playbackLayer;
+        this.anchor = anchor;
         this.address = address;
         this.network = network;
         this.storyboard = track;
         readMs = network ? 400 : 100;
         width = PlayerChrome.vp(host, 192);
         height = PlayerChrome.vp(host, 108);
-        top = PlayerChrome.vp(host, 112);
     }
 
     void request(int positionMs, int durationMs) {
@@ -380,17 +386,17 @@ final class TvSeekFramePreview {
             image = new ImageView(context);
             image.setScaleType(ImageView.ScaleType.FIT_CENTER);
             image.setBackgroundColor(Color.BLACK);
-            panel.addView(image, new LinearLayout.LayoutParams(width, height));
+            panel.addView(image, new LinearLayout.LayoutParams(-1, height));
             caption = new TextView(context);
             caption.setGravity(Gravity.CENTER);
             caption.setTextColor(Color.WHITE);
             caption.setTextSize(13);
             caption.setTypeface(Typeface.MONOSPACE);
-            panel.addView(caption, new LinearLayout.LayoutParams(width, -2));
+            caption.setSingleLine();
+            panel.addView(caption, new LinearLayout.LayoutParams(-1, -2));
             FrameLayout.LayoutParams lp =
-                    new FrameLayout.LayoutParams(
-                            width, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-            lp.topMargin = top;
+                    new FrameLayout.LayoutParams(width, -2, Gravity.TOP | Gravity.LEFT);
+            panel.setVisibility(View.INVISIBLE);
             layer.addView(panel, lp);
         }
         if (shown != key) {
@@ -400,10 +406,11 @@ final class TvSeekFramePreview {
                             + PlaybackController.formatTime(sampleTime(key)));
         }
         shown = key;
-        panel.setVisibility(View.VISIBLE);
+        anchor.showPicture(panel);
     }
 
     private void hide() {
+        anchor.clearPicture();
         if (panel != null) {
             panel.setVisibility(View.GONE);
             image.setImageDrawable(null);

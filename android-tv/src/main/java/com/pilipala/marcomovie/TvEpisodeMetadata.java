@@ -120,11 +120,14 @@ final class TvEpisodeMetadata {
             if (still.isEmpty() && !frames.isEmpty()) still = frames.get(0);
             if (frames.size() < 2) frames.clear();
         }
+        // A source occasionally repeats its main-stream URL in the preview slot.
+        String clip = url(text(obj, "preview_clip_url"));
+        if (clip.equals(ep.url)) clip = "";
         return new TvEpisodeMetadata(
                 text(obj, "title"),
                 synopsis(text(obj, "overview")),
                 still,
-                url(text(obj, "preview_clip_url")),
+                clip,
                 frames,
                 obj.optInt("frame_interval_ms", 0));
     }
@@ -167,7 +170,7 @@ final class TvEpisodeMetadata {
         return new int[] {season >= 0 ? season : scraped.season, number};
     }
 
-    /** Call on a bounded worker for the current selection only. */
+    /** Call on a bounded worker for a visible episode. */
     static TvEpisodeMetadata resolve(
             Context ctx,
             Cms.Site site,

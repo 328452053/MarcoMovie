@@ -2,33 +2,27 @@ package com.pilipala.marcomovie;
 
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 
-/** Fixed preview above a separately scrolling grid in the TV episode picker dialog. */
+/** Scrollable per-episode card grid with a bounded height in the TV selection dialog. */
 final class TvEpisodePickerView extends LinearLayout {
     static final class Grid extends LinearLayout {
-        final TvEpisodeFocusCard preview;
-
-        Grid(MainActivity host, TvEpisodeFocusCard preview) {
+        Grid(MainActivity host) {
             super(host);
-            this.preview = preview;
             setOrientation(VERTICAL);
         }
     }
-
     final Grid grid;
     private final MainActivity host;
 
-    TvEpisodePickerView(MainActivity host, TvEpisodeFocusCard preview) {
+    TvEpisodePickerView(MainActivity host) {
         super(host);
         this.host = host;
         setOrientation(VERTICAL);
-        addView(preview, new LayoutParams(-1, -2));
         TvScrollView scroller = new TvScrollView(host);
         scroller.setVerticalScrollBarEnabled(false);
-        grid = new Grid(host, preview);
+        grid = new Grid(host);
         scroller.addView(grid, new ScrollView.LayoutParams(-1, -2));
         addView(scroller, new LayoutParams(-1, 0, 1f));
     }
@@ -44,7 +38,7 @@ final class TvEpisodePickerView extends LinearLayout {
         for (int i = 0; i < parent.getChildCount(); i++) {
             View item = parent.getChildAt(i);
             Object tag = item.getTag();
-            if (item instanceof Button
+            if (item instanceof TvEpisodeFocusCard
                     && tag instanceof String
                     && ((String) tag).startsWith("episode:")) {
                 return item;

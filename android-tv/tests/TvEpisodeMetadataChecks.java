@@ -52,6 +52,14 @@ public final class TvEpisodeMetadataChecks {
                         .put("season_number", 1)
                         .put("episode_number", 3);
         JSONObject ep1 = row("S01E01", "https://media.test/first.mp4?x=1#cut");
+        Cms.Episode named = new Cms.Episode();
+        named.name = "末班渡船";
+        named.details = new JSONObject().put("season_number", 2).put("episode_number", 3);
+        expect("第2季 · 第3集".equals(TvEpisodeFocusCard.numberLabel(named.name, named, null)),
+                "keep declared episode number alongside a title-only source label");
+        named.details.put("season_number", 0);
+        expect("特别篇 3".equals(TvEpisodeFocusCard.numberLabel(named.name, named, null)),
+                "numbered specials retain their own identity");
         JSONObject doc =
                 new JSONObject()
                         .put("vod_id", "demo")
@@ -83,6 +91,10 @@ public final class TvEpisodeMetadataChecks {
         expect(TvEpisodeMetadata.fromSource(sparse).frameIntervalMs == 0
                 && TvEpisodeMetadata.fromSource(sparse).stillUrl.endsWith("/1.jpg"),
                 "unknown interval still has a first image but no known animation timing");
+        sparse.url = "https://media.test/feature.mp4";
+        sparse.details.put("preview_clip_url", sparse.url);
+        expect(TvEpisodeMetadata.fromSource(sparse).clipUrl.isEmpty(),
+                "a repeated feature URL is not a supplied short clip");
         sparse.details.put("frame_interval_ms", 20000);
         expect(TvEpisodeMetadata.fromSource(sparse).frameIntervalMs == 20000,
                 "preserve actual storyboard timing instead of shortening it");

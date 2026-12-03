@@ -43,6 +43,7 @@ final class PlaybackControls {
 
     final MainActivity a;
     final TvSeekFramePreview seekFramePreview;
+    final TvSeekPreviewAnchor seekPreviewAnchor;
     private boolean sliderCancelled;
     final boolean modernTv;
     final Cms.Site site;
@@ -367,6 +368,7 @@ final class PlaybackControls {
     private boolean tvMuteHintShownForEpisode = false;
 
     void onSwitchingAway() {
+        if (seekPreviewAnchor != null) seekPreviewAnchor.close();
         if (seekFramePreview != null) seekFramePreview.close();
         danmuLoadSerial++;
         closeSegmentedDanmuSession();
@@ -788,7 +790,6 @@ final class PlaybackControls {
         site = s;
         video = v;
         resolved = ep;
-        seekFramePreview = TvSeekFramePreview.create(a, s, ep);
         danmuOwner =
                 a.activeDanmuContext != null
                         ? a.activeDanmuContext
@@ -953,6 +954,8 @@ final class PlaybackControls {
         a.playbackLayer.addView(sleepWarningPill, sleepLp);
 
         timeline = new SeekBar(a);
+        seekPreviewAnchor = a.isTvDevice() ? new TvSeekPreviewAnchor(a, timeline) : null;
+        seekFramePreview = TvSeekFramePreview.create(a, s, ep, seekPreviewAnchor);
         timeline.setTag("timeline");
         timeline.setBackgroundColor(Color.TRANSPARENT);
         UiCompat.setDefaultFocusHighlightEnabled(timeline, false);
@@ -997,7 +1000,7 @@ final class PlaybackControls {
                             sliderCancelled = false;
                         if (event.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) {
                             sliderCancelled = true;
-                            if (seekFramePreview != null) seekFramePreview.cancel();
+                            cancelSeekPreview();
                         }
                         return false;
                     });
@@ -1011,15 +1014,15 @@ final class PlaybackControls {
                         sliderSeeking = true;
                         onDanmuSeekInitiated();
                         a.finishSeek(false);
-                        if (seekFramePreview != null && a.prepared && a.player != null)
-                            seekFramePreview.request(b.getProgress(), a.player.getDuration());
+                        if (a.prepared && a.player != null)
+                            updateTouchSeekPreview(b.getProgress(), a.player.getDuration());
                         a.scheduleHide();
                     }
 
                     public void onStopTrackingTouch(SeekBar b) {
                         boolean wasDragging = sliderSeeking;
                         sliderSeeking = false;
-                        if (seekFramePreview != null) seekFramePreview.cancel();
+                        cancelSeekPreview();
                         boolean commit = !sliderCancelled;
                         sliderCancelled = false;
                         if (wasDragging && commit && a.prepared && a.player != null) {
@@ -1045,8 +1048,7 @@ final class PlaybackControls {
                     public void onProgressChanged(SeekBar b, int position, boolean user) {
                         if (user && a.prepared && a.player != null) {
                             if (sliderSeeking) {
-                                if (seekFramePreview != null)
-                                    seekFramePreview.request(position, a.player.getDuration());
+                                updateTouchSeekPreview(position, a.player.getDuration());
                                 if (a.playClock != null && a.player.getDuration() > 0) {
                                     a.playClock.setText(
                                             PlaybackController.formatTime(position)
@@ -1770,7 +1772,21 @@ final class PlaybackControls {
         }
     }
 
+    void updateTouchSeekPreview(int target, int duration) {
+        if (seekPreviewAnchor != null) seekPreviewAnchor.update(target, duration);
+        if (seekFramePreview != null) seekFramePreview.request(target, duration);
+    }
+
+    void cancelSeekPreview() {
+        if (seekPreviewAnchor != null) seekPreviewAnchor.end();
+        if (seekFramePreview != null) seekFramePreview.cancel();
+    }
+
     private void styleModernTimeline(boolean focused) {
+        styleTvTimeline(a, timeline, focused);
+    }
+
+    static void styleTvTimeline(MainActivity a, SeekBar timeline, boolean focused) {
         float u = PlayerChrome.modernUnit(a);
         final int barH = Math.max(2, Math.round(u * (focused ? 3.8f : 2.4f)));
         GradientDrawable trackBg = new GradientDrawable();
@@ -4288,6 +4304,7 @@ final class PlaybackControls {
     }
 
     void close() {
+        if (seekPreviewAnchor != null) seekPreviewAnchor.close();
         if (seekFramePreview != null) seekFramePreview.close();
         cancelPendingSkipTap();
         hideButtonTooltip(true);

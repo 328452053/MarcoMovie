@@ -278,7 +278,9 @@ public final class DetailProbe extends Instrumentation {
 
                             // In this card the still and placeholder cover the surface until
                             // onRenderedFirstFrame.
-                            android.view.View art = root.findViewWithTag("episode-preview-art");
+                            View focusedCard = a.getCurrentFocus();
+                            View art = focusedCard == null ? null
+                                    : focusedCard.findViewWithTag("episode-preview-art");
                             if (art == null
                                     || art.getVisibility() != android.view.View.INVISIBLE
                                     || !(art.getParent() instanceof android.view.ViewGroup))
@@ -346,7 +348,7 @@ public final class DetailProbe extends Instrumentation {
 
     private void previewCapture(String name) throws Exception {
         String capture = args.getString("capture");
-        if ("none".equals(capture)
+        if ("none".equals(capture) || "record".equals(capture)
                 || (capture != null
                         && capture.startsWith("only-")
                         && !capture.substring(5).equals(name))) return;
@@ -368,7 +370,12 @@ public final class DetailProbe extends Instrumentation {
     }
 
     private String previewText(String tag) {
-        View view = tag(tag);
+        View focused = a.getCurrentFocus();
+        return cardText(focused, tag);
+    }
+
+    private String cardText(View card, String tag) {
+        View view = card == null ? null : card.findViewWithTag(tag);
         return view instanceof android.widget.TextView
                 ? ((android.widget.TextView) view).getText().toString()
                 : "";
@@ -454,7 +461,10 @@ public final class DetailProbe extends Instrumentation {
         if (reference == null) throw new AssertionError("fixture storyboard unavailable");
         long down = SystemClock.uptimeMillis();
         timelineTouch(MotionEvent.ACTION_DOWN, .20f, down);
-        for (float fraction : new float[] {.24f, .73f}) {
+        float[] positions = "record".equals(args.getString("capture"))
+                ? new float[]{.02f, .12f, .24f, .38f, .52f, .63f, .73f, .86f, .98f}
+                : new float[]{.02f, .24f, .73f, .98f};
+        for (float fraction : positions) {
             timelineTouch(MotionEvent.ACTION_MOVE, fraction, down);
             previewWait(
                     "VTT tile at " + fraction,
@@ -500,6 +510,8 @@ public final class DetailProbe extends Instrumentation {
             report.put(
                     "matched_vtt_at_" + (int) (fraction * 100),
                     previewInt(() -> a.playbackControls.timeline.getProgress()));
+            previewWait("thumbnail above the live seek node at " + fraction,
+                    () -> anchoredPreview("touch_" + Math.round(fraction * 100)));
             if (!"none".equals(args.getString("capture"))) {
                 // The ImageView owns the tile before Android's display compositor presents it.
                 // Keep the finger down while the actual display catches up to that bitmap.
@@ -524,6 +536,42 @@ public final class DetailProbe extends Instrumentation {
         report.put("passed", true);
     }
 
+    private boolean anchoredPreview(String sample) throws Exception {
+        View panel = tag("tv-seek-frame-preview");
+        android.widget.SeekBar rail = a.playbackControls.timeline;
+        View compact = tag("tv-seek-preview-rail");
+        if (compact instanceof android.widget.SeekBar && compact.isShown())
+            rail = (android.widget.SeekBar) compact;
+        if (panel == null || !panel.isShown() || !rail.isShown() || rail.getThumb() == null)
+            return false;
+        android.graphics.Rect card = new android.graphics.Rect();
+        android.graphics.Rect track = new android.graphics.Rect();
+        android.graphics.Rect screen = new android.graphics.Rect();
+        if (!panel.getGlobalVisibleRect(card) || !rail.getGlobalVisibleRect(track)
+                || !a.root.getGlobalVisibleRect(screen)) return false;
+        android.graphics.Rect thumb = rail.getThumb().getBounds();
+        float x = track.left + (rail.getPaddingLeft() - rail.getThumbOffset() + thumb.exactCenterX())
+                * track.width() / rail.getWidth();
+        float y = track.top + (rail.getPaddingTop() + thumb.exactCenterY())
+                * track.height() / rail.getHeight();
+        float tolerance = 4f;
+        boolean insideScreen = screen.contains(card) && card.width() == panel.getWidth()
+                && card.height() == panel.getHeight();
+        boolean above = card.bottom <= y + 1 && y - card.bottom <= a.dp(38);
+        boolean coversThumb = x >= card.left - tolerance && x <= card.right + tolerance;
+        boolean awayFromEdges = x > screen.left + card.width() / 2f + a.dp(38)
+                && x < screen.right - card.width() / 2f - a.dp(38);
+        boolean aligned = !awayFromEdges || Math.abs(x - card.exactCenterX()) <= tolerance;
+        View image = ((ViewGroup) panel).getChildAt(0);
+        android.graphics.Rect imageBounds = new android.graphics.Rect();
+        image.getGlobalVisibleRect(imageBounds);
+        report.put("anchor_" + sample, new JSONObject()
+                .put("node_x", Math.round(x)).put("node_y", Math.round(y))
+                .put("rail", track.flattenToString()).put("window", card.flattenToString())
+                .put("image", imageBounds.flattenToString()));
+        return insideScreen && above && coversThumb && aligned;
+    }
+
     private void episodePreviews(String base) throws Exception {
         if (!android.os.Build.FINGERPRINT.contains("generic")
                 && !android.os.Build.MODEL.startsWith("sdk"))
@@ -540,6 +588,18 @@ public final class DetailProbe extends Instrumentation {
         check(
                 "structured_episode_count",
                 show.lines.size() == 1 && show.lines.get(0).episodes.size() == 4);
+        boolean navigate = "navigate".equals(args.getString("previewCase"));
+        if (navigate) {
+            for (int n = 4; n <= 14; n++) {
+                Cms.Episode ep = new Cms.Episode();
+                ep.name = "第" + n + "集";
+                ep.url = base + "/harbor.mp4?layout=" + n;
+                ep.details = new JSONObject().put("url", ep.url)
+                        .put("episode_number", n).put("season_number", 1)
+                        .put("title", "观测日志 " + n).put("overview", "布局验证样本 " + n);
+                show.lines.get(0).episodes.add(ep);
+            }
+        }
         runOnMainSync(
                 () -> {
                     if (a.startupIntro != null) a.startupIntro.cancel();
@@ -548,9 +608,15 @@ public final class DetailProbe extends Instrumentation {
                     a.engines.put(site.key, engine);
                     a.open(new MainActivity.Screen(() -> a.detail(site, show, show)), true);
                 });
-        previewWait("production detail", () -> a.hasWindowFocus() && tag("detail-episode-preview") != null);
+        previewWait("production episode cards", () -> a.hasWindowFocus()
+                && tag("episode:观测站:1") instanceof ViewGroup);
         // Let the initial detail focus restoration finish before emulating a viewer's first move.
         SystemClock.sleep(1400);
+        if (navigate) {
+            checkGridNavigation();
+            report.put("passed", true);
+            return;
+        }
         if ("storyboard".equals(args.getString("previewCase"))) {
             previewWait("HLS episode button", () -> tag("episode:观测站:2") != null);
             storyboardPreview(base);
@@ -567,21 +633,47 @@ public final class DetailProbe extends Instrumentation {
     }
 
     private void checkFocusedEpisodes() throws Exception {
-        for (int idx : new int[] {1, 0, 3}) {
+        View first = tag("episode:观测站:1");
+        check("individual_cards", ui(() -> {
+            for (int idx = 0; idx < 4; idx++) {
+                View card = tag("episode:观测站:" + idx);
+                if (!(card instanceof ViewGroup) || !card.isFocusable() || !card.isClickable()
+                        || card.findViewWithTag("episode-preview-art") == null
+                        || card.findViewWithTag("episode-preview-summary") == null) return false;
+            }
+            return first.findViewWithTag("episode-preview-art")
+                    != tag("episode:观测站:2").findViewWithTag("episode-preview-art");
+        }));
+        for (int idx : new int[] {1, 2, 0, 3}) {
             final String label = "episode:观测站:" + idx;
-            previewWait("focus " + label, () -> tag(label) != null && tag(label).requestFocus());
-            String expected = idx == 1 ? "潮线上的灯塔" : idx == 0 ? "末班渡船" : "特别篇";
+            if (idx == 2) {
+                sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT);
+                previewWait("right key focuses the next card", () -> tag(label).hasFocus());
+            } else {
+                previewWait("focus " + label, () -> tag(label) != null && tag(label).requestFocus());
+            }
+            String expected = idx == 1 ? "潮线上的灯塔" : idx == 2 ? "山脊观测站"
+                    : idx == 0 ? "末班渡船" : "特别篇";
             previewWait(
                     "episode " + expected,
-                    () -> previewText("episode-preview-title").contains(expected));
+                    () -> (cardText(tag(label), "episode-card-number")
+                            + cardText(tag(label), "episode-preview-title")).contains(expected));
             previewWait(
                     "card and focused row fit in the viewport",
-                    () -> fullyVisible(tag("detail-episode-preview")) && fullyVisible(tag(label)));
+                    () -> fullyVisible(tag(label)));
             if (idx != 3) {
-                final String phrase = idx == 1 ? "清晨" : "夜航灯";
+                final String phrase = idx == 1 ? "清晨" : idx == 2 ? "山脊" : "夜航灯";
                 check(
                         "summary_" + idx,
-                        ui(() -> previewText("episode-preview-summary").contains(phrase)));
+                        ui(() -> cardText(tag(label), "episode-preview-summary").contains(phrase)));
+                if (idx == 1) {
+                    View neighbor = tag("episode:观测站:2");
+                    previewWait("neighbor card shows its own still and synopsis", () ->
+                            fullyVisible(neighbor)
+                            && cardText(neighbor, "episode-preview-summary").contains("山脊")
+                            && ((android.widget.ImageView) neighbor.findViewWithTag("episode-preview-art")).getDrawable()
+                                    instanceof android.graphics.drawable.BitmapDrawable);
+                }
                 previewWait(
                         "silent clip " + idx,
                         () -> previewText("episode-preview-state").contains("片段"));
@@ -592,6 +684,8 @@ public final class DetailProbe extends Instrumentation {
                         previewCapture("motion-" + idx + "-" + (SystemClock.uptimeMillis() - start));
                         SystemClock.sleep(90);
                     }
+                } else if ("record".equals(args.getString("capture"))) {
+                    SystemClock.sleep(1750);
                 } else if (idx == 1) {
                     previewCapture("episode-1-start");
                     SystemClock.sleep(1100);
@@ -605,6 +699,37 @@ public final class DetailProbe extends Instrumentation {
         }
     }
 
+    private void checkGridNavigation() throws Exception {
+        View first = tag("episode:观测站:1"), second = tag("episode:观测站:2");
+        JSONArray path = new JSONArray();
+        for (int step = 0; step < 15; step++) {
+            if (ui(() -> a.getCurrentFocus() != null
+                    && String.valueOf(a.getCurrentFocus().getTag()).startsWith("episode:"))) break;
+            sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN);
+            SystemClock.sleep(160);
+            ui(() -> {
+                View focused = a.getCurrentFocus();
+                path.put(focused == null ? "none" : String.valueOf(focused.getTag()));
+                return true;
+            });
+        }
+        report.put("remote_path_from_hero", path);
+        check("remote_can_enter_grid", ui(() -> a.getCurrentFocus() != null
+                && String.valueOf(a.getCurrentFocus().getTag()).startsWith("episode:")));
+        previewWait("first episode focus", first::requestFocus);
+        sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT);
+        previewWait("move right to second card", second::hasFocus);
+        sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN);
+        previewWait("move down to another card row", () -> {
+            View selected = a.getCurrentFocus();
+            return selected != null && String.valueOf(selected.getTag()).startsWith("episode:")
+                    && selected.getParent() != second.getParent() && fullyVisible(selected);
+        });
+        sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP);
+        previewWait("move back to second card", second::hasFocus);
+        report.put("remote_right_down_up", true);
+    }
+
     private boolean fullyVisible(View target) {
         android.graphics.Rect visible = new android.graphics.Rect();
         return target != null
@@ -615,7 +740,7 @@ public final class DetailProbe extends Instrumentation {
 
     private void checkRemotePreview() throws Exception {
         previewWait("select episode 3", () -> tag("episode:观测站:0").requestFocus());
-        runOnMainSync(() -> tag("episode:观测站:0").performClick());
+        sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);
         previewWait(
                 "playing full episode",
                 () -> a.prepared && a.player != null && a.playing && a.player.isPlaying()
@@ -661,6 +786,9 @@ public final class DetailProbe extends Instrumentation {
             });
             report.put("second_in_motion_target_ms", previewInt(() -> a.seekGesture.target));
         }
+        if (!"long".equals(args.getString("previewCase")))
+            previewWait("remote thumbnail above its visible track",
+                    () -> anchoredPreview("remote"));
         int originalDuring = previewInt(() -> a.player.getCurrentPosition());
         check("main_position_during_preview", Math.abs(originalDuring - original) < 1100);
         report.put("seek_target_ms", target);
