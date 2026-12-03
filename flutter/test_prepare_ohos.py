@@ -15,6 +15,16 @@ import prepare_ohos  # noqa: E402
 
 
 class PrepareOhosTests(unittest.TestCase):
+    def test_checked_in_stage_versions_match_release_manifest(self) -> None:
+        version = json.loads((FLUTTER_DIR / "edition-versions.json").read_text())["harmonyos"]
+        app = prepare_ohos.load_json5(FLUTTER_DIR / "ohos/AppScope/app.json5")["app"]
+        self.assertEqual(app["versionName"], version["versionName"])
+        self.assertEqual(app["versionCode"], version["buildNumber"])
+        self.assertEqual(prepare_ohos.DEFAULT_OHOS_VERSION_NAME, version["versionName"])
+        self.assertEqual(prepare_ohos.DEFAULT_OHOS_VERSION_CODE, version["buildNumber"])
+        for manifest in ("ohos/oh-package.json5", "ohos/entry/oh-package.json5"):
+            self.assertEqual(prepare_ohos.load_json5(FLUTTER_DIR / manifest)["version"], version["versionName"])
+
     def test_icon_copy_and_version_sync(self) -> None:
         icon_master = REPO_ROOT / "docs" / "images" / "app-icon-512.png"
         self.assertTrue(icon_master.exists(), f"Missing icon master: {icon_master}")
