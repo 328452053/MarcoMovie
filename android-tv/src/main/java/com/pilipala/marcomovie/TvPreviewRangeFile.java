@@ -1,0 +1,158 @@
+// Copyright (C) 2026 Pilipala
+// SPDX-License-Identifier: GPL-3.0-only
+package com.pilipala.marcomovie;
+
+import java.io.Closeable;
+import java.io.InputStream;
+import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URL;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Small, bounded random-access reader for public, seekable progressive media. */
+final class TvPreviewRangeFile implements Closeable {
+    private static final int BLOCK = 96 * 1024;
+    private static final Pattern RANGE =
+            Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)", Pattern.CASE_INSENSITIVE);
+    private final URL url;
+    private final Budget budget;
+    private byte[] bytes = new byte[0];
+    private long first, length = -1;
+    private String validator;
+    private int requests;
+    private final long deadline = System.nanoTime() + 3_000_000_000L;
+
+    static final class Budget {
+        private int available = 4 * 1024 * 1024;
+        private volatile boolean cancelled;
+
+        boolean active() {
+            return !cancelled && available > 0;
+        }
+
+        void cancel() {
+            cancelled = true;
+        }
+
+        void charge(int bytes) throws IOException {
+            if (cancelled || bytes > available) throw new IOException("Preview budget exhausted");
+            available -= bytes;
+        }
+    }
+
+    TvPreviewRangeFile(URL url, Budget budget) {
+        this.url = url;
+        this.budget = budget;
+    }
+
+    static boolean isPublicFile(String address, Map<String, String> headers) {
+        if (address == null) return false;
+        if (headers != null)
+            for (String name : headers.keySet()) {
+                if (!"User-Agent".equalsIgnoreCase(name) && !"Accept".equalsIgnoreCase(name))
+                    return false;
+            }
+        try {
+            URI uri = URI.create(address);
+            String path = uri.getPath().toLowerCase(Locale.ROOT);
+            return ("http".equalsIgnoreCase(uri.getScheme())
+                            || "https".equalsIgnoreCase(uri.getScheme()))
+                    && uri.getHost() != null
+                    && uri.getUserInfo() == null
+                    && uri.getRawQuery() == null
+                    && uri.getRawFragment() == null
+                    && (path.endsWith(".mp4") || path.endsWith(".m4v"))
+                    && !path.contains("/proxy/")
+                    && !path.contains("/stream/");
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    long size() throws IOException {
+        if (length < 0) fetch(0);
+        return length;
+    }
+
+    int read(long position, byte[] dest, int offset, int count) throws IOException {
+        if (position < 0 || offset < 0 || count < 0 || count > dest.length - offset)
+            throw new IOException("Bad range");
+        if (budget.cancelled) throw new IOException("Cancelled");
+        if (count == 0) return 0;
+        if (length >= 0 && position >= length) return -1;
+        if (position < first || position - first >= bytes.length) fetch(position);
+        int start = (int) (position - first);
+        int n = Math.min(count, bytes.length - start);
+        System.arraycopy(bytes, start, dest, offset, n);
+        return n;
+    }
+
+    private void fetch(long at) throws IOException {
+        if (System.nanoTime() > deadline || !budget.active() || ++requests > 12)
+            throw new IOException("Preview budget exhausted");
+        int limit = Math.min(BLOCK, budget.available);
+        long end = at + limit - 1;
+        if (length >= 0) end = Math.min(end, length - 1);
+        HttpURLConnection con = (HttpURLConnection) url.openConnection();
+        try {
+            con.setConnectTimeout(1500);
+            con.setReadTimeout(1500);
+            con.setInstanceFollowRedirects(false);
+            con.setUseCaches(false);
+            con.setRequestProperty("Range", "bytes=" + at + "-" + end);
+            con.setRequestProperty("Accept-Encoding", "identity");
+            if (validator != null) con.setRequestProperty("If-Range", validator);
+            if (con.getResponseCode() != 206) throw new IOException("Range unavailable");
+            String range = con.getHeaderField("Content-Range");
+            String coding = con.getHeaderField("Content-Encoding");
+            Matcher m = RANGE.matcher(range != null ? range : "");
+            if (!m.matches() || (coding != null && !"identity".equalsIgnoreCase(coding)))
+                throw new IOException("Invalid range");
+            long start = Long.parseLong(m.group(1)),
+                    last = Long.parseLong(m.group(2)),
+                    total = Long.parseLong(m.group(3));
+            if (start != at
+                    || last < at
+                    || last > end
+                    || total <= last
+                    || (length >= 0 && length != total))
+                throw new IOException("Inconsistent range");
+            String etag = con.getHeaderField("ETag");
+            String version =
+                    etag != null && !etag.startsWith("W/")
+                            ? etag
+                            : con.getHeaderField("Last-Modified");
+            if (validator != null && !validator.equals(version))
+                throw new IOException("Media changed");
+            validator = version;
+            byte[] part = new byte[(int) (last - start + 1)];
+            budget.available -= part.length;
+            try (InputStream input = con.getInputStream()) {
+                int received = 0;
+                while (received < part.length) {
+                    if (budget.cancelled || System.nanoTime() > deadline)
+                        throw new IOException("Preview expired");
+                    int n = input.read(part, received, part.length - received);
+                    if (n <= 0) throw new IOException("Truncated preview range");
+                    received += n;
+                }
+            }
+            length = total;
+            first = at;
+            bytes = part;
+        } catch (NumberFormatException malformed) {
+            throw new IOException("Invalid range", malformed);
+        } finally {
+            con.disconnect();
+        }
+    }
+
+    @Override
+    public void close() {
+        bytes = new byte[0];
+    }
+}

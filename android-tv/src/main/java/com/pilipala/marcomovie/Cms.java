@@ -329,7 +329,8 @@ public final class Cms {
                 action,
                 tag,
                 doubanScore = "",
-                doubanId = "";
+                doubanId = "",
+                tmdbSeriesId = "";
         public final List<String> aliases = new ArrayList<>();
         public final List<Line> lines = new ArrayList<>();
     }
@@ -359,6 +360,8 @@ public final class Cms {
         public String name, url;
         public final Map<String, String> headers = new LinkedHashMap<>();
         public JSONObject media = new JSONObject();
+        // Only set for an object attached to this exact source episode.
+        public JSONObject details;
     }
 
     public static final class Listing {
@@ -2955,6 +2958,77 @@ public final class Cms {
         }
     }
 
+    /** Some CMS engines emit both a legacy playlist and richer per-episode objects. */
+    private static void readStructuredPlayLines(Video video, JSONArray rows, boolean hasLegacy) {
+        if (rows == null) return;
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null) continue;
+            JSONObject info = row.optJSONObject("player_info");
+            String name = optSafeString(info, "show", optSafeString(info, "from", "")).trim();
+            if (name.isEmpty()) name = optSafeString(row, "from", optSafeString(row, "name", "默认线路")).trim();
+            Line line = null;
+            if (hasLegacy) {
+                for (Line candidate : video.lines) {
+                    if (!name.equals(candidate.name)) continue;
+                    if (line != null) { line = null; break; }  // Ambiguous duplicate line names
+                    line = candidate;
+                }
+                if (line == null) continue;
+            } else {
+                String flat = row.opt("url") instanceof String ? row.optString("url").trim() : "";
+                if (!flat.isEmpty()) {
+                    int previous = video.lines.size();
+                    parsePlayLines(video, new String[] {name}, new String[] {flat});
+                    if (video.lines.size() == previous) continue;
+                    line = video.lines.get(previous);
+                } else {
+                    line = new Line();
+                    line.name = name;
+                }
+            }
+            boolean attach = hasLegacy || !line.episodes.isEmpty();
+            Map<String, Episode> targets = new HashMap<>();
+            if (attach) {
+                for (Episode ep : line.episodes) {
+                    targets.put(ep.url, targets.containsKey(ep.url) ? null : ep);
+                }
+            }
+            Object urls = row.opt("urls");
+            if (urls instanceof JSONArray) {
+                JSONArray list = (JSONArray) urls;
+                for (int n = 0; n < list.length(); n++)
+                    readStructuredEpisode(line, list.optJSONObject(n), attach, targets);
+            } else if (urls instanceof JSONObject) {
+                JSONObject list = (JSONObject) urls;
+                Iterator<String> keys = list.keys();
+                while (keys.hasNext())
+                    readStructuredEpisode(line, list.optJSONObject(keys.next()), attach, targets);
+            }
+            if (!attach && !line.episodes.isEmpty()) video.lines.add(line);
+        }
+    }
+
+    private static void readStructuredEpisode(Line line, JSONObject item, boolean attach,
+            Map<String, Episode> targets) {
+        if (item == null) return;
+        String url = optSafeString(item, "url", "").trim();
+        if (url.isEmpty()) return;
+        Episode ep = attach ? targets.get(url) : new Episode();
+        if (ep == null) return;
+        if (attach && ep.details != null) {
+            ep.details = null;
+            targets.remove(url);
+            return;
+        }
+        if (!attach) {
+            ep.name = optSafeString(item, "name", "正片");
+            ep.url = url;
+            line.episodes.add(ep);
+        }
+        ep.details = item;
+    }
+
     private static void prioritizeDirectStreamLines(Video v) {
         if (v == null || v.lines.size() <= 1) return;
         List<Line> direct = new ArrayList<>();
@@ -3020,50 +3094,20 @@ public final class Cms {
                         .replaceAll("<[^>]*>", " ")
                         .replace("&nbsp;", " ")
                         .trim();
+        String providerType = optSafeString(j, "tmdb_type", "");
+        if (!"movie".equalsIgnoreCase(providerType)) {
+            String id = optSafeString(j, "tmdb_series_id", "");
+            if (id.isEmpty() && "tv".equalsIgnoreCase(providerType)) {
+                id = optSafeString(j, "tmdb_id", optSafeString(j, "vod_tmdb_id", ""));
+            }
+            if (id.matches("[1-9][0-9]{0,9}")) v.tmdbSeriesId = id;
+        }
         String rawFrom = optSafeString(j, "vod_play_from", "");
         String rawUrl = optSafeString(j, "vod_play_url", "");
-        if (rawUrl.isEmpty() && j.has("vod_play_list")) {
-            JSONArray playList = j.optJSONArray("vod_play_list");
-            if (playList != null) {
-                List<String> froms = new ArrayList<>();
-                List<String> urls = new ArrayList<>();
-                for (int i = 0; i < playList.length(); i++) {
-                    JSONObject p = playList.optJSONObject(i);
-                    if (p == null) continue;
-                    String u = Json.str(p, "url", "");
-                    JSONObject urlsObj = p.optJSONObject("urls");
-                    if (u.isEmpty() && urlsObj != null) {
-                        List<String> segs = new ArrayList<>();
-                        Iterator<String> it = urlsObj.keys();
-                        while (it.hasNext()) {
-                            JSONObject ep = urlsObj.optJSONObject(it.next());
-                            if (ep == null) continue;
-                            String epUrl = Json.str(ep, "url", "");
-                            if (epUrl.isEmpty()) continue;
-                            String epName = Json.str(ep, "name", "正片");
-                            segs.add(epName + "$" + epUrl);
-                        }
-                        u = joinStrings("#", segs);
-                    }
-                    if (u.isEmpty()) continue;
-                    JSONObject pInfo = p.optJSONObject("player_info");
-                    String showName =
-                            pInfo != null
-                                    ? Json.str(pInfo, "show", Json.str(pInfo, "from", ""))
-                                    : "";
-                    if (showName.isEmpty())
-                        showName = Json.str(p, "from", Json.str(p, "name", "默认线路"));
-                    froms.add(showName);
-                    urls.add(u);
-                }
-                if (!froms.isEmpty()) {
-                    rawFrom = joinStrings("$$$", froms);
-                    rawUrl = joinStrings("$$$", urls);
-                }
-            }
+        if (!rawUrl.isEmpty()) {
+            parsePlayLines(v, rawFrom.split("\\$\\$\\$", -1), rawUrl.split("\\$\\$\\$", -1));
         }
-        String[] from = rawFrom.split("\\$\\$\\$", -1), urls = rawUrl.split("\\$\\$\\$", -1);
-        parsePlayLines(v, from, urls);
+        readStructuredPlayLines(v, j.optJSONArray("vod_play_list"), !v.lines.isEmpty());
         prioritizeDirectStreamLines(v);
         return v;
     }

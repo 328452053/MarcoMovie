@@ -786,6 +786,9 @@ final class DetailScreen {
             int page,
             LinearLayout panel,
             String focusTag) {
+        final TvEpisodeFocusCard preview = panel instanceof TvEpisodePickerView.Grid
+                ? ((TvEpisodePickerView.Grid) panel).preview : null;
+        if (preview != null) preview.clear();
         panel.removeAllViews();
         if (video == null || video.lines == null || video.lines.isEmpty()) {
             panel.addView(a.text("当前内容没有可选择的剧集。", 15, MainActivity.MUTED));
@@ -1193,6 +1196,7 @@ final class DetailScreen {
                 columns,
                 cells,
                 panel,
+                preview,
                 batchToken,
                 a.generation,
                 focusTag);
@@ -1333,6 +1337,7 @@ final class DetailScreen {
             int columns,
             LinearLayout cells,
             LinearLayout panel,
+            TvEpisodeFocusCard preview,
             Object token,
             int ticket,
             String focusTag) {
@@ -1377,11 +1382,13 @@ final class DetailScreen {
                             cardParts[0],
                             "episode:" + line.name + ":" + originalIndex,
                             () -> {
+                                if (preview != null) preview.clear();
                                 if (a.appDialog != null) a.appDialog.dismiss();
                                 a.resumeAt = 0;
                                 a.resolvePlayer(site, video, line, episode);
                             });
             button.setContentDescription(episode.name);
+            if (preview != null) button.setTag(AppDialog.TAG_BUTTON_OPT_OUT, Boolean.TRUE);
             button.setSingleLine(false);
             button.setMaxLines(6);
             button.setEllipsize(null);
@@ -1397,6 +1404,10 @@ final class DetailScreen {
                     (view, focus) -> {
                         styleAppleEpisodeCard(a, button, focus, isBookmarked);
                         bindEpisodeCardText(button, cardParts[0], cardParts[1], focus);
+                        if (preview != null) {
+                            if (focus) preview.focus(button, episode, scrapedEp, cardParts[0]);
+                            else preview.blur(button);
+                        }
                         if (focus && a.current != null) {
                             a.current.episodeFocus = originalIndex;
                             a.current.episodeFocusLine = line.name;
@@ -1438,6 +1449,7 @@ final class DetailScreen {
                                     columns,
                                     cells,
                                     panel,
+                                    preview,
                                     token,
                                     ticket,
                                     focusTag));

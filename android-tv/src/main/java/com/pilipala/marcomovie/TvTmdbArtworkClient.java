@@ -1280,6 +1280,18 @@ final class TvTmdbArtworkClient {
                 || lower.endsWith(".tmdb.org");
     }
 
+    /** Relative paths are produced by the TV episode metadata resolver, never by a source. */
+    static JSONObject requestEpisodeMetadata(Context ctx, String relativePath) throws Exception {
+        String key = getApiKey(ctx);
+        if (key.length() < 16) return null;
+        boolean bearer = isBearerToken(key);
+        String address = getApiBaseUrl(ctx) + "/3" + relativePath
+                + (relativePath.contains("?") ? "&" : "?") + "language=zh-CN"
+                + (bearer ? "" : "&api_key=" + URLEncoder.encode(key, "UTF-8"));
+        String body = httpGetApiJson(address, bearer ? key : "", 2200, 2800);
+        return body == null ? null : new JSONObject(body);
+    }
+
     private static String httpGetApiJson(
             String urlStr, String bearerToken, int connectMs, int readMs) {
         ApiJsonResponse res = httpGetApiJsonDetailed(urlStr, bearerToken, connectMs, readMs);
@@ -1374,11 +1386,12 @@ final class TvTmdbArtworkClient {
                     lastProbeError = "empty_body";
                     return new ApiJsonResponse(code, null, true, false);
                 }
-                byte[] bytes = rbBody.bytes();
-                if (bytes.length > 2 * 1024 * 1024) {
+                if (rbBody.contentLength() > 2L * 1024 * 1024
+                        || rbBody.source().request(2L * 1024 * 1024 + 1)) {
                     lastProbeError = "body_too_large";
                     return new ApiJsonResponse(code, null, true, false);
                 }
+                byte[] bytes = rbBody.bytes();
                 String body = new String(bytes, StandardCharsets.UTF_8);
                 String trimmed = body.trim();
                 if (!trimmed.startsWith("{")) {

@@ -4676,6 +4676,10 @@ final class PlaybackController {
 
     static void previewSeek(MainActivity a) {
         if (!a.seekGesture.active) return;
+        if (a.playbackControls != null && a.playbackControls.seekFramePreview != null) {
+            a.playbackControls.seekFramePreview.request(
+                    a.seekGesture.target, a.seekGesture.duration);
+        }
         if (a.seekLightCapsuleMode) {
             if (a.playerChrome != null) {
                 a.playerChrome.showLightSeekCapsule(
@@ -4707,6 +4711,9 @@ final class PlaybackController {
 
     static void finishSeek(MainActivity a, boolean commit) {
         if (!a.seekGesture.active) return;
+        if (a.playbackControls != null && a.playbackControls.seekFramePreview != null) {
+            a.playbackControls.seekFramePreview.cancel();
+        }
         int dir = a.seekGesture.direction;
         a.seekGesture.advance(SystemClock.uptimeMillis());
         int target = a.seekGesture.target;

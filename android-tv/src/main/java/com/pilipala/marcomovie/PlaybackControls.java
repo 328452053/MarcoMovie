@@ -42,6 +42,8 @@ final class PlaybackControls {
     static final int ICON_ASPECT = 16;
 
     final MainActivity a;
+    final TvSeekFramePreview seekFramePreview;
+    private boolean sliderCancelled;
     final boolean modernTv;
     final Cms.Site site;
     final Cms.Video video;
@@ -365,6 +367,7 @@ final class PlaybackControls {
     private boolean tvMuteHintShownForEpisode = false;
 
     void onSwitchingAway() {
+        if (seekFramePreview != null) seekFramePreview.close();
         danmuLoadSerial++;
         closeSegmentedDanmuSession();
         if (danmaku != null) {
@@ -785,6 +788,7 @@ final class PlaybackControls {
         site = s;
         video = v;
         resolved = ep;
+        seekFramePreview = TvSeekFramePreview.create(a, s, ep);
         danmuOwner =
                 a.activeDanmuContext != null
                         ? a.activeDanmuContext
@@ -985,6 +989,19 @@ final class PlaybackControls {
             timeline.setKeyProgressIncrement(15000);
             progress.addView(timeline, new LinearLayout.LayoutParams(-1, a.dp(32)));
         }
+        if (a.isTvDevice()) {
+            // SeekBar reports ACTION_CANCEL through the same stop callback as ACTION_UP.
+            timeline.setOnTouchListener(
+                    (view, event) -> {
+                        if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN)
+                            sliderCancelled = false;
+                        if (event.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) {
+                            sliderCancelled = true;
+                            if (seekFramePreview != null) seekFramePreview.cancel();
+                        }
+                        return false;
+                    });
+        }
         timeline.setOnSeekBarChangeListener(
                 new SeekBar.OnSeekBarChangeListener() {
                     public void onStartTrackingTouch(SeekBar b) {
@@ -994,13 +1011,18 @@ final class PlaybackControls {
                         sliderSeeking = true;
                         onDanmuSeekInitiated();
                         a.finishSeek(false);
+                        if (seekFramePreview != null && a.prepared && a.player != null)
+                            seekFramePreview.request(b.getProgress(), a.player.getDuration());
                         a.scheduleHide();
                     }
 
                     public void onStopTrackingTouch(SeekBar b) {
                         boolean wasDragging = sliderSeeking;
                         sliderSeeking = false;
-                        if (wasDragging && a.prepared && a.player != null) {
+                        if (seekFramePreview != null) seekFramePreview.cancel();
+                        boolean commit = !sliderCancelled;
+                        sliderCancelled = false;
+                        if (wasDragging && commit && a.prepared && a.player != null) {
                             int target = b.getProgress();
                             recordUserSeek(target);
                             a.player.seekTo(target);
@@ -1023,6 +1045,8 @@ final class PlaybackControls {
                     public void onProgressChanged(SeekBar b, int position, boolean user) {
                         if (user && a.prepared && a.player != null) {
                             if (sliderSeeking) {
+                                if (seekFramePreview != null)
+                                    seekFramePreview.request(position, a.player.getDuration());
                                 if (a.playClock != null && a.player.getDuration() > 0) {
                                     a.playClock.setText(
                                             PlaybackController.formatTime(position)
@@ -4264,6 +4288,7 @@ final class PlaybackControls {
     }
 
     void close() {
+        if (seekFramePreview != null) seekFramePreview.close();
         cancelPendingSkipTap();
         hideButtonTooltip(true);
         if (buttonTooltip != null && buttonTooltip.getParent() instanceof ViewGroup) {

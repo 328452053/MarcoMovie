@@ -534,7 +534,9 @@ final class TvDetailHost {
                 targetLine == null || targetLine.episodes == null ? 0 : targetLine.episodes.size();
         int safePage = EpisodeSelection.boundPage(initialPage, epCount);
 
-        LinearLayout host = a.vertical();
+        TvEpisodeFocusCard preview = new TvEpisodeFocusCard(a, site, video);
+        TvEpisodePickerView picker = new TvEpisodePickerView(a, preview);
+        LinearLayout host = picker.grid;
         host.setTag("detail-episodes");
         host.setClipChildren(false);
         host.setClipToPadding(false);
@@ -549,14 +551,22 @@ final class TvDetailHost {
                 new AppDialog.Builder(a)
                         .setTitle("选线路与选集")
                         .setWide(true)
-                        .setView(host)
+                        .setDisableContentScroll(true)
+                        .setView(picker)
                         .setNegativeButton("关闭", null)
                         .create();
-        if (onDismiss != null) {
-            dialog.setOnDismissListener(d -> onDismiss.run());
-        }
+        dialog.setOnDismissListener(d -> {
+            preview.clear();
+            if (onDismiss != null) onDismiss.run();
+        });
         dialog.show();
-        View firstEp = host.findViewWithTag("detail-line:" + safeLine);
+        View firstEp = null;
+        if (a.current != null && targetLine != null && targetLine.name != null
+                && targetLine.name.equals(a.current.episodeFocusLine)) {
+            firstEp = host.findViewWithTag("episode:" + targetLine.name + ":" + a.current.episodeFocus);
+        }
+        if (firstEp == null) firstEp = picker.firstEpisodeButton(host);
+        if (firstEp == null) firstEp = host.findViewWithTag("detail-line:" + safeLine);
         if (firstEp != null) firstEp.requestFocus();
     }
 

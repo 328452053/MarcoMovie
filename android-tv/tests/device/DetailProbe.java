@@ -251,6 +251,384 @@ public final class DetailProbe extends Instrumentation {
         }
     }
 
+    // Used only by the focused episode-card probe. Capture the actual app hierarchy in root
+    // coordinates.
+    private android.graphics.Bitmap previewViewBitmap() {
+        java.util.concurrent.FutureTask<android.graphics.Bitmap> shot =
+                new java.util.concurrent.FutureTask<>(
+                        () -> {
+                            android.view.View root = a == null ? null : a.root;
+                            if (root == null
+                                    || !root.isShown()
+                                    || root.getWidth() < 1
+                                    || root.getHeight() < 1) return null;
+                            android.graphics.Bitmap result =
+                                    android.graphics.Bitmap.createBitmap(
+                                            root.getWidth(),
+                                            root.getHeight(),
+                                            android.graphics.Bitmap.Config.ARGB_8888);
+                            android.graphics.Canvas canvas = new android.graphics.Canvas(result);
+                            root.draw(canvas);
+
+                            // In this card the still and placeholder cover the surface until
+                            // onRenderedFirstFrame.
+                            android.view.View art = root.findViewWithTag("episode-preview-art");
+                            if (art == null
+                                    || art.getVisibility() != android.view.View.INVISIBLE
+                                    || !(art.getParent() instanceof android.view.ViewGroup))
+                                return result;
+                            android.view.ViewGroup media = (android.view.ViewGroup) art.getParent();
+                            android.graphics.Point rootOrigin = new android.graphics.Point();
+                            android.graphics.Rect rootVisible = new android.graphics.Rect();
+                            if (!root.getGlobalVisibleRect(rootVisible, rootOrigin)) return result;
+                            for (int i = 0; i < media.getChildCount(); i++) {
+                                android.view.View child = media.getChildAt(i);
+                                if (!(child instanceof android.view.TextureView)
+                                        || !child.isShown()) continue;
+                                android.view.TextureView texture = (android.view.TextureView) child;
+                                android.graphics.Rect visible = new android.graphics.Rect();
+                                if (!texture.isAvailable()
+                                        || !texture.getGlobalVisibleRect(visible)
+                                        || !visible.intersect(rootVisible)) continue;
+                                android.graphics.Matrix toRoot = new android.graphics.Matrix();
+                                float alpha = 1f;
+                                for (android.view.View v = texture; v != root; ) {
+                                    alpha *= v.getAlpha();
+                                    toRoot.postConcat(v.getMatrix());
+                                    android.view.View parent = (android.view.View) v.getParent();
+                                    toRoot.postTranslate(
+                                            v.getLeft() - parent.getScrollX(),
+                                            v.getTop() - parent.getScrollY());
+                                    v = parent;
+                                }
+                                if (alpha <= 0f) continue;
+                                android.graphics.Bitmap frame = texture.getBitmap();
+                                if (frame == null) continue;
+                                int save = canvas.save();
+                                try {
+                                    visible.offset(-rootOrigin.x, -rootOrigin.y);
+                                    canvas.clipRect(visible);
+                                    canvas.concat(toRoot);
+                                    android.graphics.Paint paint =
+                                            new android.graphics.Paint(
+                                                    android.graphics.Paint.FILTER_BITMAP_FLAG);
+                                    paint.setAlpha(Math.min(255, Math.round(alpha * 255)));
+                                    canvas.drawBitmap(
+                                            frame,
+                                            null,
+                                            new android.graphics.Rect(
+                                                    0, 0, texture.getWidth(), texture.getHeight()),
+                                            paint);
+                                } finally {
+                                    canvas.restoreToCount(save);
+                                    frame.recycle();
+                                }
+                            }
+                            return result;
+                        });
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) shot.run();
+        else runOnMainSync(shot);
+        try {
+            return shot.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while capturing the episode card", e);
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw new IllegalStateException("Could not capture the episode card", e.getCause());
+        }
+    }
+
+    private void previewCapture(String name) throws Exception {
+        String capture = args.getString("capture");
+        if ("none".equals(capture)
+                || (capture != null
+                        && capture.startsWith("only-")
+                        && !capture.substring(5).equals(name))) return;
+        android.graphics.Bitmap image =
+                "view".equals(capture) ? previewViewBitmap() : getUiAutomation().takeScreenshot();
+        if (image == null) throw new AssertionError("No screenshot for " + name);
+        java.io.File dir =
+                new java.io.File(getTargetContext().getExternalFilesDir(null), "preview-evidence");
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException(dir.toString());
+        try (java.io.OutputStream output =
+                new java.io.FileOutputStream(new java.io.File(dir, name + ".png"))) {
+            image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output);
+        } finally {
+            image.recycle();
+        }
+    }
+
+    private String previewText(String tag) {
+        View view = tag(tag);
+        return view instanceof android.widget.TextView
+                ? ((android.widget.TextView) view).getText().toString()
+                : "";
+    }
+
+    private void previewWait(String what, Callable<Boolean> ready) throws Exception {
+        long deadline = SystemClock.uptimeMillis() + 45000;
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (ui(ready)) return;
+            SystemClock.sleep(100);
+        }
+        previewCapture("failed");
+        throw new AssertionError("Timed out: " + what);
+    }
+
+    private int previewInt(Callable<Integer> read) throws Exception {
+        java.util.concurrent.FutureTask<Integer> task = new java.util.concurrent.FutureTask<>(read);
+        runOnMainSync(task);
+        return task.get();
+    }
+
+    private void previewKey(int action, int code, long down) {
+        runOnMainSync(
+                () ->
+                        a.dispatchKeyEvent(
+                                new KeyEvent(down, SystemClock.uptimeMillis(), action, code, 0)));
+    }
+
+    private void timelineTouch(int action, float fraction, long down) {
+        runOnMainSync(
+                () -> {
+                    android.widget.SeekBar bar = a.playbackControls.timeline;
+                    MotionEvent e =
+                            MotionEvent.obtain(
+                                    down,
+                                    SystemClock.uptimeMillis(),
+                                    action,
+                                    bar.getPaddingLeft()
+                                            + fraction
+                                                    * (bar.getWidth()
+                                                            - bar.getPaddingLeft()
+                                                            - bar.getPaddingRight()),
+                                    bar.getHeight() / 2f,
+                                    0);
+                    try {
+                        bar.dispatchTouchEvent(e);
+                    } finally {
+                        e.recycle();
+                    }
+                });
+    }
+
+    private void storyboardPreview(String base) throws Exception {
+        runOnMainSync(() -> tag("episode:观测站:2").performClick());
+        previewWait(
+                "HLS playback ready",
+                () -> a.prepared && a.player != null && a.player.getDuration() > 50000);
+        long pause = SystemClock.uptimeMillis();
+        previewKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, pause);
+        previewKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, pause);
+        runOnMainSync(() -> a.showControls(true));
+        previewWait(
+                "visible timeline",
+                () -> !a.playing && a.playbackControls.timeline.getWidth() > 100);
+        int original = previewInt(() -> a.player.getCurrentPosition());
+        android.graphics.Bitmap reference;
+        try (java.io.InputStream stream =
+                new java.net.URL(base + "/ridge-sprite.jpg").openStream()) {
+            reference = android.graphics.BitmapFactory.decodeStream(stream);
+        }
+        if (reference == null) throw new AssertionError("fixture storyboard unavailable");
+        long down = SystemClock.uptimeMillis();
+        timelineTouch(MotionEvent.ACTION_DOWN, .20f, down);
+        for (float fraction : new float[] {.24f, .73f}) {
+            timelineTouch(MotionEvent.ACTION_MOVE, fraction, down);
+            previewWait(
+                    "VTT tile at " + fraction,
+                    () -> {
+                        View panel = tag("tv-seek-frame-preview");
+                        if (!(panel instanceof android.view.ViewGroup) || !panel.isShown())
+                            return false;
+                        android.widget.ImageView image =
+                                (android.widget.ImageView)
+                                        ((android.view.ViewGroup) panel).getChildAt(0);
+                        if (!(image.getDrawable()
+                                instanceof android.graphics.drawable.BitmapDrawable)) return false;
+                        android.graphics.Bitmap actual =
+                                ((android.graphics.drawable.BitmapDrawable) image.getDrawable())
+                                        .getBitmap();
+                        int cell = a.playbackControls.timeline.getProgress() / 5000;
+                        int diff = 0;
+                        for (int row = 1; row <= 5; row++)
+                            for (int col = 1; col <= 8; col++) {
+                                int px =
+                                        actual.getPixel(
+                                                col * actual.getWidth() / 9,
+                                                row * actual.getHeight() / 6);
+                                int ref =
+                                        reference.getPixel(
+                                                (cell % 5) * 160 + col * 160 / 9,
+                                                (cell / 5) * 90 + row * 90 / 6);
+                                diff +=
+                                        Math.abs(
+                                                android.graphics.Color.red(px)
+                                                        - android.graphics.Color.red(ref));
+                                diff +=
+                                        Math.abs(
+                                                android.graphics.Color.green(px)
+                                                        - android.graphics.Color.green(ref));
+                                diff +=
+                                        Math.abs(
+                                                android.graphics.Color.blue(px)
+                                                        - android.graphics.Color.blue(ref));
+                            }
+                        return diff < 120 * 5;
+                    });
+            report.put(
+                    "matched_vtt_at_" + (int) (fraction * 100),
+                    previewInt(() -> a.playbackControls.timeline.getProgress()));
+            previewCapture("vtt-" + (int) (fraction * 100));
+        }
+        timelineTouch(MotionEvent.ACTION_CANCEL, .73f, down);
+        previewWait(
+                "VTT cancel leaves paused position",
+                () ->
+                        Math.abs(a.player.getCurrentPosition() - original) < 1100
+                                && !tag("tv-seek-frame-preview").isShown());
+        reference.recycle();
+        report.put("passed", true);
+    }
+
+    private void episodePreviews(String base) throws Exception {
+        if (!android.os.Build.FINGERPRINT.contains("generic")
+                && !android.os.Build.MODEL.startsWith("sdk"))
+            throw new AssertionError("Use a disposable emulator");
+        if (!"http://127.0.0.1:18764".equals(base))
+            throw new AssertionError("Expected the ADB reverse demo catalog");
+        Cms.Config config =
+                Cms.parseConfig(
+                        Cms.fetch(base + "/config.json", java.util.Collections.emptyMap()),
+                        base + "/config.json");
+        Cms.Site site = config.sites.get(0);
+        HttpT4Engine engine = new HttpT4Engine(site);
+        Cms.Video show = Cms.listing(engine.detail("field-notes-1")).videos.get(0);
+        check(
+                "structured_episode_count",
+                show.lines.size() == 1 && show.lines.get(0).episodes.size() == 4);
+        runOnMainSync(
+                () -> {
+                    if (a.startupIntro != null) a.startupIntro.cancel();
+                    a.config = config;
+                    a.formFactor = TvLayoutPolicy.FORM_TV;
+                    a.engines.put(site.key, engine);
+                    a.open(new MainActivity.Screen(() -> a.detail(site, show, show)), true);
+                });
+        previewWait("production detail", () -> tag("detail-episode-preview") != null);
+        if ("storyboard".equals(args.getString("previewCase"))) {
+            previewWait("HLS episode button", () -> tag("episode:观测站:2") != null);
+            storyboardPreview(base);
+            return;
+        }
+        if (!"progress".equals(args.getString("previewCase"))) checkFocusedEpisodes();
+        if ("cards".equals(args.getString("previewCase"))) {
+            report.put("passed", true);
+            return;
+        }
+        checkRemotePreview();
+    }
+
+    private void checkFocusedEpisodes() throws Exception {
+        for (int idx : new int[] {1, 0, 3}) {
+            final String label = "episode:观测站:" + idx;
+            previewWait("focus " + label, () -> tag(label) != null && tag(label).requestFocus());
+            String expected = idx == 1 ? "潮线上的灯塔" : idx == 0 ? "末班渡船" : "特别篇";
+            previewWait(
+                    "episode " + expected,
+                    () -> previewText("episode-preview-title").contains(expected));
+            previewWait(
+                    "card and focused row fit in the viewport",
+                    () -> fullyVisible(tag("detail-episode-preview")) && fullyVisible(tag(label)));
+            if (idx != 3) {
+                final String phrase = idx == 1 ? "清晨" : "夜航灯";
+                check(
+                        "summary_" + idx,
+                        ui(() -> previewText("episode-preview-summary").contains(phrase)));
+                previewWait(
+                        "silent clip " + idx,
+                        () -> previewText("episode-preview-state").contains("片段"));
+                if (idx == 1) {
+                    previewCapture("episode-1-start");
+                    SystemClock.sleep(1100);
+                }
+            } else {
+                check(
+                        "missing_summary_fallback",
+                        ui(() -> previewText("episode-preview-summary").contains("暂无")));
+            }
+            previewCapture("episode-" + idx);
+        }
+    }
+
+    private boolean fullyVisible(View target) {
+        android.graphics.Rect visible = new android.graphics.Rect();
+        return target != null
+                && target.getGlobalVisibleRect(visible)
+                && visible.height() >= target.getHeight() - 1
+                && visible.width() >= target.getWidth() - 1;
+    }
+
+    private void checkRemotePreview() throws Exception {
+        previewWait("select episode 3", () -> tag("episode:观测站:0").requestFocus());
+        runOnMainSync(() -> tag("episode:观测站:0").performClick());
+        previewWait(
+                "playing full episode",
+                () -> a.prepared && a.player != null && a.player.getDuration() > 50000);
+        long pause = SystemClock.uptimeMillis();
+        previewKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, pause);
+        previewKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, pause);
+        previewWait("paused", () -> !a.playing);
+        runOnMainSync(() -> a.showControls(false));
+        int original = previewInt(() -> a.player.getCurrentPosition());
+        long down = SystemClock.uptimeMillis();
+        previewKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, down);
+        previewWait(
+                "actual frame",
+                () ->
+                        tag("tv-seek-frame-preview") != null
+                                && tag("tv-seek-frame-preview").isShown());
+        int target = previewInt(() -> a.seekGesture.target);
+        int originalDuring = previewInt(() -> a.player.getCurrentPosition());
+        check("main_position_during_preview", Math.abs(originalDuring - original) < 1100);
+        report.put("seek_target_ms", target);
+        report.put("main_position_ms", originalDuring);
+        previewCapture("seek");
+        previewKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT, down);
+        previewWait(
+                "single committed seek",
+                () ->
+                        !a.seekGesture.active
+                                && a.player.getCurrentPosition() > original + 1000
+                                && (tag("tv-seek-frame-preview") == null
+                                        || !tag("tv-seek-frame-preview").isShown()));
+        report.put("position_after_release", previewInt(() -> a.player.getCurrentPosition()));
+        int committed = previewInt(() -> a.player.getCurrentPosition());
+        long retry = SystemClock.uptimeMillis();
+        previewKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_REWIND, retry);
+        previewWait("second scrub", () -> a.seekGesture.active);
+        runOnMainSync(
+                () ->
+                        a.dispatchKeyEvent(
+                                new KeyEvent(
+                                        retry,
+                                        SystemClock.uptimeMillis(),
+                                        KeyEvent.ACTION_UP,
+                                        KeyEvent.KEYCODE_MEDIA_REWIND,
+                                        0,
+                                        0,
+                                        -1,
+                                        0,
+                                        KeyEvent.FLAG_CANCELED)));
+        previewWait(
+                "canceled without seek",
+                () ->
+                        !a.seekGesture.active
+                                && Math.abs(a.player.getCurrentPosition() - committed) < 1100);
+        report.put("canceled_kept_position", true);
+        report.put("passed", true);
+    }
+
     @Override
     public void onStart() {
         SharedPreferences original = null;
@@ -263,7 +641,9 @@ public final class DetailProbe extends Instrumentation {
             if (!launched.await(15, TimeUnit.SECONDS)) throw new AssertionError("launch");
             original = a.prefs;
             old = a.config;
-            if ("true".equals(args.getString("pluginFinish"))) {
+            if (args.getString("episodePreviewDemo") != null) {
+                episodePreviews(args.getString("episodePreviewDemo"));
+            } else if ("true".equals(args.getString("pluginFinish"))) {
                 failedSourceFinish();
                 report.put("passed", true);
             } else if ("true".equals(args.getString("live"))) {

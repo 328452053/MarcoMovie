@@ -752,6 +752,36 @@ public final class R4DetailWorkbenchChecks {
                 args != null && args.length > 0
                         ? new File(args[0])
                         : Files.createTempDirectory("r4-workbench-test-").toFile();
+        check(TvScrollView.companionRevealTarget(490, 600, 1700, 1020, 55, 195, 1025, 1075, 12) == 627,
+                "Short series reveals the full companion card even when the focused row is already visible");
+        check(TvScrollView.companionRevealTarget(1600, 500, 5000, 700, 3500, 200, 2300, 2350, 12) == 1862,
+                "Long series reveals the next focused row and keeps the adjacent card in the same viewport");
+        check(TvScrollView.companionRevealTarget(1862, 500, 5000, 700, 3500, 200, 2300, 2350, 12) == 1862,
+                "Repeated reveal for a stable episode cannot reverse its scroll target");
+        check(TvEpisodeFocusCard.frameCount(1, 500) == 0, "A lone per-episode still is never replayed as a moving clip");
+        check(TvEpisodeFocusCard.frameCount(200, 150) == 24, "Fast episode preview frames have a fixed decode budget");
+        check(TvEpisodeFocusCard.frameCount(30, 1000) == 5, "A timed preview stops within its short duration budget");
+        check(TvEpisodeFocusCard.frameCount(10, 4000) == 0, "Unrelated sparse storyboard frames do not form a clip");
+        check(TvEpisodeFocusCard.frameCount(10, 0) == 0, "Untimed galleries stay static");
+        check(!TvLocalEpisodeSample.candidate("/storage/emulated/0/My episode.mkv").isEmpty()
+                        && !TvLocalEpisodeSample.candidate("file:///sdcard/demo.mp4").isEmpty()
+                        && !TvLocalEpisodeSample.candidate("content://media/external/video/media/98").isEmpty(),
+                "Explicit local file and Android MediaStore identities can provide a short sample");
+        check(TvLocalEpisodeSample.candidate("https://example.test/movie.mp4").isEmpty()
+                        && TvLocalEpisodeSample.candidate("file://remote-server/film.mp4").isEmpty()
+                        && TvLocalEpisodeSample.candidate("/sdcard/network.strm").isEmpty()
+                        && TvLocalEpisodeSample.candidate("/sdcard/network.m3u8").isEmpty()
+                        && TvLocalEpisodeSample.candidate("content://cloud-drive/document/video").isEmpty(),
+                "Network, playlist and cloud-provider episodes cannot trigger implicit video requests");
+        long[] shortSample = TvLocalEpisodeSample.earlyWindow(2000);
+        long[] longSample = TvLocalEpisodeSample.earlyWindow(90 * 60 * 1000);
+        check(TvLocalEpisodeSample.earlyWindow(0) == null && shortSample[0] > 0 && shortSample[1] == 2000
+                        && longSample[0] == 45000 && longSample[1] - longSample[0] == 3500,
+                "Local samples use a bounded early window for both short and long movies");
+        check("第 3 集 · 海潮".equals(TvEpisodeFocusCard.episodeHeading("第 3 集", "海潮")),
+                "Focused title preserves episode identity alongside the official episode name");
+        check("第 3 集 · 海潮".equals(TvEpisodeFocusCard.episodeHeading("第 3 集 · 海潮", "海潮")),
+                "An episode title present in the source label is not repeated");
         testTopClearanceAndWorkbenchFocusChain();
         testMultiWarehouseListingAndSwitching(storeDir);
         testConcurrentPreSearchDoesNotStopOnFirstHit();

@@ -408,6 +408,8 @@ final class TvV17DetailScreen {
     private final HorizontalScrollView tier3ControlScroll;
     private final LinearLayout tier3ControlStrip;
     private final LinearLayout tier3Cells;
+    private final TvEpisodeFocusCard episodePreview;
+    private final android.graphics.Rect episodeGridBounds = new android.graphics.Rect();
 
     private final LinearLayout castSection;
     private final LinearLayout castRow;
@@ -537,6 +539,7 @@ final class TvV17DetailScreen {
                     int sy = scroll.getScrollY();
                     cover.backdrop.setScrollOffset(sy);
                     updateScrollCueForScrollY(sy);
+                    syncEpisodePreviewPosition();
                 };
         scroll.addOnAttachStateChangeListener(
                 new View.OnAttachStateChangeListener() {
@@ -1195,7 +1198,19 @@ final class TvV17DetailScreen {
         tier3Cells.setTag("detail-tier3-grid");
         tier3Cells.setClipChildren(false);
         tier3Cells.setClipToPadding(false);
-        tier3Section.addView(tier3Cells, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout episodeWorkbench = a.row();
+        episodeWorkbench.setGravity(Gravity.TOP);
+        episodeWorkbench.setBaselineAligned(false);
+        episodeWorkbench.addView(tier3Cells, new LinearLayout.LayoutParams(0, -2, 1f));
+        episodePreview = new TvEpisodeFocusCard(a, site, video, true);
+        int previewWidth = Math.min(a.dp(220), Math.max(a.dp(140), a.windowWidth() / 4));
+        LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(previewWidth, -2);
+        previewLp.leftMargin = a.dp(12);
+        episodeWorkbench.addView(episodePreview, previewLp);
+        tier3Section.addView(episodeWorkbench, new LinearLayout.LayoutParams(-1, -2));
+        scroll.setFocusCompanion(tier3Cells, episodePreview);
+        tier3Cells.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
+                syncEpisodePreviewPosition());
 
         // 7. Display-Only Cast Strip
         castSection = a.vertical();
@@ -1599,6 +1614,7 @@ final class TvV17DetailScreen {
         boolean playable =
                 video != null && video.lines != null && !video.lines.isEmpty();
         if (!playable) {
+            episodePreview.clear();
             tier2Section.setVisibility(View.GONE);
             tier3Section.setVisibility(View.GONE);
             tier2Buttons.clear();
@@ -1746,6 +1762,9 @@ final class TvV17DetailScreen {
     }
 
     private void renderTier3Episodes(String focusTag) {
+        episodePreview.setSource(site, video);
+        episodePreview.clear();
+        episodePreview.setTranslationY(0f);
         tier3ControlStrip.removeAllViews();
         tier3ControlButtons.clear();
         tier3Cells.removeAllViews();
@@ -1899,9 +1918,8 @@ final class TvV17DetailScreen {
         tier3ControlStrip.addView(scrapeEpBtn, scrapeLp);
         tier3ControlButtons.add(scrapeEpBtn);
 
-        final int columns =
-                DetailScreen.computeColumnsPerRow(
-                        scrapedLine, orderedIndices, start, end, hasOverrideOrScrambled);
+        final int columns = Math.max(2, DetailScreen.computeColumnsPerRow(
+                scrapedLine, orderedIndices, start, end, hasOverrideOrScrambled) - 1);
         workbenchState.descending = descending;
         workbenchState.selectLine(activeInlineLineIdx, totalEpisodes, safePage, columns);
 
@@ -1909,6 +1927,24 @@ final class TvV17DetailScreen {
                 currentBookmark != null && safeLineName.equals(currentBookmark.line)
                         ? currentBookmark.episode
                         : "";
+        int defaultIndex = start < end ? orderedIndices.get(start) : -1;
+        for (int i = start; i < end; i++) {
+            int idx = orderedIndices.get(i);
+            if (host.current != null && idx == host.current.episodeFocus
+                    && safeLineName.equals(host.current.episodeFocusLine)) {
+                defaultIndex = idx;
+                break;
+            }
+            if (bookmarkedEpisode != null && !bookmarkedEpisode.isEmpty()
+                    && bookmarkedEpisode.equals(line.episodes.get(idx).name)) {
+                defaultIndex = idx;
+            }
+        }
+        if (defaultIndex >= 0) {
+            TvSeriesScraper.ScrapedEpisode initial = scrapedLine.atSourceIndex(defaultIndex);
+            String[] parts = TvSeriesScraper.formatGridEpisodeCardParts(initial, false, hasOverrideOrScrambled);
+            episodePreview.showDefault(line.episodes.get(defaultIndex), initial, parts[0]);
+        }
 
         boolean anySpecLine = false;
         boolean anyLongLabel = false;
@@ -1952,6 +1988,7 @@ final class TvV17DetailScreen {
                             cardParts[0],
                             "episode:" + safeLineName + ":" + originalIndex,
                             () -> {
+                                episodePreview.clear();
                                 host.resumeAt = 0;
                                 host.resolvePlayer(site, video, line, episode);
                             });
@@ -1972,6 +2009,8 @@ final class TvV17DetailScreen {
                     (v, focus) -> {
                         DetailScreen.styleAppleEpisodeCard(host, button, focus, isBookmarked);
                         DetailScreen.bindEpisodeCardText(button, cardParts[0], cardParts[1], focus);
+                        if (focus) episodePreview.focus(button, episode, scrapedEp, cardParts[0]);
+                        else episodePreview.blur(button);
                         if (focus && host.current != null) {
                             host.current.episodeFocus = originalIndex;
                             host.current.episodeFocusLine = safeLineName;
@@ -1999,6 +2038,19 @@ final class TvV17DetailScreen {
                 }
             }
         }
+    }
+
+    /** Keep one preview alongside the visible grid even on a fifty-episode page. */
+    private void syncEpisodePreviewPosition() {
+        if (episodePreview == null || tier3Cells == null || !tier3Section.isShown()) return;
+        episodeGridBounds.set(0, 0, tier3Cells.getWidth(), tier3Cells.getHeight());
+        scroll.offsetDescendantRectToMyCoords(tier3Cells, episodeGridBounds);
+        int max = Math.max(0, tier3Cells.getHeight() - episodePreview.getHeight());
+        // The scroll viewport already starts below the pinned top bar. These coordinates
+        // are local to that viewport, so adding the window inset again would move the
+        // card a second time on long lists.
+        int target = Math.max(0, Math.min(max, scroll.getScrollY() + aDp(8) - episodeGridBounds.top));
+        if (episodePreview.getTranslationY() != target) episodePreview.setTranslationY(target);
     }
 
     private void ensureHorizontalReveal(HorizontalScrollView hsv, View target) {

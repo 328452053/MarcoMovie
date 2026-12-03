@@ -1,0 +1,199 @@
+package com.pilipala.marcomovie;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.Arrays;
+import java.util.Collections;
+
+/** Offline checks go through the same CMS parser and metadata bindings as the TV detail page. */
+public final class TvEpisodeMetadataChecks {
+    private static void expect(boolean condition, String reason) {
+        if (!condition) throw new AssertionError(reason);
+    }
+
+    private static Cms.Video parse(JSONObject video) throws Exception {
+        return Cms.listing(new JSONObject().put("list", new JSONArray().put(video)).toString())
+                .videos
+                .get(0);
+    }
+
+    private static JSONObject row(String label, String url) throws Exception {
+        return new JSONObject().put("name", label).put("url", url);
+    }
+
+    private static JSONObject lane(JSONArray items) throws Exception {
+        return new JSONObject().put("from", "TV").put("urls", items);
+    }
+
+    private static int[] numbers(String name) {
+        Cms.Episode ep = new Cms.Episode();
+        ep.name = name;
+        ep.url = "https://media.test/v.mp4";
+        TvSeriesScraper.ScrapedEpisode scraped =
+                TvSeriesScraper.scrapeLine("作品", "TV", Collections.singletonList(ep), null)
+                        .atSourceIndex(0);
+        return TvEpisodeMetadata.episodeNumbers(ep, scraped);
+    }
+
+    public static void main(String[] args) throws Exception {
+        JSONObject ep3 =
+                row("S01E03", "https://media.test/third.mp4")
+                        .put("title", "第三夜")
+                        .put("overview", "<p>第三集的小结</p>")
+                        .put("still_url", "https://img.test/3.jpg")
+                        .put("preview_clip_url", "https://media.test/clip3.mp4")
+                        .put(
+                                "preview_frames",
+                                new JSONArray()
+                                        .put("https://img.test/3a.jpg")
+                                        .put("https://img.test/3b.jpg"))
+                        .put("frame_interval_ms", 450)
+                        .put("season_number", 1)
+                        .put("episode_number", 3);
+        JSONObject ep1 = row("S01E01", "https://media.test/first.mp4?x=1#cut");
+        JSONObject doc =
+                new JSONObject()
+                        .put("vod_id", "demo")
+                        .put("vod_name", "作品")
+                        .put("tmdb_series_id", 1234)
+                        .put(
+                                "vod_play_list",
+                                new JSONArray().put(lane(new JSONArray().put(ep3).put(ep1))));
+        Cms.Video parsed = parse(doc);
+        expect("1234".equals(parsed.tmdbSeriesId), "declared TV series id");
+        Cms.Line line = parsed.lines.get(0);
+        expect(
+                line.episodes.size() == 2 && ep1.getString("url").equals(line.episodes.get(1).url),
+                "preserve input order and # in structured URL");
+        TvEpisodeMetadata third = TvEpisodeMetadata.fromSource(line.episodes.get(0));
+        expect(
+                third.title.equals("第三夜")
+                        && third.overview.equals("第三集的小结")
+                        && third.stillUrl.endsWith("/3.jpg"),
+                "real title, plot, still");
+        expect(
+                third.frameUrls.size() == 2
+                        && third.frameIntervalMs == 450
+                        && third.clipUrl.endsWith("/clip3.mp4"),
+                "bounded, local episode media");
+        Cms.Episode sparse = new Cms.Episode();
+        sparse.details = new JSONObject().put("preview_frames",
+                new JSONArray().put("https://img.test/1.jpg").put("https://img.test/2.jpg"));
+        expect(TvEpisodeMetadata.fromSource(sparse).frameIntervalMs == 0
+                && TvEpisodeMetadata.fromSource(sparse).stillUrl.endsWith("/1.jpg"),
+                "unknown interval still has a first image but no known animation timing");
+        sparse.details.put("frame_interval_ms", 20000);
+        expect(TvEpisodeMetadata.fromSource(sparse).frameIntervalMs == 20000,
+                "preserve actual storyboard timing instead of shortening it");
+        expect(
+                TvEpisodeMetadata.fromSource(line.episodes.get(1)).overview.isEmpty(),
+                "don't borrow the preceding plot");
+        expect(
+                Arrays.equals(
+                        new int[] {1, 3},
+                        TvEpisodeMetadata.episodeNumbers(line.episodes.get(0), null)),
+                "explicit source identity");
+        doc.put("vod_play_from", "TV")
+                .put("vod_play_url", "先$https://media.test/one.mp4#后$https://media.test/third.mp4");
+        parsed = parse(doc);
+        expect(
+                parsed.lines.size() == 1 && parsed.lines.get(0).episodes.size() == 2,
+                "legacy dual protocol unchanged");
+        expect(
+                TvEpisodeMetadata.fromSource(parsed.lines.get(0).episodes.get(0)).overview.isEmpty()
+                        && TvEpisodeMetadata.fromSource(parsed.lines.get(0).episodes.get(1))
+                                .overview
+                                .equals(third.overview),
+                "bind dual protocol by URL, not index or display label");
+        doc.put("vod_play_from", "Other");
+        expect(
+                TvEpisodeMetadata.fromSource(parse(doc).lines.get(0).episodes.get(1))
+                        .overview
+                        .isEmpty(),
+                "do not attach across lines");
+        doc.put("vod_play_from", "TV")
+                .put(
+                        "vod_play_url",
+                        "上$https://media.test/third.mp4#下$https://media.test/third.mp4");
+        expect(
+                TvEpisodeMetadata.fromSource(parse(doc).lines.get(0).episodes.get(1))
+                        .overview
+                        .isEmpty(),
+                "duplicate playback ID is ambiguous");
+        expect(Arrays.equals(new int[] {2, 3}, numbers("S02E03")), "season and episode from file");
+        expect(Arrays.equals(new int[] {0, 3}, numbers("S00E03")), "numbered special");
+        expect(
+                numbers("先导片") == null
+                        && numbers("S01E01-E02") == null
+                        && numbers("S01E01E02") == null
+                        && numbers("1080p 中文字幕") == null,
+                "no fabricated slot for extra, range or release label");
+        TvEpisodeMetadata empty = TvEpisodeMetadata.fromSource(null);
+        JSONObject tmEpisode =
+                new JSONObject()
+                        .put("season_number", 2)
+                        .put("episode_number", 3)
+                        .put("show_id", 1234)
+                        .put("name", "第三集")
+                        .put("overview", "本集概要")
+                        .put("still_path", "/ep3.jpg");
+        JSONObject season =
+                new JSONObject()
+                        .put("season_number", 2)
+                        .put("episodes", new JSONArray().put(tmEpisode));
+        expect(
+                TvEpisodeMetadata.fromSeason(empty, season, "1234", 2, 3, "https://image.test")
+                        .stillUrl
+                        .equals("https://image.test/t/p/w300/ep3.jpg"),
+                "TMDB URLs and exact identities");
+        expect(
+                TvEpisodeMetadata.fromSeason(third, season, "1234", 2, 3, "https://image.test")
+                        .overview
+                        .equals(third.overview),
+                "source fields win");
+        expect(
+                TvEpisodeMetadata.fromSeason(empty, season, "9876", 2, 3, "https://image.test")
+                                == empty
+                        && TvEpisodeMetadata.fromSeason(
+                                        empty, season, "1234", 1, 3, "https://image.test")
+                                == empty
+                        && TvEpisodeMetadata.fromSeason(
+                                        empty, season, "1234", 2, 1, "https://image.test")
+                                == empty,
+                "never use wrong series, season or episode");
+        JSONObject one =
+                new JSONObject()
+                        .put("id", 10)
+                        .put("name", "作品")
+                        .put("first_air_date", "2011-01-11");
+        JSONObject two =
+                new JSONObject()
+                        .put("id", 20)
+                        .put("name", "作品")
+                        .put("first_air_date", "2020-01-11");
+        JSONObject search = new JSONObject().put("results", new JSONArray().put(one).put(two));
+        expect(
+                TvEpisodeMetadata.exactSeries(search, "作品", "").isEmpty()
+                        && TvEpisodeMetadata.exactSeries(search, "作品", "2020").equals("20"),
+                "reject ambiguous remakes");
+        JSONObject emby =
+                new JSONObject()
+                        .put(
+                                "list",
+                                new JSONArray()
+                                        .put(
+                                                new JSONObject()
+                                                        .put("vod_id", "e99")
+                                                        .put("vod_name", "第一夜")
+                                                        .put("vod_content", "本集简介")
+                                                        .put(
+                                                                "vod_pic",
+                                                                "https://server.test/Items/e99/Images/Primary?maxWidth=500&tag=abc#mm-emby=k")));
+        expect(
+                TvEpisodeMetadata.fromEmbyDetail(empty, "e99", emby).stillUrl.endsWith("#mm-emby=k")
+                        && TvEpisodeMetadata.fromEmbyDetail(empty, "other-item", emby) == empty,
+                "Emby keeps account-bound artwork on its own item");
+        System.out.println("TV episode metadata checks passed");
+    }
+}
