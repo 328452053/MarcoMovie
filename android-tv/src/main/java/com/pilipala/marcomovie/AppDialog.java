@@ -331,11 +331,15 @@ final class AppDialog extends TvRemoteDialog {
                         : a.windowHeight();
         int marginH = a.isTvDevice() ? a.dp(Math.min(72, Math.max(24, visibleW / 14))) : a.dp(32);
         int defaultOuterMarginY = a.dp(a.isTvDevice() ? 48 : 80);
+        int maxWidthPx =
+                spec.maxWidthDp > 0
+                        ? a.dp(spec.maxWidthDp)
+                        : a.dp(spec.wide ? 840 : (spec.view == null ? 520 : 660));
         DialogWindowBounds bounds =
                 computeDialogWindowBounds(
                         visibleW,
                         visibleH,
-                        a.dp(spec.wide ? 840 : (spec.view == null ? 520 : 660)),
+                        maxWidthPx,
                         marginH,
                         defaultOuterMarginY,
                         padH);
@@ -635,6 +639,7 @@ final class AppDialog extends TvRemoteDialog {
         final MainActivity a;
         boolean wrapChoices;
         boolean wide;
+        int maxWidthDp;
         boolean disableContentScroll;
         String title, message;
         String[] labels;
@@ -672,6 +677,11 @@ final class AppDialog extends TvRemoteDialog {
 
         Builder setWide(boolean value) {
             wide = value;
+            return this;
+        }
+
+        Builder setMaxWidthDp(int dp) {
+            maxWidthDp = Math.max(0, dp);
             return this;
         }
 

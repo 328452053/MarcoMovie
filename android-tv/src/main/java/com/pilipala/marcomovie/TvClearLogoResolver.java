@@ -1061,6 +1061,17 @@ final class TvClearLogoResolver {
             String cleanTitle,
             String cleanYear,
             boolean likelyTvSeries) {
+        return resolveClearLogoSync(ctx, siteKey, item, cleanTitle, cleanYear, likelyTvSeries, null);
+    }
+
+    static String resolveClearLogoSync(
+            Context ctx,
+            String siteKey,
+            Cms.Video item,
+            String cleanTitle,
+            String cleanYear,
+            boolean likelyTvSeries,
+            List<String> altTitles) {
         if (ctx == null || cleanTitle == null || cleanTitle.trim().isEmpty()) return "";
         if (item != null && item.poster != null && item.poster.contains("fixture.test")) return "";
 
@@ -1077,14 +1088,17 @@ final class TvClearLogoResolver {
         String cached = peekCachedLogoUrl(ctx, cleanTitle, cleanYear);
         if (!cached.isEmpty()) return cached;
 
-        if (isNegativeCached(cleanTitle, cleanYear)) return "";
+        boolean hasAltTitles = altTitles != null && !altTitles.isEmpty();
+        if (!hasAltTitles && isNegativeCached(cleanTitle, cleanYear)) return "";
         if (Thread.currentThread().isInterrupted()) return "";
 
         final String cacheKey = logoCacheKey(cleanTitle, cleanYear);
+        final String flightKey =
+                hasAltTitles ? (cacheKey + "#" + altTitles.get(0).toLowerCase(Locale.ROOT)) : cacheKey;
         try {
             String resolved =
                     LOGO_IN_FLIGHT.get(
-                            cacheKey,
+                            flightKey,
                             () ->
                                     resolveClearLogoUncached(
                                             ctx.getApplicationContext(),
@@ -1092,7 +1106,8 @@ final class TvClearLogoResolver {
                                             cleanTitle,
                                             cleanYear,
                                             likelyTvSeries,
-                                            cacheKey));
+                                            cacheKey,
+                                            altTitles));
             return resolved == null ? "" : resolved;
         } catch (Exception ignored) {
             return "";
@@ -1136,10 +1151,12 @@ final class TvClearLogoResolver {
             String cleanTitle,
             String cleanYear,
             boolean likelyTvSeries,
-            String cacheKey) {
+            String cacheKey,
+            List<String> altTitles) {
         String recheck = peekCachedLogoUrl(ctx, cleanTitle, cleanYear);
         if (!recheck.isEmpty()) return recheck;
-        if (isNegativeCached(cleanTitle, cleanYear)) return "";
+        boolean hasAltTitles = altTitles != null && !altTitles.isEmpty();
+        if (!hasAltTitles && isNegativeCached(cleanTitle, cleanYear)) return "";
         if (Thread.currentThread().isInterrupted()) return "";
 
         // Tier 0b: Emby / Jellyfin direct /Images/Logo
@@ -1169,7 +1186,8 @@ final class TvClearLogoResolver {
         // Tier 2 (Optional when TMDB Key configured): TMDB official images.logos
         if (TvTmdbArtworkClient.hasValidApiKey(ctx)) {
             TvTmdbArtworkClient.ArtworkResult tmdb =
-                    TvTmdbArtworkClient.resolveArtwork(ctx, cleanTitle, cleanYear, likelyTvSeries);
+                    TvTmdbArtworkClient.resolveArtwork(
+                            ctx, cleanTitle, cleanYear, likelyTvSeries, altTitles);
             if (tmdb != null && tmdb.hasLogo()) {
                 byte[] tmdbBytes =
                         TvTmdbArtworkClient.fetchImageBytes(ctx, tmdb.logoUrl, 2200, 2800);

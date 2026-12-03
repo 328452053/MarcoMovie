@@ -598,9 +598,11 @@ public final class MainActivity extends Activity {
             int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == LocalConfigBrowser.REQUEST_READ) {
-            if (grantResults.length > 0 && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED)
-                LocalConfigBrowser.open(this);
-            else importDialog();
+            boolean granted =
+                    grantResults != null
+                            && grantResults.length > 0
+                            && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            LocalConfigBrowser.resumeAfterPermission(this, granted);
             return;
         }
         if (requestCode == REQ_STORAGE_PERMISSION) {

@@ -85,6 +85,7 @@ final class ImmersivePoster extends FrameLayout {
         final int rtPercent;
         final java.util.List<CastMember> cast;
         final long fetchedAtMs;
+        final String originalTitle;
 
         SubjectDetails(
                 String year,
@@ -110,7 +111,8 @@ final class ImmersivePoster extends FrameLayout {
                     doubanScore,
                     rtPercent,
                     cast,
-                    fetchedAtMs);
+                    fetchedAtMs,
+                    "");
         }
 
         SubjectDetails(
@@ -126,6 +128,36 @@ final class ImmersivePoster extends FrameLayout {
                 int rtPercent,
                 java.util.List<CastMember> cast,
                 long fetchedAtMs) {
+            this(
+                    year,
+                    countries,
+                    episodesCount,
+                    seasonsCount,
+                    duration,
+                    genres,
+                    intro,
+                    posterUrl,
+                    doubanScore,
+                    rtPercent,
+                    cast,
+                    fetchedAtMs,
+                    "");
+        }
+
+        SubjectDetails(
+                String year,
+                String countries,
+                int episodesCount,
+                int seasonsCount,
+                String duration,
+                String genres,
+                String intro,
+                String posterUrl,
+                double doubanScore,
+                int rtPercent,
+                java.util.List<CastMember> cast,
+                long fetchedAtMs,
+                String originalTitle) {
             this.year = year == null ? "" : year.trim();
             this.countries = countries == null ? "" : countries.trim();
             this.episodesCount = Math.max(0, episodesCount);
@@ -142,6 +174,7 @@ final class ImmersivePoster extends FrameLayout {
                             : java.util.Collections.unmodifiableList(
                                     new java.util.ArrayList<>(cast));
             this.fetchedAtMs = fetchedAtMs;
+            this.originalTitle = originalTitle == null ? "" : originalTitle.trim();
         }
     }
 
@@ -412,6 +445,8 @@ final class ImmersivePoster extends FrameLayout {
     String currentDirector = "";
     String currentSiteKey = "";
     String currentVideoId = "";
+    boolean currentLikelyTv = false;
+    java.util.List<String> currentAltTitles = java.util.Collections.emptyList();
     AmbientListener onAmbientChanged;
     LogoListener onLogoResolved;
 
@@ -422,6 +457,23 @@ final class ImmersivePoster extends FrameLayout {
 
     void setKnownBackdropUrl(String backdropUrl) {
         this.currentBackdrop = backdropUrl == null ? "" : backdropUrl.trim();
+    }
+
+    void setArtworkAltTitles(java.util.List<String> altTitles) {
+        if (altTitles == null || altTitles.isEmpty()) {
+            this.currentAltTitles = java.util.Collections.emptyList();
+            return;
+        }
+        java.util.List<String> copy = new java.util.ArrayList<>();
+        for (String s : altTitles) {
+            if (s != null && !s.trim().isEmpty()) {
+                copy.add(s.trim());
+            }
+        }
+        this.currentAltTitles =
+                copy.isEmpty()
+                        ? java.util.Collections.emptyList()
+                        : java.util.Collections.unmodifiableList(copy);
     }
 
     ImmersivePoster(MainActivity host, String tag) {
@@ -518,8 +570,11 @@ final class ImmersivePoster extends FrameLayout {
             boolean likelyTvSeries) {
         String nextAddress = address == null ? "" : address.trim();
         String nextTitle = title == null ? "" : title.trim();
-        if (!Objects.equals(nextTitle, currentTitle)
-                || (!nextAddress.isEmpty() && !Objects.equals(nextAddress, currentAddress))) {
+        boolean titleChanged = !nextTitle.isEmpty() && !Objects.equals(nextTitle, currentTitle);
+        if (titleChanged
+                || (backdrop.wideBitmap == null
+                        && !nextAddress.isEmpty()
+                        && !Objects.equals(nextAddress, currentAddress))) {
             backdrop.wideBitmap = null;
             backdrop.wideBlurredBitmap = null;
             backdrop.invalidate();
@@ -529,6 +584,7 @@ final class ImmersivePoster extends FrameLayout {
         if (year != null && !year.trim().isEmpty()) currentYear = extractFourDigitYear(year);
         if (actor != null && !actor.trim().isEmpty()) currentActor = actor.trim();
         if (director != null && !director.trim().isEmpty()) currentDirector = director.trim();
+        currentLikelyTv = likelyTvSeries;
 
         a.poster(currentAddress, image, true);
         if (resolveWide && !currentTitle.isEmpty()) {
@@ -538,7 +594,86 @@ final class ImmersivePoster extends FrameLayout {
                     currentActor,
                     currentDirector,
                     currentAddress,
-                    likelyTvSeries);
+                    likelyTvSeries,
+                    currentAltTitles);
+        }
+    }
+
+    /**
+     * Retries artwork / ClearLogo resolution ONLY when genuinely new metadata arrives (e.g. a
+     * 4-digit year, multi-episode series signal, Douban original title, or English release
+     * filename) without cancelling an already-running identical fetch or wiping a loaded backdrop.
+     */
+    void retryArtworkWithEnrichedMeta(
+            Cms.Video video, SubjectDetails officialDetails, boolean needsLogo) {
+        if (video == null || currentTitle.isEmpty()) return;
+        String nextYear = extractFourDigitYear(video.year);
+        if (nextYear.isEmpty() && officialDetails != null) {
+            nextYear = extractFourDigitYear(officialDetails.year);
+        }
+        boolean nextLikelyTv =
+                currentLikelyTv
+                        || likelySeries(video)
+                        || (officialDetails != null && officialDetails.episodesCount > 1);
+        java.util.List<String> nextAlts = collectArtworkAltTitles(video, officialDetails);
+        boolean yearImproved = !nextYear.isEmpty() && !nextYear.equals(currentYear);
+        boolean tvImproved = nextLikelyTv && !currentLikelyTv;
+        boolean altsImproved = false;
+        if (!nextAlts.isEmpty()) {
+            java.util.Set<String> existing = new java.util.LinkedHashSet<>(currentAltTitles);
+            for (String alt : nextAlts) {
+                if (!existing.contains(alt)) {
+                    altsImproved = true;
+                    break;
+                }
+            }
+        }
+        if (yearImproved) currentYear = nextYear;
+        if (tvImproved) currentLikelyTv = true;
+        if (altsImproved) setArtworkAltTitles(nextAlts);
+
+        boolean needsBackdrop = backdrop.wideBitmap == null || backdrop.wideBitmap.isRecycled();
+        if (!needsBackdrop && !needsLogo) return;
+        if (!yearImproved && !tvImproved && !altsImproved) return;
+
+        if (needsBackdrop) {
+            resolveHdBackdrop(
+                    currentTitle,
+                    currentYear,
+                    video.actor != null && !video.actor.trim().isEmpty()
+                            ? video.actor.trim()
+                            : currentActor,
+                    video.director != null && !video.director.trim().isEmpty()
+                            ? video.director.trim()
+                            : currentDirector,
+                    currentAddress,
+                    currentLikelyTv,
+                    currentAltTitles);
+        } else if (needsLogo && onLogoResolved != null) {
+            String cleanTitle = normalizeTitleForBackdrop(currentTitle);
+            if (!cleanTitle.isEmpty()) {
+                final Cms.Video stub = new Cms.Video();
+                stub.id = currentVideoId;
+                stub.title = currentTitle;
+                stub.year = currentYear;
+                stub.poster = currentAddress;
+                stub.backdrop = currentBackdrop;
+                stub.tag = currentLikelyTv ? "剧集" : "电影";
+                launchAsyncClearLogoBackfill(
+                        a,
+                        stub,
+                        currentSiteKey,
+                        cleanTitle,
+                        currentYear,
+                        currentLikelyTv,
+                        a.generation,
+                        null,
+                        hdRevision,
+                        null,
+                        onLogoResolved,
+                        this,
+                        currentAltTitles);
+            }
         }
     }
 
@@ -843,13 +978,154 @@ final class ImmersivePoster extends FrameLayout {
     static boolean likelySeries(Cms.Video item) {
         if (item == null) return false;
         if ("电影".equals(item.tag)) return false;
-        if (item.tag != null && item.tag.contains("剧")) return true;
+        if (item.tag != null
+                && (item.tag.contains("剧")
+                        || item.tag.contains("动漫")
+                        || item.tag.contains("番")
+                        || item.tag.contains("综艺")
+                        || item.tag.contains("连续"))) {
+            return true;
+        }
+        if (item.remarks != null
+                && (item.remarks.contains("集")
+                        || item.remarks.contains("期")
+                        || item.remarks.contains("季"))) {
+            return true;
+        }
         if (item.lines != null) {
             for (Cms.Line line : item.lines) {
                 if (line != null && line.episodes != null && line.episodes.size() > 1) return true;
             }
         }
         return false;
+    }
+
+    private static final Pattern FILENAME_SIZE_PREFIX =
+            Pattern.compile("^\\s*(?:\\[[^\\]]{1,24}\\]|【[^】]{1,24}】)\\s*");
+    private static final Pattern FILENAME_MEDIA_CUTOFF =
+            Pattern.compile(
+                    "(?i)(?:[\\.\\s_\\-\\(]+(?:(?:19|20)\\d{2}|S\\d{1,2}(?:E\\d{1,3})?|EP?\\d{1,3}|2160p|1080p|720p|4K|WEB-?DL|WEBRip|BluRay|BDRip|HDTV|DVDRip|HDR\\d*|DoVi|DV|Atmos|DDP?\\d(?:\\.\\d)?|H\\.?26[45]|x26[45]|HEVC|AVC|REMUX|NF|AMZN|DSNP|ATVP|AAC|FLAC|DTS)\\b).*");
+    private static final Pattern FILENAME_EXT_TAIL =
+            Pattern.compile("(?i)\\.(?:mp4|mkv|avi|mov|ts|m2ts|flv|webm|m3u8|rmvb|wmv|iso)$");
+    private static final Pattern ENGLISH_TOKEN_RUN =
+            Pattern.compile("[A-Za-z][A-Za-z0-9'&:\\-]{0,32}");
+
+    /**
+     * Extracts a clean Latin/English movie or series title from release filenames inside episode
+     * names (e.g. {@code "[2.77GB]Jack.Lou.A.Gangster.Love.Story.2026.1080p中英字幕.mp4"} -> {@code
+     * "Jack Lou A Gangster Love Story"}) so TMDB lookup succeeds even when the Chinese translation
+     * is missing or differs on TMDB.
+     */
+    static String extractEnglishTitleFromVideo(Cms.Video v) {
+        if (v == null || v.lines == null || v.lines.isEmpty()) return "";
+        for (int i = 0; i < Math.min(3, v.lines.size()); i++) {
+            Cms.Line line = v.lines.get(i);
+            if (line == null || line.episodes == null || line.episodes.isEmpty()) continue;
+            Cms.Episode ep = line.episodes.get(0);
+            if (ep == null) continue;
+            String candidate = extractEnglishTitleFromFilename(ep.name);
+            if (!candidate.isEmpty()) return candidate;
+        }
+        return "";
+    }
+
+    static String extractEnglishTitleFromFilename(String rawName) {
+        if (rawName == null || rawName.trim().isEmpty()) return "";
+        String s = rawName.trim();
+        if (s.regionMatches(true, 0, "http://", 0, 7)
+                || s.regionMatches(true, 0, "https://", 0, 8)) {
+            return "";
+        }
+        // Strip leading size/tag brackets like [2.77GB] or 【4K】
+        for (int i = 0; i < 3; i++) {
+            String next = FILENAME_SIZE_PREFIX.matcher(s).replaceFirst("").trim();
+            if (next.equals(s)) break;
+            s = next;
+        }
+        s = FILENAME_EXT_TAIL.matcher(s).replaceFirst("");
+        s = FILENAME_MEDIA_CUTOFF.matcher(s).replaceFirst("");
+        // Drop CJK suffixes/prefixes (e.g. "杰克与露.Jack.Lou..." -> keep Latin portion)
+        StringBuilder latinOnly = new StringBuilder();
+        boolean sawLatin = false;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if ((ch >= 'A' && ch <= 'Z')
+                    || (ch >= 'a' && ch <= 'z')
+                    || (ch >= '0' && ch <= '9')
+                    || ch == '\''
+                    || ch == '&'
+                    || ch == '-'
+                    || ch == ':') {
+                latinOnly.append(ch);
+                if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) sawLatin = true;
+            } else if (ch == '.' || ch == '_' || ch == ' ') {
+                latinOnly.append(' ');
+            } else if (sawLatin && (ch >= '\u4e00' && ch <= '\u9fff')) {
+                break;
+            } else {
+                latinOnly.append(' ');
+            }
+        }
+        String cleaned = latinOnly.toString().replaceAll("\\s{2,}", " ").trim();
+        if (cleaned.length() < 4 || cleaned.length() > 72) return "";
+        int letters = 0;
+        for (int i = 0; i < cleaned.length(); i++) {
+            char ch = cleaned.charAt(i);
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) letters++;
+        }
+        if (letters < 4) return "";
+        String low = cleaned.toLowerCase(Locale.ROOT);
+        if (low.equals("hd")
+                || low.equals("uhd")
+                || low.equals("4k")
+                || low.equals("1080p")
+                || low.equals("2160p")
+                || low.equals("720p")
+                || low.equals("web")
+                || low.equals("web dl")
+                || low.equals("web-dl")
+                || low.equals("bluray")
+                || low.equals("bdrip")
+                || low.equals("remux")
+                || low.matches("^(?:ep?|s\\d+e?)\\d+$")) {
+            return "";
+        }
+        if (!ENGLISH_TOKEN_RUN.matcher(cleaned).find()) return "";
+        return cleaned;
+    }
+
+    static java.util.List<String> collectArtworkAltTitles(Cms.Video v, SubjectDetails details) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        if (details != null && details.originalTitle != null && !details.originalTitle.trim().isEmpty()) {
+            out.add(details.originalTitle.trim());
+        }
+        String fromFile = extractEnglishTitleFromVideo(v);
+        if (!fromFile.isEmpty()) {
+            out.add(fromFile);
+        }
+        if (v != null && v.title != null) {
+            String cleanTitle = normalizeTitleForBackdrop(v.title);
+            String cleanYear = extractFourDigitYear(v.year);
+            if (!cleanTitle.isEmpty()) {
+                String normTarget = normalizeForStrictCompare(cleanTitle);
+                java.util.List<DoubanCandidate> cached =
+                        DOUBAN_SUBJECT_CACHE.get(normTarget + "#" + cleanYear);
+                if (cached == null && !cleanYear.isEmpty()) {
+                    cached = DOUBAN_SUBJECT_CACHE.get(normTarget + "#");
+                }
+                if (cached != null) {
+                    for (DoubanCandidate c : cached) {
+                        if (c != null && !c.subTitle.isEmpty()) {
+                            out.add(c.subTitle);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        return out.isEmpty()
+                ? java.util.Collections.emptyList()
+                : new java.util.ArrayList<>(out);
     }
 
     static boolean hasWideBackdropInCache(Cms.Video item) {
@@ -1031,6 +1307,36 @@ final class ImmersivePoster extends FrameLayout {
             final HeroArtworkCallback heroCallback,
             final LogoListener directLogoListener,
             final ImmersivePoster detailOwner) {
+        launchAsyncClearLogoBackfill(
+                a,
+                item,
+                siteKey,
+                cleanTitle,
+                cleanYear,
+                likelyTvSeries,
+                generation,
+                requestSeq,
+                token,
+                heroCallback,
+                directLogoListener,
+                detailOwner,
+                null);
+    }
+
+    private static void launchAsyncClearLogoBackfill(
+            final MainActivity a,
+            final Cms.Video item,
+            final String siteKey,
+            final String cleanTitle,
+            final String cleanYear,
+            final boolean likelyTvSeries,
+            final int generation,
+            final int[] requestSeq,
+            final int token,
+            final HeroArtworkCallback heroCallback,
+            final LogoListener directLogoListener,
+            final ImmersivePoster detailOwner,
+            final java.util.List<String> altTitles) {
         if (a == null || cleanTitle == null || cleanTitle.isEmpty()) return;
         if (item != null && item.poster != null && item.poster.contains("fixture.test")) return;
         if (heroCallback == null && directLogoListener == null) {
@@ -1038,7 +1344,8 @@ final class ImmersivePoster extends FrameLayout {
                     a, siteKey, item, cleanTitle, cleanYear, likelyTvSeries);
             return;
         }
-        if (TvClearLogoResolver.isNegativeCached(cleanTitle, cleanYear)) return;
+        boolean hasAlts = altTitles != null && !altTitles.isEmpty();
+        if (!hasAlts && TvClearLogoResolver.isNegativeCached(cleanTitle, cleanYear)) return;
         TvClearLogoResolver.LOGO_POOL.execute(
                 () -> {
                     if (generation != a.generation || a.isFinishing()) return;
@@ -1046,7 +1353,13 @@ final class ImmersivePoster extends FrameLayout {
                     if (detailOwner != null && token != detailOwner.hdRevision) return;
                     String logoUri =
                             TvClearLogoResolver.resolveClearLogoSync(
-                                    a, siteKey, item, cleanTitle, cleanYear, likelyTvSeries);
+                                    a,
+                                    siteKey,
+                                    item,
+                                    cleanTitle,
+                                    cleanYear,
+                                    likelyTvSeries,
+                                    altTitles);
                     if (logoUri == null || logoUri.isEmpty()) return;
                     mergeResolvedLogoIntoBundle(cleanTitle, cleanYear, logoUri);
                     final String readyLogo = logoUri;
@@ -1443,6 +1756,21 @@ final class ImmersivePoster extends FrameLayout {
             String cleanYear,
             boolean likelyTvSeries,
             LogoListener earlyLogoListener) {
+        return resolveWideBitmapAndBundle(
+                a, item, siteKey, cleanTitle, cleanYear, likelyTvSeries, earlyLogoListener, null);
+    }
+
+    private static ResolvedWideResult resolveWideBitmapAndBundle(
+            MainActivity a,
+            Cms.Video item,
+            String siteKey,
+            String cleanTitle,
+            String cleanYear,
+            boolean likelyTvSeries,
+            LogoListener earlyLogoListener,
+            java.util.List<String> altTitles) {
+        final java.util.List<String> mergedAlts =
+                mergeArtworkAltTitles(item, altTitles);
         final String cacheKey = wideCacheKey(cleanTitle, cleanYear);
         final String fileName = wideDiskFileName(cacheKey);
         final File diskFile = new File(a.getCacheDir(), fileName);
@@ -1519,7 +1847,8 @@ final class ImmersivePoster extends FrameLayout {
             // If TMDB key is configured and we don't have a ClearLogo yet, fetch ClearLogo quickly
             if (resolvedLogo.isEmpty() && TvTmdbArtworkClient.hasValidApiKey(a)) {
                 TvTmdbArtworkClient.ArtworkResult tmdb =
-                        TvTmdbArtworkClient.resolveArtwork(a, cleanTitle, cleanYear, likelyTvSeries);
+                        TvTmdbArtworkClient.resolveArtwork(
+                                a, cleanTitle, cleanYear, likelyTvSeries, mergedAlts);
                 if (tmdb != null && tmdb.hasLogo()) {
                     resolvedLogo = tmdb.logoUrl;
                     TvClearLogoResolver.rememberExternalLogoUrl(cleanTitle, cleanYear, resolvedLogo);
@@ -1549,7 +1878,10 @@ final class ImmersivePoster extends FrameLayout {
 
         final String[] embyUrls = extractEmbyArtworkUrls(item.poster);
         final String embyKey = embyUrls != null && embyUrls.length > 0 ? embyUrls[0] : "";
-        final String flightKey = wideFlightKey(cleanTitle, cleanYear, embyKey, overrideBackdrop);
+        final String altKey = mergedAlts.isEmpty() ? "" : mergedAlts.get(0);
+        final String flightKey =
+                wideFlightKey(cleanTitle, cleanYear, embyKey, overrideBackdrop)
+                        + (altKey.isEmpty() ? "" : ("#alt:" + altKey.toLowerCase(Locale.ROOT)));
         final String initialLogo = overrideLogo;
         final String initialBackdrop = overrideBackdrop;
         try {
@@ -1568,10 +1900,26 @@ final class ImmersivePoster extends FrameLayout {
                                     embyUrls,
                                     initialBackdrop,
                                     initialLogo,
-                                    earlyLogoListener));
+                                    earlyLogoListener,
+                                    mergedAlts));
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    private static java.util.List<String> mergeArtworkAltTitles(
+            Cms.Video item, java.util.List<String> explicitAlts) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        if (explicitAlts != null) {
+            for (String s : explicitAlts) {
+                if (s != null && !s.trim().isEmpty()) out.add(s.trim());
+            }
+        }
+        java.util.List<String> fromItem = collectArtworkAltTitles(item, null);
+        if (!fromItem.isEmpty()) out.addAll(fromItem);
+        return out.isEmpty()
+                ? java.util.Collections.emptyList()
+                : new java.util.ArrayList<>(out);
     }
 
     private static ResolvedWideResult resolveWideUncached(
@@ -1586,7 +1934,8 @@ final class ImmersivePoster extends FrameLayout {
             String[] embyUrls,
             String overrideBackdrop,
             String overrideLogo,
-            LogoListener earlyLogoListener) {
+            LogoListener earlyLogoListener,
+            java.util.List<String> altTitles) {
         String resolvedLogo = overrideLogo == null ? "" : overrideLogo;
         String resolvedBackdrop = overrideBackdrop == null ? "" : overrideBackdrop;
 
@@ -1634,7 +1983,8 @@ final class ImmersivePoster extends FrameLayout {
             }
             if (resolvedLogo.isEmpty() && TvTmdbArtworkClient.hasValidApiKey(a)) {
                 TvTmdbArtworkClient.ArtworkResult tmdb =
-                        TvTmdbArtworkClient.resolveArtwork(a, cleanTitle, cleanYear, likelyTvSeries);
+                        TvTmdbArtworkClient.resolveArtwork(
+                                a, cleanTitle, cleanYear, likelyTvSeries, altTitles);
                 if (tmdb != null && tmdb.hasLogo()) {
                     resolvedLogo = tmdb.logoUrl;
                     TvClearLogoResolver.rememberExternalLogoUrl(cleanTitle, cleanYear, resolvedLogo);
@@ -1699,7 +2049,7 @@ final class ImmersivePoster extends FrameLayout {
                             () -> {
                                 TvTmdbArtworkClient.ArtworkResult tmdb =
                                         TvTmdbArtworkClient.resolveArtwork(
-                                                a, cleanTitle, cleanYear, likelyTvSeries);
+                                                a, cleanTitle, cleanYear, likelyTvSeries, altTitles);
                                 if (tmdb == null) return null;
                                 // Decouple JSON metadata ClearLogo from backdrop download so logo
                                 // is immediately delivered & cached to disk even while the 1280px
@@ -1851,6 +2201,54 @@ final class ImmersivePoster extends FrameLayout {
             }
         }
 
+        // 1-hop Douban->TMDB cross-title bridge: when Chinese title alone missed TMDB backdrop or
+        // ClearLogo, reuse Douban's verified foreign/original subTitle to query TMDB once.
+        if (hasTmdbKey
+                && (bestWideHit == null || resolvedLogo.isEmpty())
+                && !Thread.currentThread().isInterrupted()) {
+            java.util.List<String> doubanAlts = new java.util.ArrayList<>();
+            java.util.Set<String> alreadyTried = new java.util.LinkedHashSet<>();
+            if (altTitles != null) alreadyTried.addAll(altTitles);
+            java.util.List<DoubanCandidate> dbCands =
+                    findVerifiedDoubanSubjects(cleanTitle, cleanYear);
+            for (DoubanCandidate cand : dbCands) {
+                if (cand != null
+                        && !cand.subTitle.isEmpty()
+                        && alreadyTried.add(cand.subTitle)) {
+                    doubanAlts.add(cand.subTitle);
+                    if (doubanAlts.size() >= 2) break;
+                }
+            }
+            if (!doubanAlts.isEmpty()) {
+                TvTmdbArtworkClient.ArtworkResult tmdbAlt =
+                        TvTmdbArtworkClient.resolveArtwork(
+                                a, cleanTitle, cleanYear, likelyTvSeries, doubanAlts);
+                if (tmdbAlt != null) {
+                    if (resolvedLogo.isEmpty() && tmdbAlt.hasLogo()) {
+                        resolvedLogo = tmdbAlt.logoUrl;
+                        TvClearLogoResolver.rememberExternalLogoUrl(
+                                cleanTitle, cleanYear, resolvedLogo);
+                        TvClearLogoResolver.cacheExternalLogoAsync(
+                                a, cleanTitle, cleanYear, resolvedLogo);
+                        if (earlyLogoListener != null) {
+                            earlyLogoListener.onLogoResolved(resolvedLogo);
+                        }
+                    }
+                    if (bestWideHit == null && tmdbAlt.hasBackdrop()) {
+                        byte[] data =
+                                TvTmdbArtworkClient.fetchImageBytes(
+                                        a, tmdbAlt.backdropUrl, 2400, 3000);
+                        Bitmap bmp = decodeWideBytes(data);
+                        if (bmp != null) {
+                            bestWideHit =
+                                    new CandidateWideHit(
+                                            1, tmdbAlt.backdropUrl, resolvedLogo, data, bmp);
+                        }
+                    }
+                }
+            }
+        }
+
         // Secondary fallback (Tier 3a): Douban clean 16:9 stills (type=S) ONLY if W/R & Bilibili yielded none
         if (bestWideHit == null && !Thread.currentThread().isInterrupted()) {
             Set<String> stillCands = new LinkedHashSet<>();
@@ -1955,6 +2353,18 @@ final class ImmersivePoster extends FrameLayout {
             String rawDirector,
             String posterUrl,
             boolean likelyTvSeries) {
+        resolveHdBackdrop(
+                rawTitle, rawYear, rawActor, rawDirector, posterUrl, likelyTvSeries, currentAltTitles);
+    }
+
+    void resolveHdBackdrop(
+            String rawTitle,
+            String rawYear,
+            String rawActor,
+            String rawDirector,
+            String posterUrl,
+            boolean likelyTvSeries,
+            java.util.List<String> altTitles) {
         final String cleanTitle = normalizeTitleForBackdrop(rawTitle);
         if (cleanTitle.isEmpty()) return;
         // Skip synthetic fixture URLs during unit/device probes so offline fixtures remain
@@ -1967,6 +2377,10 @@ final class ImmersivePoster extends FrameLayout {
         final String siteKeySnap = currentSiteKey;
         final String videoIdSnap = currentVideoId;
         final String backdropSnap = currentBackdrop;
+        final java.util.List<String> altTitlesSnap =
+                altTitles == null || altTitles.isEmpty()
+                        ? java.util.Collections.emptyList()
+                        : new java.util.ArrayList<>(altTitles);
         final Cms.Video stub = new Cms.Video();
         stub.id = videoIdSnap;
         stub.title = rawTitle;
@@ -2143,7 +2557,8 @@ final class ImmersivePoster extends FrameLayout {
                                         cleanTitle,
                                         cleanYear,
                                         likelyTvSeries,
-                                        earlyDetailLogoCb);
+                                        earlyDetailLogoCb,
+                                        altTitlesSnap);
                         if (res != null && res.wide != null && !res.wide.isRecycled()) {
                             postWideBitmap(res.wide, token, generation);
                         }
@@ -2172,7 +2587,8 @@ final class ImmersivePoster extends FrameLayout {
                                     token,
                                     null,
                                     onLogoResolved,
-                                    this);
+                                    this,
+                                    altTitlesSnap);
                         }
                     } catch (Throwable ignored) {
                     }
@@ -3142,6 +3558,27 @@ final class ImmersivePoster extends FrameLayout {
                                     } catch (Exception ignored) {
                                     }
                                 }
+                                if (parsed.originalTitle != null && !parsed.originalTitle.isEmpty()) {
+                                    if (englishTitle.isEmpty()) {
+                                        englishTitle = parsed.originalTitle;
+                                    }
+                                } else if (!englishTitle.isEmpty()) {
+                                    parsed =
+                                            new SubjectDetails(
+                                                    parsed.year,
+                                                    parsed.countries,
+                                                    parsed.episodesCount,
+                                                    parsed.seasonsCount,
+                                                    parsed.duration,
+                                                    parsed.genres,
+                                                    parsed.intro,
+                                                    parsed.posterUrl,
+                                                    parsed.doubanScore,
+                                                    parsed.rtPercent,
+                                                    parsed.cast,
+                                                    parsed.fetchedAtMs,
+                                                    englishTitle);
+                                }
                                 if (parsed.doubanScore >= 2.0) {
                                     bestScore = parsed.doubanScore;
                                 }
@@ -3341,6 +3778,7 @@ final class ImmersivePoster extends FrameLayout {
         String genres = "";
         String intro = "";
         String posterUrl = "";
+        String originalTitle = "";
         double doubanScore = 0.0;
         int rtPercent = -1;
         java.util.List<CastMember> cast = new java.util.ArrayList<>();
@@ -3350,6 +3788,22 @@ final class ImmersivePoster extends FrameLayout {
             try {
                 JSONObject obj = new JSONObject(subjectJson);
                 year = extractFourDigitYear(obj.optString("year", ""));
+                originalTitle = obj.optString("original_title", "").trim();
+                if (originalTitle.isEmpty()) {
+                    originalTitle = obj.optString("sub_title", "").trim();
+                }
+                if (originalTitle.isEmpty()) {
+                    JSONArray aka = obj.optJSONArray("aka");
+                    if (aka != null) {
+                        for (int k = 0; k < aka.length(); k++) {
+                            String ak = aka.optString(k, "").trim();
+                            if (ak.matches(".*[A-Za-z]{3,}.*")) {
+                                originalTitle = ak;
+                                break;
+                            }
+                        }
+                    }
+                }
                 countries = joinJsonStringArray(obj.optJSONArray("countries"), " / ", 2);
                 episodesCount = Math.max(0, obj.optInt("episodes_count", 0));
                 seasonsCount = Math.max(0, obj.optInt("seasons_count", 0));
@@ -3460,7 +3914,8 @@ final class ImmersivePoster extends FrameLayout {
                 doubanScore,
                 rtPercent,
                 cast,
-                System.currentTimeMillis());
+                System.currentTimeMillis(),
+                originalTitle);
     }
 
     private static String joinJsonStringArray(JSONArray arr, String sep, int maxItems) {
@@ -4992,6 +5447,85 @@ final class ImmersivePoster extends FrameLayout {
                             Shader.TileMode.CLAMP));
             c.drawRect(0, 0, w, winH, veilPaint);
             veilPaint.setShader(null);
+
+            // When only a vertical/square poster is available (either while 16:9 HD backdrop is
+            // still resolving or for titles with zero 16:9 artwork), compose a non-stretched
+            // right-framed cinema showcase with smooth ambient edge feathering (never a blank void).
+            Bitmap portrait =
+                    rawBitmap != null && !rawBitmap.isRecycled() ? rawBitmap : null;
+            if (portrait != null && portrait.getWidth() > 0 && portrait.getHeight() > 0) {
+                int bw = portrait.getWidth();
+                int bh = portrait.getHeight();
+                float maxZoneW = leftAlignedHero ? w * 0.48f : w * 0.46f;
+                float maxZoneH = winH * 0.96f;
+                float scale = Math.min(maxZoneW / bw, maxZoneH / bh);
+                float dw = bw * scale;
+                float dh = bh * scale;
+                float rightEdge = leftAlignedHero ? (w * 0.965f) : (w * 0.5f + dw * 0.5f);
+                float dx = Math.max(leftAlignedHero ? w * 0.48f : 0f, rightEdge - dw);
+                float dy = Math.max(0f, (winH - dh) * 0.28f);
+                dstRect.set(dx, dy, dx + dw, dy + dh);
+
+                int clip = c.save();
+                c.clipRect(0, 0, w, winH);
+                paint.setAlpha(232);
+                c.drawBitmap(portrait, null, dstRect, paint);
+                paint.setAlpha(255);
+
+                // Softly feather the left edge of the portrait into the cinema stage
+                float featherL = Math.max(dw * 0.34f, w * 0.08f);
+                veilPaint.setAlpha(255);
+                veilPaint.setShader(
+                        new LinearGradient(
+                                dx - 2f,
+                                0,
+                                dx + featherL,
+                                0,
+                                new int[] {
+                                    Color.argb(255, r, g, b),
+                                    Color.argb(176, r, g, b),
+                                    Color.argb(0, r, g, b)
+                                },
+                                new float[] {0f, 0.42f, 1f},
+                                Shader.TileMode.CLAMP));
+                c.drawRect(dx - 2f, dy - 2f, dx + featherL, dy + dh + 2f, veilPaint);
+
+                // Softly feather the right edge into the viewport margin
+                float featherR = Math.max(dw * 0.16f, w * 0.03f);
+                veilPaint.setShader(
+                        new LinearGradient(
+                                dx + dw - featherR,
+                                0,
+                                dx + dw + 2f,
+                                0,
+                                new int[] {
+                                    Color.argb(0, r, g, b),
+                                    Color.argb(150, r, g, b),
+                                    Color.argb(255, r, g, b)
+                                },
+                                new float[] {0f, 0.55f, 1f},
+                                Shader.TileMode.CLAMP));
+                c.drawRect(dx + dw - featherR, dy - 2f, dx + dw + 2f, dy + dh + 2f, veilPaint);
+
+                // Softly feather the bottom edge of the portrait into ambientColor
+                float featherB = Math.max(dh * 0.32f, winH * 0.16f);
+                veilPaint.setShader(
+                        new LinearGradient(
+                                0,
+                                dy + dh - featherB,
+                                0,
+                                dy + dh + 2f,
+                                new int[] {
+                                    Color.argb(0, r, g, b),
+                                    Color.argb(170, r, g, b),
+                                    Color.argb(255, r, g, b)
+                                },
+                                new float[] {0f, 0.52f, 1f},
+                                Shader.TileMode.CLAMP));
+                c.drawRect(dx - 2f, dy + dh - featherB, dx + dw + 2f, dy + dh + 2f, veilPaint);
+                veilPaint.setShader(null);
+                c.restoreToCount(clip);
+            }
         }
     }
 }

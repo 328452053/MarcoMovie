@@ -799,7 +799,7 @@ final class HomeDock {
     private void updateTopFocusBoost(boolean focused) {
         if (!tvTopLabeled || topFocused == focused) return;
         topFocused = focused;
-        rail.setBackground(TvGlassTier.createLiquidCapsule(a, a.dp(999), TvGlassTier.currentTier(a), focused));
+        rail.setBackground(null);
         applyTopGeometry(displayedTopProgress);
         rail.invalidate();
         updateTopTargetState(lastScrollY, true);
