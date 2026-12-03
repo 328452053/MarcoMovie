@@ -812,11 +812,16 @@ public final class CinemaDepthTitleView: UIView {
         guard currentBounds.width > 1, currentBounds.height > 1 else { return }
 
         let effectiveWidth = min(currentBounds.width, configuredMaxWidth)
+        let quantizedMeasureWidth = max(140.0, effectiveWidth)
         if !isShowingClearLogo,
            !currentDisplayTitle.isEmpty,
-           abs(effectiveWidth - lastMeasuredWidth) > 2.0
+           abs(quantizedMeasureWidth - lastMeasuredWidth) > 2.0
         {
-            updateFallbackTitleLayout(title: currentDisplayTitle, availableWidth: effectiveWidth)
+            updateFallbackTitleLayout(
+                title: currentDisplayTitle,
+                availableWidth: quantizedMeasureWidth,
+                fromLayoutSubviews: true
+            )
         }
 
         CATransaction.begin()
@@ -1552,7 +1557,11 @@ public final class CinemaDepthTitleView: UIView {
         }
     }
 
-    private func updateFallbackTitleLayout(title: String, availableWidth: CGFloat) {
+    private func updateFallbackTitleLayout(
+        title: String,
+        availableWidth: CGFloat,
+        fromLayoutSubviews: Bool = false
+    ) {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty else {
             titleLabel.text = nil
@@ -1635,7 +1644,9 @@ public final class CinemaDepthTitleView: UIView {
 
         let targetHeight = min(maxH, max(40.0, ceil(chosenMeasured.height) + 4.0))
         updateFittedHeightIfNeeded(targetHeight)
-        setNeedsLayout()
+        if !fromLayoutSubviews {
+            setNeedsLayout()
+        }
     }
 
     private func updateFittedHeightIfNeeded(_ newHeight: CGFloat) {

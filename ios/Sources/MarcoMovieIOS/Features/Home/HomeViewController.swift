@@ -899,11 +899,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     }
 
     override func layoutSubviews() {
-        super.layoutSubviews()
         updateTraitMetrics()
-        if contentView.bounds.width > 1 && contentView.bounds.height > 1 {
-            contentView.layoutIfNeeded()
-        }
+        super.layoutSubviews()
         layoutArtworkBaseGeometry()
         reevaluateWidescreenCompositeIfNeeded()
         applyThreePlaneParallax(
@@ -926,9 +923,6 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
     func refreshForPostureChange() {
         updateTraitMetrics()
-        if contentView.bounds.width > 1 && contentView.bounds.height > 1 {
-            contentView.layoutIfNeeded()
-        }
         layoutArtworkBaseGeometry()
         reevaluateWidescreenCompositeIfNeeded()
         applyThreePlaneParallax(
@@ -937,6 +931,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             verticalScrollOffset: lastVerticalOffset,
             tilt: lastTilt
         )
+        setNeedsLayout()
     }
 
     private func updateTraitMetrics() {
@@ -987,11 +982,14 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             }
         }
 
-        if isDualCabinLayout(for: snapshot) {
+        if isDualCabinLayout(for: snapshot) && effectiveW >= snapshot.trailingPaneRect.minX + 160.0 {
             let trailing = snapshot.trailingPaneRect
             let pad: CGFloat = trailing.width >= 300 ? 20.0 : 12.0
-            let paneMaxW = max(160.0, min(420.0, trailing.width - pad * 2.0))
-            let trailingEdgeClearance = max(0.0, effectiveW - trailing.maxX) + pad
+            let availableInBounds = max(120.0, effectiveW - trailing.minX - pad * 2.0)
+            let paneMaxW = max(120.0, min(420.0, min(trailing.width - pad * 2.0, availableInBounds)))
+            let trailingEdgeClearance = max(pad, effectiveW - trailing.maxX + pad)
+            let safeLead = min(trailing.minX + pad, max(12.0, effectiveW - trailingEdgeClearance - 120.0))
+            let safeCenterX = min(max(trailing.midX, safeLead + paneMaxW * 0.5), effectiveW - trailingEdgeClearance - paneMaxW * 0.5)
 
             if editorialLeadingFixedConstraint?.isActive == true {
                 editorialLeadingFixedConstraint?.isActive = false
@@ -1011,12 +1009,11 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             if let c = editorialMaxWidthConstraint, abs(c.constant - paneMaxW) > 0.5 {
                 c.constant = paneMaxW
             }
-            if let c = editorialCenterXConstraint, abs(c.constant - trailing.midX) > 0.5 {
-                c.constant = trailing.midX
+            if let c = editorialCenterXConstraint, abs(c.constant - safeCenterX) > 0.5 {
+                c.constant = safeCenterX
             }
-            let targetLead = trailing.minX + pad
-            if let c = editorialLeadingConstraint, abs(c.constant - targetLead) > 0.5 {
-                c.constant = targetLead
+            if let c = editorialLeadingConstraint, abs(c.constant - safeLead) > 0.5 {
+                c.constant = safeLead
             }
             if let c = editorialTrailingConstraint, abs(c.constant - (-trailingEdgeClearance)) > 0.5 {
                 c.constant = -trailingEdgeClearance
@@ -5342,8 +5339,9 @@ public final class HomeViewController: UIViewController,
                     let colWidth = max(44.0, min(floor(mathColWidth), boundedColWidth))
                     let itemHeight = colWidth * 1.5 + 68.0
                     let paneGroupWidth = colWidth * CGFloat(colsPerPane) + innerGap * CGFloat(colsPerPane - 1)
-                    let centerBridgeGap = max(hingeW, floor(bookAvailableRowWidth - paneGroupWidth * 2.0))
-                    let outerRowWidth = min(bookAvailableRowWidth, paneGroupWidth * 2.0 + centerBridgeGap)
+                    let maxBridgeGap = max(0.0, floor(bookAvailableRowWidth - paneGroupWidth * 2.0))
+                    let centerBridgeGap = min(max(hingeW, maxBridgeGap), maxBridgeGap)
+                    let outerRowWidth = paneGroupWidth * 2.0 + centerBridgeGap
 
                     let cardItem = NSCollectionLayoutItem(
                         layoutSize: NSCollectionLayoutSize(
@@ -6574,8 +6572,8 @@ public final class HomeViewController: UIViewController,
         updateBrandTitleVisibility()
         updateFloatingHeaderControls()
         heroPageIndicatorView?.updateAlignment(alignsTrailing: currentHomePostureSnapshot().posture == .padLandscape)
-        collectionView?.collectionViewLayout.invalidateLayout()
         realignVisibleHeroCellsAfterWidthChange(targetWidth: width, scrollToActiveSlide: false)
+        collectionView?.collectionViewLayout.invalidateLayout()
         view.setNeedsLayout()
     }
 
