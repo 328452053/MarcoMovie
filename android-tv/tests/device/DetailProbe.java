@@ -576,8 +576,10 @@ public final class DetailProbe extends Instrumentation {
         if (!android.os.Build.FINGERPRINT.contains("generic")
                 && !android.os.Build.MODEL.startsWith("sdk"))
             throw new AssertionError("Use a disposable emulator");
-        if (!"http://127.0.0.1:18764".equals(base))
+        boolean showcase = "showcase".equals(args.getString("previewCase"));
+        if (!(showcase ? "http://127.0.0.1:18766" : "http://127.0.0.1:18764").equals(base))
             throw new AssertionError("Expected the ADB reverse demo catalog");
+        if (showcase && args.getString("capture") == null) args.putString("capture", "view");
         Cms.Config config =
                 Cms.parseConfig(
                         Cms.fetch(base + "/config.json", java.util.Collections.emptyMap()),
@@ -587,7 +589,7 @@ public final class DetailProbe extends Instrumentation {
         Cms.Video show = Cms.listing(engine.detail("field-notes-1")).videos.get(0);
         check(
                 "structured_episode_count",
-                show.lines.size() == 1 && show.lines.get(0).episodes.size() == 4);
+                show.lines.size() == 1 && show.lines.get(0).episodes.size() == (showcase ? 7 : 4));
         boolean navigate = "navigate".equals(args.getString("previewCase"));
         if (navigate) {
             for (int n = 4; n <= 14; n++) {
@@ -612,6 +614,11 @@ public final class DetailProbe extends Instrumentation {
                 && tag("episode:观测站:1") instanceof ViewGroup);
         // Let the initial detail focus restoration finish before emulating a viewer's first move.
         SystemClock.sleep(1400);
+        if (showcase) {
+            showcaseGrid(show.lines.get(0));
+            report.put("passed", true);
+            return;
+        }
         if (navigate) {
             checkGridNavigation();
             report.put("passed", true);
@@ -661,6 +668,10 @@ public final class DetailProbe extends Instrumentation {
             previewWait(
                     "card and focused row fit in the viewport",
                     () -> fullyVisible(tag(label)));
+            if (idx == 1 && "cards".equals(args.getString("previewCase"))) {
+                previewWait("four distinct complete cards including the special",
+                        () -> measureFirstRow("cards_four", null));
+            }
             if (idx != 3) {
                 final String phrase = idx == 1 ? "清晨" : idx == 2 ? "山脊" : "夜航灯";
                 check(
@@ -699,8 +710,7 @@ public final class DetailProbe extends Instrumentation {
         }
     }
 
-    private void checkGridNavigation() throws Exception {
-        View first = tag("episode:观测站:1"), second = tag("episode:观测站:2");
+    private void remoteEnterEpisodeGrid() throws Exception {
         JSONArray path = new JSONArray();
         for (int step = 0; step < 15; step++) {
             if (ui(() -> a.getCurrentFocus() != null
@@ -716,6 +726,11 @@ public final class DetailProbe extends Instrumentation {
         report.put("remote_path_from_hero", path);
         check("remote_can_enter_grid", ui(() -> a.getCurrentFocus() != null
                 && String.valueOf(a.getCurrentFocus().getTag()).startsWith("episode:")));
+    }
+
+    private void checkGridNavigation() throws Exception {
+        View first = tag("episode:观测站:1"), second = tag("episode:观测站:2");
+        remoteEnterEpisodeGrid();
         previewWait("first episode focus", first::requestFocus);
         sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT);
         previewWait("move right to second card", second::hasFocus);
@@ -728,6 +743,175 @@ public final class DetailProbe extends Instrumentation {
         sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP);
         previewWait("move back to second card", second::hasFocus);
         report.put("remote_right_down_up", true);
+        navigateShortLastRow();
+    }
+
+    private android.graphics.Rect bounds(View v) {
+        android.graphics.Rect out = new android.graphics.Rect();
+        if (v != null) v.getGlobalVisibleRect(out);
+        return out;
+    }
+
+    private JSONObject textMetrics(View card, String tag) throws Exception {
+        android.widget.TextView v = (android.widget.TextView) card.findViewWithTag(tag);
+        android.text.Layout layout = v.getLayout();
+        int lines = layout == null ? 0 : layout.getLineCount();
+        int ellipsized = 0;
+        for (int i = 0; i < lines; i++) ellipsized += layout.getEllipsisCount(i);
+        return new JSONObject().put("text",v.getText().toString())
+                .put("bounds",bounds(v).flattenToString()).put("size_px",(double)v.getTextSize())
+                .put("size_sp",v.getTextSize() / (double)a.getResources().getDisplayMetrics().scaledDensity)
+                .put("rendered_lines", lines).put("ellipsized_chars",ellipsized);
+    }
+
+    /** Sample the actual focus-frame drawable from its outside edge towards the card body. */
+    private String frameStripe(View card) {
+        int n = Math.min(card.getWidth(), a.dp(8));
+        if (n < 1 || card.getBackground() == null) return "";
+        android.graphics.Bitmap strip = android.graphics.Bitmap.createBitmap(n, 1,
+                android.graphics.Bitmap.Config.ARGB_8888);
+        try {
+            android.graphics.Canvas canvas = new android.graphics.Canvas(strip);
+            canvas.translate(0, -card.getHeight()/2);
+            card.getBackground().draw(canvas);
+            StringBuilder colors = new StringBuilder();
+            for (int x = 0; x < n; x++) {
+                if (x != 0) colors.append(",");
+                colors.append(Integer.toHexString(strip.getPixel(x, 0)));
+            }
+            return colors.toString();
+        } finally { strip.recycle(); }
+    }
+
+    private String posterSignature(android.widget.ImageView art) {
+        if (!(art.getDrawable() instanceof android.graphics.drawable.BitmapDrawable)) return "";
+        android.graphics.Bitmap bitmap = ((android.graphics.drawable.BitmapDrawable)art.getDrawable()).getBitmap();
+        if (bitmap == null || bitmap.isRecycled()) return "";
+        long fingerprint = 1469598103934665603L;
+        for (int y=1; y<=6; y++) for (int x=1; x<=10; x++) {
+            fingerprint = (fingerprint ^ bitmap.getPixel(x * bitmap.getWidth()/11,
+                    y * bitmap.getHeight()/7)) * 1099511628211L;
+        }
+        return Long.toHexString(fingerprint);
+    }
+
+    private boolean measureFirstRow(String id, Cms.Line showcase) throws Exception {
+        android.util.DisplayMetrics dm = a.getResources().getDisplayMetrics();
+        JSONObject sample = new JSONObject().put("density_dpi", dm.densityDpi)
+                .put("font_scale", (double)a.getResources().getConfiguration().fontScale)
+                .put("viewport",bounds(a.root).flattenToString());
+        JSONArray cards = new JSONArray();
+        report.put(id, sample.put("cards",cards)); // retain partial dimensions on a failure
+        ViewGroup parent = null;
+        android.graphics.Rect previous = null;
+        java.util.Set<String> posters = new java.util.HashSet<>();
+        boolean ready = true;
+        for (int index : new int[] {1,2,0,3}) {
+            View card = tag("episode:观测站:" + index);
+            if (!(card instanceof TvEpisodeFocusCard) || !(card.getParent() instanceof ViewGroup)) return false;
+            if (parent == null) parent = (ViewGroup)card.getParent();
+            android.graphics.Rect rect = bounds(card);
+            android.widget.ImageView art = (android.widget.ImageView)card.findViewWithTag("episode-preview-art");
+            android.graphics.Rect media = bounds((View)art.getParent());
+            String poster = posterSignature(art), header = cardText(card,"episode-card-number");
+            JSONObject number = textMetrics(card, "episode-card-number");
+            JSONObject title = textMetrics(card, "episode-preview-title");
+            JSONObject summary = textMetrics(card, "episode-preview-summary");
+            cards.put(new JSONObject().put("source_index",index).put("bounds",rect.flattenToString())
+                    .put("width_dp",rect.width() / (double)dm.density)
+                    .put("height_dp",rect.height() / (double)dm.density)
+                    .put("image_bounds",media.flattenToString()).put("poster_signature",poster)
+                    .put("image_width_px",media.width()).put("image_height_px",media.height())
+                    .put("fully_visible",fullyVisible(card)).put("has_focus",card.hasFocus())
+                    .put("frame_argb_edge_inward",frameStripe(card))
+                    .put("number",number).put("title",title).put("summary",summary));
+            ready &= parent == card.getParent() && parent.getChildCount() == 4 && fullyVisible(card)
+                    && card.getWidth() > 0 && card.isFocusable() && card.isClickable()
+                    && !header.isEmpty() && number.getInt("rendered_lines") > 0
+                    && summary.getInt("rendered_lines") > 0 && media.width() > 0 && media.height() > 0
+                    && rect.contains(media);
+            if (previous != null) ready &= rect.left >= previous.right
+                    && Math.abs(rect.top - previous.top) <= 1 && Math.abs(rect.bottom - previous.bottom) <= 1;
+            if (showcase != null) {
+                JSONObject details = showcase.episodes.get(index).details;
+                ready &= details != null && !poster.isEmpty() && posters.add(poster)
+                        && !title.getString("text").isEmpty()
+                        && title.getString("text").equals(details.optString("title"))
+                        && !summary.getString("text").isEmpty()
+                        && summary.getString("text").equals(details.optString("overview"));
+            } else if (index == 3) {
+                ready &= header.contains("特别篇") && summary.getString("text").contains("暂无");
+            }
+            previous = rect;
+        }
+        return ready;
+    }
+
+    private java.util.List<View> realCards(ViewGroup row) {
+        java.util.List<View> cards = new java.util.ArrayList<>();
+        for (int i=0; i<row.getChildCount(); i++)
+            if (row.getChildAt(i) instanceof TvEpisodeFocusCard) cards.add(row.getChildAt(i));
+        return cards;
+    }
+
+    private void navigateShortLastRow() throws Exception {
+        java.util.List<java.util.List<View>> rows = new java.util.ArrayList<>();
+        View first = tag("episode:观测站:1");
+        check("four_column_partial_tail_fixture",ui(() -> {
+            ViewGroup all = (ViewGroup)first.getParent().getParent();
+            for (int i=0; i<all.getChildCount(); i++) {
+                if (!(all.getChildAt(i) instanceof ViewGroup)) continue;
+                java.util.List<View> row = realCards((ViewGroup)all.getChildAt(i));
+                if (!row.isEmpty()) rows.add(row);
+            }
+            if (rows.size() < 2) return false;
+            for (int i=0; i<rows.size()-1; i++) if (rows.get(i).size()!=4) return false;
+            return rows.get(rows.size()-1).size()==3;
+        }));
+        // Both callers just navigated to column two; every subsequent transition is a real key.
+        check("second_column_has_focus",ui(() -> rows.get(0).get(1).hasFocus()));
+        JSONArray steps = new JSONArray();
+        report.put("physical_fourth_column_route",steps);
+        for (int col=2; col<4; col++) verifyMove(KeyEvent.KEYCODE_DPAD_RIGHT, rows.get(0).get(col), 0,col,steps);
+        for (int r=1; r<rows.size(); r++) {
+            int col=rows.get(r).size()-1;
+            verifyMove(KeyEvent.KEYCODE_DPAD_DOWN,rows.get(r).get(col),r,col,steps);
+        }
+        int prev=rows.size()-2;
+        verifyMove(KeyEvent.KEYCODE_DPAD_UP,rows.get(prev).get(2),prev,2,steps);
+    }
+
+    private void verifyMove(int key, View target, int row, int col, JSONArray path) throws Exception {
+        sendKeyDownUpSync(key);
+        previewWait("remote moves to row " + (row+1) + " column " + (col+1),
+                () -> target.hasFocus() && fullyVisible(target));
+        ui(() -> { path.put(new JSONObject().put("key",KeyEvent.keyCodeToString(key))
+                .put("row",row+1).put("column",col+1).put("tag",String.valueOf(target.getTag()))
+                .put("label",cardText(target,"episode-card-number"))
+                .put("bounds",bounds(target).flattenToString())); return true; });
+    }
+
+    private void showcaseGrid(Cms.Line line) throws Exception {
+        View first = tag("episode:观测站:1"), second = tag("episode:观测站:2");
+        remoteEnterEpisodeGrid();
+        previewWait("remote enters first episode", () -> first.hasFocus() && fullyVisible(first));
+        previewWait("four distinct loaded episode stills, titles and summaries",
+                () -> measureFirstRow("showcase_first_focus", line));
+        previewCapture("showcase-first");
+        sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT);
+        previewWait("right key moves the focus outline to the second episode",
+                () -> second.hasFocus() && !first.hasFocus() && measureFirstRow("showcase_second_focus",line));
+        check("frame_style_follows_focus",ui(() -> {
+            JSONArray before = report.getJSONObject("showcase_first_focus").getJSONArray("cards");
+            JSONArray after = report.getJSONObject("showcase_second_focus").getJSONArray("cards");
+            String active = before.getJSONObject(0).getString("frame_argb_edge_inward");
+            String neutral = before.getJSONObject(1).getString("frame_argb_edge_inward");
+            return !active.isEmpty() && !active.equals(neutral)
+                    && active.equals(after.getJSONObject(1).getString("frame_argb_edge_inward"))
+                    && !active.equals(after.getJSONObject(0).getString("frame_argb_edge_inward"));
+        }));
+        previewCapture("showcase-grid");
+        navigateShortLastRow();
     }
 
     private boolean fullyVisible(View target) {

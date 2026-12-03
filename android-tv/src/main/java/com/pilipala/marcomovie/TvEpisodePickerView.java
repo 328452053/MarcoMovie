@@ -27,6 +27,25 @@ final class TvEpisodePickerView extends LinearLayout {
         addView(scroller, new LayoutParams(-1, 0, 1f));
     }
 
+    /** AppDialog applies its own window bounds and insets before this grid receives a width. */
+    void whenGridMeasured(Runnable action) {
+        if (grid.getWidth() > 0) {
+            action.run();
+            return;
+        }
+        grid.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                    int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                if (right <= left) return;
+                v.removeOnLayoutChangeListener(this);
+                v.post(() -> {
+                    if (v.isAttachedToWindow()) action.run();
+                });
+            }
+        });
+    }
+
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
         int wanted = Math.max(host.dp(140), host.windowHeight() - host.dp(180));

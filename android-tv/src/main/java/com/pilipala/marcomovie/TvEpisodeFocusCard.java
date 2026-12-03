@@ -37,6 +37,7 @@ import java.util.concurrent.TimeUnit;
 
 /** One real episode per focusable tile, with still imagery independent of focus. */
 final class TvEpisodeFocusCard extends LinearLayout {
+    static final float SUMMARY_SP = 12.5f;
     private static final int FOCUS_DELAY_MS = 600;
     private static final int CLIP_LIMIT_MS = 5500;
     private static final int LOAD_TIMEOUT_MS = 9500;
@@ -162,8 +163,8 @@ final class TvEpisodeFocusCard extends LinearLayout {
                         node.setClassName(android.widget.Button.class.getName());
                     }
                 });
-        int pad = host.dp(5);
-        setPadding(pad, pad, pad, host.dp(7));
+        int pad = host.dp(4);
+        setPadding(pad, pad, pad, host.dp(6));
 
         media =
                 new FrameLayout(host) {
@@ -192,8 +193,19 @@ final class TvEpisodeFocusCard extends LinearLayout {
         placeholder.setGravity(Gravity.CENTER);
         media.addView(placeholder, new FrameLayout.LayoutParams(-1, -1));
 
+        state = field("episode-preview-state", 11, Color.WHITE, 1);
+        state.setGravity(Gravity.CENTER);
+        state.setBackground(host.bg(0xdd111923, 4));
+        state.setPadding(host.dp(5), host.dp(2), host.dp(5), host.dp(2));
+        state.setVisibility(GONE);
+        FrameLayout.LayoutParams badge =
+                new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+        badge.setMarginEnd(host.dp(5));
+        badge.bottomMargin = host.dp(5);
+        media.addView(state, badge);
+
         LinearLayout body = host.vertical();
-        body.setPadding(host.dp(5), host.dp(5), host.dp(5), 0);
+        body.setPadding(host.dp(4), host.dp(3), host.dp(4), 0);
         addView(body, new LayoutParams(-1, -2));
         LinearLayout labels = new LinearLayout(host);
         labels.setGravity(Gravity.CENTER_VERTICAL);
@@ -204,14 +216,10 @@ final class TvEpisodeFocusCard extends LinearLayout {
         status = field("episode-card-status", 11, 0xff93dbbd, 1);
         status.setTypeface(null, Typeface.BOLD);
         labels.addView(status);
-        state = field("episode-preview-state", 10, 0xffbac9d7, 1);
-        state.setGravity(Gravity.RIGHT);
-        state.setPadding(host.dp(4), 0, 0, 0);
-        labels.addView(state);
         title = field("episode-preview-title", 15, Color.WHITE, 1);
         title.setTypeface(null, Typeface.BOLD);
         body.addView(title, new LayoutParams(-1, -2));
-        summary = field("episode-preview-summary", 12.5f, 0xffcdd5df, 2);
+        summary = field("episode-preview-summary", SUMMARY_SP, 0xffcdd5df, 2);
         summary.setMinLines(2);
         body.addView(summary, new LayoutParams(-1, -2));
         applyStyle(false);
@@ -471,7 +479,8 @@ final class TvEpisodeFocusCard extends LinearLayout {
         art.setImageBitmap(still);
         placeholder.setVisibility(still == null ? VISIBLE : GONE);
         placeholder.setText(info != null && !info.clipUrl.isEmpty() ? "本集片段" : "暂无本集画面");
-        state.setText(still == null ? "" : "本集剧照");
+        state.setVisibility(GONE);
+        state.setText("");
     }
 
     private void startClip(final int id, String uri, long startMs, long endMs, boolean sample) {
@@ -503,7 +512,8 @@ final class TvEpisodeFocusCard extends LinearLayout {
                             moving = true;
                             art.setVisibility(INVISIBLE);
                             placeholder.setVisibility(GONE);
-                            state.setText(sample ? "本集取样 · 静音" : "本集片段 · 静音");
+                            state.setText(sample ? "片段取样 · 静音" : "片段 · 静音");
+                            state.setVisibility(VISIBLE);
                         }
 
                         @Override
@@ -603,7 +613,8 @@ final class TvEpisodeFocusCard extends LinearLayout {
                     art.setVisibility(VISIBLE);
                     art.setImageBitmap(bitmap);
                     placeholder.setVisibility(GONE);
-                    state.setText("本集连续画面 · 静音");
+                    state.setText("连续画面 · 静音");
+                    state.setVisibility(VISIBLE);
                     clock.postDelayed(() -> nextFrame(id, run, index + 1, count, delay), delay);
                 });
     }

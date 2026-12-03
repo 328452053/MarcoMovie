@@ -547,8 +547,6 @@ final class TvDetailHost {
         String savedEpisodeTag = a.current != null && targetLine != null && targetLine.name != null
                 && targetLine.name.equals(a.current.episodeFocusLine)
                 ? "episode:" + targetLine.name + ":" + a.current.episodeFocus : null;
-        DetailScreen.renderEpisodes(a, site, video, safeLine, safePage, host, savedEpisodeTag);
-
         AppDialog dialog =
                 new AppDialog.Builder(a)
                         .setTitle("选线路与选集")
@@ -561,10 +559,13 @@ final class TvDetailHost {
             if (onDismiss != null) onDismiss.run();
         });
         dialog.show();
-        View firstEp = savedEpisodeTag == null ? null : host.findViewWithTag(savedEpisodeTag);
-        if (firstEp == null) firstEp = picker.firstEpisodeButton(host);
-        if (firstEp == null) firstEp = host.findViewWithTag("detail-line:" + safeLine);
-        if (firstEp != null) firstEp.requestFocus();
+        picker.whenGridMeasured(() -> {
+            DetailScreen.renderEpisodes(a, site, video, safeLine, safePage, host, savedEpisodeTag);
+            View firstEp = savedEpisodeTag == null ? null : host.findViewWithTag(savedEpisodeTag);
+            if (firstEp == null) firstEp = picker.firstEpisodeButton(host);
+            if (firstEp == null) firstEp = host.findViewWithTag("detail-line:" + safeLine);
+            if (firstEp != null) firstEp.requestFocus();
+        });
     }
 
     private static void showEpisodesPopup(

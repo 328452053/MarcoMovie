@@ -1197,6 +1197,22 @@ final class TvV17DetailScreen {
         tier3Cells.setClipChildren(false);
         tier3Cells.setClipToPadding(false);
         tier3Section.addView(tier3Cells, new LinearLayout.LayoutParams(-1, -2));
+        tier3Cells.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r <= l || r - l == or - ol || workbenchState.totalEpisodes == 0
+                    || DetailScreen.episodeColumns(host, r - l) == workbenchState.columns) return;
+            v.post(() -> {
+                if (!v.isAttachedToWindow() || !tier3Section.isShown()
+                        || DetailScreen.episodeColumns(host, v.getWidth()) == workbenchState.columns)
+                    return;
+                View focused = tier3Section.findFocus();
+                String keep = focused != null && focused.getTag() instanceof String
+                        ? (String) focused.getTag() : null;
+                renderTier3Episodes(keep);
+                wireWorkbenchFocusLinks();
+                View target = keep == null ? null : tier3Section.findViewWithTag(keep);
+                if (target != null && !target.hasFocus()) target.requestFocus();
+            });
+        });
 
         // 7. Display-Only Cast Strip
         castSection = a.vertical();
@@ -1953,8 +1969,10 @@ final class TvV17DetailScreen {
         tier3ControlStrip.addView(scrapeEpBtn, scrapeLp);
         tier3ControlButtons.add(scrapeEpBtn);
 
-        int contentWidth = host.windowWidth() - content.getPaddingLeft() - content.getPaddingRight();
-        final int columns = DetailScreen.computeColumnsPerRow(contentWidth, host.dp(210), host.dp(12));
+        int contentWidth = tier3Cells.getWidth();
+        if (contentWidth <= 0)
+            contentWidth = host.windowWidth() - content.getPaddingLeft() - content.getPaddingRight();
+        final int columns = DetailScreen.episodeColumns(host, contentWidth);
         workbenchState.descending = descending;
         workbenchState.selectLine(activeInlineLineIdx, totalEpisodes, safePage, columns);
 

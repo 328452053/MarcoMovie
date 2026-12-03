@@ -14,16 +14,19 @@ EPISODES = [
     (1, "潮线上的灯塔", "harbor", "清晨的观测员来到岸边，跟随扫过浅滩的光束，记录潮位第一次上涨。"),
     (2, "山脊观测站", "ridge", "一座观测台藏在山脊背后。天光变化时，值守员开始新一轮测量。"),
 ]
-MEDIA_FILES = {key + suffix for _, _, key, _ in EPISODES for suffix in (".mp4", ".jpg", "-clip.mp4")}
+SHOWCASE_EPISODES = [
+    (4, "海风来信", "wind", "风从海面转向岸上，巡检员在风车下展开记录纸，标下今日的风向。"),
+    (5, "桥上的回声", "bridge", "潮声穿过石桥下的拱洞。测量员沿着桥面，寻找昨日留下的水位记号。"),
+    (6, "雾中的航标", "buoy", "雾起时，航标随涌浪摇摆。一束灯光为回港的小船标出航道。"),
+]
 
 
 HLS_FILES = {"ridge.m3u8", "ridge.vtt", "ridge-sprite.jpg"} | {f"ridge-{i:02d}.ts" for i in range(16)}
-MEDIA_FILES.update(HLS_FILES)
 
 
-def series(base):
+def series(base, films=EPISODES):
     episodes = []
-    for number, name, key, summary in EPISODES:
+    for number, name, key, summary in films:
         episodes.append(dict(name=f"第{number}集", title=name, season_number=1, episode_number=number,
                              overview=summary, url=f"{base}/{key}.mp4", still_url=f"{base}/{key}.jpg",
                              preview_clip_url=f"{base}/{key}-clip.mp4"))
@@ -31,7 +34,7 @@ def series(base):
     episodes.append(dict(name="特别篇", url=f"{base}/harbor.mp4?edition=special"))
     return dict(vod_id="field-notes-1", vod_name="海岸观测手记", vod_year="2026",
                 vod_pic=f"{base}/harbor.jpg", vod_remarks="原创动态测试片",
-                vod_content="沿海岸、山脊和夜航线的三段观察。每集影片画面左上角有时间码，可用来核对遥控预览。",
+                vod_content="沿海岸、山脊和夜航线的观察。每集影片画面左上角有时间码，可用来核对遥控预览。",
                 vod_play_list=[dict(name="观测站", urls=episodes)])
 
 
@@ -40,9 +43,12 @@ def main():
     parser.add_argument("--media", type=Path, default=Path(__file__).resolve().parent / "media")
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18764)
+    parser.add_argument("--showcase", action="store_true", help="Include three additional films for the four-column TV catalog.")
     args = parser.parse_args()
-    if not all((args.media / f).is_file() for f in MEDIA_FILES):
-        parser.error("The media directory must contain the three demo films, clips and stills.")
+    films = EPISODES + SHOWCASE_EPISODES if args.showcase else EPISODES
+    files = HLS_FILES | {key + suffix for _, _, key, _ in films for suffix in (".mp4", ".jpg", "-clip.mp4")}
+    if not all((args.media / f).is_file() for f in files):
+        parser.error("Missing demo media for the selected catalog.")
 
     class Handler(BaseHTTPRequestHandler):
         def do_HEAD(self):
@@ -68,7 +74,7 @@ def main():
                     payload = dict(parse=0, url=query["play"][0])
                 else:
                     payload = {"class": [{"type_id":"demo","type_name":"观测手记"}],
-                               "list": [series(base)], "page":1, "pagecount":1, "total":1}
+                               "list": [series(base, films)], "page":1, "pagecount":1, "total":1}
                 data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type","application/json; charset=utf-8")
@@ -77,7 +83,7 @@ def main():
                 if body:
                     self.wfile.write(data)
                 return
-            if name not in MEDIA_FILES:
+            if name not in files:
                 self.send_error(404)
                 return
             path = args.media / name

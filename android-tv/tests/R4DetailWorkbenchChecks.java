@@ -792,11 +792,31 @@ public final class R4DetailWorkbenchChecks {
                 "Moving horizontally within a visible row leaves the scroll position unchanged");
         check(TvScrollView.episodeRevealTarget(2012, 500, 5000, 1850, 2050, 12) == 1838,
                 "Moving up reveals the top of the previous card");
-        check(DetailScreen.computeColumnsPerRow(410, 210, 12) == 1
-                        && DetailScreen.computeColumnsPerRow(620, 210, 12) == 2
-                        && DetailScreen.computeColumnsPerRow(880, 210, 12) == 4
-                        && DetailScreen.computeColumnsPerRow(1800, 210, 12) == 5,
-                "Card columns follow available content width and retain readable images and text");
+        for (int[] tv : new int[][] {{1280, 720}, {1920, 1080}, {3840, 2160}}) {
+            for (int zoom : new int[] {100, 110, 120}) {
+                float density = TvLayoutPolicy.deviceDensityDpi(tv[0], tv[1], zoom, TvLayoutPolicy.FORM_TV) / 160f;
+                int side = TvV17DetailScreen.heroSidePaddingDp(tv[0] / density);
+                int inner = tv[0] - 2 * Math.round(side * density);
+                int cols = DetailScreen.computeColumnsPerRow(inner, density, 12.5f * density);
+                check(cols == (zoom == 120 ? 3 : 4),
+                        tv[0] + "px TV at " + zoom + "% uses readable " + cols + "-card rows");
+                int gap = 2 * Math.round(5 * density);
+                check((inner - (cols - 1) * gap) / cols >= Math.round(180 * density),
+                        "After edge rounding all real episode cards meet the readability floor");
+            }
+        }
+        check(DetailScreen.computeColumnsPerRow(749, 1, 12.5f) == 3
+                        && DetailScreen.computeColumnsPerRow(750, 1, 12.5f) == 4
+                        && DetailScreen.computeColumnsPerRow(939, 1, 12.5f) == 4
+                        && DetailScreen.computeColumnsPerRow(940, 1, 12.5f) == 5,
+                "An additional card appears only when the measured content width covers it and its gutters");
+        check(DetailScreen.computeColumnsPerRow(600, 1, 12.5f) == 3
+                        && DetailScreen.computeColumnsPerRow(330, 1, 12.5f) == 1
+                        && DetailScreen.computeColumnsPerRow(600, 1, 17.5f) == 2,
+                "Narrow picker content and enlarged text independently reduce the column count");
+        check(DetailScreen.computeColumnsPerRow(848, 1, 16.25f) == 3
+                        && DetailScreen.computeColumnsPerRow(2000, 1, 12.5f) == 5,
+                "Large system text preserves summary width and very wide screens stop at five cards");
         check(TvEpisodeFocusCard.frameCount(1, 500) == 0, "A lone per-episode still is never replayed as a moving clip");
         check(TvEpisodeFocusCard.frameCount(200, 150) == 24, "Fast episode preview frames have a fixed decode budget");
         check(TvEpisodeFocusCard.frameCount(30, 1000) == 5, "A timed preview stops within its short duration budget");

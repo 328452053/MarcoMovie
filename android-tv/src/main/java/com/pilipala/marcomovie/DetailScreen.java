@@ -1093,20 +1093,30 @@ final class DetailScreen {
             panel.addView(rangeScroll, new LinearLayout.LayoutParams(-1, -2));
         }
 
-        // Use the actual panel width after its first layout. The picker is capped by AppDialog.
         int width = panel.getWidth() - panel.getPaddingLeft() - panel.getPaddingRight();
-        if (width <= 0) {
-            width = panel instanceof TvEpisodePickerView.Grid
-                    ? Math.min(a.dp(792), a.windowWidth() - a.dp(120))
-                    : a.windowWidth() - a.dp(96);
-        }
-        final int columns = computeColumnsPerRow(width, a.dp(210), a.dp(12));
+        // The full-page legacy layout can build before measurement. Dialogs enter only after
+        // their actual inner content width is known.
+        if (width <= 0) width = a.windowWidth() - a.dp(96);
+        final int columns = episodeColumns(a, width);
         Object batchToken = new Object();
         panel.setTag(batchToken);
         LinearLayout cells = a.vertical();
         cells.setClipChildren(false);
         cells.setClipToPadding(false);
         panel.addView(cells, new LinearLayout.LayoutParams(-1, -2));
+        cells.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r - l <= 0 || r - l == or - ol || episodeColumns(a, r - l) == columns) return;
+            v.post(() -> {
+                if (panel.getTag() != batchToken || !v.isAttachedToWindow()
+                        || episodeColumns(a, v.getWidth()) == columns) return;
+                View current = panel.findFocus();
+                String keep = current != null && current.getTag() instanceof String
+                        ? (String) current.getTag() : null;
+                renderEpisodes(a, site, video, safeLineIdx, safePage, panel, keep);
+                View target = keep == null ? null : panel.findViewWithTag(keep);
+                if (target != null && !target.hasFocus()) target.requestFocus();
+            });
+        });
         appendEpisodeCells(
                 a,
                 site,
@@ -1134,11 +1144,21 @@ final class DetailScreen {
         }
     }
 
-    /** Keep stills, titles and short summaries readable from the couch at every TV scale. */
-    static int computeColumnsPerRow(int availableWidth, int minimumCardWidth, int gap) {
-        int spacing = Math.max(0, gap);
-        return Math.max(1, Math.min(5, (Math.max(0, availableWidth) + spacing)
-                / Math.max(1, minimumCardWidth + spacing)));
+    static int episodeColumns(MainActivity host, int innerWidthPx) {
+        android.util.DisplayMetrics metrics = host.getResources().getDisplayMetrics();
+        float summaryPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
+                TvEpisodeFocusCard.SUMMARY_SP, metrics);
+        return computeColumnsPerRow(innerWidthPx, metrics.density, summaryPx);
+    }
+
+    /** Preserve space for roughly 12 full-width CJK glyphs on each line at the viewer's font size. */
+    static int computeColumnsPerRow(int innerWidthPx, float density, float summaryPx) {
+        int minCard = Math.max(Math.round(180 * density),
+                Math.round(24 * density) + (int) Math.ceil(12 * summaryPx));
+        // Each inner edge of a card contributes 5dp. Round per edge exactly as LayoutParams does.
+        int gap = 2 * Math.round(5 * density);
+        return Math.max(1, Math.min(5, (Math.max(0, innerWidthPx) + gap)
+                / Math.max(1, minCard + gap)));
     }
 
     static TvEpisodeFocusCard episodeCard(
