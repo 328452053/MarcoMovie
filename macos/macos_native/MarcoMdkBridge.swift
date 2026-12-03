@@ -920,7 +920,7 @@ final class MarcoMdkEngine: @unchecked Sendable {
     didEmitEndedForLoad = false
     lastDurationSec = 0
     lastBuffering = false
-    lastPaused = false
+    lastPaused = true
     lastAudioId = "0"
     lastSubId = "0"
     currentAspectMode = aspectMode
@@ -1147,6 +1147,7 @@ final class MarcoMdkEngine: @unchecked Sendable {
     loadGeneration &+= 1
     isActivePlayback = false
     didEmitEndedForLoad = true
+    lastPaused = true
     stateLock.unlock()
 
     controlQueue.async { [weak self] in

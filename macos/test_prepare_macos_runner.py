@@ -1108,6 +1108,68 @@ public class VideoOutput: NSObject {
         ):
             self.assertIn(token, proxy_dart)
 
+    def test_fullscreen_hud_autohide_contracts(self):
+        native_dir = prepare_platform.MACOS_NATIVE_DIR
+        player_view_swift = (native_dir / "MarcoNativePlayerView.swift").read_text(encoding="utf-8")
+        engine_swift = (native_dir / "MarcoNativePlayerEngine.swift").read_text(encoding="utf-8")
+        mdk_swift = (native_dir / "MarcoMdkBridge.swift").read_text(encoding="utf-8")
+
+        # 1. Surface tracking area must not register .mouseEnteredAndExited or mouseEntered(with:),
+        #    otherwise fullscreen layout / HUD fade-out rebuilds immediately re-reveal the HUD.
+        surface_section = player_view_swift.split(
+            "private final class MarcoPlayerSurfaceContainerView: NSView", 1
+        )[1].split("private final class MarcoPassthroughAVPlayerView", 1)[0]
+        self.assertNotIn("override func mouseEntered(", surface_section)
+        self.assertNotIn("options: [.mouseMoved, .mouseEnteredAndExited", surface_section)
+        self.assertIn("options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect]", surface_section)
+        self.assertIn("onMouseMoved?(NSEvent.mouseLocation, event.deltaX, event.deltaY)", surface_section)
+
+        # 2. Live AppKit cursor verification, zero-delta filter, fullscreen/menu/key lifecycle & hit-testing guards
+        for token in (
+            "private final class MarcoPlayerHudTracker: ObservableObject",
+            "private struct MarcoPlayerViewportFrameReporter: ViewModifier",
+            "func consumeRealPointerMovement(",
+            "func pointerLocationInViewport(window: NSWindow?) -> CGPoint?",
+            "func isPointerHoveringVisibleHud(",
+            "win.mouseLocationOutsideOfEventStream",
+            "menuTrackingDepth",
+            "suppressHoverHoldUntilPointerMoves",
+            "NSWindow.willEnterFullScreenNotification",
+            "NSWindow.didEnterFullScreenNotification",
+            "NSWindow.willExitFullScreenNotification",
+            "NSWindow.didExitFullScreenNotification",
+            "NSWindow.didBecomeKeyNotification",
+            "NSWindow.didResignKeyNotification",
+            "NSMenu.didBeginTrackingNotification",
+            "NSMenu.didEndTrackingNotification",
+            ".allowsHitTesting(controller.hudVisible)",
+            '.coordinateSpace(name: "marcoPlayerViewport")',
+            "onHoverActivity:",
+            "hideCursorIfFullScreenAndActive()",
+            "hideHudAndCursorIfFullScreen()",
+            "cancelHudAutoHide()",
+        ):
+            self.assertIn(token, player_view_swift)
+        self.assertNotIn("private var isHoveringAnyHud: Bool", player_view_swift)
+
+        # 3. libmpv syncs pause state on file loaded and playback restart
+        mpv_file_loaded = engine_swift.split("case MPV_EVENT_FILE_LOADED:", 1)[1].split(
+            "case MPV_EVENT_END_FILE:", 1
+        )[0]
+        self.assertEqual(
+            mpv_file_loaded.count('library.getPropertyBool(mpv, name: "pause")'),
+            2,
+            "Both MPV_EVENT_FILE_LOADED and MPV_EVENT_PLAYBACK_RESTART must sync pause state",
+        )
+        self.assertEqual(mpv_file_loaded.count("self?.callbacks.onPausedChanged?(pausedNow)"), 2)
+
+        # 4. MDK Metal initializes lastPaused = true on load() & stop() so first PLAYING emits onPausedChanged(false)
+        mdk_load = mdk_swift.split("func load(", 1)[1].split("func setPaused(", 1)[0]
+        self.assertIn("lastPaused = true", mdk_load)
+        self.assertNotIn("lastPaused = false", mdk_load)
+        mdk_stop = mdk_swift.split("func stop()", 1)[1].split("func shutdown()", 1)[0]
+        self.assertIn("lastPaused = true", mdk_stop)
+
 
 if __name__ == "__main__":
     unittest.main()
