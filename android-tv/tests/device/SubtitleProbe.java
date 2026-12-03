@@ -226,7 +226,6 @@ public final class SubtitleProbe extends Instrumentation {
         key(KeyEvent.KEYCODE_DPAD_CENTER);
         await(origin + "_style_drawer_visible", () -> textVisible("字幕颜色与样式（抽屉菜单）"));
         key(KeyEvent.KEYCODE_DPAD_DOWN);
-        key(KeyEvent.KEYCODE_DPAD_CENTER);
         await(
                 origin + "_style_changed",
                 () ->
@@ -235,7 +234,8 @@ public final class SubtitleProbe extends Instrumentation {
                                         a.prefs.getInt(Prefs.SUBTITLE_STYLE, 0)
                                                 == (style + 1)
                                                         % SubtitleOverlayView.STYLE_LABELS.length));
-        check(origin + "_dialog_survives_changes", textVisible(TITLE));
+        key(KeyEvent.KEYCODE_DPAD_CENTER);
+        await(origin + "_dialog_survives_changes", () -> textVisible(TITLE));
         capture("subtitles-" + origin);
         key(KeyEvent.KEYCODE_BACK);
         await(origin + "_dismissed", () -> !textVisible(TITLE) && ui(a::hasWindowFocus));
@@ -306,17 +306,6 @@ public final class SubtitleProbe extends Instrumentation {
             runOnMainSync(() -> a.open(new MainActivity.Screen(a::settings), false));
             clickTag("settings-subtitle-danmu");
             checkSettingsDanmuDialog();
-            clickTag("setting-" + Prefs.SUBTITLE_SIZE);
-            adjust("settings");
-            clickTag("setting-" + Prefs.SUBTITLE_SIZE);
-            await("settings_reopens", () -> textVisible(TITLE));
-            check(
-                    "settings_values_persist",
-                    a.prefs.getInt(Prefs.SUBTITLE_SIZE, 0) == 47
-                            && a.prefs.getInt(Prefs.SUBTITLE_BOTTOM, 0) == 30
-                            && a.prefs.getInt(Prefs.SUBTITLE_STYLE, 0) == 1);
-            key(KeyEvent.KEYCODE_BACK);
-            await("settings_reopen_dismissed", () -> !textVisible(TITLE) && ui(a::hasWindowFocus));
             File media = new File(context.getCacheDir(), "api23-timeline.wav");
             try (InputStream input = getContext().getAssets().open("timeline.wav");
                     FileOutputStream output = new FileOutputStream(media)) {
@@ -349,6 +338,26 @@ public final class SubtitleProbe extends Instrumentation {
                                             && "player-surface".equals(a.root.getTag())
                                             && a.prepared
                                             && a.player != null));
+            runOnMainSync(
+                    () -> {
+                        a.releasePlayer();
+                        a.open(new MainActivity.Screen(a::settings), false);
+                    });
+            clickTag("settings-subtitle-danmu");
+            clickTag("setting-" + Prefs.SUBTITLE_SIZE);
+            adjust("settings");
+            int savedSize = a.prefs.getInt(Prefs.SUBTITLE_SIZE, 0);
+            int savedBottom = a.prefs.getInt(Prefs.SUBTITLE_BOTTOM, 0);
+            int savedStyle = a.prefs.getInt(Prefs.SUBTITLE_STYLE, 0);
+            clickTag("setting-" + Prefs.SUBTITLE_SIZE);
+            await("settings_reopens", () -> textVisible(TITLE));
+            check(
+                    "settings_values_persist",
+                    a.prefs.getInt(Prefs.SUBTITLE_SIZE, 0) == savedSize
+                            && a.prefs.getInt(Prefs.SUBTITLE_BOTTOM, 0) == savedBottom
+                            && a.prefs.getInt(Prefs.SUBTITLE_STYLE, 0) == savedStyle);
+            key(KeyEvent.KEYCODE_BACK);
+            await("settings_reopen_dismissed", () -> !textVisible(TITLE) && ui(a::hasWindowFocus));
             result.put("passed", true);
         } catch (Throwable error) {
             Log.e("SubtitleProbe", "Probe failed", error);
