@@ -106,6 +106,16 @@ public final class HomeRefreshChecks {
         check(
                 !HomeScreen.canRestoreDeferredLibrary(true, sources, "cms", "cms"),
                 "Eager HTTP source retains ordinary recovery");
+        check(HomeScreen.initialDramaCards(14, true, 1920, 300) == 8,
+                "Full HD first paint binds all seven potentially visible posters plus one buffer");
+        check(HomeScreen.initialDramaCards(14, true, 1280, 170) == 9,
+                "720p first paint retains a partially visible right-hand card plus a buffer");
+        check(HomeScreen.initialDramaCards(4, true, 1920, 300) == 4
+                        && HomeScreen.initialDramaCards(14, false, 1920, 300) == 14,
+                "Short shelves and focus restoration keep every real card immediately");
+        check(HomeScreen.initialDramaCards(14, true, 0, 300) == 14
+                        && HomeScreen.initialDramaCards(14, true, 1920, 0) == 14,
+                "Unknown card or viewport geometry never hides a potential first-frame card");
         check(HomeScreen.deferStartupMovieShelf(true, true, 610, 540, null),
                 "Cold hero can draw before building the movie shelf below the first row");
         check(!HomeScreen.deferStartupMovieShelf(false, true, 610, 540, null)

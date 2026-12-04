@@ -361,6 +361,8 @@ public final class MainActivity extends Activity {
     final Map<View, Boolean> savedOnboardingViewFocusable = new IdentityHashMap<>();
     StartupIntro startupIntro;
     long startupCreatedAt, startupFirstFrameAt, startupReadMs, startupNavigationAt, startupContentAt;
+    long startupSourceStartMs, startupCuratedBuildMs;
+    int startupDramaCards;
     long startupCacheWaitMs, startupBuildMs;
     HomeScreen.StartupCache startupHomeCache;
     private Runnable pendingStartupHome;
@@ -1439,6 +1441,7 @@ public final class MainActivity extends Activity {
         final long waited = SystemClock.elapsedRealtime() - waitStart;
         ui.post(() -> {
             if (isFinishing() || isDestroyed()) return;
+            startupSourceStartMs = start - startupCreatedAt;
             startupReadMs = readElapsed;
             startupCacheWaitMs = waited;
             startupHomeCache = localCache;
@@ -1640,7 +1643,9 @@ public final class MainActivity extends Activity {
                             + " nav_ms=" + (startupNavigationAt - startupCreatedAt)
                             + " home_ms=" + (startupContentAt - startupCreatedAt)
                             + " source_read_ms=" + startupReadMs
-                            + " cache_wait_ms=" + startupCacheWaitMs + " home_build_ms=" + startupBuildMs);
+                            + " cache_wait_ms=" + startupCacheWaitMs + " home_build_ms=" + startupBuildMs
+                            + " source_start_ms=" + startupSourceStartMs + " curated_build_ms=" + startupCuratedBuildMs
+                            + " first_shelf_cards=" + startupDramaCards);
                 }
                 reportFullyDrawn();
                 return true;
@@ -3525,10 +3530,10 @@ public final class MainActivity extends Activity {
         }
         PlaybackControls.resetTvSessionSpeed();
         Cms.Site selected = null;
+        String selectedKey = prefs.getString(Prefs.SELECTED_SITE, "");
         if (config != null)
             for (Cms.Site s : config.sites)
-                if (s.key.equals(prefs.getString(Prefs.SELECTED_SITE, "")) && available(s))
-                    selected = s;
+                if (s.key.equals(selectedKey) && available(s)) selected = s;
         if (selected != null) {
             contentHome(selected);
             return;

@@ -307,7 +307,12 @@ final class HomeScreen {
             curatedHost.setClipToPadding(false);
             a.body.addView(curatedHost, new LinearLayout.LayoutParams(-1, -2));
             curatedCatalog = startupCache != null ? startupCache.curated : TvCuratedHome.peekOrSeed(a);
+            long curatedStart = android.os.SystemClock.elapsedRealtime();
             renderCuratedSection(curatedCatalog);
+            if (!a.layoutReady) {
+                a.startupCuratedBuildMs = android.os.SystemClock.elapsedRealtime() - curatedStart;
+                a.startupDramaCards = curatedDramaCards.size();
+            }
             final int curatedTicket = ticket;
             if (!curatedCatalog.live || curatedCatalog.stale) {
                 Runnable refreshCurated =
@@ -1683,17 +1688,8 @@ final class HomeScreen {
                     wireNavigation();
                 };
                 pendingColdMovieShelf = fill;
-                slot.getViewTreeObserver().addOnDrawListener(new android.view.ViewTreeObserver.OnDrawListener() {
-                    boolean posted;
-                    @Override public void onDraw() {
-                        if (posted) return;
-                        posted = true;
-                        android.view.ViewTreeObserver observer = slot.getViewTreeObserver();
-                        a.ui.post(() -> {
-                            if (observer.isAlive()) observer.removeOnDrawListener(this);
-                            if (pendingColdMovieShelf == fill) completeColdMovieShelf();
-                        });
-                    }
+                afterFirstDraw(slot, () -> {
+                    if (pendingColdMovieShelf == fill) completeColdMovieShelf();
                 });
             } else {
                 buildCuratedShelf(curatedHost, "热门电影", "home-curated-movie",
@@ -1707,6 +1703,31 @@ final class HomeScreen {
             ambient.setScrollReveal(HomeAmbient.computeScrollReveal(sy, curatedHeroHeightPx));
         }
     }
+
+    private void afterFirstDraw(View host, Runnable task) {
+        host.getViewTreeObserver().addOnDrawListener(new android.view.ViewTreeObserver.OnDrawListener() {
+            boolean posted;
+            @Override public void onDraw() {
+                if (posted) return;
+                posted = true;
+                android.view.ViewTreeObserver tree = host.getViewTreeObserver();
+                a.ui.post(() -> {
+                    if (tree.isAlive()) tree.removeOnDrawListener(this);
+                    task.run();
+                });
+            }
+        });
+    }
+
+    static int initialDramaCards(int count, boolean initialHero, int viewportWidth, int cardWidth) {
+        if (!initialHero || viewportWidth <= 0 || cardWidth <= 0) return count;
+        // The full display width overestimates a split shelf; artwork alone underestimates
+        // its card pitch. One extra real card keeps even a partially exposed edge populated.
+        int visible = (viewportWidth + cardWidth - 1) / cardWidth;
+        return Math.min(count, visible + 1);
+    }
+
+    private interface ShelfCardBuilder { void append(int index); }
 
     static boolean deferStartupMovieShelf(boolean cold, boolean firstRowPresent, int abovePx,
             int viewportHeight, String savedFocus) {
@@ -3065,7 +3086,10 @@ final class HomeScreen {
         int cardWPx = a.dp(cardW);
         int cardHPx = a.dp(cardW * 1.46f);
         int count = Math.min(14, items.size());
-        for (int i = 0; i < count; i++) {
+        boolean initialHero = firstShelf && !a.layoutReady && curatedHeroBtn != null
+                && a.current != null && (a.current.focus == null || a.current.focus.equals("home-curated-hero-play"));
+        int initialCount = initialDramaCards(count, initialHero, a.windowWidth(), cardWPx);
+        ShelfCardBuilder cardBuilder = i -> {
             final int itemIdx = i;
             final Cms.Video item = items.get(i);
             LinearLayout card = a.vertical();
@@ -3112,6 +3136,7 @@ final class HomeScreen {
                         TvV17PosterCard.focus(a, card, name, f);
                         v.removeCallbacks(prewarmNearby);
                         if (f) {
+                            if (itemIdx >= initialCount - 2) hsv.completePendingCards();
                             art.requestFocusedCuratedArt();
                             maybeFollowCardAmbient(art);
                             scheduleHeroPreview(v, item, headingText, false);
@@ -3187,6 +3212,19 @@ final class HomeScreen {
             if (i + 1 < count) lp.rightMargin = a.dp(12);
             strip.addView(card, lp);
             outCards.add(card);
+        };
+        for (int i = 0; i < initialCount; i++) cardBuilder.append(i);
+        if (initialCount < count) {
+            hsv.pendingCards = () -> {
+                if (!active() || !hsv.isAttachedToWindow() || a.current == null || !a.current.home
+                        || a.current.retainedHome != this) return;
+                for (int i = initialCount; i < count; i++) cardBuilder.append(i);
+                wireNavigation();
+            };
+            afterFirstDraw(hsv, () -> {
+                if (hsv.isAttachedToWindow() && active() && a.current != null
+                        && a.current.retainedHome == this) hsv.completePendingCards();
+            });
         }
         hsv.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
             if (active()) resumeVisibleMissingPosters(strip);
@@ -5052,7 +5090,13 @@ final class HomeScreen {
     }
 
     private static class CuratedShelfViewport extends android.widget.HorizontalScrollView {
-        Runnable holdPosition;
+        Runnable holdPosition, pendingCards;
+
+        void completePendingCards() {
+            Runnable fill = pendingCards;
+            pendingCards = null;
+            if (fill != null) fill.run();
+        }
 
         CuratedShelfViewport(MainActivity activity) { super(activity); }
     }
