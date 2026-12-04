@@ -2153,6 +2153,198 @@ module.exports = { start };
         self.assertEqual(res["testBFlag"], "from_companion")
         self.assertEqual(res["testCKeys"], ["fc_video", "fc_pan", "fc_music", "fc_top"])
 
+    def test_15_dual_mode_cat_server_factory_without_default_cfg_and_catvodspiderios_default_cfg(self) -> None:
+        script = r"""
+const http = require('node:http');
+const os = require('node:os');
+const { spawn } = require('node:child_process');
+
+function httpReq(port, method, reqPath, bodyObj) {
+  return new Promise((resolve, reject) => {
+    const payload = bodyObj !== undefined ? Buffer.from(JSON.stringify(bodyObj), 'utf8') : null;
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port,
+      path: reqPath,
+      method,
+      headers: payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {}
+    }, res => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString('utf8')
+      }));
+    });
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+async function waitForReady(readyFile, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(readyFile)) {
+      try {
+        const data = JSON.parse(fs.readFileSync(readyFile, 'utf8'));
+        if (data && data.port && data.secret) return data;
+      } catch (_) {}
+    }
+    await new Promise(r => setTimeout(r, 40));
+  }
+  throw new Error('ready.json timed out');
+}
+
+(async () => {
+  const runtimeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'marco-dual-start-'));
+  const readyFile = path.join(runtimeRoot, 'ready.json');
+
+  // Bundle 1: catServerFactory bundle whose start(cfg) throws TypeError when cfg === undefined
+  const bundleCatFactoryStrictCfg = `'use strict';
+let callHistory = [];
+async function start(cfg) {
+  callHistory.push({ argCount: arguments.length, argType: typeof arguments[0] });
+  // Deliberately dereference cfg without default parameter (throws TypeError when cfg is undefined)
+  const keys = Object.keys(cfg);
+  const server = global.catServerFactory((req, res) => {
+    const u = new URL('http://127.0.0.1' + req.url);
+    if (req.method === 'GET' && u.pathname === '/t4') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        sites: [
+          {
+            key: 'strict_cfg_site',
+            name: 'StrictCfgSite',
+            type: 4,
+            api: '/api/spider/strict/0',
+            ext: { callHistory, cfgKeys: keys }
+          }
+        ]
+      }));
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'not_found' }));
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(3000, '0.0.0.0', resolve);
+  });
+}
+module.exports = { start };
+`;
+
+  // Bundle 2: CatVodSpiderios bundle with start(cfg = DEFAULT_CFG) calling server.listen() synchronously without awaiting
+  const bundleCatVodDefaultCfg = `'use strict';
+const DEFAULT_CFG = { mode: 'catvod_default', providers: ['quark', 'uc'] };
+let capturedArgs = -1;
+let capturedType = '';
+let capturedCfg = null;
+async function start(cfg = DEFAULT_CFG) {
+  capturedArgs = arguments.length;
+  capturedType = typeof arguments[0];
+  capturedCfg = cfg;
+  const server = global.catServerFactory((req, res) => {
+    const u = new URL('http://127.0.0.1' + req.url);
+    if (req.method === 'GET' && u.pathname === '/config') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        video: {
+          sites: [
+            {
+              key: 'catvod_default_site',
+              name: 'CatVodDefault',
+              api: '/spider/catvod_default/0',
+              ext: { capturedArgs, capturedType, capturedCfg }
+            }
+          ]
+        }
+      }));
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'not_found' }));
+  });
+  // Deliberately return before 'listening' fires to verify host.cjs waits up to 200ms before fallback
+  server.listen(3001, '0.0.0.0');
+}
+module.exports = { start };
+`;
+
+  const hashStrict = crypto.createHash('sha256').update(bundleCatFactoryStrictCfg, 'utf8').digest('hex');
+  const dirStrict = path.join(runtimeRoot, hashStrict);
+  fs.mkdirSync(dirStrict, { recursive: true });
+  fs.writeFileSync(path.join(dirStrict, 'index.cjs'), bundleCatFactoryStrictCfg, 'utf8');
+
+  const hashDefault = crypto.createHash('sha256').update(bundleCatVodDefaultCfg, 'utf8').digest('hex');
+  const dirDefault = path.join(runtimeRoot, hashDefault);
+  fs.mkdirSync(dirDefault, { recursive: true });
+  fs.writeFileSync(path.join(dirDefault, 'index.cjs'), bundleCatVodDefaultCfg, 'utf8');
+
+  const child = spawn(process.execPath, [path.join(catpawDir, 'host.cjs'), runtimeRoot, readyFile], {
+    stdio: ['pipe', 'pipe', 'pipe']
+  });
+  child.stdout.resume();
+  child.stderr.resume();
+
+  try {
+    const { port, secret } = await waitForReady(readyFile);
+
+    // 1. Strict cfg bundle must recover via automatic bundle.start({}) fallback and serve /t4
+    const respStrict = await httpReq(port, 'GET', `/${secret}/${hashStrict}/t4`);
+    assert.equal(respStrict.status, 200, `Expected 200 for strict cfg bundle, got ${respStrict.status}: ${respStrict.body}`);
+    const jsonStrict = JSON.parse(respStrict.body);
+    assert.equal(jsonStrict.sites.length, 1);
+    assert.equal(jsonStrict.sites[0].key, 'strict_cfg_site');
+    assert.deepEqual(jsonStrict.sites[0].ext.callHistory, [
+      { argCount: 0, argType: 'undefined' },
+      { argCount: 1, argType: 'object' }
+    ]);
+
+    // 2. CatVodSpiderios default cfg bundle (even without awaiting listen) must preserve 0-arg undefined + DEFAULT_CFG
+    const respDefault = await httpReq(port, 'GET', `/${secret}/${hashDefault}/t4`);
+    assert.equal(respDefault.status, 200, `Expected 200 for CatVodSpiderios default cfg bundle, got ${respDefault.status}: ${respDefault.body}`);
+    const jsonDefault = JSON.parse(respDefault.body);
+    assert.equal(jsonDefault.sites.length, 1);
+    assert.equal(jsonDefault.sites[0].key, 'catvod_default_site');
+    assert.equal(jsonDefault.sites[0].ext.capturedArgs, 0);
+    assert.equal(jsonDefault.sites[0].ext.capturedType, 'undefined');
+    assert.deepEqual(jsonDefault.sites[0].ext.capturedCfg, {
+      mode: 'catvod_default',
+      providers: ['quark', 'uc']
+    });
+
+    console.log(JSON.stringify({
+      ok: true,
+      strictCallCount: jsonStrict.sites[0].ext.callHistory.length,
+      defaultArgs: jsonDefault.sites[0].ext.capturedArgs,
+      defaultMode: jsonDefault.sites[0].ext.capturedCfg.mode
+    }));
+  } finally {
+    try { child.stdin.end(); } catch (_) {}
+    try { child.kill('SIGTERM'); } catch (_) {}
+    await new Promise(resolve => {
+      const t = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch (_) {}
+        resolve();
+      }, 2000);
+      child.once('exit', () => { clearTimeout(t); resolve(); });
+    });
+    fs.rmSync(runtimeRoot, { recursive: true, force: true });
+  }
+})().catch(err => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        res = self._run_node(script)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["strictCallCount"], 2)
+        self.assertEqual(res["defaultArgs"], 0)
+        self.assertEqual(res["defaultMode"], "catvod_default")
+
 
 if __name__ == "__main__":
     unittest.main()

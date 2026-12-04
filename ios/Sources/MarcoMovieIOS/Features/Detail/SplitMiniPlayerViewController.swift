@@ -144,6 +144,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private static let sharedPlaceholderShareResolver = NetdiskShareResolver(cloudShareClient: .shared)
 
     private var currentHorizontalMargin: CGFloat = 16.0
+    private var transitionTargetSize: CGSize?
     private var isDuoBookLayoutActive: Bool = false
     private var isPadLandscapeDualColumnActive: Bool = false
     private var isDuoTabletopLayoutActive: Bool = false
@@ -798,8 +799,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self, self.isViewLoaded, self.view.window != nil else { return }
-                self.syncMiniStageHeightForCurrentBounds()
                 self.updateScrollInsetsForCurrentTraits()
+                self.syncMiniStageHeightForCurrentBounds()
                 self.view.setNeedsLayout()
                 self.view.layoutIfNeeded()
                 self.updateMiniScrimFrames()
@@ -855,19 +856,55 @@ public final class SplitMiniPlayerViewController: UIViewController,
         with coordinator: UIViewControllerTransitionCoordinator
     ) {
         super.viewWillTransition(to: size, with: coordinator)
+        transitionTargetSize = size
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self, self.isViewLoaded else { return }
-            self.syncMiniStageHeightForCurrentBounds(targetSize: size)
+            // Apply posture/stack layout FIRST so miniContainerTrailingConstraint is reset before computing stage height.
             self.updateScrollInsetsForCurrentTraits(targetSize: size)
+            self.syncMiniStageHeightForCurrentBounds(targetSize: size)
+            self.stillsCollectionView?.collectionViewLayout.invalidateLayout()
+            self.pillsCollectionView?.collectionViewLayout.invalidateLayout()
+            self.mainStack.setNeedsLayout()
+            self.scrollView.setNeedsLayout()
             self.view.layoutIfNeeded()
             self.updateMiniScrimFrames()
+        }, completion: { [weak self] _ in
+            guard let self = self, self.isViewLoaded else { return }
+            self.transitionTargetSize = nil
+            let finalSize: CGSize = (self.view.bounds.width > 1.0 && self.view.bounds.height > 1.0)
+                ? self.view.bounds.size
+                : size
+            // Full post-rotation relayout so landscape -> portrait cleanly restores single-column mainStack & scrolling.
+            self.updateScrollInsetsForCurrentTraits(targetSize: finalSize)
+            self.syncMiniStageHeightForCurrentBounds(targetSize: finalSize)
+            self.stillsCollectionView?.collectionViewLayout.invalidateLayout()
+            self.stillsCollectionView?.reloadData()
+            self.pillsCollectionView?.collectionViewLayout.invalidateLayout()
+            self.mainStack.setNeedsLayout()
+            self.scrollView.setNeedsLayout()
+            self.view.layoutIfNeeded()
+
+            self.scrollView.isScrollEnabled = true
+            let minOffsetY = -self.scrollView.adjustedContentInset.top
+            let maxOffsetY = max(
+                minOffsetY,
+                self.scrollView.contentSize.height - self.scrollView.bounds.height + self.scrollView.adjustedContentInset.bottom
+            )
+            let clampedY = min(max(self.scrollView.contentOffset.y, minOffsetY), maxOffsetY)
+            if abs(self.scrollView.contentOffset.y - clampedY) > 0.5 {
+                self.scrollView.setContentOffset(CGPoint(x: 0, y: clampedY), animated: false)
+            }
+            self.updateMiniScrimFrames()
+            self.sharedPlaybackSession.mpvMetalView.requestRender()
         })
     }
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        syncMiniStageHeightForCurrentBounds()
-        updateScrollInsetsForCurrentTraits()
+        // Run posture/inset update BEFORE stage height sync so trailing constraint is up-to-date,
+        // and pass transitionTargetSize so stale pre-rotation bounds never clobber an in-flight rotation.
+        updateScrollInsetsForCurrentTraits(targetSize: transitionTargetSize)
+        syncMiniStageHeightForCurrentBounds(targetSize: transitionTargetSize)
         updateMiniScrimFrames()
 
         let paneW: CGFloat = {
@@ -898,7 +935,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     public override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
         guard isViewLoaded else { return }
-        updateScrollInsetsForCurrentTraits()
+        updateScrollInsetsForCurrentTraits(targetSize: transitionTargetSize)
         view.setNeedsLayout()
     }
 
@@ -915,8 +952,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
             || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
         {
-            syncMiniStageHeightForCurrentBounds()
-            updateScrollInsetsForCurrentTraits()
+            updateScrollInsetsForCurrentTraits(targetSize: transitionTargetSize)
+            syncMiniStageHeightForCurrentBounds(targetSize: transitionTargetSize)
             view.setNeedsLayout()
         }
     }
@@ -4235,6 +4272,26 @@ public final class SplitMiniPlayerViewController: UIViewController,
         updateNoticeBanner()
         refreshRouteControlCard()
         renderEpisodesSection()
+
+        // Immediately sync portrait stage geometry, video host frame, scrims, and hide slate poster backdrop
+        // on the exact dismissal completion frame so zero two-tone overlay seam can ever flash.
+        updateScrollInsetsForCurrentTraits()
+        syncMiniStageHeightForCurrentBounds()
+        view.layoutIfNeeded()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sharedPlaybackSession.stageContainerView.frame = miniPlayerVideoHostView.bounds
+        if sharedPlaybackSession.isStreamLoaded
+            || sharedPlaybackSession.avEngine.hasRenderedFirstFrameForDisplay
+            || sharedPlaybackSession.mpvMetalView.hasRenderedFirstFrame
+        {
+            miniStagePosterView.alpha = 0.0
+        }
+        CATransaction.commit()
+        updateMiniScrimFrames()
+        if sharedPlaybackSession.activeEngineMode == .mpv {
+            sharedPlaybackSession.mpvMetalView.requestRender()
+        }
     }
 
     // MARK: - Stage 2 Pipeline (Immediate Playback + Background Enrichment)
@@ -4629,6 +4686,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
         let lookupTitle = effectiveDisplayTitle
         let lookupYear = activeSeriesOverride?.matchedYear.isEmpty == false ? activeSeriesOverride!.matchedYear : video.year
+        let wantMotionComic = SeriesScraperService.isMotionComic(video: video, override: activeSeriesOverride)
+        let lookupArea = video.area
+        let lookupTag = "\(video.typeName) \(video.tag)"
         let seasonNum = selectedInLineSeasonNumber ?? 1
         let epCount = min(line.episodes.count, 30)
         let tmdbApiKey = store.storage.tmdbApiKey()
@@ -4639,14 +4699,20 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 title: lookupTitle,
                 season: seasonNum,
                 year: lookupYear,
-                tmdbApiKey: tmdbApiKey
+                tmdbApiKey: tmdbApiKey,
+                area: lookupArea,
+                tag: lookupTag,
+                wantMotionComic: wantMotionComic
             )
             async let stillsTask = EpisodeScraperService.fetchEpisodeStills(
                 title: lookupTitle,
                 count: epCount,
                 year: lookupYear,
                 tmdbApiKey: tmdbApiKey,
-                season: seasonNum
+                season: seasonNum,
+                area: lookupArea,
+                tag: lookupTag,
+                wantMotionComic: wantMotionComic
             )
             let (richList, stills) = await (metaTask, stillsTask)
             guard !Task.isCancelled else { return }
@@ -5037,6 +5103,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let lookupTitle = displayVideo.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawLookupYear = displayVideo.year.trimmingCharacters(in: .whitespacesAndNewlines)
         let lookupYear: String? = rawLookupYear.isEmpty ? nil : rawLookupYear
+        let wantMotionComic = SeriesScraperService.isMotionComic(video: displayVideo, override: activeSeriesOverride)
 
         // Priority 1: 0ms handoff image passed directly from Stage 1 (zero placeholder flash)
         var hasImmediateArtwork = false
@@ -5048,11 +5115,13 @@ public final class SplitMiniPlayerViewController: UIViewController,
                   let cachedKeyArt = PosterImageLoader.shared.cachedTextlessKeyArt(
                       title: lookupTitle,
                       year: lookupYear,
-                      preferPortrait: false
+                      preferPortrait: false,
+                      wantMotionComic: wantMotionComic
                   ) ?? PosterImageLoader.shared.cachedTextlessKeyArt(
                       title: lookupTitle,
                       year: lookupYear,
-                      preferPortrait: true
+                      preferPortrait: true,
+                      wantMotionComic: wantMotionComic
                   )
         {
             // Priority 2: 0ms shared textless key-art cache (landscape preferred, portrait fallback)
@@ -5066,7 +5135,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
             title: displayVideo.title,
             year: displayVideo.year,
             preferHighRes: true,
-            maxPixelDimension: 1440
+            maxPixelDimension: 1440,
+            wantMotionComic: wantMotionComic
         ) {
             // Priority 3: 0ms high-res memory cache hit
             miniStagePosterView.image = cached
@@ -6223,12 +6293,18 @@ public final class SplitMiniPlayerViewController: UIViewController,
         sizeForItemAt indexPath: IndexPath
     ) -> CGSize {
         if collectionView === stillsCollectionView {
-            let snapshot = currentPostureSnapshot()
-            let totalW = snapshot.bounds.width > 1 ? snapshot.bounds.width : max(view.bounds.width, 1.0)
+            let snapshot = currentPostureSnapshot(targetSize: transitionTargetSize)
+            let fallbackWidth: CGFloat = {
+                if let targetW = transitionTargetSize?.width, targetW > 1.0 {
+                    return targetW
+                }
+                return max(view.bounds.width, 1.0)
+            }()
+            let totalW = snapshot.bounds.width > 1 ? snapshot.bounds.width : fallbackWidth
             if snapshot.isDuoUnfoldedDualCabin {
                 let trailingW = snapshot.trailingPaneRect.width > 1
                     ? snapshot.trailingPaneRect.width
-                    : max(280.0, view.bounds.width * 0.48)
+                    : max(280.0, totalW * 0.48)
                 return duoBookEpisodeCardSize(paneWidth: trailingW, margin: currentHorizontalMargin)
             }
             if snapshot.posture == .padLandscape && totalW >= 820.0 {

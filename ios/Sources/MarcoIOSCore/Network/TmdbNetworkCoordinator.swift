@@ -35,7 +35,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     public static let shared = TmdbNetworkCoordinator()
 
     public static let coldStartProbeTimeoutSeconds: TimeInterval = 0.8
-    public static let noVpnDirectProbeTimeoutSeconds: TimeInterval = 0.9
+    public static let noVpnDirectProbeTimeoutSeconds: TimeInterval = 1.8
     public static let clearLogoHardTimeoutSeconds: TimeInterval = 1.6
     public static let directProbeTimeoutSeconds: TimeInterval = 2.6
     public static let customMirrorTimeoutSeconds: TimeInterval = 3.0
@@ -755,24 +755,22 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             let directElapsed = CFAbsoluteTimeGetCurrent() - directStart
             let remainingOverrideBudget = clampedOverride.map { $0 - directElapsed }
             let hasOverrideBudget = remainingOverrideBudget.map { $0 >= 0.2 } ?? true
-            let allowSecondaryDoh = hasOverrideBudget && (vpnActive || allowDohFallbackWithCustomProtocol)
-            let canUseDoh = allowSecondaryDoh && shouldAttemptDohFallback(for: session)
+            let allowSecondaryFallback = hasOverrideBudget
+            let canUseDoh = allowSecondaryFallback && shouldAttemptDohFallback(for: session)
             let directHost = directUrl.host?.lowercased() ?? ""
-            // When VPN is OFF: if the primary probe actually hung until ~0.9s, trip the breaker
-            // immediately without stalling further; if it failed fast (<0.75s, e.g. instant RST or
-            // offline mock), allow `api.tmdb.org` strictly within the remaining 0.9s budget.
-            let remainingNoVpnBudget = probeTimeout - directElapsed
-            let canTryBackupApi: Bool = hasOverrideBudget
+            let canTryBackupApi: Bool = allowSecondaryFallback
                 && (directHost == TmdbHostKind.api.officialHost)
-                && (vpnActive || allowDohFallbackWithCustomProtocol || remainingNoVpnBudget >= 0.2)
             let backupUrl: URL? = canTryBackupApi ? Self.makeBackupApiUrl(from: directUrl) : nil
             let baseBackupTimeout = vpnActive
                 ? Self.directProbeTimeoutSeconds
-                : max(0.2, min(probeTimeout, remainingNoVpnBudget))
+                : Self.noVpnDirectProbeTimeoutSeconds
+            let baseDohTimeout = vpnActive
+                ? Self.dohFallbackTimeoutSeconds
+                : Self.noVpnDirectProbeTimeoutSeconds
             let backupTimeout = remainingOverrideBudget.map { max(0.2, min(baseBackupTimeout, $0)) }
                 ?? baseBackupTimeout
-            let dohTimeout = remainingOverrideBudget.map { max(0.2, min(Self.dohFallbackTimeoutSeconds, $0)) }
-                ?? Self.dohFallbackTimeoutSeconds
+            let dohTimeout = remainingOverrideBudget.map { max(0.2, min(baseDohTimeout, $0)) }
+                ?? baseDohTimeout
             let eligible = Self.isFallbackEligibleError(error) || allowDohFallbackWithCustomProtocol
 
             var sawReachableApiClientStatus = false
@@ -979,28 +977,20 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 if Task.isCancelled { return nil }
 
                 let directElapsed = CFAbsoluteTimeGetCurrent() - directStart
-                let remainingNoVpnBudget = probeTimeout - directElapsed
                 let remainingOverrideBudget = clampedOverride.map { $0 - directElapsed }
                 let hasOverrideBudget = remainingOverrideBudget.map { $0 >= 0.2 } ?? true
-                // Allow concurrent `media.themoviedb.org` + DoH fallback whenever:
-                // 1) VPN/proxy is active, OR
-                // 2) `.api` succeeded recently (LiveContainer / transparent router VPN where
-                //    `isVpnOrProxyActive` reads false), OR
-                // 3) Direct probe failed fast with a network/DNS/TLS error leaving >= 0.25s budget
-                //    (whereas a slow blackholed hang with VPN off & no API success trips breaker in ~0.9s).
+                // Allow concurrent `media.themoviedb.org` + DoH fallback even when VPN is inactive
+                // so no-VPN iPad/iPhone clients can recover from DNS poisoning before tripping the breaker,
+                // while strictly respecting `overrideTimeoutSeconds` (e.g. ClearLogo's 1.6s hard cap).
                 let allowSecondaryFallback = hasOverrideBudget
-                    && (vpnActive
-                        || recentApiSuccess
-                        || allowDohFallbackWithCustomProtocol
-                        || remainingNoVpnBudget >= 0.25)
                 let canUseDoh = allowSecondaryFallback && shouldAttemptDohFallback(for: session)
                 let backupImageUrl = allowSecondaryFallback ? Self.makeBackupImageUrl(from: url) : nil
                 let baseBackupTimeout: TimeInterval = (vpnActive || recentApiSuccess)
                     ? Self.directProbeTimeoutSeconds
-                    : max(0.25, min(Self.directProbeTimeoutSeconds, remainingNoVpnBudget))
+                    : Self.noVpnDirectProbeTimeoutSeconds
                 let baseDohTimeout: TimeInterval = (vpnActive || recentApiSuccess)
                     ? Self.dohFallbackTimeoutSeconds
-                    : max(0.25, min(Self.dohFallbackTimeoutSeconds, remainingNoVpnBudget))
+                    : Self.noVpnDirectProbeTimeoutSeconds
                 let backupTimeout: TimeInterval = remainingOverrideBudget.map { max(0.2, min(baseBackupTimeout, $0)) }
                     ?? baseBackupTimeout
                 let dohTimeout: TimeInterval = remainingOverrideBudget.map { max(0.2, min(baseDohTimeout, $0)) }
@@ -1519,6 +1509,33 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         return finalData
     }
 
+    /// Builds the TMDB `include_image_language` query value, appending `originalLanguage` when
+    /// known and not already included (e.g., `ko`, `fr`, `de`, `es`, `th`) so foreign works
+    /// can retrieve their official original-language ClearLogo and artwork.
+    public static func effectiveIncludeImageLanguage(
+        base: String = sharedIncludeImageLanguage,
+        originalLanguage: String?
+    ) -> String {
+        var parts = base
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        if let rawOrig = originalLanguage?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !rawOrig.isEmpty,
+           rawOrig != "null",
+           rawOrig != "xx"
+        {
+            let baseCode = rawOrig.split(separator: "-").first.map(String.init) ?? rawOrig
+            if !baseCode.isEmpty && !parts.contains(baseCode) {
+                parts.append(baseCode)
+            }
+            if rawOrig != baseCode && !parts.contains(rawOrig) {
+                parts.append(rawOrig)
+            }
+        }
+        return parts.joined(separator: ",")
+    }
+
     private func performSearchAndFetchImages(
         queryTitle: String,
         year: String?,
@@ -1586,7 +1603,11 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         if !trimmedKey.isEmpty && bearerToken == nil {
             imagesQueryItems.append(URLQueryItem(name: "api_key", value: trimmedKey))
         }
-        imagesQueryItems.append(URLQueryItem(name: "include_image_language", value: includeImageLanguage))
+        let effectiveImageLang = Self.effectiveIncludeImageLanguage(
+            base: includeImageLanguage,
+            originalLanguage: match.originalLanguage
+        )
+        imagesQueryItems.append(URLQueryItem(name: "include_image_language", value: effectiveImageLang))
         imagesComps.queryItems = imagesQueryItems
         guard let imagesUrlString = imagesComps.url?.absoluteString else { return nil }
 
@@ -1619,6 +1640,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         root["_marco_origin_country"] = match.originCountries
         if !match.originalTitle.isEmpty {
             root["_marco_original_title"] = match.originalTitle
+        }
+        if !match.matchedTitle.isEmpty {
+            root["_marco_matched_title"] = match.matchedTitle
         }
         return (try? JSONSerialization.data(withJSONObject: root)) ?? imagesData
     }
@@ -1800,10 +1824,11 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             let directElapsed = CFAbsoluteTimeGetCurrent() - directStart
             let remainingOverrideBudget = clampedOverride.map { $0 - directElapsed }
             let hasOverrideBudget = remainingOverrideBudget.map { $0 >= 0.2 } ?? true
-            let allowSecondaryFallback = hasOverrideBudget && (vpnActive || allowDohFallbackWithCustomProtocol)
+            let allowSecondaryFallback = hasOverrideBudget
             let eligible = Self.isFallbackEligibleError(error) || allowDohFallbackWithCustomProtocol
-            let dohTimeout = remainingOverrideBudget.map { max(0.2, min(Self.dohFallbackTimeoutSeconds, $0)) }
-                ?? Self.dohFallbackTimeoutSeconds
+            let maxFallbackTimeout = vpnActive ? Self.dohFallbackTimeoutSeconds : Self.noVpnDirectProbeTimeoutSeconds
+            let dohTimeout = remainingOverrideBudget.map { max(0.2, min(maxFallbackTimeout, $0)) }
+                ?? maxFallbackTimeout
             if allowSecondaryFallback && eligible && shouldAttemptDohFallback(for: session) {
                 if let (fallbackData, fallbackHttp) = await fetchViaDohFallback(
                     request: req,
@@ -2486,6 +2511,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let id: Int
         let originalLanguage: String
         let originCountries: [String]
+        let matchedTitle: String
         let originalTitle: String
         let backdropPath: String
     }
@@ -2714,6 +2740,11 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                         ?? (item["original_name"] as? String)
                         ?? ""
                 ).trimmingCharacters(in: .whitespacesAndNewlines)
+                let matchedTitle = (
+                    (item["title"] as? String)
+                        ?? (item["name"] as? String)
+                        ?? origTitle
+                ).trimmingCharacters(in: .whitespacesAndNewlines)
                 let rawBackdrop = ((item["backdrop_path"] as? String) ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 let normalizedBackdrop = rawBackdrop.isEmpty
@@ -2724,6 +2755,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                     id: id,
                     originalLanguage: origLang,
                     originCountries: originCountries,
+                    matchedTitle: matchedTitle,
                     originalTitle: origTitle,
                     backdropPath: normalizedBackdrop
                 )

@@ -140,6 +140,7 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
     private let stillView = UIImageView()
     private var stillHeightConstraint: NSLayoutConstraint?
     private let stillBottomScrimLayer = CAGradientLayer()
+    private let episodeFallbackBadgeLabel = UILabel()
     private let focusedPlayBadge = UIView()
     private let focusedPlayIconView = UIImageView()
     private let techBadgeLabel = UILabel()
@@ -151,6 +152,7 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
     private let overviewLabel = UILabel()
     private var imageToken: PosterImageLoadToken?
     private var configuredEpisodeKey: String = ""
+    private var configuredIsFocused: Bool = false
 
     var hasVisibleStillImage: Bool {
         guard let img = stillView.image else { return false }
@@ -190,6 +192,18 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
         ]
         stillBottomScrimLayer.locations = [0.0, 0.52, 1.0]
         stillView.layer.addSublayer(stillBottomScrimLayer)
+
+        episodeFallbackBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        episodeFallbackBadgeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        episodeFallbackBadgeLabel.textColor = UIColor.white.withAlphaComponent(0.84)
+        episodeFallbackBadgeLabel.textAlignment = .center
+        episodeFallbackBadgeLabel.backgroundColor = UIColor.black.withAlphaComponent(0.32)
+        episodeFallbackBadgeLabel.applyContinuousCorners(9)
+        episodeFallbackBadgeLabel.layer.borderWidth = 0.6
+        episodeFallbackBadgeLabel.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        episodeFallbackBadgeLabel.isUserInteractionEnabled = false
+        episodeFallbackBadgeLabel.isHidden = true
+        stillView.addSubview(episodeFallbackBadgeLabel)
 
         focusedPlayBadge.translatesAutoresizingMaskIntoConstraints = false
         focusedPlayBadge.backgroundColor = UIColor.black.withAlphaComponent(0.56)
@@ -266,6 +280,13 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
             stillView.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             stillH,
 
+            episodeFallbackBadgeLabel.centerXAnchor.constraint(equalTo: stillView.centerXAnchor),
+            episodeFallbackBadgeLabel.centerYAnchor.constraint(equalTo: stillView.centerYAnchor),
+            episodeFallbackBadgeLabel.heightAnchor.constraint(equalToConstant: 26),
+            episodeFallbackBadgeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 56),
+            episodeFallbackBadgeLabel.leadingAnchor.constraint(greaterThanOrEqualTo: stillView.leadingAnchor, constant: 12),
+            episodeFallbackBadgeLabel.trailingAnchor.constraint(lessThanOrEqualTo: stillView.trailingAnchor, constant: -12),
+
             focusedPlayBadge.centerXAnchor.constraint(equalTo: stillView.centerXAnchor),
             focusedPlayBadge.centerYAnchor.constraint(equalTo: stillView.centerYAnchor),
             focusedPlayBadge.widthAnchor.constraint(equalToConstant: 32),
@@ -337,7 +358,12 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
         imageToken?.cancel()
         imageToken = nil
         configuredEpisodeKey = ""
+        configuredIsFocused = false
         stillView.image = nil
+        episodeFallbackBadgeLabel.text = nil
+        episodeFallbackBadgeLabel.isHidden = true
+        overviewLabel.text = nil
+        overviewLabel.isHidden = true
         progressTrack.isHidden = true
         focusedPlayBadge.isHidden = true
     }
@@ -354,6 +380,7 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
         watchProgress: Double?,
         isPrivate: Bool
     ) {
+        _ = seriesBackdropFallbackUrl
         let parsed = EpisodeScraperService.parseEpisodeBadges(
             name: episode.name,
             url: episode.url,
@@ -367,6 +394,7 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
             titleLabel.text = episode.name
         }
         titleLabel.textColor = isFocused ? MarcoColors.accentTint : MarcoColors.primaryText
+        configuredIsFocused = isFocused
         focusedPlayBadge.isHidden = !isFocused
 
         card.applyHairlineBorder(
@@ -382,8 +410,10 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
 
         if let ov = meta?.overview.trimmingCharacters(in: .whitespacesAndNewlines), !ov.isEmpty {
             overviewLabel.text = ov
+            overviewLabel.isHidden = false
         } else {
-            overviewLabel.text = "点击立即播放本集 · \(lineName)"
+            overviewLabel.text = nil
+            overviewLabel.isHidden = true
         }
 
         let techTags = [parsed.resolution, parsed.hdrBadge, parsed.audioBadge].filter { !$0.isEmpty }
@@ -412,9 +442,20 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
         configuredEpisodeKey = episodeKey
         let loaderTitle = "\(seriesTitle) \(episode.name)".trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Priority: 1. Real per-episode still -> 2. Official stills list -> 3. 16:9 series backdrop / poster
+        let badgeText: String = {
+            if let epNum = meta?.episodeNumber ?? parsed.episodeNumber, epNum > 0 {
+                return String(format: "  EP %02d  ", epNum)
+            }
+            let trimmed = episode.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "  EP  " : "  \(trimmed.prefix(10))  "
+        }()
+        episodeFallbackBadgeLabel.text = badgeText
+
+        // Zero-hallucination stills priority: ONLY verified per-episode stills (`meta?.stillUrl`) or
+        // verified authoritative official stills (`fallbackStillUrl`). When neither exists, render
+        // a clean restrained studio gradient card with the episode-number badge.
         var candidateUrls: [String] = []
-        for raw in [meta?.stillUrl, fallbackStillUrl, seriesBackdropFallbackUrl] {
+        for raw in [meta?.stillUrl, fallbackStillUrl] {
             if let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
                !trimmed.isEmpty,
                !candidateUrls.contains(trimmed)
@@ -432,6 +473,7 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
            )
         {
             stillView.image = cached
+            episodeFallbackBadgeLabel.isHidden = true
             return
         }
 
@@ -443,6 +485,7 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
             includeText: false
         )
         stillView.image = placeholder
+        episodeFallbackBadgeLabel.isHidden = isFocused
 
         if !candidateUrls.isEmpty {
             loadStillCandidate(
@@ -473,6 +516,7 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
             title: loaderTitle
         ) {
             stillView.image = cached
+            episodeFallbackBadgeLabel.isHidden = true
             return
         }
 
@@ -486,6 +530,7 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
             guard let self = self, self.configuredEpisodeKey == episodeKey else { return }
             if let img = img {
                 self.stillView.image = img
+                self.episodeFallbackBadgeLabel.isHidden = true
             } else if index + 1 < candidates.count {
                 self.loadStillCandidate(
                     at: index + 1,
@@ -495,6 +540,8 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
                     headers: headers,
                     isPrivate: isPrivate
                 )
+            } else {
+                self.episodeFallbackBadgeLabel.isHidden = self.configuredIsFocused
             }
         }
     }
@@ -3617,8 +3664,15 @@ public final class VideoDetailViewController: UIViewController,
         guard !isPriv else { return }
         guard let line = currentActiveLine, !line.episodes.isEmpty else { return }
 
+        let displayVideo = effectiveVideoForDisplay
         let lookupTitle = effectiveDisplayTitle
-        let lookupYear = activeSeriesOverride?.matchedYear.isEmpty == false ? activeSeriesOverride!.matchedYear : video.year
+        let lookupYear = activeSeriesOverride?.matchedYear.isEmpty == false ? activeSeriesOverride!.matchedYear : displayVideo.year
+        let lookupArea = displayVideo.area
+        let lookupTag = displayVideo.tag
+        let wantMotionComic = SeriesScraperService.isMotionComic(
+            video: displayVideo,
+            override: activeSeriesOverride
+        )
         let seasonNum = selectedInLineSeasonNumber ?? 1
         let epCount = min(line.episodes.count, 30)
         let tmdbApiKey = store.storage.tmdbApiKey()
@@ -3629,14 +3683,20 @@ public final class VideoDetailViewController: UIViewController,
                 title: lookupTitle,
                 season: seasonNum,
                 year: lookupYear,
-                tmdbApiKey: tmdbApiKey
+                tmdbApiKey: tmdbApiKey,
+                area: lookupArea,
+                tag: lookupTag,
+                wantMotionComic: wantMotionComic
             )
             async let stillsTask = EpisodeScraperService.fetchEpisodeStills(
                 title: lookupTitle,
                 count: epCount,
                 year: lookupYear,
                 tmdbApiKey: tmdbApiKey,
-                season: seasonNum
+                season: seasonNum,
+                area: lookupArea,
+                tag: lookupTag,
+                wantMotionComic: wantMotionComic
             )
             let (richList, stills) = await (metaTask, stillsTask)
             guard !Task.isCancelled else { return }
@@ -4017,6 +4077,10 @@ public final class VideoDetailViewController: UIViewController,
             fallbackYear: displayVideo.year
         )
         let tmdbApiKey = store.storage.tmdbApiKey()
+        let wantMotionComic = SeriesScraperService.isMotionComic(
+            video: displayVideo,
+            override: activeSeriesOverride
+        )
 
         // 1. 0ms Shared Clean Textless Key-Art cache fast-path (exact Home Hero key match, ZERO flicker, ZERO second request)
         if !isPrivate,
@@ -4024,7 +4088,8 @@ public final class VideoDetailViewController: UIViewController,
            let cachedTextless = PosterImageLoader.shared.cachedTextlessKeyArt(
                title: lookupTitle,
                year: lookupYear,
-               preferPortrait: preferPortrait
+               preferPortrait: preferPortrait,
+               wantMotionComic: wantMotionComic
            )
         {
             hasAppliedTextlessKeyArt = true
@@ -4056,7 +4121,9 @@ public final class VideoDetailViewController: UIViewController,
             title: lookupTitle,
             year: lookupYear ?? "",
             preferHighRes: true,
-            maxPixelDimension: heroMaxPixelDimension
+            maxPixelDimension: heroMaxPixelDimension,
+            preferPortrait: preferPortrait,
+            wantMotionComic: wantMotionComic
         ) {
             hasHeroUhdCached = true
             applyHeroPosterImage(cachedUhd, urlString: primaryUrl, headers: siteHeaders, isPrivate: isPrivate, animated: false)
@@ -4067,7 +4134,9 @@ public final class VideoDetailViewController: UIViewController,
             title: lookupTitle,
             year: lookupYear ?? "",
             preferHighRes: false,
-            maxPixelDimension: 1280
+            maxPixelDimension: 1280,
+            preferPortrait: preferPortrait,
+            wantMotionComic: wantMotionComic
         ) {
             applyHeroPosterImage(cachedPreview, urlString: primaryUrl, headers: siteHeaders, isPrivate: isPrivate, animated: false)
         } else {
@@ -4107,7 +4176,8 @@ public final class VideoDetailViewController: UIViewController,
                 maxPixelDimension: heroMaxPixelDimension,
                 videoId: displayVideo.id,
                 videoBackdropUrl: genuineBackdropUrl,
-                hasOriginalPoster: hasOriginalPoster
+                hasOriginalPoster: hasOriginalPoster,
+                wantMotionComic: wantMotionComic
             ) { @MainActor [weak self] cleanImage in
                 guard let self = self,
                       self.textlessKeyArtGeneration == expectedTextlessGen,
@@ -4142,6 +4212,7 @@ public final class VideoDetailViewController: UIViewController,
             maxPixelDimension: heroMaxPixelDimension,
             priority: .heroImmediate,
             preferPortrait: preferPortrait,
+            wantMotionComic: wantMotionComic,
             onHighResUpgrade: { [weak self] upgraded in
                 guard let self = self,
                       self.artworkLoadGeneration == expectedGen,

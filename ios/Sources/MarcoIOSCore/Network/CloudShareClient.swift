@@ -284,10 +284,12 @@ public final class CloudShareClient: @unchecked Sendable {
             var resolvedPdirFid = parsed?.initialPdirFid ?? "0"
             var resolvedPasscode = parsed?.passcode ?? ""
             if resolvedFid.isEmpty {
-                let listing = try await listShare(
-                    rawUrl: trimmed,
-                    cookieProvider: { key in storage?.netdiskCredential(for: key) }
+                let rawListing = try await quarkClient.listShare(
+                    shareUrl: trimmed,
+                    cookieProvider: { key in storage?.netdiskCredential(for: key) },
+                    anonymousFirst: true
                 )
+                let listing = Self.postProcessListResult(rawListing)
                 guard let picked = Self.selectPlaybackFile(
                     from: listing,
                     preferredFid: "",
@@ -2258,7 +2260,8 @@ public final class CloudShareClient: @unchecked Sendable {
             throw MarcoError.invalidFormat("无效的网盘接口路径")
         }
         if !query.isEmpty {
-            comps.queryItems = query.keys.sorted().map { URLQueryItem(name: $0, value: query[$0]) }
+            let sortedPairs = query.keys.sorted().map { ($0, query[$0] ?? "") }
+            comps.percentEncodedQuery = QuarkDriveClient.buildRfc3986EncodedQuery(sortedPairs)
         }
         guard let url = comps.url else {
             throw MarcoError.invalidFormat("无法构造网盘接口地址")
@@ -2376,21 +2379,27 @@ public final class CloudShareClient: @unchecked Sendable {
         var comps = URLComponents()
         comps.scheme = "mmcloud"
         comps.host = provider
-        var items: [URLQueryItem] = [
-            URLQueryItem(name: "share", value: shareUrl),
-            URLQueryItem(name: "fid", value: fid),
-            URLQueryItem(name: "parent", value: parent),
-            URLQueryItem(name: "name", value: name),
-            URLQueryItem(name: "size", value: "\(size)"),
+        var pairs: [(String, String)] = [
+            ("share", shareUrl),
+            ("fid", fid),
+            ("parent", parent),
+            ("name", name),
+            ("size", "\(size)"),
         ]
         if !path.isEmpty {
-            items.append(URLQueryItem(name: "path", value: path))
+            pairs.append(("path", path))
         }
-        for (k, v) in extra where !v.isEmpty {
-            items.append(URLQueryItem(name: k, value: v))
+        for key in extra.keys.sorted() {
+            if let v = extra[key], !v.isEmpty {
+                pairs.append((key, v))
+            }
         }
-        comps.queryItems = items
-        return comps.string ?? "mmcloud://\(provider)?fid=\(fid)"
+        pairs.sort { lhs, rhs in
+            if lhs.0 != rhs.0 { return lhs.0 < rhs.0 }
+            return lhs.1 < rhs.1
+        }
+        comps.percentEncodedQuery = QuarkDriveClient.buildRfc3986EncodedQuery(pairs)
+        return comps.string ?? "mmcloud://\(provider)?fid=\(QuarkDriveClient.rfc3986EncodeQueryComponent(fid))"
     }
 
     private static func absorbBaiduVisitorCookies(from response: HTTPURLResponse, into jar: inout [String: String]) {

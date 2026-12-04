@@ -1535,10 +1535,10 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             root_src,
             "RootNavigationCoordinator must mount MarcoPadTopTabBarView for iPad & Duo top navigation",
         )
-        self.assertIn(
+        self.assertNotIn(
             "MarcoVerticalSideDockView",
             root_src,
-            "RootNavigationCoordinator must mount MarcoVerticalSideDockView for Duo Outer & Inner Landscape",
+            "RootNavigationCoordinator must decommission MarcoVerticalSideDockView in favor of native UIKit traits",
         )
 
         # V14 Home Hero clipping, clean .groupPaging, and zero sidebar toggle chrome
@@ -1995,6 +1995,157 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             IOS_DIR / "Tests" / "MarcoMovieIOSSimulatorTests" / "IOSSimulatorVerificationTests.swift"
         ).read_text(encoding="utf-8")
         self.assertIn("testSim17_PadTopTabBarAndVerticalDockSingleLayerConcentricSelection", sim_tests_src)
+
+    def test_v17_real_device_comprehensive_fixes_guardrails(self) -> None:
+        """V17 real-device comprehensive fixes guardrails across Modules 1-6."""
+        pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
+        pbx = plistlib.loads(pbx_path.read_bytes())
+        objects = pbx["objects"]
+        referenced_paths = {
+            obj.get("path")
+            for obj in objects.values()
+            if isinstance(obj, dict) and obj.get("isa") == "PBXFileReference"
+        }
+
+        # Module 1: LoopbackTcpListener (NWListener acceptLocalOnly + BSD fallback) & zero requiredLocalEndpoint
+        loopback_path = IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "LoopbackTcpListener.swift"
+        self.assertTrue(loopback_path.is_file(), "LoopbackTcpListener.swift must exist")
+        self.assertIn(
+            f"../{loopback_path.relative_to(IOS_DIR).as_posix()}",
+            referenced_paths,
+            "LoopbackTcpListener.swift must be referenced in project.pbxproj",
+        )
+        loopback_src = loopback_path.read_text(encoding="utf-8")
+        for token in (
+            "class LoopbackTcpListener",
+            "acceptLocalOnly = true",
+            "SOCK_STREAM",
+            "SO_NOSIGPIPE",
+        ):
+            self.assertIn(token, loopback_src, f"LoopbackTcpListener.swift missing {token}")
+
+        sources_root = IOS_DIR / "Sources"
+        for swift_file in sources_root.rglob("*.swift"):
+            text = swift_file.read_text(encoding="utf-8")
+            self.assertNotIn(
+                "requiredLocalEndpoint",
+                text,
+                f"Legacy requiredLocalEndpoint must not exist in {swift_file.relative_to(IOS_DIR)}",
+            )
+
+        for server_rel in (
+            "Sources/MarcoIOSCore/Network/LocalHeaderProxyServer.swift",
+            "Sources/MarcoIOSCore/Network/NetdiskRangeProxyServer.swift",
+            "Sources/MarcoIOSCore/Runtimes/PythonSourceHost.swift",
+            "Sources/MarcoIOSCore/Storage/LanConfigServer.swift",
+            "Sources/MarcoIOSCore/MediaLibrary/Smb2Client.swift",
+            "Sources/MarcoIOSCore/MediaLibrary/BlurayIsoProxy.swift",
+        ):
+            server_src = (IOS_DIR / server_rel).read_text(encoding="utf-8")
+            self.assertIn("LoopbackTcpListener", server_src, f"{server_rel} must use LoopbackTcpListener")
+
+        # Module 2: CatPaw checksum/install timeouts, official video HTML wrapper detection, Quark RFC3986 & H5 failover
+        cms_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "CmsClient.swift").read_text(encoding="utf-8")
+        for token in (
+            "checksumDownloadTimeoutSeconds",
+            "catpawInstallTimeoutSeconds",
+            "isOfficialVideoPageOrHtmlWrapper",
+        ):
+            self.assertIn(token, cms_src, f"CmsClient.swift missing {token}")
+
+        quark_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "QuarkDriveClient.swift").read_text(encoding="utf-8")
+        for token in ("rfc3986EncodeQueryComponent", "mobileH5UserAgent"):
+            self.assertIn(token, quark_src, f"QuarkDriveClient.swift missing {token}")
+
+        cloud_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "CloudShareClient.swift").read_text(encoding="utf-8")
+        self.assertIn("rfc3986EncodeQueryComponent", cloud_src, "CloudShareClient.swift missing rfc3986EncodeQueryComponent")
+
+        # Module 3: 16-bit half-float EDR / HDR / Dolby Vision pipeline & hwdec-image-format=auto
+        mpv_bridge_src = (IOS_DIR / "Sources" / "MarcoNativeBridges" / "MMMpvNativeBridge.mm").read_text(encoding="utf-8")
+        for token in ("kCVPixelFormatType_64RGBAHalf", "GL_RGBA16F"):
+            self.assertIn(token, mpv_bridge_src, f"MMMpvNativeBridge.mm missing {token}")
+
+        mpv_view_src = (IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoMpvMetalView.swift").read_text(encoding="utf-8")
+        for token in (".rgba16Float", "target-prim", "kCVPixelFormatType_64RGBAHalf"):
+            self.assertIn(token, mpv_view_src, f"MarcoMpvMetalView.swift missing {token}")
+
+        profiles_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "PlayerProfiles.swift").read_text(encoding="utf-8")
+        self.assertIn("hdr-compute-peak", profiles_src, "PlayerProfiles.swift missing hdr-compute-peak")
+        self.assertIn('"hwdec-image-format": "auto"', profiles_src, 'PlayerProfiles.swift must default hwdec-image-format to "auto"')
+        self.assertNotIn('"hwdec-image-format": "nv12"', profiles_src, 'PlayerProfiles.swift must not force 8-bit "nv12"')
+
+        # Module 4: iPad status-bar clearance, responsive shelves, Stage 2 rotation & zero manual Duo preview overrides
+        duo_math_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "DuoPostureLayoutMath.swift").read_text(encoding="utf-8")
+        for token in (
+            "padStatusBarClearance",
+            "padTopCapsuleMinY",
+            "homeHeaderLayout",
+            "curatedTopicBentoColumns",
+            "continueWatchingCardWidth",
+        ):
+            self.assertIn(token, duo_math_src, f"DuoPostureLayoutMath.swift missing {token}")
+
+        split_mini_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "SplitMiniPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("transitionTargetSize", split_mini_src, "SplitMiniPlayerViewController.swift missing transitionTargetSize")
+
+        for ui_rel in (
+            "Sources/MarcoMovieIOS/App/AppStateStore.swift",
+            "Sources/MarcoMovieIOS/App/RootNavigationCoordinator.swift",
+            "Sources/MarcoMovieIOS/DesignSystem/MarcoFormFactorPostureCoordinator.swift",
+            "Sources/MarcoMovieIOS/Features/Settings/SettingsDetailViewControllers.swift",
+        ):
+            ui_src = (IOS_DIR / ui_rel).read_text(encoding="utf-8")
+            for forbidden in (
+                "applyDuoPosturePreviewMode",
+                "userPreferenceOverride",
+                "显示姿态与折叠屏预览",
+            ):
+                self.assertNotIn(forbidden, ui_src, f"{ui_rel} must not contain removed {forbidden}")
+
+        # Module 5: ClearLogo 100% OCR, festival watermark blacklist, Tencent/iQIYI parsers, schema v4, key-art v3 & 360 Baike verifier
+        logo_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "StylizedTitleLogoService.swift").read_text(encoding="utf-8")
+        for token in (
+            '"电影节"',
+            '"国际电影节"',
+            "parseTencentOfficialLogoUrls",
+            "parseIqiyiOfficialLogoUrls",
+            "currentCacheSchemaVersion = 4",
+        ):
+            self.assertIn(token, logo_src, f"StylizedTitleLogoService.swift missing {token}")
+
+        poster_src = (IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "PosterImageLoader.swift").read_text(encoding="utf-8")
+        for token in ("keyArtCacheSchemaV3UserDefaultsKey", "textless_v3|"):
+            self.assertIn(token, poster_src, f"PosterImageLoader.swift missing {token}")
+
+        episode_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "EpisodeScraperService.swift").read_text(encoding="utf-8")
+        self.assertIn("verify360BaikeDocumentMatches", episode_src, "EpisodeScraperService.swift missing verify360BaikeDocumentMatches")
+
+        # Module 6: TMDB no-VPN probe timeout 1.8s
+        tmdb_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "TmdbNetworkCoordinator.swift").read_text(encoding="utf-8")
+        self.assertIn(
+            "noVpnDirectProbeTimeoutSeconds: TimeInterval = 1.8",
+            tmdb_src,
+            "TmdbNetworkCoordinator.swift must set noVpnDirectProbeTimeoutSeconds = 1.8",
+        )
+
+        # V17 Swift core & simulator regression test presence
+        v17_test_path = IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "V17RealDeviceComprehensiveFixesTests.swift"
+        self.assertTrue(v17_test_path.is_file(), "V17RealDeviceComprehensiveFixesTests.swift must exist")
+        self.assertIn(
+            f"../{v17_test_path.relative_to(IOS_DIR).as_posix()}",
+            referenced_paths,
+            "V17RealDeviceComprehensiveFixesTests.swift must be referenced in project.pbxproj",
+        )
+        sim_tests_src = (
+            IOS_DIR / "Tests" / "MarcoMovieIOSSimulatorTests" / "IOSSimulatorVerificationTests.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "testSim18_V17PadStatusBarClearanceResponsiveCardsStage2RotationAndMiniReturn",
+            sim_tests_src,
+            "IOSSimulatorVerificationTests.swift missing testSim18_V17PadStatusBarClearanceResponsiveCardsStage2RotationAndMiniReturn",
+        )
 
 
 if __name__ == "__main__":

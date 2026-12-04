@@ -2050,7 +2050,53 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         defer { logoService.clearAllCaches() }
 
         // 8D-1. Authoritative Stage A (TMDB explicit zh, ~120ms) wins over fast Bing mock (10ms);
-        // Bing is never allowed to race or cancel official TMDB.
+        // under V17 100% OCR verification, render matching CJK wordmark "星际远航" via CoreText.
+        #if canImport(CoreText) && canImport(Vision)
+        let stageAColorSpace = CGColorSpaceCreateDeviceRGB()
+        let stageABitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        let stageAWidth = 560
+        let stageAHeight = 180
+        let stageACtx = try XCTUnwrap(
+            CGContext(
+                data: nil,
+                width: stageAWidth,
+                height: stageAHeight,
+                bitsPerComponent: 8,
+                bytesPerRow: stageAWidth * 4,
+                space: stageAColorSpace,
+                bitmapInfo: stageABitmapInfo
+            )
+        )
+        stageACtx.clear(CGRect(x: 0, y: 0, width: stageAWidth, height: stageAHeight))
+        let stageAFont = CTFontCreateWithName("PingFangSC-Semibold" as CFString, 96.0, nil)
+        let stageAFgColor = try XCTUnwrap(CGColor(colorSpace: stageAColorSpace, components: [1.0, 1.0, 1.0, 1.0]))
+        let stageAAttrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(rawValue: kCTFontAttributeName as String): stageAFont,
+            NSAttributedString.Key(rawValue: kCTForegroundColorAttributeName as String): stageAFgColor,
+            NSAttributedString.Key(rawValue: kCTKernAttributeName as String): NSNumber(value: 8.0),
+        ]
+        let stageALine = CTLineCreateWithAttributedString(
+            NSAttributedString(string: "星际远航", attributes: stageAAttrs) as CFAttributedString
+        )
+        var stageAAscent: CGFloat = 0
+        var stageADescent: CGFloat = 0
+        var stageALeading: CGFloat = 0
+        let stageALineW = CGFloat(CTLineGetTypographicBounds(stageALine, &stageAAscent, &stageADescent, &stageALeading))
+        stageACtx.textMatrix = .identity
+        stageACtx.textPosition = CGPoint(
+            x: (CGFloat(stageAWidth) - stageALineW) * 0.5,
+            y: (CGFloat(stageAHeight) - (stageAAscent + stageADescent)) * 0.5 + stageADescent
+        )
+        CTLineDraw(stageALine, stageACtx)
+        let stageACg = try XCTUnwrap(stageACtx.makeImage())
+        let stageAMutable = NSMutableData()
+        let stageADest = try XCTUnwrap(
+            CGImageDestinationCreateWithData(stageAMutable as CFMutableData, "public.png" as CFString, 1, nil)
+        )
+        CGImageDestinationAddImage(stageADest, stageACg, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(stageADest))
+        let stageAZhLogoPng = stageAMutable as Data
+
         TmdbNetworkCoordinator.shared.resetCircuitBreakers()
         TmdbNetworkCoordinator.shared.setMirrorOverrides(apiMirror: "", imageMirror: "")
 
@@ -2084,8 +2130,8 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
                         "file_path": "/v7_stage_a_zh.png",
                         "iso_639_1": "zh",
                         "iso_3166_1": "CN",
-                        "width": 500,
-                        "height": 150,
+                        "width": 560,
+                        "height": 180,
                         "vote_average": 9.2,
                     ]
                     let root: [String: Any] = ["logos": [zhEntry]]
@@ -2096,7 +2142,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
                 return V7MockHttpReply(
                     statusCode: 200,
                     headers: ["Content-Type": "image/png"],
-                    body: validLogoPng,
+                    body: stageAZhLogoPng,
                     delaySeconds: 0.0
                 )
             }
@@ -2113,7 +2159,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
                 return V7MockHttpReply(
                     statusCode: 200,
                     headers: ["Content-Type": "image/png"],
-                    body: validLogoPng,
+                    body: stageAZhLogoPng,
                     delaySeconds: 0.01
                 )
             }
@@ -2144,8 +2190,8 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         XCTAssertEqual(raceResolved.sourceUrl, stageATmdbLogoUrl)
         _ = stageABingHits.value // Under V16 hedged parallel race, Bing launches concurrently at t=0ms while TMDB retains authoritative priority
         XCTAssertEqual(Array(raceResolved.imageData.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
-        XCTAssertEqual(raceResolved.pixelWidth, 304)
-        XCTAssertEqual(raceResolved.pixelHeight, 84)
+        XCTAssertGreaterThanOrEqual(raceResolved.pixelWidth, 220)
+        XCTAssertGreaterThanOrEqual(raceResolved.pixelHeight, 60)
 
         // Shared title/year RAM cache hits immediately for both exact year and yearless lookups
         let ramHitExact = logoService.cachedLogo(title: "星际远航", year: "2025", isPrivate: false)
@@ -2156,6 +2202,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
             logoService.cachedLogo(title: "星际远航", year: "2025", isPrivate: true),
             "Public RAM logo cache must stay isolated from private space"
         )
+        #endif
 
         // 8D-2. Open .api circuit breaker (0 TMDB hits): Stage B Bing rejects textless blank graphic
         // and accepts OCR-verified synthetic CoreText "STARFALL" PNG in < 2.5s.

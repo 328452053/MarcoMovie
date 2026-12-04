@@ -961,7 +961,7 @@ final class EcosystemAndPrivacyTests: XCTestCase {
             lowPowerThermalMode: false
         )
         XCTAssertEqual(props4Gb["demuxer-max-bytes"], "\(64 * 1024 * 1024)")
-        XCTAssertEqual(props4Gb["hwdec-image-format"], "nv12")
+        XCTAssertEqual(props4Gb["hwdec-image-format"], "auto")
         XCTAssertEqual(props4Gb["hdr-compute-peak"], "yes")
         XCTAssertEqual(props4Gb["volume-max"], "200")
         XCTAssertTrue(props4Gb["af"]?.contains("dynaudnorm") == true)

@@ -831,7 +831,8 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
     )
     text = _patch_replace_once(text, worker_anchor, worker_replacement, "host.cjs worker fetch interceptor")
 
-    # 1b. Worker thread: preserve default config in bundle.start() and mount companion index.config.cjs when present
+    # 1b. Worker thread: preserve default config in bundle.start() and mount companion index.config.cjs when present,
+    # with dual-mode adaptive fallback to bundle.start({}) for catServerFactory bundles lacking default cfg.
     bundle_start_anchor = (
         "    const bundle = require(workerData.script);\n"
         "    if (typeof bundle.start !== 'function') throw Error('entry');\n"
@@ -848,7 +849,28 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
         "      }\n"
         "      await bundle.start(cfgMod);\n"
         "    } else {\n"
-        "      await bundle.start();\n"
+        "      let __iosStartFailed = false;\n"
+        "      try {\n"
+        "        await bundle.start();\n"
+        "      } catch (_) {\n"
+        "        __iosStartFailed = true;\n"
+        "      }\n"
+        "      if (!__iosStartFailed && main && !main.listening) {\n"
+        "        await new Promise((resolve) => {\n"
+        "          const onReady = () => { clearTimeout(timer); main?.off?.('error', onErr); resolve(); };\n"
+        "          const onErr = () => { clearTimeout(timer); main?.off?.('listening', onReady); resolve(); };\n"
+        "          const timer = setTimeout(() => { main?.off?.('listening', onReady); main?.off?.('error', onErr); resolve(); }, 200);\n"
+        "          main.once('listening', onReady);\n"
+        "          main.once('error', onErr);\n"
+        "        });\n"
+        "      }\n"
+        "      if (__iosStartFailed || !main || !main.listening) {\n"
+        "        if (main) {\n"
+        "          try { main.close(); } catch (_) {}\n"
+        "          main = null;\n"
+        "        }\n"
+        "        await bundle.start({});\n"
+        "      }\n"
         "    }"
     )
     text = _patch_replace_once(

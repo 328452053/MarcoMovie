@@ -15,6 +15,9 @@ import CoreText
 #if canImport(ImageIO)
 import ImageIO
 #endif
+#if canImport(Vision)
+import Vision
+#endif
 
 // MARK: - Isolated V14 Mock URLProtocol
 
@@ -220,7 +223,13 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
 
     #if canImport(CoreGraphics) && canImport(CoreText) && canImport(ImageIO)
     /// Generates a crisp transparent wordmark PNG rendered via CoreText so Vision OCR & strict validator both pass.
-    private func makeCoreTextWordmarkPng(text: String, width: Int = 520, height: Int = 140) throws -> Data {
+    private func makeCoreTextWordmarkPng(
+        text: String,
+        width: Int = 520,
+        height: Int = 140,
+        fontSize: CGFloat = 62.0,
+        kern: CGFloat = 0.0
+    ) throws -> Data {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
         let ctx = try XCTUnwrap(
@@ -235,15 +244,18 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
             )
         )
         ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
-        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 62.0, nil)
+        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, fontSize, nil)
         let whiteComponents: [CGFloat] = [1.0, 1.0, 1.0, 1.0]
         let fgColor = try XCTUnwrap(CGColor(colorSpace: colorSpace, components: whiteComponents))
-        let attrs: [NSAttributedString.Key: Any] = [
+        var attrs: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(rawValue: kCTFontAttributeName as String): font,
             NSAttributedString.Key(rawValue: kCTForegroundColorAttributeName as String): fgColor,
             NSAttributedString.Key(rawValue: kCTStrokeColorAttributeName as String): fgColor,
             NSAttributedString.Key(rawValue: kCTStrokeWidthAttributeName as String): NSNumber(value: -3.0),
         ]
+        if kern != 0.0 {
+            attrs[NSAttributedString.Key(rawValue: kCTKernAttributeName as String)] = NSNumber(value: Double(kern))
+        }
         let attrStr = NSAttributedString(string: text, attributes: attrs)
         let line = CTLineCreateWithAttributedString(attrStr as CFAttributedString)
         var ascent: CGFloat = 0
@@ -431,6 +443,14 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
         )
 
         // 3A. TMDB original primary fetch succeeds directly (TMDB logo_sizes has no w1280 bucket)
+        #if canImport(CoreText) && canImport(Vision)
+        let interstellarRetinaPng = try makeCoreTextWordmarkPng(
+            text: "INTERSTELLAR",
+            width: 1160,
+            height: 260,
+            fontSize: 112.0,
+            kern: 6.0
+        )
         let sawOriginal = V14LockedBox(false)
         let sawW500 = V14LockedBox(false)
         V14MockURLProtocol.setHandler { request in
@@ -457,11 +477,11 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
             }
             if url.path.hasSuffix("/t/p/original/v14_retina_logo.png") {
                 sawOriginal.withLock { $0 = true }
-                return .data(retinaLogoPng, statusCode: 200, contentType: "image/png")
+                return .data(interstellarRetinaPng, statusCode: 200, contentType: "image/png")
             }
             if url.path.hasSuffix("/t/p/w500/v14_retina_logo.png") {
                 sawW500.withLock { $0 = true }
-                return .data(retinaLogoPng, statusCode: 200, contentType: "image/png")
+                return .data(interstellarRetinaPng, statusCode: 200, contentType: "image/png")
             }
             return .text("Not Found", statusCode: 404)
         }
@@ -486,7 +506,7 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
         // 3B. When original returns 404, TMDB ClearLogo must automatically fall back to w500
         let sawFallbackOriginal = V14LockedBox(false)
         let sawFallbackW500 = V14LockedBox(false)
-        let sdLogoPng = try makeTransparentLogoPng(width: 480, height: 120)
+        let sdLogoPng = try makeCoreTextWordmarkPng(text: "INCEPTION", width: 520, height: 140, fontSize: 62.0)
         V14MockURLProtocol.setHandler { request in
             guard let url = request.url else { return .text("Not Found", statusCode: 404) }
             if url.path.contains("/3/search/multi") {
@@ -535,6 +555,7 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
         XCTAssertTrue(sawFallbackOriginal.withLock { $0 }, "TMDB ClearLogo must try /t/p/original/ first")
         XCTAssertTrue(sawFallbackW500.withLock { $0 }, "TMDB ClearLogo must fall back to w500 when original returns 404")
         XCTAssertTrue(resolvedB?.sourceUrl.contains("/t/p/w500/v14_fallback_logo.png") == true)
+        #endif
         #endif
     }
 

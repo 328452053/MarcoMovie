@@ -42,6 +42,7 @@ private final class CinemaDecodedLogoCacheStore: @unchecked Sendable {
         let normalizedTitle: String
         let effectiveYear: String
         let directLogoUrl: String
+        let wantMotionComic: Bool
         let primaryKey: String
         let exactTitleKey: String
         let yearlessTitleKey: String
@@ -130,11 +131,14 @@ private final class CinemaDecodedLogoCacheStore: @unchecked Sendable {
             ? overrideYear
             : extractFourDigitYear(extractedVideoYear)
 
-        let exactTitleKey = normalizedTitle.isEmpty ? "" : "title|\(normalizedTitle)|\(effectiveYear)"
-        let yearlessTitleKey = normalizedTitle.isEmpty ? "" : "title|\(normalizedTitle)|"
+        let wantMotionComic = SeriesScraperService.isMotionComic(video: video, override: override)
+        let mcTag = wantMotionComic ? "mc1" : "mc0"
+
+        let exactTitleKey = normalizedTitle.isEmpty ? "" : "title|\(normalizedTitle)|\(effectiveYear)|\(mcTag)"
+        let yearlessTitleKey = normalizedTitle.isEmpty ? "" : "title|\(normalizedTitle)||\(mcTag)"
         let primaryKey: String
         if !directLogoUrl.isEmpty {
-            primaryKey = "direct|\(directLogoUrl)|\(normalizedTitle)|\(effectiveYear)"
+            primaryKey = "direct|\(directLogoUrl)|\(normalizedTitle)|\(effectiveYear)|\(mcTag)"
         } else {
             primaryKey = exactTitleKey
         }
@@ -142,6 +146,7 @@ private final class CinemaDecodedLogoCacheStore: @unchecked Sendable {
             normalizedTitle: normalizedTitle,
             effectiveYear: effectiveYear,
             directLogoUrl: directLogoUrl,
+            wantMotionComic: wantMotionComic,
             primaryKey: primaryKey,
             exactTitleKey: exactTitleKey,
             yearlessTitleKey: yearlessTitleKey
@@ -677,6 +682,7 @@ public final class CinemaDepthTitleView: UIView {
     private var activeNormalizedTitleKey: String = ""
     private var activeDirectLogoUrl: String = ""
     private var activeIsPrivate: Bool = false
+    private var activeWantMotionComic: Bool = false
     private var originalLogoImage: UIImage?
     private var darkBackdropLogoImage: UIImage?
     private var currentLogoMetrics: LogoColorMetrics?
@@ -903,6 +909,7 @@ public final class CinemaDepthTitleView: UIView {
         if hasValidIdentity,
            keys.normalizedTitle == activeNormalizedTitleKey,
            keys.directLogoUrl == activeDirectLogoUrl,
+           keys.wantMotionComic == activeWantMotionComic,
            isPrivate == activeIsPrivate,
            (isShowingClearLogo || resolveTask != nil)
         {
@@ -939,6 +946,7 @@ public final class CinemaDepthTitleView: UIView {
 
         activeNormalizedTitleKey = keys.normalizedTitle
         activeDirectLogoUrl = keys.directLogoUrl
+        activeWantMotionComic = keys.wantMotionComic
         activeIsPrivate = isPrivate
 
         configuredMaxWidth = max(140, maxWidth)
@@ -982,6 +990,7 @@ public final class CinemaDepthTitleView: UIView {
             ? StylizedTitleLogoService.shared.cachedLogo(
                 title: displayTitle,
                 year: extractedYear,
+                wantMotionComic: keys.wantMotionComic,
                 isPrivate: isPrivate
             )
             : nil)
@@ -1291,6 +1300,7 @@ public final class CinemaDepthTitleView: UIView {
         activeRequestToken &+= 1
         activeNormalizedTitleKey = ""
         activeDirectLogoUrl = ""
+        activeWantMotionComic = false
         activeIsPrivate = false
         originalLogoImage = nil
         darkBackdropLogoImage = nil

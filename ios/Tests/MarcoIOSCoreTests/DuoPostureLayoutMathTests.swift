@@ -353,6 +353,43 @@ final class DuoPostureLayoutMathTests: XCTestCase {
         XCTAssertEqual(padLandscape.singlePaneModalRect.width, 780.0, accuracy: 1e-6)
         XCTAssertEqual(padLandscape.singlePaneModalRect.height, 660.0, accuracy: 1e-6)
         XCTAssertEqual(padLandscape.singlePaneModalRect.midX, padLandscape.bounds.midX, accuracy: 1e-6)
+        XCTAssertEqual(padPortrait.contentRightInsetForVerticalDock, 0.0, accuracy: 1e-6)
+        XCTAssertEqual(padLandscape.contentRightInsetForVerticalDock, 0.0, accuracy: 1e-6)
+
+        // V17 iPad status-bar clearance & responsive Home chrome / shelf math
+        let minVisibleClearance = DuoPostureLayoutMath.padStatusBarClearance(
+            physicalSafeAreaTop: 0.0,
+            statusBarFrameHeight: 20.0,
+            isStatusBarHidden: false
+        )
+        XCTAssertEqual(minVisibleClearance, 24.0, accuracy: 1e-6)
+        XCTAssertEqual(DuoPostureLayoutMath.padTopCapsuleMinY(statusBarClearance: minVisibleClearance), 32.0, accuracy: 1e-6)
+
+        let landscapeHeader = DuoPostureLayoutMath.homeHeaderLayout(
+            isPad: true,
+            effectiveWidth: 1180.0,
+            statusBarClearance: minVisibleClearance
+        )
+        XCTAssertTrue(landscapeHeader.isSingleRow)
+        XCTAssertGreaterThanOrEqual(landscapeHeader.topFromPhysicalEdge, 34.0)
+
+        let portraitHeader = DuoPostureLayoutMath.homeHeaderLayout(
+            isPad: true,
+            effectiveWidth: 820.0,
+            statusBarClearance: minVisibleClearance
+        )
+        XCTAssertFalse(portraitHeader.isSingleRow)
+        XCTAssertGreaterThanOrEqual(portraitHeader.topFromPhysicalEdge, 82.0)
+
+        XCTAssertEqual(DuoPostureLayoutMath.curatedTopicBentoColumns(usableWidth: 1100.0), 4)
+        XCTAssertEqual(DuoPostureLayoutMath.curatedTopicBentoColumns(usableWidth: 760.0), 3)
+        XCTAssertEqual(DuoPostureLayoutMath.curatedTopicBentoColumns(usableWidth: 500.0), 2)
+        let cwLandscape = DuoPostureLayoutMath.continueWatchingCardWidth(usableWidth: 1108.0, isLandscape: true)
+        XCTAssertGreaterThanOrEqual(cwLandscape, 236.0)
+        XCTAssertLessThanOrEqual(cwLandscape, 276.0)
+        let cwPortrait = DuoPostureLayoutMath.continueWatchingCardWidth(usableWidth: 764.0, isLandscape: false)
+        XCTAssertGreaterThanOrEqual(cwPortrait, 220.0)
+        XCTAssertLessThanOrEqual(cwPortrait, 260.0)
     }
 
     // MARK: - Launch Arguments & Environment Parsing (Canonical + Legacy Aliases)

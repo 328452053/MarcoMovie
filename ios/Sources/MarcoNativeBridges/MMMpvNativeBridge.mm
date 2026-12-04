@@ -20,6 +20,12 @@
 #ifndef GL_BGRA
 #define GL_BGRA 0x80E1
 #endif
+#ifndef GL_RGBA16F
+#define GL_RGBA16F 0x881A
+#endif
+#ifndef GL_HALF_FLOAT
+#define GL_HALF_FLOAT 0x140B
+#endif
 
 static const int kMpvRingSlots = 2;
 static int kMpvRenderQueueKey = 0;
@@ -89,6 +95,7 @@ static MMDrawableSize MMClampDrawableSize(CGSize size, int fallbackW, int fallba
     int _desiredHeight;
     std::atomic<bool> _destroyed;
     std::atomic<bool> _renderPending;
+    std::atomic<bool> _halfFloatFboActive;
     std::recursive_mutex _mpvMutex;
     std::mutex _callbackMutex;
     dispatch_queue_t _renderQueue;
@@ -115,10 +122,48 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     return YES;
 }
 
+- (BOOL)isHalfFloatFboActive {
+    return _halfFloatFboActive.load() ? YES : NO;
+}
+
+- (BOOL)isNativeGpuNextActive {
+    std::lock_guard<std::recursive_mutex> guard(_mpvMutex);
+    if (_destroyed.load() || !_mpv) {
+        return NO;
+    }
+    char *rawVo = mpv_get_property_string(_mpv, "current-vo");
+    if (rawVo) {
+        NSString *vo = [[NSString stringWithUTF8String:rawVo] lowercaseString];
+        mpv_free(rawVo);
+        if ([vo containsString:@"gpu-next"] || [vo containsString:@"libplacebo"]) {
+            return YES;
+        }
+    }
+    char *rawGpuApi = mpv_get_property_string(_mpv, "gpu-api");
+    if (rawGpuApi) {
+        NSString *api = [[NSString stringWithUTF8String:rawGpuApi] lowercaseString];
+        mpv_free(rawGpuApi);
+        if ([api containsString:@"vulkan"] || [api containsString:@"metal"] || [api containsString:@"libplacebo"]) {
+            char *rawMpvVo = mpv_get_property_string(_mpv, "vo");
+            BOOL isGpuNextVo = NO;
+            if (rawMpvVo) {
+                NSString *voOpt = [[NSString stringWithUTF8String:rawMpvVo] lowercaseString];
+                mpv_free(rawMpvVo);
+                isGpuNextVo = [voOpt containsString:@"gpu-next"];
+            }
+            if (isGpuNextVo) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
 - (nullable instancetype)initWithRenderSize:(CGSize)size {
     if ((self = [super init])) {
         _destroyed.store(false);
         _renderPending.store(false);
+        _halfFloatFboActive.store(false);
         _bufferIndex = 0;
         MMDrawableSize initial = MMClampDrawableSize(size, 1280, 720);
         _desiredWidth = initial.width;
@@ -188,7 +233,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 
     mpv_set_option_string(_mpv, "vo", "libmpv");
     mpv_set_option_string(_mpv, "hwdec", "videotoolbox");
-    mpv_set_option_string(_mpv, "hwdec-image-format", "nv12");
+    mpv_set_option_string(_mpv, "hwdec-image-format", "auto");
     mpv_set_option_string(_mpv, "ao", "audiounit");
     mpv_set_option_string(_mpv, "keep-open", "yes");
     mpv_set_option_string(_mpv, "idle", "yes");
@@ -232,6 +277,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     mpv_observe_property(_mpv, 28, "video-params/colorlevels", MPV_FORMAT_STRING);
     mpv_observe_property(_mpv, 29, "video-out-params/colormatrix", MPV_FORMAT_STRING);
     mpv_observe_property(_mpv, 30, "video-out-params/gamma", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 31, "video-out-params/primaries", MPV_FORMAT_STRING);
 
     __block int rcStatus = -1;
     dispatch_sync(_renderQueue, ^{
@@ -287,39 +333,33 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     }
 }
 
-- (BOOL)rebuildFramebuffersOnRenderQueueWidth:(int)width height:(int)height {
-    if (width >= 2 && height >= 2) {
-        _desiredWidth = width;
-        _desiredHeight = height;
-    }
-    [self releaseFramebuffersOnRenderQueue];
-    _width = 0;
-    _height = 0;
-    _bufferIndex = 0;
-
-    if (width < 2 || height < 2 || !_textureCache) {
-        return NO;
-    }
-
+- (BOOL)allocateFramebuffersOnRenderQueueWidth:(int)width
+                                        height:(int)height
+                                     halfFloat:(BOOL)useHalfFloat {
     NSDictionary *pbAttrs = @{
         (id)kCVPixelBufferMetalCompatibilityKey: @YES,
         (id)kCVPixelBufferOpenGLESCompatibilityKey: @YES,
         (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
     };
 
+    const OSType pixelFormat = useHalfFloat
+        ? kCVPixelFormatType_64RGBAHalf
+        : kCVPixelFormatType_32BGRA;
+    const GLint glInternalFormat = useHalfFloat ? GL_RGBA16F : GL_RGBA;
+    const GLenum glFormat = useHalfFloat ? GL_RGBA : GL_BGRA;
+    const GLenum glType = useHalfFloat ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE;
+
     for (int i = 0; i < kMpvRingSlots; i++) {
         CVReturn status = CVPixelBufferCreate(
             kCFAllocatorDefault,
             (size_t)width,
             (size_t)height,
-            kCVPixelFormatType_32BGRA,
+            pixelFormat,
             (__bridge CFDictionaryRef)pbAttrs,
             &_pixelBuffers[i]
         );
         if (status != kCVReturnSuccess || !_pixelBuffers[i]) {
             [self releaseFramebuffersOnRenderQueue];
-            _width = 0;
-            _height = 0;
             return NO;
         }
 
@@ -329,18 +369,16 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
             _pixelBuffers[i],
             NULL,
             GL_TEXTURE_2D,
-            GL_RGBA,
+            glInternalFormat,
             width,
             height,
-            GL_BGRA,
-            GL_UNSIGNED_BYTE,
+            glFormat,
+            glType,
             0,
             &_cvTextures[i]
         );
         if (status != kCVReturnSuccess || !_cvTextures[i]) {
             [self releaseFramebuffersOnRenderQueue];
-            _width = 0;
-            _height = 0;
             return NO;
         }
 
@@ -360,15 +398,54 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 
         if (fbStatus != GL_FRAMEBUFFER_COMPLETE) {
             [self releaseFramebuffersOnRenderQueue];
-            _width = 0;
-            _height = 0;
             return NO;
         }
+    }
+    return YES;
+}
+
+- (BOOL)rebuildFramebuffersOnRenderQueueWidth:(int)width height:(int)height {
+    if (width >= 2 && height >= 2) {
+        _desiredWidth = width;
+        _desiredHeight = height;
+    }
+    [self releaseFramebuffersOnRenderQueue];
+    _width = 0;
+    _height = 0;
+    _bufferIndex = 0;
+    _halfFloatFboActive.store(false);
+
+    if (width < 2 || height < 2 || !_textureCache) {
+        return NO;
+    }
+
+    // Prefer 16-bit half-float RGBA16F FBO on OpenGL ES 3.0+ to preserve unclamped HDR/DV5 precision;
+    // automatically fall back to 32BGRA if half-float texture/FBO attachment is unsupported.
+    BOOL supportsEs3 = (_eaglContext && _eaglContext.API >= kEAGLRenderingAPIOpenGLES3);
+    BOOL builtHalfFloat = NO;
+    BOOL ok = NO;
+    if (supportsEs3) {
+        ok = [self allocateFramebuffersOnRenderQueueWidth:width height:height halfFloat:YES];
+        builtHalfFloat = ok;
+        if (!ok) {
+            while (glGetError() != GL_NO_ERROR) {}
+        }
+    }
+    if (!ok) {
+        ok = [self allocateFramebuffersOnRenderQueueWidth:width height:height halfFloat:NO];
+        builtHalfFloat = NO;
+    }
+    if (!ok) {
+        _width = 0;
+        _height = 0;
+        _halfFloatFboActive.store(false);
+        return NO;
     }
 
     _width = width;
     _height = height;
     _bufferIndex = 0;
+    _halfFloatFboActive.store(builtHalfFloat);
     return YES;
 }
 
@@ -421,7 +498,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         .fbo = (int)_fbos[slot],
         .w = _width,
         .h = _height,
-        .internal_format = 0,
+        .internal_format = _halfFloatFboActive.load() ? (int)GL_RGBA16F : 0,
     };
     int flipY = 0;
     mpv_render_param params[] = {
@@ -778,6 +855,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
             [self releaseFramebuffersOnRenderQueue];
             self->_width = 0;
             self->_height = 0;
+            self->_halfFloatFboActive.store(false);
             if (self->_textureCache) {
                 CFRelease(self->_textureCache);
                 self->_textureCache = NULL;
@@ -813,6 +891,14 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 @implementation MMMpvNativeBridge
 
 + (BOOL)isRuntimeAvailable {
+    return NO;
+}
+
+- (BOOL)isHalfFloatFboActive {
+    return NO;
+}
+
+- (BOOL)isNativeGpuNextActive {
     return NO;
 }
 

@@ -152,23 +152,65 @@ public enum TransparentLogoValidator {
                 (0..<cornerBlockSize, (height - cornerBlockSize)..<height),
                 ((width - cornerBlockSize)..<width, (height - cornerBlockSize)..<height),
             ]
+            var opaqueCornerBlockCount = 0
             for (xRange, yRange) in cornerBlocks {
+                var blockOpaque = false
                 for cy in yRange {
                     let rowStart = cy * bytesPerRow
                     for cx in xRange {
                         if pixels[rowStart + cx * 4 + 3] > cornerAlphaThreshold {
-                            return TransparentLogoValidationResult(
-                                isValid: false,
-                                reason: "opaque-corner-pixel",
-                                transparentRatio: transparentRatio,
-                                trimmedWidth: trimmedWidth,
-                                trimmedHeight: trimmedHeight,
-                                trimmedAspectRatio: trimmedAspectRatio,
-                                trimmedCropRect: trimmedCropRect
-                            )
+                            blockOpaque = true
+                            break
                         }
                     }
+                    if blockOpaque { break }
                 }
+                if blockOpaque {
+                    opaqueCornerBlockCount += 1
+                }
+            }
+            if opaqueCornerBlockCount > 1 {
+                return TransparentLogoValidationResult(
+                    isValid: false,
+                    reason: "opaque-corner-pixel",
+                    transparentRatio: transparentRatio,
+                    trimmedWidth: trimmedWidth,
+                    trimmedHeight: trimmedHeight,
+                    trimmedAspectRatio: trimmedAspectRatio,
+                    trimmedCropRect: trimmedCropRect
+                )
+            }
+
+            // Reject edge-to-edge solid banners where all 4 outer borders are predominantly opaque.
+            var topOpaque = 0
+            var bottomOpaque = 0
+            let lastRowStart = (height - 1) * bytesPerRow
+            for x in 0..<width {
+                if pixels[x * 4 + 3] > cornerAlphaThreshold { topOpaque += 1 }
+                if pixels[lastRowStart + x * 4 + 3] > cornerAlphaThreshold { bottomOpaque += 1 }
+            }
+            var leftOpaque = 0
+            var rightOpaque = 0
+            let lastColOffset = (width - 1) * 4 + 3
+            for y in 0..<height {
+                let rowStart = y * bytesPerRow
+                if pixels[rowStart + 3] > cornerAlphaThreshold { leftOpaque += 1 }
+                if pixels[rowStart + lastColOffset] > cornerAlphaThreshold { rightOpaque += 1 }
+            }
+            let topRatio = Double(topOpaque) / Double(max(1, width))
+            let bottomRatio = Double(bottomOpaque) / Double(max(1, width))
+            let leftRatio = Double(leftOpaque) / Double(max(1, height))
+            let rightRatio = Double(rightOpaque) / Double(max(1, height))
+            if topRatio >= 0.70 && bottomRatio >= 0.70 && leftRatio >= 0.70 && rightRatio >= 0.70 {
+                return TransparentLogoValidationResult(
+                    isValid: false,
+                    reason: "solid-border-banner",
+                    transparentRatio: transparentRatio,
+                    trimmedWidth: trimmedWidth,
+                    trimmedHeight: trimmedHeight,
+                    trimmedAspectRatio: trimmedAspectRatio,
+                    trimmedCropRect: trimmedCropRect
+                )
             }
         } else {
             let outerCorners: [UInt8] = [
@@ -190,7 +232,7 @@ public enum TransparentLogoValidator {
             }
         }
 
-        let ratioRange: ClosedRange<Double> = strict ? 0.35...0.94 : 0.15...0.97
+        let ratioRange: ClosedRange<Double> = strict ? 0.20...0.97 : 0.15...0.97
         guard ratioRange.contains(transparentRatio) else {
             return TransparentLogoValidationResult(
                 isValid: false,
@@ -216,7 +258,7 @@ public enum TransparentLogoValidator {
             )
         }
 
-        let aspectRange: ClosedRange<Double> = strict ? 1.5...6.8 : 1.1...9.0
+        let aspectRange: ClosedRange<Double> = strict ? 1.05...8.5 : 1.0...9.0
         guard aspectRange.contains(trimmedAspectRatio) else {
             return TransparentLogoValidationResult(
                 isValid: false,
@@ -686,6 +728,8 @@ public enum LogoTitleContentVerifier {
         "表情包", "建模", "jianmo", "公众号", "扫码", "关注", "群音殿", "微信",
         "水印", "素材", "免抠", "千图", "摄图", "花瓣", "png网", "点赞",
         "收藏", "转发", "星穹铁道", "崩坏",
+        "电影节", "国际电影节", "film festival", "filmfestival", "展映",
+        "颁奖", "电影周", "金鸡", "百花", "金爵", "金像", "金马",
     ]
 
     private static let ocrMaxPixelSize = 680
@@ -1347,13 +1391,16 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     public static let shared = StylizedTitleLogoService()
 
     public static let cacheSchemaVersionKey = "marco.clearlogo.cache_schema_version"
-    public static let currentCacheSchemaVersion = 3
+    public static let currentCacheSchemaVersion = 4
     public static let defaultCacheDirectoryName = "MarcoClearLogos"
     private static let legacyCacheDirectoryName = "MarcoTitleLogos"
 
     public static let zhWikipediaHost = "zh.wikipedia.org"
     public static let enWikipediaHost = "en.wikipedia.org"
     public static let wikimediaCommonsHost = "commons.wikimedia.org"
+    public static let tencentVideoHost = "v.qq.com"
+    public static let iqiyiSearchHost = "so.iqiyi.com"
+    public static let iqiyiWebHost = "www.iqiyi.com"
 
     /// Hedged parallel race authoritative micro-preference window (220ms) and max Bing grace wait (180ms).
     public static let authoritativePriorityWindowSeconds: TimeInterval = 0.22
@@ -1364,6 +1411,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     private static let maxMemoryCostBytes = 16 * 1024 * 1024
     private static let maxBingCandidatesToProbe = 6
     private static let maxBilibiliCandidatesToProbe = 4
+    private static let maxTencentCandidatesToProbe = 4
+    private static let maxIqiyiCandidatesToProbe = 4
     private static let maxWikimediaCandidatesToProbe = 6
     private static let candidateDownloadTimeoutSeconds: TimeInterval = 1.6
     private static let missCacheTtlSeconds: TimeInterval = 120
@@ -1383,6 +1432,26 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     )
     private static let bingTurlRegex = try! NSRegularExpression(
         pattern: #""turl"\s*:\s*"(https?:[^"]+)""#,
+        options: [.caseInsensitive]
+    )
+    private static let domesticOfficialLogoJsonFieldRegex = try! NSRegularExpression(
+        pattern: #""(image_title|title_logo|name_pic|title_img|logo_url|title_pic|logo)"\s*:\s*"((?:https?:)?\\?/\\?/[^"\\]*(?:\\.[^"\\]*)*)""#,
+        options: [.caseInsensitive]
+    )
+    private static let domesticOfficialTitleFieldRegex = try! NSRegularExpression(
+        pattern: #""(?:title|name|albumName|docName|c_title|title_name|main_title|album_name|sub_title|series_name)"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)""#,
+        options: [.caseInsensitive]
+    )
+    private static let domesticOfficialLogoImgTagRegex = try! NSRegularExpression(
+        pattern: #"<img\b[^>]*(?:class\s*=\s*["'][^"']*(?:title[_-]?logo|name[_-]?pic|image[_-]?title|logo[_-]?img)[^"']*["']|data-logo[^>]*)[^>]*>"#,
+        options: [.caseInsensitive]
+    )
+    private static let htmlImgSrcAttrRegex = try! NSRegularExpression(
+        pattern: #"(?:data-original|data-src|src)\s*=\s*["']((?:https?:)?//[^"'\s>]+)["']"#,
+        options: [.caseInsensitive]
+    )
+    private static let htmlImgAltAttrRegex = try! NSRegularExpression(
+        pattern: #"(?:alt|title)\s*=\s*["']([^"']+)["']"#,
         options: [.caseInsensitive]
     )
     private static let yearRegex = try! NSRegularExpression(
@@ -1422,6 +1491,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let yearlessKey: String
         let effectiveYear: String
         let hasDirectUrl: Bool
+        let wantMotionComic: Bool
     }
 
     private struct DomesticLogoProbeBatch: Sendable {
@@ -1973,9 +2043,14 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
     }
 
-    /// Canonical normalized title/year cache key shared across Home Hero and Detail
-    /// so navigating from Home Hero to Detail gets a 0ms instant memory hit.
-    public static func normalizedTitleCacheKey(title: String, year: String? = nil) -> String {
+    /// Canonical normalized title/year/work-form cache key shared across Home Hero and Detail
+    /// so navigating from Home Hero to Detail gets a 0ms instant memory hit without cross-polluting
+    /// motion-comic and standard anime/drama caches.
+    public static func normalizedTitleCacheKey(
+        title: String,
+        year: String? = nil,
+        wantMotionComic: Bool = false
+    ) -> String {
         let parsed = CanonicalTitleCleaner.parse(title, year: year)
         let cleaned = parsed.cleanedTitle
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1983,13 +2058,15 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         guard !cleaned.isEmpty else { return "" }
         let explicitYear = extractFourDigitYear(year ?? "")
         let effectiveYear = !explicitYear.isEmpty ? explicitYear : (parsed.extractedYear ?? "")
-        return "title|\(cleaned)|\(effectiveYear)"
+        let mcTag = wantMotionComic ? "mc1" : "mc0"
+        return "title|\(cleaned)|\(effectiveYear)|\(mcTag)"
     }
 
-    /// Synchronous 0ms memory-only `NSCache` lookup by normalized title/year shared across Home Hero and Detail.
+    /// Synchronous 0ms memory-only `NSCache` lookup by normalized title/year/work-form shared across Home Hero and Detail.
     public func cachedLogo(
         title: String,
         year: String? = nil,
+        wantMotionComic: Bool = false,
         isPrivate: Bool = false
     ) -> StylizedLogoResolved? {
         let parsed = CanonicalTitleCleaner.parse(title, year: year)
@@ -2000,14 +2077,15 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
         let explicitYear = Self.extractFourDigitYear(year ?? "")
         let effectiveYear = !explicitYear.isEmpty ? explicitYear : (parsed.extractedYear ?? "")
-        let exactKey = "title|\(cleaned)|\(effectiveYear)"
+        let mcTag = wantMotionComic ? "mc1" : "mc0"
+        let exactKey = "title|\(cleaned)|\(effectiveYear)|\(mcTag)"
         let cache = isPrivate ? privateMemoryCache : publicMemoryCache
 
         if let exact = cache.object(forKey: exactKey as NSString) {
             return exact.resolved
         }
         if !effectiveYear.isEmpty {
-            let yearlessKey = "title|\(cleaned)|"
+            let yearlessKey = "title|\(cleaned)||\(mcTag)"
             if let fallback = cache.object(forKey: yearlessKey as NSString),
                fallback.resolvedYear.isEmpty || fallback.resolvedYear == effectiveYear
             {
@@ -2279,13 +2357,15 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         // Domestic-First Hedged Parallel Race:
         // At t = 0ms, launch concurrently:
         //   1. Bilibili PGC official transparent logo (`resolveFromBilibiliOfficialLogo`)
-        //   2. `cn.bing.com` transparent PNG filtered channel (`resolveFromBing`, strict pure-text alpha + OCR verified)
-        //   3. TMDB fast channel (`resolveFromTmdb`, hard timeout <= 1.6s via `clearLogoHardTimeoutSeconds`)
-        //   4. Wikimedia ONLY IF `coordinator.isOverseasReachableForClearLogo()` is true (hard timeout 1.6s);
+        //   2. Tencent Video official transparent logo (`resolveFromTencentOfficialLogo`)
+        //   3. iQIYI official transparent logo (`resolveFromIqiyiOfficialLogo`)
+        //   4. `cn.bing.com` transparent PNG filtered channel (`resolveFromBing`, strict pure-text alpha + OCR verified)
+        //   5. TMDB fast channel (`resolveFromTmdb`, hard timeout <= 1.6s via `clearLogoHardTimeoutSeconds`, 100% OCR verified)
+        //   6. Wikimedia ONLY IF `coordinator.isOverseasReachableForClearLogo()` is true (hard timeout 1.6s);
         //      otherwise strictly circuit-broken (0 requests to wikipedia.org / wikimedia.org).
         // Authoritative micro-preference window (220ms window / max 180ms Bing grace wait) lets fast
-        // TMDB / Bilibili / Wikimedia win while keeping domestic no-VPN resolution < 450ms and allowing
-        // an in-flight TMDB task to silently refresh RAM + disk cache in the background when Bing wins first.
+        // TMDB / Bilibili / Tencent / iQIYI / Wikimedia win while keeping domestic no-VPN resolution < 450ms
+        // and allowing an in-flight TMDB task to silently refresh RAM + disk cache when Bing wins first.
         for (idx, candidate) in stagedCandidates.enumerated() {
             guard !Task.isCancelled else { return nil }
             let shouldQueryTmdb = canUseTmdbChannel
@@ -2308,6 +2388,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 year: effectiveYear,
                 videoArea: video.area,
                 videoTag: video.tag,
+                wantMotionComic: keys.wantMotionComic,
                 expectsChineseScript: candExpectsChinese,
                 tmdbApiKey: trimmedTmdbKey,
                 shouldQueryTmdb: shouldQueryTmdb,
@@ -2337,12 +2418,14 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     private enum LogoRaceChannel: Sendable {
         case tmdb
         case bilibili
+        case tencent
+        case iqiyi
         case wikimedia
         case bing
 
         var isAuthoritative: Bool {
             switch self {
-            case .tmdb, .bilibili, .wikimedia:
+            case .tmdb, .bilibili, .tencent, .iqiyi, .wikimedia:
                 return true
             case .bing:
                 return false
@@ -2359,6 +2442,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         private let lock = NSLock()
         private var tmdbTask: Task<StylizedLogoResolved?, Never>?
         private var bilibiliTask: Task<StylizedLogoResolved?, Never>?
+        private var tencentTask: Task<StylizedLogoResolved?, Never>?
+        private var iqiyiTask: Task<StylizedLogoResolved?, Never>?
         private var wikimediaTask: Task<StylizedLogoResolved?, Never>?
         private var bingTask: Task<StylizedLogoResolved?, Never>?
         private var graceTask: Task<Void, Never>?
@@ -2369,6 +2454,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             continuation: AsyncStream<LogoRaceEvent>.Continuation,
             tmdb: Task<StylizedLogoResolved?, Never>?,
             bilibili: Task<StylizedLogoResolved?, Never>?,
+            tencent: Task<StylizedLogoResolved?, Never>?,
+            iqiyi: Task<StylizedLogoResolved?, Never>?,
             wikimedia: Task<StylizedLogoResolved?, Never>?,
             bing: Task<StylizedLogoResolved?, Never>?
         ) {
@@ -2377,12 +2464,16 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             self.continuation = continuation
             self.tmdbTask = tmdb
             self.bilibiliTask = bilibili
+            self.tencentTask = tencent
+            self.iqiyiTask = iqiyi
             self.wikimediaTask = wikimedia
             self.bingTask = bing
             lock.unlock()
             if alreadyFinished {
                 tmdb?.cancel()
                 bilibili?.cancel()
+                tencent?.cancel()
+                iqiyi?.cancel()
                 wikimedia?.cancel()
                 bing?.cancel()
                 continuation.finish()
@@ -2406,12 +2497,16 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             finished = true
             let tmdb = tmdbTask
             let bili = bilibiliTask
+            let tencent = tencentTask
+            let iqiyi = iqiyiTask
             let wiki = wikimediaTask
             let bing = bingTask
             let grace = graceTask
             let cont = continuation
             tmdbTask = nil
             bilibiliTask = nil
+            tencentTask = nil
+            iqiyiTask = nil
             wikimediaTask = nil
             bingTask = nil
             graceTask = nil
@@ -2420,6 +2515,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
             grace?.cancel()
             bili?.cancel()
+            tencent?.cancel()
+            iqiyi?.cancel()
             wiki?.cancel()
             bing?.cancel()
             if !preserveTmdb {
@@ -2431,7 +2528,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     }
 
     /// Computes the bounded grace wait before returning a fast verified Bing ClearLogo while
-    /// authoritative channels (TMDB / Bilibili / reachable Wikimedia) are still in-flight:
+    /// authoritative channels (TMDB / Bilibili / Tencent / iQIYI / reachable Wikimedia) are still in-flight:
     /// - Within the 220ms `authoritativePriorityWindowSeconds`: waits `min(remainingWindow, 180ms)`.
     /// - After 220ms: waits at most `min(180ms, max(0, 450ms - elapsed))` so total wall-clock
     ///   latency stays snappy (< 450ms fast-path).
@@ -2455,6 +2552,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         year: String,
         videoArea: String,
         videoTag: String,
+        wantMotionComic: Bool,
         expectsChineseScript: Bool,
         tmdbApiKey: String,
         shouldQueryTmdb: Bool,
@@ -2479,11 +2577,39 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let bilibiliTask = Task<StylizedLogoResolved?, Never> { [self] in
             let res = await self.resolveFromBilibiliOfficialLogo(
                 cleanedTitle: cleanedTitle,
+                originalTitle: originalTitle,
                 year: year,
                 expectsChineseScript: expectsChineseScript,
+                wantMotionComic: wantMotionComic,
                 session: apiSession
             )
             streamContinuation.yield(.channelResult(.bilibili, res))
+            return res
+        }
+
+        let tencentTask = Task<StylizedLogoResolved?, Never> { [self] in
+            let res = await self.resolveFromTencentOfficialLogo(
+                cleanedTitle: cleanedTitle,
+                originalTitle: originalTitle,
+                year: year,
+                expectsChineseScript: expectsChineseScript,
+                wantMotionComic: wantMotionComic,
+                session: apiSession
+            )
+            streamContinuation.yield(.channelResult(.tencent, res))
+            return res
+        }
+
+        let iqiyiTask = Task<StylizedLogoResolved?, Never> { [self] in
+            let res = await self.resolveFromIqiyiOfficialLogo(
+                cleanedTitle: cleanedTitle,
+                originalTitle: originalTitle,
+                year: year,
+                expectsChineseScript: expectsChineseScript,
+                wantMotionComic: wantMotionComic,
+                session: apiSession
+            )
+            streamContinuation.yield(.channelResult(.iqiyi, res))
             return res
         }
 
@@ -2493,6 +2619,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 year: year,
                 originalTitle: originalTitle,
                 expectsChineseScript: expectsChineseScript,
+                wantMotionComic: wantMotionComic,
                 session: bingSession
             )
             streamContinuation.yield(.channelResult(.bing, res))
@@ -2505,6 +2632,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 year: year,
                 videoArea: videoArea,
                 videoTag: videoTag,
+                wantMotionComic: wantMotionComic,
                 apiKey: tmdbApiKey,
                 originalTitleBox: originalTitleBox,
                 session: apiSession
@@ -2519,6 +2647,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 originalTitle: originalTitle,
                 year: year,
                 expectsChineseScript: expectsChineseScript,
+                wantMotionComic: wantMotionComic,
                 session: apiSession
             )
             streamContinuation.yield(.channelResult(.wikimedia, res))
@@ -2529,11 +2658,13 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             continuation: streamContinuation,
             tmdb: tmdbTask,
             bilibili: bilibiliTask,
+            tencent: tencentTask,
+            iqiyi: iqiyiTask,
             wikimedia: wikimediaTask,
             bing: bingTask
         )
 
-        var remainingAuthoritative = 1 + (tmdbTask != nil ? 1 : 0) + (wikimediaTask != nil ? 1 : 0)
+        var remainingAuthoritative = 3 + (tmdbTask != nil ? 1 : 0) + (wikimediaTask != nil ? 1 : 0)
         var remainingTotal = remainingAuthoritative + 1
         let tmdbStarted = (tmdbTask != nil)
         var tmdbCompleted = !tmdbStarted
@@ -2662,6 +2793,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         "银行", "房产", "律师", "地产", "建材", "医疗", "装修", "餐饮", "物流",
         "素材", "模板", "千图", "摄图", "昵图", "包图", "我图", "觅知", "千库",
         "58pic", "ibaotu", "699pic", "nipic", "51miz", "pngtree", "vecteezy",
+        "电影节", "国际电影节", "film festival", "filmfestival", "展映",
+        "颁奖", "电影周", "金鸡", "百花", "金爵", "金像", "金马",
     ]
 
     private static let bingEntertainmentCues: [String] = [
@@ -2676,10 +2809,10 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     ]
 
     private static let foreignOriginAreaTagCues: [String] = [
-        "美国", "英国", "法国", "德国", "日本", "韩国", "欧美", "日剧", "韩剧",
-        "日漫", "泰剧", "印度", "西班牙", "意大利", "加拿大", "澳大利亚", "俄罗斯",
-        "墨西哥", "巴西", "瑞典", "丹麦", "挪威", "美剧", "英剧", "好莱坞",
-        "漫威", "迪士尼", "皮克斯",
+        "美国", "英国", "法国", "德国", "日本", "韩国", "欧美", "欧美剧", "英美",
+        "日剧", "韩剧", "日漫", "泰剧", "印度", "西班牙", "意大利", "加拿大",
+        "澳大利亚", "澳洲", "澳剧", "海外", "俄罗斯", "墨西哥", "巴西", "瑞典",
+        "丹麦", "挪威", "美剧", "英剧", "好莱坞", "漫威", "迪士尼", "皮克斯",
     ]
 
     private static let chineseOriginalLanguages: Set<String> = [
@@ -2771,10 +2904,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
     /// Extracts prioritized transparent logo candidate URLs from Bing `images/async` HTML,
     /// combining upgraded Bing domestic edge CDN thumbnails (`turl`, `w=1200`) and original URLs (`murl`)
-    /// with domestic-host prioritization and interleaved racing order.
+    /// with domestic-host prioritization, bidirectional motion-comic isolation, and interleaved racing order.
     public static func parseBingTransparentLogoCandidates(
         html: String,
-        targetTitle: String = ""
+        targetTitle: String = "",
+        wantMotionComic: Bool = false
     ) -> [String] {
         guard !html.isEmpty else { return [] }
         let normTarget = CuratedDiscoveryService.normalizeMatchKey(targetTitle)
@@ -2842,6 +2976,15 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
             let metaLower = "\(cardTitle) \(cardDesc) \(cardPurl) \(murl) \(turl)".lowercased()
             if bingLogoSpamTokens.contains(where: { metaLower.contains($0) }) {
+                continue
+            }
+
+            guard SeriesScraperService.isAllowedArtworkCandidate(
+                wantMotionComic: wantMotionComic,
+                candidateTitle: cardTitle,
+                candidateContext: "\(cardDesc) \(cardPurl)",
+                candidateUrl: hasValidMurl ? murl : turl
+            ) else {
                 continue
             }
 
@@ -2949,6 +3092,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         return lower.hasSuffix(".cn")
             || lower == "hdslb.com" || lower.hasSuffix(".hdslb.com")
             || lower == "doubanio.com" || lower.hasSuffix(".doubanio.com")
+            || lower == "qpic.cn" || lower.hasSuffix(".qpic.cn")
             || lower.hasSuffix(".bdimg.com") || lower.hasSuffix(".baidu.com")
             || lower.hasSuffix(".bdstatic.com")
             || lower.hasSuffix(".qhimg.com") || lower.hasSuffix(".qhres.com")
@@ -3004,14 +3148,16 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     /// 1. `zh-CN` / `zh-SG` (`iso_639_1 == "zh"` and `iso_3166_1` in `["CN", "SG"]`)
     /// 2. `zh-TW` / `zh-HK` (`iso_639_1 == "zh"` and `iso_3166_1` in `["TW", "HK"]`)
     /// 3. Generic `zh` (`iso_639_1 == "zh"`)
-    /// 4. `en` (`iso_639_1 == "en"`) — strictly excluded when `expectsChineseScript == true`
-    /// 5. `ja` (`iso_639_1 == "ja"`) — strictly excluded when `expectsChineseScript == true`
-    /// 6. `null` / empty (participates in ranking; MUST pass `LogoTitleContentVerifier` OCR verification)
+    /// 4. Work's non-Chinese `originalLanguage` (when `!expectsChineseScript`, e.g. `en`/`ko`/`fr`/`th`)
+    /// 5. `en` (`iso_639_1 == "en"`) — strictly excluded when `expectsChineseScript == true`
+    /// 6. `ja` (`iso_639_1 == "ja"`) — strictly excluded when `expectsChineseScript == true`
+    /// 7. `null` / empty (participates in ranking; 100% of TMDB logos MUST pass `LogoTitleContentVerifier`)
     /// Allows `.svg` vector logos (rasterized to `.png` via `rewriteTmdbLogoPathForCdn`), prefers `.png`/`.svg`,
     /// aspect ratio `>= 1.3`, width `>= 200`, and higher `vote_average`.
     public static func rankTmdbLogoFilePaths(
         from logos: [[String: Any]],
-        expectsChineseScript: Bool = false
+        expectsChineseScript: Bool = false,
+        originalLanguage: String? = nil
     ) -> [String] {
         struct ScoredTmdbLogo {
             let path: String
@@ -3023,6 +3169,17 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let width: Int
             let index: Int
         }
+
+        let normOriginalLang: String = {
+            let cleaned = (originalLanguage ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            guard !cleaned.isEmpty, cleaned != "null", cleaned != "xx" else { return "" }
+            return cleaned.split(separator: "-").first.map(String.init) ?? cleaned
+        }()
+        let hasNonChineseOriginalLang = !normOriginalLang.isEmpty
+            && !chineseOriginalLanguages.contains(normOriginalLang)
+            && normOriginalLang != "zh"
 
         var scored: [ScoredTmdbLogo] = []
         var seen = Set<String>()
@@ -3045,6 +3202,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             } else {
                 rawLang = ""
             }
+            let baseLang = rawLang.split(separator: "-").first.map(String.init) ?? rawLang
 
             let rawRegion: String
             if let regionStr = entry["iso_3166_1"] as? String {
@@ -3071,15 +3229,17 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 || rawLang == "zh-sg"
                 || rawLang == "cn"
             {
-                langRank = 6
+                langRank = 7
             } else if (rawLang == "zh" && (rawRegion == "TW" || rawRegion == "HK"))
                 || rawLang == "zh-tw"
                 || rawLang == "zh-hk"
                 || rawLang == "tw"
                 || rawLang == "hk"
             {
-                langRank = 5
+                langRank = 6
             } else if rawLang == "zh" || rawLang == "yue" || rawLang.hasPrefix("zh-") {
+                langRank = 5
+            } else if hasNonChineseOriginalLang && !baseLang.isEmpty && baseLang == normOriginalLang {
                 langRank = 4
             } else if rawLang == "en" || rawLang.hasPrefix("en-") {
                 langRank = 3
@@ -3152,17 +3312,22 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             .map(\.path)
     }
 
-    /// Parses TMDB `/images` response JSON and returns ranked logo `file_path`s via `rankTmdbLogoFilePaths(from:expectsChineseScript:)`.
+    /// Parses TMDB `/images` response JSON and returns ranked logo `file_path`s via `rankTmdbLogoFilePaths(from:expectsChineseScript:originalLanguage:)`.
     public static func parseTmdbLogoPaths(
         data: Data,
-        expectsChineseScript: Bool = false
+        expectsChineseScript: Bool = false,
+        originalLanguage: String? = nil
     ) -> [String] {
         guard let decoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let logos = decoded["logos"] as? [[String: Any]]
         else {
             return []
         }
-        return rankTmdbLogoFilePaths(from: logos, expectsChineseScript: expectsChineseScript)
+        return rankTmdbLogoFilePaths(
+            from: logos,
+            expectsChineseScript: expectsChineseScript,
+            originalLanguage: originalLanguage
+        )
     }
 
     /// Whitelist of explicit Bilibili PGC official logo field names.
@@ -3219,9 +3384,295 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     public static func parseBilibiliSearchExplicitLogoUrls(
         data: Data,
         targetTitle: String,
-        year: String = ""
+        year: String = "",
+        wantMotionComic: Bool = false
     ) -> [String] {
-        parseBilibiliSearchLogoBatch(data: data, targetTitle: targetTitle, year: year).urls
+        parseBilibiliSearchLogoBatch(
+            data: data,
+            targetTitle: targetTitle,
+            year: year,
+            wantMotionComic: wantMotionComic
+        ).urls
+    }
+
+    // MARK: - Tencent Video & iQIYI Official Transparent ClearLogo Parsers
+
+    private static let domesticBrandLogoNoiseTokens: [String] = [
+        "qq_logo", "tencent_logo", "v_logo", "iqiyi_logo", "qiyi_logo",
+        "favicon", "vip_icon", "site_logo", "brand_logo", "nav_logo",
+        "header_logo", "footer_logo", "channel_logo", "sprite", "avatar",
+        "qrcode", "watermark",
+    ]
+
+    /// Parses Tencent Video (`v.qq.com`) search HTML / embedded SSR JSON payloads for official transparent
+    /// title logo URLs (`image_title`, `title_logo`, `name_pic`, `title_img`, `logo_url`, `title_pic`, `logo`)
+    /// matching `targetTitle` and enforcing bidirectional motion-comic work-form isolation.
+    public static func parseTencentOfficialLogoUrls(
+        html: String,
+        targetTitle: String,
+        wantMotionComic: Bool = false
+    ) -> [String] {
+        extractDomesticOfficialLogoUrls(
+            html: html,
+            targetTitle: targetTitle,
+            wantMotionComic: wantMotionComic
+        )
+    }
+
+    /// Parses iQIYI search HTML / embedded SSR JSON payloads for official transparent title logo URLs
+    /// (`image_title`, `title_logo`, `name_pic`, `title_img`, `logo_url`, `title_pic`, `logo`)
+    /// matching `targetTitle` and enforcing bidirectional motion-comic work-form isolation.
+    public static func parseIqiyiOfficialLogoUrls(
+        html: String,
+        targetTitle: String,
+        wantMotionComic: Bool = false
+    ) -> [String] {
+        extractDomesticOfficialLogoUrls(
+            html: html,
+            targetTitle: targetTitle,
+            wantMotionComic: wantMotionComic
+        )
+    }
+
+    private static func extractDomesticOfficialLogoUrls(
+        html: String,
+        targetTitle: String,
+        wantMotionComic: Bool
+    ) -> [String] {
+        guard !html.isEmpty else { return [] }
+        let cleanedTarget = CanonicalTitleCleaner.clean(targetTitle)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTarget = cleanedTarget.isEmpty
+            ? targetTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            : cleanedTarget
+        let normTarget = CuratedDiscoveryService.normalizeMatchKey(effectiveTarget)
+        guard !normTarget.isEmpty else { return [] }
+
+        var scored: [(url: String, priority: Int, index: Int)] = []
+        var seen = Set<String>()
+        let fullRange = NSRange(html.startIndex..., in: html)
+
+        func cardMatchesTarget(explicitTitles: [String], cardContext: String) -> Bool {
+            if !explicitTitles.isEmpty {
+                return explicitTitles.contains { cand in
+                    let normRaw = CuratedDiscoveryService.normalizeMatchKey(cand)
+                    let normClean = CuratedDiscoveryService.normalizeMatchKey(CanonicalTitleCleaner.clean(cand))
+                    if (!normRaw.isEmpty && normRaw == normTarget)
+                        || (!normClean.isEmpty && normClean == normTarget)
+                    {
+                        return true
+                    }
+                    return CuratedDiscoveryService.titleMatchScore(
+                        targetTitle: effectiveTarget,
+                        candidateTitle: cand
+                    ) >= 60
+                }
+            }
+            let normContext = CuratedDiscoveryService.normalizeMatchKey(cardContext)
+            return !normContext.isEmpty && normContext.contains(normTarget)
+        }
+
+        // 1. JSON SSR / embedded object logo properties (`image_title`, `title_logo`, `name_pic`, etc.)
+        for match in domesticOfficialLogoJsonFieldRegex.matches(in: html, range: fullRange) {
+            guard let keyRange = Range(match.range(at: 1), in: html),
+                  let urlRange = Range(match.range(at: 2), in: html),
+                  let fullSwiftRange = Range(match.range, in: html)
+            else {
+                continue
+            }
+            let fieldKey = String(html[keyRange]).lowercased()
+            let rawUrl = unescapeJsonUrlString(String(html[urlRange]))
+            guard let normalizedUrl = normalizeEligibleDomesticLogoUrl(rawUrl) else { continue }
+            let lowerUrl = normalizedUrl.lowercased()
+            if domesticBrandLogoNoiseTokens.contains(where: { lowerUrl.contains($0) }) {
+                continue
+            }
+
+            let cardContext = extractEnclosingCardContext(in: html, around: fullSwiftRange)
+            let contextLower = cardContext.lowercased()
+            if bingLogoSpamTokens.contains(where: { contextLower.contains($0) }) {
+                continue
+            }
+
+            let cardRange = NSRange(cardContext.startIndex..., in: cardContext)
+            var extractedTitles: [String] = []
+            for tm in domesticOfficialTitleFieldRegex.matches(in: cardContext, range: cardRange) {
+                if let tr = Range(tm.range(at: 1), in: cardContext) {
+                    let rawVal = unescapeJsonUrlString(String(cardContext[tr]))
+                    let stripped = stripHtmlTags(decodeHtmlEntities(rawVal))
+                    if !stripped.isEmpty {
+                        extractedTitles.append(stripped)
+                    }
+                }
+            }
+
+            guard cardMatchesTarget(explicitTitles: extractedTitles, cardContext: cardContext) else {
+                continue
+            }
+
+            let primaryCardTitle = extractedTitles.first ?? ""
+            guard SeriesScraperService.isAllowedArtworkCandidate(
+                wantMotionComic: wantMotionComic,
+                candidateTitle: primaryCardTitle.isEmpty ? cardContext : primaryCardTitle,
+                candidateContext: cardContext,
+                candidateUrl: normalizedUrl
+            ) else {
+                continue
+            }
+
+            guard seen.insert(normalizedUrl).inserted else { continue }
+            var priority = (fieldKey == "logo") ? 1 : 4
+            let pathLower = (URLComponents(string: normalizedUrl)?.path ?? lowerUrl).lowercased()
+            if pathLower.hasSuffix(".png") || lowerUrl.contains("png") {
+                priority += 3
+            }
+            if let host = URLComponents(string: normalizedUrl)?.host, isLikelyDomesticImageHost(host) {
+                priority += 2
+            }
+            scored.append((normalizedUrl, priority, scored.count))
+        }
+
+        // 2. Explicit HTML `<img class="...title_logo...">` fallback tags
+        for match in domesticOfficialLogoImgTagRegex.matches(in: html, range: fullRange) {
+            guard let tagSwiftRange = Range(match.range, in: html) else { continue }
+            let tagHtml = String(html[tagSwiftRange])
+            let tagNsRange = NSRange(tagHtml.startIndex..., in: tagHtml)
+            guard let srcMatch = htmlImgSrcAttrRegex.firstMatch(in: tagHtml, range: tagNsRange),
+                  let srcRange = Range(srcMatch.range(at: 1), in: tagHtml)
+            else {
+                continue
+            }
+            let rawUrl = decodeHtmlEntities(String(tagHtml[srcRange]))
+            guard let normalizedUrl = normalizeEligibleDomesticLogoUrl(rawUrl) else { continue }
+            let lowerUrl = normalizedUrl.lowercased()
+            if domesticBrandLogoNoiseTokens.contains(where: { lowerUrl.contains($0) }) {
+                continue
+            }
+
+            var altTitles: [String] = []
+            for am in htmlImgAltAttrRegex.matches(in: tagHtml, range: tagNsRange) {
+                if let ar = Range(am.range(at: 1), in: tagHtml) {
+                    let altVal = stripHtmlTags(decodeHtmlEntities(String(tagHtml[ar])))
+                    if !altVal.isEmpty { altTitles.append(altVal) }
+                }
+            }
+            let winStart = html.index(tagSwiftRange.lowerBound, offsetBy: -350, limitedBy: html.startIndex) ?? html.startIndex
+            let winEnd = html.index(tagSwiftRange.upperBound, offsetBy: 350, limitedBy: html.endIndex) ?? html.endIndex
+            let cardContext = stripHtmlTags(decodeHtmlEntities(String(html[winStart..<winEnd])))
+            let contextLower = cardContext.lowercased()
+            if bingLogoSpamTokens.contains(where: { contextLower.contains($0) }) {
+                continue
+            }
+            guard cardMatchesTarget(explicitTitles: altTitles, cardContext: cardContext) else {
+                continue
+            }
+            let primaryAlt = altTitles.first ?? ""
+            guard SeriesScraperService.isAllowedArtworkCandidate(
+                wantMotionComic: wantMotionComic,
+                candidateTitle: primaryAlt.isEmpty ? cardContext : primaryAlt,
+                candidateContext: cardContext,
+                candidateUrl: normalizedUrl
+            ) else {
+                continue
+            }
+            guard seen.insert(normalizedUrl).inserted else { continue }
+            var priority = 3
+            if lowerUrl.contains(".png") { priority += 2 }
+            scored.append((normalizedUrl, priority, scored.count))
+        }
+
+        return scored
+            .sorted { lhs, rhs in
+                if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
+                return lhs.index < rhs.index
+            }
+            .map(\.url)
+    }
+
+    private static func extractEnclosingCardContext(
+        in text: String,
+        around matchRange: Range<String.Index>
+    ) -> String {
+        let maxScan = 900
+        var openIdx: String.Index?
+        var depth = 0
+        var scanned = 0
+        var cursor = matchRange.lowerBound
+        while cursor > text.startIndex && scanned < maxScan {
+            cursor = text.index(before: cursor)
+            scanned += 1
+            let ch = text[cursor]
+            if ch == "}" {
+                depth += 1
+            } else if ch == "{" {
+                if depth == 0 {
+                    openIdx = cursor
+                    break
+                }
+                depth -= 1
+            }
+        }
+
+        var closeIdx: String.Index?
+        depth = 0
+        scanned = 0
+        cursor = matchRange.upperBound
+        while cursor < text.endIndex && scanned < maxScan {
+            let ch = text[cursor]
+            cursor = text.index(after: cursor)
+            scanned += 1
+            if ch == "{" {
+                depth += 1
+            } else if ch == "}" {
+                if depth == 0 {
+                    closeIdx = cursor
+                    break
+                }
+                depth -= 1
+            }
+        }
+
+        if let start = openIdx, let end = closeIdx, start < end {
+            return String(text[start..<end])
+        }
+        let fallbackStart = text.index(matchRange.lowerBound, offsetBy: -350, limitedBy: text.startIndex) ?? text.startIndex
+        let fallbackEnd = text.index(matchRange.upperBound, offsetBy: 350, limitedBy: text.endIndex) ?? text.endIndex
+        return String(text[fallbackStart..<fallbackEnd])
+    }
+
+    private static func unescapeJsonUrlString(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "\\/", with: "/")
+            .replacingOccurrences(of: "\\u002F", with: "/", options: .caseInsensitive)
+            .replacingOccurrences(of: "\\u0026", with: "&", options: .caseInsensitive)
+            .replacingOccurrences(of: "\\u003D", with: "=", options: .caseInsensitive)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func normalizeEligibleDomesticLogoUrl(_ raw: String) -> String? {
+        let decoded = decodeHtmlEntities(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !decoded.isEmpty else { return nil }
+        var normalized = decoded
+        if normalized.hasPrefix("//") {
+            normalized = "https:\(normalized)"
+        } else if normalized.lowercased().hasPrefix("http://") {
+            let lower = normalized.lowercased()
+            if !lower.hasPrefix("http://127.0.0.1") && !lower.hasPrefix("http://localhost") {
+                normalized = "https://" + normalized.dropFirst(7)
+            }
+        }
+        guard let comps = URLComponents(string: normalized),
+              let scheme = comps.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = comps.host?.lowercased(),
+              !host.isEmpty
+        else {
+            return nil
+        }
+        let basePath = comps.path.lowercased().split(separator: "@", maxSplits: 1).first.map(String.init) ?? comps.path.lowercased()
+        if basePath.hasSuffix(".svg") || basePath.hasSuffix(".gif") || basePath.hasSuffix(".ico") {
+            return nil
+        }
+        return normalized
     }
 
     // MARK: - Wikimedia / Wikipedia Zero-VPN Logo Parsers & Bing Fallback Query Builder
@@ -3488,20 +3939,31 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     public static func buildBingFallbackQueries(
         cleanedTitle: String,
         year: String = "",
-        originalTitle: String? = nil
+        originalTitle: String? = nil,
+        wantMotionComic: Bool = false
     ) -> [String] {
         let trimmedTitle = cleanedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTitle.isEmpty else { return [] }
 
         let trimmedYear = extractFourDigitYear(year)
         var queries: [String] = []
-        if !trimmedYear.isEmpty {
-            queries.append("\"\(trimmedTitle)\" \(trimmedYear) 透明 png logo -教育 -培训 -公司")
+        if wantMotionComic {
+            if !trimmedYear.isEmpty {
+                queries.append("\"\(trimmedTitle)\" 动态漫画 \(trimmedYear) 透明 png logo -教育 -培训 -公司")
+            } else {
+                queries.append("\"\(trimmedTitle)\" 动态漫画 透明 png logo -教育 -培训 -公司")
+            }
+            queries.append("\"\(trimmedTitle)\" 动态漫画 剧名 logo 透明 png -水印 -素材")
+            queries.append("\"\(trimmedTitle)\" 动态漫画 clearlogo transparent png")
         } else {
-            queries.append("\"\(trimmedTitle)\" 透明 png logo -教育 -培训 -公司")
+            if !trimmedYear.isEmpty {
+                queries.append("\"\(trimmedTitle)\" \(trimmedYear) 透明 png logo -教育 -培训 -公司")
+            } else {
+                queries.append("\"\(trimmedTitle)\" 透明 png logo -教育 -培训 -公司")
+            }
+            queries.append("\"\(trimmedTitle)\" 剧名 logo 透明 png -水印 -素材")
+            queries.append("\"\(trimmedTitle)\" clearlogo transparent png")
         }
-        queries.append("\"\(trimmedTitle)\" 剧名 logo 透明 png -水印 -素材")
-        queries.append("\"\(trimmedTitle)\" clearlogo transparent png")
 
         if let rawOrig = originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
            !rawOrig.isEmpty
@@ -3509,7 +3971,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let normTitle = CuratedDiscoveryService.normalizeMatchKey(trimmedTitle)
             let normOrig = CuratedDiscoveryService.normalizeMatchKey(rawOrig)
             if normOrig != normTitle {
-                queries.append("\"\(rawOrig)\" clearlogo png")
+                queries.append(wantMotionComic ? "\"\(rawOrig)\" 动态漫画 clearlogo png" : "\"\(rawOrig)\" clearlogo png")
             }
         }
         return queries
@@ -3532,14 +3994,15 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     /// Stage A — Tier 2A: TMDB `/3/{movie|tv}/{id}/images` `logos[]` (with built-in read-only fallback
     /// and keyless mirror support). Downloads crisp `original` ClearLogos (TMDB's official `logo_sizes`
     /// has no `w1280` bucket) with automatic `w500` fallback whenever `original` returns 400/404/empty
-    /// or exceeds `maxDownloadBytes`. Explicit language tags are authoritative (`TransparentLogoValidator`
-    /// with 1280px hardware ImageIO downsampling + `LogoScriptVerifier`); untagged `iso_639_1 == null`
-    /// logos 100% MUST pass `LogoTitleContentVerifier`.
+    /// or exceeds `maxDownloadBytes`. 100% of candidate logos across ALL language tags (`zh`, `en`, `ja`,
+    /// `ko`, `null`, etc.) MUST pass `TransparentLogoValidator` + `LogoTitleContentVerifier` OCR verification
+    /// (with foreign drama original-language fallback when no valid Chinese ClearLogo exists).
     private func resolveFromTmdb(
         cleanedTitle: String,
         year: String,
         videoArea: String,
         videoTag: String,
+        wantMotionComic: Bool = false,
         apiKey: String,
         originalTitleBox: OriginalTitleBox? = nil,
         session: URLSession
@@ -3566,12 +4029,25 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
         let tmdbOrigLang = imagesRoot["_marco_original_language"] as? String
         let tmdbOriginCountries = (imagesRoot["_marco_origin_country"] as? [String]) ?? []
+        let tmdbMatchedTitle = (imagesRoot["_marco_matched_title"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let tmdbOrigTitle: String? = {
             let raw = (imagesRoot["_marco_original_title"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return raw.isEmpty ? nil : raw
         }()
         originalTitleBox?.recordIfEmpty(tmdbOrigTitle)
+
+        // Bidirectional motion-comic hard isolation: never serve standard 3D anime TMDB logos
+        // for motion comics or vice versa.
+        let workFormTitle = !tmdbMatchedTitle.isEmpty ? tmdbMatchedTitle : cleanedTitle
+        guard SeriesScraperService.isAllowedArtworkCandidate(
+            wantMotionComic: wantMotionComic,
+            candidateTitle: workFormTitle,
+            candidateContext: tmdbOrigTitle ?? ""
+        ) else {
+            return nil
+        }
 
         guard coordinator.isImageLikelyReachable() else {
             return nil
@@ -3586,117 +4062,165 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         )
 
         let logos = (imagesRoot["logos"] as? [[String: Any]]) ?? []
-        var nullLangPaths = Set<String>()
-        for entry in logos {
-            guard let rawPath = entry["file_path"] as? String else { continue }
-            let trimmedPath = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedPath.isEmpty else { continue }
-            let rawLang: String
-            if let langStr = entry["iso_639_1"] as? String {
-                let cleaned = langStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                rawLang = (cleaned == "null" || cleaned == "xx") ? "" : cleaned
-            } else {
-                rawLang = ""
-            }
-            if rawLang.isEmpty {
-                nullLangPaths.insert(trimmedPath)
-            }
-        }
+        guard !logos.isEmpty else { return nil }
 
-        let paths = Self.rankTmdbLogoFilePaths(from: logos, expectsChineseScript: expectsZh)
-        for path in paths.prefix(5) {
-            if Task.isCancelled { return nil }
-            let remainingForOrig = tmdbBudget - (CFAbsoluteTimeGetCurrent() - tmdbStart)
-            guard remainingForOrig >= 0.15 else { return nil }
-            let cdnPath = Self.rewriteTmdbLogoPathForCdn(path)
-            guard !cdnPath.isEmpty else { continue }
+        func tryCandidatePaths(
+            _ candidatePaths: [String],
+            requireChineseScript: Bool,
+            targetTitleForOcr: String,
+            originalTitleForOcr: String?
+        ) async -> StylizedLogoResolved? {
+            for path in candidatePaths {
+                if Task.isCancelled { return nil }
+                let remainingForOrig = tmdbBudget - (CFAbsoluteTimeGetCurrent() - tmdbStart)
+                guard remainingForOrig >= 0.15 else { return nil }
+                let cdnPath = Self.rewriteTmdbLogoPathForCdn(path)
+                guard !cdnPath.isEmpty else { continue }
 
-            let rawOriginalUrl = "https://image.tmdb.org/t/p/original\(cdnPath)"
-            let effectiveOriginalUrl = coordinator.normalizeTmdbImageUrl(rawOriginalUrl, preferredSize: .heroOriginal)
+                let rawOriginalUrl = "https://image.tmdb.org/t/p/original\(cdnPath)"
+                let effectiveOriginalUrl = coordinator.normalizeTmdbImageUrl(rawOriginalUrl, preferredSize: .heroOriginal)
 
-            var fetchedData: Data?
-            var effectiveUrl = effectiveOriginalUrl
+                var fetchedData: Data?
+                var effectiveUrl = effectiveOriginalUrl
 
-            if let (dataOrig, respOrig) = await coordinator.fetchImageData(
-                rawUrl: rawOriginalUrl,
-                preferredSize: .heroOriginal,
-                session: session,
-                overrideTimeoutSeconds: remainingForOrig
-            ),
-               !Task.isCancelled,
-               let httpOrig = respOrig as? HTTPURLResponse,
-               (200...299).contains(httpOrig.statusCode),
-               !dataOrig.isEmpty,
-               dataOrig.count <= Self.maxDownloadBytes
-            {
-                fetchedData = dataOrig
-                effectiveUrl = effectiveOriginalUrl
-            } else if !Task.isCancelled, coordinator.isImageLikelyReachable() {
-                let remainingFor500 = tmdbBudget - (CFAbsoluteTimeGetCurrent() - tmdbStart)
-                if remainingFor500 >= 0.15 {
-                    let rawW500Url = "https://image.tmdb.org/t/p/w500\(cdnPath)"
-                    let effectiveW500Url = coordinator.normalizeTmdbImageUrl(rawW500Url, preferredSize: .card)
-                    if let (data500, resp500) = await coordinator.fetchImageData(
-                        rawUrl: rawW500Url,
-                        preferredSize: .card,
-                        session: session,
-                        overrideTimeoutSeconds: remainingFor500
-                    ),
-                       !Task.isCancelled,
-                       let http500 = resp500 as? HTTPURLResponse,
-                       (200...299).contains(http500.statusCode),
-                       !data500.isEmpty,
-                       data500.count <= Self.maxDownloadBytes
-                    {
-                        fetchedData = data500
-                        effectiveUrl = effectiveW500Url
+                if let (dataOrig, respOrig) = await coordinator.fetchImageData(
+                    rawUrl: rawOriginalUrl,
+                    preferredSize: .heroOriginal,
+                    session: session,
+                    overrideTimeoutSeconds: remainingForOrig
+                ),
+                   !Task.isCancelled,
+                   let httpOrig = respOrig as? HTTPURLResponse,
+                   (200...299).contains(httpOrig.statusCode),
+                   !dataOrig.isEmpty,
+                   dataOrig.count <= Self.maxDownloadBytes
+                {
+                    fetchedData = dataOrig
+                    effectiveUrl = effectiveOriginalUrl
+                } else if !Task.isCancelled, coordinator.isImageLikelyReachable() {
+                    let remainingFor500 = tmdbBudget - (CFAbsoluteTimeGetCurrent() - tmdbStart)
+                    if remainingFor500 >= 0.15 {
+                        let rawW500Url = "https://image.tmdb.org/t/p/w500\(cdnPath)"
+                        let effectiveW500Url = coordinator.normalizeTmdbImageUrl(rawW500Url, preferredSize: .card)
+                        if let (data500, resp500) = await coordinator.fetchImageData(
+                            rawUrl: rawW500Url,
+                            preferredSize: .card,
+                            session: session,
+                            overrideTimeoutSeconds: remainingFor500
+                        ),
+                           !Task.isCancelled,
+                           let http500 = resp500 as? HTTPURLResponse,
+                           (200...299).contains(http500.statusCode),
+                           !data500.isEmpty,
+                           data500.count <= Self.maxDownloadBytes
+                        {
+                            fetchedData = data500
+                            effectiveUrl = effectiveW500Url
+                        }
                     }
                 }
-            }
 
-            guard let data = fetchedData, !Task.isCancelled else {
-                if !coordinator.isImageLikelyReachable() {
-                    return nil
+                guard let data = fetchedData, !Task.isCancelled else {
+                    if !coordinator.isImageLikelyReachable() {
+                        return nil
+                    }
+                    continue
                 }
-                continue
-            }
 
-            let isUntaggedNullLang = nullLangPaths.contains(path)
-            let targetTitleForOcr = cleanedTitle
-            let originalTitleForOcr = tmdbOrigTitle
-            let needsVision = expectsZh || isUntaggedNullLang
-            let trimmed = await self.runLogoValidationOffPool(needsVision: needsVision) { () -> (data: Data, width: Int, height: Int)? in
-                guard let valid = TransparentLogoValidator.validateTrimAndEncodePngWithSize(
-                    imageData: data,
-                    strict: false
-                ) else {
-                    return nil
-                }
-                if expectsZh {
-                    let outcome = LogoScriptVerifier.verify(
-                        imageData: valid.data,
-                        expectsChineseScript: true
-                    )
-                    guard outcome.accepted else { return nil }
-                }
-                if isUntaggedNullLang {
+                // 100% OCR title consistency enforced across ALL TMDB logo language tags (no exemption).
+                let needsVision = true
+                let trimmed = await self.runLogoValidationOffPool(needsVision: needsVision) { () -> (data: Data, width: Int, height: Int)? in
+                    guard let valid = TransparentLogoValidator.validateTrimAndEncodePngWithSize(
+                        imageData: data,
+                        strict: false
+                    ) else {
+                        return nil
+                    }
+                    if requireChineseScript {
+                        let outcome = LogoScriptVerifier.verify(
+                            imageData: valid.data,
+                            expectsChineseScript: true
+                        )
+                        guard outcome.accepted else { return nil }
+                    }
                     let titleOutcome = LogoTitleContentVerifier.verify(
                         imageData: valid.data,
                         targetTitle: targetTitleForOcr,
                         originalTitle: originalTitleForOcr
                     )
                     guard titleOutcome.accepted else { return nil }
+                    return valid
                 }
-                return valid
+                if let trimmed = trimmed {
+                    return StylizedLogoResolved(
+                        imageData: trimmed.data,
+                        sourceUrl: effectiveUrl,
+                        tier: 2,
+                        pixelWidth: trimmed.width,
+                        pixelHeight: trimmed.height
+                    )
+                }
             }
-            if let trimmed = trimmed {
-                return StylizedLogoResolved(
-                    imageData: trimmed.data,
-                    sourceUrl: effectiveUrl,
-                    tier: 2,
-                    pixelWidth: trimmed.width,
-                    pixelHeight: trimmed.height
+            return nil
+        }
+
+        let primaryPaths = Array(
+            Self.rankTmdbLogoFilePaths(
+                from: logos,
+                expectsChineseScript: expectsZh,
+                originalLanguage: tmdbOrigLang
+            ).prefix(5)
+        )
+        if let resolved = await tryCandidatePaths(
+            primaryPaths,
+            requireChineseScript: expectsZh,
+            targetTitleForOcr: cleanedTitle,
+            originalTitleForOcr: tmdbOrigTitle
+        ) {
+            return resolved
+        }
+
+        // Foreign drama original-language ClearLogo fallback:
+        // If Chinese script was preferred initially but no valid Chinese ClearLogo existed and TMDB
+        // confirms this is a foreign-origin work (e.g. Australian/English/Korean drama), try the
+        // work's official original-language ClearLogo verified via OCR against `tmdbOrigTitle`.
+        let normOrigLang = (tmdbOrigLang ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let baseOrigLang = normOrigLang.split(separator: "-").first.map(String.init) ?? normOrigLang
+        let upperCountries = Set(
+            tmdbOriginCountries
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
+                .filter { !$0.isEmpty }
+        )
+        let isChineseWorkByTmdb = Self.chineseOriginalLanguages.contains(baseOrigLang)
+            || !upperCountries.isDisjoint(with: Self.chineseOriginCountryCodes)
+        let isForeignWorkByTmdb = !isChineseWorkByTmdb && (
+            (!baseOrigLang.isEmpty && baseOrigLang != "zh")
+                || !upperCountries.isDisjoint(with: Self.foreignOriginCountryCodes)
+        )
+
+        if expectsZh && isForeignWorkByTmdb && !Task.isCancelled {
+            let triedSet = Set(primaryPaths)
+            let fallbackPaths = Array(
+                Self.rankTmdbLogoFilePaths(
+                    from: logos,
+                    expectsChineseScript: false,
+                    originalLanguage: tmdbOrigLang
                 )
+                .filter { !triedSet.contains($0) }
+                .prefix(4)
+            )
+            if !fallbackPaths.isEmpty {
+                let fallbackTarget = (tmdbOrigTitle?.isEmpty == false) ? tmdbOrigTitle! : cleanedTitle
+                if let resolved = await tryCandidatePaths(
+                    fallbackPaths,
+                    requireChineseScript: false,
+                    targetTitleForOcr: fallbackTarget,
+                    originalTitleForOcr: cleanedTitle
+                ) {
+                    return resolved
+                }
             }
         }
         return nil
@@ -3795,6 +4319,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         originalTitle: String? = nil,
         year: String = "",
         expectsChineseScript: Bool,
+        wantMotionComic: Bool = false,
         session: URLSession
     ) async -> StylizedLogoResolved? {
         if Task.isCancelled { return nil }
@@ -3857,6 +4382,9 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             discoveryRequests.append((Self.enWikipediaHost, false, enUrl))
         }
 
+        let commonsSearchQuery = wantMotionComic
+            ? "\"\(effectiveTitle)\" 动态漫画 logo"
+            : "\"\(effectiveTitle)\" logo"
         if let commonsUrl = Self.makeWikimediaApiUrl(
             host: Self.wikimediaCommonsHost,
             queryItems: [
@@ -3864,7 +4392,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 URLQueryItem(name: "list", value: "search"),
                 URLQueryItem(name: "srnamespace", value: "6"),
                 URLQueryItem(name: "srlimit", value: "12"),
-                URLQueryItem(name: "srsearch", value: "\"\(effectiveTitle)\" logo"),
+                URLQueryItem(name: "srsearch", value: commonsSearchQuery),
                 URLQueryItem(name: "format", value: "json"),
             ]
         ) {
@@ -3973,7 +4501,12 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 targetTitle: effectiveTitle,
                 originalTitle: cleanedOriginal,
                 expectsChineseScript: expectsChineseScript
-            ).filter { globalSeenFileTitles.insert($0.lowercased()).inserted }
+            ).filter { fileTitle in
+                SeriesScraperService.isAllowedArtworkCandidate(
+                    wantMotionComic: wantMotionComic,
+                    candidateTitle: fileTitle
+                ) && globalSeenFileTitles.insert(fileTitle.lowercased()).inserted
+            }
 
             let batch = Array(ranked.prefix(Self.maxWikimediaCandidatesToProbe))
             guard !batch.isEmpty,
@@ -4116,6 +4649,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         query: String,
         targetTitle: String,
         originalTitle: String?,
+        wantMotionComic: Bool = false,
         session: URLSession
     ) async -> (statusOk: Bool, candidates: [String]) {
         guard !Task.isCancelled else { return (false, []) }
@@ -4142,32 +4676,42 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
 
         let html = String(decoding: data, as: UTF8.self)
-        var candidates = Self.parseBingTransparentLogoCandidates(html: html, targetTitle: targetTitle)
+        var candidates = Self.parseBingTransparentLogoCandidates(
+            html: html,
+            targetTitle: targetTitle,
+            wantMotionComic: wantMotionComic
+        )
         if candidates.isEmpty,
            let orig = originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
            !orig.isEmpty
         {
-            candidates = Self.parseBingTransparentLogoCandidates(html: html, targetTitle: orig)
+            candidates = Self.parseBingTransparentLogoCandidates(
+                html: html,
+                targetTitle: orig,
+                wantMotionComic: wantMotionComic
+            )
         }
         return (true, candidates)
     }
 
     /// Stage B — Controlled Fallback: `cn.bing.com` transparent wide-format PNG retrieval with
     /// automatic cookie warmup retry and expanded fallback queries.
-    /// Executed ONLY when Stage A returns `nil`. 100% of candidates MUST pass `strict: true`
-    /// transparency/aspect validation AND `LogoTitleContentVerifier.verify(...)` OCR title matching.
+    /// 100% of candidates MUST pass `strict: true` transparency/aspect validation AND
+    /// `LogoTitleContentVerifier.verify(...)` OCR title matching.
     private func resolveFromBing(
         cleanedTitle: String,
         year: String,
         originalTitle: String? = nil,
         expectsChineseScript: Bool,
+        wantMotionComic: Bool = false,
         session: URLSession
     ) async -> StylizedLogoResolved? {
         if Task.isCancelled { return nil }
         let queries = Self.buildBingFallbackQueries(
             cleanedTitle: cleanedTitle,
             year: year,
-            originalTitle: originalTitle
+            originalTitle: originalTitle,
+            wantMotionComic: wantMotionComic
         )
         guard !queries.isEmpty else { return nil }
 
@@ -4210,6 +4754,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 query: query,
                 targetTitle: cleanedTitle,
                 originalTitle: originalTitle,
+                wantMotionComic: wantMotionComic,
                 session: session
             )
             if idx == 0 && (!response.statusOk || response.candidates.isEmpty) {
@@ -4225,6 +4770,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                             query: query,
                             targetTitle: cleanedTitle,
                             originalTitle: originalTitle,
+                            wantMotionComic: wantMotionComic,
                             session: session
                         )
                     }
@@ -4238,18 +4784,175 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         return nil
     }
 
+    /// Stage A — Tier 2D: Tencent Video (`v.qq.com`) official transparent ClearLogo channel.
+    /// Extracts official `image_title`/`title_logo`/`name_pic`/`title_img`/`logo_url`/`title_pic`
+    /// URLs and validates 100% of candidates with `TransparentLogoValidator(strict: true)` +
+    /// `LogoTitleContentVerifier.verify(...)`.
+    private func resolveFromTencentOfficialLogo(
+        cleanedTitle: String,
+        originalTitle: String? = nil,
+        year: String,
+        expectsChineseScript: Bool,
+        wantMotionComic: Bool = false,
+        session: URLSession
+    ) async -> StylizedLogoResolved? {
+        _ = year
+        if Task.isCancelled { return nil }
+        let searchQuery = wantMotionComic ? "\(cleanedTitle) 动态漫画" : cleanedTitle
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = Self.tencentVideoHost
+        comps.path = "/x/search/"
+        comps.queryItems = [URLQueryItem(name: "q", value: searchQuery)]
+        guard let searchUrl = comps.url else { return nil }
+
+        var req = URLRequest(url: searchUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3.5)
+        req.httpMethod = "GET"
+        req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://v.qq.com/", forHTTPHeaderField: "Referer")
+        req.setValue("text/html,application/xhtml+xml,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        req.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+
+        guard let (data, resp) = try? await session.marcoData(for: req),
+              !Task.isCancelled,
+              let http = resp as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              !data.isEmpty
+        else {
+            return nil
+        }
+
+        let html = String(decoding: data, as: UTF8.self)
+        let candidates = Self.parseTencentOfficialLogoUrls(
+            html: html,
+            targetTitle: cleanedTitle,
+            wantMotionComic: wantMotionComic
+        )
+        let topCandidates = Array(candidates.prefix(Self.maxTencentCandidatesToProbe))
+        guard !topCandidates.isEmpty, !Task.isCancelled else { return nil }
+
+        return await withTaskGroup(of: StylizedTitleLogoResult?.self) { group in
+            for candidateUrl in topCandidates {
+                group.addTask { [self] in
+                    await self.fetchAndValidateCandidate(
+                        rawUrl: candidateUrl,
+                        headers: ["Referer": "https://v.qq.com/"],
+                        tier: 2,
+                        strict: true,
+                        expectsChineseScript: expectsChineseScript,
+                        requireTitleContentMatch: true,
+                        targetTitle: cleanedTitle,
+                        originalTitle: originalTitle,
+                        session: session
+                    )
+                }
+            }
+            while let outcome = await group.next() {
+                if let resolved = outcome {
+                    group.cancelAll()
+                    return resolved
+                }
+            }
+            return nil
+        }
+    }
+
+    /// Stage A — Tier 2E: iQIYI official transparent ClearLogo channel.
+    /// Constructs search URL and Referer via `URLComponents` and validates 100% of candidates with
+    /// `TransparentLogoValidator(strict: true)` + `LogoTitleContentVerifier.verify(...)`.
+    private func resolveFromIqiyiOfficialLogo(
+        cleanedTitle: String,
+        originalTitle: String? = nil,
+        year: String,
+        expectsChineseScript: Bool,
+        wantMotionComic: Bool = false,
+        session: URLSession
+    ) async -> StylizedLogoResolved? {
+        _ = year
+        if Task.isCancelled { return nil }
+        let searchQuery = wantMotionComic ? "\(cleanedTitle) 动态漫画" : cleanedTitle
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = Self.iqiyiSearchHost
+        comps.path = "/so/q_\(searchQuery)"
+        guard let searchUrl = comps.url else { return nil }
+
+        var refComps = URLComponents()
+        refComps.scheme = "https"
+        refComps.host = Self.iqiyiWebHost
+        refComps.path = "/"
+        let iqiyiReferer = refComps.url?.absoluteString ?? ""
+
+        var req = URLRequest(url: searchUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3.5)
+        req.httpMethod = "GET"
+        req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        if !iqiyiReferer.isEmpty {
+            req.setValue(iqiyiReferer, forHTTPHeaderField: "Referer")
+        }
+        req.setValue("text/html,application/xhtml+xml,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        req.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+
+        guard let (data, resp) = try? await session.marcoData(for: req),
+              !Task.isCancelled,
+              let http = resp as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              !data.isEmpty
+        else {
+            return nil
+        }
+
+        let html = String(decoding: data, as: UTF8.self)
+        let candidates = Self.parseIqiyiOfficialLogoUrls(
+            html: html,
+            targetTitle: cleanedTitle,
+            wantMotionComic: wantMotionComic
+        )
+        let topCandidates = Array(candidates.prefix(Self.maxIqiyiCandidatesToProbe))
+        guard !topCandidates.isEmpty, !Task.isCancelled else { return nil }
+
+        let candidateHeaders: [String: String] = iqiyiReferer.isEmpty ? [:] : ["Referer": iqiyiReferer]
+        return await withTaskGroup(of: StylizedTitleLogoResult?.self) { group in
+            for candidateUrl in topCandidates {
+                group.addTask { [self] in
+                    await self.fetchAndValidateCandidate(
+                        rawUrl: candidateUrl,
+                        headers: candidateHeaders,
+                        tier: 2,
+                        strict: true,
+                        expectsChineseScript: expectsChineseScript,
+                        requireTitleContentMatch: true,
+                        targetTitle: cleanedTitle,
+                        originalTitle: originalTitle,
+                        session: session
+                    )
+                }
+            }
+            while let outcome = await group.next() {
+                if let resolved = outcome {
+                    group.cancelAll()
+                    return resolved
+                }
+            }
+            return nil
+        }
+    }
+
     /// Stage A — Tier 2B: Bilibili PGC Official Explicit Logo ONLY (`media_bangumi` + `media_ft` +
     /// `/pgc/view/web/season`). Strictly extracts explicit official logo fields (`title_logo`,
     /// `horizontal_logo`, `logo`, `title_img`, `word_logo`) and never uses cover/poster/badge/`images`.
+    /// 100% of candidates MUST pass `TransparentLogoValidator(strict: true)` + `LogoTitleContentVerifier`.
     private func resolveFromBilibiliOfficialLogo(
         cleanedTitle: String,
+        originalTitle: String? = nil,
         year: String,
         expectsChineseScript: Bool,
+        wantMotionComic: Bool = false,
         session: URLSession
     ) async -> StylizedLogoResolved? {
         if Task.isCancelled { return nil }
 
-        let encQuery = Self.encodeQueryParam(cleanedTitle)
+        let queryText = wantMotionComic ? "\(cleanedTitle) 动态漫画" : cleanedTitle
+        let encQuery = Self.encodeQueryParam(queryText)
 
         let batches: [DomesticLogoProbeBatch] = await withTaskGroup(of: DomesticLogoProbeBatch.self) { group in
             for searchType in ["media_bangumi", "media_ft"] {
@@ -4259,6 +4962,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         encodedQuery: encQuery,
                         targetTitle: cleanedTitle,
                         year: year,
+                        wantMotionComic: wantMotionComic,
                         session: session
                     )
                 }
@@ -4308,6 +5012,9 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         tier: 2,
                         strict: true,
                         expectsChineseScript: expectsChineseScript,
+                        requireTitleContentMatch: true,
+                        targetTitle: cleanedTitle,
+                        originalTitle: originalTitle,
                         session: session
                     )
                 }
@@ -4327,6 +5034,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         encodedQuery: String,
         targetTitle: String,
         year: String,
+        wantMotionComic: Bool = false,
         session: URLSession
     ) async -> DomesticLogoProbeBatch {
         if Task.isCancelled { return DomesticLogoProbeBatch(urls: [], bilibiliSeasonId: nil) }
@@ -4350,7 +5058,12 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         else {
             return DomesticLogoProbeBatch(urls: [], bilibiliSeasonId: nil)
         }
-        return parseBilibiliSearchLogoBatch(data: data, targetTitle: targetTitle, year: year)
+        return parseBilibiliSearchLogoBatch(
+            data: data,
+            targetTitle: targetTitle,
+            year: year,
+            wantMotionComic: wantMotionComic
+        )
     }
 
     private static func probeBilibiliSeasonLogos(
@@ -4387,7 +5100,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     private static func parseBilibiliSearchLogoBatch(
         data: Data,
         targetTitle: String,
-        year: String
+        year: String,
+        wantMotionComic: Bool = false
     ) -> DomesticLogoProbeBatch {
         guard let decoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let dataMap = decoded["data"] as? [String: Any],
@@ -4402,8 +5116,17 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         for item in list.prefix(8) {
             let rawTitle = stripHtmlTags(stringVal(item["title"]))
             let rawOrgTitle = stripHtmlTags(stringVal(item["org_title"]))
-            let titles = [rawTitle, rawOrgTitle].filter { !$0.isEmpty }
+            let styles = stripHtmlTags(stringVal(item["styles"]))
+            let desc = stripHtmlTags(stringVal(item["desc"]))
+            guard SeriesScraperService.isAllowedArtworkCandidate(
+                wantMotionComic: wantMotionComic,
+                candidateTitle: rawTitle,
+                candidateContext: "\(rawOrgTitle) \(styles) \(desc)"
+            ) else {
+                continue
+            }
 
+            let titles = [rawTitle, rawOrgTitle].filter { !$0.isEmpty }
             var titleScore = 0
             for cand in titles {
                 let s = CuratedDiscoveryService.titleMatchScore(targetTitle: targetTitle, candidateTitle: cand)
@@ -4887,11 +5610,13 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             effectiveYear = CanonicalTitleCleaner.extractYear(from: effectiveTitle, fallbackYear: nil) ?? ""
         }
 
-        let titleKey = cleaned.isEmpty ? "" : "title|\(cleaned)|\(effectiveYear)"
-        let yearlessKey = cleaned.isEmpty ? "" : "title|\(cleaned)|"
+        let wantMotionComic = SeriesScraperService.isMotionComic(video: video, override: override)
+        let mcTag = wantMotionComic ? "mc1" : "mc0"
+        let titleKey = cleaned.isEmpty ? "" : "title|\(cleaned)|\(effectiveYear)|\(mcTag)"
+        let yearlessKey = cleaned.isEmpty ? "" : "title|\(cleaned)||\(mcTag)"
         let primaryKey: String
         if !direct.isEmpty {
-            primaryKey = "direct|\(direct)|\(cleaned)|\(effectiveYear)"
+            primaryKey = "direct|\(direct)|\(cleaned)|\(effectiveYear)|\(mcTag)"
         } else {
             primaryKey = titleKey
         }
@@ -4900,7 +5625,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             titleKey: titleKey,
             yearlessKey: yearlessKey,
             effectiveYear: effectiveYear,
-            hasDirectUrl: !direct.isEmpty
+            hasDirectUrl: !direct.isEmpty,
+            wantMotionComic: wantMotionComic
         )
     }
 

@@ -156,7 +156,6 @@ private struct SettingsSearchEntry {
         // 3. 外观与定制
         SettingsSearchEntry(title: "外观与首页定制", subtitle: "深浅外观、网格密度、副标题模式与海报缓存", category: .appearance, keywords: ["外观与首页定制", "外观", "主题", "深色", "浅色", "密度", "副标题", "缓存", "tmdb", "镜像"], action: .categoryOnly),
         SettingsSearchEntry(title: "首页板块开关与顺序", subtitle: "拖动调整继续观看、精选发现与片源更新顺序", category: .appearance, keywords: ["首页", "板块", "排序", "顺序", "精选", "首推", "继续观看", "home"], action: .openHomeSectionsOrder),
-        SettingsSearchEntry(title: "显示姿态与折叠屏预览", subtitle: "预览 iPhone Duo 合盖外屏、横/竖屏内屏与半折分栏姿态", category: .appearance, keywords: ["iPhone Duo", "折叠屏", "竖排导航", "右侧栏", "姿态", "分栏"], action: .categoryOnly),
 
         // 4. 同步、AI 与安全
         SettingsSearchEntry(title: "WebDAV 预设与连通测试", subtitle: "坚果云 / Nextcloud / 群晖 NAS / AList 一键填入与测通", category: .cloudSync, keywords: ["webdav", "云同步", "坚果云", "nextcloud", "群晖", "synology", "alist", "同步"], action: .categoryOnly),

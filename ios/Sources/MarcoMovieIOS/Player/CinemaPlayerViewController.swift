@@ -823,6 +823,16 @@ public final class CinemaPlayerViewController: UIViewController,
         super.viewWillTransition(to: size, with: coordinator)
         if isReturningToMiniPortrait {
             let isNowPortrait = size.height >= size.width
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            portraitAmbientGlowView.isHidden = true
+            portraitAmbientGlowView.alpha = 0
+            hudContainerView.isHidden = true
+            hudContainerView.alpha = 0
+            topScrimLayer.isHidden = true
+            bottomScrimLayer.isHidden = true
+            view.backgroundColor = .black
+            CATransaction.commit()
             coordinator.animate(alongsideTransition: { [weak self] _ in
                 guard let self = self else { return }
                 if isNowPortrait {
@@ -836,8 +846,13 @@ public final class CinemaPlayerViewController: UIViewController,
                         width: size.width,
                         height: miniHeight
                     )
-                    self.view.backgroundColor = UIColor.black.withAlphaComponent(0.01)
+                    self.view.backgroundColor = .black
+                    self.portraitAmbientGlowView.isHidden = true
                     self.portraitAmbientGlowView.alpha = 0
+                    self.hudContainerView.isHidden = true
+                    self.hudContainerView.alpha = 0
+                    self.topScrimLayer.isHidden = true
+                    self.bottomScrimLayer.isHidden = true
                     self.view.layoutIfNeeded()
                 }
             }, completion: { [weak self] _ in
@@ -1150,6 +1165,14 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func updateScrimFramesForCurrentPosture() {
+        if isReturningToMiniPortrait {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            topScrimLayer.isHidden = true
+            bottomScrimLayer.isHidden = true
+            CATransaction.commit()
+            return
+        }
         let bounds = view.bounds
         guard bounds.width > 0, bounds.height > 0 else { return }
         let snapshot = activePostureSnapshot ?? resolvedPostureSnapshot()
@@ -1293,6 +1316,16 @@ public final class CinemaPlayerViewController: UIViewController,
             duoTabletopDeckAccessoryBar.isHidden = true
             portraitSubtitleDanmakuDeck.isHidden = true
             portraitToLandscapeButton.isHidden = true
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            portraitAmbientGlowView.isHidden = true
+            portraitAmbientGlowView.alpha = 0
+            hudContainerView.isHidden = true
+            hudContainerView.alpha = 0
+            topScrimLayer.isHidden = true
+            bottomScrimLayer.isHidden = true
+            view.backgroundColor = .black
+            CATransaction.commit()
             stageContainer.layer.borderWidth = 0
             stageContainer.layer.borderColor = nil
             return
@@ -6345,10 +6378,12 @@ public final class CinemaPlayerViewController: UIViewController,
                 let isLiveStream = self.context.isLive
 
                 if let returnHandler = returnHandler {
-                    // Transfer live stageContainerView into SplitMiniPlayerViewController before
-                    // non-animated dismiss so there is zero .coverVertical slide-down & zero black frame.
-                    returnHandler(sessionToReturn)
-                    self.dismiss(animated: false)
+                    // Dismiss non-animated FIRST so SplitMiniPlayerViewController.view is reattached to
+                    // the portrait UIWindow with restored .regular vertical SizeClass BEFORE mounting
+                    // the live video stage on the exact same completion frame.
+                    self.dismiss(animated: false) {
+                        returnHandler(sessionToReturn)
+                    }
                 } else {
                     self.dismiss(animated: false) {
                         if !isLiveStream, let presenter = presentingVC, let site = fallbackSite {
@@ -6392,31 +6427,29 @@ public final class CinemaPlayerViewController: UIViewController,
             }
 
             if UIDevice.current.userInterfaceIdiom == .phone && !context.demoPreviewMode {
-                // 1. Immediately fade HUD chrome out so video stays unobstructed during return.
-                let fadeChrome = {
-                    self.hudContainerView.alpha = 0
-                    self.subtitleBackdropView.alpha = 0
-                    self.portraitSubtitleDanmakuDeck.alpha = 0
-                    self.portraitToLandscapeButton.alpha = 0
-                    self.toastPill.alpha = 0
-                    self.gestureHudSurface.alpha = 0
-                    self.skipBannerSurface.alpha = 0
-                    self.alwaysClockSurface.alpha = 0
-                    self.bufferingContainer.alpha = 0
-                }
-                if UIAccessibility.isReduceMotionEnabled {
-                    fadeChrome()
-                } else {
-                    UIView.animate(
-                        withDuration: 0.10,
-                        delay: 0,
-                        options: [.curveEaseOut, .beginFromCurrentState],
-                        animations: fadeChrome
-                    )
-                }
+                // 1. Immediately hide HUD, ambient glow, and scrim layers with zero fade lag and keep
+                //    solid black background so no double-color scrim can ever flash during return.
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                portraitAmbientGlowView.isHidden = true
+                portraitAmbientGlowView.alpha = 0
+                hudContainerView.isHidden = true
+                hudContainerView.alpha = 0
+                topScrimLayer.isHidden = true
+                bottomScrimLayer.isHidden = true
+                subtitleBackdropView.alpha = 0
+                portraitSubtitleDanmakuDeck.alpha = 0
+                portraitToLandscapeButton.alpha = 0
+                toastPill.alpha = 0
+                gestureHudSurface.alpha = 0
+                skipBannerSurface.alpha = 0
+                alwaysClockSurface.alpha = 0
+                bufferingContainer.alpha = 0
+                view.backgroundColor = .black
+                CATransaction.commit()
 
                 // 2. If currently landscape, rotate to portrait FIRST while docking stageContainer to the
-                //    exact top 16:9 mini-player frame, then hand off & dismiss(animated: false).
+                //    exact top 16:9 mini-player frame, then dismiss & hand off on portrait completion.
                 if view.bounds.width > view.bounds.height {
                     isReturningToMiniPortrait = true
                     preferredOrientationMask = .portrait
@@ -6427,7 +6460,7 @@ public final class CinemaPlayerViewController: UIViewController,
                         self?.completePendingPortraitMiniReturnIfNeeded()
                     }
                     pendingPortraitReturnFallbackWorkItem = fallbackWork
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: fallbackWork)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: fallbackWork)
                     return
                 }
 

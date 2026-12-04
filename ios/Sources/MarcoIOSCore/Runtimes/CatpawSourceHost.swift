@@ -442,8 +442,8 @@ public actor CatpawSourceHost {
 
     private static func makeLoopbackSession() -> URLSession {
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 20
-        cfg.timeoutIntervalForResource = 45
+        cfg.timeoutIntervalForRequest = 30
+        cfg.timeoutIntervalForResource = 60
         cfg.httpShouldSetCookies = false
         return URLSession(configuration: cfg)
     }
@@ -876,12 +876,16 @@ public actor CatpawSourceHost {
 
     /// Returns `true` when `code` is a packaged CatPawJS or `CatVodSpiderios` server bundle (`index.cjs` / `index.js`).
     public static func isBundle(_ code: String) -> Bool {
-        if code.contains("catServerFactory") {
+        if code.contains("catServerFactory") || code.contains("catDartServerPort") {
             return true
         }
         return code.contains("CatVodSpider")
-            && code.contains("/full-config")
-            && (code.contains("start") || code.contains("stop") || code.contains("exports"))
+            && (code.contains("/full-config")
+                || code.contains("/config")
+                || code.contains("start")
+                || code.contains("stop")
+                || code.contains("exports")
+                || code.contains("module.exports"))
     }
 
     /// Validates whether `value` is a canonical 64-character lowercase SHA-256 hex digest.
@@ -1860,11 +1864,14 @@ public actor CatpawSourceHost {
         sourceUrl: String? = nil,
         companionConfigCode: String? = nil,
         storage: IOSStorageManager? = nil,
-        fetcher: BundleSourceFetcher? = nil
+        fetcher: BundleSourceFetcher? = nil,
+        installTimeoutSeconds: TimeInterval = 30.0
     ) async throws -> String {
         guard Self.isBundle(code) else {
             throw MarcoError.invalidFormat("脚本不是有效的 CatPawJS 服务包")
         }
+        let effectiveInstallTimeout = max(12.0, installTimeoutSeconds)
+        let effectiveStartupTimeout = min(effectiveInstallTimeout, 20.0)
         // Step 1: Ensure `<rootDirectory>/wexfnwconfig.json` is up-to-date before worker startup
         if let storage = storage {
             _ = syncNetdiskConfig(from: storage)
@@ -1889,7 +1896,10 @@ public actor CatpawSourceHost {
             }
             defer { probeTask.cancel() }
             if transport.isAvailable {
-                _ = try? await ensureRunning(storage: nil)
+                _ = try? await ensureRunning(
+                    storage: nil,
+                    startupTimeoutSeconds: effectiveStartupTimeout
+                )
             }
             if let probedCfg = await probeTask.value {
                 stageCompanionConfigIfValid(code: probedCfg, bundleHash: hash)
@@ -1897,7 +1907,13 @@ public actor CatpawSourceHost {
         }
 
         // Step 4: Query `GET /<hash>/t4` and normalize transient loopback URLs to durable `catpaw://<hash>`
-        let rawT4 = try await callEndpoint(path: "/\(hash)/t4", body: [:], storage: nil)
+        let rawT4 = try await callEndpoint(
+            path: "/\(hash)/t4",
+            body: [:],
+            storage: nil,
+            timeoutSeconds: effectiveInstallTimeout,
+            startupTimeoutSeconds: effectiveStartupTimeout
+        )
         return try Self.normalizeT4Config(rawT4, bundleHash: hash)
     }
 
@@ -1906,7 +1922,9 @@ public actor CatpawSourceHost {
     public func resolveLocalProxyUrl(
         _ rawUrl: String,
         defaultBundleHash: String? = nil,
-        storage: IOSStorageManager? = nil
+        storage: IOSStorageManager? = nil,
+        subscriptionId: String? = nil,
+        bundleFetcher: BundleSourceFetcher? = nil
     ) async throws -> String? {
         let dummyBase = URL(string: "http://127.0.0.1:1/\(String(repeating: "0", count: 64))")!
         guard Self.resolveLocalProxyUrlSync(rawUrl, activeBaseUrl: dummyBase, defaultBundleHash: defaultBundleHash) != nil else {
@@ -1918,9 +1936,9 @@ public actor CatpawSourceHost {
         if let targetHash = Self.extractTargetHashForProxy(rawUrl, defaultBundleHash: effectiveDefaultHash) {
             let resolvedHash = try await resolveOrHealBundleHash(
                 targetHash,
-                subscriptionId: nil,
+                subscriptionId: subscriptionId,
                 storage: storage,
-                fetcher: nil,
+                fetcher: bundleFetcher ?? self.bundleFetcher,
                 allowMissingForMockSession: customSessionInjected
             )
             if resolvedHash != targetHash {
@@ -2463,7 +2481,10 @@ public actor CatpawSourceHost {
     }
 
     /// Ensures the embedded NodeMobile CatPaw host is started and healthy on loopback.
-    public func ensureRunning(storage: IOSStorageManager? = nil) async throws -> URL {
+    public func ensureRunning(
+        storage: IOSStorageManager? = nil,
+        startupTimeoutSeconds: TimeInterval = 12.0
+    ) async throws -> URL {
         if !didRunStartupLegacyMigration {
             _ = migrateLegacyBundlesIfNeeded()
         }
@@ -2493,7 +2514,7 @@ public actor CatpawSourceHost {
             try transport.start(root: rootDirectory.path, script: hostScript.path, ready: readyFile.path)
         }
 
-        let deadline = Date().addingTimeInterval(12.0)
+        let deadline = Date().addingTimeInterval(max(1.0, startupTimeoutSeconds))
         while Date() < deadline {
             try Task.checkCancellation()
             if FileManager.default.fileExists(atPath: readyFile.path),
@@ -2556,7 +2577,9 @@ public actor CatpawSourceHost {
         storage: IOSStorageManager? = nil,
         subscriptionId: String? = nil,
         isPrivate: Bool? = nil,
-        bundleFetcher: BundleSourceFetcher? = nil
+        bundleFetcher: BundleSourceFetcher? = nil,
+        timeoutSeconds: TimeInterval = 25.0,
+        startupTimeoutSeconds: TimeInterval = 12.0
     ) async throws -> String {
         let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
         let isPrivateRequest: Bool = {
@@ -2737,7 +2760,10 @@ public actor CatpawSourceHost {
             effectiveBody["site"] = siteDict
         }
 
-        let base = try await ensureRunning(storage: isPrivateRequest ? nil : storage)
+        let base = try await ensureRunning(
+            storage: isPrivateRequest ? nil : storage,
+            startupTimeoutSeconds: startupTimeoutSeconds
+        )
 
         let finalRoutePath: String
         if let hash = resolvedHash {
@@ -2757,7 +2783,11 @@ public actor CatpawSourceHost {
             || endpointPath.hasPrefix("/t4?")
             || ((endpointPath == "/api" || endpointPath.hasPrefix("/api/") || endpointPath.hasPrefix("/api?")) && effectiveBody.isEmpty)
 
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+        var req = URLRequest(
+            url: url,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: max(5.0, timeoutSeconds)
+        )
         req.httpMethod = useGet ? "GET" : "POST"
         if !useGet {
             req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")

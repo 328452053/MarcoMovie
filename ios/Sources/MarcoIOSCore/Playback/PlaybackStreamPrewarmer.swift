@@ -32,6 +32,8 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
     private var cache: [String: CachedEntry] = [:]
     private var lruOrder: [String] = []
     private var inFlight: [String: InFlightEntry] = [:]
+    private var swallowedFailureCountStorage: Int = 0
+    private var lastSwallowedFailureDescriptionStorage: String?
 
     public init(
         ttlSeconds: TimeInterval = PlaybackStreamPrewarmer.defaultTTLSeconds,
@@ -164,7 +166,7 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
                 }
                 return resolved
             } catch {
-                self?.clearInFlight(key: key, token: token)
+                self?.recordSwallowedFailure(error, key: key, token: token)
                 return nil
             }
         }
@@ -388,7 +390,50 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
         return count
     }
 
+    /// Number of non-cancellation background prewarm errors silently swallowed since init or last reset.
+    public func swallowedFailureCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return swallowedFailureCountStorage
+    }
+
+    /// Diagnostic description of the most recent silently swallowed background prewarm error.
+    public func lastSwallowedFailureDescription() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastSwallowedFailureDescriptionStorage
+    }
+
+    /// Resets background failure diagnostics without disturbing active cache entries or leases.
+    public func resetDiagnostics() {
+        lock.lock()
+        swallowedFailureCountStorage = 0
+        lastSwallowedFailureDescriptionStorage = nil
+        lock.unlock()
+    }
+
     // MARK: - Private Cache, Lease Liveness & In-Flight State Helpers
+
+    private func recordSwallowedFailure(_ error: Error, key: String, token: UUID) {
+        let isCancellation: Bool
+        if error is CancellationError {
+            isCancellation = true
+        } else if let marcoErr = error as? MarcoError, case .cancelled = marcoErr {
+            isCancellation = true
+        } else {
+            isCancellation = false
+        }
+
+        lock.lock()
+        if let current = inFlight[key], current.token == token {
+            inFlight.removeValue(forKey: key)
+        }
+        if !isCancellation {
+            swallowedFailureCountStorage += 1
+            lastSwallowedFailureDescriptionStorage = error.localizedDescription
+        }
+        lock.unlock()
+    }
 
     private enum CacheTakeOutcome {
         case hit(ResolvedPlayback)

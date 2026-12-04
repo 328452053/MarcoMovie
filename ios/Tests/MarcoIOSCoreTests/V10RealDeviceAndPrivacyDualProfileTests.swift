@@ -432,6 +432,60 @@ final class V10RealDeviceAndPrivacyDualProfileTests: XCTestCase {
         return out as Data
     }
 
+    #if canImport(CoreText)
+    private func makeCoreTextWordmarkPng(
+        text: String,
+        fontName: String = "PingFangSC-Semibold",
+        fontSize: CGFloat = 92.0,
+        kern: CGFloat = 10.0,
+        width: Int = 560,
+        height: Int = 180
+    ) throws -> Data {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        let ctx = try XCTUnwrap(
+            CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo
+            )
+        )
+        ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        let font = CTFontCreateWithName(fontName as CFString, fontSize, nil)
+        let fgColor = try XCTUnwrap(CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 1.0]))
+        let attrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(rawValue: kCTFontAttributeName as String): font,
+            NSAttributedString.Key(rawValue: kCTForegroundColorAttributeName as String): fgColor,
+            NSAttributedString.Key(rawValue: kCTKernAttributeName as String): NSNumber(value: Double(kern)),
+        ]
+        let line = CTLineCreateWithAttributedString(
+            NSAttributedString(string: text, attributes: attrs) as CFAttributedString
+        )
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let lineWidth = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+        ctx.textMatrix = .identity
+        ctx.textPosition = CGPoint(
+            x: (CGFloat(width) - lineWidth) * 0.5,
+            y: (CGFloat(height) - (ascent + descent)) * 0.5 + descent
+        )
+        CTLineDraw(line, ctx)
+        let cg = try XCTUnwrap(ctx.makeImage())
+        let out = NSMutableData()
+        let dest = try XCTUnwrap(
+            CGImageDestinationCreateWithData(out as CFMutableData, "public.png" as CFString, 1, nil)
+        )
+        CGImageDestinationAddImage(dest, cg, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        return out as Data
+    }
+    #endif
+
     private func sampleRgbaPixel(
         from cgImage: CGImage,
         x: Int,
@@ -764,7 +818,25 @@ final class V10RealDeviceAndPrivacyDualProfileTests: XCTestCase {
         )
         defer { logoService.clearAllCaches() }
 
-        // 2B-1: Stage A TMDB explicit zh (80ms) wins over fast Bing (5ms); Bing is NEVER queried
+        #if canImport(CoreText) && canImport(Vision)
+        let changanLogoPng = try makeCoreTextWordmarkPng(
+            text: "长安三万里",
+            fontName: "PingFangSC-Semibold",
+            fontSize: 88.0,
+            kern: 6.0,
+            width: 620,
+            height: 180
+        )
+        let santiLogoPng = try makeCoreTextWordmarkPng(
+            text: "三体",
+            fontName: "PingFangSC-Semibold",
+            fontSize: 112.0,
+            kern: 36.0,
+            width: 520,
+            height: 180
+        )
+
+        // 2B-1: Stage A TMDB explicit zh (80ms) wins over fast Bing (5ms) with V17 100% OCR verification
         let bingQueryCount = V10LockedBox<Int>(0)
         V10MockURLProtocol.setHandler { req in
             guard let url = req.url, let host = url.host?.lowercased() else {
@@ -789,15 +861,15 @@ final class V10RealDeviceAndPrivacyDualProfileTests: XCTestCase {
                         "file_path": "/v10_changan_zh.png",
                         "iso_639_1": "zh",
                         "iso_3166_1": "CN",
-                        "width": 500,
-                        "height": 150,
+                        "width": 620,
+                        "height": 180,
                         "vote_average": 9.4,
                     ]
                     return .json(["logos": [logo]], delaySeconds: 0.04)
                 }
             }
             if host == "image.tmdb.org", url.path.hasSuffix("/v10_changan_zh.png") {
-                return .data(validLogoPng, statusCode: 200)
+                return .data(changanLogoPng, statusCode: 200)
             }
             if host == "cn.bing.com" {
                 bingQueryCount.withLock { $0 += 1 }
@@ -821,7 +893,7 @@ final class V10RealDeviceAndPrivacyDualProfileTests: XCTestCase {
         XCTAssertTrue(unwrappedStageA.sourceUrl.hasSuffix("/v10_changan_zh.png"))
         _ = bingQueryCount.value // Under V16 hedged parallel race, Bing races concurrently at t=0ms while TMDB wins within the 220ms priority window
 
-        // 2B-2: Bilibili PGC explicit title_logo accepted while cover is ignored; Bangumi NEVER queried
+        // 2B-2: Bilibili PGC explicit title_logo accepted (with V17 100% OCR) while cover is ignored; Bangumi NEVER queried
         let bangumiHits = V10LockedBox<Int>(0)
         let coverHits = V10LockedBox<Int>(0)
         V10MockURLProtocol.setHandler { req in
@@ -850,10 +922,10 @@ final class V10RealDeviceAndPrivacyDualProfileTests: XCTestCase {
             }
             if host == "cdn.v10.test", url.path == "/bili_cover_nonlogo.png" {
                 coverHits.withLock { $0 += 1 }
-                return .data(validLogoPng, statusCode: 200)
+                return .data(santiLogoPng, statusCode: 200)
             }
             if host == "cdn.v10.test", url.path == "/bili_explicit_title_logo.png" {
-                return .data(validLogoPng, statusCode: 200)
+                return .data(santiLogoPng, statusCode: 200)
             }
             return .text("Not Found", statusCode: 404)
         }
@@ -870,6 +942,7 @@ final class V10RealDeviceAndPrivacyDualProfileTests: XCTestCase {
         XCTAssertEqual(unwrappedBili.sourceUrl, "https://cdn.v10.test/bili_explicit_title_logo.png")
         XCTAssertEqual(coverHits.value, 0, "Bilibili non-logo cover field must NEVER be fetched")
         XCTAssertEqual(bangumiHits.value, 0, "Bangumi API must NEVER be queried in V10")
+        #endif
 
         // 2B-3: TMDB iso_639_1 == null returning blank textless graphic PNG rejected by LogoTitleContentVerifier
         TmdbNetworkCoordinator.shared.resetCircuitBreakers()
@@ -921,7 +994,8 @@ final class V10RealDeviceAndPrivacyDualProfileTests: XCTestCase {
         )
         #endif
 
-        // 2C. ClearLogo cache schema v3 migration (marco.clearlogo.cache_schema_version)
+        // 2C. ClearLogo cache schema v4 migration (marco.clearlogo.cache_schema_version)
+        XCTAssertEqual(StylizedTitleLogoService.currentCacheSchemaVersion, 4)
         let primaryCacheDir = tempRoot.appendingPathComponent("MarcoClearLogos", isDirectory: true)
         let legacyCacheDir = tempRoot.appendingPathComponent("MarcoTitleLogos", isDirectory: true)
         try FileManager.default.createDirectory(at: primaryCacheDir, withIntermediateDirectories: true)
@@ -938,13 +1012,13 @@ final class V10RealDeviceAndPrivacyDualProfileTests: XCTestCase {
         let migrationSuiteName = "com.pilipala.marcoMovie.v10.schema.\(UUID().uuidString)"
         let migrationDefaults = try XCTUnwrap(UserDefaults(suiteName: migrationSuiteName))
         defer { migrationDefaults.removePersistentDomain(forName: migrationSuiteName) }
-        migrationDefaults.set(2, forKey: StylizedTitleLogoService.cacheSchemaVersionKey)
+        migrationDefaults.set(3, forKey: StylizedTitleLogoService.cacheSchemaVersionKey)
 
         let didMigrate = StylizedTitleLogoService.migrateCacheDirectoryIfNeeded(
             directories: [primaryCacheDir, legacyCacheDir],
             userDefaults: migrationDefaults
         )
-        XCTAssertTrue(didMigrate, "Migration must run when stored schema version (2) < 3")
+        XCTAssertTrue(didMigrate, "Migration must run when stored schema version (3) < 4")
         XCTAssertFalse(FileManager.default.fileExists(atPath: stalePng.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: staleMeta.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: legacyPng.path))
@@ -952,18 +1026,18 @@ final class V10RealDeviceAndPrivacyDualProfileTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: primaryCacheDir.path))
         XCTAssertEqual(
             migrationDefaults.integer(forKey: StylizedTitleLogoService.cacheSchemaVersionKey),
-            3
+            StylizedTitleLogoService.currentCacheSchemaVersion
         )
 
         // Subsequent migration call is a no-op and preserves fresh files
-        let freshPng = primaryCacheDir.appendingPathComponent("fresh_v3.png")
+        let freshPng = primaryCacheDir.appendingPathComponent("fresh_v4.png")
         try Data("fresh".utf8).write(to: freshPng)
         let didMigrateSecond = StylizedTitleLogoService.migrateCacheDirectoryIfNeeded(
             directories: [primaryCacheDir, legacyCacheDir],
             userDefaults: migrationDefaults
         )
-        XCTAssertFalse(didMigrateSecond, "Second migration call must return false once at schema v3")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: freshPng.path), "Fresh v3 cache file must survive")
+        XCTAssertFalse(didMigrateSecond, "Second migration call must return false once at schema v4")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: freshPng.path), "Fresh v4 cache file must survive")
 
         // 2D. Read-only TMDB web parsers & isV4BearerToken
         let searchHtml = """

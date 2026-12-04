@@ -73,7 +73,7 @@ public enum IosRamBufferTier: String, CaseIterable, Hashable, Sendable {
     }
 }
 
-/// Builds iOS-tuned libmpv properties for 4K/10-bit NV12 zero-copy VideoToolbox decoding,
+/// Builds iOS-tuned libmpv properties for 4K/10-bit zero-copy VideoToolbox decoding,
 /// RAM-tiered demuxer buffering, HDR tone mapping, thermal backoff, and 4-tier vocal loudness.
 public enum IosMpvProfile {
     /// ~5.2 GiB threshold cleanly separating 6 GB+ devices (~5.5-5.9 GiB reported) from 4 GB devices (~3.6-3.9 GiB).
@@ -136,7 +136,7 @@ public enum IosMpvProfile {
             "cache": "yes",
             "cache-on-disk": "no",
             "hwdec": hwdec,
-            "hwdec-image-format": "nv12",
+            "hwdec-image-format": "auto",
             "vd-lavc-threads": "0",
             "vd-lavc-dr": "yes",
             "framedrop": "vo",
@@ -911,7 +911,7 @@ public struct AdaptivePlaybackPlan: Equatable, Hashable, Sendable {
         mpvCacheMaxMiB: Int,
         mpvCacheBackMiB: Int,
         mpvHwdec: String = "videotoolbox",
-        mpvHwdecImageFormat: String = "nv12",
+        mpvHwdecImageFormat: String = "auto",
         effectiveToneMapping: IosHdrToneMappingMode,
         thermalDowngradeActive: Bool,
         strategyBadge: String,
@@ -1088,7 +1088,7 @@ public enum AdaptivePlaybackAutoTuner {
 
         // 6. Complete tuned libmpv properties
         let mpvHwdec = "videotoolbox"
-        let mpvHwdecImageFormat = "nv12"
+        let mpvHwdecImageFormat = "auto"
         let maxBytes = mpvCacheMaxMiB * 1024 * 1024
         let maxBackBytes = mpvCacheBackMiB * 1024 * 1024
 
@@ -1159,7 +1159,7 @@ public enum AdaptivePlaybackAutoTuner {
             return containerReason
         }
         if StreamQualityAutoRouter.matchesMpvOnlyDolbyVision(stream: stream) {
-            return "检测到杜比视界 Profile 7/8，自动切换至 libmpv 动态色调映射"
+            return "检测到杜比视界 Profile 7 或非原生容器封装，自动切换至 libmpv 动态色调映射"
         }
         if let audioReason = StreamQualityAutoRouter.matchesMpvOnlyAudio(stream: stream) {
             return audioReason
@@ -1534,9 +1534,9 @@ public struct StreamTierRouteDecision: Equatable, Hashable, Sendable {
 }
 
 /// Deterministic V5 4-tier quality & decoder router:
-/// Tier 1 (`avPlayerHardware`) -> clean HLS/MP4/MOV/M4V (including HTTP/HTTPS netdisk proxy streams) & Dolby Vision P5/8.4 + Apple EDR + AC3/EAC3/Atmos/FLAC/ALAC
+/// Tier 1 (`avPlayerHardware`) -> clean HLS/MP4/MOV/M4V (including HTTP/HTTPS netdisk proxy streams) & Dolby Vision P5/P8 + Apple EDR + DDP/EAC3/AC3/Atmos/FLAC/ALAC/AAC
 /// Tier 2 (`avPlayerProxyWash`) -> anti-hotlink headers or disguised image-header TS/M3U8
-/// Tier 3 (`mpvMetalHardware`) -> 4K Remux, DV P7/P8, DTS/TrueHD/MLP/APE/WavPack, ASS/PGS, FLV/TS/MKV/WebM/MPD
+/// Tier 3 (`mpvMetalHardware`) -> 4K Remux, DV P7 (Blu-ray FEL), non-native MKV/ISO/M2TS/FLV/TS/WebM/MPD, DTS/TrueHD/MLP/APE/WavPack, ASS/PGS
 /// Tier 4 (`mpvMultiCoreSoftware`) -> Hi10P, 10bit AVC, VC-1, MPEG-2, RMVB/AVI/WMV/DivX/VOB/ASF, AV1 software
 public enum StreamQualityAutoRouter {
     private static let legacySoftwareExtRegex = try! NSRegularExpression(
@@ -1579,6 +1579,11 @@ public enum StreamQualityAutoRouter {
         options: [.caseInsensitive]
     )
 
+    private static let bareDvProfile7Regex = try! NSRegularExpression(
+        pattern: #"(?<![a-z0-9])p7(?![a-z0-9])"#,
+        options: [.caseInsensitive]
+    )
+
     private static let bareDvProfile78Regex = try! NSRegularExpression(
         pattern: #"(?<![a-z0-9])p(?:7|8(?!\.4))(?![a-z0-9])"#,
         options: [.caseInsensitive]
@@ -1586,7 +1591,7 @@ public enum StreamQualityAutoRouter {
 
     /// Matches ONLY audio codecs Apple `AVPlayer` cannot natively hardware-decode:
     /// DTS / DTS-HD / DTS:X / DTS-MA / DTS-ES / DTSX / DCA / TrueHD / MLP / APE / WavPack (`wv`).
-    /// Apple-native hardware-supported EAC3 / AC3 / Atmos / FLAC / ALAC / LPCM stay on Tier 1/2 `AVPlayer`.
+    /// Apple-native hardware-supported DDP / E-AC-3 / EAC3 / DD+ / AC3 / Atmos / FLAC / ALAC / AAC / LPCM stay on Tier 1/2 `AVPlayer`.
     private static let cinemaMultiChannelAudioRegex = try! NSRegularExpression(
         pattern: #"(?<![a-z0-9])(?:dts(?:[\s._:\-]*(?:hd(?:[\s._:\-]*ma)?|x|ma|es))?|dtsx|dca|truehd|mlp|ape|wavpack|wv)(?![a-z0-9])"#,
         options: [.caseInsensitive]
@@ -1665,7 +1670,7 @@ public enum StreamQualityAutoRouter {
         } else {
             resolvedTier = .avPlayerHardware
             if stream.isLikelyDolbyVision {
-                baseReason = "原生杜比视界（P5/8.4）兼容封装直出 AVPlayer 硬解与原彩 EDR"
+                baseReason = "原生杜比视界（P5/P8）兼容封装直出 AVPlayer 硬解与原彩 EDR"
             } else if stream.isLive {
                 baseReason = "标准直播流直出低功耗 Apple AVPlayer 硬解"
             } else {
@@ -1696,7 +1701,7 @@ public enum StreamQualityAutoRouter {
         mpvProps["hwdec"] = effectiveTier.mpvHwdecValue
         mpvProps["vd-lavc-threads"] = effectiveTier.mpvLavcThreadsValue
         if effectiveTier == .mpvMetalHardware {
-            mpvProps["hwdec-image-format"] = "nv12"
+            mpvProps["hwdec-image-format"] = "auto"
         }
 
         let badgeLabel = basePlan.thermalDowngradeActive
@@ -1884,7 +1889,7 @@ public enum StreamQualityAutoRouter {
 
         let combined = combinedMetadataText(for: stream)
         if isDolbyVisionProfile7Or8(stream: stream, combinedText: combined) {
-            return "检测到杜比视界 Profile 7/8，直连 libmpv Metal 硬解动态色调映射"
+            return "检测到杜比视界 Profile 7 或非原生容器封装，直连 libmpv Metal 硬解动态色调映射"
         }
 
         if stream.hasStyledOrBitmapSubtitle {
@@ -1919,6 +1924,19 @@ public enum StreamQualityAutoRouter {
         return nil
     }
 
+    private static func isDolbyVisionProfile7(
+        stream: StreamFeatureProfile,
+        combinedText: String
+    ) -> Bool {
+        if matches(dvProfile7Regex, in: combinedText) {
+            return true
+        }
+        if stream.isLikelyDolbyVision && matches(bareDvProfile7Regex, in: combinedText) {
+            return true
+        }
+        return false
+    }
+
     private static func isDolbyVisionProfile7Or8(
         stream: StreamFeatureProfile,
         combinedText: String
@@ -1926,7 +1944,16 @@ public enum StreamQualityAutoRouter {
         if matches(dvProfile84Regex, in: combinedText) {
             return false
         }
-        if matches(dvProfile7Regex, in: combinedText) || matches(dvProfile8Regex, in: combinedText) {
+        // Dual-layer Blu-ray FEL (Profile 7) always requires libmpv even if remuxed into .mp4.
+        if isDolbyVisionProfile7(stream: stream, combinedText: combinedText) {
+            return true
+        }
+        // Apple-native containers (.mp4/.m4v/.mov/.m3u8, including proxy-washed netdisk MP4)
+        // with Dolby Vision P5/P8/P8.1/P8.4 + native audio ALWAYS route to AVPlayer hardware EDR!
+        if stream.isAppleNativeFriendly {
+            return false
+        }
+        if matches(dvProfile8Regex, in: combinedText) {
             return true
         }
         if stream.isLikelyDolbyVision && matches(bareDvProfile78Regex, in: combinedText) {
@@ -2229,25 +2256,27 @@ public struct DolbyVisionProfile5ColorMath: Equatable, Hashable, Sendable {
 
     /// Step 1: Undo OpenGLES `ra_gl` display transfer & Rec.2020-NCL YCbCr-to-RGB matrix to recover
     /// raw full-range Dolby Vision Profile 5 `(I in [0, 1], Ct in [-0.5, 0.5], Cp in [-0.5, 0.5])`.
+    /// When `gammaMode == .linear` (16-bit half-float `RGBA16F` FBO with direct PQ passthrough),
+    /// unclamped negative and `> 1.0` Rec.2020 components are preserved losslessly before matrix inversion.
     public static func recoverIptFromBt2020Rgb(
         _ rgb: RGB,
         colorLevels: ColorLevels = .full,
         gammaMode: InputGammaMode = .linear
     ) -> IPT {
-        var r = clamp(rgb.r, min: 0.0, max: 1.0)
-        var g = clamp(rgb.g, min: 0.0, max: 1.0)
-        var b = clamp(rgb.b, min: 0.0, max: 1.0)
+        var r = rgb.r.isFinite ? rgb.r : 0.0
+        var g = rgb.g.isFinite ? rgb.g : 0.0
+        var b = rgb.b.isFinite ? rgb.b : 0.0
 
         switch gammaMode {
         case .srgbInverse:
             let scale = referenceWhiteNits / pqPeakNits
-            r = pqOetf(srgbEotf(r) * scale)
-            g = pqOetf(srgbEotf(g) * scale)
-            b = pqOetf(srgbEotf(b) * scale)
+            r = pqOetf(srgbEotf(clamp(r, min: 0.0, max: 1.0)) * scale)
+            g = pqOetf(srgbEotf(clamp(g, min: 0.0, max: 1.0)) * scale)
+            b = pqOetf(srgbEotf(clamp(b, min: 0.0, max: 1.0)) * scale)
         case .pqInverse:
-            r = pqOetf(r)
-            g = pqOetf(g)
-            b = pqOetf(b)
+            r = pqOetf(clamp(r, min: 0.0, max: 1.0))
+            g = pqOetf(clamp(g, min: 0.0, max: 1.0))
+            b = pqOetf(clamp(b, min: 0.0, max: 1.0))
         case .linear:
             break
         }

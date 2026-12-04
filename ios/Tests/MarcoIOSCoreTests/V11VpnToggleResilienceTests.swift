@@ -431,10 +431,10 @@ final class V11VpnToggleResilienceTests: XCTestCase {
         XCTAssertEqual(directFetchedIps.value, ["93.184.216.34"], "Must connect directly to real public IP resolved via DoH")
     }
 
-    // MARK: - 3. TMDB 0.9s VPN-Off Fast Probe, Non-Blocking Race Gate & Instant Circuit Breaker
+    // MARK: - 3. TMDB 1.8s VPN-Off Fast Probe, Non-Blocking Race Gate & Instant Circuit Breaker
 
     func testTmdbVpnOffFastCircuitBreakerAndAutoResetOnTransition() async throws {
-        XCTAssertEqual(TmdbNetworkCoordinator.noVpnDirectProbeTimeoutSeconds, 0.9, accuracy: 0.001)
+        XCTAssertEqual(TmdbNetworkCoordinator.noVpnDirectProbeTimeoutSeconds, 1.8, accuracy: 0.001)
 
         let isolatedCoord = NetworkPathTransitionCoordinator(enableSystemMonitor: false)
         isolatedCoord.resetForTesting(
@@ -461,7 +461,7 @@ final class V11VpnToggleResilienceTests: XCTestCase {
             if host == "media.themoviedb.org" {
                 mediaBackupHits.withLock { $0 += 1 }
             }
-            // Simulate completely blackholed overseas image.tmdb.org after VPN turned off
+            // Simulate completely blackholed overseas image.tmdb.org / media.themoviedb.org after VPN turned off
             return .hang
         }
 
@@ -477,8 +477,8 @@ final class V11VpnToggleResilienceTests: XCTestCase {
         let firstElapsed = CFAbsoluteTimeGetCurrent() - probeStart
 
         XCTAssertNil(firstResult, "Hung image.tmdb.org must time out and return nil so PosterImageLoader falls back to Douban")
-        XCTAssertLessThan(firstElapsed, 1.7, "Unstructured 0.9s VPN-off probe must NOT block on hung sockets or serial retries")
-        XCTAssertEqual(mediaBackupHits.value, 0, "VPN-off image probe must skip slow serial media.themoviedb.org backup")
+        XCTAssertLessThan(firstElapsed, 5.0, "Unstructured 1.8s VPN-off primary + backup probes must NOT block on 15s hung sockets")
+        XCTAssertEqual(mediaBackupHits.value, 1, "V17 VPN-off image probe attempts media.themoviedb.org backup once within timeout budget before tripping breaker")
         XCTAssertFalse(tmdbCoord.isImageLikelyReachable(), "First VPN-off timeout must immediately trip .image circuit breaker")
 
         // Second card requesting image.tmdb.org must short-circuit in 0ms without touching the network

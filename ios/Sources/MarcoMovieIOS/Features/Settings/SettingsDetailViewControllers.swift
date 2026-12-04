@@ -2356,15 +2356,6 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         ("none", "隐藏副标题（极简）"),
     ]
 
-    private static let duoPosturePreviewModes: [(id: String, title: String)] = [
-        ("auto", "自动跟随设备姿态"),
-        ("duoOuter", "iPhone Duo 合盖外屏（右侧竖栏）"),
-        ("duoInnerLandscape", "iPhone Duo 横屏内屏（右侧竖栏 + 双舱）"),
-        ("duoInnerPortrait", "iPhone Duo 竖屏内屏（底部胶囊）"),
-        ("duoTabletop", "iPhone Duo 半折悬停帐篷态"),
-        ("duoBookFolded", "iPhone Duo 半折书本分栏态"),
-    ]
-
     private var cacheSizeText = "计算中…"
 
     public init(store: AppStateStore = .shared) {
@@ -2388,15 +2379,14 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         }
     }
 
-    public override func numberOfSections(in tableView: UITableView) -> Int { 5 }
+    public override func numberOfSections(in tableView: UITableView) -> Int { 4 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
         case 0: return "深浅外观模式"
         case 1: return "首页排版与海报网格"
         case 2: return "片方艺术字标与高清剧照"
-        case 3: return "显示姿态与折叠屏预览"
-        case 4: return "图像与规则缓存"
+        case 3: return "图像与规则缓存"
         default: return nil
         }
     }
@@ -2405,8 +2395,6 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         switch section {
         case 2:
             return "可选填写个人 TMDB v3 API Key 及自建 API / 图片镜像以加速高清 clearlogo 透明片名与分集剧照加载；留空默认官方直连（1.8 秒快速熔断），绝不内置第三方密钥。"
-        case 3:
-            return "用于实时预览 iPhone Duo 合盖外屏、展开横/竖屏与半折分栏布局，即时生效且跨启动持久保存；选择「自动跟随设备姿态」可恢复自动硬件姿态识别。"
         default:
             return nil
         }
@@ -2417,8 +2405,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         case 0: return 3
         case 1: return 3
         case 2: return 3
-        case 3: return Self.duoPosturePreviewModes.count
-        case 4: return 1
+        case 3: return 1
         default: return 0
         }
     }
@@ -2484,16 +2471,6 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                 return cell
             }
 
-        case 3:
-            let entry = Self.duoPosturePreviewModes[indexPath.row]
-            let currentMode = PlaybackPreferences.normalizeDuoPosturePreviewMode(prefs.duoPosturePreviewMode)
-            let cell = makeValueCell(
-                title: entry.title,
-                accessory: currentMode == entry.id ? .checkmark : .none
-            )
-            cell.accessibilityIdentifier = "marco.settings.duo_posture.\(entry.id)"
-            return cell
-
         default:
             return makeValueCell(title: "清理海报与广告拦截缓存", detail: cacheSizeText, accessory: .disclosureIndicator)
         }
@@ -2550,15 +2527,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         case (2, 2):
             promptTmdbImageMirror()
 
-        case (3, let row):
-            guard row >= 0 && row < Self.duoPosturePreviewModes.count else { break }
-            let mode = Self.duoPosturePreviewModes[row].id
-            store.savePlaybackPreferences { $0.duoPosturePreviewMode = mode }
-            MarcoFormFactorPostureCoordinator.shared.applyUserPreviewMode(mode)
-            MarcoHaptics.selection()
-            tableView.reloadSections(IndexSet(integer: 3), with: .none)
-
-        case (4, 0):
+        case (3, 0):
             StylizedTitleLogoService.shared.clearAllCaches()
             PosterImageLoader.shared.clearAllCaches { [weak self] in
                 HeadlessMediaWebSniffer.clearAdBlockCache {

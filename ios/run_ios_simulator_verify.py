@@ -520,7 +520,7 @@ def main() -> int:
     )
     ipad_land_extracted = _extract_container_screenshots(env, ipad_udid, "ipad_landscape", shots_dir)
 
-    # Step 4b: Pass 5 — iPhone Duo Full Posture Pass (Outer Vertical Dock + Inner Landscape Vertical Dock + Book 780x820 + Tabletop + Folded)
+    # Step 4b: Pass 5 — iPhone Duo Full Posture Pass (Outer Compact Dock + Inner Landscape Top Capsule + Book 780x820 + Tabletop + Folded)
     # Executed on the 820x1180 canvas with forced .phone trait override + MARCO_SIM_POSTURE=duoBookFolded
     # so 440x600, 820x740, and 780x820 Duo windows fit natively inside physical simulator framebuffer bounds.
     time.sleep(2.0)

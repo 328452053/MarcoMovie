@@ -1705,13 +1705,16 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             ? overrideYear
             : CanonicalTitleCleaner.extractYear(from: video.title, fallbackYear: video.year)
 
+        let wantMotionComic = SeriesScraperService.isMotionComic(video: video, override: override)
+
         // 0. 0ms Clean Textless Key-Art memory cache fast-path (ZERO flicker, ZERO second network request)
         if !isPrivate,
            !lookupTitle.isEmpty,
            let cachedTextless = PosterImageLoader.shared.cachedTextlessKeyArt(
                title: lookupTitle,
                year: lookupYear,
-               preferPortrait: preferPortrait
+               preferPortrait: preferPortrait,
+               wantMotionComic: wantMotionComic
            )
         {
             hasAppliedTextlessKeyArt = true
@@ -1744,7 +1747,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 maxPixelDimension: heroMaxPixelDim,
                 videoId: video.id,
                 videoBackdropUrl: cleanBackdrop,
-                hasOriginalPoster: !trimmedPoster.isEmpty
+                hasOriginalPoster: !trimmedPoster.isEmpty,
+                wantMotionComic: wantMotionComic
             ) { @MainActor [weak self] cleanImage in
                 guard let self = self,
                       self.currentVideoId == expectedId,
@@ -3719,8 +3723,10 @@ public final class HomeViewController: UIViewController,
     private let sitePill = HomeFloatingGlassPill()
     private let configPill = HomeFloatingGlassPill()
     private var leftHeaderTopConstraint: NSLayoutConstraint?
+    private var leftHeaderMinTopConstraint: NSLayoutConstraint?
     private var leftHeaderLeadingConstraint: NSLayoutConstraint?
     private var rightPillsTopConstraint: NSLayoutConstraint?
+    private var rightPillsMinTopConstraint: NSLayoutConstraint?
     private var rightPillsTrailingConstraint: NSLayoutConstraint?
     private var headerMidGapConstraint: NSLayoutConstraint?
 
@@ -3946,19 +3952,28 @@ public final class HomeViewController: UIViewController,
             self.lastHeroPageWidth = size.width
             self.lastHeroHorizontalOffsetX = CGFloat(self.activeHeroSlideIndex) * size.width
             self.lastLayoutHeroHeight = self.heroHeight(forViewportSize: size)
-            self.updateBrandTitleVisibility()
+            self.updateBrandTitleVisibility(targetSize: size)
+            self.updateCollectionInsets(targetSize: size)
             self.updateFloatingHeaderControls()
             self.collectionView?.collectionViewLayout.invalidateLayout()
+            self.view.layoutIfNeeded()
             self.realignVisibleHeroCellsAfterWidthChange(targetWidth: size.width, scrollToActiveSlide: true)
         }) { [weak self] _ in
             guard let self = self else { return }
-            let finalWidth = max(self.view.bounds.width, size.width)
+            let finalSize: CGSize = (size.width > 1.0 && size.height > 1.0)
+                ? size
+                : self.view.bounds.size
+            let finalWidth = finalSize.width
             guard finalWidth > 1.0 else { return }
             self.lastLayoutBoundsWidth = finalWidth
             self.lastHeroPageWidth = finalWidth
             self.lastHeroHorizontalOffsetX = CGFloat(self.activeHeroSlideIndex) * finalWidth
-            self.lastLayoutHeroHeight = self.heroHeightForCurrentTraits
-            self.heroPageIndicatorView?.updateAlignment(alignsTrailing: self.currentHomePostureSnapshot().posture == .padLandscape)
+            self.lastLayoutHeroHeight = self.heroHeight(forViewportSize: finalSize)
+            self.updateBrandTitleVisibility(targetSize: finalSize)
+            self.updateCollectionInsets(targetSize: finalSize)
+            self.heroPageIndicatorView?.updateAlignment(
+                alignsTrailing: self.currentHomePostureSnapshot(overrideSize: finalSize).posture == .padLandscape
+            )
             self.collectionView?.collectionViewLayout.invalidateLayout()
             self.collectionView?.layoutIfNeeded()
             self.realignVisibleHeroCellsAfterWidthChange(targetWidth: finalWidth, scrollToActiveSlide: true)
@@ -4066,6 +4081,17 @@ public final class HomeViewController: UIViewController,
         )
     }
 
+    private func resolvedPadStatusBarClearance() -> CGFloat {
+        let physicalTop = physicalSafeAreaInsets.top
+        let statusBarH = viewIfLoaded?.window?.windowScene?.statusBarManager?.statusBarFrame.height ?? 24.0
+        let hidden = viewIfLoaded?.window?.windowScene?.statusBarManager?.isStatusBarHidden ?? false
+        return CGFloat(DuoPostureLayoutMath.padStatusBarClearance(
+            physicalSafeAreaTop: Double(physicalTop),
+            statusBarFrameHeight: Double(statusBarH),
+            isStatusBarHidden: hidden
+        ))
+    }
+
     private func currentHomePostureSnapshot(
         overrideSize: CGSize? = nil,
         overrideWidth: CGFloat? = nil,
@@ -4099,27 +4125,47 @@ public final class HomeViewController: UIViewController,
 
     // MARK: - Public Controls (Called by Coordinator & Dock Long-Press Menus)
 
-    public func updateBrandTitleVisibility(sidebarVisibleBesideSecondary: Bool? = nil) {
+    public func updateBrandTitleVisibility(
+        sidebarVisibleBesideSecondary: Bool? = nil,
+        targetSize: CGSize? = nil
+    ) {
         _ = sidebarVisibleBesideSecondary
-        let snapshot = currentHomePostureSnapshot()
+        let snapshot = currentHomePostureSnapshot(overrideSize: targetSize)
         let isRegular = traitCollection.horizontalSizeClass == .regular
-        let effectiveW = view.bounds.width > 1.0 ? view.bounds.width : snapshot.bounds.width
-        let verticalDockClearance: CGFloat = snapshot.usesVerticalSideDock
-            ? max(view.safeAreaInsets.right, snapshot.contentRightInsetForVerticalDock)
-            : 0.0
-        let effectiveContentW = max(0.0, effectiveW - verticalDockClearance)
-        let needsSecondRowBelowPadCapsule = snapshot.isPad && effectiveW < 940.0
+        let effectiveW: CGFloat = {
+            if let targetSize, targetSize.width > 1.0 {
+                return targetSize.width
+            }
+            if view.bounds.width > 1.0 {
+                return view.bounds.width
+            }
+            return snapshot.bounds.width
+        }()
+        let usesTopCapsuleShell = snapshot.isPad || snapshot.usesTopGlassCapsuleNav
+        let statusBarClearance = resolvedPadStatusBarClearance()
+        let currentSafeTop = view.safeAreaInsets.top
+        let padHeaderLayout = DuoPostureLayoutMath.homeHeaderLayout(
+            isPad: usesTopCapsuleShell,
+            effectiveWidth: Double(effectiveW),
+            statusBarClearance: Double(statusBarClearance)
+        )
 
-        // In iPhone Duo Book, MarcoPadTopTabBarView sits inside leadingPaneRect top safe area;
+        // In partial-fold Book posture, MarcoPadTopTabBarView sits inside leadingPaneRect top safe area;
         // hide brandHeaderView (unless privacy unlocked) to prevent any horizontal overlap while
         // rightPillsContainer remains cleanly anchored in trailingPaneRect top-right.
         if snapshot.isDuoBook {
             brandHeaderView.isHidden = !store.isPrivacySpaceUnlocked
             brandHeaderView.compact = true
             brandHeaderView.showsWordmark = false
-            let targetLeftTop: CGFloat = store.isPrivacySpaceUnlocked ? 54.0 : 8.0
-            if let c = leftHeaderTopConstraint, abs(c.constant - targetLeftTop) > 0.5 {
-                c.constant = targetLeftTop
+            let targetLeftPhysicalTop: CGFloat = store.isPrivacySpaceUnlocked
+                ? (statusBarClearance + 58.0)
+                : (statusBarClearance + 10.0)
+            let targetLeftSafeOffset = targetLeftPhysicalTop - currentSafeTop
+            if let minC = leftHeaderMinTopConstraint, abs(minC.constant - targetLeftPhysicalTop) > 0.5 {
+                minC.constant = targetLeftPhysicalTop
+            }
+            if let c = leftHeaderTopConstraint, abs(c.constant - targetLeftSafeOffset) > 0.5 {
+                c.constant = targetLeftSafeOffset
             }
         } else {
             brandHeaderView.isHidden = false
@@ -4128,33 +4174,52 @@ public final class HomeViewController: UIViewController,
                 || traitCollection.verticalSizeClass == .compact
                 || isPadPortraitNarrow
                 || snapshot.isDuoOuter)
-            brandHeaderView.showsWordmark = (effectiveContentW <= 0 || effectiveContentW >= 380)
-            let topSafeConstant: CGFloat
-            if needsSecondRowBelowPadCapsule {
-                topSafeConstant = 60.0
-            } else if snapshot.isPad {
-                topSafeConstant = 10.0
+            brandHeaderView.showsWordmark = (effectiveW <= 0 || effectiveW >= 380)
+            if usesTopCapsuleShell {
+                let targetTopFromPhysicalEdge = CGFloat(padHeaderLayout.topFromPhysicalEdge)
+                let topSafeConstant = targetTopFromPhysicalEdge - currentSafeTop
+                if let minC = leftHeaderMinTopConstraint, abs(minC.constant - targetTopFromPhysicalEdge) > 0.5 {
+                    minC.constant = targetTopFromPhysicalEdge
+                }
+                if let c = leftHeaderTopConstraint, abs(c.constant - topSafeConstant) > 0.5 {
+                    c.constant = topSafeConstant
+                }
             } else {
-                topSafeConstant = -2.0
-            }
-            if let c = leftHeaderTopConstraint, abs(c.constant - topSafeConstant) > 0.5 {
-                c.constant = topSafeConstant
+                if let minC = leftHeaderMinTopConstraint, abs(minC.constant - 6.0) > 0.5 {
+                    minC.constant = 6.0
+                }
+                if let c = leftHeaderTopConstraint, abs(c.constant - (-2.0)) > 0.5 {
+                    c.constant = -2.0
+                }
             }
         }
         brandHeaderView.refreshState()
 
-        let rightTopConstant: CGFloat
         if snapshot.isDuoBook {
-            rightTopConstant = 10.0
-        } else if needsSecondRowBelowPadCapsule {
-            rightTopConstant = 60.0
-        } else if snapshot.isPad {
-            rightTopConstant = 10.0
+            let targetRightPhysicalTop = statusBarClearance + 10.0
+            let rightSafeOffset = targetRightPhysicalTop - currentSafeTop
+            if let minC = rightPillsMinTopConstraint, abs(minC.constant - targetRightPhysicalTop) > 0.5 {
+                minC.constant = targetRightPhysicalTop
+            }
+            if let c = rightPillsTopConstraint, abs(c.constant - rightSafeOffset) > 0.5 {
+                c.constant = rightSafeOffset
+            }
+        } else if usesTopCapsuleShell {
+            let targetTopFromPhysicalEdge = CGFloat(padHeaderLayout.topFromPhysicalEdge)
+            let rightSafeOffset = targetTopFromPhysicalEdge - currentSafeTop
+            if let minC = rightPillsMinTopConstraint, abs(minC.constant - targetTopFromPhysicalEdge) > 0.5 {
+                minC.constant = targetTopFromPhysicalEdge
+            }
+            if let c = rightPillsTopConstraint, abs(c.constant - rightSafeOffset) > 0.5 {
+                c.constant = rightSafeOffset
+            }
         } else {
-            rightTopConstant = -2.0
-        }
-        if let c = rightPillsTopConstraint, abs(c.constant - rightTopConstant) > 0.5 {
-            c.constant = rightTopConstant
+            if let minC = rightPillsMinTopConstraint, abs(minC.constant - 6.0) > 0.5 {
+                minC.constant = 6.0
+            }
+            if let c = rightPillsTopConstraint, abs(c.constant - (-2.0)) > 0.5 {
+                c.constant = -2.0
+            }
         }
 
         let horizontalInset: CGFloat = (isRegular || snapshot.isDuoBook) ? 16 : 10
@@ -4545,7 +4610,10 @@ public final class HomeViewController: UIViewController,
         rightPillsStack.addArrangedSubview(sitePill)
         rightPillsStack.addArrangedSubview(configPill)
 
-        let topSafeConstant: CGFloat = (UIDevice.current.userInterfaceIdiom == .pad) ? 2 : -2
+        let isPadIdiom = UIDevice.current.userInterfaceIdiom == .pad
+        let initialClearance = resolvedPadStatusBarClearance()
+        let initialMinTop: CGFloat = isPadIdiom ? (initialClearance + 10.0) : 6.0
+        let topSafeConstant: CGFloat = isPadIdiom ? 10.0 : -2.0
         let leftTop = leftHeaderStack.topAnchor.constraint(
             equalTo: view.safeAreaLayoutGuide.topAnchor,
             constant: topSafeConstant
@@ -4553,7 +4621,7 @@ public final class HomeViewController: UIViewController,
         leftTop.priority = .defaultHigh
         let leftMinTop = leftHeaderStack.topAnchor.constraint(
             greaterThanOrEqualTo: view.topAnchor,
-            constant: 6
+            constant: initialMinTop
         )
         leftMinTop.priority = .required
         let leftLeading = leftHeaderStack.leadingAnchor.constraint(
@@ -4567,7 +4635,7 @@ public final class HomeViewController: UIViewController,
         rightTop.priority = .defaultHigh
         let rightMinTop = rightPillsContainer.topAnchor.constraint(
             greaterThanOrEqualTo: view.topAnchor,
-            constant: 6
+            constant: initialMinTop
         )
         rightMinTop.priority = .required
         let rightTrailing = rightPillsContainer.trailingAnchor.constraint(
@@ -4579,8 +4647,10 @@ public final class HomeViewController: UIViewController,
             constant: -6
         )
         leftHeaderTopConstraint = leftTop
+        leftHeaderMinTopConstraint = leftMinTop
         leftHeaderLeadingConstraint = leftLeading
         rightPillsTopConstraint = rightTop
+        rightPillsMinTopConstraint = rightMinTop
         rightPillsTrailingConstraint = rightTrailing
         headerMidGapConstraint = midGap
 
@@ -4692,17 +4762,39 @@ public final class HomeViewController: UIViewController,
         CATransaction.commit()
     }
 
-    private func updateCollectionInsets() {
+    private func updateCollectionInsets(targetSize: CGSize? = nil) {
         guard collectionView != nil else { return }
-        let snapshot = currentHomePostureSnapshot()
+        let snapshot = currentHomePostureSnapshot(overrideSize: targetSize)
         let isCompact = snapshot.usesBottomFloatingDock
-        let topInset: CGFloat = hasActiveHero ? 0 : (max(view.safeAreaInsets.top, 20) + (snapshot.usesTopGlassCapsuleNav ? 64 : 58))
+        let usesTopCapsuleShell = snapshot.isPad || snapshot.usesTopGlassCapsuleNav
+        let topInset: CGFloat
+        if hasActiveHero {
+            topInset = 0
+        } else if usesTopCapsuleShell {
+            let clearance = resolvedPadStatusBarClearance()
+            let effectiveW: CGFloat = {
+                if let targetSize, targetSize.width > 1.0 {
+                    return targetSize.width
+                }
+                if view.bounds.width > 1.0 {
+                    return view.bounds.width
+                }
+                return snapshot.bounds.width
+            }()
+            let headerLayout = DuoPostureLayoutMath.homeHeaderLayout(
+                isPad: true,
+                effectiveWidth: Double(effectiveW),
+                statusBarClearance: Double(clearance)
+            )
+            // Clears both single-row (landscape) and two-row (portrait / narrow split) iPad headers without overlap.
+            topInset = CGFloat(headerLayout.topFromPhysicalEdge) + (headerLayout.isSingleRow ? 50.0 : 52.0)
+        } else {
+            topInset = max(view.safeAreaInsets.top, 20.0) + 58.0
+        }
         let bottomInset: CGFloat = isCompact
             ? (112 + view.safeAreaInsets.bottom)
             : (36 + view.safeAreaInsets.bottom)
-        let extraRightIndicatorInset: CGFloat = snapshot.usesVerticalSideDock
-            ? max(0.0, snapshot.contentRightInsetForVerticalDock - view.safeAreaInsets.right)
-            : 0.0
+        let extraRightIndicatorInset: CGFloat = 0.0
         let oldTop = collectionView.contentInset.top
         let contentInsetsChanged = abs(oldTop - topInset) > 0.5
             || abs(collectionView.contentInset.bottom - bottomInset) > 0.5
@@ -4713,8 +4805,11 @@ public final class HomeViewController: UIViewController,
             if contentInsetsChanged {
                 collectionView.contentInset = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
             }
+            let indicatorTop = hasActiveHero
+                ? (usesTopCapsuleShell ? (resolvedPadStatusBarClearance() + 56.0) : (view.safeAreaInsets.top + 56.0))
+                : topInset
             collectionView.verticalScrollIndicatorInsets = UIEdgeInsets(
-                top: view.safeAreaInsets.top + 56,
+                top: indicatorTop,
                 left: 0,
                 bottom: bottomInset,
                 right: extraRightIndicatorInset
@@ -5050,18 +5145,22 @@ public final class HomeViewController: UIViewController,
             let containerSize = env.container.effectiveContentSize
             let rawEffectiveWidth = containerSize.width
             let fullWidth = max(rawEffectiveWidth, 1.0)
-            let fullCanvasSize = self.view.bounds.size.width > 1 ? self.view.bounds.size : containerSize
+            let effectiveLayoutSize: CGSize = {
+                if containerSize.width > 1.0 && containerSize.height > 1.0 {
+                    return containerSize
+                }
+                if self.view.bounds.width > 1.0 && self.view.bounds.height > 1.0 {
+                    return self.view.bounds.size
+                }
+                return UIScreen.main.bounds.size
+            }()
             let posture = self.currentHomePostureSnapshot(
-                overrideSize: fullCanvasSize.height > 1 ? fullCanvasSize : nil,
-                overrideWidth: fullCanvasSize.width,
+                overrideSize: effectiveLayoutSize,
+                overrideWidth: effectiveLayoutSize.width,
                 traits: env.traitCollection
             )
             // NSCollectionLayoutSection defaults to `.safeArea` contentInsetsReference, which
-            // ALREADY subtracts `collectionView.safeAreaInsets` (including `nav.additionalSafeAreaInsets.right`).
-            // Never add `view.safeAreaInsets.right` a second time, and never let section insets exceed rawEffectiveWidth.
-            let unappliedRightDockInset: CGFloat = posture.usesVerticalSideDock
-                ? max(0.0, posture.contentRightInsetForVerticalDock - self.view.safeAreaInsets.right)
-                : 0.0
+            // already accounts for horizontal safe areas.
             let margin: CGFloat
             let trailingMargin: CGFloat
             if rawEffectiveWidth < 120.0 {
@@ -5069,15 +5168,12 @@ public final class HomeViewController: UIViewController,
                 trailingMargin = 0.0
             } else {
                 margin = min(rawMargin, max(8.0, (rawEffectiveWidth - 100.0) * 0.25))
-                trailingMargin = min(
-                    margin + unappliedRightDockInset,
-                    max(margin, rawEffectiveWidth - margin - 100.0)
-                )
+                trailingMargin = margin
             }
 
             switch kind {
             case .hero:
-                let heroViewportSize = fullCanvasSize
+                let heroViewportSize = effectiveLayoutSize
                 let height = self.heroHeight(forViewportSize: heroViewportSize)
                 let item = NSCollectionLayoutItem(
                     layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(height))
@@ -5136,14 +5232,53 @@ public final class HomeViewController: UIViewController,
                 sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
                 return sec
 
-            case .continueWatching, .curatedWidescreenRadar:
+            case .continueWatching:
+                let usableW = max(fullWidth - margin - trailingMargin, 280.0)
                 if posture.isPad {
-                    // iPadOS Spatial Bento shelf: 3-column widescreen 16:9 Bento cards on Landscape,
-                    // 2-column widescreen 16:9 Bento cards on Portrait (using dedicated `HomeBentoFeatureCell`).
-                    let bentoCols: CGFloat = posture.posture == .padLandscape ? 3.0 : 2.0
-                    let spacing: CGFloat = posture.posture == .padLandscape ? 16.0 : 14.0
-                    let usableW = max(fullWidth - margin - trailingMargin, posture.posture == .padLandscape ? 540.0 : 420.0)
-                    let cardW = floor((usableW - spacing * (bentoCols - 1.0)) / bentoCols)
+                    let isLand = fullWidth > effectiveLayoutSize.height || fullWidth >= 960.0
+                    let spacing: CGFloat = isLand ? 16.0 : 14.0
+                    let cardW = floor(CGFloat(DuoPostureLayoutMath.continueWatchingCardWidth(
+                        usableWidth: Double(usableW),
+                        isLandscape: isLand
+                    )))
+                    let cardH = round(cardW * (9.0 / 16.0))
+                    let item = NSCollectionLayoutItem(
+                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .fractionalHeight(1.0))
+                    )
+                    let group = NSCollectionLayoutGroup.horizontal(
+                        layoutSize: NSCollectionLayoutSize(widthDimension: .absolute(cardW), heightDimension: .absolute(cardH)),
+                        subitems: [item]
+                    )
+                    let sec = NSCollectionLayoutSection(group: group)
+                    sec.orthogonalScrollingBehavior = .continuousGroupLeadingBoundary
+                    sec.interGroupSpacing = spacing
+                    sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 26, trailing: trailingMargin)
+                    sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
+                    return sec
+                }
+                let cardW: CGFloat = isRegular ? 292 : 248
+                let cardH: CGFloat = cardW * (9.0 / 16.0) + 52
+                let item = NSCollectionLayoutItem(
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .fractionalHeight(1.0))
+                )
+                let group = NSCollectionLayoutGroup.horizontal(
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .absolute(cardW), heightDimension: .absolute(cardH)),
+                    subitems: [item]
+                )
+                let sec = NSCollectionLayoutSection(group: group)
+                sec.orthogonalScrollingBehavior = .continuousGroupLeadingBoundary
+                sec.interGroupSpacing = 14
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 24, trailing: trailingMargin)
+                sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
+                return sec
+
+            case .curatedWidescreenRadar:
+                let usableW = max(fullWidth - margin - trailingMargin, 280.0)
+                if posture.isPad || (isRegular && usableW >= 680.0) {
+                    // Responsive Bento topic shelf: >= 960pt -> 4 cols, 680..<960pt -> 3 cols, < 680pt -> 2 cols
+                    let cols = CGFloat(DuoPostureLayoutMath.curatedTopicBentoColumns(usableWidth: Double(usableW)))
+                    let spacing: CGFloat = cols >= 4.0 ? 16.0 : 14.0
+                    let cardW = floor((usableW - spacing * (cols - 1.0)) / cols)
                     let cardH = round(cardW * (9.0 / 16.0))
                     let item = NSCollectionLayoutItem(
                         layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .fractionalHeight(1.0))
@@ -5721,7 +5856,10 @@ public final class HomeViewController: UIViewController,
                     isPrivate: false,
                     year: video.year
                 )
-                if self.currentHomePostureSnapshot().isPad {
+                let radarSnapshot = self.currentHomePostureSnapshot()
+                let radarMargin = MarcoSpacing.horizontalMargin(for: self.traitCollection)
+                let radarUsableW = max(radarSnapshot.bounds.width - radarMargin * 2.0, 0.0)
+                if radarSnapshot.isPad || (self.traitCollection.horizontalSizeClass == .regular && radarUsableW >= 680.0) {
                     let cell = collectionView.dequeueReusableCell(
                         withReuseIdentifier: HomeBentoFeatureCell.reuseIdentifier,
                         for: indexPath
@@ -6209,6 +6347,7 @@ public final class HomeViewController: UIViewController,
             let rawBackdrop = item.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedPoster = item.poster.trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanBackdrop: String? = (!rawBackdrop.isEmpty && rawBackdrop != trimmedPoster) ? rawBackdrop : nil
+            let wantMotionComic = SeriesScraperService.isMotionComic(video: item)
             PosterImageLoader.shared.prefetchTextlessKeyArtAndLogo(
                 title: cleanTitle,
                 year: cleanYear,
@@ -6218,7 +6357,8 @@ public final class HomeViewController: UIViewController,
                 videoBackdropUrl: cleanBackdrop,
                 videoArea: item.area,
                 videoTag: item.tag,
-                hasOriginalPoster: !trimmedPoster.isEmpty
+                hasOriginalPoster: !trimmedPoster.isEmpty,
+                wantMotionComic: wantMotionComic
             )
         }
     }

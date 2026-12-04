@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 
+import CryptoKit
 import Foundation
 
 /// Resolves Netdisk share links across all 11 drives (Quark, UC, AliyunDrive, Baidu, 115,
@@ -10,6 +11,9 @@ import Foundation
 public final class NetdiskShareResolver: @unchecked Sendable {
     private let session: URLSession
     private let cloudShareClient: CloudShareClient
+    private let upstreamFlightLock = NSLock()
+    private var inFlightUpstreamResolves: [String: Task<ResolvedPlayback, Error>] = [:]
+    private var inFlightUpstreamTokens: [String: UUID] = [:]
 
     public init(session: URLSession? = nil) {
         if let session = session {
@@ -373,10 +377,11 @@ public final class NetdiskShareResolver: @unchecked Sendable {
                 }
             }
 
-            let upstream = try await cloudShareClient.resolvePlayback(
+            let upstream = try await resolveUpstreamShareSingleFlight(
+                driveKey: driveKey,
                 rawUrl: trimmed,
                 storage: storage,
-                preferredQuality: qualityPreference
+                qualityPreference: qualityPreference
             )
 
             let strippedExtraKeys: Set<String> = [
@@ -559,6 +564,73 @@ public final class NetdiskShareResolver: @unchecked Sendable {
             containerHint: inferredContainer,
             audioCodecHint: resolvedTarget.audioCodecHint
         )
+    }
+
+    // MARK: - Single-Flight Upstream Coalescing
+
+    private func upstreamSingleFlightKey(
+        driveKey: String,
+        rawUrl: String,
+        storage: IOSStorageManager,
+        qualityPreference: String
+    ) -> String {
+        let normalizedShareUrl: String
+        let fid: String
+        if driveKey == "quark", let parsed = QuarkDriveClient.parseShareUrl(rawUrl) {
+            normalizedShareUrl = parsed.normalizedShareUrl
+            fid = parsed.fid
+        } else {
+            let descriptor = Self.parseShareDescriptor(rawUrl)
+            normalizedShareUrl = (try? CloudShareUrlNormalizer.normalizeExtendedCloudShareUrl(rawUrl)) ?? rawUrl
+            fid = descriptor.fid
+        }
+        let qualityKey = qualityPreference.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cred = storage.netdiskCredential(for: driveKey).trimmingCharacters(in: .whitespacesAndNewlines)
+        let credDigest = SHA256.hash(data: Data(cred.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        return "\(driveKey)|\(normalizedShareUrl)|\(fid)|\(qualityKey)|\(credDigest)"
+    }
+
+    private func resolveUpstreamShareSingleFlight(
+        driveKey: String,
+        rawUrl: String,
+        storage: IOSStorageManager,
+        qualityPreference: String
+    ) async throws -> ResolvedPlayback {
+        let flightKey = upstreamSingleFlightKey(
+            driveKey: driveKey,
+            rawUrl: rawUrl,
+            storage: storage,
+            qualityPreference: qualityPreference
+        )
+
+        upstreamFlightLock.lock()
+        let sharedTask: Task<ResolvedPlayback, Error>
+        if let existing = inFlightUpstreamResolves[flightKey] {
+            sharedTask = existing
+        } else {
+            let flightToken = UUID()
+            let created = Task<ResolvedPlayback, Error> {
+                defer {
+                    self.upstreamFlightLock.lock()
+                    if self.inFlightUpstreamTokens[flightKey] == flightToken {
+                        self.inFlightUpstreamResolves.removeValue(forKey: flightKey)
+                        self.inFlightUpstreamTokens.removeValue(forKey: flightKey)
+                    }
+                    self.upstreamFlightLock.unlock()
+                }
+                return try await self.cloudShareClient.resolvePlayback(
+                    rawUrl: rawUrl,
+                    storage: storage,
+                    preferredQuality: qualityPreference
+                )
+            }
+            inFlightUpstreamResolves[flightKey] = created
+            inFlightUpstreamTokens[flightKey] = flightToken
+            sharedTask = created
+        }
+        upstreamFlightLock.unlock()
+
+        return try await sharedTask.value
     }
 
     // MARK: - Descriptor & Badge Helpers

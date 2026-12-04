@@ -11,6 +11,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (BOOL)isRuntimeAvailable;
 
+@property (nonatomic, readonly) BOOL isHalfFloatFboActive;
+@property (nonatomic, readonly) BOOL isNativeGpuNextActive;
+
 - (nullable instancetype)initWithRenderSize:(CGSize)size;
 
 - (void)setOptionString:(NSString *)name value:(NSString *)value;

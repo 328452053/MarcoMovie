@@ -5,25 +5,21 @@ import MarcoIOSCore
 import UIKit
 
 /// Centralized main-actor coordinator resolving live UIKit form-factor snapshots for iPhone,
-/// foldable iPhone Duo (Outer Cover / Inner Landscape / Inner Portrait / Tabletop / Book),
-/// and iPadOS Portrait / Landscape canvases.
+/// regular-width unfolded foldable displays, partial fold hinge avoidance, and iPadOS canvases.
 ///
-/// Supports CLI / environment launch overrides (`-MarcoSimPosture` / `MARCO_SIM_POSTURE`),
-/// in-app Settings preview overrides (`PlaybackPreferences.duoPosturePreviewMode`), and
-/// runtime-safe ObjC reflection for future foldable SDK `verticalBarEdge` / `reservedRegions`.
+/// Derives posture strictly from Apple's native `UITraitCollection` (`horizontalSizeClass`,
+/// `verticalSizeClass`), `UIWindowScene` / view geometry, and genuine system-reported fold/hinge
+/// `reservedRegions` (plus optional test-harness `-MarcoSimPosture` / `MARCO_SIM_POSTURE` overrides).
 @MainActor
 public final class MarcoFormFactorPostureCoordinator {
     public static let shared = MarcoFormFactorPostureCoordinator()
 
-    /// Launch-argument / test-driven posture override. Always takes precedence over `userPreferenceOverride`.
+    /// Launch-argument / automated test-driven posture override.
     public private(set) var simulatedOverride: MarcoSimulatedPostureOverride?
 
-    /// User-selected Settings preview posture override (`"auto"` resolves to `nil`).
-    public private(set) var userPreferenceOverride: MarcoSimulatedPostureOverride?
-
-    /// Active posture override applied during geometry resolution.
+    /// Active posture override applied during geometry resolution (test/CLI harness only; never user preference).
     public var effectiveOverride: MarcoSimulatedPostureOverride? {
-        simulatedOverride ?? userPreferenceOverride
+        simulatedOverride
     }
 
     private init() {
@@ -31,10 +27,9 @@ public final class MarcoFormFactorPostureCoordinator {
             arguments: ProcessInfo.processInfo.arguments,
             environment: ProcessInfo.processInfo.environment
         )
-        self.userPreferenceOverride = nil
     }
 
-    /// Sets or clears a runtime simulated Duo posture override and broadcasts `.marcoDevicePostureDidChange`.
+    /// Sets or clears a runtime simulated posture override (automated simulator tests) and broadcasts `.marcoDevicePostureDidChange`.
     public func setSimulatedOverride(_ override: MarcoSimulatedPostureOverride?) {
         simulatedOverride = override
         NotificationCenter.default.post(name: .marcoDevicePostureDidChange, object: self)
@@ -43,13 +38,6 @@ public final class MarcoFormFactorPostureCoordinator {
     /// Resets any simulated posture override back to `nil` and broadcasts `.marcoDevicePostureDidChange`.
     public func clearSimulatedOverride() {
         simulatedOverride = nil
-        NotificationCenter.default.post(name: .marcoDevicePostureDidChange, object: self)
-    }
-
-    /// Applies the user's Settings preview mode string (`"auto"`, `"duoOuter"`, `"duoInnerLandscape"`,
-    /// `"duoInnerPortrait"`, `"duoTabletop"`, `"duoBookFolded"`) and broadcasts `.marcoDevicePostureDidChange`.
-    public func applyUserPreviewMode(_ rawMode: String) {
-        userPreferenceOverride = MarcoSimulatedPostureOverride.parse(rawValue: rawMode)
         NotificationCenter.default.post(name: .marcoDevicePostureDidChange, object: self)
     }
 
@@ -76,10 +64,6 @@ public final class MarcoFormFactorPostureCoordinator {
         }()
 
         let resolvedWindowScene = windowScene ?? window?.windowScene
-        let detectedBarEdge = probeVerticalBarEdge(
-            from: traitCollection,
-            windowScene: resolvedWindowScene
-        )
         let detectedRegions = probeReservedRegions(
             from: resolvedWindowScene,
             window: window,
@@ -96,7 +80,7 @@ public final class MarcoFormFactorPostureCoordinator {
             safeAreaBottom: Double(safeAreaInsets.bottom),
             safeAreaRight: Double(safeAreaInsets.right),
             hingeWidth: DuoPostureLayoutMath.defaultVerticalHingeWidth,
-            detectedVerticalBarEdge: detectedBarEdge,
+            detectedVerticalBarEdge: nil,
             detectedReservedRegions: detectedRegions,
             simulatedOverride: effectiveOverride
         )

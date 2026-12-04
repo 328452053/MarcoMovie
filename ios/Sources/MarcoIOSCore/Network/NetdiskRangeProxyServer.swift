@@ -753,6 +753,7 @@ private enum ChunkThrottleAction: Sendable {
 private actor ResourceStreamCoordinator {
     let url: URL
     let policy: NetdiskHeaderPolicy
+    let isStrictNetdisk: Bool
     private(set) var effectiveWorkers: Int
     let chunkSize: Int
     let contentTypeHint: String?
@@ -783,11 +784,17 @@ private actor ResourceStreamCoordinator {
         chunkSize: Int,
         contentTypeHint: String?,
         originalFileName: String? = nil,
+        driveKey: String? = nil,
         memoryBudget: ProxyMemoryBudgetActor,
         streamOpener: @escaping UpstreamStreamOpener
     ) {
         self.url = url
         self.policy = policy
+        self.isStrictNetdisk = NetdiskRangeProxyServer.isStrictNetdiskOrigin(
+            url: url,
+            policy: policy,
+            driveKey: driveKey
+        )
         self.effectiveWorkers = max(1, workers)
         self.chunkSize = chunkSize
         self.contentTypeHint = contentTypeHint
@@ -951,6 +958,11 @@ private actor ResourceStreamCoordinator {
         return try await streamOpener(url, method, range, policy, discardBodyImmediately)
     }
 
+    private func isStrictNetdiskHost(finalUrl: URL?) -> Bool {
+        if isStrictNetdisk { return true }
+        return NetdiskRangeProxyServer.matchesStrictNetdiskDomain(finalUrl?.host)
+    }
+
     func resolveMetadata() async throws -> UpstreamMediaMetadata {
         guard !isRevoked else { throw CancellationError() }
         if let existing = cachedMetadata { return existing }
@@ -984,7 +996,8 @@ private actor ResourceStreamCoordinator {
         if probe.statusCode == 401 {
             throw MarcoError.networkFailure("上游媒体拒绝访问 (HTTP \(probe.statusCode))")
         }
-        if probe.statusCode == 403 || probe.statusCode == 429 || probe.statusCode == 503 {
+        let isStrictBadRequest = probe.statusCode == 400 && isStrictNetdiskHost(finalUrl: probe.finalUrl)
+        if probe.statusCode == 403 || probe.statusCode == 429 || probe.statusCode == 503 || isStrictBadRequest {
             degradeToSingleConnection()
             if probe.statusCode == 429 || probe.statusCode == 503 {
                 try await Task.sleep(nanoseconds: 200_000_000)
@@ -1154,6 +1167,7 @@ private actor ResourceStreamCoordinator {
             totalChunkRequests += 1
             let mediaUrl = self.url
             let hdrPolicy = self.policy
+            let strictNetdiskBase = self.isStrictNetdisk
             let opener = self.streamOpener
             let budget = self.memoryBudget
             let coordinator = self
@@ -1233,7 +1247,13 @@ private actor ResourceStreamCoordinator {
                                 .flatMap { Int64($0.value) }
                             _ = await coordinator.markRangeUnsupported(totalSizeHint: lenHint)
                             throw UpstreamRangeNotSupportedSignal(totalSizeHint: lenHint)
-                        } else if opened.statusCode == 403 || opened.statusCode == 429 || opened.statusCode == 503 {
+                        } else if opened.statusCode == 403
+                            || opened.statusCode == 429
+                            || opened.statusCode == 503
+                            || (opened.statusCode == 400
+                                && (strictNetdiskBase
+                                    || NetdiskRangeProxyServer.matchesStrictNetdiskDomain(opened.finalUrl.host)))
+                        {
                             bodyStream?.cancel()
                             let action = await coordinator.handleChunkThrottleStatus(
                                 chunkIndex: cIdx,
@@ -1374,22 +1394,33 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         configuredWorkers: Int
     ) -> Int {
         let clampedConfigured = max(1, configuredWorkers)
-        if let rawDrive = driveKey?.trimmingCharacters(in: .whitespacesAndNewlines), !rawDrive.isEmpty {
-            let canonical = NetdiskProvider.fromKey(rawDrive)?.rawValue ?? rawDrive.lowercased()
-            if strictNetdiskDriveKeys.contains(canonical) {
-                return min(clampedConfigured, 2)
-            }
-        }
-        if matchesStrictNetdiskDomain(url.host) || matchesStrictNetdiskDomain(policy.originUrl.host) {
-            return min(clampedConfigured, 2)
-        }
-        if policy.cookieDomains.contains(where: { matchesStrictNetdiskDomain($0) }) {
+        if isStrictNetdiskOrigin(url: url, policy: policy, driveKey: driveKey) {
             return min(clampedConfigured, 2)
         }
         return clampedConfigured
     }
 
-    private static func matchesStrictNetdiskDomain(_ rawHost: String?) -> Bool {
+    internal static func isStrictNetdiskOrigin(
+        url: URL,
+        policy: NetdiskHeaderPolicy,
+        driveKey: String? = nil
+    ) -> Bool {
+        if let rawDrive = driveKey?.trimmingCharacters(in: .whitespacesAndNewlines), !rawDrive.isEmpty {
+            let canonical = NetdiskProvider.fromKey(rawDrive)?.rawValue ?? rawDrive.lowercased()
+            if strictNetdiskDriveKeys.contains(canonical) {
+                return true
+            }
+        }
+        if matchesStrictNetdiskDomain(url.host) || matchesStrictNetdiskDomain(policy.originUrl.host) {
+            return true
+        }
+        if policy.cookieDomains.contains(where: { matchesStrictNetdiskDomain($0) }) {
+            return true
+        }
+        return false
+    }
+
+    internal static func matchesStrictNetdiskDomain(_ rawHost: String?) -> Bool {
         guard let rawHost = rawHost else { return false }
         let host = rawHost
             .trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n"))
@@ -1412,7 +1443,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
     private var retiredPreemptedWindows: Int = 0
     private var retiredChunkRequests: Int = 0
     private var retiredSingleConnectionDegradedCount: Int = 0
-    private var listener: NWListener?
+    private var listener: LoopbackTcpListener?
     private(set) public var port: UInt16 = 0
 
     private let memoryBudget: ProxyMemoryBudgetActor
@@ -1475,48 +1506,29 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
             return existing
         }
 
-        let params = NWParameters.tcp
-        params.allowLocalEndpointReuse = true
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
-
-        let nwListener = try NWListener(using: params)
-        nwListener.newConnectionHandler = { [weak self] conn in
+        let startedListener = try await LoopbackTcpListener.start(
+            queue: self.queue,
+            loopbackOnly: true
+        ) { [weak self] conn in
             self?.handleConnection(conn)
         }
 
-        let boundPort: UInt16 = try await withCheckedThrowingContinuation { continuation in
-            let once = MarcoOnceFlag()
-            nwListener.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    guard once.tryClaim() else { return }
-                    if let p = nwListener.port?.rawValue, p > 0 {
-                        continuation.resume(returning: p)
-                    } else {
-                        continuation.resume(throwing: MarcoError.networkFailure("分片代理端口分配失败"))
-                    }
-                case .failed(let err):
-                    guard once.tryClaim() else { return }
-                    continuation.resume(throwing: MarcoError.networkFailure("分片代理启动失败：\(err)"))
-                case .cancelled:
-                    guard once.tryClaim() else { return }
-                    continuation.resume(throwing: MarcoError.networkFailure("分片代理已关闭"))
-                default:
-                    break
-                }
+        var duplicateToCancel: LoopbackTcpListener?
+        let boundPort = withStateLock { () -> UInt16 in
+            if self.listener != nil && self.port > 0 {
+                duplicateToCancel = startedListener
+                return self.port
             }
-            nwListener.start(queue: self.queue)
+            self.listener = startedListener
+            self.port = startedListener.port
+            return startedListener.port
         }
-
-        withStateLock {
-            self.listener = nwListener
-            self.port = boundPort
-        }
+        duplicateToCancel?.cancel()
         return boundPort
     }
 
     public func stop() {
-        let (activeListener, oldResources) = withStateLock { () -> (NWListener?, [ResourceStreamCoordinator]) in
+        let (activeListener, oldResources) = withStateLock { () -> (LoopbackTcpListener?, [ResourceStreamCoordinator]) in
             let current = listener
             listener = nil
             port = 0
@@ -1827,6 +1839,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
             chunkSize: chunkSize,
             contentTypeHint: contentTypeHint,
             originalFileName: originalFileName,
+            driveKey: driveKey,
             memoryBudget: memoryBudget,
             streamOpener: streamOpener
         )
@@ -2015,13 +2028,13 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
 
     // MARK: - Loopback HTTP Connection Handling
 
-    private func handleConnection(_ connection: NWConnection) {
+    private func handleConnection(_ connection: LoopbackTcpConnection) {
         connection.start(queue: queue)
         receiveHeader(connection: connection, accumulated: Data())
     }
 
-    private func receiveHeader(connection: NWConnection, accumulated: Data) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 32_768) { [weak self] chunk, _, isComplete, error in
+    private func receiveHeader(connection: LoopbackTcpConnection, accumulated: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 32_768) { [weak self] chunk, isComplete, error in
             guard let self = self else {
                 connection.cancel()
                 return
@@ -2072,7 +2085,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         return .valid(start: start, end: min(requestedEnd, totalSize - 1))
     }
 
-    private func dispatchRequest(headerData: Data, connection: NWConnection, clientHalfClosed: Bool = false) {
+    private func dispatchRequest(headerData: Data, connection: LoopbackTcpConnection, clientHalfClosed: Bool = false) {
         let text = String(decoding: headerData, as: UTF8.self)
         let lines = text.components(separatedBy: "\r\n")
         guard let requestLine = lines.first else {
@@ -2144,14 +2157,11 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
             }
         }
 
-        connection.stateUpdateHandler = { state in
-            switch state {
-            case .failed, .cancelled: serveTask.cancel()
-            default: break
-            }
+        connection.setDisconnectHandler {
+            serveTask.cancel()
         }
         if !clientHalfClosed {
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, isComplete, error in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, isComplete, error in
                 if error != nil && !isComplete { serveTask.cancel() }
             }
         }
@@ -2161,7 +2171,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         method: String,
         rangeHeader: String?,
         coordinator: ResourceStreamCoordinator,
-        connection: NWConnection
+        connection: LoopbackTcpConnection
     ) async {
         do {
             var meta = try await coordinator.resolveMetadata()
@@ -2275,7 +2285,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         endByte: Int64,
         totalSize: Int64,
         coordinator: ResourceStreamCoordinator,
-        connection: NWConnection
+        connection: LoopbackTcpConnection
     ) async throws {
         let sessionGen = try await coordinator.beginStreamSession(
             startByte: startByte,
@@ -2340,7 +2350,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         rangeHeader: String?,
         meta: UpstreamMediaMetadata,
         coordinator: ResourceStreamCoordinator,
-        connection: NWConnection
+        connection: LoopbackTcpConnection
     ) async throws {
         if method == "HEAD" {
             var headHeaders: [String: String] = [
@@ -2530,7 +2540,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
     }
 
     private func sendSimpleResponse(
-        connection: NWConnection,
+        connection: LoopbackTcpConnection,
         status: Int,
         headers: [String: String],
         body: Data
@@ -2544,44 +2554,42 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         Self.finishConnectionCleanly(connection, finalData: packet, cleanupQueue: queue)
     }
 
-    private func closeConnectionAfterBody(_ connection: NWConnection) {
+    private func closeConnectionAfterBody(_ connection: LoopbackTcpConnection) {
         Self.finishConnectionCleanly(connection, finalData: nil, cleanupQueue: queue)
     }
 
     private static func finishConnectionCleanly(
-        _ connection: NWConnection,
+        _ connection: LoopbackTcpConnection,
         finalData: Data? = nil,
         cleanupQueue: DispatchQueue
     ) {
         let cleaned = MarcoOnceFlag()
         connection.send(
             content: finalData,
-            contentContext: .finalMessage,
-            isComplete: true,
-            completion: .contentProcessed { error in
-                if error != nil {
-                    if cleaned.tryClaim() {
-                        connection.cancel()
-                    }
-                    return
+            isComplete: true
+        ) { error in
+            if error != nil {
+                if cleaned.tryClaim() {
+                    connection.cancel()
                 }
-                cleanupQueue.asyncAfter(deadline: .now() + 1.5) {
-                    if cleaned.tryClaim() {
-                        connection.cancel()
-                    }
+                return
+            }
+            cleanupQueue.asyncAfter(deadline: .now() + 1.5) {
+                if cleaned.tryClaim() {
+                    connection.cancel()
                 }
             }
-        )
+        }
     }
 
-    private static func sendPacket(connection: NWConnection, data: Data) async throws {
+    private static func sendPacket(connection: LoopbackTcpConnection, data: Data) async throws {
         try Task.checkCancellation()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                connection.send(content: data, completion: .contentProcessed { error in
+                connection.send(content: data) { error in
                     if let error = error { continuation.resume(throwing: error) }
                     else { continuation.resume(returning: ()) }
-                })
+                }
             }
         } onCancel: {
             connection.cancel()

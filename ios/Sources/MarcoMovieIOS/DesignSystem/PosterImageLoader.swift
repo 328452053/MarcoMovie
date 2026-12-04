@@ -366,6 +366,11 @@ public final class PosterImageLoader: @unchecked Sendable {
 
     /// UserDefaults marker tracking one-time migration to poster enhancement cache schema v2 (`textless_v2|`).
     public static let keyArtCacheSchemaV2UserDefaultsKey = "marco.poster.keyart_cache_schema_v2"
+    /// UserDefaults marker tracking one-time migration to poster enhancement cache schema v3 (`textless_v3|`, work-form isolated).
+    public static let keyArtCacheSchemaV3UserDefaultsKey = "marco.poster.keyart_cache_schema_v3"
+
+    private static let iqiyiSearchHost = "so.iqiyi.com"
+    private static let iqiyiWebHost = "www.iqiyi.com"
 
     private static let diskDirectoryName = "marco_ios_poster_cache"
     private static let maxDiskCacheBytes: Int64 = 160 * 1024 * 1024
@@ -381,6 +386,31 @@ public final class PosterImageLoader: @unchecked Sendable {
     private static let minUhdPortraitLongSide: Int = 1100
     private static let padMinUhdPortraitLongSide: Int = 1100
     private static let bilibiliBuvidCookie = "buvid3=MARCOMOVIE-IOS-CLIENT-BUVID3-INFOC;"
+
+    /// Evaluates whether a source's own original portrait poster is already upright and clear enough
+    /// that low-authority Phase 2 Bing web search must never overwrite it.
+    public static func isQualifiedOriginalPortraitPoster(_ image: UIImage) -> Bool {
+        let normalized = image.imageOrientation == .up ? image : normalizeImageOrientationToUp(image)
+        let width = decodedPixelWidth(of: normalized)
+        let height = decodedPixelHeight(of: normalized)
+        guard width >= 360, height >= 480 else { return false }
+        return Double(height) >= Double(width) * 1.12
+    }
+
+    /// Strict two-phase poster race gate: Bing web image search (Phase 2) is ONLY permitted when ALL
+    /// Phase 1 authoritative channels (TMDB, Douban, Bilibili, Tencent, iQIYI, Baidu Baike) returned `nil`
+    /// AND, for portrait posters, the source does not already provide a qualified original portrait poster.
+    public static func shouldAttemptBingFallback(
+        phase1ReturnedNil: Bool,
+        preferPortrait: Bool,
+        hasQualifiedOriginalPortraitPoster: Bool
+    ) -> Bool {
+        guard phase1ReturnedNil else { return false }
+        if preferPortrait && hasQualifiedOriginalPortraitPoster {
+            return false
+        }
+        return true
+    }
 
     /// Returns the dynamic minimum decoded pixel width required before skipping UHD auto-upgrade:
     /// - iPad / Regular (`isRegularOrPad == true`): `1440px` for landscape (`preferPortrait == false`),
@@ -565,6 +595,13 @@ public final class PosterImageLoader: @unchecked Sendable {
     private static let bingWideThumbIdRegex: NSRegularExpression = {
         try! NSRegularExpression(
             pattern: #"(?:/th\?id=|/th/id/)(OIP\.[A-Za-z0-9._-]+|R\.[A-Za-z0-9._-]+)"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let iqiyiImageUrlRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"(?:https?:)?\\?/\\?/([a-z0-9.-]*iqiyipic\.com/[^"'\s\\<>]+)"#,
             options: [.caseInsensitive]
         )
     }()
@@ -927,12 +964,12 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
     }
 
-    /// One-time upgrade migration to poster enhancement cache schema v2 (`textless_v2|`).
+    /// One-time upgrade migration to poster enhancement cache schema v3 (`textless_v3|`, work-form isolated).
     /// Eagerly clears in-memory textless key-art caches, purges legacy disk files under `marco_ios_poster_cache`,
-    /// resets the disk filename index, and clears `URLCache` so previously cached sideways posters are invalidated.
+    /// resets the disk filename index, and clears `URLCache` so previously cached unisolated or low-authority posters are invalidated.
     @discardableResult
     public func migrateKeyArtCacheSchemaIfNeeded(userDefaults: UserDefaults = .standard) -> Bool {
-        guard !userDefaults.bool(forKey: Self.keyArtCacheSchemaV2UserDefaultsKey) else {
+        guard !userDefaults.bool(forKey: Self.keyArtCacheSchemaV3UserDefaultsKey) else {
             return false
         }
 
@@ -957,6 +994,7 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         standardUrlCache.removeAllCachedResponses()
         userDefaults.set(true, forKey: Self.keyArtCacheSchemaV2UserDefaultsKey)
+        userDefaults.set(true, forKey: Self.keyArtCacheSchemaV3UserDefaultsKey)
         return true
     }
 
@@ -1173,26 +1211,28 @@ public final class PosterImageLoader: @unchecked Sendable {
         )
     }
 
-    /// Exposes bucketed `(title, year, orientation)` backfill cache key generation for unit & simulator regression tests.
+    /// Exposes bucketed `(title, year, orientation, work-form)` backfill cache key generation for unit & simulator regression tests.
     public static func backfillKeyForTesting(
         title: String,
         year: String? = nil,
         preferHighRes: Bool = false,
         maxPixelDimension: CGFloat = 1280,
-        preferPortrait: Bool = true
+        preferPortrait: Bool = true,
+        wantMotionComic: Bool = false
     ) -> String {
         let bucket = resolutionBucket(for: maxPixelDimension, preferHighRes: preferHighRes)
         return backfillCacheKey(
             title: title,
             year: year,
             bucket: bucket,
-            preferPortrait: preferPortrait
+            preferPortrait: preferPortrait,
+            wantMotionComic: wantMotionComic
         ) ?? ""
     }
 
     // MARK: - Synchronous Memory Cache Fast-Path
 
-    /// Synchronously retrieves a memory-cached image by URL or `(title, year)` metadata backfill key,
+    /// Synchronously retrieves a memory-cached image by URL or `(title, year, work-form)` metadata backfill key,
     /// enforcing strict resolution bucket & orientation isolation (`.heroUhd` NEVER hits `.thumb` or `.card`).
     public func cachedImage(
         urlString: String?,
@@ -1202,7 +1242,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         year: String? = nil,
         preferHighRes: Bool = false,
         maxPixelDimension: CGFloat = 1280,
-        preferPortrait: Bool = true
+        preferPortrait: Bool = true,
+        wantMotionComic: Bool = false
     ) -> UIImage? {
         let bucket = Self.resolutionBucket(for: maxPixelDimension, preferHighRes: preferHighRes)
         let targetMemoryCache = isPrivate ? privateMemoryCache : standardMemoryCache
@@ -1327,6 +1368,8 @@ public final class PosterImageLoader: @unchecked Sendable {
            let rawTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines),
            !rawTitle.isEmpty
         {
+            let effectiveMotionComic = wantMotionComic || SeriesScraperService.isMotionComicText(rawTitle)
+            let mcTag = effectiveMotionComic ? "mc1" : "mc0"
             let cleanedTitle = CanonicalTitleCleaner.clean(rawTitle)
             let normTitle = CanonicalTitleCleaner.normalizeIdentityKey(
                 cleanedTitle.isEmpty ? rawTitle : cleanedTitle
@@ -1340,18 +1383,18 @@ public final class PosterImageLoader: @unchecked Sendable {
                 switch bucket {
                 case .heroUhd:
                     for probeYear in yearsToProbe {
-                        let key = "std|backfill|heroUhd|\(orient)|\(normTitle)|\(probeYear)" as NSString
+                        let key = "std|backfill|heroUhd|\(orient)|\(normTitle)|\(probeYear)|\(mcTag)" as NSString
                         if let hit = standardMemoryCache.object(forKey: key), matchesRequestedOrientation(hit) {
                             return hit
                         }
                     }
                 case .card:
                     for probeYear in yearsToProbe {
-                        let uhdKey = "std|backfill|heroUhd|\(orient)|\(normTitle)|\(probeYear)" as NSString
+                        let uhdKey = "std|backfill|heroUhd|\(orient)|\(normTitle)|\(probeYear)|\(mcTag)" as NSString
                         if let hit = standardMemoryCache.object(forKey: uhdKey) {
                             return hit
                         }
-                        let cardKey = "std|backfill|card|\(orient)|\(normTitle)|\(probeYear)" as NSString
+                        let cardKey = "std|backfill|card|\(orient)|\(normTitle)|\(probeYear)|\(mcTag)" as NSString
                         if let hit = standardMemoryCache.object(forKey: cardKey) {
                             return hit
                         }
@@ -1359,7 +1402,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                 case .thumb:
                     for probeYear in yearsToProbe {
                         for candidateTag in ["thumb", "card", "heroUhd"] {
-                            let key = "std|backfill|\(candidateTag)|\(orient)|\(normTitle)|\(probeYear)" as NSString
+                            let key = "std|backfill|\(candidateTag)|\(orient)|\(normTitle)|\(probeYear)|\(mcTag)" as NSString
                             if let hit = standardMemoryCache.object(forKey: key) {
                                 return hit
                             }
@@ -1401,19 +1444,22 @@ public final class PosterImageLoader: @unchecked Sendable {
         maxPixelDimension: CGFloat = 1280,
         priority: LoadPriority = .visibleCard,
         preferPortrait: Bool = true,
+        wantMotionComic: Bool = false,
         onHighResUpgrade: ((UIImage) -> Void)? = nil,
         completion: @escaping (UIImage?) -> Void
     ) -> PosterImageLoadToken? {
         let displayScale = currentDisplayScale()
         let bucket = Self.resolutionBucket(for: maxPixelDimension, preferHighRes: preferHighRes)
         let rawTrimmed = (urlString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveMotionComic = wantMotionComic || SeriesScraperService.isMotionComicText(title ?? "")
         let backfillKey: String? = isPrivate
             ? nil
             : Self.backfillCacheKey(
                 title: title,
                 year: year,
                 bucket: bucket,
-                preferPortrait: preferPortrait
+                preferPortrait: preferPortrait,
+                wantMotionComic: effectiveMotionComic
             )
         let hasDirectSource = !rawTrimmed.isEmpty
 
@@ -1430,7 +1476,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             year: year,
             preferHighRes: preferHighRes,
             maxPixelDimension: maxPixelDimension,
-            preferPortrait: preferPortrait
+            preferPortrait: preferPortrait,
+            wantMotionComic: effectiveMotionComic
         ) {
             DispatchQueue.main.async { completion(hit) }
             return nil
@@ -1489,6 +1536,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                         primaryKey: primaryKey,
                         backfillKey: backfillKey,
                         preferPortrait: preferPortrait,
+                        wantMotionComic: effectiveMotionComic,
                         inFlightEntry: activeEntry
                     )
                 }
@@ -1526,8 +1574,10 @@ public final class PosterImageLoader: @unchecked Sendable {
         year: String? = nil,
         preferHighRes: Bool = false,
         maxPixelDimension: CGFloat = 720,
-        preferPortrait: Bool = true
+        preferPortrait: Bool = true,
+        wantMotionComic: Bool = false
     ) {
+        let effectiveMotionComic = wantMotionComic || SeriesScraperService.isMotionComicText(title ?? "")
         if cachedImage(
             urlString: urlString,
             headers: headers,
@@ -1536,7 +1586,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             year: year,
             preferHighRes: preferHighRes,
             maxPixelDimension: maxPixelDimension,
-            preferPortrait: preferPortrait
+            preferPortrait: preferPortrait,
+            wantMotionComic: effectiveMotionComic
         ) != nil {
             return
         }
@@ -1550,7 +1601,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             preferHighRes: preferHighRes,
             bucket: bucket,
             maxPixelDimension: Int(maxPixelDimension),
-            preferPortrait: preferPortrait
+            preferPortrait: preferPortrait,
+            wantMotionComic: effectiveMotionComic
         ) else {
             return
         }
@@ -1575,7 +1627,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             preferHighRes: preferHighRes,
             maxPixelDimension: maxPixelDimension,
             priority: .backgroundPrefetch,
-            preferPortrait: preferPortrait
+            preferPortrait: preferPortrait,
+            wantMotionComic: effectiveMotionComic
         ) { [weak self] _ in
             self?.stateQueue.async {
                 if self?.prefetchTokens[pKey]?.id == prefetchID {
@@ -1618,6 +1671,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             ?? parsedTitle.extractedYear
         let cleanYear = String((extractedYear ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
         let optionalYear: String? = cleanYear.isEmpty ? nil : cleanYear
+        let wantMotionComic = SeriesScraperService.isMotionComic(video: video)
 
         if (!posterUrl.isEmpty || (!isPrivate && !cleanTitle.isEmpty)),
            cachedImage(
@@ -1628,7 +1682,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                year: optionalYear,
                preferHighRes: true,
                maxPixelDimension: 2400,
-               preferPortrait: preferPortrait
+               preferPortrait: preferPortrait,
+               wantMotionComic: wantMotionComic
            ) == nil
         {
             _ = loadImage(
@@ -1640,7 +1695,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 preferHighRes: true,
                 maxPixelDimension: 2400,
                 priority: .heroImmediate,
-                preferPortrait: preferPortrait
+                preferPortrait: preferPortrait,
+                wantMotionComic: wantMotionComic
             ) { _ in }
         }
 
@@ -1662,7 +1718,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             videoBackdropUrl: backdropCandidate,
             videoArea: video.area,
             videoTag: video.tag,
-            hasOriginalPoster: !posterUrl.isEmpty
+            hasOriginalPoster: !posterUrl.isEmpty,
+            wantMotionComic: wantMotionComic
         )
 
         let displayScale = currentDisplayScale()
@@ -1712,19 +1769,23 @@ public final class PosterImageLoader: @unchecked Sendable {
         if let explicitHighRes = preferHighRes, let explicitMaxPx = maxPixelDimension {
             let bucket = Self.resolutionBucket(for: explicitMaxPx, preferHighRes: explicitHighRes)
             let orientations: [Bool] = preferPortrait.map { [$0] } ?? (bucket == .heroUhd ? [true, false] : [true])
+            let motionForms: [Bool] = bucket == .heroUhd ? [false, true] : [false]
             for orient in orientations {
-                if let k = Self.prefetchKey(
-                    urlString: urlString,
-                    headers: headers,
-                    isPrivate: isPrivate,
-                    title: nil,
-                    year: nil,
-                    preferHighRes: explicitHighRes,
-                    bucket: bucket,
-                    maxPixelDimension: Int(explicitMaxPx),
-                    preferPortrait: orient
-                ) {
-                    keysToCancel.append(k)
+                for mc in motionForms {
+                    if let k = Self.prefetchKey(
+                        urlString: urlString,
+                        headers: headers,
+                        isPrivate: isPrivate,
+                        title: nil,
+                        year: nil,
+                        preferHighRes: explicitHighRes,
+                        bucket: bucket,
+                        maxPixelDimension: Int(explicitMaxPx),
+                        preferPortrait: orient,
+                        wantMotionComic: mc
+                    ) {
+                        keysToCancel.append(k)
+                    }
                 }
             }
         } else {
@@ -1737,19 +1798,23 @@ public final class PosterImageLoader: @unchecked Sendable {
             ]
             for (hr, bucket, maxPx) in candidates {
                 let orientations: [Bool] = preferPortrait.map { [$0] } ?? (bucket == .heroUhd ? [true, false] : [true])
+                let motionForms: [Bool] = bucket == .heroUhd ? [false, true] : [false]
                 for orient in orientations {
-                    if let k = Self.prefetchKey(
-                        urlString: urlString,
-                        headers: headers,
-                        isPrivate: isPrivate,
-                        title: nil,
-                        year: nil,
-                        preferHighRes: hr,
-                        bucket: bucket,
-                        maxPixelDimension: maxPx,
-                        preferPortrait: orient
-                    ) {
-                        keysToCancel.append(k)
+                    for mc in motionForms {
+                        if let k = Self.prefetchKey(
+                            urlString: urlString,
+                            headers: headers,
+                            isPrivate: isPrivate,
+                            title: nil,
+                            year: nil,
+                            preferHighRes: hr,
+                            bucket: bucket,
+                            maxPixelDimension: maxPx,
+                            preferPortrait: orient,
+                            wantMotionComic: mc
+                        ) {
+                            keysToCancel.append(k)
+                        }
                     }
                 }
             }
@@ -1775,12 +1840,18 @@ public final class PosterImageLoader: @unchecked Sendable {
     public static func textlessKeyArtCacheKeyForTesting(
         title: String,
         year: String?,
-        preferPortrait: Bool
+        preferPortrait: Bool,
+        wantMotionComic: Bool = false
     ) -> String {
-        textlessKeyArtCacheKey(title: title, year: year, preferPortrait: preferPortrait) ?? ""
+        textlessKeyArtCacheKey(
+            title: title,
+            year: year,
+            preferPortrait: preferPortrait,
+            wantMotionComic: wantMotionComic
+        ) ?? ""
     }
 
-    /// Exposes the v2 disk cache key (`textless_v2|...`) for unit and simulator regression tests.
+    /// Exposes the v3 disk cache key (`textless_v3|...`) for unit and simulator regression tests.
     public static func textlessDiskCacheKeyForTesting(_ cacheKey: String) -> String {
         textlessDiskCacheKey(cacheKey)
     }
@@ -1871,12 +1942,15 @@ public final class PosterImageLoader: @unchecked Sendable {
     public func cachedTextlessKeyArt(
         title: String,
         year: String?,
-        preferPortrait: Bool
+        preferPortrait: Bool,
+        wantMotionComic: Bool = false
     ) -> UIImage? {
+        let effectiveMotionComic = wantMotionComic || SeriesScraperService.isMotionComicText(title)
         guard let key = Self.textlessKeyArtCacheKey(
             title: title,
             year: year,
-            preferPortrait: preferPortrait
+            preferPortrait: preferPortrait,
+            wantMotionComic: effectiveMotionComic
         ) else {
             return nil
         }
@@ -1890,7 +1964,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                title: title,
                year: nil,
                preferPortrait: preferPortrait,
-               includeExtractedYear: false
+               includeExtractedYear: false,
+               wantMotionComic: effectiveMotionComic
            ),
            yearlessKey != key
         {
@@ -1899,13 +1974,10 @@ public final class PosterImageLoader: @unchecked Sendable {
         return nil
     }
 
-    /// Loads clean textless key-art using orientation-guarded resolution:
-    /// - Portrait with existing upright original poster (`preferPortrait && hasOriginalPoster`): ONLY allows
-    ///   TMDB official pure textless portrait posters (`iso_639_1 == null`, `height >= width * 1.12`) verified upright;
-    ///   NEVER overwrites with Douban `photos?type=R`.
-    /// - Portrait without original poster (`preferPortrait && !hasOriginalPoster`): safely completes via official main
-    ///   poster (`subject_suggest` / `photos?type=R` index 0 only) or TMDB portrait, verified upright.
-    /// - Landscape (`!preferPortrait`): parallel dual-channel racing (Douban `W`/`S` stills vs TMDB w1280 key-art).
+    /// Loads clean textless key-art using strict two-phase authoritative-first resolution:
+    /// - Phase 1 (Authoritative-ONLY): TMDB, Douban, Bilibili PGC, Tencent Video, iQIYI, Baidu Baike.
+    /// - Phase 2 (Last-Resort Bing): ONLY executed if ALL Phase 1 authoritative sources return `nil`
+    ///   AND (for portrait) there is no qualified original portrait poster.
     /// Returns `nil` immediately and calls `completion(cached)` synchronously when already in RAM cache.
     @discardableResult
     public func loadTextlessKeyArt(
@@ -1917,8 +1989,10 @@ public final class PosterImageLoader: @unchecked Sendable {
         videoId: String? = nil,
         videoBackdropUrl: String? = nil,
         hasOriginalPoster: Bool = true,
+        wantMotionComic: Bool = false,
         completion: @escaping @MainActor (UIImage?) -> Void
     ) -> UUID? {
+        let effectiveMotionComic = wantMotionComic || SeriesScraperService.isMotionComicText(title)
         let parsedTitle = CanonicalTitleCleaner.parse(title, year: year)
         let resolvedTitle = parsedTitle.cleanedTitle.isEmpty
             ? title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1934,6 +2008,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             videoId: videoId,
             videoBackdropUrl: videoBackdropUrl,
             hasOriginalPoster: hasOriginalPoster,
+            wantMotionComic: effectiveMotionComic,
             priority: .userInitiated,
             completion: completion
         )
@@ -1969,11 +2044,14 @@ public final class PosterImageLoader: @unchecked Sendable {
         videoBackdropUrl: String? = nil,
         videoArea: String = "",
         videoTag: String = "",
-        hasOriginalPoster: Bool = true
+        hasOriginalPoster: Bool = true,
+        wantMotionComic: Bool = false
     ) {
         let rawTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawTitle.isEmpty else { return }
 
+        let effectiveMotionComic = wantMotionComic
+            || SeriesScraperService.isMotionComicText(rawTitle, extraContext: videoTag)
         let parsedTitle = CanonicalTitleCleaner.parse(rawTitle, year: year)
         let cleanTitle = parsedTitle.cleanedTitle.isEmpty ? rawTitle : parsedTitle.cleanedTitle
         let extractedYear = CanonicalTitleCleaner.extractYear(from: rawTitle, fallbackYear: year)
@@ -1985,16 +2063,20 @@ public final class PosterImageLoader: @unchecked Sendable {
         let needsKeyArt = cachedTextlessKeyArt(
             title: cleanTitle,
             year: optionalYear,
-            preferPortrait: preferPortrait
+            preferPortrait: preferPortrait,
+            wantMotionComic: effectiveMotionComic
         ) == nil
 
         let normKey = CanonicalTitleCleaner.normalizeIdentityKey(cleanTitle)
+        let syntheticTag = (effectiveMotionComic && !SeriesScraperService.isMotionComicText(cleanTitle, extraContext: videoTag))
+            ? (videoTag.isEmpty ? "动态漫画" : "\(videoTag) 动态漫画")
+            : videoTag
         let syntheticVideo = CmsVideo(
             id: videoId?.isEmpty == false ? videoId! : "prefetch_\(normKey.isEmpty ? "item" : normKey)",
             title: cleanTitle,
             year: cleanYear,
             area: videoArea,
-            tag: videoTag,
+            tag: syntheticTag,
             backdropUrl: videoBackdropUrl ?? ""
         )
         let needsLogo = StylizedTitleLogoService.shared.cachedLogo(
@@ -2020,6 +2102,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                     videoId: videoId,
                     videoBackdropUrl: videoBackdropUrl,
                     hasOriginalPoster: hasOriginalPoster,
+                    wantMotionComic: effectiveMotionComic,
                     priority: .utility
                 ) { _ in }
             }
@@ -2053,10 +2136,12 @@ public final class PosterImageLoader: @unchecked Sendable {
         videoId: String? = nil,
         videoBackdropUrl: String? = nil,
         hasOriginalPoster: Bool = true,
+        wantMotionComic: Bool = false,
         priority: TaskPriority,
         completion: @escaping @MainActor (UIImage?) -> Void
     ) -> UUID? {
         let rawTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveMotionComic = wantMotionComic || SeriesScraperService.isMotionComicText(rawTitle)
         let parsedTitle = CanonicalTitleCleaner.parse(rawTitle, year: year)
         let cleanTitle = parsedTitle.cleanedTitle.isEmpty ? rawTitle : parsedTitle.cleanedTitle
         let effectiveYear = CanonicalTitleCleaner.extractYear(from: rawTitle, fallbackYear: year)
@@ -2064,7 +2149,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         guard let cacheKey = Self.textlessKeyArtCacheKey(
             title: cleanTitle,
             year: effectiveYear,
-            preferPortrait: preferPortrait
+            preferPortrait: preferPortrait,
+            wantMotionComic: effectiveMotionComic
         ) else {
             Self.deliverTextlessCompletion(nil, synchronouslyIfMain: true, to: completion)
             return nil
@@ -2073,7 +2159,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         if let cached = cachedTextlessKeyArt(
             title: cleanTitle,
             year: effectiveYear,
-            preferPortrait: preferPortrait
+            preferPortrait: preferPortrait,
+            wantMotionComic: effectiveMotionComic
         ) {
             Self.deliverTextlessCompletion(cached, synchronouslyIfMain: true, to: completion)
             return nil
@@ -2112,7 +2199,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 title: cleanTitle,
                 year: nil,
                 preferPortrait: preferPortrait,
-                includeExtractedYear: false
+                includeExtractedYear: false,
+                wantMotionComic: effectiveMotionComic
             )
             let task = Task.detached(priority: priority) { [weak self] in
                 guard let self = self else { return }
@@ -2126,7 +2214,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                     displayScale: displayScale,
                     videoId: videoId,
                     videoBackdropUrl: videoBackdropUrl,
-                    hasOriginalPoster: hasOriginalPoster
+                    hasOriginalPoster: hasOriginalPoster,
+                    wantMotionComic: effectiveMotionComic
                 )
                 guard !Task.isCancelled else { return }
 
@@ -2238,10 +2327,12 @@ public final class PosterImageLoader: @unchecked Sendable {
         title: String,
         year: String?,
         preferPortrait: Bool,
-        includeExtractedYear: Bool = true
+        includeExtractedYear: Bool = true,
+        wantMotionComic: Bool = false
     ) -> String? {
         let rawTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawTitle.isEmpty else { return nil }
+        let effectiveMotionComic = wantMotionComic || SeriesScraperService.isMotionComicText(rawTitle)
         let cleanedTitle = CanonicalTitleCleaner.clean(rawTitle)
         let normalizedTitle = CanonicalTitleCleaner.normalizeIdentityKey(
             cleanedTitle.isEmpty ? rawTitle : cleanedTitle
@@ -2252,16 +2343,22 @@ public final class PosterImageLoader: @unchecked Sendable {
             : ""
         let cleanYear = String(effectiveYear.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
         let orient = preferPortrait ? "P" : "L"
-        return "\(normalizedTitle)|\(cleanYear)|\(orient)"
+        let mcTag = effectiveMotionComic ? "mc1" : "mc0"
+        return "\(normalizedTitle)|\(cleanYear)|\(orient)|\(mcTag)"
     }
 
     private static func textlessDiskCacheKey(_ cacheKey: String) -> String {
-        "textless_v2|\(cacheKey)"
+        "textless_v3|\(cacheKey)"
     }
 
-    private static func doubanSubjectCacheKey(title: String, year: String?) -> String? {
+    private static func doubanSubjectCacheKey(
+        title: String,
+        year: String?,
+        wantMotionComic: Bool = false
+    ) -> String? {
         let rawTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawTitle.isEmpty else { return nil }
+        let effectiveMotionComic = wantMotionComic || SeriesScraperService.isMotionComicText(rawTitle)
         let cleanedTitle = CanonicalTitleCleaner.clean(rawTitle)
         let normalizedTitle = CanonicalTitleCleaner.normalizeIdentityKey(
             cleanedTitle.isEmpty ? rawTitle : cleanedTitle
@@ -2269,7 +2366,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         guard !normalizedTitle.isEmpty else { return nil }
         let effectiveYear = CanonicalTitleCleaner.extractYear(from: rawTitle, fallbackYear: year) ?? ""
         let cleanYear = String(effectiveYear.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
-        return "\(normalizedTitle)|\(cleanYear)"
+        let mcTag = effectiveMotionComic ? "mc1" : "mc0"
+        return "\(normalizedTitle)|\(cleanYear)|\(mcTag)"
     }
 
     /// Returns a cached dominant color for a URL if already computed.
@@ -2740,6 +2838,27 @@ public final class PosterImageLoader: @unchecked Sendable {
             return attempts
         }
 
+        // 6b. iQIYI (`*.iqiyipic.com`) — Referer constructed via URLComponents
+        if host == "iqiyipic.com" || host.hasSuffix(".iqiyipic.com") {
+            var refComps = URLComponents()
+            refComps.scheme = "https"
+            refComps.host = iqiyiWebHost
+            refComps.path = "/"
+            var iqiyiOverride: [String: String] = [
+                "User-Agent": desktopChromeUA,
+                "Accept": modernAccept,
+            ]
+            if let refStr = refComps.url?.absoluteString {
+                iqiyiOverride["Referer"] = refStr
+            }
+            let iqiyiHeaders = mergeHeaders(base: preservedAuth, override: iqiyiOverride)
+            addAttempt(rewriteURL(primaryUrl, scheme: "https"), iqiyiHeaders)
+            if let orig = originalUrl, orig != primaryUrl {
+                addAttempt(rewriteURL(orig, scheme: "https"), iqiyiHeaders)
+            }
+            return attempts
+        }
+
         // 7. Bing (`*.bing.net`)
         if host == "bing.net" || host.hasSuffix(".bing.net") {
             let bingHeaders = mergeHeaders(base: preservedAuth, override: [
@@ -2821,6 +2940,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         let maxPixelDimension: CGFloat
         let displayScale: CGFloat
         let preferPortrait: Bool
+        let wantMotionComic: Bool
+        let hasQualifiedOriginalPortraitPoster: Bool
         let fallbackImage: UIImage
     }
 
@@ -2850,9 +2971,11 @@ public final class PosterImageLoader: @unchecked Sendable {
         primaryKey: String,
         backfillKey: String?,
         preferPortrait: Bool = true,
+        wantMotionComic: Bool = false,
         inFlightEntry: InFlightRequest? = nil
     ) async -> PipelineOutcome {
         let rawTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let effectiveMotionComic = wantMotionComic || SeriesScraperService.isMotionComicText(rawTitle)
         let parsedTitle = CanonicalTitleCleaner.parse(rawTitle, year: year)
         let cleanTitle = parsedTitle.cleanedTitle.isEmpty ? rawTitle : parsedTitle.cleanedTitle
         let effectiveYear = parsedTitle.extractedYear ?? year
@@ -2924,7 +3047,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 preferHighRes: preferHighRes,
                 maxPixelDimension: maxPxInt,
                 preferPortrait: preferPortrait,
-                includeExtractedYear: true
+                includeExtractedYear: true,
+                wantMotionComic: effectiveMotionComic
             )
         let yearlessBackfillDiskKey: String? = isPrivate
             ? nil
@@ -2934,7 +3058,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 preferHighRes: preferHighRes,
                 maxPixelDimension: maxPxInt,
                 preferPortrait: preferPortrait,
-                includeExtractedYear: false
+                includeExtractedYear: false,
+                wantMotionComic: effectiveMotionComic
             )
         let yearlessBackfillKey: String? = isPrivate
             ? nil
@@ -2943,7 +3068,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 year: nil,
                 bucket: bucket,
                 preferPortrait: preferPortrait,
-                includeExtractedYear: false
+                includeExtractedYear: false,
+                wantMotionComic: effectiveMotionComic
             )
 
         // 3. Disk cache lookup (standard public images ONLY; strictly skipped when isPrivate)
@@ -3020,6 +3146,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                         maxPixelDimension: maxPixelDimension,
                         displayScale: displayScale,
                         preferPortrait: preferPortrait,
+                        wantMotionComic: effectiveMotionComic,
+                        hasQualifiedOriginalPortraitPoster: preferPortrait && Self.isQualifiedOriginalPortraitPoster(diskImg),
                         fallbackImage: diskImg
                     )
                     return PipelineOutcome(image: diskImg, uhdUpgradePlan: plan)
@@ -3124,7 +3252,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                     preferPortrait: preferPortrait
                 ) {
                     // Deliver immediate low-res original `vod_pic` ONLY as temporary progressive preview,
-                    // keep `.heroUhd` primary memory & UHD disk completely unpolluted, and race domestic+TMDB UHD!
+                    // keep `.heroUhd` primary memory & UHD disk completely unpolluted, and race authoritative Phase 1 UHD!
                     let cardKey = Self.cacheKey(
                         urlString: rawUrlString,
                         headers: callerHeaders,
@@ -3152,6 +3280,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                         maxPixelDimension: maxPixelDimension,
                         displayScale: displayScale,
                         preferPortrait: preferPortrait,
+                        wantMotionComic: effectiveMotionComic,
+                        hasQualifiedOriginalPortraitPoster: preferPortrait && Self.isQualifiedOriginalPortraitPoster(fetched.image),
                         fallbackImage: fetched.image
                     )
                     return PipelineOutcome(image: fetched.image, uhdUpgradePlan: plan)
@@ -3232,7 +3362,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 backfillKey: bKey,
                 preferHighRes: preferHighRes,
                 maxPixelDimension: maxPixelDimension,
-                displayScale: displayScale
+                displayScale: displayScale,
+                wantMotionComic: effectiveMotionComic
             ) {
                 if canAutoUpgradeUhd && !Self.meetsUhdResolutionGate(
                     image: backfilled.image,
@@ -3258,6 +3389,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                         maxPixelDimension: maxPixelDimension,
                         displayScale: displayScale,
                         preferPortrait: preferPortrait,
+                        wantMotionComic: effectiveMotionComic,
+                        hasQualifiedOriginalPortraitPoster: false,
                         fallbackImage: backfilled.image
                     )
                     return PipelineOutcome(image: backfilled.image, uhdUpgradePlan: plan)
@@ -3445,7 +3578,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
 
         let orientTag = plan.preferPortrait ? "P" : "L"
-        let upgradeFailureKey = "\(plan.backfillKey ?? plan.primaryKey)|\(orientTag)"
+        let mcTag = plan.wantMotionComic ? "mc1" : "mc0"
+        let upgradeFailureKey = "\(plan.backfillKey ?? plan.primaryKey)|\(orientTag)|\(mcTag)"
         var recentlyFailed = false
         stateQueue.sync {
             if let failedAt = uhdUpgradeFailedAt[upgradeFailureKey],
@@ -3475,10 +3609,11 @@ public final class PosterImageLoader: @unchecked Sendable {
             && TmdbNetworkCoordinator.shared.canAttemptApi()
             && TmdbNetworkCoordinator.shared.isImageLikelyReachable()
 
-        // Race ALL domestic high-speed UHD channels + reachable TMDB concurrently via TaskGroup.
-        // Whichever channel first delivers an image passing the strict decoded UHD pixel & aspect
-        // gate immediately cancels the remaining channels and updates the hero artwork.
-        let winner: UhdUpgradeCandidateResult? = await withTaskGroup(of: UhdUpgradeCandidateResult?.self) { group in
+        // Phase 1 (Authoritative-ONLY concurrent race — ZERO Bing early preemption):
+        // Concurrently race ONLY official authoritative channels (TMDB, Douban, Bilibili PGC,
+        // Tencent Video, iQIYI, Baidu Baike). Whichever first delivers an image passing the
+        // strict decoded UHD pixel & aspect gate cancels the remaining Phase 1 channels.
+        let phase1Winner: UhdUpgradeCandidateResult? = await withTaskGroup(of: UhdUpgradeCandidateResult?.self) { group in
             // 1. Douban HD poster (`/view/photo/l/public/` + forced `Referer: https://movie.douban.com/`) & official landscape stills
             group.addTask { [weak self] in
                 guard let self = self, !Task.isCancelled else { return nil }
@@ -3487,13 +3622,15 @@ public final class PosterImageLoader: @unchecked Sendable {
                     urls = await self.fetchDoubanPortraitHdUrls(
                         title: primaryQueryTitle,
                         year: effectiveYear,
-                        maxPixelDimension: plan.maxPixelDimension
+                        maxPixelDimension: plan.maxPixelDimension,
+                        wantMotionComic: plan.wantMotionComic
                     )
                 } else {
                     urls = await self.fetchDoubanLandscapeStillUrls(
                         title: primaryQueryTitle,
                         year: effectiveYear,
-                        maxPixelDimension: plan.maxPixelDimension
+                        maxPixelDimension: plan.maxPixelDimension,
+                        wantMotionComic: plan.wantMotionComic
                     )
                 }
                 for url in urls.prefix(3) {
@@ -3511,7 +3648,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 guard let bilibiliUrl = await self.queryBilibiliPgcCoverUrl(
                     title: primaryQueryTitle,
                     year: effectiveYear,
-                    preferPortrait: plan.preferPortrait
+                    preferPortrait: plan.preferPortrait,
+                    wantMotionComic: plan.wantMotionComic
                 ), !bilibiliUrl.isEmpty else {
                     return nil
                 }
@@ -3524,7 +3662,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 let urls = await self.queryTencentVideoArtworkUrls(
                     title: primaryQueryTitle,
                     year: effectiveYear,
-                    preferPortrait: plan.preferPortrait
+                    preferPortrait: plan.preferPortrait,
+                    wantMotionComic: plan.wantMotionComic
                 )
                 for url in urls.prefix(3) {
                     if Task.isCancelled { return nil }
@@ -3535,40 +3674,36 @@ public final class PosterImageLoader: @unchecked Sendable {
                 return nil
             }
 
-            // 4. Baidu Baike (`baike.baidu.com/item/...`) original-size poster (`bcebos.com/pic/...`)
+            // 4. iQIYI official entry artwork (URLComponents-constructed search & Referer)
+            group.addTask { [weak self] in
+                guard let self = self, !Task.isCancelled else { return nil }
+                let urls = await self.queryIqiyiArtworkUrls(
+                    title: primaryQueryTitle,
+                    year: effectiveYear,
+                    preferPortrait: plan.preferPortrait,
+                    wantMotionComic: plan.wantMotionComic
+                )
+                for url in urls.prefix(3) {
+                    if Task.isCancelled { return nil }
+                    if let verified = await self.fetchAndVerifyUhdCandidate(url, plan: plan) {
+                        return verified
+                    }
+                }
+                return nil
+            }
+
+            // 5. Baidu Baike (`baike.baidu.com/item/...`) original-size poster (`bcebos.com/pic/...`)
             group.addTask { [weak self] in
                 guard let self = self, !Task.isCancelled else { return nil }
                 let urls = await self.queryBaiduBaikePosterUrls(
                     title: primaryQueryTitle,
                     year: effectiveYear,
-                    preferPortrait: plan.preferPortrait
+                    preferPortrait: plan.preferPortrait,
+                    wantMotionComic: plan.wantMotionComic
                 )
                 for url in urls.prefix(3) {
                     if Task.isCancelled { return nil }
                     if let verified = await self.fetchAndVerifyUhdCandidate(url, plan: plan) {
-                        return verified
-                    }
-                }
-                return nil
-            }
-
-            // 5. `cn.bing.com/images/async` high-resolution portrait/landscape wallpaper filtered channel
-            //    (brief 180ms hedge gives official Douban/Tencent/Bilibili/Baike/TMDB posters first crack)
-            group.addTask { [weak self] in
-                try? await Task.sleep(nanoseconds: 180_000_000)
-                guard let self = self, !Task.isCancelled else { return nil }
-                let urls = await self.queryBingUhdWallpaperUrls(
-                    title: primaryQueryTitle,
-                    year: effectiveYear,
-                    preferPortrait: plan.preferPortrait
-                )
-                for url in urls.prefix(4) {
-                    if Task.isCancelled { return nil }
-                    if let verified = await self.fetchAndVerifyUhdCandidate(
-                        url,
-                        plan: plan,
-                        extraHeaders: ["Referer": "https://cn.bing.com/"]
-                    ) {
                         return verified
                     }
                 }
@@ -3589,6 +3724,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                         year: effectiveYear,
                         preferPortrait: plan.preferPortrait,
                         maxPixelDimension: plan.maxPixelDimension,
+                        wantMotionComic: plan.wantMotionComic,
                         apiKey: tmdbKey
                     ), !tmdbUrl.isEmpty else {
                         return nil
@@ -3611,9 +3747,38 @@ public final class PosterImageLoader: @unchecked Sendable {
             return
         }
 
-        if let verifiedWinner = winner {
+        if let verifiedWinner = phase1Winner {
             commitVerifiedUhdUpgrade(verifiedWinner, plan: plan, upgradeFailureKey: upgradeFailureKey)
             return
+        }
+
+        // Phase 2 (Last-Resort Bing Fallback): ONLY execute if ALL Phase 1 authoritative channels
+        // returned `nil` AND (for portrait upgrades) the source does not already have a qualified original poster.
+        if Self.shouldAttemptBingFallback(
+            phase1ReturnedNil: true,
+            preferPortrait: plan.preferPortrait,
+            hasQualifiedOriginalPortraitPoster: plan.hasQualifiedOriginalPortraitPoster
+        ), !Task.isCancelled {
+            let bingUrls = await queryBingUhdWallpaperUrls(
+                title: primaryQueryTitle,
+                year: effectiveYear,
+                preferPortrait: plan.preferPortrait,
+                wantMotionComic: plan.wantMotionComic
+            )
+            for url in bingUrls.prefix(4) {
+                if Task.isCancelled {
+                    finishUhdUpgrade(plan: plan, upgraded: nil)
+                    return
+                }
+                if let verified = await fetchAndVerifyUhdCandidate(
+                    url,
+                    plan: plan,
+                    extraHeaders: ["Referer": "https://cn.bing.com/"]
+                ) {
+                    commitVerifiedUhdUpgrade(verified, plan: plan, upgradeFailureKey: upgradeFailureKey)
+                    return
+                }
+            }
         }
 
         // Short orientation-scoped cooldown (<= 20s); NEVER lock `.heroUhd` primaryKey with blurry fallback!
@@ -3697,7 +3862,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             year: nil,
             bucket: .heroUhd,
             preferPortrait: plan.preferPortrait,
-            includeExtractedYear: false
+            includeExtractedYear: false,
+            wantMotionComic: plan.wantMotionComic
         )
         var memKeys = [plan.primaryKey, resolvedUhdKey]
         if let bKey = plan.backfillKey { memKeys.append(bKey) }
@@ -3740,7 +3906,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             preferHighRes: true,
             maxPixelDimension: maxPxInt,
             preferPortrait: plan.preferPortrait,
-            includeExtractedYear: true
+            includeExtractedYear: true,
+            wantMotionComic: plan.wantMotionComic
         )
         let yearlessBackfillDiskKey = Self.backfillDiskCacheKey(
             title: plan.title,
@@ -3748,7 +3915,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             preferHighRes: true,
             maxPixelDimension: maxPxInt,
             preferPortrait: plan.preferPortrait,
-            includeExtractedYear: false
+            includeExtractedYear: false,
+            wantMotionComic: plan.wantMotionComic
         )
         let dataToSave = verified.data
         diskQueue.async { [weak self] in
@@ -3801,6 +3969,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         year: String?,
         preferPortrait: Bool = true,
         maxPixelDimension: CGFloat = 1280,
+        wantMotionComic: Bool = false,
         apiKey: String
     ) async -> String? {
         let canUseKeyless = TmdbNetworkCoordinator.shared.hasCustomApiMirror()
@@ -3825,15 +3994,32 @@ public final class PosterImageLoader: @unchecked Sendable {
             else {
                 return nil
             }
-            if let url = await TmdbNetworkCoordinator.shared.fetchTmdbCleanTextlessKeyArtUrl(
+            guard let root = await TmdbNetworkCoordinator.shared.fetchSharedImagesJson(
                 title: candidate,
                 year: effectiveYear,
-                preferPortrait: preferPortrait,
-                preferredImageSize: preferredSize,
                 apiKey: apiKey,
                 session: standardSession
-            ), !url.isEmpty {
-                return url
+            ), !Task.isCancelled else {
+                continue
+            }
+            let matchedTitle = (root["_marco_matched_title"] as? String) ?? ""
+            let origTitle = (root["_marco_original_title"] as? String) ?? ""
+            guard SeriesScraperService.isAllowedArtworkCandidate(
+                wantMotionComic: wantMotionComic,
+                candidateTitle: matchedTitle,
+                candidateContext: origTitle
+            ) else {
+                continue
+            }
+            if let path = TmdbNetworkCoordinator.selectBestTextlessKeyArtPath(
+                fromImagesJson: root,
+                preferPortrait: preferPortrait
+            ) {
+                let rawUrl = "https://image.tmdb.org/t/p/\(preferredSize.rawValue)\(path)"
+                let normalized = TmdbNetworkCoordinator.shared.normalizeTmdbImageUrl(rawUrl, preferredSize: preferredSize)
+                if !normalized.isEmpty {
+                    return normalized
+                }
             }
         }
         return nil
@@ -3915,7 +4101,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         data: Data,
         targetTitle: String,
         year: String?,
-        preferPortrait: Bool
+        preferPortrait: Bool,
+        wantMotionComic: Bool = false
     ) -> (coverUrl: String?, seasonId: String?, score: Int) {
         guard !data.isEmpty,
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -3936,6 +4123,16 @@ public final class PosterImageLoader: @unchecked Sendable {
         for item in list.prefix(8) {
             let rawTitle = stripBilibiliHtmlTags((item["title"] as? String) ?? "")
             let rawOrg = stripBilibiliHtmlTags((item["org_title"] as? String) ?? "")
+            let styles = stripBilibiliHtmlTags((item["styles"] as? String) ?? "")
+            let desc = stripBilibiliHtmlTags((item["desc"] as? String) ?? "")
+            guard SeriesScraperService.isAllowedArtworkCandidate(
+                wantMotionComic: wantMotionComic,
+                candidateTitle: rawTitle,
+                candidateContext: "\(rawOrg) \(styles) \(desc)"
+            ) else {
+                continue
+            }
+
             let titles = [rawTitle, rawOrg].filter { !$0.isEmpty }
             var titleScore = 0
             for cand in titles {
@@ -3988,15 +4185,17 @@ public final class PosterImageLoader: @unchecked Sendable {
     private func queryBilibiliPgcCoverUrlSingle(
         candidate: String,
         year: String?,
-        preferPortrait: Bool
+        preferPortrait: Bool,
+        wantMotionComic: Bool = false
     ) async -> String? {
         if Task.isCancelled { return nil }
         let effectiveTitle = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !effectiveTitle.isEmpty else { return nil }
+        let searchKeyword = wantMotionComic ? "\(effectiveTitle) 动态漫画" : effectiveTitle
 
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&+=?#/")
-        guard let encoded = effectiveTitle.addingPercentEncoding(withAllowedCharacters: allowed),
+        guard let encoded = searchKeyword.addingPercentEncoding(withAllowedCharacters: allowed),
               !encoded.isEmpty
         else {
             return nil
@@ -4035,7 +4234,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                         data: data,
                         targetTitle: effectiveTitle,
                         year: year,
-                        preferPortrait: preferPortrait
+                        preferPortrait: preferPortrait,
+                        wantMotionComic: wantMotionComic
                     )
                 }
             }
@@ -4087,7 +4287,8 @@ public final class PosterImageLoader: @unchecked Sendable {
     public func queryBilibiliPgcCoverUrl(
         title: String,
         year: String?,
-        preferPortrait: Bool
+        preferPortrait: Bool,
+        wantMotionComic: Bool = false
     ) async -> String? {
         if Task.isCancelled { return nil }
         let effectiveYear = CanonicalTitleCleaner.extractYear(from: title, fallbackYear: year)
@@ -4100,7 +4301,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             if let hit = await queryBilibiliPgcCoverUrlSingle(
                 candidate: candidate,
                 year: effectiveYear,
-                preferPortrait: preferPortrait
+                preferPortrait: preferPortrait,
+                wantMotionComic: wantMotionComic
             ), !hit.isEmpty {
                 return hit
             }
@@ -4112,6 +4314,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         title: String,
         year: String?,
         preferPortrait: Bool,
+        wantMotionComic: Bool = false,
         maxPixelDimension: CGFloat,
         displayScale: CGFloat
     ) async -> TextlessKeyArtResult? {
@@ -4119,7 +4322,8 @@ public final class PosterImageLoader: @unchecked Sendable {
               let coverUrl = await queryBilibiliPgcCoverUrl(
                   title: title,
                   year: year,
-                  preferPortrait: preferPortrait
+                  preferPortrait: preferPortrait,
+                  wantMotionComic: wantMotionComic
               ),
               !Task.isCancelled
         else {
@@ -4188,14 +4392,15 @@ public final class PosterImageLoader: @unchecked Sendable {
         displayScale: CGFloat,
         videoId: String? = nil,
         videoBackdropUrl: String? = nil,
-        hasOriginalPoster: Bool = true
+        hasOriginalPoster: Bool = true,
+        wantMotionComic: Bool = false
     ) async -> TextlessKeyArtResult? {
-        _ = hasOriginalPoster
         let isDemo = await MainActor.run { AppStateStore.shared.isSimulatorDemoMode }
         guard !isDemo, !Task.isCancelled else { return nil }
 
         let isPad = currentIsPadDevice()
         let rawTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveMotionComic = wantMotionComic || SeriesScraperService.isMotionComicText(rawTitle)
         let parsedTitle = CanonicalTitleCleaner.parse(rawTitle, year: year)
         let cleanTitle = parsedTitle.cleanedTitle.isEmpty ? rawTitle : parsedTitle.cleanedTitle
         let effectiveYear = CanonicalTitleCleaner.extractYear(from: rawTitle, fallbackYear: year)
@@ -4205,7 +4410,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             title: cleanTitle,
             year: nil,
             preferPortrait: preferPortrait,
-            includeExtractedYear: false
+            includeExtractedYear: false,
+            wantMotionComic: effectiveMotionComic
         )
 
         // 1. Indexed disk cache hit (already downloaded clean key-art bytes, re-validated against strict
@@ -4262,6 +4468,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         // Never auto-inject horizontal `CuratedDiscoveryService.backdropFor(...)` when `preferPortrait == true`.
         var candidateBackdrop = (videoBackdropUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !preferPortrait,
+           !effectiveMotionComic,
            candidateBackdrop.isEmpty,
            let vid = videoId?.trimmingCharacters(in: .whitespacesAndNewlines),
            !vid.isEmpty
@@ -4283,8 +4490,9 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         guard !Task.isCancelled else { return nil }
 
-        // 3. Domestic No-VPN True UHD (1080p-4K) + Reachable TMDB Concurrent Race for BOTH
-        //    Portrait (iPhone/iPad Portrait) AND Landscape (iPad/Widescreen)!
+        // 3. Phase 1 (Authoritative-ONLY Concurrent Race — ZERO Bing early preemption):
+        //    Concurrently race ONLY authoritative sources: TMDB, Douban, Bilibili PGC,
+        //    Tencent Video, iQIYI, and Baidu Baike.
         let canUseTmdb = (
             !tmdbApiKey.isEmpty
                 || TmdbNetworkCoordinator.shared.hasCustomApiMirror()
@@ -4293,7 +4501,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             && TmdbNetworkCoordinator.shared.canAttemptApi()
             && TmdbNetworkCoordinator.shared.isImageLikelyReachable()
 
-        let winner: TextlessKeyArtResult? = await withTaskGroup(of: TextlessKeyArtResult?.self) { group in
+        let phase1Winner: TextlessKeyArtResult? = await withTaskGroup(of: TextlessKeyArtResult?.self) { group in
             // Channel 1: TMDB official posters[] / backdrops[] (when reachable)
             if canUseTmdb {
                 group.addTask { [weak self] in
@@ -4302,6 +4510,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                         title: cleanTitle,
                         year: effectiveYear,
                         preferPortrait: preferPortrait,
+                        wantMotionComic: effectiveMotionComic,
                         apiKey: tmdbApiKey,
                         maxPixelDimension: maxPixelDimension,
                         displayScale: displayScale,
@@ -4317,6 +4526,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                     title: cleanTitle,
                     year: effectiveYear,
                     preferPortrait: preferPortrait,
+                    wantMotionComic: effectiveMotionComic,
                     videoId: videoId,
                     maxPixelDimension: maxPixelDimension,
                     displayScale: displayScale
@@ -4330,6 +4540,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                     title: cleanTitle,
                     year: effectiveYear,
                     preferPortrait: preferPortrait,
+                    wantMotionComic: effectiveMotionComic,
                     maxPixelDimension: maxPixelDimension,
                     displayScale: displayScale
                 )
@@ -4342,31 +4553,33 @@ public final class PosterImageLoader: @unchecked Sendable {
                     title: cleanTitle,
                     year: effectiveYear,
                     preferPortrait: preferPortrait,
+                    wantMotionComic: effectiveMotionComic,
                     maxPixelDimension: maxPixelDimension,
                     displayScale: displayScale
                 )
             }
 
-            // Channel 5: Baidu Baike (`baike.baidu.com/item/...`) original-size poster (`bcebos.com/pic/...`, zero-VPN)
+            // Channel 5: iQIYI official entry artwork (URLComponents-constructed search & Referer, zero-VPN)
+            group.addTask { [weak self] in
+                guard let self = self else { return nil }
+                return await self.fetchIqiyiCleanKeyArt(
+                    title: cleanTitle,
+                    year: effectiveYear,
+                    preferPortrait: preferPortrait,
+                    wantMotionComic: effectiveMotionComic,
+                    maxPixelDimension: maxPixelDimension,
+                    displayScale: displayScale
+                )
+            }
+
+            // Channel 6: Baidu Baike (`baike.baidu.com/item/...`) original-size poster (`bcebos.com/pic/...`, zero-VPN)
             group.addTask { [weak self] in
                 guard let self = self else { return nil }
                 return await self.fetchBaiduBaikeCleanKeyArt(
                     title: cleanTitle,
                     year: effectiveYear,
                     preferPortrait: preferPortrait,
-                    maxPixelDimension: maxPixelDimension,
-                    displayScale: displayScale
-                )
-            }
-
-            // Channel 6: `cn.bing.com/images/async` high-res portrait/landscape wallpaper filtered channel (200ms hedge)
-            group.addTask { [weak self] in
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                guard let self = self, !Task.isCancelled else { return nil }
-                return await self.fetchBingWallpaperCleanKeyArt(
-                    title: cleanTitle,
-                    year: effectiveYear,
-                    preferPortrait: preferPortrait,
+                    wantMotionComic: effectiveMotionComic,
                     maxPixelDimension: maxPixelDimension,
                     displayScale: displayScale
                 )
@@ -4381,7 +4594,30 @@ public final class PosterImageLoader: @unchecked Sendable {
             return nil
         }
 
-        return winner
+        if let authoritativeWinner = phase1Winner {
+            return authoritativeWinner
+        }
+
+        // 4. Phase 2 (Last-Resort Bing Fallback): ONLY execute if ALL Phase 1 authoritative channels
+        //    returned `nil` AND (for portrait key-art) there is no existing original portrait poster.
+        guard !Task.isCancelled,
+              Self.shouldAttemptBingFallback(
+                  phase1ReturnedNil: true,
+                  preferPortrait: preferPortrait,
+                  hasQualifiedOriginalPortraitPoster: preferPortrait && hasOriginalPoster
+              )
+        else {
+            return nil
+        }
+
+        return await fetchBingWallpaperCleanKeyArt(
+            title: cleanTitle,
+            year: effectiveYear,
+            preferPortrait: preferPortrait,
+            wantMotionComic: effectiveMotionComic,
+            maxPixelDimension: maxPixelDimension,
+            displayScale: displayScale
+        )
     }
 
     private func downloadKnownTextlessUrl(
@@ -4675,7 +4911,8 @@ public final class PosterImageLoader: @unchecked Sendable {
     private func fetchDoubanPortraitHdUrls(
         title: String,
         year: String?,
-        maxPixelDimension: CGFloat
+        maxPixelDimension: CGFloat,
+        wantMotionComic: Bool = false
     ) async -> [String] {
         guard !Task.isCancelled else { return [] }
         let effectiveYear = CanonicalTitleCleaner.extractYear(from: title, fallbackYear: year)
@@ -4687,7 +4924,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             title: title,
             year: effectiveYear,
             preferHighRes: true,
-            maxPixelDimension: maxPxInt
+            maxPixelDimension: maxPxInt,
+            wantMotionComic: wantMotionComic
         ),
            let normalized = Self.normalizeDoubanRexxarStillUrl(mainPoster, maxPixelDimension: maxPxInt),
            seen.insert(normalized).inserted
@@ -4696,7 +4934,11 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
 
         if !Task.isCancelled,
-           let subjectId = await resolveDoubanSubjectId(title: title, year: effectiveYear),
+           let subjectId = await resolveDoubanSubjectId(
+               title: title,
+               year: effectiveYear,
+               wantMotionComic: wantMotionComic
+           ),
            !subjectId.isEmpty
         {
             let rexxarUrls = await fetchDoubanRexxarPhotoUrls(
@@ -4716,11 +4958,16 @@ public final class PosterImageLoader: @unchecked Sendable {
     private func fetchDoubanLandscapeStillUrls(
         title: String,
         year: String?,
-        maxPixelDimension: CGFloat
+        maxPixelDimension: CGFloat,
+        wantMotionComic: Bool = false
     ) async -> [String] {
         guard !Task.isCancelled else { return [] }
         let effectiveYear = CanonicalTitleCleaner.extractYear(from: title, fallbackYear: year)
-        guard let subjectId = await resolveDoubanSubjectId(title: title, year: effectiveYear),
+        guard let subjectId = await resolveDoubanSubjectId(
+            title: title,
+            year: effectiveYear,
+            wantMotionComic: wantMotionComic
+        ),
               !subjectId.isEmpty,
               !Task.isCancelled
         else {
@@ -4742,6 +4989,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         title: String,
         year: String?,
         preferPortrait: Bool,
+        wantMotionComic: Bool = false,
         videoId: String? = nil,
         maxPixelDimension: CGFloat,
         displayScale: CGFloat
@@ -4760,7 +5008,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 title: title,
                 year: effectiveYear,
                 preferHighRes: true,
-                maxPixelDimension: maxPxInt
+                maxPixelDimension: maxPxInt,
+                wantMotionComic: wantMotionComic
             ),
                let normalized = Self.normalizeDoubanRexxarStillUrl(officialMainPoster, maxPixelDimension: maxPxInt),
                seenUrls.insert(normalized).inserted
@@ -4771,10 +5020,14 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         // 1. Direct numeric subjectId extraction from `curated:douban:<id>` or `curated:<module>:<numericId>`
         let subjectId: String?
-        if let directId = Self.extractDoubanSubjectId(fromVideoId: videoId) {
+        if !wantMotionComic, let directId = Self.extractDoubanSubjectId(fromVideoId: videoId) {
             subjectId = directId
         } else {
-            subjectId = await resolveDoubanSubjectId(title: title, year: effectiveYear)
+            subjectId = await resolveDoubanSubjectId(
+                title: title,
+                year: effectiveYear,
+                wantMotionComic: wantMotionComic
+            )
         }
 
         // 2. Query mobile Rexxar JSON API with strict orientation pool selection:
@@ -4858,7 +5111,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
     }
 
-    // MARK: - Domestic No-VPN UHD Channels: Tencent Video (`v.qq.com`) & Baidu Baike (`baike.baidu.com`)
+    // MARK: - Domestic No-VPN UHD Channels: Tencent Video (`v.qq.com`), iQIYI & Baidu Baike (`baike.baidu.com`)
 
     private static func textMatchesTitleTokens(text: String, targetTitle: String) -> Bool {
         let cleanedTarget = CanonicalTitleCleaner.clean(targetTitle)
@@ -4935,12 +5188,69 @@ public final class PosterImageLoader: @unchecked Sendable {
         return comps.url?.absoluteString
     }
 
+    /// Isolates the enclosing JSON card `{...}` around a matched artwork URL (or falls back to a bounded
+    /// character window for plain HTML) so adjacent search result cards never cross-contaminate
+    /// title matching or bidirectional motion-comic work-form isolation.
+    private static func extractEnclosingCardSnippet(
+        in html: String,
+        around range: Range<String.Index>,
+        fallbackRadius: Int = 550
+    ) -> String {
+        let maxScan = 800
+        var openIdx: String.Index?
+        var depth = 0
+        var scanned = 0
+        var cursor = range.lowerBound
+        while cursor > html.startIndex && scanned < maxScan {
+            cursor = html.index(before: cursor)
+            scanned += 1
+            let ch = html[cursor]
+            if ch == "}" {
+                depth += 1
+            } else if ch == "{" {
+                if depth == 0 {
+                    openIdx = cursor
+                    break
+                }
+                depth -= 1
+            }
+        }
+
+        var closeIdx: String.Index?
+        depth = 0
+        scanned = 0
+        cursor = range.upperBound
+        while cursor < html.endIndex && scanned < maxScan {
+            let ch = html[cursor]
+            cursor = html.index(after: cursor)
+            scanned += 1
+            if ch == "{" {
+                depth += 1
+            } else if ch == "}" {
+                if depth == 0 {
+                    closeIdx = cursor
+                    break
+                }
+                depth -= 1
+            }
+        }
+
+        if let start = openIdx, let end = closeIdx, start < end {
+            return String(html[start..<end])
+        }
+        let winStart = html.index(range.lowerBound, offsetBy: -fallbackRadius, limitedBy: html.startIndex) ?? html.startIndex
+        let winEnd = html.index(range.upperBound, offsetBy: fallbackRadius, limitedBy: html.endIndex) ?? html.endIndex
+        return String(html[winStart..<winEnd])
+    }
+
     /// Parses `v.qq.com` search HTML/SSR payloads to extract orientation-matched `qpic.cn` artwork URLs,
-    /// upgrading trailing thumbnail suffixes (`/220`, `/260`, `/332`, `/496`, `/640`, etc.) to `/0` original resolution.
+    /// upgrading trailing thumbnail suffixes (`/220`, `/260`, `/332`, `/496`, `/640`, etc.) to `/0` original resolution
+    /// and enforcing bidirectional motion-comic hard isolation.
     public static func parseTencentVideoUhdArtworkUrls(
         html: String,
         targetTitle: String,
-        preferPortrait: Bool
+        preferPortrait: Bool,
+        wantMotionComic: Bool = false
     ) -> [String] {
         guard !html.isEmpty else { return [] }
         let fullRange = NSRange(html.startIndex..., in: html)
@@ -4979,7 +5289,18 @@ public final class PosterImageLoader: @unchecked Sendable {
                 continue
             }
             let upgraded = upgradeUrlToHd(rawUrl, preferHighRes: true, maxPixelDimension: 2400)
-            guard !upgraded.isEmpty, seen.insert(upgraded).inserted else { continue }
+            guard !upgraded.isEmpty else { continue }
+
+            let snippet = extractEnclosingCardSnippet(in: html, around: fullSwiftRange)
+            guard SeriesScraperService.isAllowedArtworkCandidate(
+                wantMotionComic: wantMotionComic,
+                candidateTitle: snippet,
+                candidateContext: "",
+                candidateUrl: upgraded
+            ) else {
+                continue
+            }
+            guard seen.insert(upgraded).inserted else { continue }
 
             var score = 0
             if preferPortrait && lowerRaw.contains("vcover_vt_pic") {
@@ -4991,9 +5312,6 @@ public final class PosterImageLoader: @unchecked Sendable {
                 score += 15
             }
 
-            let winStart = html.index(fullSwiftRange.lowerBound, offsetBy: -700, limitedBy: html.startIndex) ?? html.startIndex
-            let winEnd = html.index(fullSwiftRange.upperBound, offsetBy: 700, limitedBy: html.endIndex) ?? html.endIndex
-            let snippet = String(html[winStart..<winEnd])
             if targetTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || textMatchesTitleTokens(text: snippet, targetTitle: targetTitle)
             {
@@ -5008,10 +5326,19 @@ public final class PosterImageLoader: @unchecked Sendable {
             chosen = titleMatched
         } else if !targetTitle.isEmpty,
                   let titleMatch = baikeTitleTagRegex.firstMatch(in: html, range: fullRange),
-                  let tRange = Range(titleMatch.range(at: 1), in: html),
-                  textMatchesTitleTokens(text: String(html[tRange]), targetTitle: targetTitle)
+                  let tRange = Range(titleMatch.range(at: 1), in: html)
         {
-            chosen = fallbackMatched
+            let pageTitle = String(html[tRange])
+            if textMatchesTitleTokens(text: pageTitle, targetTitle: targetTitle)
+                && SeriesScraperService.isAllowedArtworkCandidate(
+                    wantMotionComic: wantMotionComic,
+                    candidateTitle: pageTitle
+                )
+            {
+                chosen = fallbackMatched
+            } else {
+                chosen = []
+            }
         } else {
             chosen = []
         }
@@ -5028,17 +5355,19 @@ public final class PosterImageLoader: @unchecked Sendable {
     private func queryTencentVideoArtworkUrls(
         title: String,
         year: String?,
-        preferPortrait: Bool
+        preferPortrait: Bool,
+        wantMotionComic: Bool = false
     ) async -> [String] {
         guard !Task.isCancelled else { return [] }
         let cleaned = CanonicalTitleCleaner.clean(title).trimmingCharacters(in: .whitespacesAndNewlines)
         let queryTitle = cleaned.isEmpty ? title.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
         guard !queryTitle.isEmpty else { return [] }
         _ = year
+        let searchKeyword = wantMotionComic ? "\(queryTitle) 动态漫画" : queryTitle
 
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&+=?#/")
-        guard let encoded = queryTitle.addingPercentEncoding(withAllowedCharacters: allowed),
+        guard let encoded = searchKeyword.addingPercentEncoding(withAllowedCharacters: allowed),
               !encoded.isEmpty,
               let url = URL(string: "https://v.qq.com/x/search/?q=\(encoded)")
         else {
@@ -5072,7 +5401,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         return Self.parseTencentVideoUhdArtworkUrls(
             html: html,
             targetTitle: queryTitle,
-            preferPortrait: preferPortrait
+            preferPortrait: preferPortrait,
+            wantMotionComic: wantMotionComic
         )
     }
 
@@ -5080,6 +5410,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         title: String,
         year: String?,
         preferPortrait: Bool,
+        wantMotionComic: Bool = false,
         maxPixelDimension: CGFloat,
         displayScale: CGFloat
     ) async -> TextlessKeyArtResult? {
@@ -5087,7 +5418,174 @@ public final class PosterImageLoader: @unchecked Sendable {
         let urls = await queryTencentVideoArtworkUrls(
             title: title,
             year: year,
-            preferPortrait: preferPortrait
+            preferPortrait: preferPortrait,
+            wantMotionComic: wantMotionComic
+        )
+        for url in urls.prefix(3) {
+            if Task.isCancelled { return nil }
+            if let hit = await downloadKnownTextlessUrl(
+                url,
+                preferPortrait: preferPortrait,
+                maxPixelDimension: maxPixelDimension,
+                displayScale: displayScale
+            ) {
+                return hit
+            }
+        }
+        return nil
+    }
+
+    /// Parses iQIYI search HTML/SSR payloads to extract orientation-matched official poster / landscape
+    /// artwork URLs with bidirectional motion-comic hard isolation.
+    public static func parseIqiyiUhdArtworkUrls(
+        html: String,
+        targetTitle: String,
+        preferPortrait: Bool,
+        wantMotionComic: Bool = false
+    ) -> [String] {
+        guard !html.isEmpty else { return [] }
+        let fullRange = NSRange(html.startIndex..., in: html)
+        let matches = iqiyiImageUrlRegex.matches(in: html, range: fullRange)
+        guard !matches.isEmpty else { return [] }
+
+        let blocked = ["avatar", "icon", "logo", "badge", "watermark", "qrcode", ".gif", ".svg"]
+        var seen = Set<String>()
+        var scored: [(url: String, score: Int, index: Int)] = []
+
+        for (idx, match) in matches.enumerated() {
+            guard let capRange = Range(match.range(at: 1), in: html),
+                  let fullSwiftRange = Range(match.range, in: html)
+            else {
+                continue
+            }
+            let rawHostPath = String(html[capRange])
+            let lowerRaw = rawHostPath.lowercased()
+            if blocked.contains(where: { lowerRaw.contains($0) }) {
+                continue
+            }
+
+            if preferPortrait {
+                if lowerRaw.contains("horizontal") || lowerRaw.contains("_16_9") || lowerRaw.contains("480_270") {
+                    continue
+                }
+            } else {
+                if lowerRaw.contains("vertical") || lowerRaw.contains("_3_4") || lowerRaw.contains("_2_3") || lowerRaw.contains("260_360") {
+                    continue
+                }
+            }
+
+            guard let builtUrl = buildHttpsUrl(fromHostAndPath: rawHostPath, stripQuery: true),
+                  !builtUrl.isEmpty
+            else {
+                continue
+            }
+
+            let snippet = extractEnclosingCardSnippet(in: html, around: fullSwiftRange)
+            guard SeriesScraperService.isAllowedArtworkCandidate(
+                wantMotionComic: wantMotionComic,
+                candidateTitle: snippet,
+                candidateContext: "",
+                candidateUrl: builtUrl
+            ) else {
+                continue
+            }
+            if !targetTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !textMatchesTitleTokens(text: snippet, targetTitle: targetTitle)
+            {
+                continue
+            }
+            guard seen.insert(builtUrl).inserted else { continue }
+
+            var score = 20
+            if preferPortrait && (lowerRaw.contains("vertical") || lowerRaw.contains("poster") || lowerRaw.contains("cover")) {
+                score += 20
+            } else if !preferPortrait && (lowerRaw.contains("horizontal") || lowerRaw.contains("16_9") || lowerRaw.contains("still")) {
+                score += 20
+            }
+            scored.append((builtUrl, score, idx))
+        }
+
+        return scored
+            .sorted { lhs, rhs in
+                if lhs.score != rhs.score { return lhs.score > rhs.score }
+                return lhs.index < rhs.index
+            }
+            .prefix(4)
+            .map(\.url)
+    }
+
+    private func queryIqiyiArtworkUrls(
+        title: String,
+        year: String?,
+        preferPortrait: Bool,
+        wantMotionComic: Bool = false
+    ) async -> [String] {
+        _ = year
+        guard !Task.isCancelled else { return [] }
+        let cleaned = CanonicalTitleCleaner.clean(title).trimmingCharacters(in: .whitespacesAndNewlines)
+        let queryTitle = cleaned.isEmpty ? title.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
+        guard !queryTitle.isEmpty else { return [] }
+        let searchKeyword = wantMotionComic ? "\(queryTitle) 动态漫画" : queryTitle
+
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = Self.iqiyiSearchHost
+        comps.path = "/so/q_\(searchKeyword)"
+        guard let url = comps.url else { return [] }
+
+        var refComps = URLComponents()
+        refComps.scheme = "https"
+        refComps.host = Self.iqiyiWebHost
+        refComps.path = "/"
+
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3.0)
+        req.httpMethod = "GET"
+        req.setValue(Self.desktopChromeUA, forHTTPHeaderField: "User-Agent")
+        if let refStr = refComps.url?.absoluteString {
+            req.setValue(refStr, forHTTPHeaderField: "Referer")
+        }
+        req.setValue("text/html,application/xhtml+xml,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        req.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+
+        let capturedReq = req
+        let fetched = try? await marcoWithHardTimeout(
+            seconds: 3.0,
+            timeoutError: { URLError(.timedOut) }
+        ) {
+            try await self.standardSession.marcoData(for: capturedReq)
+        }
+        guard let (data, response) = fetched,
+              !Task.isCancelled,
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              !data.isEmpty
+        else {
+            return []
+        }
+
+        let html = String(decoding: data, as: UTF8.self)
+        return Self.parseIqiyiUhdArtworkUrls(
+            html: html,
+            targetTitle: queryTitle,
+            preferPortrait: preferPortrait,
+            wantMotionComic: wantMotionComic
+        )
+    }
+
+    private func fetchIqiyiCleanKeyArt(
+        title: String,
+        year: String?,
+        preferPortrait: Bool,
+        wantMotionComic: Bool = false,
+        maxPixelDimension: CGFloat,
+        displayScale: CGFloat
+    ) async -> TextlessKeyArtResult? {
+        guard !Task.isCancelled else { return nil }
+        let urls = await queryIqiyiArtworkUrls(
+            title: title,
+            year: year,
+            preferPortrait: preferPortrait,
+            wantMotionComic: wantMotionComic
         )
         for url in urls.prefix(3) {
             if Task.isCancelled { return nil }
@@ -5104,29 +5602,41 @@ public final class PosterImageLoader: @unchecked Sendable {
     }
 
     /// Parses `baike.baidu.com/item/<title>` HTML to extract original-resolution `bcebos.com/pic/...`
-    /// poster URLs with `?x-bce-process=...` resize query parameters stripped.
+    /// poster URLs with `?x-bce-process=...` resize query parameters stripped and bidirectional
+    /// motion-comic hard isolation enforced.
     public static func parseBaiduBaikePosterUrls(
         html: String,
         targetTitle: String,
-        preferPortrait: Bool
+        preferPortrait: Bool,
+        wantMotionComic: Bool = false
     ) -> [String] {
         _ = preferPortrait
         guard !html.isEmpty else { return [] }
         let fullRange = NSRange(html.startIndex..., in: html)
 
-        if !targetTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let titleMatch = baikeTitleTagRegex.firstMatch(in: html, range: fullRange),
+        var rawPageTitle = ""
+        if let titleMatch = baikeTitleTagRegex.firstMatch(in: html, range: fullRange),
            let tRange = Range(titleMatch.range(at: 1), in: html)
         {
-            let rawPageTitle = String(html[tRange])
+            rawPageTitle = String(html[tRange])
                 .replacingOccurrences(of: "_百度百科", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !rawPageTitle.isEmpty
-                && titleCandidateMatchScore(targetTitle: targetTitle, candidateTitle: rawPageTitle) < 60
-                && !textMatchesTitleTokens(text: rawPageTitle, targetTitle: targetTitle)
+            if !targetTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !rawPageTitle.isEmpty,
+               titleCandidateMatchScore(targetTitle: targetTitle, candidateTitle: rawPageTitle) < 60,
+               !textMatchesTitleTokens(text: rawPageTitle, targetTitle: targetTitle)
             {
                 return []
             }
+        }
+
+        let headerContext = String(html.prefix(4_000))
+        guard SeriesScraperService.isAllowedArtworkCandidate(
+            wantMotionComic: wantMotionComic,
+            candidateTitle: rawPageTitle,
+            candidateContext: headerContext
+        ) else {
+            return []
         }
 
         let blocked = ["icon", "logo", "avatar", "qrcode", "badge", ".svg", ".gif"]
@@ -5187,18 +5697,20 @@ public final class PosterImageLoader: @unchecked Sendable {
     private func queryBaiduBaikePosterUrls(
         title: String,
         year: String?,
-        preferPortrait: Bool
+        preferPortrait: Bool,
+        wantMotionComic: Bool = false
     ) async -> [String] {
         _ = year
         guard !Task.isCancelled else { return [] }
         let cleaned = CanonicalTitleCleaner.clean(title).trimmingCharacters(in: .whitespacesAndNewlines)
         let queryTitle = cleaned.isEmpty ? title.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
         guard !queryTitle.isEmpty else { return [] }
+        let itemPathTitle = wantMotionComic ? "\(queryTitle)动态漫画" : queryTitle
 
         var comps = URLComponents()
         comps.scheme = "https"
         comps.host = "baike.baidu.com"
-        comps.path = "/item/\(queryTitle)"
+        comps.path = "/item/\(itemPathTitle)"
         guard let url = comps.url else { return [] }
 
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3.0)
@@ -5228,7 +5740,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         return Self.parseBaiduBaikePosterUrls(
             html: html,
             targetTitle: queryTitle,
-            preferPortrait: preferPortrait
+            preferPortrait: preferPortrait,
+            wantMotionComic: wantMotionComic
         )
     }
 
@@ -5236,6 +5749,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         title: String,
         year: String?,
         preferPortrait: Bool,
+        wantMotionComic: Bool = false,
         maxPixelDimension: CGFloat,
         displayScale: CGFloat
     ) async -> TextlessKeyArtResult? {
@@ -5243,7 +5757,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         let urls = await queryBaiduBaikePosterUrls(
             title: title,
             year: year,
-            preferPortrait: preferPortrait
+            preferPortrait: preferPortrait,
+            wantMotionComic: wantMotionComic
         )
         for url in urls.prefix(3) {
             if Task.isCancelled { return nil }
@@ -5273,6 +5788,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         title: String,
         year: String?,
         preferPortrait: Bool,
+        wantMotionComic: Bool = false,
         apiKey: String,
         maxPixelDimension: CGFloat,
         displayScale: CGFloat,
@@ -5298,15 +5814,35 @@ public final class PosterImageLoader: @unchecked Sendable {
             else {
                 return nil
             }
-            guard let keyArtUrl = await TmdbNetworkCoordinator.shared.fetchTmdbCleanTextlessKeyArtUrl(
+            guard let imagesRoot = await TmdbNetworkCoordinator.shared.fetchSharedImagesJson(
                 title: candidate,
                 year: effectiveYear,
-                preferPortrait: preferPortrait,
-                requirePureTextlessPortrait: preferPortrait && requirePureTextlessPortrait,
-                preferredImageSize: primarySize,
                 apiKey: apiKey,
                 session: standardSession
-            ), !keyArtUrl.isEmpty, !Task.isCancelled else {
+            ), !Task.isCancelled else {
+                continue
+            }
+            let matchedTitle = (imagesRoot["_marco_matched_title"] as? String) ?? ""
+            let origTitle = (imagesRoot["_marco_original_title"] as? String) ?? ""
+            guard SeriesScraperService.isAllowedArtworkCandidate(
+                wantMotionComic: wantMotionComic,
+                candidateTitle: matchedTitle,
+                candidateContext: origTitle
+            ) else {
+                continue
+            }
+            guard let filePath = TmdbNetworkCoordinator.selectBestTextlessKeyArtPath(
+                fromImagesJson: imagesRoot,
+                preferPortrait: preferPortrait,
+                requirePureTextlessPortrait: preferPortrait && requirePureTextlessPortrait
+            ), !filePath.isEmpty else {
+                continue
+            }
+            let keyArtUrl = TmdbNetworkCoordinator.shared.normalizeTmdbImageUrl(
+                "https://image.tmdb.org/t/p/\(primarySize.rawValue)\(filePath)",
+                preferredSize: primarySize
+            )
+            guard !keyArtUrl.isEmpty, !Task.isCancelled else {
                 continue
             }
 
@@ -5356,11 +5892,12 @@ public final class PosterImageLoader: @unchecked Sendable {
 
     /// Parses prioritized portrait or widescreen key-art candidate URLs (`murl` originals + high-res Bing edge CDN
     /// fallback) from a `cn.bing.com/images/async` response, applying strict title-token relevance matching and
-    /// excluding spam, watermarked stock assets, and thumbnails.
+    /// excluding spam, watermarked stock assets, thumbnails, countdown promos, and mismatched work forms.
     public static func parseBingWideStillKeyArtCandidates(
         html: String,
         targetTitle: String = "",
-        preferPortrait: Bool = false
+        preferPortrait: Bool = false,
+        wantMotionComic: Bool = false
     ) -> [String] {
         guard !html.isEmpty else { return [] }
         let blockedTokens = [
@@ -5419,6 +5956,15 @@ public final class PosterImageLoader: @unchecked Sendable {
                 continue
             }
 
+            guard SeriesScraperService.isAllowedArtworkCandidate(
+                wantMotionComic: wantMotionComic,
+                candidateTitle: cardTitle,
+                candidateContext: "\(cardDesc) \(pageUrl)",
+                candidateUrl: murl.isEmpty ? turl : murl
+            ) else {
+                continue
+            }
+
             if !trimmedTarget.isEmpty {
                 let relevanceMeta = "\(cardTitle) \(cardDesc) \(pageUrl)".trimmingCharacters(in: .whitespacesAndNewlines)
                 let matchSource = relevanceMeta.isEmpty ? murl : relevanceMeta
@@ -5457,11 +6003,12 @@ public final class PosterImageLoader: @unchecked Sendable {
     }
 
     /// Queries `cn.bing.com/images/async` for high-resolution portrait posters (`aspect-tall`) or
-    /// widescreen stills (`aspect-wide`) with strict title-token relevance and watermark filtering.
+    /// widescreen stills (`aspect-wide`) with strict title-token relevance, work-form isolation, and watermark filtering.
     private func queryBingUhdWallpaperUrls(
         title: String,
         year: String?,
-        preferPortrait: Bool
+        preferPortrait: Bool,
+        wantMotionComic: Bool = false
     ) async -> [String] {
         guard !Task.isCancelled else { return [] }
         let cleaned = CanonicalTitleCleaner.clean(title).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5473,14 +6020,26 @@ public final class PosterImageLoader: @unchecked Sendable {
         let queryText: String
         let qftFilter: String
         if preferPortrait {
-            queryText = effectiveYear.isEmpty
-                ? "\(cleanTitle) 高清 竖版 海报 电影"
-                : "\(cleanTitle) \(effectiveYear) 高清 竖版 海报"
+            if wantMotionComic {
+                queryText = effectiveYear.isEmpty
+                    ? "\(cleanTitle) 动态漫画 高清 竖版 海报 -倒计时 -距离上线"
+                    : "\(cleanTitle) \(effectiveYear) 动态漫画 高清 竖版 海报 -倒计时 -距离上线"
+            } else {
+                queryText = effectiveYear.isEmpty
+                    ? "\(cleanTitle) 高清 竖版 海报 电影 -动态漫画 -动态漫 -漫剧 -倒计时 -距离上线"
+                    : "\(cleanTitle) \(effectiveYear) 高清 竖版 海报 -动态漫画 -动态漫 -漫剧 -倒计时 -距离上线"
+            }
             qftFilter = "+filterui:aspect-tall+filterui:imagesize-large"
         } else {
-            queryText = effectiveYear.isEmpty
-                ? "\(cleanTitle) 高清 剧照 横版 壁纸 1080p"
-                : "\(cleanTitle) \(effectiveYear) 高清 剧照 横版 壁纸"
+            if wantMotionComic {
+                queryText = effectiveYear.isEmpty
+                    ? "\(cleanTitle) 动态漫画 高清 横版 壁纸 1080p -倒计时 -距离上线"
+                    : "\(cleanTitle) \(effectiveYear) 动态漫画 高清 横版 壁纸 -倒计时 -距离上线"
+            } else {
+                queryText = effectiveYear.isEmpty
+                    ? "\(cleanTitle) 高清 剧照 横版 壁纸 1080p -动态漫画 -动态漫 -漫剧 -倒计时 -距离上线"
+                    : "\(cleanTitle) \(effectiveYear) 高清 剧照 横版 壁纸 -动态漫画 -动态漫 -漫剧 -倒计时 -距离上线"
+            }
             qftFilter = "+filterui:aspect-wide+filterui:imagesize-large"
         }
 
@@ -5517,7 +6076,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             return Self.parseBingWideStillKeyArtCandidates(
                 html: html,
                 targetTitle: cleanTitle,
-                preferPortrait: preferPortrait
+                preferPortrait: preferPortrait,
+                wantMotionComic: wantMotionComic
             )
         }
 
@@ -5545,6 +6105,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         title: String,
         year: String?,
         preferPortrait: Bool,
+        wantMotionComic: Bool = false,
         maxPixelDimension: CGFloat,
         displayScale: CGFloat
     ) async -> TextlessKeyArtResult? {
@@ -5553,7 +6114,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         let candidates = await queryBingUhdWallpaperUrls(
             title: title,
             year: year,
-            preferPortrait: preferPortrait
+            preferPortrait: preferPortrait,
+            wantMotionComic: wantMotionComic
         )
         let topCandidates = Array(candidates.prefix(5))
         guard !topCandidates.isEmpty, !Task.isCancelled else { return nil }
@@ -5620,6 +6182,7 @@ public final class PosterImageLoader: @unchecked Sendable {
     private func fetchBingWideStillKeyArt(
         title: String,
         year: String?,
+        wantMotionComic: Bool = false,
         maxPixelDimension: CGFloat,
         displayScale: CGFloat
     ) async -> TextlessKeyArtResult? {
@@ -5627,6 +6190,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             title: title,
             year: year,
             preferPortrait: false,
+            wantMotionComic: wantMotionComic,
             maxPixelDimension: maxPixelDimension,
             displayScale: displayScale
         )
@@ -5801,7 +6365,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         targetTitle: String,
         year: String? = nil,
         preferHighRes: Bool = true,
-        maxPixelDimension: Int = 0
+        maxPixelDimension: Int = 0,
+        wantMotionComic: Bool = false
     ) -> (subjectId: String?, posterUrl: String?) {
         guard !data.isEmpty,
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -5846,6 +6411,13 @@ public final class PosterImageLoader: @unchecked Sendable {
             let candSub = ((target["sub_title"] as? String) ?? (target["card_subtitle"] as? String) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !candTitle.isEmpty || !candSub.isEmpty else { continue }
+            guard SeriesScraperService.isAllowedArtworkCandidate(
+                wantMotionComic: wantMotionComic,
+                candidateTitle: candTitle,
+                candidateContext: candSub
+            ) else {
+                continue
+            }
 
             let tScore = candTitle.isEmpty
                 ? 0
@@ -5901,11 +6473,18 @@ public final class PosterImageLoader: @unchecked Sendable {
         return (bestSubjectId, upgradedImg)
     }
 
-    private func cacheDoubanSubjectId(_ subjectId: String, titles: [String], year: String?) {
+    private func cacheDoubanSubjectId(
+        _ subjectId: String,
+        titles: [String],
+        year: String?,
+        wantMotionComic: Bool = false
+    ) {
         guard !subjectId.isEmpty else { return }
         var keys: [String] = []
         for title in titles {
-            if let k = Self.doubanSubjectCacheKey(title: title, year: year), !keys.contains(k) {
+            if let k = Self.doubanSubjectCacheKey(title: title, year: year, wantMotionComic: wantMotionComic),
+               !keys.contains(k)
+            {
                 keys.append(k)
             }
         }
@@ -5922,11 +6501,15 @@ public final class PosterImageLoader: @unchecked Sendable {
         year: String?,
         preferHighRes: Bool,
         maxPixelDimension: Int = 0,
-        originalTitle: String
+        originalTitle: String,
+        wantMotionComic: Bool = false
     ) async -> (subjectId: String?, posterUrl: String?) {
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&+=?#/")
-        guard let encoded = candidate.addingPercentEncoding(withAllowedCharacters: allowed),
+        let searchTerm = wantMotionComic && !SeriesScraperService.isMotionComicText(candidate)
+            ? "\(candidate) 动态漫画"
+            : candidate
+        guard let encoded = searchTerm.addingPercentEncoding(withAllowedCharacters: allowed),
               !encoded.isEmpty
         else {
             return (nil, nil)
@@ -5962,10 +6545,16 @@ public final class PosterImageLoader: @unchecked Sendable {
                 targetTitle: candidate,
                 year: year,
                 preferHighRes: preferHighRes,
-                maxPixelDimension: maxPixelDimension
+                maxPixelDimension: maxPixelDimension,
+                wantMotionComic: wantMotionComic
             )
             if let sid = parsed.subjectId, !sid.isEmpty {
-                cacheDoubanSubjectId(sid, titles: [originalTitle, candidate], year: year)
+                cacheDoubanSubjectId(
+                    sid,
+                    titles: [originalTitle, candidate],
+                    year: year,
+                    wantMotionComic: wantMotionComic
+                )
             }
             if parsed.subjectId != nil || parsed.posterUrl != nil {
                 return parsed
@@ -5978,7 +6567,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         title: String,
         year: String?,
         preferHighRes: Bool,
-        maxPixelDimension: Int = 0
+        maxPixelDimension: Int = 0,
+        wantMotionComic: Bool = false
     ) async -> (subjectId: String?, posterUrl: String?) {
         let effectiveYear = CanonicalTitleCleaner.extractYear(from: title, fallbackYear: year)
         let rawCandidates = CanonicalTitleCleaner.extractLookupCandidates(rawTitle: title, year: effectiveYear)
@@ -5993,7 +6583,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 year: effectiveYear,
                 preferHighRes: preferHighRes,
                 maxPixelDimension: maxPixelDimension,
-                originalTitle: title
+                originalTitle: title,
+                wantMotionComic: wantMotionComic
             )
             if hit.subjectId != nil || hit.posterUrl != nil {
                 return hit
@@ -6002,7 +6593,11 @@ public final class PosterImageLoader: @unchecked Sendable {
         return (nil, nil)
     }
 
-    private func resolveDoubanSubjectId(title: String, year: String?) async -> String? {
+    private func resolveDoubanSubjectId(
+        title: String,
+        year: String?,
+        wantMotionComic: Bool = false
+    ) async -> String? {
         let effectiveYear = CanonicalTitleCleaner.extractYear(from: title, fallbackYear: year)
         let rawCandidates = CanonicalTitleCleaner.extractLookupCandidates(rawTitle: title, year: effectiveYear)
         let candidates: [String] = rawCandidates.isEmpty
@@ -6010,11 +6605,19 @@ public final class PosterImageLoader: @unchecked Sendable {
             : Array(rawCandidates.prefix(4))
 
         var lookupKeys: [String] = []
-        if let primaryKey = Self.doubanSubjectCacheKey(title: title, year: effectiveYear) {
+        if let primaryKey = Self.doubanSubjectCacheKey(
+            title: title,
+            year: effectiveYear,
+            wantMotionComic: wantMotionComic
+        ) {
             lookupKeys.append(primaryKey)
         }
         for candidate in candidates {
-            if let ck = Self.doubanSubjectCacheKey(title: candidate, year: effectiveYear),
+            if let ck = Self.doubanSubjectCacheKey(
+                title: candidate,
+                year: effectiveYear,
+                wantMotionComic: wantMotionComic
+            ),
                !lookupKeys.contains(ck)
             {
                 lookupKeys.append(ck)
@@ -6041,7 +6644,10 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         for candidate in candidates {
             if Task.isCancelled { return nil }
-            if let encoded = candidate.addingPercentEncoding(withAllowedCharacters: allowed),
+            let searchTerm = wantMotionComic && !SeriesScraperService.isMotionComicText(candidate)
+                ? "\(candidate) 动态漫画"
+                : candidate
+            if let encoded = searchTerm.addingPercentEncoding(withAllowedCharacters: allowed),
                !encoded.isEmpty,
                let url = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(encoded)")
             {
@@ -6064,6 +6670,13 @@ public final class PosterImageLoader: @unchecked Sendable {
                         guard let subjectId = Self.extractDoubanSubjectId(from: item) else { continue }
                         let candTitle = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                         let candSub = (item["sub_title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        guard SeriesScraperService.isAllowedArtworkCandidate(
+                            wantMotionComic: wantMotionComic,
+                            candidateTitle: candTitle,
+                            candidateContext: candSub
+                        ) else {
+                            continue
+                        }
 
                         let tScore = Self.titleCandidateMatchScore(targetTitle: candidate, candidateTitle: candTitle)
                         let sScore = candSub.isEmpty
@@ -6092,7 +6705,12 @@ public final class PosterImageLoader: @unchecked Sendable {
                     }
 
                     if bestScore >= 60, let winnerId = bestSubjectId {
-                        cacheDoubanSubjectId(winnerId, titles: [title, candidate], year: effectiveYear)
+                        cacheDoubanSubjectId(
+                            winnerId,
+                            titles: [title, candidate],
+                            year: effectiveYear,
+                            wantMotionComic: wantMotionComic
+                        )
                         return winnerId
                     }
                 }
@@ -6104,7 +6722,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 candidate: candidate,
                 year: effectiveYear,
                 preferHighRes: true,
-                originalTitle: title
+                originalTitle: title,
+                wantMotionComic: wantMotionComic
             )
             if let sid = rexxar.subjectId, !sid.isEmpty {
                 return sid
@@ -6203,7 +6822,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         backfillKey: String,
         preferHighRes: Bool,
         maxPixelDimension: CGFloat,
-        displayScale: CGFloat
+        displayScale: CGFloat,
+        wantMotionComic: Bool = false
     ) async -> (image: UIImage, data: Data, resolvedUrl: String)? {
         var cachedUrl: String?
         var recentlyFailed = false
@@ -6252,7 +6872,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 year: effectiveYear,
                 preferHighRes: preferHighRes,
                 maxPixelDimension: maxPxInt,
-                originalTitle: title
+                originalTitle: title,
+                wantMotionComic: wantMotionComic
             ), !doubanUrl.isEmpty {
                 if let verified = await fetchAndVerifyBackfillPoster(
                     urlString: doubanUrl,
@@ -6273,7 +6894,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             if let bilibiliUrl = await queryBilibiliPgcCoverUrlSingle(
                 candidate: candidate,
                 year: effectiveYear,
-                preferPortrait: true
+                preferPortrait: true,
+                wantMotionComic: wantMotionComic
             ), !bilibiliUrl.isEmpty {
                 if let verified = await fetchAndVerifyBackfillPoster(
                     urlString: bilibiliUrl,
@@ -6301,11 +6923,15 @@ public final class PosterImageLoader: @unchecked Sendable {
         year: String?,
         preferHighRes: Bool = false,
         maxPixelDimension: Int = 0,
-        originalTitle: String
+        originalTitle: String,
+        wantMotionComic: Bool = false
     ) async -> String? {
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&+=?#/")
-        if let encoded = candidate.addingPercentEncoding(withAllowedCharacters: allowed),
+        let searchTerm = wantMotionComic && !SeriesScraperService.isMotionComicText(candidate)
+            ? "\(candidate) 动态漫画"
+            : candidate
+        if let encoded = searchTerm.addingPercentEncoding(withAllowedCharacters: allowed),
            !encoded.isEmpty,
            let url = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(encoded)")
         {
@@ -6333,6 +6959,13 @@ public final class PosterImageLoader: @unchecked Sendable {
                     guard !rawImg.isEmpty else { continue }
                     let lowerImg = rawImg.lowercased()
                     if lowerImg.contains("movie_default") || lowerImg.contains("tv_default") || lowerImg.contains("/icon/u") {
+                        continue
+                    }
+                    guard SeriesScraperService.isAllowedArtworkCandidate(
+                        wantMotionComic: wantMotionComic,
+                        candidateTitle: candTitle,
+                        candidateContext: candSub
+                    ) else {
                         continue
                     }
 
@@ -6364,7 +6997,12 @@ public final class PosterImageLoader: @unchecked Sendable {
                 }
 
                 if bestScore >= 60, let winnerSubjectId = bestSubjectId, !winnerSubjectId.isEmpty {
-                    cacheDoubanSubjectId(winnerSubjectId, titles: [originalTitle, candidate], year: year)
+                    cacheDoubanSubjectId(
+                        winnerSubjectId,
+                        titles: [originalTitle, candidate],
+                        year: year,
+                        wantMotionComic: wantMotionComic
+                    )
                 }
 
                 if bestScore >= 60, let winner = bestImg {
@@ -6384,7 +7022,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             year: year,
             preferHighRes: preferHighRes,
             maxPixelDimension: maxPixelDimension,
-            originalTitle: originalTitle
+            originalTitle: originalTitle,
+            wantMotionComic: wantMotionComic
         )
         return rexxar.posterUrl
     }
@@ -6393,7 +7032,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         title: String,
         year: String?,
         preferHighRes: Bool = false,
-        maxPixelDimension: Int = 0
+        maxPixelDimension: Int = 0,
+        wantMotionComic: Bool = false
     ) async -> String? {
         let effectiveYear = CanonicalTitleCleaner.extractYear(from: title, fallbackYear: year)
         let rawCandidates = CanonicalTitleCleaner.extractLookupCandidates(rawTitle: title, year: effectiveYear)
@@ -6408,7 +7048,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 year: effectiveYear,
                 preferHighRes: preferHighRes,
                 maxPixelDimension: maxPixelDimension,
-                originalTitle: title
+                originalTitle: title,
+                wantMotionComic: wantMotionComic
             ), !hit.isEmpty {
                 return hit
             }
@@ -7003,11 +7644,14 @@ public final class PosterImageLoader: @unchecked Sendable {
         year: String?,
         bucket: PosterResolutionBucket,
         preferPortrait: Bool = true,
-        includeExtractedYear: Bool = true
+        includeExtractedYear: Bool = true,
+        wantMotionComic: Bool = false
     ) -> String? {
         guard let rawTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines), !rawTitle.isEmpty else {
             return nil
         }
+        let effectiveMotionComic = wantMotionComic || SeriesScraperService.isMotionComicText(rawTitle)
+        let mcTag = effectiveMotionComic ? "mc1" : "mc0"
         let cleanedTitle = CanonicalTitleCleaner.clean(rawTitle)
         let normTitle = CanonicalTitleCleaner.normalizeIdentityKey(
             cleanedTitle.isEmpty ? rawTitle : cleanedTitle
@@ -7018,7 +7662,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             : ""
         let cleanYear = String(extractedYear.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
         let orient = preferPortrait ? "P" : "L"
-        return "std|backfill|\(bucket.rawValue)|\(orient)|\(normTitle)|\(cleanYear)"
+        return "std|backfill|\(bucket.rawValue)|\(orient)|\(normTitle)|\(cleanYear)|\(mcTag)"
     }
 
     private static func backfillDiskCacheKey(
@@ -7027,11 +7671,14 @@ public final class PosterImageLoader: @unchecked Sendable {
         preferHighRes: Bool,
         maxPixelDimension: Int = 0,
         preferPortrait: Bool = true,
-        includeExtractedYear: Bool = true
+        includeExtractedYear: Bool = true,
+        wantMotionComic: Bool = false
     ) -> String? {
         guard let rawTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines), !rawTitle.isEmpty else {
             return nil
         }
+        let effectiveMotionComic = wantMotionComic || SeriesScraperService.isMotionComicText(rawTitle)
+        let mcTag = effectiveMotionComic ? "mc1" : "mc0"
         let cleanedTitle = CanonicalTitleCleaner.clean(rawTitle)
         let normTitle = CanonicalTitleCleaner.normalizeIdentityKey(
             cleanedTitle.isEmpty ? rawTitle : cleanedTitle
@@ -7050,7 +7697,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             tier = "std"
         }
         let orient = preferPortrait ? "P" : "L"
-        return "disk|backfill|\(tier)|\(orient)|\(normTitle)|\(cleanYear)"
+        return "disk|backfill|\(tier)|\(orient)|\(normTitle)|\(cleanYear)|\(mcTag)"
     }
 
     private static func prefetchKey(
@@ -7062,7 +7709,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         preferHighRes: Bool,
         bucket: PosterResolutionBucket,
         maxPixelDimension: Int = 0,
-        preferPortrait: Bool = true
+        preferPortrait: Bool = true,
+        wantMotionComic: Bool = false
     ) -> String? {
         let trimmed = (urlString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
@@ -7075,7 +7723,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 maxPixelDimension: maxPixelDimension
             )
             if bucket == .heroUhd {
-                return "\(base)|\(preferPortrait ? "P" : "L")"
+                let effectiveMotionComic = wantMotionComic || SeriesScraperService.isMotionComicText(title ?? "")
+                return "\(base)|\(preferPortrait ? "P" : "L")|\(effectiveMotionComic ? "mc1" : "mc0")"
             }
             return base
         }
@@ -7084,7 +7733,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 title: title,
                 year: year,
                 bucket: bucket,
-                preferPortrait: preferPortrait
+                preferPortrait: preferPortrait,
+                wantMotionComic: wantMotionComic
             )
         }
         return nil

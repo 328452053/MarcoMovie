@@ -347,7 +347,7 @@ final class V5ArchitectureAndRoutingTests: XCTestCase {
         XCTAssertTrue(pngWashDecision.requiresProxyWash)
         XCTAssertFalse(pngWashDecision.shouldEmitUserToast)
 
-        // Tier 3: Frame-0 direct mpvMetalHardware (Remux, 原盘, DV P7/P8, DTS/TrueHD/APE/WavPack, ASS/PGS, unresolved mmquark://, FLV/RTMP, EBML magic)
+        // Tier 3: Frame-0 direct mpvMetalHardware (Remux, 原盘, DV P7 & .mkv DV, DTS/TrueHD/APE/WavPack, ASS/PGS, unresolved mmquark://, FLV/RTMP, EBML magic)
         let ebmlProbe = StreamFirstPacketProbeResult.inspect(
             bytes: Data([0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81, 0x01])
         )
@@ -361,11 +361,19 @@ final class V5ArchitectureAndRoutingTests: XCTestCase {
         )
         XCTAssertEqual(flacMp4Decision.tier, .avPlayerHardware, "Apple-native FLAC in MP4 stays on Tier 1 AVPlayer")
 
+        let dvP8Mp4Decision = StreamQualityAutoRouter.route(
+            stream: StreamFeatureProfile(url: "https://cdn.marco.test/vod/movie.mp4", episodeName: "4K Dolby Vision Profile 8"),
+            probe: nil,
+            hardware: hwPro,
+            mpvAvailable: true
+        )
+        XCTAssertEqual(dvP8Mp4Decision.tier, .avPlayerHardware, "Apple-native DV Profile 8 in MP4 stays on Tier 1 AVPlayer")
+
         let tier3Cases: [(String, StreamFeatureProfile, StreamFirstPacketProbeResult?)] = [
             ("4K Remux", StreamFeatureProfile(url: "https://cdn.marco.test/vod/stream.mp4", episodeName: "4K BluRay Remux"), nil),
             ("原盘", StreamFeatureProfile(url: "https://cdn.marco.test/vod/disc.mp4", episodeName: "4K 蓝光原盘"), nil),
             ("DV.P7", StreamFeatureProfile(url: "https://cdn.marco.test/vod/movie.DV.P7.mp4", episodeName: "4K DV.P7"), nil),
-            ("DV Profile 8", StreamFeatureProfile(url: "https://cdn.marco.test/vod/movie.mp4", episodeName: "4K Dolby Vision Profile 8"), nil),
+            ("DV Profile 8 MKV", StreamFeatureProfile(url: "https://cdn.marco.test/vod/movie.mkv", episodeName: "4K Dolby Vision Profile 8"), nil),
             ("DTS Audio", StreamFeatureProfile(url: "https://cdn.marco.test/vod/movie.mp4", episodeName: "1080P DTS-HD MA"), nil),
             ("TrueHD Audio", StreamFeatureProfile(url: "https://cdn.marco.test/vod/movie.mp4", episodeName: "4K TrueHD 7.1"), nil),
             ("APE Audio", StreamFeatureProfile(url: "https://cdn.marco.test/vod/live_concert.mp4", episodeName: "APE Lossless"), nil),

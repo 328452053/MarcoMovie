@@ -4114,11 +4114,11 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         storage.setActiveSpace(isPrivate: false)
         AppStateStore.shared.isSimulatorDemoMode = true
 
-        // 1. Track 1 (PosterImageLoader): Schema v2 Key, Douban Rexxar index==0 Portrait Strict Gate & Orientation .up Normalization
+        // 1. Track 1 (PosterImageLoader): Schema v3 Key, Douban Rexxar index==0 Portrait Strict Gate & Orientation .up Normalization
         XCTAssertEqual(
-            PosterImageLoader.keyArtCacheSchemaV2UserDefaultsKey,
-            "marco.poster.keyart_cache_schema_v2",
-            "Key-art cache schema v2 UserDefaults key must match contract"
+            PosterImageLoader.keyArtCacheSchemaV3UserDefaultsKey,
+            "marco.poster.keyart_cache_schema_v3",
+            "Key-art cache schema v3 UserDefaults key must match contract"
         )
         let sampleKey = PosterImageLoader.textlessKeyArtCacheKeyForTesting(
             title: "星际穿越",
@@ -4127,8 +4127,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         let diskKey = PosterImageLoader.textlessDiskCacheKeyForTesting(sampleKey)
         XCTAssertTrue(
-            diskKey.hasPrefix("textless_v2|"),
-            "Textless disk cache key must use textless_v2| namespace (got \(diskKey))"
+            diskKey.hasPrefix("textless_v3|"),
+            "Textless disk cache key must use textless_v3| namespace (got \(diskKey))"
         )
 
         let rexxarPortraitJson: [String: Any] = [
@@ -5750,30 +5750,21 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         XCTAssertEqual(
             duoCoordinator.currentShellModeDescriptionForTesting,
-            "duoOuterVerticalDock",
-            "Duo Outer posture must activate duoOuterVerticalDock shell mode"
+            "compactDock",
+            "Duo Outer compact posture must activate native compactDock shell mode"
         )
         let duoOuterSnapshot = duoCoordinator.currentPostureSnapshotForTesting
         XCTAssertEqual(duoOuterSnapshot.posture, .duoOuterCompact)
-        XCTAssertTrue(duoOuterSnapshot.usesVerticalSideDock)
+        XCTAssertFalse(duoOuterSnapshot.usesVerticalSideDock)
+        XCTAssertTrue(duoOuterSnapshot.usesBottomFloatingDock)
+        XCTAssertFalse(duoOuterSnapshot.usesTopGlassCapsuleNav)
 
-        let duoVerticalDock = try XCTUnwrap(
-            duoCoordinator.verticalSideDockViewForTesting,
-            "Duo Outer must mount MarcoVerticalSideDockView"
+        let duoOuterDock = try XCTUnwrap(
+            duoCoordinator.floatingDockViewForTesting,
+            "Duo Outer must mount native MarcoFloatingDockView"
         )
-        XCTAssertFalse(duoVerticalDock.isHidden, "Duo Outer vertical dock must be visible")
-        XCTAssertFalse(duoVerticalDock.isVisuallyHiddenForTesting, "Duo Outer vertical dock must not be visually hidden")
-        XCTAssertGreaterThanOrEqual(
-            duoVerticalDock.topActionSurfaceFrameInSelfForTesting.minY,
-            duoOuterSnapshot.topRightCameraReservedRect.maxY - 2.0,
-            "Vertical dock top action capsule must clear top-right camera/Dynamic Island reserved region"
-        )
-        assertSingleLayerVerticalSideDock(
-            duoVerticalDock,
-            activeSection: duoVerticalDock.selectedSectionForTesting,
-            expectFavorited: duoVerticalDock.isFavorited,
-            context: "Live Duo Outer MarcoVerticalSideDockView"
-        )
+        XCTAssertFalse(duoOuterDock.isHidden, "Duo Outer bottom floating dock must be visible")
+        XCTAssertGreaterThan(duoOuterDock.alpha, 0.9, "Duo Outer bottom floating dock must be visually visible")
         if let outerNav = duoCoordinator.currentActiveNavigationController() {
             XCTAssertEqual(
                 outerNav.additionalSafeAreaInsets.left,
@@ -5781,10 +5772,11 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 accuracy: 0.01,
                 "Duo Outer active nav must keep additionalSafeAreaInsets.left == 0"
             )
-            XCTAssertGreaterThanOrEqual(
+            XCTAssertEqual(
                 outerNav.additionalSafeAreaInsets.right,
-                MarcoVerticalSideDockView.dockWidth,
-                "Duo Outer active nav must reserve trailing safe area for MarcoVerticalSideDockView"
+                0.0,
+                accuracy: 0.01,
+                "Duo Outer active nav must keep additionalSafeAreaInsets.right == 0 after vertical dock decommissioning"
             )
         }
         if let outerHomeVC = findDescendant(ofType: HomeViewController.self, in: duoCoordinator),
@@ -5795,7 +5787,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 ambientFrame.width,
                 window.bounds.width,
                 accuracy: 2.0,
-                "Duo Outer AmbientGlowView must extend full width underneath the right vertical dock (0 right black bar)"
+                "Duo Outer AmbientGlowView must extend full width edge-to-edge (0 right black bar)"
             )
         }
         if captureDuoShots {
@@ -5803,7 +5795,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             try await captureWindow(window, filename: "\(prefix)_23_duo_outer_vertical_dock.png", settleSeconds: 0.35)
         }
 
-        // 4b. Duo Inner Landscape (820 × 740) — Apple HIG keeps right-edge vertical dock + full-bleed dual cabin
+        // 4b. Duo Inner Landscape (820 × 740) — Regular horizontal size class uses centered top glass capsule + full-bleed dual cabin
         NSLog("[SIM16] 4b-duoInnerLandscape-resize")
         UIView.performWithoutAnimation {
             window.frame = duoInnerLandscapeBounds
@@ -5829,13 +5821,30 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             window.layoutIfNeeded()
         }
         NSLog("[SIM16] 4b-duoInnerLandscape-assert")
+        let duoInnerLandscapeSnapshot = duoCoordinator.currentPostureSnapshotForTesting
+        XCTAssertEqual(duoInnerLandscapeSnapshot.posture, .duoInnerLandscape)
+        XCTAssertFalse(duoInnerLandscapeSnapshot.usesVerticalSideDock)
+        XCTAssertTrue(duoInnerLandscapeSnapshot.usesTopGlassCapsuleNav)
+        XCTAssertFalse(duoInnerLandscapeSnapshot.usesBottomFloatingDock)
         XCTAssertEqual(
             duoCoordinator.currentShellModeDescriptionForTesting,
-            "duoInnerLandscapeVerticalDock",
-            "Duo Inner Landscape posture must keep right-edge vertical dock per Apple HIG"
+            "padTopCapsule",
+            "Duo Inner Landscape regular-width posture must activate padTopCapsule shell mode"
         )
-        XCTAssertFalse(duoVerticalDock.isHidden, "Duo Inner Landscape must keep MarcoVerticalSideDockView visible")
-        XCTAssertFalse(duoVerticalDock.isVisuallyHiddenForTesting)
+        let duoInnerTopBar = try XCTUnwrap(
+            duoCoordinator.padTopTabBarViewForTesting,
+            "Duo Inner Landscape must mount MarcoPadTopTabBarView"
+        )
+        XCTAssertFalse(duoInnerTopBar.isHidden, "Duo Inner Landscape must keep MarcoPadTopTabBarView visible")
+        XCTAssertFalse(duoInnerTopBar.isVisuallyHiddenForTesting)
+        if let innerNav = duoCoordinator.currentActiveNavigationController() {
+            XCTAssertEqual(
+                innerNav.additionalSafeAreaInsets.right,
+                0.0,
+                accuracy: 0.01,
+                "Duo Inner Landscape active nav must keep additionalSafeAreaInsets.right == 0"
+            )
+        }
         XCTAssertTrue(
             findChildDescendant(ofType: UITabBarController.self, in: duoCoordinator) === persistentDuoTabController,
             "Duo Outer -> Inner Landscape must preserve exact same UITabBarController instance"
@@ -5845,7 +5854,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             try await captureWindow(window, filename: "\(prefix)_24_duo_inner_landscape_vertical_dock.png", settleSeconds: 0.35)
         }
 
-        // 4c. Duo Inner Portrait (780 × 820) — Apple HIG smoothly switches back to bottom horizontal floating capsule
+        // 4c. Duo Inner Portrait (780 × 820) — Regular horizontal size class keeps centered top glass capsule
         NSLog("[SIM16] 4c-duoInnerPortrait")
         MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.duoInnerPortrait)
         UIView.performWithoutAnimation {
@@ -5856,17 +5865,19 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             window.layoutIfNeeded()
         }
         await settle(seconds: 0.35)
+        let duoInnerPortraitSnapshot = duoCoordinator.currentPostureSnapshotForTesting
+        XCTAssertEqual(duoInnerPortraitSnapshot.posture, .duoInnerPortrait)
+        XCTAssertFalse(duoInnerPortraitSnapshot.usesVerticalSideDock)
+        XCTAssertTrue(duoInnerPortraitSnapshot.usesTopGlassCapsuleNav)
+        XCTAssertFalse(duoInnerPortraitSnapshot.usesBottomFloatingDock)
         XCTAssertEqual(
             duoCoordinator.currentShellModeDescriptionForTesting,
-            "duoInnerPortraitBottomDock",
-            "Duo Inner Portrait must switch back to bottom floating capsule dock per Apple HIG"
+            "padTopCapsule",
+            "Duo Inner Portrait regular-width posture must use padTopCapsule shell mode"
         )
-        let innerPortraitDock = try XCTUnwrap(
-            duoCoordinator.floatingDockViewForTesting,
-            "Floating bottom dock must exist in Duo Inner Portrait"
-        )
-        XCTAssertFalse(innerPortraitDock.isHidden, "Floating bottom dock must be visible in Duo Inner Portrait")
-        XCTAssertTrue(duoVerticalDock.isHidden || duoVerticalDock.isVisuallyHiddenForTesting, "Vertical dock must hide in Duo Inner Portrait")
+        XCTAssertFalse(duoInnerTopBar.isHidden, "Top glass capsule must remain visible in Duo Inner Portrait")
+        XCTAssertFalse(duoInnerTopBar.isVisuallyHiddenForTesting, "Top glass capsule must not be visually hidden in Duo Inner Portrait")
+        XCTAssertTrue(duoOuterDock.isHidden || duoOuterDock.alpha < 0.05, "Compact bottom dock must hide in Duo Inner Portrait")
         XCTAssertTrue(
             findChildDescendant(ofType: UITabBarController.self, in: duoCoordinator) === persistentDuoTabController,
             "Duo Inner Landscape -> Inner Portrait must preserve exact same UITabBarController instance"
@@ -6466,6 +6477,206 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 context: "VerticalDock[\(section),fav=\(fav)]"
             )
         }
+    }
+
+    // MARK: - Sim Test 18: V17 iPad Status-Bar Clearance, Responsive Cards, Settings Cleanup, Episode Overview Gate & Stage 2 Rotation
+
+    func testSim18_V17PadStatusBarClearanceResponsiveCardsStage2RotationAndMiniReturn() async throws {
+        MarcoFormFactorPostureCoordinator.shared.clearSimulatedOverride()
+        defer {
+            MarcoFormFactorPostureCoordinator.shared.clearSimulatedOverride()
+        }
+
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+
+        let prevDemoMode = AppStateStore.shared.isSimulatorDemoMode
+        let prevRoot = window.rootViewController
+        let prevFrame = window.frame
+        defer {
+            AppStateStore.shared.isSimulatorDemoMode = prevDemoMode
+            window.rootViewController = prevRoot
+            window.frame = prevFrame
+            window.makeKeyAndVisible()
+        }
+
+        AppStateStore.shared.isSimulatorDemoMode = true
+        AppStateStore.shared.reloadConfig()
+
+        // 1. iPad Top Capsule (>= 32pt) & Home Header Clearance (>= 34pt wide landscape / >= 82pt portrait)
+        if isPad {
+            let coordinator = RootNavigationCoordinator()
+            _ = await mountInWindow(
+                coordinator,
+                window: window,
+                scene: scene,
+                isPad: true,
+                wantLandscape: wantLandscape
+            )
+            coordinator.presentDemoScreen("home")
+            await settle(seconds: 0.65)
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+
+            let padNav = try XCTUnwrap(
+                coordinator.padTopTabBarViewForTesting,
+                "iPad must mount MarcoPadTopTabBarView in testSim18"
+            )
+            let padNavFrame = padNav.convert(padNav.bounds, to: window)
+            XCTAssertGreaterThanOrEqual(
+                padNavFrame.minY,
+                31.5,
+                "V17 iPad top floating capsule must clear status bar (minY >= 32pt, got \(padNavFrame.minY))"
+            )
+
+            let homeVC = try XCTUnwrap(
+                findDescendant(ofType: HomeViewController.self, in: coordinator),
+                "HomeViewController missing in testSim18"
+            )
+            homeVC.view.setNeedsLayout()
+            homeVC.view.layoutIfNeeded()
+
+            let minHeaderY: CGFloat = window.bounds.width >= 980.0 ? 33.5 : 81.5
+            if let brandHeader = findSubview(ofType: MarcoBrandHeaderView.self, in: homeVC.view), !brandHeader.isHidden {
+                let brandFrame = brandHeader.convert(brandHeader.bounds, to: window)
+                XCTAssertGreaterThanOrEqual(
+                    brandFrame.minY,
+                    minHeaderY,
+                    "V17 iPad Home brand header must clear status bar/capsule (expected >= \(minHeaderY)pt, got \(brandFrame.minY))"
+                )
+            }
+            if let firstRightPill = homeVC.topRightPillViewsForTesting.first {
+                let pillFrame = firstRightPill.convert(firstRightPill.bounds, to: window)
+                XCTAssertGreaterThanOrEqual(
+                    pillFrame.minY,
+                    minHeaderY,
+                    "V17 iPad Home right pills must clear status bar/capsule (expected >= \(minHeaderY)pt, got \(pillFrame.minY))"
+                )
+            }
+
+            // Stage 2 SplitMiniPlayerViewController attachment & orientation column adaptation
+            coordinator.presentDemoScreen("stage2")
+            await settle(seconds: 0.55)
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+            let stage2VC = try XCTUnwrap(
+                findDescendant(ofType: SplitMiniPlayerViewController.self, in: coordinator),
+                "SplitMiniPlayerViewController missing after presenting stage2"
+            )
+            XCTAssertTrue(
+                stage2VC.isMiniPlayerStageAttachedForTesting,
+                "Stage 2 mini-player stage must stay attached upon presentation"
+            )
+            if window.bounds.width >= 960.0 && window.bounds.width > window.bounds.height {
+                XCTAssertTrue(
+                    stage2VC.isPadLandscapeDualColumnActiveForTesting,
+                    "Stage 2 iPad landscape must activate dual-column layout"
+                )
+            } else {
+                XCTAssertFalse(
+                    stage2VC.isPadLandscapeDualColumnActiveForTesting,
+                    "Stage 2 iPad portrait must use single-column vertical layout"
+                )
+            }
+            coordinator.currentActiveNavigationController()?.popToRootViewController(animated: false)
+            await settle(seconds: 0.25)
+        }
+
+        // 2. Responsive Home shelf math contract
+        XCTAssertEqual(DuoPostureLayoutMath.curatedTopicBentoColumns(usableWidth: 1120.0), 4)
+        XCTAssertEqual(DuoPostureLayoutMath.curatedTopicBentoColumns(usableWidth: 780.0), 3)
+        XCTAssertEqual(DuoPostureLayoutMath.curatedTopicBentoColumns(usableWidth: 420.0), 2)
+        let cwPadLand = DuoPostureLayoutMath.continueWatchingCardWidth(usableWidth: 1108.0, isLandscape: true)
+        XCTAssertGreaterThanOrEqual(cwPadLand, 236.0)
+        XCTAssertLessThanOrEqual(cwPadLand, 276.0)
+        let cwPadPort = DuoPostureLayoutMath.continueWatchingCardWidth(usableWidth: 764.0, isLandscape: false)
+        XCTAssertGreaterThanOrEqual(cwPadPort, 220.0)
+        XCTAssertLessThanOrEqual(cwPadPort, 260.0)
+
+        // 3. AppearanceSettingsViewController MUST NOT contain removed Duo preview section or cells
+        let appearanceVC = AppearanceSettingsViewController(store: AppStateStore.shared)
+        appearanceVC.loadViewIfNeeded()
+        appearanceVC.tableView.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        appearanceVC.tableView.reloadData()
+        appearanceVC.tableView.layoutIfNeeded()
+
+        let sectionCount = appearanceVC.numberOfSections(in: appearanceVC.tableView)
+        XCTAssertGreaterThan(sectionCount, 0)
+        for section in 0..<sectionCount {
+            let header = appearanceVC.tableView(appearanceVC.tableView, titleForHeaderInSection: section) ?? ""
+            XCTAssertFalse(
+                header.contains("显示姿态与折叠屏预览") || header.contains("折叠屏预览"),
+                "AppearanceSettingsViewController must NOT retain removed Duo preview section header (got '\(header)')"
+            )
+            let rowCount = appearanceVC.tableView(appearanceVC.tableView, numberOfRowsInSection: section)
+            for row in 0..<rowCount {
+                let cell = appearanceVC.tableView(
+                    appearanceVC.tableView,
+                    cellForRowAt: IndexPath(row: row, section: section)
+                )
+                let accessId = cell.accessibilityIdentifier ?? ""
+                XCTAssertFalse(
+                    accessId.hasPrefix("marco.settings.duo_posture"),
+                    "AppearanceSettingsViewController must NOT expose removed marco.settings.duo_posture.* cell (got '\(accessId)')"
+                )
+                let rowTitle = cell.textLabel?.text ?? ""
+                XCTAssertFalse(
+                    rowTitle.contains("显示姿态"),
+                    "AppearanceSettingsViewController must NOT expose removed Duo posture row (got '\(rowTitle)')"
+                )
+            }
+        }
+
+        // 4. EpisodeStillCardCell hides overviewLabel when meta?.overview is nil or empty, and shows it when populated
+        let stillCell = EpisodeStillCardCell(frame: CGRect(x: 0, y: 0, width: 248, height: 220))
+        let demoEpisode = CmsEpisode(name: "第01集", url: "https://cdn.marco.test/ep01.m3u8")
+        let overviewLabel = try XCTUnwrap(
+            findAllSubviews(ofType: UILabel.self, in: stillCell).first(where: { $0.numberOfLines == 2 }),
+            "EpisodeStillCardCell must contain 2-line overviewLabel"
+        )
+
+        stillCell.configure(
+            episode: demoEpisode,
+            lineName: "超清直连",
+            meta: nil,
+            fallbackStillUrl: nil,
+            seriesTitle: "测试剧集",
+            seriesBackdropFallbackUrl: "",
+            isFocused: false,
+            watchProgress: nil,
+            isPrivate: false
+        )
+        XCTAssertTrue(overviewLabel.isHidden, "overviewLabel must be hidden when meta is nil")
+        XCTAssertTrue((overviewLabel.text ?? "").isEmpty, "overviewLabel text must be empty when meta is nil")
+
+        stillCell.configure(
+            episode: demoEpisode,
+            lineName: "超清直连",
+            meta: EpisodeRichMetadata(episodeNumber: 1, title: "序幕", overview: "   "),
+            fallbackStillUrl: nil,
+            seriesTitle: "测试剧集",
+            seriesBackdropFallbackUrl: "",
+            isFocused: false,
+            watchProgress: nil,
+            isPrivate: false
+        )
+        XCTAssertTrue(overviewLabel.isHidden, "overviewLabel must be hidden when meta.overview is blank")
+        XCTAssertTrue((overviewLabel.text ?? "").isEmpty, "overviewLabel text must be empty when meta.overview is blank")
+
+        stillCell.configure(
+            episode: demoEpisode,
+            lineName: "超清直连",
+            meta: EpisodeRichMetadata(episodeNumber: 1, title: "序幕", overview: "真实分集剧情简介"),
+            fallbackStillUrl: nil,
+            seriesTitle: "测试剧集",
+            seriesBackdropFallbackUrl: "",
+            isFocused: true,
+            watchProgress: 0.4,
+            isPrivate: false
+        )
+        XCTAssertFalse(overviewLabel.isHidden, "overviewLabel must be visible when meta.overview is non-empty")
+        XCTAssertEqual(overviewLabel.text, "真实分集剧情简介")
     }
 }
 #endif

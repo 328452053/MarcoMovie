@@ -314,15 +314,19 @@ public struct DuoPostureMetrics: Equatable, Hashable, Sendable {
     }
 
     public var usesVerticalSideDock: Bool {
-        verticalBarEdge != .none
+        false
     }
 
     public var usesBottomFloatingDock: Bool {
-        posture == .compactPhone || posture == .duoInnerPortrait
+        posture == .compactPhone || posture == .duoOuterCompact
     }
 
     public var usesTopGlassCapsuleNav: Bool {
-        posture == .padPortrait || posture == .padLandscape || isDuoBook
+        posture == .padPortrait
+            || posture == .padLandscape
+            || posture == .duoInnerLandscape
+            || posture == .duoInnerPortrait
+            || isDuoBook
     }
 
     public var hasVerticalHinge: Bool {
@@ -556,49 +560,76 @@ public enum DuoPostureLayoutMath {
         return isHudVisible ? 128.0 : 32.0
     }
 
-    // MARK: - Vertical Dock & Camera Clearance Helpers
-
-    private static func resolveTopRightCameraReservedRect(
-        bounds: DuoLayoutRect,
-        safeAreaTop: Double,
-        detectedReservedRegions: [DuoReservedRegion]
-    ) -> DuoLayoutRect {
-        if let existing = detectedReservedRegions.first(where: {
-            $0.kind == .topRightCameraOrDynamicIsland && !$0.rect.isEmpty
-        }) {
-            return existing.rect
+    /// Resolves iPad top status bar clearance (points) from physical top safe area and system status bar height.
+    /// Guarantees at least `24pt` clearance whenever the status bar is visible so floating top chrome never collides with clock/date/battery.
+    public static func padStatusBarClearance(
+        physicalSafeAreaTop: Double,
+        statusBarFrameHeight: Double,
+        isStatusBarHidden: Bool
+    ) -> Double {
+        let safeTop = max(0.0, physicalSafeAreaTop.isFinite ? physicalSafeAreaTop : 0.0)
+        guard !isStatusBarHidden else {
+            return safeTop
         }
-        guard !bounds.isEmpty else { return .zero }
-        let camW = min(76.0, bounds.width * 0.20)
-        let camH = min(bounds.height, max(safeAreaTop, 44.0))
-        return DuoLayoutRect(
-            x: max(0.0, bounds.width - camW),
-            y: 0.0,
-            width: camW,
-            height: camH
-        )
+        let barHeight = max(0.0, statusBarFrameHeight.isFinite ? statusBarFrameHeight : 0.0)
+        return max(safeTop, barHeight, 24.0)
     }
 
-    private static func resolveVerticalSideDockGeometry(
-        bounds: DuoLayoutRect,
-        safeAreaTop: Double,
-        safeAreaBottom: Double,
-        safeAreaRight: Double,
-        topRightCameraReservedRect: DuoLayoutRect
-    ) -> (dockRect: DuoLayoutRect, contentRightInset: Double) {
-        let w = bounds.width
-        let h = bounds.height
-        guard w > 0.0, h > 0.0 else { return (.zero, 0.0) }
-
-        let dockWidth = defaultVerticalDockWidth
-        let trailingMargin = max(safeAreaRight, defaultVerticalDockTrailingMargin)
-        let dockX = max(0.0, w - trailingMargin - dockWidth)
-        let dockY = max(topRightCameraReservedRect.maxY, safeAreaTop) + 8.0
-        let dockHeight = max(180.0, h - dockY - max(safeAreaBottom, 14.0) - 8.0)
-        let dockRect = DuoLayoutRect(x: dockX, y: dockY, width: dockWidth, height: dockHeight)
-        let contentRightInset = max(0.0, w - dockRect.minX) + 8.0
-        return (dockRect, contentRightInset)
+    /// Minimum top offset (from physical view top edge) for the centered iPad / regular-width top floating glass capsule.
+    /// Always `>= 32pt` when the status bar is visible.
+    public static func padTopCapsuleMinY(statusBarClearance: Double) -> Double {
+        let clearance = max(0.0, statusBarClearance.isFinite ? statusBarClearance : 0.0)
+        return clearance + 8.0
     }
+
+    /// Computes whether the Home floating header (`MarcoMovie` left + `[多仓][源管理][配置]` right) fits on a single row
+    /// alongside the centered top floating capsule or drops cleanly onto a second row below the capsule.
+    public static func homeHeaderLayout(
+        isPad: Bool,
+        effectiveWidth: Double,
+        statusBarClearance: Double,
+        padCapsuleMaxWidth: Double = 440.0,
+        estimatedLeftWidth: Double = 152.0,
+        estimatedRightWidth: Double = 186.0
+    ) -> (isSingleRow: Bool, topFromPhysicalEdge: Double) {
+        let w = max(0.0, effectiveWidth.isFinite ? effectiveWidth : 0.0)
+        let clearance = max(0.0, statusBarClearance.isFinite ? statusBarClearance : 0.0)
+        guard isPad else {
+            return (isSingleRow: true, topFromPhysicalEdge: max(clearance, 6.0))
+        }
+        let capsuleW = max(0.0, padCapsuleMaxWidth.isFinite ? padCapsuleMaxWidth : 440.0)
+        let leftW = max(0.0, estimatedLeftWidth.isFinite ? estimatedLeftWidth : 152.0)
+        let rightW = max(0.0, estimatedRightWidth.isFinite ? estimatedRightWidth : 186.0)
+        let sideClearance = (w - capsuleW) * 0.5
+        let minRequiredSide = max(leftW, rightW) + 28.0
+        if w >= 980.0 && sideClearance >= minRequiredSide {
+            return (isSingleRow: true, topFromPhysicalEdge: clearance + 10.0)
+        }
+        return (isSingleRow: false, topFromPhysicalEdge: clearance + 58.0)
+    }
+
+    /// Responsive column count for the Home curated widescreen topic bento shelf (`光影风向标`).
+    public static func curatedTopicBentoColumns(usableWidth: Double) -> Int {
+        let w = max(0.0, usableWidth.isFinite ? usableWidth : 0.0)
+        if w >= 960.0 {
+            return 4
+        }
+        if w >= 680.0 {
+            return 3
+        }
+        return 2
+    }
+
+    /// Responsive card width for the iPad Home Continue Watching (`继续观看`) horizontal shelf.
+    public static func continueWatchingCardWidth(usableWidth: Double, isLandscape: Bool) -> Double {
+        let w = max(0.0, usableWidth.isFinite ? usableWidth : 0.0)
+        if isLandscape {
+            return min(max(w / 4.25, 236.0), 276.0)
+        }
+        return min(max(w / 3.25, 220.0), 260.0)
+    }
+
+    // MARK: - Reserved Region Helpers
 
     private static func mergedReservedRegions(
         base: [DuoReservedRegion],
@@ -660,42 +691,27 @@ public enum DuoPostureLayoutMath {
         safeAreaRight: Double,
         detectedReservedRegions: [DuoReservedRegion]
     ) -> DuoPostureMetrics {
+        _ = safeAreaRight
         let w = bounds.width
         let h = bounds.height
 
-        let cameraRect = resolveTopRightCameraReservedRect(
-            bounds: bounds,
-            safeAreaTop: safeAreaTop,
-            detectedReservedRegions: detectedReservedRegions
-        )
-        let (dockRect, contentRightInset) = resolveVerticalSideDockGeometry(
-            bounds: bounds,
-            safeAreaTop: safeAreaTop,
-            safeAreaBottom: safeAreaBottom,
-            safeAreaRight: safeAreaRight,
-            topRightCameraReservedRect: cameraRect
-        )
-        let usableW = max(0.0, w - contentRightInset)
-        let leadingRect = DuoLayoutRect(x: 0.0, y: 0.0, width: usableW, height: h)
+        let detectedCamera = detectedReservedRegions.first(where: {
+            $0.kind == .topRightCameraOrDynamicIsland && !$0.rect.isEmpty
+        })?.rect ?? .zero
 
         let modalHeight = max(0.0, h - safeAreaTop - safeAreaBottom)
         let modalRect = DuoLayoutRect(
             x: 0.0,
             y: safeAreaTop,
-            width: usableW,
+            width: w,
             height: modalHeight
-        )
-        let regions = mergedReservedRegions(
-            base: detectedReservedRegions,
-            synthesizing: .topRightCameraOrDynamicIsland,
-            rect: cameraRect
         )
 
         return DuoPostureMetrics(
             posture: .duoOuterCompact,
             bounds: bounds,
             hingeOcclusionRect: .zero,
-            leadingPaneRect: leadingRect,
+            leadingPaneRect: bounds,
             trailingPaneRect: .zero,
             topCinemaPaneRect: bounds,
             bottomDeckPaneRect: .zero,
@@ -704,11 +720,11 @@ public enum DuoPostureLayoutMath {
             horizontalContentMargin: 16.0,
             duoGridColumnsPerPane: 0,
             partialFoldMode: .none,
-            verticalBarEdge: .trailing,
-            reservedRegions: regions,
-            topRightCameraReservedRect: cameraRect,
-            verticalSideDockRect: dockRect,
-            contentRightInsetForVerticalDock: contentRightInset,
+            verticalBarEdge: .none,
+            reservedRegions: detectedReservedRegions,
+            topRightCameraReservedRect: detectedCamera,
+            verticalSideDockRect: .zero,
+            contentRightInsetForVerticalDock: 0.0,
             evenGridColumns: 0
         )
     }
@@ -720,37 +736,42 @@ public enum DuoPostureLayoutMath {
         safeAreaRight: Double,
         detectedReservedRegions: [DuoReservedRegion]
     ) -> DuoPostureMetrics {
+        _ = safeAreaRight
         let w = bounds.width
         let h = bounds.height
 
-        let cameraRect = resolveTopRightCameraReservedRect(
-            bounds: bounds,
-            safeAreaTop: safeAreaTop,
-            detectedReservedRegions: detectedReservedRegions
-        )
-        let (dockRect, contentRightInset) = resolveVerticalSideDockGeometry(
-            bounds: bounds,
-            safeAreaTop: safeAreaTop,
-            safeAreaBottom: safeAreaBottom,
-            safeAreaRight: safeAreaRight,
-            topRightCameraReservedRect: cameraRect
-        )
+        let detectedCamera = detectedReservedRegions.first(where: {
+            $0.kind == .topRightCameraOrDynamicIsland && !$0.rect.isEmpty
+        })?.rect ?? .zero
 
-        // Divide usable area [0, w - contentRightInsetForVerticalDock] cleanly (~50/50 with 16pt cabin gap)
-        // so trailingPaneRect never collides with verticalSideDockRect.
-        let usableW = max(0.0, w - contentRightInset)
-        let cabinGap = min(16.0, usableW * 0.10)
-        let paneW = max(0.0, (usableW - cabinGap) * 0.5)
+        // Divide full width cleanly (~50/50 with 16pt cabin gap); vertical side dock is decommissioned.
+        let cabinGap = min(16.0, w * 0.10)
+        let paneW = max(0.0, (w - cabinGap) * 0.5)
         let leadingRect = DuoLayoutRect(x: 0.0, y: 0.0, width: paneW, height: h)
         let trailingX = paneW + cabinGap
         let trailingRect = DuoLayoutRect(
             x: trailingX,
             y: 0.0,
-            width: max(0.0, usableW - trailingX),
+            width: max(0.0, w - trailingX),
             height: h
         )
 
-        // Single-pane modal anchored strictly inside trailingPaneRect (zero overlap with vertical dock).
+        let clearance = padStatusBarClearance(
+            physicalSafeAreaTop: safeAreaTop,
+            statusBarFrameHeight: 24.0,
+            isStatusBarHidden: false
+        )
+        let desiredNavW = min(max(w - 280.0, 320.0), 440.0)
+        let navW = min(desiredNavW, max(0.0, w - 32.0))
+        let navX = (w - navW) * 0.5
+        let topNavRect = DuoLayoutRect(
+            x: navX,
+            y: padTopCapsuleMinY(statusBarClearance: clearance),
+            width: navW,
+            height: 46.0
+        )
+
+        // Single-pane modal anchored cleanly inside trailingPaneRect.
         let trailingW = trailingRect.width
         let modalInsetX = min(16.0, trailingW * 0.5)
         let modalW = max(0.0, trailingW - modalInsetX * 2.0)
@@ -761,12 +782,6 @@ public enum DuoPostureLayoutMath {
         let modalY = safeAreaTop + max(0.0, (availableH - modalH) * 0.5)
         let modalRect = DuoLayoutRect(x: modalX, y: modalY, width: modalW, height: modalH)
 
-        let regions = mergedReservedRegions(
-            base: detectedReservedRegions,
-            synthesizing: .topRightCameraOrDynamicIsland,
-            rect: cameraRect
-        )
-
         return DuoPostureMetrics(
             posture: .duoInnerLandscape,
             bounds: bounds,
@@ -775,16 +790,16 @@ public enum DuoPostureLayoutMath {
             trailingPaneRect: trailingRect,
             topCinemaPaneRect: bounds,
             bottomDeckPaneRect: .zero,
-            topNavAnchorRect: .zero,
+            topNavAnchorRect: topNavRect,
             singlePaneModalRect: modalRect,
             horizontalContentMargin: 20.0,
             duoGridColumnsPerPane: 2,
             partialFoldMode: .none,
-            verticalBarEdge: .trailing,
-            reservedRegions: regions,
-            topRightCameraReservedRect: cameraRect,
-            verticalSideDockRect: dockRect,
-            contentRightInsetForVerticalDock: contentRightInset,
+            verticalBarEdge: .none,
+            reservedRegions: detectedReservedRegions,
+            topRightCameraReservedRect: detectedCamera,
+            verticalSideDockRect: .zero,
+            contentRightInsetForVerticalDock: 0.0,
             evenGridColumns: 4
         )
     }
@@ -797,6 +812,21 @@ public enum DuoPostureLayoutMath {
     ) -> DuoPostureMetrics {
         let w = bounds.width
         let h = bounds.height
+
+        let clearance = padStatusBarClearance(
+            physicalSafeAreaTop: safeAreaTop,
+            statusBarFrameHeight: 24.0,
+            isStatusBarHidden: false
+        )
+        let desiredNavW = min(max(w - 280.0, 320.0), 440.0)
+        let navW = min(desiredNavW, max(0.0, w - 32.0))
+        let navX = (w - navW) * 0.5
+        let topNavRect = DuoLayoutRect(
+            x: navX,
+            y: padTopCapsuleMinY(statusBarClearance: clearance),
+            width: navW,
+            height: 46.0
+        )
 
         let availableH = max(0.0, h - safeAreaTop - safeAreaBottom)
         let modalW = max(0.0, min(620.0, w - 32.0))
@@ -817,7 +847,7 @@ public enum DuoPostureLayoutMath {
             trailingPaneRect: .zero,
             topCinemaPaneRect: bounds,
             bottomDeckPaneRect: .zero,
-            topNavAnchorRect: .zero,
+            topNavAnchorRect: topNavRect,
             singlePaneModalRect: modalRect,
             horizontalContentMargin: 20.0,
             duoGridColumnsPerPane: 2,
@@ -1006,10 +1036,20 @@ public enum DuoPostureLayoutMath {
         let posture: MarcoDevicePosture = isLandscape ? .padLandscape : .padPortrait
         let margin: Double = isLandscape ? 36.0 : 28.0
 
+        let clearance = padStatusBarClearance(
+            physicalSafeAreaTop: safeAreaTop,
+            statusBarFrameHeight: 24.0,
+            isStatusBarHidden: false
+        )
         let desiredNavW = min(max(w - 280.0, 320.0), 440.0)
         let navW = min(desiredNavW, max(0.0, w - 32.0))
         let navX = (w - navW) * 0.5
-        let topNavRect = DuoLayoutRect(x: navX, y: safeAreaTop + 8.0, width: navW, height: 46.0)
+        let topNavRect = DuoLayoutRect(
+            x: navX,
+            y: padTopCapsuleMinY(statusBarClearance: clearance),
+            width: navW,
+            height: 46.0
+        )
 
         let availableH = max(0.0, h - safeAreaTop - safeAreaBottom)
         let modalW = max(0.0, min(780.0, w - 48.0))
