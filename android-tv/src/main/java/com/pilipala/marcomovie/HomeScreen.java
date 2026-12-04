@@ -58,7 +58,7 @@ final class HomeScreen {
     private List<Cms.Video> activeHeroList;
     private String activeHeroDisplayKey = "";
     private boolean heroPreviewActive;
-    private Runnable pendingHeroPreview;
+    private Runnable pendingHeroPreview, deferredHeroDisplay;
     private View heroPreviewAnchorView;
     private final int[] heroPreviewToken = new int[1];
     private int lastHeroAmbientC0;
@@ -314,7 +314,7 @@ final class HomeScreen {
                                                                 || hasModalDialogOpen()) {
                                                             return;
                                                         }
-                                                        if (busy && a.isTvDevice()) {
+                                                        if ((busy || navigationBusy) && a.isTvDevice()) {
                                                             a.ui.postDelayed(this, 220L);
                                                             return;
                                                         }
@@ -1904,12 +1904,6 @@ final class HomeScreen {
                         }
                         if (f && entry.title != null && !entry.title.trim().isEmpty()) {
                             Cms.Video histStub = buildCuratedHistoryHeroStub(entry);
-                            int targetH =
-                                    heroBackdropStageHeightPx > 0
-                                            ? heroBackdropStageHeightPx
-                                            : a.dp(360);
-                            finishFocusedWork(v, () -> ImmersivePoster.prewarmArtworkAndLogo(
-                                    a, histStub, a.windowWidth(), targetH));
                             String histBadge = formatCuratedHistoryBadge(entry);
                             String histEyebrow =
                                     histBadge.isEmpty()
@@ -1997,6 +1991,16 @@ final class HomeScreen {
         return 17 + 4 + titleMaxH + 5 + 23 + 6 + 40 + 12 + 44;
     }
 
+    static boolean heroVisibleForArtwork(int scrollY, int height, boolean topLibraryRow) {
+        return computeBackdropScrollAlpha(scrollY, height) > 0.005f
+                && (!topLibraryRow || scrollY < height * 0.55f);
+    }
+
+    private boolean heroVisibleForArtwork(boolean topLibraryRow) {
+        int scrollY = a.scroll == null ? 0 : a.scroll.getScrollY();
+        return !fullBleedTvHero || heroVisibleForArtwork(scrollY, heroBackdropStageHeightPx, topLibraryRow);
+    }
+
     private void syncBackdropScrollState(int scrollY) {
         if (heroBackdropStage == null) return;
         float alpha = computeBackdropScrollAlpha(scrollY, heroBackdropStageHeightPx);
@@ -2013,6 +2017,12 @@ final class HomeScreen {
         int desiredVis = alpha <= 0.005f ? View.INVISIBLE : View.VISIBLE;
         if (heroBackdropStage.getVisibility() != desiredVis) {
             heroBackdropStage.setVisibility(desiredVis);
+        }
+        if (deferredHeroDisplay != null && !navigationBusy && desiredVis == View.VISIBLE
+                && active() && a.current != null && a.current.home) {
+            Runnable display = deferredHeroDisplay;
+            deferredHeroDisplay = null;
+            display.run();
         }
     }
 
@@ -2138,7 +2148,7 @@ final class HomeScreen {
     private void fadeOutHeroPlaceholder() {
         final HeroAmbientPlaceholderView placeholder = heroAmbientPlaceholder;
         if (placeholder == null || placeholder.getVisibility() != View.VISIBLE) return;
-        if (a.reduced || !placeholder.isAttachedToWindow()) {
+        if (a.reduced || !placeholder.isShown()) {
             placeholder.animate().cancel();
             placeholder.setAlpha(0f);
             placeholder.setVisibility(View.GONE);
@@ -2165,6 +2175,7 @@ final class HomeScreen {
             pendingHeroPreview = null;
         }
         heroPreviewAnchorView = null;
+        deferredHeroDisplay = null;
     }
 
     void scheduleHeroPreview(final Cms.Video item, final String eyebrowLabel) {
@@ -2196,23 +2207,21 @@ final class HomeScreen {
                     if (anchorView != null && !anchorView.hasFocus()) {
                         return;
                     }
-                    if (navigationBusy) {
-                        pendingHeroPreview = this;
-                        a.ui.postDelayed(this, Math.max(16L,
-                                navigationUntil - android.os.SystemClock.uptimeMillis()));
+                    if (navigationBusy || !heroVisibleForArtwork(requireTopLibraryScrollZone)) {
+                        // Only the latest focused card is kept. Scroll settlement or return to
+                        // the visible hero rechecks its generation, owner and library cutoff.
+                        deferredHeroDisplay = this;
                         return;
-                    }
-                    if (requireTopLibraryScrollZone) {
-                        int sy = a.scroll != null ? a.scroll.getScrollY() : 0;
-                        if (sy >= heroBackdropStageHeightPx * 0.55f) {
-                            return;
-                        }
                     }
                     bindHeroDisplay(item, eyebrowLabel, true, true, 1, null, -1);
             }
         };
-        pendingHeroPreview = task;
-        a.ui.postDelayed(task, HERO_FOCUS_DEBOUNCE_MS);
+        if (heroVisibleForArtwork(requireTopLibraryScrollZone)) {
+            pendingHeroPreview = task;
+            a.ui.postDelayed(task, HERO_FOCUS_DEBOUNCE_MS);
+        } else {
+            deferredHeroDisplay = task;
+        }
     }
 
     private void restoreCuratedHeroItem(boolean animateText) {
@@ -2264,6 +2273,12 @@ final class HomeScreen {
             final List<Cms.Video> carouselForPrewarm,
             final int carouselIdx) {
         if (item == null || heroArt == null || heroArtisticTitle == null) return;
+        if (fullBleedTvHero && (navigationBusy || !heroVisibleForArtwork(false))) {
+            deferredHeroDisplay = () -> bindHeroDisplay(
+                    item, eyebrowText, isPreview, animateText, slideDir, carouselForPrewarm, carouselIdx);
+            return;
+        }
+        deferredHeroDisplay = null;
         final String label =
                 (eyebrowText != null && !eyebrowText.trim().isEmpty())
                         ? eyebrowText.trim()
@@ -2454,7 +2469,6 @@ final class HomeScreen {
         if (carouselForPrewarm != null && carouselForPrewarm.size() > 1 && carouselIdx >= 0) {
             final int size = carouselForPrewarm.size();
             final Cms.Video nextHero = carouselForPrewarm.get((carouselIdx + 1) % size);
-            final Cms.Video prevHero = carouselForPrewarm.get((carouselIdx - 1 + size) % size);
             pendingHeroPrewarm =
                     () -> {
                         if (!active()
@@ -2465,14 +2479,11 @@ final class HomeScreen {
                                 || hasModalDialogOpen()) {
                             return;
                         }
-                        ImmersivePoster.prewarmArtworkAndLogo(
-                                a, nextHero, heroTargetW, heroTargetH);
-                        if (prevHero != nextHero) {
-                            ImmersivePoster.prewarmArtworkAndLogo(
-                                    a, prevHero, heroTargetW, heroTargetH);
+                        if (!navigationBusy && heroVisibleForArtwork(false)) {
+                            ImmersivePoster.prewarmArtworkAndLogo(a, nextHero, heroTargetW, heroTargetH);
                         }
                     };
-            pendingHeroPrewarm.run();
+            a.ui.postDelayed(pendingHeroPrewarm, 700L);
         }
     }
 
@@ -2835,24 +2846,6 @@ final class HomeScreen {
         return 0L;
     }
 
-    private void prewarmFocusNeighborhood(
-            List<Cms.Video> list, int centerIdx, boolean includeCenter, int extraNeighborIdx) {
-        if (list == null || list.isEmpty() || !a.isTvDevice()) return;
-        int w = a.windowWidth();
-        int h = heroBackdropStageHeightPx > 0 ? heroBackdropStageHeightPx : a.dp(360);
-        int[] indices = new int[] {centerIdx, centerIdx + 1, centerIdx - 1, extraNeighborIdx};
-        for (int n = 0; n < indices.length; n++) {
-            int idx = indices[n];
-            if (n == 0 && !includeCenter) continue;
-            if (idx < 0 || idx >= list.size()) continue;
-            Cms.Video target = list.get(idx);
-            if (target == null || SourceController.isConfigOrNetdiskActionCard(site, target)) {
-                continue;
-            }
-            ImmersivePoster.prewarmArtworkAndLogo(a, target, w, h);
-        }
-    }
-
     private void buildCuratedShelf(
             LinearLayout parent,
             String headingText,
@@ -3027,7 +3020,6 @@ final class HomeScreen {
             Runnable prewarmNearby =
                     () -> {
                         if (!active() || !card.hasFocus()) return;
-                        prewarmFocusNeighborhood(items, itemIdx, true, -1);
                         for (int iNext = itemIdx + 1;
                                 iNext < Math.min(count, itemIdx + 3);
                                 iNext++) {
@@ -4479,17 +4471,11 @@ final class HomeScreen {
                     if (f) {
                         maybeFollowCardAmbient(art);
                         collapseFiltersForBrowsing();
-                        if (showDoubanBadge && state != null) {
-                            finishFocusedWork(v, () -> prewarmFocusNeighborhood(
-                                    state.videos, index, true, index + Math.max(1, COLUMNS)));
-                        }
                         boolean isFirstLibRow = !rows.isEmpty() && rows.get(0).contains(v);
-                        int sy = a.scroll != null ? a.scroll.getScrollY() : 0;
                         if (fullBleedTvHero
                                 && heroBackdropStageHeightPx > 0
                                 && isFirstLibRow
-                                && !SourceController.isConfigOrNetdiskActionCard(site, video)
-                                && sy < heroBackdropStageHeightPx * 0.55f) {
+                                && !SourceController.isConfigOrNetdiskActionCard(site, video)) {
                             String libEyebrow =
                                     (site != null
                                                     && site.name != null
@@ -5342,9 +5328,10 @@ final class HomeScreen {
                 animator.cancel();
                 animator = null;
             }
-            if (crossfade.currBmp == null || reduceMotion || !isAttachedToWindow()) {
+            boolean canAnimate = !reduceMotion && isShown() && isAttachedToWindow();
+            if (crossfade.currBmp == null || !canAnimate) {
                 crossfade.snap(bm);
-                if (!reduceMotion && isAttachedToWindow()) {
+                if (canAnimate) {
                     animate().cancel();
                     setAlpha(0f);
                     animate().alpha(1f).setDuration(240L).start();
@@ -5519,9 +5506,11 @@ final class HomeScreen {
         Cms.Video curatedItem;
         private int requestedGeneration = Integer.MIN_VALUE;
         private long requestedAt;
+        private boolean portraitFallbackDeferred;
+        private final Rect visibleRect = new Rect();
 
         boolean needsCuratedArt() {
-            return requestedGeneration != a.generation
+            return (requestedGeneration != a.generation || portraitFallbackDeferred)
                     && curatedItem != null
                     && getDrawable() == null;
         }
@@ -5538,14 +5527,27 @@ final class HomeScreen {
         void requestCuratedArt() {
             if (!needsCuratedArt()) return;
             int generation = a.generation;
+            if (requestedGeneration == generation && portraitFallbackDeferred) {
+                requestVisibleFallback(generation);
+                return;
+            }
+            portraitFallbackDeferred = false;
             requestedGeneration = generation;
             requestedAt = android.os.SystemClock.uptimeMillis();
             String src = curatedItem.poster == null ? "" : curatedItem.poster.trim();
             if (!src.isEmpty()) a.poster(src, this);
-            postDelayed(() -> {
-                if (generation != a.generation || !isAttachedToWindow() || getDrawable() != null) return;
-                ImmersivePoster.loadCuratedPortrait(a, curatedItem, this, generation);
-            }, src.isEmpty() ? 0 : 1600);
+            postDelayed(() -> requestVisibleFallback(generation), src.isEmpty() ? 0 : 1600);
+        }
+
+        private void requestVisibleFallback(int generation) {
+            if (generation != a.generation || getDrawable() != null) return;
+            portraitFallbackDeferred = navigationBusy || !isShown() || !getGlobalVisibleRect(visibleRect);
+            if (portraitFallbackDeferred) {
+                // A visible-range scan reopens this request on return, without restarting the source image.
+                if (navigationBusy) viewportPostersDeferred = true;
+                return;
+            }
+            ImmersivePoster.loadCuratedPortrait(a, curatedItem, this, generation);
         }
 
         AmbientPoster() {

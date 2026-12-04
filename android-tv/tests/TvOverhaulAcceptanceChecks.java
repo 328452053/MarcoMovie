@@ -116,6 +116,15 @@ public final class TvOverhaulAcceptanceChecks {
         float alpha0 = HomeScreen.computeBackdropScrollAlpha(0, 500);
         float alphaMid = HomeScreen.computeBackdropScrollAlpha(180, 500);
         float alphaGone = HomeScreen.computeBackdropScrollAlpha(360, 500);
+        check(HomeScreen.heroVisibleForArtwork(0, 500, false)
+                        && HomeScreen.heroVisibleForArtwork(280, 500, false)
+                        && !HomeScreen.heroVisibleForArtwork(360, 500, false)
+                        && !HomeScreen.heroVisibleForArtwork(1400, 500, false)
+                        && !HomeScreen.heroVisibleForArtwork(0, 0, false),
+                "Focused recommendation art resolves only while the full-bleed hero is visible");
+        check(HomeScreen.heroVisibleForArtwork(274, 500, true)
+                        && !HomeScreen.heroVisibleForArtwork(275, 500, true),
+                "First library row retains its earlier 55-percent hero preview cutoff");
         float par0 = HomeScreen.computeBackdropParallaxY(0, 500);
         float par200 = HomeScreen.computeBackdropParallaxY(200, 500);
         check(
