@@ -6987,9 +6987,10 @@ public final class CinemaPlayerViewController: UIViewController,
             }
         }
         let options = makePostureAwareModalOptions(
-            style: .mediumLargeSheet,
-            wrapInNavigationController: true,
-            sourceView: aiFloatingButton
+            detents: [.medium, .large],
+            preferredFormSheetSize: CGSize(width: 500, height: 600),
+            sourceView: aiFloatingButton,
+            wrapInNavigationController: true
         )
         MarcoModalPresenter.present(vc, from: self, options: options)
         attachExternalModalDismissDelegateIfNeeded()
@@ -7033,9 +7034,10 @@ public final class CinemaPlayerViewController: UIViewController,
             }
         )
         let options = makePostureAwareModalOptions(
-            style: .mediumLargeSheet,
-            wrapInNavigationController: true,
-            sourceView: aiFloatingButton
+            detents: [.medium, .large],
+            preferredFormSheetSize: CGSize(width: 500, height: 600),
+            sourceView: aiFloatingButton,
+            wrapInNavigationController: true
         )
         MarcoModalPresenter.present(companion, from: self, options: options)
         attachExternalModalDismissDelegateIfNeeded()

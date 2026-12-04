@@ -298,11 +298,14 @@ final class V19DolbyVisionSubtitlesAiButtonAndHeroClearLogoTests: XCTestCase {
         XCTAssertEqual(def.rgbToLmsMatrix.count, 9)
         XCTAssertEqual(def.lmsToBt2020Matrix.count, 9)
 
-        // Exact dovi_tool Profile5::dm_data() ycc_to_rgb coefficients
+        // Exact dovi_tool Profile5::dm_data() ycc_to_rgb coefficients (IPT-PQ-C2 -> LMS')
         XCTAssertEqual(def.yccToRgbMatrix[0], 1.0, accuracy: 1e-4)
-        XCTAssertEqual(def.yccToRgbMatrix[2], Float(706) / 8192.0, accuracy: 1e-4)
-        XCTAssertEqual(def.yccToRgbMatrix[4], Float(-1414) / 8192.0, accuracy: 1e-4)
-        XCTAssertEqual(def.yccToRgbMatrix[7], Float(1191) / 8192.0, accuracy: 1e-4)
+        XCTAssertEqual(def.yccToRgbMatrix[1], Float(799) / 8192.0, accuracy: 1e-4)
+        XCTAssertEqual(def.yccToRgbMatrix[2], Float(1681) / 8192.0, accuracy: 1e-4)
+        XCTAssertEqual(def.yccToRgbMatrix[4], Float(-933) / 8192.0, accuracy: 1e-4)
+        XCTAssertEqual(def.yccToRgbMatrix[5], Float(1091) / 8192.0, accuracy: 1e-4)
+        XCTAssertEqual(def.yccToRgbMatrix[7], Float(267) / 8192.0, accuracy: 1e-4)
+        XCTAssertEqual(def.yccToRgbMatrix[8], Float(-5545) / 8192.0, accuracy: 1e-4)
 
         // Every row of lmsToBt2020Matrix MUST sum to 1.0 so neutral gray/white stays completely untinted
         for row in 0..<3 {

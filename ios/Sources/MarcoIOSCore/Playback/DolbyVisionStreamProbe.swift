@@ -269,6 +269,12 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
 
     // MARK: - Cache Normalization & Access
 
+    private static let volatileCacheQueryKeys: Set<String> = [
+        "token", "sig", "sign", "signature", "auth_key", "auth", "expires", "expire",
+        "x-oss-expires", "x-oss-signature", "x-oss-security-token", "x-oss-access-key-id",
+        "wssecret", "wstime", "t", "k", "st", "e", "response-content-disposition",
+    ]
+
     public static func normalizedCacheKey(for url: URL) -> String {
         if url.isFileURL {
             return "file://" + url.standardizedFileURL.path
@@ -279,6 +285,15 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
         comps.scheme = comps.scheme?.lowercased()
         comps.host = comps.host?.lowercased()
         comps.fragment = nil
+        if let items = comps.queryItems {
+            let stableItems = items
+                .filter { !volatileCacheQueryKeys.contains($0.name.lowercased()) }
+                .sorted { lhs, rhs in
+                    if lhs.name != rhs.name { return lhs.name < rhs.name }
+                    return (lhs.value ?? "") < (rhs.value ?? "")
+                }
+            comps.queryItems = stableItems.isEmpty ? nil : stableItems
+        }
         return comps.url?.absoluteString ?? url.absoluteString
     }
 
@@ -407,7 +422,7 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
     /// 2) Matroska EBML `TrackEntry -> BlockAdditionMapping (0x41E4 -> 0x41ED)` `dvcC`/`dvvC`,
     /// 3) HEVC `NAL_UNSPEC62` (`nal_unit_type == 62`, `rpu_nal_prefix == 25`) RPU headers & `VdrDmData`.
     public static func probeData(_ data: Data) -> DolbyVisionProbeResult {
-        guard data.count >= 24 else { return .notDolbyVision }
+        guard data.count >= 12 else { return .notDolbyVision }
 
         let bytes = [UInt8](data)
         let isEbml = bytes.count >= 4
