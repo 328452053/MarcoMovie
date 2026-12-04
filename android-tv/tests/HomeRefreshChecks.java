@@ -31,7 +31,51 @@ public final class HomeRefreshChecks {
         check(!HomeScreen.sameSnapshotContent(a, b), name);
     }
 
+    static void checkShelfColumnNavigation() {
+        // The upper shelf has scrolled six cards; the same list index on the lower shelf is x=949.
+        HomeScreen.ShelfColumn<String> down = new HomeScreen.ShelfColumn<>(1599, 1799, 0, 1920);
+        down.consider("same-index", 849, 1049, 0, 1920);
+        down.consider("below", 1606, 1806, 0, 1920);
+        down.consider("hidden", 1928, 2128, 0, 1920);
+        check("below".equals(down.target), "Right six then Down lands below x=1699, not back at x=949");
+
+        HomeScreen.ShelfColumn<String> up = new HomeScreen.ShelfColumn<>(1606, 1806, 0, 1920);
+        up.consider("history", 35, 235, 0, 1920);
+        up.consider("inner scrolled out", 428, 540, 580, 1920);
+        up.consider("drama", 1599, 1799, 580, 1920);
+        check("drama".equals(up.target), "Up returns to the nearest currently visible drama across a fixed history column");
+
+        HomeScreen.ShelfColumn<String> history = new HomeScreen.ShelfColumn<>(100, 254, 20, 910);
+        history.consider("drama outside own viewport", 101, 255, 345, 910);
+        history.consider("history beside drama", 114, 294, 20, 910);
+        history.consider("drama beside history", 358, 508, 345, 910);
+        check("history beside drama".equals(history.target), "Mixed first row respects the drama lane clipping and card widths");
+
+        HomeScreen.ShelfColumn<String> changedOffset = new HomeScreen.ShelfColumn<>(610, 770, 0, 960);
+        changedOffset.consider("old-index", 66, 226, 0, 960);
+        changedOffset.consider("new-position", 599, 777, 0, 960);
+        check("new-position".equals(changedOffset.target), "Different destination scroll offset changes the selected movie");
+
+        HomeScreen.ShelfColumn<String> edge = new HomeScreen.ShelfColumn<>(924, 1090, 0, 960);
+        edge.consider("edge sliver", 947, 1107, 0, 960);
+        edge.consider("readable edge", 772, 932, 0, 960);
+        check("readable edge".equals(edge.target), "Partially clipped source picks a readable edge destination");
+
+        HomeScreen.ShelfColumn<String> overlap = new HomeScreen.ShelfColumn<>(400, 600, 0, 1000);
+        overlap.consider("narrow", 420, 460, 0, 1000);
+        overlap.consider("wide", 480, 640, 0, 1000);
+        check("wide".equals(overlap.target), "Equidistant centers prefer the larger actual overlap");
+
+        HomeScreen.ShelfColumn<String> empty = new HomeScreen.ShelfColumn<>(150, 250, 0, 960);
+        empty.consider("outside left", -190, -5, 0, 960);
+        empty.consider("outside right", 960, 1024, 0, 960);
+        check(empty.target == null, "Fully clipped cards never receive vertical focus");
+        empty.consider("only visible piece", -110, 20, 0, 960);
+        check("only visible piece".equals(empty.target), "An exceptionally narrow viewport still has a reachable edge");
+    }
+
     public static void main(String[] args) throws Exception {
+        checkShelfColumnNavigation();
         Cms.Config sources =
                 Cms.parseConfig(
                         "{\"sites\":[{\"key\":\"plugin\",\"name\":\"Source\",\"type\":3,\"api\":\"csp_Fixture\"},"

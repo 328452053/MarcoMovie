@@ -69,6 +69,8 @@ final class HomeScreen {
     private Runnable pendingHeroLoad;
     private Runnable pendingHeroPrewarm;
     private Runnable pendingColdMovieShelf;
+    private View crossShelfTarget;
+    private int shelfKeySequence;
     int tvContentLeftPadPx, tvContentRightPadPx;
     boolean fullBleedTvHero;
     static final String CURATED_HISTORY_SHELF_TITLE = "未完待续";
@@ -2954,8 +2956,8 @@ final class HomeScreen {
         final int shelfOverscanPx = a.dp(48);
         final int[] shelfRange = new int[] {Integer.MIN_VALUE, Integer.MIN_VALUE};
         final LinearLayout[] stripRef = new LinearLayout[1];
-        final android.widget.HorizontalScrollView hsv =
-                new android.widget.HorizontalScrollView(a) {
+        final CuratedShelfViewport hsv =
+                new CuratedShelfViewport(a) {
                     @Override
                     protected int computeScrollDeltaToGetChildRectOnScreen(Rect rect) {
                         return 0;
@@ -3038,6 +3040,14 @@ final class HomeScreen {
         final int[] plannedScrollX = new int[] {0};
         final MotionSpring shelfScrollSpring = new MotionSpring(0f, 18.5f, 0.35f);
         final MotionLoop.Step[] shelfScrollStep = new MotionLoop.Step[1];
+        hsv.holdPosition = () -> {
+            if (shelfScrollStep[0] != null) {
+                MotionLoop.remove(shelfScrollStep[0]);
+                shelfScrollStep[0] = null;
+            }
+            plannedScrollX[0] = hsv.getScrollX();
+            shelfScrollSpring.snap(plannedScrollX[0]);
+        };
         strip.addOnAttachStateChangeListener(
                 new View.OnAttachStateChangeListener() {
                     @Override
@@ -3110,7 +3120,7 @@ final class HomeScreen {
                         } else if (heroPreviewAnchorView == v) {
                             cancelHeroPreview();
                         }
-                        if (f) {
+                        if (f && crossShelfTarget != v) {
                             int stepPx =
                                     strip.getChildCount() >= 2
                                                     && strip.getChildAt(1).getLeft()
@@ -4791,12 +4801,8 @@ final class HomeScreen {
                                             .getId()
                                     : c.getId()));
             c.setOnKeyListener(curatedHeroBtn == null ? revealTopBarOnUp : null);
-            c.setNextFocusDownId(
-                    !curatedMovieCards.isEmpty()
-                            ? curatedMovieCards
-                                    .get(Math.min(i, curatedMovieCards.size() - 1))
-                                    .getId()
-                            : firstAfterDramasId);
+            // Each shelf scrolls independently. The key handler resolves UP/DOWN at key time.
+            c.setNextFocusDownId(!curatedMovieCards.isEmpty() ? View.NO_ID : firstAfterDramasId);
         }
         if (tvLeftDock && !firstRowCards.isEmpty()) {
             a.homeDock.leftEdge(firstRowCards.get(0), false);
@@ -4807,7 +4813,7 @@ final class HomeScreen {
             boolean isTopContentRow = firstRowCards.isEmpty() && curatedHeroBtn == null;
             c.setNextFocusUpId(
                     !firstRowCards.isEmpty()
-                            ? firstRowCards.get(Math.min(i, firstRowCards.size() - 1)).getId()
+                            ? View.NO_ID
                             : curatedHeroBtn != null
                                     ? curatedHeroBtn.getId()
                                     : (topDockActive
@@ -5045,6 +5051,131 @@ final class HomeScreen {
                 rows.isEmpty() ? aboveGridId : rows.get(rows.size() - 1).get(0).getId());
     }
 
+    private static class CuratedShelfViewport extends android.widget.HorizontalScrollView {
+        Runnable holdPosition;
+
+        CuratedShelfViewport(MainActivity activity) { super(activity); }
+    }
+
+    private static CuratedShelfViewport shelfViewport(View card) {
+        android.view.ViewParent parent = card.getParent();
+        while (parent instanceof View) {
+            if (parent instanceof CuratedShelfViewport) return (CuratedShelfViewport) parent;
+            parent = parent.getParent();
+        }
+        return null; // The short history strip is fixed beside the drama shelf.
+    }
+
+    // Pure horizontal geometry. The destination row can be vertically below the screen;
+    // intersecting with its actual horizontal viewport keeps offscreen posters out of the search.
+    static final class ShelfColumn<T> {
+        final int left, right;
+        T target;
+        private int bestDistance = Integer.MAX_VALUE, bestOverlap = -1;
+        private boolean bestReadable;
+
+        ShelfColumn(int left, int right, int clipLeft, int clipRight) {
+            this.left = Math.max(clipLeft, Math.min(clipRight, left));
+            this.right = Math.max(clipLeft, Math.min(clipRight, right));
+        }
+
+        void consider(T candidate, int left, int right, int clipLeft, int clipRight) {
+            int visibleLeft = Math.max(left, clipLeft);
+            int visibleRight = Math.min(right, clipRight);
+            if (visibleLeft >= visibleRight) return;
+            boolean readable = (visibleRight - visibleLeft) * 2 >= right - left;
+            int distance = Math.abs((this.left + this.right) - (visibleLeft + visibleRight));
+            int overlap = Math.max(0, Math.min(this.right, visibleRight) - Math.max(this.left, visibleLeft));
+            boolean nearer = distance < bestDistance || (distance == bestDistance && overlap > bestOverlap);
+            if (target == null || (readable && !bestReadable) || (readable == bestReadable && nearer)) {
+                target = candidate;
+                bestReadable = readable;
+                bestDistance = distance;
+                bestOverlap = overlap;
+            }
+        }
+    }
+
+    private void considerShelf(List<View> cards, ShelfColumn<View> column,
+            int viewportLeft, int viewportRight, int[] xy) {
+        if (cards.isEmpty()) return;
+        CuratedShelfViewport viewport = shelfViewport(cards.get(0));
+        if (viewport != null) {
+            viewport.getLocationOnScreen(xy);
+            viewportLeft = Math.max(viewportLeft, xy[0]);
+            viewportRight = Math.min(viewportRight, xy[0] + viewport.getWidth());
+        }
+        for (View card : cards) {
+            if (card.getWidth() == 0 || !card.isShown() || !card.isEnabled() || !card.isFocusable()) continue;
+            card.getLocationOnScreen(xy);
+            column.consider(card, xy[0], xy[0] + card.getWidth(), viewportLeft, viewportRight);
+        }
+    }
+
+    private boolean moveBetweenShelves(View focus, int key) {
+        final int sequence = ++shelfKeySequence;
+        boolean down = key == android.view.KeyEvent.KEYCODE_DPAD_DOWN;
+        if (down && (curatedHistoryCards.contains(focus) || curatedDramaCards.contains(focus))) {
+            completeColdMovieShelf();
+            if (curatedMovieCards.isEmpty()) return false;
+        } else if (key != android.view.KeyEvent.KEYCODE_DPAD_UP || !curatedMovieCards.contains(focus)
+                || (curatedHistoryCards.isEmpty() && curatedDramaCards.isEmpty())) return false;
+
+        View first = down ? curatedMovieCards.get(0) : !curatedHistoryCards.isEmpty()
+                ? curatedHistoryCards.get(0) : curatedDramaCards.get(0);
+        if (first.getWidth() == 0) {
+            // A fast DOWN can create the deferred movie shelf before its first layout.
+            // Wait for real positions, and discard the move after a new key, rebuild or departure.
+            android.view.ViewTreeObserver tree = first.getViewTreeObserver();
+            tree.addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+                @Override public boolean onPreDraw() {
+                    android.view.ViewTreeObserver currentTree = first.getViewTreeObserver();
+                    if (tree.isAlive()) tree.removeOnPreDrawListener(this);
+                    else if (currentTree.isAlive()) currentTree.removeOnPreDrawListener(this);
+                    if (sequence == shelfKeySequence && active() && a.current != null
+                            && a.current.retainedHome == HomeScreen.this && focus.hasFocus()
+                            && first.isAttachedToWindow()) focusAdjacentShelf(focus, down);
+                    return true;
+                }
+            });
+        } else focusAdjacentShelf(focus, down);
+        return true;
+    }
+
+    private void focusAdjacentShelf(View focus, boolean down) {
+        int[] xy = new int[2];
+        a.scroll.getLocationOnScreen(xy);
+        int left = xy[0], right = left + a.scroll.getWidth();
+        int sourceLeft = left, sourceRight = right;
+        CuratedShelfViewport from = shelfViewport(focus);
+        if (from != null) {
+            from.getLocationOnScreen(xy);
+            sourceLeft = Math.max(left, xy[0]);
+            sourceRight = Math.min(right, xy[0] + from.getWidth());
+        }
+        focus.getLocationOnScreen(xy);
+        ShelfColumn<View> column = new ShelfColumn<>(xy[0], xy[0] + focus.getWidth(), sourceLeft, sourceRight);
+        if (down) considerShelf(curatedMovieCards, column, left, right, xy);
+        else {
+            considerShelf(curatedHistoryCards, column, left, right, xy);
+            considerShelf(curatedDramaCards, column, left, right, xy);
+        }
+        View target = column.target;
+        if (target == null) return;
+        if (from != null) from.holdPosition.run();
+        CuratedShelfViewport to = shelfViewport(target);
+        if (to != null) to.holdPosition.run();
+        crossShelfTarget = target;
+        try {
+            if (target.requestFocus() && !(a.scroll instanceof TvScrollView)) {
+                target.requestRectangleOnScreen(new Rect(0, -a.dp(12), target.getWidth(),
+                        target.getHeight() + a.dp(12)), false);
+            }
+        } finally {
+            crossShelfTarget = null;
+        }
+    }
+
     static boolean navigationKey(MainActivity a, android.view.KeyEvent event) {
         int key = event.getKeyCode();
         if (key != android.view.KeyEvent.KEYCODE_DPAD_UP
@@ -5059,11 +5190,8 @@ final class HomeScreen {
         if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && a.current != null
                 && a.current.retainedHome != null) {
             HomeScreen home = a.current.retainedHome;
-            // A fast remote can move two rows before the post-draw task executes.
-            if (key == android.view.KeyEvent.KEYCODE_DPAD_DOWN
-                    && (home.curatedDramaCards.contains(focus) || home.curatedHistoryCards.contains(focus)))
-                home.completeColdMovieShelf();
             home.beginNavigation();
+            if (home.moveBetweenShelves(focus, key)) return true;
         }
         int id =
                 key == android.view.KeyEvent.KEYCODE_DPAD_UP
