@@ -8,6 +8,10 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.List;
+import javax.imageio.ImageIO;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
 
 /**
  * Quantitative acceptance checks for the Android TV core UX overhaul:
@@ -827,22 +831,41 @@ public final class TvOverhaulAcceptanceChecks {
 
         // 6c. Issue #3: TCL / Android TV adaptive icon & 16:9 banner on both application and MainActivity
         Path tvRes = Paths.get("android-tv", "src", "main", "res");
-        String manifest =
-                new String(
-                        Files.readAllBytes(
-                                Paths.get("android-tv", "src", "main", "AndroidManifest.xml")),
-                        StandardCharsets.UTF_8);
-        check(
-                manifest.contains("android:roundIcon=\"@mipmap/mm_tv_launcher\"")
-                        && manifest.contains("android:banner=\"@drawable/mm_tv_banner\"")
-                        && manifest.contains("android:logo=\"@drawable/mm_tv_banner\"")
-                        && manifest.contains("android:name=\".MainActivity\" android:icon=\"@mipmap/mm_tv_launcher\" android:banner=\"@drawable/mm_tv_banner\" android:logo=\"@drawable/mm_tv_banner\"")
-                        && Files.isRegularFile(tvRes.resolve("drawable/mm_tv_icon_bg.xml"))
+        final String androidNs = "http://schemas.android.com/apk/res/android";
+        final String icon = "@mipmap/mm_tv_launcher";
+        final String banner = "@drawable/mm_tv_banner";
+        DocumentBuilderFactory xml = DocumentBuilderFactory.newInstance();
+        xml.setNamespaceAware(true);
+        Element app = (Element) xml.newDocumentBuilder()
+                .parse(tvRes.resolveSibling("AndroidManifest.xml").toFile())
+                .getDocumentElement().getElementsByTagName("application").item(0);
+        check(app != null && icon.equals(app.getAttributeNS(androidNs, "icon"))
+                        && icon.equals(app.getAttributeNS(androidNs, "roundIcon"))
+                        && banner.equals(app.getAttributeNS(androidNs, "banner"))
+                        && banner.equals(app.getAttributeNS(androidNs, "logo")),
+                "TV application declares the adaptive icon, round icon, banner and logo");
+        Element main = null;
+        NodeList activities = app.getElementsByTagName("activity");
+        for (int i = 0; i < activities.getLength(); i++) {
+            Element activity = (Element) activities.item(i);
+            if (".MainActivity".equals(activity.getAttributeNS(androidNs, "name"))) {
+                main = activity;
+                break;
+            }
+        }
+        check(main != null && icon.equals(main.getAttributeNS(androidNs, "icon"))
+                        && banner.equals(main.getAttributeNS(androidNs, "banner"))
+                        && banner.equals(main.getAttributeNS(androidNs, "logo")),
+                "TV MainActivity declares the launcher icon, banner and logo");
+        check(Files.isRegularFile(tvRes.resolve("drawable/mm_tv_icon_bg.xml"))
                         && Files.isRegularFile(tvRes.resolve("mipmap-anydpi-v26/mm_tv_launcher.xml"))
                         && Files.isRegularFile(tvRes.resolve("mipmap-anydpi-v33/mm_tv_launcher.xml"))
                         && Files.isRegularFile(tvRes.resolve("drawable-xhdpi/mm_tv_banner.png"))
                         && Files.isRegularFile(tvRes.resolve("drawable-xhdpi/mm_tv_foreground.png")),
-                "Android TV manifest and resources provide full-bleed adaptive icon and 16:9 @drawable/mm_tv_banner for TCL & Android TV launchers");
+                "TV launcher resources exist for legacy and adaptive-icon generations");
+        java.awt.image.BufferedImage tvBanner = ImageIO.read(tvRes.resolve("drawable-xhdpi/mm_tv_banner.png").toFile());
+        check(tvBanner != null && tvBanner.getWidth() * 9 == tvBanner.getHeight() * 16,
+                "TV launcher banner decodes at 16:9");
 
         // 6d. Issue #4: Built-in local live file browser fallback when TV lacks or stubs document picker
         String sourceCtlSrc = readTvSrc("SourceController.java");
