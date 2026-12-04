@@ -31,6 +31,17 @@ final class TvV17PosterCard {
     private static final int TAG_OUTLINE_INSTALLED = 0x5f4f5554; // "OUT"
     private static final int TAG_LIFT_CTRL = 0x5f4c4654; // "LFT"
 
+    static int focusInsetPx(int artSize, int minimum) {
+        return Math.max(minimum, (int) Math.ceil(artSize * (FOCUS_SCALE - 1f) * 0.5f) + 1);
+    }
+
+    /** Keep the lifted bitmap inside the card's own compositing bounds while pressed. */
+    static void padHomePoster(MainActivity a, View card, int artWidth, int artHeight) {
+        int minimum = a.dp(4);
+        int horizontal = focusInsetPx(artWidth, minimum);
+        card.setPadding(horizontal, focusInsetPx(artHeight, minimum), horizontal, minimum);
+    }
+
     static View resolveArtworkSurface(View card) {
         if (card == null) return null;
         if (card instanceof ViewGroup && ((ViewGroup) card).getChildCount() > 0) {

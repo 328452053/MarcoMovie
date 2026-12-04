@@ -32,6 +32,17 @@ public final class HomeRefreshChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        for (float density : new float[] {1f, 1.5f, 2f, 3f}) {
+            int minimum = Math.round(4 * density);
+            for (int dp : new int[] {122, 156, 178, 228, 270}) {
+                int art = Math.round(dp * density);
+                int inset = TvV17PosterCard.focusInsetPx(art, minimum);
+                double growth = art * (TvV17PosterCard.FOCUS_SCALE - 1d) * 0.5d;
+                check(
+                        inset >= minimum && inset - growth >= 1d,
+                        "Focused and pressed artwork fits its own layer at " + art + "px");
+            }
+        }
         check(
                 HomeScreen.sameSnapshotContent(sample(), sample()),
                 "identical fresh response retains the tree");

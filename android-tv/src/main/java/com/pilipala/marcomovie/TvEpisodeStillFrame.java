@@ -7,6 +7,9 @@ import android.graphics.Bitmap;
 import android.media.MediaDataSource;
 import android.media.MediaMetadataRetriever;
 import android.os.Build;
+
+import org.json.JSONObject;
+
 import java.io.IOException;
 import java.net.URI;
 import java.net.URL;
@@ -19,7 +22,6 @@ import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import org.json.JSONObject;
 
 /** A one-shot, read-only decoder for metadata explicitly attached to the current episode. */
 final class TvEpisodeStillFrame {
@@ -47,8 +49,19 @@ final class TvEpisodeStillFrame {
         final boolean local;
         final TvSeekStoryboard track;
         final Source fallback;
+        final TvHlsFramePreview hls;
 
         Source(String address, boolean local, TvSeekStoryboard track, Source fallback) {
+            this(address, local, track, null, fallback);
+        }
+
+        Source(
+                String address,
+                boolean local,
+                TvSeekStoryboard track,
+                TvHlsFramePreview hls,
+                Source fallback) {
+            this.hls = hls;
             this.address = address;
             this.local = local;
             this.track = track;
@@ -93,6 +106,13 @@ final class TvEpisodeStillFrame {
             fallback = new Source(clipUrl, false, null, null);
         if (TvPreviewRangeFile.isPublicFile(ep.url, null))
             fallback = new Source(ep.url, false, null, fallback);
+        else {
+            TvHlsFramePreview hls =
+                    TvHlsFramePreview.from(
+                            ep.url,
+                            java.util.Collections.singletonMap("User-Agent", Cms.USER_AGENT));
+            if (hls != null) fallback = new Source(ep.url, false, null, hls, fallback);
+        }
         String vtt = ep.details == null ? "" : ep.details.optString("previewVtt");
         if (!vtt.isEmpty()) {
             try {
@@ -169,7 +189,9 @@ final class TvEpisodeStillFrame {
         this.source = source;
     }
 
-    /** Call once off the UI thread; even a stalled platform retriever cannot hold the card worker. */
+    /**
+     * Call once off the UI thread; even a stalled platform retriever cannot hold the card worker.
+     */
     Bitmap read() {
         if (work.isCancelled() || Thread.currentThread().isInterrupted()) return null;
         try {
@@ -217,6 +239,7 @@ final class TvEpisodeStillFrame {
             int cue = source.track.find((int) sampleMs(cues.get(cues.size() - 1).end));
             return TvStoryboardImage.decode(source.track, cues.get(Math.max(0, cue)), budget);
         }
+        if (source.hls != null) return source.hls.frame(-1, budget);
         MediaMetadataRetriever retriever = new MediaMetadataRetriever();
         MediaDataSource data = null;
         try {

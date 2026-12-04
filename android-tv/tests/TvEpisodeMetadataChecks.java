@@ -44,46 +44,88 @@ public final class TvEpisodeMetadataChecks {
         Cms.Episode ep = new Cms.Episode();
         ep.url = "https://media.test/show.mp4";
         String clip = "https://media.test/scene.mp4";
-        ep.details = new JSONObject().put("url",ep.url).put("preview_clip_url",clip)
-                .put("previewVtt","/thumbs.vtt");
+        ep.details =
+                new JSONObject()
+                        .put("url", ep.url)
+                        .put("preview_clip_url", clip)
+                        .put("previewVtt", "/thumbs.vtt");
         TvEpisodeStillFrame.Source found = TvEpisodeStillFrame.sourceFor(site, ep, clip, false);
-        expect(found.track != null && found.track.index.getPath().equals("/thumbs.vtt")
-                && found.fallback.address.equals(ep.url) && found.fallback.fallback.address.equals(clip),
-                "declared same-origin images, then the episode itself, then its distinct declared clip");
-        ep.details.put("previewVtt","https://foreign.test/track.vtt");
-        expect(TvEpisodeStillFrame.sourceFor(site, ep, clip, false).address.equals(ep.url),
+        expect(
+                found.track != null
+                        && found.track.index.getPath().equals("/thumbs.vtt")
+                        && found.fallback.address.equals(ep.url)
+                        && found.fallback.fallback.address.equals(clip),
+                "declared same-origin images, then the episode itself, then its distinct declared"
+                    + " clip");
+        ep.details.put("previewVtt", "https://foreign.test/track.vtt");
+        expect(
+                TvEpisodeStillFrame.sourceFor(site, ep, clip, false).address.equals(ep.url),
                 "an unrelated image track cannot replace an episode frame");
         ep.url = "https://media.test/show.m3u8";
-        expect(TvEpisodeStillFrame.sourceFor(site, ep, clip, false).address.equals(clip)
-                && TvEpisodeStillFrame.sourceFor(site, ep, "https://media.test/other.mp4", false)==null,
-                "only the declared short source can supply a frame for unsupported progressive media");
+        TvEpisodeStillFrame.Source hls = TvEpisodeStillFrame.sourceFor(site, ep, clip, false);
+        expect(
+                hls != null
+                        && hls.hls != null
+                        && hls.address.equals(ep.url)
+                        && hls.fallback.address.equals(clip)
+                        && TvEpisodeStillFrame.sourceFor(
+                                                site, ep, "https://media.test/other.mp4", false)
+                                        .fallback
+                                == null,
+                "exact public HLS permits one source frame, only its correctly declared short clip"
+                    + " can follow");
+        ep.url += "?access=opaque";
+        expect(
+                TvEpisodeStillFrame.sourceFor(site, ep, "", false) == null,
+                "signed HLS is not probed from a card");
         ep.url = "https://media.test/show.mp4";
         ep.details = new JSONObject();
-        expect(TvEpisodeStillFrame.sourceFor(site, ep, "", true)==null,
+        expect(
+                TvEpisodeStillFrame.sourceFor(site, ep, "", true) == null,
                 "private playback never opens remote media for a card");
-        ep.headers.put("Cookie","test");
-        expect(TvEpisodeStillFrame.sourceFor(site, ep, "", false)==null,"authenticated episodes remain untouched");
+        ep.headers.put("Cookie", "test");
+        expect(
+                TvEpisodeStillFrame.sourceFor(site, ep, "", false) == null,
+                "authenticated episodes remain untouched");
         ep.headers.clear();
-        site.headers.put("Referer","https://media.test/");
-        expect(TvEpisodeStillFrame.sourceFor(site, ep, "", false)==null,"custom source headers are not replayed");
+        site.headers.put("Referer", "https://media.test/");
+        expect(
+                TvEpisodeStillFrame.sourceFor(site, ep, "", false) == null,
+                "custom source headers are not replayed");
         site.headers.clear();
         site.requiresParser = true;
-        expect(TvEpisodeStillFrame.sourceFor(site, ep, "", false)==null,"a card never invokes a player resolver");
+        expect(
+                TvEpisodeStillFrame.sourceFor(site, ep, "", false) == null,
+                "a card never invokes a player resolver");
         site.requiresParser = false;
-        for (JSONObject flag : java.util.Arrays.asList(new JSONObject().put("drm","widevine"),
-                new JSONObject().put("media",new JSONObject().put("drmLicenseUrl","license")),
-                new JSONObject().put("live",true),new JSONObject().put("header",new JSONObject().put("Cookie","test")))) {
+        for (JSONObject flag :
+                java.util.Arrays.asList(
+                        new JSONObject().put("drm", "widevine"),
+                        new JSONObject()
+                                .put("media", new JSONObject().put("drmLicenseUrl", "license")),
+                        new JSONObject().put("live", true),
+                        new JSONObject().put("header", new JSONObject().put("Cookie", "test")))) {
             ep.details = flag;
-            expect(TvEpisodeStillFrame.sourceFor(site, ep, "", false)==null,"protected, live and header-bound rows are excluded");
+            expect(
+                    TvEpisodeStillFrame.sourceFor(site, ep, "", false) == null,
+                    "protected, live and header-bound rows are excluded");
         }
         ep.details = new JSONObject();
-        for (String unsupported : Arrays.asList("https://media.test/v.mp4?token=test","https://media.test/v.m3u8",
-                "https://media.test/proxy/v.mp4","content://cloud.provider/video/1")) {
+        for (String unsupported :
+                Arrays.asList(
+                        "https://media.test/v.mp4?token=test",
+                        "https://media.test/v.mpd",
+                        "https://media.test/proxy/v.mp4",
+                        "content://cloud.provider/video/1")) {
             ep.url = unsupported;
-            expect(TvEpisodeStillFrame.sourceFor(site, ep, "", false)==null,"no implicit fetch for "+unsupported);
+            expect(
+                    TvEpisodeStillFrame.sourceFor(site, ep, "", false) == null,
+                    "no implicit fetch for " + unsupported);
         }
         ep.url = "/sdcard/Movies/Film.mkv";
-        expect(TvEpisodeStillFrame.sourceFor(site, ep, "", true).local,"existing regular local video is eligible");
+        expect(
+                TvEpisodeStillFrame.sourceFor(site, ep, "", true).local,
+                "existing regular local video is eligible");
         cancelledStoryboardRead(site);
     }
 
@@ -245,6 +287,192 @@ public final class TvEpisodeMetadataChecks {
         }
     }
 
+    private static void ordinarySourceMetadata() throws Exception {
+        Cms.Video v =
+                parse(
+                        new JSONObject()
+                                .put("vod_id", "sample")
+                                .put("vod_name", "夜行者")
+                                .put(
+                                        "vod_play_list",
+                                        new JSONArray()
+                                                .put(
+                                                        lane(
+                                                                new JSONArray()
+                                                                        .put(
+                                                                                row(
+                                                                                                "第1集",
+                                                                                                "https://media.test/one.mp4")
+                                                                                        .put(
+                                                                                                "pic",
+                                                                                                "https://img.test/frame")
+                                                                                        .put(
+                                                                                                "summary",
+                                                                                                "<p>本集来源附注</p>"))))));
+        Cms.Video declared =
+                parse(
+                        new JSONObject()
+                                .put("vod_id", "ids")
+                                .put("vod_name", "资料")
+                                .put("tvmaze_series_id", 88582)
+                                .put("tvdb_series_id", 123)
+                                .put("imdb_series_id", "tt1234567"));
+        expect(
+                declared.tvmazeSeriesId.equals("88582")
+                        && declared.tvdbSeriesId.equals("123")
+                        && declared.imdbSeriesId.equals("tt1234567"),
+                "source-declared series identities can work without a TMDB key");
+        Cms.Episode item = v.lines.get(0).episodes.get(0);
+        TvEpisodeMetadata source = TvEpisodeMetadata.fromSource(item);
+        expect(
+                source.overview.equals("本集来源附注") && source.stillUrl.endsWith("/frame"),
+                "structured source aliases");
+        TvSeriesScraper.ScrapedEpisode parsed =
+                TvSeriesScraper.scrapeLine("夜行者", "第2季", Collections.singletonList(item), null)
+                        .atSourceIndex(0);
+        expect(
+                Arrays.equals(new int[] {2, 1}, TvEpisodeMetadata.episodeNumbers(item, parsed)),
+                "explicit line season");
+        expect(
+                TvEpisodeMetadata.tmdbSearchPath("夜行者", 2, "2026").endsWith("&year=2026")
+                        && TvEpisodeMetadata.tmdbSearchPath("夜行者", 1, "2026")
+                                .endsWith("&first_air_date_year=2026"),
+                "later season release years");
+        v.aliases.add("https://private.test/video");
+        v.aliases.add("Night Runners");
+        expect(
+                TvEpisodeMetadata.lookupNames(v).equals(Arrays.asList("夜行者", "Night Runners")),
+                "only public work titles");
+        Cms.Site site = new Cms.Site();
+        site.api = "https://shows.example/api";
+        site.key = "public";
+        expect(
+                TvEpisodeMetadata.externalAllowed(false, false, true, site)
+                        && !TvEpisodeMetadata.externalAllowed(true, false, true, site)
+                        && !TvEpisodeMetadata.externalAllowed(false, true, true, site)
+                        && !TvEpisodeMetadata.externalAllowed(false, false, false, site),
+                "explicit switch and private mode");
+        site.api = "https://192.168.2.2/library";
+        expect(
+                !TvEpisodeMetadata.externalAllowed(false, false, true, site),
+                "LAN library titles stay private");
+        site.api = "https://shows.example/api";
+        site.headers.put("Authorization", "fixture");
+        expect(
+                !TvEpisodeMetadata.externalAllowed(false, false, true, site),
+                "authenticated site titles stay private");
+
+        JSONObject hit =
+                new JSONObject()
+                        .put("id", 88582)
+                        .put("name", "Live in this Moment")
+                        .put("premiered", "2026-12-03");
+        JSONArray hits =
+                TvEpisodeMaze.compact(
+                                "/search/shows?q=fixture",
+                                new JSONArray().put(new JSONObject().put("show", hit)))
+                        .getJSONArray("results");
+        JSONArray akas =
+                TvEpisodeMaze.compact(
+                                "/shows/88582/akas",
+                                new JSONArray().put(new JSONObject().put("name", "此刻的生活")))
+                        .getJSONArray("rows");
+        expect(
+                TvEpisodeMaze.exactAlias(hits, "此刻的生活", "2026", candidate -> akas).equals("88582")
+                        && TvEpisodeMaze.exactAlias(hits, "此刻生活", "2026", candidate -> akas)
+                                .isEmpty()
+                        && TvEpisodeMaze.exactAlias(hits, "此刻的生活", "2025", candidate -> akas)
+                                .isEmpty(),
+                "native catalog AKA and release year required, fuzzy and remakes rejected");
+        hits.put(new JSONObject().put("id", "99").put("first_air_date", "2026-12-03"));
+        expect(
+                TvEpisodeMaze.exactAlias(hits, "此刻的生活", "2026", candidate -> akas).isEmpty(),
+                "ambiguous localized names rejected");
+        JSONArray seasons =
+                new JSONArray()
+                        .put(
+                                new JSONObject()
+                                        .put("id", 11)
+                                        .put("number", 1)
+                                        .put("premiereDate", "2022-01-04"))
+                        .put(
+                                new JSONObject()
+                                        .put("id", 22)
+                                        .put("number", 2)
+                                        .put("premiereDate", "2024-03-02"));
+        expect(
+                TvEpisodeMaze.seasonId(seasons, -1, "").isEmpty()
+                        && TvEpisodeMaze.seasonId(seasons, 2, "2024").equals("22")
+                        && TvEpisodeMaze.seasonId(seasons, 2, "2025").isEmpty(),
+                "multi-season mapping");
+        JSONObject record =
+                new JSONObject()
+                        .put("season", 1)
+                        .put("number", 2)
+                        .put("name", "Episode 2")
+                        .put("type", "regular")
+                        .put("airdate", "2026-12-03")
+                        .put("runtime", 46)
+                        .put(
+                                "_links",
+                                new JSONObject()
+                                        .put(
+                                                "show",
+                                                new JSONObject()
+                                                        .put(
+                                                                "href",
+                                                                "https://api.tvmaze.com/shows/88582")));
+        JSONArray noImages =
+                TvEpisodeMaze.compact("/seasons/7/episodes", new JSONArray().put(record))
+                        .getJSONArray("rows");
+        TvEpisodeMetadata empty = TvEpisodeMetadata.fromSource(null);
+        TvEpisodeMetadata actual = TvEpisodeMaze.fromRows(empty, noImages, "88582", 1, 2);
+        expect(
+                actual.title.isEmpty()
+                        && actual.stillUrl.isEmpty()
+                        && actual.overview.isEmpty()
+                        && actual.broadcastFacts.equals("首播 2026-12-03 · 片长 46 分钟")
+                        && TvEpisodeFocusCard.synopsisText(actual, false, 1).contains("暂无小结"),
+                "verified public broadcast facts remain separate from a missing still and plot");
+        record.put("summary", "<p>Episode-specific text.</p>")
+                .put(
+                        "image",
+                        new JSONObject()
+                                .put(
+                                        "medium",
+                                        "https://static.tvmaze.com/uploads/images/medium_landscape/1/77.jpg"));
+        JSONArray enriched =
+                TvEpisodeMaze.compact("/seasons/7/episodes", new JSONArray().put(record))
+                        .getJSONArray("rows");
+        actual = TvEpisodeMaze.fromRows(empty, enriched, "88582", 1, 2);
+        expect(
+                actual.overview.equals("英文简介 · Episode-specific text.")
+                        && actual.stillUrl.endsWith("/77.jpg")
+                        && TvEpisodeMaze.fromRows(source, enriched, "88582", 1, 2)
+                                .overview
+                                .equals(source.overview)
+                        && TvEpisodeMaze.fromRows(empty, enriched, "999", 1, 2) == empty
+                        && TvEpisodeMaze.fromRows(empty, enriched, "88582", 1, 3) == empty
+                        && TvEpisodeMaze.fromRows(
+                                        empty, enriched.put(enriched.get(0)), "88582", 1, 2)
+                                == empty,
+                "exact unique normal episode required, source first and language identified");
+        JSONObject ids =
+                new JSONObject().put("id", 12).put("imdb_id", "tt1234567").put("tvdb_id", 22);
+        expect(
+                TvEpisodeMaze.externalQuery(ids, "12").endsWith("imdb=tt1234567")
+                        && TvEpisodeMaze.externalQuery(ids, "123").isEmpty()
+                        && TvEpisodeMaze.externalQuery(ids.put("imdb_id", ""), "12")
+                                .endsWith("thetvdb=22"),
+                "declared TMDB identity can cross providers only using its verified IDs");
+        expect(
+                TvEpisodeFocusCard.synopsisText(empty, true, 1).contains("加载")
+                        && TvEpisodeFocusCard.synopsisText(empty, false, 1).contains("暂无")
+                        && TvEpisodeFocusCard.synopsisText(source, false, 1)
+                                .equals(source.overview),
+                "loading is distinct from confirmed absence");
+    }
+
     public static void main(String[] args) throws Exception {
         JSONObject ep3 =
                 row("S01E03", "https://media.test/third.mp4")
@@ -264,10 +492,12 @@ public final class TvEpisodeMetadataChecks {
         Cms.Episode named = new Cms.Episode();
         named.name = "末班渡船";
         named.details = new JSONObject().put("season_number", 2).put("episode_number", 3);
-        expect("第2季 · 第3集".equals(TvEpisodeFocusCard.numberLabel(named.name, named, null)),
+        expect(
+                "第2季 · 第3集".equals(TvEpisodeFocusCard.numberLabel(named.name, named, null)),
                 "keep declared episode number alongside a title-only source label");
         named.details.put("season_number", 0);
-        expect("特别篇 3".equals(TvEpisodeFocusCard.numberLabel(named.name, named, null)),
+        expect(
+                "特别篇 3".equals(TvEpisodeFocusCard.numberLabel(named.name, named, null)),
                 "numbered specials retain their own identity");
         JSONObject doc =
                 new JSONObject()
@@ -290,29 +520,40 @@ public final class TvEpisodeMetadataChecks {
                         && third.stillUrl.endsWith("/3.jpg"),
                 "real title, plot, still");
         expect(
-                third.frameUrls.size() == 2
-                        && third.clipUrl.endsWith("/clip3.mp4"),
+                third.frameUrls.size() == 2 && third.clipUrl.endsWith("/clip3.mp4"),
                 "bounded, local episode media");
         Cms.Episode sparse = new Cms.Episode();
-        sparse.details = new JSONObject().put("preview_frames",
-                new JSONArray().put("https://img.test/1.jpg").put("https://img.test/2.jpg"));
-        expect(TvEpisodeMetadata.fromSource(sparse).stillUrl.isEmpty()
-                && TvEpisodeMetadata.fromSource(sparse).frameUrls.get(0).endsWith("/1.jpg"),
+        sparse.details =
+                new JSONObject()
+                        .put(
+                                "preview_frames",
+                                new JSONArray()
+                                        .put("https://img.test/1.jpg")
+                                        .put("https://img.test/2.jpg"));
+        expect(
+                TvEpisodeMetadata.fromSource(sparse).stillUrl.isEmpty()
+                        && TvEpisodeMetadata.fromSource(sparse).frameUrls.get(0).endsWith("/1.jpg"),
                 "a frame remains a fallback rather than replacing the official episode still");
         sparse.url = "https://media.test/feature.mp4";
         sparse.details.put("preview_clip_url", sparse.url);
-        expect(TvEpisodeMetadata.fromSource(sparse).clipUrl.isEmpty(),
+        expect(
+                TvEpisodeMetadata.fromSource(sparse).clipUrl.isEmpty(),
                 "a repeated feature URL is not a supplied short clip");
         sparse.details.put("frame_interval_ms", 20000);
-        expect(TvEpisodeMetadata.fromSource(sparse).frameUrls.size() == 2,
+        expect(
+                TvEpisodeMetadata.fromSource(sparse).frameUrls.size() == 2,
                 "legacy timing does not change the still-image choices");
-        sparse.details.put("still_url", "https://img.test/primary.jpg")
+        sparse.details
+                .put("still_url", "https://img.test/primary.jpg")
                 .put("preview_frames", new JSONArray().put("https://img.test/one-fallback.jpg"));
         TvEpisodeMetadata single = TvEpisodeMetadata.fromSource(sparse);
-        expect(single.stillUrl.endsWith("/primary.jpg") && single.frameUrls.size() == 1
-                && single.frameUrls.get(0).endsWith("/one-fallback.jpg"),
+        expect(
+                single.stillUrl.endsWith("/primary.jpg")
+                        && single.frameUrls.size() == 1
+                        && single.frameUrls.get(0).endsWith("/one-fallback.jpg"),
                 "a single per-episode frame survives alongside the primary still");
         sourcePolicyTests();
+        ordinarySourceMetadata();
         expect(
                 TvEpisodeMetadata.fromSource(line.episodes.get(1)).overview.isEmpty(),
                 "don't borrow the preceding plot");
@@ -421,6 +662,23 @@ public final class TvEpisodeMetadataChecks {
                 TvEpisodeMetadata.fromEmbyDetail(empty, "e99", emby).stillUrl.endsWith("#mm-emby=k")
                         && TvEpisodeMetadata.fromEmbyDetail(empty, "other-item", emby) == empty,
                 "Emby keeps account-bound artwork on its own item");
+        if (args.length > 0 && "--live".equals(args[0])) {
+            for (String name : Arrays.asList("此刻的生活", "Under the Dome")) {
+                Cms.Video series = new Cms.Video();
+                series.title = name;
+                series.year = name.equals("此刻的生活") ? "2026" : "2013";
+                int stills = 0, plots = 0, facts = 0;
+                for (int n = 1; n <= 4; n++) {
+                    TvEpisodeMetadata episode = TvEpisodeMaze.resolve(empty, series, Collections.singletonList(name), 1, n);
+                    if (!episode.stillUrl.isEmpty()) stills++;
+                    if (!episode.overview.isEmpty()) plots++;
+                    if (!episode.broadcastFacts.isEmpty()) facts++;
+                }
+                System.out.println(name + " images=" + stills + "/4 plots=" + plots + "/4 broadcast_facts=" + facts + "/4");
+                expect(facts == 4, "live broadcaster metadata is bound to four exact season/episode records");
+                if (name.equals("Under the Dome")) expect(stills == 4 && plots == 4, "catalog with pictures and descriptions");
+            }
+        }
         System.out.println("TV episode metadata checks passed");
     }
 }

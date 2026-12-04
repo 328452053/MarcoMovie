@@ -71,6 +71,10 @@ final class TvPreviewRangeFile implements Closeable {
             return !cancelled && available > 0;
         }
 
+        boolean cancelled() {
+            return cancelled;
+        }
+
         void cancel() {
             cancelled = true;
         }

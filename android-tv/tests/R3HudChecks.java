@@ -1,11 +1,14 @@
 package com.pilipala.marcomovie;
 
+import android.content.SharedPreferences;
 import com.pilipala.marcomovie.hud.StartSpecBanner;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -27,6 +30,7 @@ public final class R3HudChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        testSeekPreviewPreference();
         testDualStyleFramelessContracts();
         testClassicPillLabelsAndHeaderTitle();
         testHudBadgeFusionAndResolutionGate();
@@ -36,6 +40,59 @@ public final class R3HudChecks {
         testMiniDetailsScaleClearancesAndPinning();
         testProtectedBoundariesAndTvBackGuard();
         System.out.println("ALL PASS (" + passed + " M2-R3 HUD & overlap checks)");
+    }
+
+    private static void testSeekPreviewPreference() {
+        Boolean[] stored = {null};
+        SharedPreferences.OnSharedPreferenceChangeListener[] listener = {null};
+        SharedPreferences prefs =
+                (SharedPreferences)
+                        Proxy.newProxyInstance(
+                                R3HudChecks.class.getClassLoader(),
+                                new Class<?>[] {SharedPreferences.class},
+                                (proxy, method, args) -> {
+                                    switch (method.getName()) {
+                                        case "getBoolean":
+                                            return stored[0] == null ? args[1] : stored[0];
+                                        case "registerOnSharedPreferenceChangeListener":
+                                            listener[0] =
+                                                    (SharedPreferences
+                                                                    .OnSharedPreferenceChangeListener)
+                                                            args[0];
+                                            return null;
+                                        case "unregisterOnSharedPreferenceChangeListener":
+                                            if (listener[0] == args[0]) listener[0] = null;
+                                            return null;
+                                        default:
+                                            throw new AssertionError(method.getName());
+                                    }
+                                });
+        List<Boolean> changes = new ArrayList<>();
+        TvSeekPreviewPreference first = new TvSeekPreviewPreference(prefs, changes::add);
+        check(
+                changes.equals(Arrays.asList(true)),
+                "Preview starts enabled for an existing unconfigured TV");
+        stored[0] = false;
+        listener[0].onSharedPreferenceChanged(prefs, "unrelated");
+        listener[0].onSharedPreferenceChanged(prefs, Prefs.TV_SEEK_PREVIEW);
+        listener[0].onSharedPreferenceChanged(prefs, Prefs.TV_SEEK_PREVIEW);
+        check(
+                changes.equals(Arrays.asList(true, false)),
+                "Disabling tears down one live preview and ignores unrelated notifications");
+        first.close();
+        changes.clear();
+        TvSeekPreviewPreference next = new TvSeekPreviewPreference(prefs, changes::add);
+        check(
+                changes.isEmpty(),
+                "Reopening a disabled player creates neither preview rail nor decoder");
+        stored[0] = null;
+        listener[0].onSharedPreferenceChanged(prefs, null);
+        next.close();
+        next.close();
+        next.onSharedPreferenceChanged(prefs, Prefs.TV_SEEK_PREVIEW);
+        check(
+                listener[0] == null && changes.equals(Arrays.asList(true, false)),
+                "Clearing the setting restores it and a retired session cannot restart");
     }
 
     private static void testDualStyleFramelessContracts() throws Exception {

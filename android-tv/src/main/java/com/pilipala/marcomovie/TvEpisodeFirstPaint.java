@@ -169,7 +169,7 @@ final class TvEpisodeFirstPaint
             if (s.number.length() == 0 || !fullyVisible(s.number)) continue;
             if (s.summary.length() == 0 || !fullyVisible(s.summary)) continue;
             texts++;
-            if (!"暂无本集小结".contentEquals(s.summary.getText())) summaries++;
+            if (s.card instanceof TvEpisodeFocusCard && ((TvEpisodeFocusCard) s.card).hasEpisodeOverview()) summaries++;
         }
         if (texts > textPeak || images > artPeak || summaries > summaryPeak) {
             textPeak = Math.max(textPeak, texts);

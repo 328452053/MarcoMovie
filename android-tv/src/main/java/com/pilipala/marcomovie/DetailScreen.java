@@ -1097,14 +1097,16 @@ final class DetailScreen {
         // The full-page legacy layout can build before measurement. Dialogs enter only after
         // their actual inner content width is known.
         if (width <= 0) width = a.windowWidth() - a.dp(96);
-        final int columns = episodeColumns(a, width);
+        TvCompactEpisodeGrid compact = TvCompactEpisodeGrid.forPage(
+                a, scrapedLine, orderedIndices, start, end, hasOverrideOrScrambled);
+        final int columns = compact == null ? episodeColumns(a, width) : compact.columns;
         Object batchToken = new Object();
         panel.setTag(batchToken);
         LinearLayout cells = a.vertical();
         cells.setClipChildren(false);
         cells.setClipToPadding(false);
         panel.addView(cells, new LinearLayout.LayoutParams(-1, -2));
-        cells.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+        if (compact == null) cells.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (r - l <= 0 || r - l == or - ol || episodeColumns(a, r - l) == columns) return;
             v.post(() -> {
                 if (panel.getTag() != batchToken || !v.isAttachedToWindow()
@@ -1129,6 +1131,7 @@ final class DetailScreen {
                 start,
                 end,
                 columns,
+                compact,
                 cells,
                 panel,
                 batchToken,
@@ -1161,26 +1164,36 @@ final class DetailScreen {
                 / Math.max(1, minCard + gap)));
     }
 
-    static TvEpisodeFocusCard episodeCard(
+    static View episodeCard(
             MainActivity a, Cms.Site site, Cms.Video video, Cms.Line line, int originalIndex,
             Cms.Episode episode, TvSeriesScraper.ScrapedEpisode scraped, boolean scrapedOrder,
-            String bookmarkedEpisode, boolean inPicker, View.OnFocusChangeListener onFocus) {
+            String bookmarkedEpisode, boolean inPicker, TvCompactEpisodeGrid compact,
+            View.OnFocusChangeListener onFocus) {
         boolean bookmarked = bookmarkedEpisode != null && !bookmarkedEpisode.isEmpty()
                 && bookmarkedEpisode.equals(episode.name);
-        String[] parts = TvSeriesScraper.formatGridEpisodeCardParts(scraped, false, scrapedOrder);
+        String[] parts = TvSeriesScraper.formatGridEpisodeCardParts(scraped, compact != null && bookmarked, scrapedOrder);
         String lineName = line.name == null ? "" : line.name;
-        TvEpisodeFocusCard card = new TvEpisodeFocusCard(a, site, video);
-        card.setId(View.generateViewId());
-        card.setTag("episode:" + lineName + ":" + originalIndex);
-        String state = bookmarked ? "上次观看" : "";
-        if (!parts[1].isEmpty()) state = state.isEmpty() ? parts[1] : state + " · " + parts[1];
-        card.bindEpisode(episode, scraped, parts[0], state);
-        card.setOnClickListener(v -> {
+        String tag = "episode:" + lineName + ":" + originalIndex;
+        Runnable play = () -> {
             if (inPicker && a.appDialog != null) a.appDialog.dismiss();
             a.resumeAt = 0;
             a.resolvePlayer(site, video, line, episode);
-        });
+        };
+        View card;
+        if (compact != null) {
+            card = compact.button(a, tag, episode.name, parts, bookmarked, play);
+        } else {
+            TvEpisodeFocusCard rich = new TvEpisodeFocusCard(a, site, video);
+            String state = bookmarked ? "上次观看" : "";
+            if (!parts[1].isEmpty()) state = state.isEmpty() ? parts[1] : state + " · " + parts[1];
+            rich.setTag(tag);
+            rich.bindEpisode(episode, scraped, parts[0], state);
+            rich.setOnClickListener(v -> play.run());
+            card = rich;
+        }
+        card.setId(View.generateViewId());
         card.setOnFocusChangeListener((v, focused) -> {
+            if (compact != null) TvCompactEpisodeGrid.style(a, (Button) v, parts, focused, bookmarked);
             if (focused && a.current != null) {
                 a.current.focus = (String) card.getTag();
                 a.current.episodeFocus = originalIndex;
@@ -1216,7 +1229,7 @@ final class DetailScreen {
             for (int i = 0; i < count; i++) {
                 View ch = getChildAt(i);
                 if (ch.getVisibility() == GONE) continue;
-                if (ch instanceof TvEpisodeFocusCard && ch.getMeasuredHeight() > maxCardH) {
+                if ((ch instanceof TvEpisodeFocusCard || ch instanceof Button) && ch.getMeasuredHeight() > maxCardH) {
                     maxCardH = ch.getMeasuredHeight();
                 }
             }
@@ -1289,6 +1302,7 @@ final class DetailScreen {
             int start,
             int end,
             int columns,
+            TvCompactEpisodeGrid compact,
             LinearLayout cells,
             LinearLayout panel,
             Object token,
@@ -1319,9 +1333,9 @@ final class DetailScreen {
             final Cms.Episode episode = line.episodes.get(originalIndex);
             final TvSeriesScraper.ScrapedEpisode scrapedEp =
                     scrapedLine.atSourceIndex(originalIndex);
-            TvEpisodeFocusCard card = episodeCard(a, site, video, line, originalIndex,
+            View card = episodeCard(a, site, video, line, originalIndex,
                     episode, scrapedEp, hasOverrideOrScrambled, bookmarkedEpisode,
-                    panel instanceof TvEpisodePickerView.Grid, null);
+                    panel instanceof TvEpisodePickerView.Grid, compact, null);
             LinearLayout.LayoutParams cell =
                     new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             cell.setMargins(
@@ -1356,6 +1370,7 @@ final class DetailScreen {
                                     nextStart,
                                     end,
                                     columns,
+                                    compact,
                                     cells,
                                     panel,
                                     token,

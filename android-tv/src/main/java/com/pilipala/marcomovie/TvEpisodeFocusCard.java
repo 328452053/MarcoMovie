@@ -134,7 +134,18 @@ final class TvEpisodeFocusCard extends LinearLayout {
     private int epoch, ticket;
     private Bitmap still;
     private boolean loadingArtwork, warmFirstRow, lookedUp, frameUnavailable;
-    private long retryFailuresAfter;
+    private long retryFailuresAfter, retryMetadataAt;
+    private int metadataAttempts;
+    private boolean retryMetadataPosted, frameReadFailed;
+    private long sourceFrameAfter;
+    private final Runnable retryMetadata =
+            () -> {
+                retryMetadataPosted = false;
+                if (current(epoch)) {
+                    lookedUp = false;
+                    startLookup();
+                }
+            };
     private boolean waitingForLookupSlot, waitingForFrameSlot;
     private final Runnable retryLookup =
             () -> {
@@ -256,6 +267,10 @@ final class TvEpisodeFocusCard extends LinearLayout {
         lastStill = null;
         lastImageUrl = "";
         retryFailuresAfter = 0;
+        retryMetadataAt = 0;
+        sourceFrameAfter = 0;
+        metadataAttempts = 0;
+        frameReadFailed = false;
         frameUnavailable = false;
         status.setText(statusLabel);
         status.setVisibility(statusLabel.isEmpty() ? GONE : VISIBLE);
@@ -270,6 +285,10 @@ final class TvEpisodeFocusCard extends LinearLayout {
 
     Cms.Episode boundEpisode() {
         return episode;
+    }
+
+    boolean hasEpisodeOverview() {
+        return info != null && !info.overview.isEmpty();
     }
 
     private void applyStyle(boolean focus) {
@@ -318,6 +337,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
                 && retryFailuresAfter != 0
                 && SystemClock.uptimeMillis() >= retryFailuresAfter) {
             failedImages.clear();
+            frameReadFailed = false;
             frameUnavailable = false;
             retryFailuresAfter = 0;
         }
@@ -325,6 +345,18 @@ final class TvEpisodeFocusCard extends LinearLayout {
         if (frameJob != null && !onScreen()) cancelFrame();
         bindStill(epoch);
         startLookup();
+        scheduleMetadataRetry();
+        updateArtHint();
+    }
+
+    private void scheduleMetadataRetry() {
+        if (!lookedUp
+                || info == null
+                || !info.temporarilyUnavailable
+                || metadataAttempts != 1
+                || retryMetadataPosted) return;
+        retryMetadataPosted = true;
+        clock.postAtTime(retryMetadata, retryMetadataAt);
     }
 
     private boolean current(int id) {
@@ -362,13 +394,56 @@ final class TvEpisodeFocusCard extends LinearLayout {
                                             if (!current(id)) return;
                                             lookedUp = true;
                                             info = resolved;
+                                            if (frameJob != null
+                                                    && !nextStillUrl(info, failedImages).isEmpty())
+                                                cancelFrame();
+                                            if (!host.privateMode
+                                                    && !host.switchingPrivacy
+                                                    && android.util.Log.isLoggable(
+                                                            "MarcoDetailPerf",
+                                                            android.util.Log.DEBUG))
+                                                android.util.Log.d(
+                                                        "MarcoDetailPerf",
+                                                        "episode_meta kind="
+                                                                + mediaKind(selected)
+                                                                + " facts="
+                                                                + !info.broadcastFacts.isEmpty()
+                                                                + " overview="
+                                                                + !info.overview.isEmpty()
+                                                                + " still="
+                                                                + !info.stillUrl.isEmpty()
+                                                                + " temporary="
+                                                                + info.temporarilyUnavailable);
+                                            if (resolved.temporarilyUnavailable)
+                                                retryMetadataAt =
+                                                        SystemClock.uptimeMillis() + 50000L;
+                                            scheduleMetadataRetry();
                                             presentText();
                                             bindStill(id);
+                                            updateArtHint();
                                         });
                             });
+            metadataAttempts++;
+            presentText();
         } catch (RejectedExecutionException full) {
             waitingForLookupSlot = true;
             clock.postDelayed(retryLookup, 350);
+        }
+    }
+
+    static String mediaKind(Cms.Episode item) {
+        if (item == null || item.url == null) return "none";
+        try {
+            java.net.URI uri = java.net.URI.create(item.url);
+            String scheme = uri.getScheme();
+            if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))
+                return "indirect";
+            String path = uri.getPath().toLowerCase(java.util.Locale.ROOT);
+            if (path.endsWith(".m3u8")) return "hls";
+            if (path.endsWith(".mp4") || path.endsWith(".m4v")) return "file";
+            return "web";
+        } catch (RuntimeException invalid) {
+            return "indirect";
         }
     }
 
@@ -381,12 +456,35 @@ final class TvEpisodeFocusCard extends LinearLayout {
         number.setText(displayNumber);
         title.setText(distinct ? official : "");
         title.setVisibility(distinct ? VISIBLE : GONE);
-        summary.setText(info.overview.isEmpty() ? "暂无本集小结" : info.overview);
+        String plot = synopsisText(info, !lookedUp, metadataAttempts);
+        if (!TextUtils.equals(summary.getText(), plot)) summary.setText(plot);
         setContentDescription(
                 episodeHeading(displayNumber, official)
                         + (statusLabel.isEmpty() ? "" : "，" + statusLabel)
                         + "，"
                         + summary.getText());
+    }
+
+    static String synopsisText(TvEpisodeMetadata info, boolean loading, int attempts) {
+        if (!info.overview.isEmpty()) return info.overview;
+        if (!loading && !info.broadcastFacts.isEmpty()) {
+            String facts = info.broadcastFacts.replace(" · ", "\n");
+            return facts
+                    + (facts.contains("\n") ? " · " : "\n")
+                    + (info.temporarilyUnavailable ? "简介暂不可用" : "暂无小结");
+        }
+        if (loading) return attempts > 1 ? "正在重试分集资料…" : "正在加载分集资料…";
+        if (info.temporarilyUnavailable) return attempts < 2 ? "分集资料暂未加载，稍后重试" : "分集资料暂不可用，可重新进入重试";
+        return "暂无本集小结";
+    }
+
+    private void updateArtHint() {
+        if (still != null || episode == null) return;
+        String text;
+        if (!requestedImage.isEmpty() || frameJob != null || !lookedUp) text = "正在加载本集画面…";
+        else if (frameReadFailed || !failedImages.isEmpty()) text = "本集画面加载失败";
+        else text = "暂无本集画面";
+        if (!TextUtils.equals(placeholder.getText(), text)) placeholder.setText(text);
     }
 
     static String numberLabel(
@@ -469,8 +567,13 @@ final class TvEpisodeFocusCard extends LinearLayout {
                             imageResult(id, request, null);
                         }
                     });
-        } else if (lookedUp && !frameUnavailable && !waitingForFrameSlot && onScreen()) {
-            requestFrame(id);
+        } else if (!frameUnavailable && !waitingForFrameSlot && onScreen()) {
+            long now = SystemClock.uptimeMillis();
+            if (sourceFrameAfter == 0) sourceFrameAfter = now + 1200;
+            if (!lookedUp && now < sourceFrameAfter) {
+                waitingForFrameSlot = true;
+                clock.postAtTime(retryFrame, sourceFrameAfter);
+            } else requestFrame(id);
         }
     }
 
@@ -513,6 +616,8 @@ final class TvEpisodeFocusCard extends LinearLayout {
                                             if (!current(id) || !onScreen()) return;
                                             if (frame == null || frame.isRecycled()) {
                                                 frameUnavailable = true;
+                                                frameReadFailed = true;
+                                                updateArtHint();
                                                 retryFailuresAfter =
                                                         SystemClock.uptimeMillis()
                                                                 + FAILURE_COOLDOWN_MS;
@@ -545,11 +650,13 @@ final class TvEpisodeFocusCard extends LinearLayout {
         ++epoch;
         loadingArtwork = false;
         clock.removeCallbacksAndMessages(null);
+        retryMetadataPosted = false;
         waitingForLookupSlot = false;
         waitingForFrameSlot = false;
         imageTimeout = null;
         requestedImage = "";
         if (lookup != null) {
+            metadataAttempts = Math.max(0, metadataAttempts - 1);
             lookup.cancel(true);
             if (lookup instanceof Runnable) LOOKUPS.remove((Runnable) lookup);
             lookup = null;

@@ -1241,11 +1241,12 @@ final class ImmersivePoster extends FrameLayout {
                 wideCacheKey(cleanTitle.trim(), extractFourDigitYear(cleanYear)), bundle);
     }
 
-    static void primePendingDetailArtwork(android.content.Context context, Cms.Video item) {
-        if (context == null || item == null) return;
+    static ArtworkBundle primePendingDetailArtwork(
+            android.content.Context context, Cms.Video item) {
+        if (context == null || item == null) return null;
         ArtworkBundle existing = peekResolvedArtwork(context, item);
         if (existing != null && (!existing.backdropUrl.isEmpty() || !existing.logoUrl.isEmpty())) {
-            return;
+            return existing;
         }
         String[] emby = extractEmbyArtworkUrls(item.poster);
         if (emby != null) {
@@ -1253,12 +1254,13 @@ final class ImmersivePoster extends FrameLayout {
             String cleanYear = extractFourDigitYear(item.year);
             if (!cleanTitle.isEmpty()) {
                 int def = MobileDetailScreen.defaultAmbientForTitle(item.title);
-                putResolvedArtworkBundle(
-                        cleanTitle,
-                        cleanYear,
-                        new ArtworkBundle(emby[0], emby[1], def, def, System.currentTimeMillis()));
+                ArtworkBundle bundle =
+                        new ArtworkBundle(emby[0], emby[1], def, def, System.currentTimeMillis());
+                putResolvedArtworkBundle(cleanTitle, cleanYear, bundle);
+                return bundle;
             }
         }
+        return existing;
     }
 
     static void prewarmOfficialLandscape(MainActivity a, Cms.Video item) {

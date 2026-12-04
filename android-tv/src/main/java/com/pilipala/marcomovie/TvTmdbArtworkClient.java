@@ -1281,15 +1281,16 @@ final class TvTmdbArtworkClient {
     }
 
     /** Relative paths are produced by the TV episode metadata resolver, never by a source. */
-    static JSONObject requestEpisodeMetadata(Context ctx, String relativePath) throws Exception {
+    static JSONObject requestEpisodeMetadata(Context ctx, String relativePath, String language) throws Exception {
         String key = getApiKey(ctx);
         if (key.length() < 16) return null;
         boolean bearer = isBearerToken(key);
         String address = getApiBaseUrl(ctx) + "/3" + relativePath
-                + (relativePath.contains("?") ? "&" : "?") + "language=zh-CN"
+                + (relativePath.contains("?") ? "&" : "?") + "language=" + ("en-US".equals(language) ? "en-US" : "zh-CN")
                 + (bearer ? "" : "&api_key=" + URLEncoder.encode(key, "UTF-8"));
-        String body = httpGetApiJson(address, bearer ? key : "", 2200, 2800);
-        return body == null ? null : new JSONObject(body);
+        ApiJsonResponse response = httpGetApiJsonDetailed(address, bearer ? key : "", 2200, 2800);
+        if (response.isDefinitiveNotFound()) return new JSONObject();
+        return response.isSuccessJson() ? new JSONObject(response.body) : null;
     }
 
     private static String httpGetApiJson(

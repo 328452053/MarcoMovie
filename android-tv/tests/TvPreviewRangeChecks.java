@@ -29,6 +29,7 @@ public final class TvPreviewRangeChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        checkHlsVod();
         for (int scale : new int[] {1, 2, 4}) {
             int safeLeft = 24 * scale, safeRight = 936 * scale, nodeTop = 440 * scale;
             int gap = 6 * scale, label = 18 * scale, safeTop = 16 * scale;
@@ -276,6 +277,88 @@ public final class TvPreviewRangeChecks {
             expectFailure(() -> track.load(trackBudget));
             System.out.println(
                     "TV frame-preview range, fallback, validation and budget checks passed");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void checkHlsVod() throws Exception {
+        String media =
+                "#EXTM3U\n#EXTINF:3.25,\nfirst.ts\n#EXT-X-DISCONTINUITY\n"
+                        + "#EXTINF:2.50,\nsecond.ts\n#EXT-X-GAP\n#EXTINF:4,\nmissing.ts\n"
+                        + "#EXTINF:4,\nhttps://other.example/foreign.ts\n#EXT-X-ENDLIST\n";
+        String master =
+                "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=60000,CODECS=\"mp4a.40.2\"\naudio.m3u8\n"
+                        + "#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080\nhigh.m3u8\n"
+                        + "#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=640x360\nlow.m3u8\n";
+        java.net.URI base = java.net.URI.create("https://example.test/show/index.m3u8");
+        check(
+                TvPreviewHlsIndex.publicIndex(
+                                base.toString(), Collections.singletonMap("User-Agent", "Android"))
+                        != null);
+        check(
+                TvPreviewHlsIndex.publicIndex(
+                                base.toString(), Collections.singletonMap("Cookie", "session"))
+                        == null);
+        check(TvPreviewHlsIndex.publicIndex(base + "?token=bound", null) == null);
+        TvPreviewHlsIndex p = TvPreviewHlsIndex.parse(base, media);
+        check(p.matchesPlaybackDuration(13750) && !p.matchesPlaybackDuration(9750));
+        check(p.at(3249).uri.equals(base.resolve("first.ts")) && p.at(3250).start == 3250);
+        check(p.at(5749).uri.equals(base.resolve("second.ts")) && p.at(5750) == null);
+        check(p.at(9749) == null && p.at(9750) == null && p.at(-1) == null);
+        expectFailure(() -> TvPreviewHlsIndex.parse(base, media.replace("#EXT-X-ENDLIST", "")));
+        for (String tag :
+                new String[] {
+                    "#EXT-X-KEY:METHOD=AES-128,URI=\"secret\"",
+                    "#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES",
+                    "#EXT-X-BYTERANGE:1024@0",
+                    "#EXT-X-MAP:URI=\"init.mp4\""
+                }) {
+            expectFailure(
+                    () ->
+                            TvPreviewHlsIndex.parse(
+                                    base, media.replace("#EXTINF:3.25,", tag + "\n#EXTINF:3.25,")));
+        }
+        AtomicInteger count = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(
+                "/",
+                ex -> {
+                    try {
+                        String path = ex.getRequestURI().getPath();
+                        byte[] body;
+                        if (path.equals("/master.m3u8")) body = master.getBytes("UTF-8");
+                        else if (path.equals("/low.m3u8")) body = media.getBytes("UTF-8");
+                        else if (path.equals("/second.ts")
+                                && "bytes=0-1023".equals(ex.getRequestHeaders().getFirst("Range")))
+                            body =
+                                    new byte
+                                            [65536]; // Server ignores Range; the client still
+                                                     // enforces its prefix cap.
+                        else throw new AssertionError("Unexpected HLS request " + path);
+                        count.incrementAndGet();
+                        ex.sendResponseHeaders(200, body.length);
+                        ex.getResponseBody().write(body);
+                    } finally {
+                        ex.close();
+                    }
+                });
+        server.start();
+        try {
+            java.net.URI root =
+                    java.net.URI.create(
+                            "http://127.0.0.1:" + server.getAddress().getPort() + "/master.m3u8");
+            TvPreviewRangeFile.Budget budget = new TvPreviewRangeFile.Budget();
+            TvPreviewHlsIndex loaded = TvPreviewHlsIndex.load(root, budget);
+            check(count.get() == 2);
+            check(
+                    TvSeekStoryboard.download(loaded.at(3500).uri, 1024, budget, true).length
+                            == 1024);
+            budget.cancel();
+            expectFailure(() -> TvSeekStoryboard.download(loaded.at(3500).uri, 1024, budget, true));
+            check(count.get() == 3);
+            System.out.println(
+                    "PASS HLS VOD real-time bounds, same-origin lowest video rendition, gaps, encrypted/live rejection, byte cap and cancellation");
         } finally {
             server.stop(0);
         }

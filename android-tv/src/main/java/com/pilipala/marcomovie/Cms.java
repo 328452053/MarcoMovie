@@ -330,7 +330,7 @@ public final class Cms {
                 tag,
                 doubanScore = "",
                 doubanId = "",
-                tmdbSeriesId = "";
+                tmdbSeriesId = "", tvmazeSeriesId = "", imdbSeriesId = "", tvdbSeriesId = "";
         public final List<String> aliases = new ArrayList<>();
         public final List<Line> lines = new ArrayList<>();
     }
@@ -3101,6 +3101,12 @@ public final class Cms {
                 id = optSafeString(j, "tmdb_id", optSafeString(j, "vod_tmdb_id", ""));
             }
             if (id.matches("[1-9][0-9]{0,9}")) v.tmdbSeriesId = id;
+            String maze = optSafeString(j, "tvmaze_series_id", "");
+            String imdb = optSafeString(j, "imdb_series_id", "");
+            String tvdb = optSafeString(j, "tvdb_series_id", "");
+            if (maze.matches("[1-9][0-9]{0,9}")) v.tvmazeSeriesId = maze;
+            if (imdb.matches("tt[0-9]{5,12}")) v.imdbSeriesId = imdb;
+            if (tvdb.matches("[1-9][0-9]{0,9}")) v.tvdbSeriesId = tvdb;
         }
         String rawFrom = optSafeString(j, "vod_play_from", "");
         String rawUrl = optSafeString(j, "vod_play_url", "");

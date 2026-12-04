@@ -42,8 +42,9 @@ final class PlaybackControls {
     static final int ICON_ASPECT = 16;
 
     final MainActivity a;
-    final TvSeekFramePreview seekFramePreview;
-    final TvSeekPreviewAnchor seekPreviewAnchor;
+    private TvSeekFramePreview seekFramePreview;
+    private TvSeekPreviewAnchor seekPreviewAnchor;
+    private final TvSeekPreviewPreference seekPreviewPreference;
     private boolean sliderCancelled;
     final boolean modernTv;
     final Cms.Site site;
@@ -368,8 +369,7 @@ final class PlaybackControls {
     private boolean tvMuteHintShownForEpisode = false;
 
     void onSwitchingAway() {
-        if (seekPreviewAnchor != null) seekPreviewAnchor.close();
-        if (seekFramePreview != null) seekFramePreview.close();
+        if (seekPreviewPreference != null) seekPreviewPreference.close();
         danmuLoadSerial++;
         closeSegmentedDanmuSession();
         if (danmaku != null) {
@@ -954,8 +954,10 @@ final class PlaybackControls {
         a.playbackLayer.addView(sleepWarningPill, sleepLp);
 
         timeline = new SeekBar(a);
-        seekPreviewAnchor = a.isTvDevice() ? new TvSeekPreviewAnchor(a, timeline) : null;
-        seekFramePreview = TvSeekFramePreview.create(a, s, ep, seekPreviewAnchor);
+        seekPreviewPreference =
+                a.isTvDevice()
+                        ? new TvSeekPreviewPreference(a.prefs, this::setSeekPreviewEnabled)
+                        : null;
         timeline.setTag("timeline");
         timeline.setBackgroundColor(Color.TRANSPARENT);
         UiCompat.setDefaultFocusHighlightEnabled(timeline, false);
@@ -1770,6 +1772,23 @@ final class PlaybackControls {
         public int getOpacity() {
             return android.graphics.PixelFormat.TRANSLUCENT;
         }
+    }
+
+    private void setSeekPreviewEnabled(boolean enabled) {
+        if (enabled) {
+            seekPreviewAnchor = new TvSeekPreviewAnchor(a, timeline);
+            seekFramePreview = TvSeekFramePreview.create(a, site, resolved, seekPreviewAnchor);
+        } else {
+            if (seekFramePreview != null) seekFramePreview.close();
+            if (seekPreviewAnchor != null) seekPreviewAnchor.close();
+            seekFramePreview = null;
+            seekPreviewAnchor = null;
+        }
+    }
+
+    void updateRemoteSeekPreview(SeekGesture gesture) {
+        if (seekPreviewAnchor != null) seekPreviewAnchor.update(gesture.target, gesture.duration);
+        if (seekFramePreview != null) seekFramePreview.requestRemote(gesture);
     }
 
     void updateTouchSeekPreview(int target, int duration) {
@@ -4304,8 +4323,7 @@ final class PlaybackControls {
     }
 
     void close() {
-        if (seekPreviewAnchor != null) seekPreviewAnchor.close();
-        if (seekFramePreview != null) seekFramePreview.close();
+        if (seekPreviewPreference != null) seekPreviewPreference.close();
         cancelPendingSkipTap();
         hideButtonTooltip(true);
         if (buttonTooltip != null && buttonTooltip.getParent() instanceof ViewGroup) {

@@ -21,6 +21,8 @@ final class TvSeekStoryboard {
                     "((?:[0-9]{2,8}:)?[0-5][0-9]:[0-5][0-9]\\.[0-9]{3})\\s+-->\\s+((?:[0-9]{2,8}:)?[0-5][0-9]:[0-5][0-9]\\.[0-9]{3})(?:\\s+.*)?");
     private static final Pattern CROP =
             Pattern.compile("xywh=(?:pixel:)?([0-9]{1,5}),([0-9]{1,5}),([0-9]{1,5}),([0-9]{1,5})");
+    private static final Pattern PREFIX_RANGE =
+            Pattern.compile("bytes 0-([0-9]{1,18})/([0-9]{1,18})");
     static final int MAX_INDEX = 512 * 1024, MAX_SHEET = 1536 * 1024;
 
     static final class Cue {
@@ -61,7 +63,7 @@ final class TvSeekStoryboard {
         }
     }
 
-    private static URI resolve(URI base, String value) {
+    static URI resolve(URI base, String value) {
         URI url = base.resolve(value);
         String scheme = url.getScheme();
         if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
@@ -176,7 +178,12 @@ final class TvSeekStoryboard {
         return lastSheet;
     }
 
-    private static byte[] download(URI uri, int maxBytes, TvPreviewRangeFile.Budget budget)
+    static byte[] download(URI uri, int maxBytes, TvPreviewRangeFile.Budget budget)
+            throws IOException {
+        return download(uri, maxBytes, budget, false);
+    }
+
+    static byte[] download(URI uri, int maxBytes, TvPreviewRangeFile.Budget budget, boolean prefix)
             throws IOException {
         if (!budget.active()) throw new IOException("Preview cancelled");
         long deadline = System.nanoTime() + 3_000_000_000L;
@@ -187,26 +194,50 @@ final class TvSeekStoryboard {
             connection.setReadTimeout(1500);
             connection.setUseCaches(false);
             connection.setRequestProperty("Accept-Encoding", "identity");
+            if (prefix) connection.setRequestProperty("Range", "bytes=0-" + (maxBytes - 1));
             if (budget.userAgent != null)
                 connection.setRequestProperty("User-Agent", budget.userAgent);
-            if (connection.getResponseCode() != 200) throw new IOException("Preview unavailable");
+            int status = connection.getResponseCode();
+            if (status != 200 && !(prefix && status == 206))
+                throw new IOException("Preview unavailable");
             int length = connection.getContentLength();
+            if (status == 206) {
+                String range = connection.getHeaderField("Content-Range");
+                Matcher m = PREFIX_RANGE.matcher(range == null ? "" : range);
+                if (!m.matches()) throw new IOException("Invalid preview range");
+                long last = Long.parseLong(m.group(1));
+                long total = Long.parseLong(m.group(2));
+                if (last >= total || last >= maxBytes || (length >= 0 && length != last + 1))
+                    throw new IOException("Invalid preview range");
+                length = (int) last + 1;
+            }
             String coding = connection.getHeaderField("Content-Encoding");
-            if (length > maxBytes || (coding != null && !"identity".equalsIgnoreCase(coding)))
+            if ((!prefix && length > maxBytes)
+                    || (coding != null && !"identity".equalsIgnoreCase(coding)))
                 throw new IOException("Preview too large");
             ByteArrayOutputStream bytes =
                     new ByteArrayOutputStream(Math.min(maxBytes, length > 0 ? length : 8192));
             byte[] buf = new byte[8192];
             try (InputStream input = connection.getInputStream()) {
                 int n;
-                while ((n = input.read(buf)) > 0) {
+                while ((!prefix || bytes.size() < maxBytes)
+                        && (n =
+                                        input.read(
+                                                buf,
+                                                0,
+                                                prefix
+                                                        ? Math.min(
+                                                                buf.length, maxBytes - bytes.size())
+                                                        : buf.length))
+                                > 0) {
                     budget.charge(n);
                     if (System.nanoTime() > deadline || n > maxBytes - bytes.size())
                         throw new IOException("Preview limit");
                     bytes.write(buf, 0, n);
                 }
             }
-            if (length >= 0 && length != bytes.size()) throw new IOException("Incomplete image");
+            if (length >= 0 && (prefix ? Math.min(maxBytes, length) : length) != bytes.size())
+                throw new IOException("Incomplete preview");
             return bytes.toByteArray();
         } finally {
             connection.disconnect();

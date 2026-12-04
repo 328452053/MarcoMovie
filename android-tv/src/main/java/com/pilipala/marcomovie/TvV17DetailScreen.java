@@ -1199,6 +1199,7 @@ final class TvV17DetailScreen {
         tier3Section.addView(tier3Cells, new LinearLayout.LayoutParams(-1, -2));
         tier3Cells.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (r <= l || r - l == or - ol || workbenchState.totalEpisodes == 0
+                    || !host.prefs.getBoolean(Prefs.TV_EPISODE_CARDS, true)
                     || DetailScreen.episodeColumns(host, r - l) == workbenchState.columns) return;
             v.post(() -> {
                 if (!v.isAttachedToWindow() || !tier3Section.isShown()
@@ -1972,7 +1973,9 @@ final class TvV17DetailScreen {
         int contentWidth = tier3Cells.getWidth();
         if (contentWidth <= 0)
             contentWidth = host.windowWidth() - content.getPaddingLeft() - content.getPaddingRight();
-        final int columns = DetailScreen.episodeColumns(host, contentWidth);
+        TvCompactEpisodeGrid compact = TvCompactEpisodeGrid.forPage(
+                host, scrapedLine, orderedIndices, start, end, hasOverrideOrScrambled);
+        final int columns = compact == null ? DetailScreen.episodeColumns(host, contentWidth) : compact.columns;
         workbenchState.descending = descending;
         workbenchState.selectLine(activeInlineLineIdx, totalEpisodes, safePage, columns);
 
@@ -1994,15 +1997,16 @@ final class TvV17DetailScreen {
             final Cms.Episode episode = line.episodes.get(originalIndex);
             final TvSeriesScraper.ScrapedEpisode scrapedEp =
                     scrapedLine.atSourceIndex(originalIndex);
-            TvEpisodeFocusCard card = DetailScreen.episodeCard(
+            View card = DetailScreen.episodeCard(
                     host, site, video, line, originalIndex, episode, scrapedEp,
-                    hasOverrideOrScrambled, bookmarkedEpisode, false, (v, focused) -> {
+                    hasOverrideOrScrambled, bookmarkedEpisode, false, compact, (v, focused) -> {
                         if (!focused) return;
                         lastFocusedEpisodeCard = v;
                         for (Button control : tier3ControlButtons) control.setNextFocusDownId(v.getId());
                     });
-            if (totalEpisodes > 1 && TvEpisodeFocusCard.inWarmRow(i - start, columns))
-                card.warmFirstRowArtwork();
+            if (card instanceof TvEpisodeFocusCard && totalEpisodes > 1
+                    && TvEpisodeFocusCard.inWarmRow(i - start, columns))
+                ((TvEpisodeFocusCard) card).warmFirstRowArtwork();
             LinearLayout.LayoutParams cell =
                     new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             cell.setMargins(

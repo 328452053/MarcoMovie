@@ -4687,13 +4687,7 @@ final class PlaybackController {
 
     static void previewSeek(MainActivity a) {
         if (!a.seekGesture.active) return;
-        if (a.playbackControls != null && a.playbackControls.seekPreviewAnchor != null) {
-            a.playbackControls.seekPreviewAnchor.update(
-                    a.seekGesture.target, a.seekGesture.duration);
-        }
-        if (a.playbackControls != null && a.playbackControls.seekFramePreview != null) {
-            a.playbackControls.seekFramePreview.requestRemote(a.seekGesture);
-        }
+        if (a.playbackControls != null) a.playbackControls.updateRemoteSeekPreview(a.seekGesture);
         if (a.seekLightCapsuleMode) {
             if (a.playerChrome != null) {
                 a.playerChrome.showLightSeekCapsule(

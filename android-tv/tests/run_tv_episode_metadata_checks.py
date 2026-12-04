@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 from android_compile_support import ROOT, SUFFIX, compile_real_android_sources, resolve_jdk_bin
@@ -16,7 +17,7 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     subprocess.run(
         [str(resolve_jdk_bin() / ("java" + SUFFIX)), "-Dfile.encoding=UTF-8", "-cp",
-         os.pathsep.join(map(str, runtime)), "com.pilipala.marcomovie.TvEpisodeMetadataChecks"],
+         os.pathsep.join(map(str, runtime)), "com.pilipala.marcomovie.TvEpisodeMetadataChecks", *sys.argv[1:]],
         cwd=ROOT,
         check=True,
     )

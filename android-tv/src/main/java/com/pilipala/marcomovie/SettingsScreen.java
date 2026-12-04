@@ -1344,7 +1344,20 @@ final class SettingsScreen {
     }
 
     private void tvAppearanceRemoteRows() {
+        toggle("选集详情卡", "显示每集剧照和小结，关闭后使用原版集数按钮", Prefs.TV_EPISODE_CARDS, true, null);
+        toggle("快进预览小窗", "移动进度时在节点上方预览画面，关闭后使用原版进度提示", Prefs.TV_SEEK_PREVIEW, true, null);
         link("TMDB 高清横版海报", "配置海报来源与致谢", "setting-tmdb-artwork", this::tmdbArtworkDialog);
+        toggle("在线补充分集资料", "公开剧集缺少资料时，查询 TMDB 或 TVmaze；个人媒体库沿用自身资料", Prefs.TV_EPISODE_METADATA, true, null);
+        link("分集资料来源", "TVmaze · CC BY-SA，查看来源与授权", "setting-episode-credits", () -> {
+            try {
+                a.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                        Uri.parse("https://www.tvmaze.com/api#licensing")));
+            } catch (android.content.ActivityNotFoundException noBrowser) {
+                new AppDialog.Builder(a).setTitle("TVmaze · CC BY-SA")
+                        .setMessage("分集原文及剧照来源于 TVmaze。资料授权与归属：https://www.tvmaze.com/api#licensing")
+                        .setPositiveButton("关闭", null).show();
+            }
+        });
         toggle("详情页海报背景", "关闭后直接显示剧集信息和播放操作", Prefs.TV_DETAIL_ARTWORK, true, null);
         int currentDockStyle = a.useLeftDock() ? 1 : 0;
         String[] dockLabels = new String[] {"顶部极简顶栏（推荐）", "左侧悬浮图标轨"};

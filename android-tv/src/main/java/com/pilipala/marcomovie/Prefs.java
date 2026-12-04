@@ -113,6 +113,9 @@ final class Prefs {
     static final String AUDIO_TRACK_PREFERENCE = "audio_track_preference";
     static final String PLAYER_ALWAYS_SHOW_CLOCK = "player_always_show_clock";
     static final String TV_PLAYER_TOP_RIGHT_HUD = "tv_player_top_right_hud";
+    static final String TV_EPISODE_CARDS = "tv_episode_cards";
+    static final String TV_SEEK_PREVIEW = "tv_seek_preview";
+    static final String TV_EPISODE_METADATA = "tv_episode_metadata";
     static final String TV_DETAIL_ARTWORK = "tv_detail_artwork";
     static final String TV_LIVE_TOOLBAR_ORDER = "tv_live_toolbar_order";
     static final String TV_DISABLED_LIVE_FEEDS = "tv_disabled_live_feeds";

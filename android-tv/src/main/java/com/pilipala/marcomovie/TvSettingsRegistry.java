@@ -246,6 +246,10 @@ final class TvSettingsRegistry {
         for (String tag :
                 new String[] {
                     "setting-" + Prefs.TV_DOCK_POSITION,
+                    "setting-" + Prefs.TV_EPISODE_CARDS,
+                    "setting-" + Prefs.TV_SEEK_PREVIEW,
+                    "setting-" + Prefs.TV_EPISODE_METADATA,
+                    "setting-episode-credits",
                     "setting-tv-nav-custom",
                     "settings-wallpaper",
                     "setting-" + Prefs.TV_PLAYER_STYLE,

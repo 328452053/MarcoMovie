@@ -44,6 +44,7 @@ final class TvSeekFramePreview {
     private final String address;
     private final boolean network;
     private final TvSeekStoryboard storyboard;
+    private final TvHlsFramePreview hls;
     private final int width, height;
     private final LruCache<Integer, Bitmap> cache = new LruCache<>(12);
     private final Runnable dispatch = this::startLatest;
@@ -104,12 +105,14 @@ final class TvSeekFramePreview {
             vtt = selected.details.optString("previewVtt", "");
         }
         TvSeekStoryboard track = TvSeekStoryboard.from(address, vtt);
+        TvHlsFramePreview hls = null;
         if (!local && track == null) {
             Map<String, String> headers = Cms.inheritedHeaders(site.api, address, site.headers);
             Cms.mergeHeaders(headers, episode.headers);
-            if (!TvPreviewRangeFile.isPublicFile(address, headers)) return null;
+            hls = TvHlsFramePreview.from(address, headers);
+            if (hls == null && !TvPreviewRangeFile.isPublicFile(address, headers)) return null;
         }
-        return new TvSeekFramePreview(host, address, !local, track, anchor);
+        return new TvSeekFramePreview(host, address, !local, track, hls, anchor);
     }
 
     private TvSeekFramePreview(
@@ -117,6 +120,7 @@ final class TvSeekFramePreview {
             String address,
             boolean network,
             TvSeekStoryboard track,
+            TvHlsFramePreview hls,
             TvSeekPreviewAnchor anchor) {
         this.app = host.getApplicationContext();
         this.layer = host.playbackLayer;
@@ -124,6 +128,7 @@ final class TvSeekFramePreview {
         this.address = address;
         this.network = network;
         this.storyboard = track;
+        this.hls = hls;
         readMs = network ? 400 : 100;
         width = PlayerChrome.vp(host, 192);
         height = PlayerChrome.vp(host, 108);
@@ -141,6 +146,7 @@ final class TvSeekFramePreview {
 
     private int keyAt(int time) {
         if (storyboard != null) return storyboard.ready() ? storyboard.find(time) : time;
+        if (hls != null) return hls.ready() ? hls.startAt(time, duration) : time;
         int bucketMs = network ? 5000 : 2000;
         return (time / bucketMs) * bucketMs;
     }
@@ -158,7 +164,8 @@ final class TvSeekFramePreview {
         duration = durationMs;
         target = Math.max(0, Math.min(positionMs, durationMs - 1));
         wanted = keyAt(target);
-        if (budget == null) budget = new TvPreviewRangeFile.Budget();
+        if (budget == null)
+            budget = new TvPreviewRangeFile.Budget(hls == null ? null : hls.userAgent);
         if (wanted < 0) {
             hide();
             return;
@@ -206,12 +213,15 @@ final class TvSeekFramePreview {
         if (cache.get(key) != null || missing.get(key)) return;
         final TvPreviewRangeFile.Budget currentBudget = budget;
         busy = true;
-        if (storyboard != null && !storyboard.ready()) {
+        if (storyboard != null && !storyboard.ready() || hls != null && !hls.ready()) {
             WORKER.execute(
                     () -> {
                         List<TvSeekStoryboard.Cue> parsed = null;
                         try {
-                            if (token == gesture) parsed = storyboard.load(currentBudget);
+                            if (token == gesture) {
+                                if (hls != null) hls.prepare(currentBudget);
+                                else parsed = storyboard.load(currentBudget);
+                            }
                         } catch (Exception ignored) {
                         }
                         final List<TvSeekStoryboard.Cue> cues = parsed;
@@ -220,11 +230,11 @@ final class TvSeekFramePreview {
                                     busy = false;
                                     if (closed || wanted < 0) return;
                                     if (token == gesture) {
-                                        if (cues == null) {
+                                        if (cues == null && !(hls != null && hls.ready())) {
                                             retryAfter = SystemClock.uptimeMillis() + 15000;
                                             return;
                                         }
-                                        storyboard.install(cues);
+                                        if (cues != null) storyboard.install(cues);
                                         wanted = -1;
                                     }
                                     update(target, duration);
@@ -268,6 +278,7 @@ final class TvSeekFramePreview {
         MediaMetadataRetriever retriever = null;
         MediaDataSource remote = null;
         try {
+            if (hls != null) return hls.frame(position, currentBudget);
             retriever = new MediaMetadataRetriever();
             if (network) {
                 TvPreviewRangeFile file = new TvPreviewRangeFile(new URL(address), currentBudget);
@@ -297,32 +308,7 @@ final class TvSeekFramePreview {
                     retriever.setDataSource(uri.getPath());
                 else retriever.setDataSource(app, uri);
             }
-            long micros = position * 1000L;
-            if (Build.VERSION.SDK_INT >= 27) {
-                return retriever.getScaledFrameAtTime(
-                        micros, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 256, 144);
-            }
-            int w =
-                    Integer.parseInt(
-                            retriever.extractMetadata(
-                                    MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
-            int h =
-                    Integer.parseInt(
-                            retriever.extractMetadata(
-                                    MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
-            if (w <= 0 || h <= 0 || (long) w * h > 1920L * 1080) return null;
-            Bitmap full =
-                    retriever.getFrameAtTime(micros, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-            if (full == null) return null;
-            float scale = Math.min(1f, Math.min(256f / full.getWidth(), 144f / full.getHeight()));
-            Bitmap small =
-                    Bitmap.createScaledBitmap(
-                            full,
-                            Math.max(1, Math.round(full.getWidth() * scale)),
-                            Math.max(1, Math.round(full.getHeight() * scale)),
-                            true);
-            if (small != full) full.recycle();
-            return small;
+            return decodeStill(retriever, position * 1000L);
         } catch (Exception | OutOfMemoryError unreadable) {
             return null;
         } finally {
@@ -336,6 +322,32 @@ final class TvSeekFramePreview {
                 } catch (IOException ignored) {
                 }
         }
+    }
+
+    static Bitmap decodeStill(MediaMetadataRetriever retriever, long micros) {
+        if (Build.VERSION.SDK_INT >= 27) {
+            return retriever.getScaledFrameAtTime(
+                    micros, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 256, 144);
+        }
+        int w =
+                Integer.parseInt(
+                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+        int h =
+                Integer.parseInt(
+                        retriever.extractMetadata(
+                                MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+        if (w <= 0 || h <= 0 || (long) w * h > 1920L * 1080) return null;
+        Bitmap full = retriever.getFrameAtTime(micros, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+        if (full == null) return null;
+        float scale = Math.min(1f, Math.min(256f / full.getWidth(), 144f / full.getHeight()));
+        Bitmap small =
+                Bitmap.createScaledBitmap(
+                        full,
+                        Math.max(1, Math.round(full.getWidth() * scale)),
+                        Math.max(1, Math.round(full.getHeight() * scale)),
+                        true);
+        if (small != full) full.recycle();
+        return small;
     }
 
     private void show(int key, Bitmap frame) {

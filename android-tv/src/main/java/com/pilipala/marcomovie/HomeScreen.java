@@ -458,10 +458,20 @@ final class HomeScreen {
         footer.addView(more, new LinearLayout.LayoutParams(a.dp(180), a.dp(40)));
         libraryParent.addView(footer);
         more.setVisibility(View.GONE);
+        final int[] lastHomeScrollY = {Integer.MIN_VALUE};
+        final boolean[] posterScanQueued = {false};
+        final Runnable loadScrolledPosters =
+                () -> {
+                    posterScanQueued[0] = false;
+                    if (active() && curatedHost != null) resumeVisibleMissingPosters(curatedHost);
+                };
         final android.view.ViewTreeObserver.OnScrollChangedListener homeScrollListener =
                 () -> {
                     if (!active() || a.scroll == null) return;
                     int sy = a.scroll.getScrollY();
+                    // Window-wide notifications include every horizontal shelf animation.
+                    if (sy == lastHomeScrollY[0]) return;
+                    lastHomeScrollY[0] = sy;
                     if (a.homeDock != null) a.homeDock.onScrollY(sy);
                     syncBackdropScrollState(sy);
                     if (ambient != null) {
@@ -475,10 +485,11 @@ final class HomeScreen {
                             ambient.followHeroColors(lastHeroAmbientC0, lastHeroAmbientC1);
                         }
                     }
-                    if (sy <= 0) return;
-                    if (curatedHost != null) {
-                        resumeVisibleMissingPosters(curatedHost);
+                    if (curatedHost != null && !posterScanQueued[0]) {
+                        posterScanQueued[0] = true;
+                        curatedHost.postDelayed(loadScrolledPosters, 85L);
                     }
+                    if (sy <= 0) return;
                     View child = a.scroll.getChildAt(0);
                     if (child == null) return;
                     int diff = child.getBottom() - (a.scroll.getHeight() + sy);
@@ -521,6 +532,9 @@ final class HomeScreen {
 
                     @Override
                     public void onViewDetachedFromWindow(View v) {
+                        if (curatedHost != null) curatedHost.removeCallbacks(loadScrolledPosters);
+                        posterScanQueued[0] = false;
+                        lastHomeScrollY[0] = Integer.MIN_VALUE;
                         android.view.ViewTreeObserver scrollVto = v.getViewTreeObserver();
                         if (scrollVto != null && scrollVto.isAlive()) {
                             scrollVto.removeOnScrollChangedListener(homeScrollListener);
@@ -1149,7 +1163,9 @@ final class HomeScreen {
         if (view == null || view.getVisibility() != View.VISIBLE) return;
         if (view instanceof ImageView) {
             if (view instanceof AmbientPoster && ((AmbientPoster) view).curatedItem != null) {
-                if (view.getGlobalVisibleRect(vis)) ((AmbientPoster) view).requestCuratedArt();
+                AmbientPoster poster = (AmbientPoster) view;
+                if (poster.needsCuratedArt() && view.getGlobalVisibleRect(vis))
+                    poster.requestCuratedArt();
                 return;
             }
             if (((ImageView) view).getDrawable() == null
@@ -1160,6 +1176,7 @@ final class HomeScreen {
             return;
         }
         if (view instanceof android.view.ViewGroup) {
+            if (!view.getGlobalVisibleRect(vis)) return;
             android.view.ViewGroup group = (android.view.ViewGroup) view;
             for (int i = 0; i < group.getChildCount(); i++) {
                 resumeVisibleMissingPostersWalk(group.getChildAt(i), vis);
@@ -1423,8 +1440,8 @@ final class HomeScreen {
     private void openCuratedCard(Cms.Video item) {
         TvEpisodeFirstPaint.fromClick(
                 () -> {
-                    ImmersivePoster.primePendingDetailArtwork(a, item);
-                    ImmersivePoster.ArtworkBundle art = ImmersivePoster.peekResolvedArtwork(a, item);
+                    ImmersivePoster.ArtworkBundle art =
+                            ImmersivePoster.primePendingDetailArtwork(a, item);
                     TvDetailHost.openCurated(
                             a,
                             item,
@@ -1649,7 +1666,7 @@ final class HomeScreen {
         for (int i = 0; i < count; i++) {
             final WatchHistory.Entry entry = entries.get(i);
             LinearLayout card = a.vertical();
-            card.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
+            TvV17PosterCard.padHomePoster(a, card, a.dp(cardW), cardH);
             card.setGravity(Gravity.CENTER_HORIZONTAL);
             card.setClipChildren(false);
             card.setClipToPadding(false);
@@ -2821,7 +2838,7 @@ final class HomeScreen {
             final int itemIdx = i;
             final Cms.Video item = items.get(i);
             LinearLayout card = a.vertical();
-            card.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
+            TvV17PosterCard.padHomePoster(a, card, cardWPx, cardHPx);
             card.setGravity(Gravity.CENTER_HORIZONTAL);
             card.setClipChildren(false);
             card.setClipToPadding(false);
@@ -2847,27 +2864,28 @@ final class HomeScreen {
             TvV17PosterCard.focus(a, card, name, false);
             card.setContentDescription(item.title);
             card.setOnClickListener(v -> openCuratedCard(item));
+            Runnable prewarmNearby =
+                    () -> {
+                        if (!active() || !card.hasFocus()) return;
+                        prewarmFocusNeighborhood(items, itemIdx, true, -1);
+                        for (int iNext = itemIdx + 1;
+                                iNext < Math.min(count, itemIdx + 3);
+                                iNext++) {
+                            Cms.Video next = items.get(iNext);
+                            if (next != null && next.poster != null)
+                                ImageLoader.preloadDiskCachedPoster(
+                                        a, next.poster, cardWPx, cardHPx);
+                        }
+                    };
             card.setOnFocusChangeListener(
                     (v, f) -> {
                         TvV17PosterCard.focus(a, card, name, f);
-                        if (f && art.getDrawable() == null && art.getTag() instanceof String) {
-                            a.poster((String) art.getTag(), art);
-                        }
+                        v.removeCallbacks(prewarmNearby);
                         if (f) {
-                            art.requestCuratedArt();
+                            art.requestFocusedCuratedArt();
                             maybeFollowCardAmbient(art);
                             scheduleHeroPreview(v, item, headingText, false);
-                            prewarmFocusNeighborhood(items, itemIdx, true, -1);
-                            for (int adj = 1; adj <= 2; adj++) {
-                                int nIdx = itemIdx + adj;
-                                if (nIdx < count) {
-                                    Cms.Video nextItem = items.get(nIdx);
-                                    if (nextItem != null && nextItem.poster != null) {
-                                        ImageLoader.preloadDiskCachedPoster(
-                                                a, nextItem.poster, cardWPx, cardHPx);
-                                    }
-                                }
-                            }
+                            v.postDelayed(prewarmNearby, HERO_FOCUS_DEBOUNCE_MS);
                         } else if (heroPreviewAnchorView == v) {
                             cancelHeroPreview();
                         }
@@ -4230,7 +4248,10 @@ final class HomeScreen {
 
     View card(Cms.Video video, int index) {
         LinearLayout card = a.vertical();
-        card.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
+        int cardWPx = a.dp(posterWidth);
+        int cardHPx = a.dp(posterWidth * 1.5f);
+        if (a.isTvDevice()) TvV17PosterCard.padHomePoster(a, card, cardWPx, cardHPx);
+        else card.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
         card.setGravity(Gravity.CENTER_HORIZONTAL);
         card.setClipChildren(false);
         card.setClipToPadding(false);
@@ -4244,8 +4265,6 @@ final class HomeScreen {
         boolean showDoubanBadge = !SourceController.isConfigOrNetdiskActionCard(site, video);
         FrameLayout artWrap =
                 TvV17PosterCard.wrapArtworkWithDoubanBadge(a, art, video, showDoubanBadge);
-        int cardWPx = a.dp(posterWidth);
-        int cardHPx = a.dp(posterWidth * 1.5f);
         android.view.ViewGroup.LayoutParams artLp = art.getLayoutParams();
         if (artLp != null) {
             artLp.width = cardWPx;
@@ -4264,10 +4283,12 @@ final class HomeScreen {
         } else outline(card, false, 13, Color.TRANSPARENT);
         card.setContentDescription(video.title);
         card.setOnClickListener(
-                v -> {
-                    ImmersivePoster.primePendingDetailArtwork(a, video);
-                    a.openListing(site, video);
-                });
+                v ->
+                        TvEpisodeFirstPaint.fromClick(
+                                () -> {
+                                    ImmersivePoster.primePendingDetailArtwork(a, video);
+                                    a.openListing(site, video);
+                                }));
         final Runnable[] pendingCardPrefetch = new Runnable[1];
         card.setOnFocusChangeListener(
                 (v, f) -> {
@@ -5312,12 +5333,29 @@ final class HomeScreen {
 
     final class AmbientPoster extends ImageView {
         Cms.Video curatedItem;
-        private boolean requestedCuratedArt;
+        private int requestedGeneration = Integer.MIN_VALUE;
+        private long requestedAt;
+
+        boolean needsCuratedArt() {
+            return requestedGeneration != a.generation
+                    && curatedItem != null
+                    && getDrawable() == null;
+        }
+
+        void requestFocusedCuratedArt() {
+            // Permit a fresh attempt on a later visit to an empty tile. Rebinding an in-flight
+            // poster changes its bind token and discards the bitmap already being decoded.
+            if (getDrawable() == null
+                    && android.os.SystemClock.uptimeMillis() - requestedAt >= 10_000L)
+                requestedGeneration = Integer.MIN_VALUE;
+            requestCuratedArt();
+        }
 
         void requestCuratedArt() {
-            if (requestedCuratedArt || curatedItem == null || getDrawable() != null) return;
-            requestedCuratedArt = true;
+            if (!needsCuratedArt()) return;
             int generation = a.generation;
+            requestedGeneration = generation;
+            requestedAt = android.os.SystemClock.uptimeMillis();
             String src = curatedItem.poster == null ? "" : curatedItem.poster.trim();
             if (!src.isEmpty()) a.poster(src, this);
             postDelayed(() -> {

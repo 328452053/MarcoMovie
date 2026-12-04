@@ -791,7 +791,8 @@ public final class TvUxOptimizationChecks {
         java.nio.file.Path path =
                 java.nio.file.Paths.get(
                         "android-tv/src/main/java/com/pilipala/marcomovie", fileName);
-        return new String(java.nio.file.Files.readAllBytes(path), StandardCharsets.UTF_8);
+        return new String(java.nio.file.Files.readAllBytes(path), StandardCharsets.UTF_8)
+                .replace("\r\n", "\n");
     }
 
     private static void testPlayerFocusHighlightSuppression() throws Exception {
