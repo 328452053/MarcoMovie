@@ -51,7 +51,7 @@ final class TvTmdbArtworkClient {
     static final String KEY_IMAGE_PROXY = "tmdb_image_proxy";
 
     private static final String DEFAULT_API_BASE = "https://api.themoviedb.org";
-    private static final String DEFAULT_IMAGE_BASE = "https://image.tmdb.org";
+    static final String DEFAULT_IMAGE_BASE = "https://image.tmdb.org";
     private static final long CACHE_TTL_MS = 30L * 60L * 1000L;
     private static final long NEGATIVE_TTL_MS = 5L * 60L * 1000L;
 

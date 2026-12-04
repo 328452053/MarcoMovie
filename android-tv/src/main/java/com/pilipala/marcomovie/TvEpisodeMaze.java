@@ -15,12 +15,14 @@ import java.util.concurrent.TimeUnit;
 /** TVmaze public API. Cache compact search/season documents, never fetch a page per card. */
 final class TvEpisodeMaze {
     private static final String ORIGIN = "https://api.tvmaze.com";
+    static final String IMAGE_ORIGIN = "https://static.tvmaze.com";
     private static volatile long pauseUntil;
 
     private TvEpisodeMaze() {}
 
     static TvEpisodeMetadata resolve(
-            TvEpisodeMetadata original, Cms.Video video, List<String> names, int season, int number)
+            TvEpisodeMetadata original, Cms.Video video, List<String> names, int season, int number,
+            TvPublicEpisodeCache disk)
             throws Exception {
         if (season == 0 || number <= 0) return original;
         String id = "", premiere = "";
@@ -48,7 +50,7 @@ final class TvEpisodeMaze {
                 break;
             }
         }
-        return season(original, id, season, number, premiere.equals(year) ? "" : year);
+        return season(original, id, season, number, premiere.equals(year) ? "" : year, disk);
     }
 
     interface Aliases {
@@ -83,11 +85,12 @@ final class TvEpisodeMaze {
     }
 
     static TvEpisodeMetadata resolveExternal(
-            TvEpisodeMetadata original, JSONObject ids, String bound, int season, int number)
+            TvEpisodeMetadata original, JSONObject ids, String bound, int season, int number,
+            TvPublicEpisodeCache disk)
             throws Exception {
         String query = externalQuery(ids, bound);
         if (query.isEmpty()) return original;
-        return season(original, document(query).optString("showId"), season, number, "");
+        return season(original, document(query).optString("showId"), season, number, "", disk);
     }
 
     static String externalQuery(JSONObject ids, String bound) {
@@ -100,19 +103,22 @@ final class TvEpisodeMaze {
     }
 
     static TvEpisodeMetadata season(
-            TvEpisodeMetadata original, String id, int season, int number, String year)
+            TvEpisodeMetadata original, String id, int season, int number, String year,
+            TvPublicEpisodeCache disk)
             throws Exception {
         if (!id.matches("[1-9][0-9]{0,9}")) return original;
         JSONObject meta = document("/shows/" + id + "/seasons");
         JSONArray seasons = meta.optJSONArray("rows");
         String seasonId = seasonId(seasons, season, year);
         if (seasonId.isEmpty()) return original;
-        return fromRows(
-                original,
+        TvEpisodeMetadata row = fromRows(
+                TvEpisodeMetadata.EMPTY,
                 document("/seasons/" + seasonId + "/episodes").optJSONArray("rows"),
                 id,
                 season < 0 ? 1 : season,
                 number);
+        if (disk != null) disk.save("tvmaze", "en-US", id, season < 0 ? 1 : season, row);
+        return original.withFallback(row);
     }
 
     static String seasonId(JSONArray rows, int requested, String year) {
@@ -244,7 +250,7 @@ final class TvEpisodeMaze {
                 JSONObject image = obj.optJSONObject("image");
                 String pic = TvEpisodeMetadata.text(image, "medium");
                 if (pic.isEmpty()) pic = TvEpisodeMetadata.text(image, "original");
-                if (!pic.startsWith("https://static.tvmaze.com/uploads/images/")) pic = "";
+                if (!pic.startsWith(IMAGE_ORIGIN + "/uploads/images/")) pic = "";
                 String summary = TvEpisodeMetadata.text(obj, "summary");
                 JSONObject row =
                         new JSONObject(

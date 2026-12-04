@@ -26,7 +26,7 @@ final class TvEpisodeMetadata {
     final List<String> frameUrls;
     final boolean temporarilyUnavailable;
     final String broadcastFacts;
-    private static final TvEpisodeMetadata EMPTY =
+    static final TvEpisodeMetadata EMPTY =
             new TvEpisodeMetadata("", "", "", "", Collections.<String>emptyList());
     private static final Pattern SPECIAL_ID =
             Pattern.compile(
@@ -147,6 +147,19 @@ final class TvEpisodeMetadata {
                 broadcastFacts);
     }
 
+    TvEpisodeMetadata withFallback(TvEpisodeMetadata other) {
+        if (other == EMPTY) return this;
+        TvEpisodeMetadata combined = fill(other.title, other.overview, other.stillUrl);
+        return new TvEpisodeMetadata(combined.title, combined.overview, combined.stillUrl,
+                clipUrl, frameUrls, temporarilyUnavailable
+                        && (combined.overview.isEmpty() || combined.stillUrl.isEmpty()),
+                broadcastFacts.isEmpty() ? other.broadcastFacts : broadcastFacts);
+    }
+
+    private boolean complete() {
+        return !stillUrl.isEmpty() && !overview.isEmpty();
+    }
+
     /** Season -1 is unresolved. It can only be inferred from a confirmed single-season work. */
     static int[] episodeNumbers(Cms.Episode ep, TvSeriesScraper.ScrapedEpisode scraped) {
         if (ep == null) return null;
@@ -183,6 +196,8 @@ final class TvEpisodeMetadata {
             Cms.Episode ep,
             TvSeriesScraper.ScrapedEpisode scraped) {
         TvEpisodeMetadata source = fromSource(ep);
+        TvEpisodeMetadata remembered = EMPTY;
+        TvPublicEpisodeCache.Access access = null;
         if (ctx == null
                 || site == null
                 || video == null
@@ -209,9 +224,22 @@ final class TvEpisodeMetadata {
                     && video.tvdbSeriesId.isEmpty()
                     && video.imdbSeriesId.isEmpty()) return source;
             boolean failed = false;
-            if (TvTmdbArtworkClient.hasValidApiKey(a)) {
+            access = () -> !Thread.currentThread().isInterrupted() && externalAllowed(
+                            a.privateMode, a.switchingPrivacy,
+                            a.prefs.getBoolean(Prefs.TV_EPISODE_METADATA, true), site);
+            TvPublicEpisodeCache disk = new TvPublicEpisodeCache(a.getCacheDir(), access,
+                    video, names, identity[0], identity[1]);
+            boolean tmdbEnabled = TvTmdbArtworkClient.hasValidApiKey(a);
+            TvPublicEpisodeCache tmdbDisk = tmdbEnabled && TvTmdbArtworkClient.getApiProxy(a).isEmpty()
+                    && TvTmdbArtworkClient.getImageProxy(a).isEmpty() ? disk : null;
+            // Retrieve verified rows before a fresh search/cross-provider lookup can time out.
+            TvEpisodeMetadata fresh = source.withFallback(
+                    disk.remembered(tmdbDisk != null, TvPublicEpisodeCache.FRESH));
+            if (fresh.complete()) return access.allowed() ? fresh : fromSource(ep);
+            remembered = disk.remembered(tmdbDisk != null, TvPublicEpisodeCache.RETAIN);
+            if (tmdbEnabled) {
                 try {
-                    source = fromTmdb(a, source, video, identity, names);
+                    source = fromTmdb(a, source, video, identity, names, tmdbDisk);
                 } catch (java.io.IOException failure) {
                     failed = true;
                 }
@@ -229,7 +257,7 @@ final class TvEpisodeMetadata {
                     if (!video.tvmazeSeriesId.isEmpty()) {
                         source =
                                 TvEpisodeMaze.season(
-                                        source, video.tvmazeSeriesId, identity[0], identity[1], "");
+                                        source, video.tvmazeSeriesId, identity[0], identity[1], "", disk);
                     } else if (!video.imdbSeriesId.isEmpty() || !video.tvdbSeriesId.isEmpty()) {
                         JSONObject ids =
                                 new JSONObject()
@@ -238,11 +266,11 @@ final class TvEpisodeMetadata {
                                         .put("tvdb_id", video.tvdbSeriesId);
                         source =
                                 TvEpisodeMaze.resolveExternal(
-                                        source, ids, bound, identity[0], identity[1]);
+                                        source, ids, bound, identity[0], identity[1], disk);
                     } else if (bound.isEmpty()) {
                         source =
                                 TvEpisodeMaze.resolve(
-                                        source, video, names, identity[0], identity[1]);
+                                        source, video, names, identity[0], identity[1], disk);
                     } else if (bound.matches("[1-9][0-9]{0,9}")
                             && TvTmdbArtworkClient.hasValidApiKey(a)) {
                         JSONObject ids =
@@ -260,19 +288,23 @@ final class TvEpisodeMetadata {
                         else
                             source =
                                     TvEpisodeMaze.resolveExternal(
-                                            source, ids, bound, identity[0], identity[1]);
+                                            source, ids, bound, identity[0], identity[1], disk);
                     }
                 } catch (java.io.IOException failure) {
                     failed = true;
                 }
             }
+            if (!externalAllowed(a.privateMode, a.switchingPrivacy,
+                    a.prefs.getBoolean(Prefs.TV_EPISODE_METADATA, true), site)) return fromSource(ep);
+            source = source.withFallback(remembered);
             return failed && (source.overview.isEmpty() || source.stillUrl.isEmpty())
                     ? source.failed()
                     : source;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } catch (Exception unreachable) {
-            return source.failed();
+            return access != null && !access.allowed() ? fromSource(ep)
+                    : source.failed().withFallback(remembered);
         }
         return source;
     }
@@ -289,7 +321,11 @@ final class TvEpisodeMetadata {
         int minutes = row.optInt(runtimeKey, 0);
         if (minutes > 0 && minutes <= 600)
             facts += (facts.isEmpty() ? "" : " · ") + "片长 " + minutes + " 分钟";
-        if (facts.isEmpty()) return this;
+        return withFacts(facts);
+    }
+
+    TvEpisodeMetadata withFacts(String facts) {
+        if (facts.isEmpty() || !broadcastFacts.isEmpty()) return this;
         return new TvEpisodeMetadata(
                 title, overview, stillUrl, clipUrl, frameUrls, temporarilyUnavailable, facts);
     }
@@ -370,7 +406,8 @@ final class TvEpisodeMetadata {
             TvEpisodeMetadata source,
             Cms.Video video,
             int[] identity,
-            List<String> names)
+            List<String> names,
+            TvPublicEpisodeCache disk)
             throws Exception {
         String id = video.tmdbSeriesId == null ? "" : video.tmdbSeriesId;
         int seasonNumber = identity[0];
@@ -390,14 +427,19 @@ final class TvEpisodeMetadata {
         }
         String path = "/tv/" + id + "/season/" + seasonNumber;
         String images = TvTmdbArtworkClient.getImageBaseUrl(ctx);
-        TvEpisodeMetadata zh =
-                fromSeason(source, tmdb(ctx, path, "zh-CN"), id, seasonNumber, identity[1], images);
-        if (zh == source || !zh.overview.isEmpty()) return zh;
+        TvEpisodeMetadata zhRow =
+                fromSeason(EMPTY, tmdb(ctx, path, "zh-CN"), id, seasonNumber, identity[1], images);
+        if (zhRow == EMPTY) return source;
+        if (disk != null) disk.save("tmdb", "zh-CN", id, seasonNumber, zhRow);
+        TvEpisodeMetadata zh = source.withFallback(zhRow);
+        if (!zh.overview.isEmpty()) return zh;
         try {
-            TvEpisodeMetadata en =
-                    fromSeason(zh, tmdb(ctx, path, "en-US"), id, seasonNumber, identity[1], images);
-            return zh.fill(
-                    en.title, en.overview.isEmpty() ? "" : "英文简介 · " + en.overview, en.stillUrl);
+            TvEpisodeMetadata raw =
+                    fromSeason(EMPTY, tmdb(ctx, path, "en-US"), id, seasonNumber, identity[1], images);
+            TvEpisodeMetadata en = EMPTY.fill(raw.title,
+                    raw.overview.isEmpty() ? "" : "英文简介 · " + raw.overview, raw.stillUrl);
+            if (disk != null) disk.save("tmdb", "en-US", id, seasonNumber, en);
+            return zh.withFallback(en);
         } catch (java.io.IOException unavailable) {
             return zh.failed();
         }

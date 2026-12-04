@@ -397,7 +397,13 @@ final class TvEpisodeFocusCard extends LinearLayout {
                                             lookup = null;
                                             if (!current(id)) return;
                                             lookedUp = true;
-                                            info = resolved;
+                                            boolean publicAllowed = TvEpisodeMetadata.externalAllowed(
+                                                    host.privateMode, host.switchingPrivacy,
+                                                    host.prefs.getBoolean(Prefs.TV_EPISODE_METADATA, true), site);
+                                            if (publicAllowed) info = resolved.withFallback(info);
+                                            else if (site != null && site.api != null
+                                                    && site.api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX)) info = resolved;
+                                            else info = TvEpisodeMetadata.fromSource(selected);
                                             if (frameJob != null
                                                     && !nextStillUrl(info, failedImages).isEmpty())
                                                 cancelFrame();

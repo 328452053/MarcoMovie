@@ -21,3 +21,9 @@ with tempfile.TemporaryDirectory() as tmp:
         cwd=ROOT,
         check=True,
     )
+    for mode in ("--seed", "--recall"):
+        subprocess.run(
+            [str(resolve_jdk_bin() / ("java" + SUFFIX)), "-Dfile.encoding=UTF-8", "-cp",
+             os.pathsep.join(map(str, runtime)), "com.pilipala.marcomovie.TvEpisodeMetadataChecks",
+             mode, str(work)], cwd=ROOT, check=True)
+    print("Public TV episode metadata survives a fresh JVM and a facts-only response.")
