@@ -1800,7 +1800,7 @@ final class TvDetailHost {
         mountDetail(a, ui, paintStart, initiallyPlayable);
 
         if (!initiallyPlayable) {
-            ui.setLoadingStatus("正在获取播放线路…");
+            ui.setSourceLoading("正在获取播放线路…");
             if (screen.focus == null || "detail-back".equals(screen.focus)) {
                 screen.focus = "detail-favorite";
             }
@@ -1901,7 +1901,7 @@ final class TvDetailHost {
                             fileCap,
                             histCap);
                     if (resolved.hasPendingLinkNotice && !Cms.hasReadyLines(resolved)) {
-                        ui.setLoadingStatus("该来源标记线路待补链，可重试本源或查找其它片源");
+                        ui.setSourceFailure("该来源标记线路待补链，可重试本源或查找其它片源");
                         return;
                     }
                     if (!playable) {
@@ -1937,7 +1937,7 @@ final class TvDetailHost {
                                                     a, fallbackBm, site.key, "原片源暂无可播放线路", true);
                                             return;
                                         }
-                                        ui.setLoadingStatus("该来源没有返回可播放线路，可在下方片源轨切换其他片源");
+                                        ui.setSourceFailure("该来源没有返回可播放线路，可在下方片源轨切换其他片源");
                                     });
                             return;
                         }
@@ -1949,7 +1949,7 @@ final class TvDetailHost {
                                     a, fallbackBm, site.key, "原片源暂无可播放线路", true);
                             return;
                         }
-                        ui.setLoadingStatus("该来源没有返回可播放线路，可在下方片源轨切换其他片源");
+                        ui.setSourceFailure("该来源没有返回可播放线路，可在下方片源轨切换其他片源");
                     } else {
                         ui.setLoadingStatus("");
                         bindSeasonPopupDiscovery(a, site, resolved, ui);
@@ -1994,7 +1994,7 @@ final class TvDetailHost {
                                                 a, fallbackBm, site.key, "原片源加载失败", true);
                                         return;
                                     }
-                                    ui.setLoadingStatus(a.message(error));
+                                    ui.setSourceFailure(a.message(error));
                                 });
                         return;
                     }
@@ -2006,7 +2006,7 @@ final class TvDetailHost {
                                 a, fallbackBm, site.key, "原片源加载失败", true);
                         return;
                     }
-                    ui.setLoadingStatus(a.message(error));
+                    ui.setSourceFailure(a.message(error));
                 };
 
         if (ready != null) {
@@ -2047,7 +2047,7 @@ final class TvDetailHost {
                                     a, placeholderBm, site.key, "原片源暂无可播放线路", true);
                             return;
                         }
-                        ui.setLoadingStatus("该来源没有返回可播放线路");
+                        ui.setSourceFailure("该来源没有返回可播放线路");
                     });
         } else {
             if (a.historyFallbackBookmark != null
@@ -2086,7 +2086,7 @@ final class TvDetailHost {
             if (onRecoverFailed != null) onRecoverFailed.run();
             return;
         }
-        ui.setLoadingStatus("正在从「" + site.name + "」恢复剧集与上次进度…");
+        ui.setSourceLoading("正在从「" + site.name + "」恢复剧集与上次进度…");
         a.details.execute(
                 () -> {
                     Cms.Video recovered = null;

@@ -426,6 +426,7 @@ final class TvV17DetailScreen {
     private Runnable scrapeAction;
     private Runnable allSourceSearchAction;
     private boolean pendingRetryBusy;
+    private boolean heroRetriesSource;
     private Runnable switchSourceAction;
     private Runnable warehouseSwitchAction;
     private SourceSelectListener sourceSelectListener;
@@ -749,7 +750,10 @@ final class TvV17DetailScreen {
         buttonsLp.topMargin = a.dp(14);
         heroColumn.addView(buttonsRow, buttonsLp);
 
-        play = DetailScreen.heroPlayButton(a, playLabel, "detail-play", actions::play);
+        play = DetailScreen.heroPlayButton(a, playLabel, "detail-play", () -> {
+            if (heroRetriesSource) retryPendingSource();
+            else actions.play();
+        });
         play.setId(View.generateViewId());
         play.setEnabled(playEnabled);
         play.setSingleLine(true);
@@ -1834,15 +1838,19 @@ final class TvV17DetailScreen {
         final Cms.Site requestedSite = site;
         final Cms.Video requestedVideo = video;
         pendingRetryBusy = true;
-        setLoadingStatus("正在重新读取本源…");
+        setSourceLoading("正在重新读取本源…");
         SourceController.loadDetail(host, requestedSite, requestedVideo.id, next -> {
             pendingRetryBusy = false;
             if (site != requestedSite || video != requestedVideo || !UiCompat.isAttached(view)) return;
+            if (next == null) {
+                setSourceFailure("本源没有返回剧集，可以重试或查找其它片源");
+                return;
+            }
             host.open(new MainActivity.Screen(() -> host.detail(requestedSite, requestedVideo, next)), false);
         }, error -> {
             pendingRetryBusy = false;
             if (site == requestedSite && video == requestedVideo && UiCompat.isAttached(view))
-                setLoadingStatus("本源暂时无法刷新，可以重试或查找其它片源");
+                setSourceFailure("本源暂时无法刷新，可以重试或查找其它片源");
         }, true);
     }
 
@@ -2282,6 +2290,39 @@ final class TvV17DetailScreen {
         wireWorkbenchFocusLinks();
     }
 
+    enum SourceHero {
+        PLAY(""), LOADING("正在获取线路…"), RETRY("重试本源"), UNAVAILABLE("暂无可用线路");
+        final String label;
+        SourceHero(String label) { this.label = label; }
+    }
+
+    static SourceHero sourceHero(Cms.Site site, Cms.Video video, boolean hasPlayAction, boolean finished) {
+        if (hasPlayAction && Cms.hasPlayableLines(video)) return SourceHero.PLAY;
+        if (!finished) return SourceHero.LOADING;
+        return site != null && !TvCuratedHome.isCuratedSite(site)
+                && video != null && video.id != null && !video.id.trim().isEmpty()
+                ? SourceHero.RETRY : SourceHero.UNAVAILABLE;
+    }
+
+    void setSourceLoading(String message) {
+        setSourceRequestStatus(message, false);
+    }
+
+    void setSourceFailure(String message) {
+        setSourceRequestStatus(message, true);
+    }
+
+    private void setSourceRequestStatus(String message, boolean finished) {
+        setLoadingStatus(message);
+        SourceHero action = sourceHero(site, video, play.isEnabled() && !heroRetriesSource, finished);
+        if (action == SourceHero.PLAY) return;
+        heroRetriesSource = action == SourceHero.RETRY;
+        play.setEnabled(heroRetriesSource);
+        play.setText(action.label);
+        DetailScreen.styleHeroPlayButton(host, play, play.hasFocus());
+        wireWorkbenchFocusLinks();
+    }
+
     void setLoadingStatus(String message) {
         String text = message == null ? "" : message.trim();
         statusView.setText(text);
@@ -2352,8 +2393,8 @@ final class TvV17DetailScreen {
         }
         this.currentBookmark = bookmark;
 
-        boolean playable =
-                this.video != null && this.video.lines != null && !this.video.lines.isEmpty();
+        boolean playable = Cms.hasPlayableLines(this.video);
+        heroRetriesSource = false;
         play.setEnabled(playable);
         play.setText(playLabel != null && !playLabel.isEmpty() ? playLabel : "► 开始播放");
         DetailScreen.styleHeroPlayButton(host, play, play.hasFocus());

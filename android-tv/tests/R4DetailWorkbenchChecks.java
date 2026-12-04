@@ -778,7 +778,34 @@ public final class R4DetailWorkbenchChecks {
                 "Ready-play promotion respects the currently focused episode or source");
     }
 
+    static void testSourceFailureHero() {
+        Cms.Site site = new Cms.Site();
+        site.key = "test";
+        Cms.Video v = new Cms.Video();
+        v.id = "v1";
+        check(TvV17DetailScreen.sourceHero(site, v, false, false) == TvV17DetailScreen.SourceHero.LOADING,
+                "Initial or repeated concrete request reports loading");
+        check(TvV17DetailScreen.sourceHero(site, v, false, true) == TvV17DetailScreen.SourceHero.RETRY,
+                "Transport error or empty completed response makes retry the primary action");
+        Cms.Line l = new Cms.Line();
+        v.lines.add(l);
+        check(TvV17DetailScreen.sourceHero(site, v, true, true) == TvV17DetailScreen.SourceHero.RETRY,
+                "A shell line without any target cannot leave a broken play action enabled");
+        Cms.Episode ep = new Cms.Episode();
+        ep.url = "https://fixture.test/v.mp4";
+        l.episodes.add(ep);
+        check(TvV17DetailScreen.sourceHero(site, v, true, true) == TvV17DetailScreen.SourceHero.PLAY,
+                "Optional metadata failure preserves existing playback");
+        check(TvV17DetailScreen.sourceHero(TvCuratedHome.curatedSite(), new Cms.Video(), false, true)
+                        == TvV17DetailScreen.SourceHero.UNAVAILABLE,
+                "A synthetic recommendation is never retried against a concrete source");
+        v.id = " ";
+        check(TvV17DetailScreen.sourceHero(site, v, false, true) == TvV17DetailScreen.SourceHero.UNAVAILABLE,
+                "An unidentified source item cannot start a retry");
+    }
+
     public static void main(String[] args) throws Exception {
+        testSourceFailureHero();
         long[] times = new long[3];
         TvEpisodeFirstPaint.fromClick(() -> {
             times[0] = android.os.SystemClock.uptimeMillis();
