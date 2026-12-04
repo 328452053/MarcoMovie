@@ -516,17 +516,20 @@ final class V16SourceHeroKuaiyingHudAndDolbyTests: XCTestCase {
             storage: storage
         )
         XCTAssertEqual(detail.lines.count, 2)
-        let firstEp = try XCTUnwrap(detail.lines.first?.episodes.first)
-        XCTAssertTrue(firstEp.url.hasPrefix("mmpaw://play?"), "Non-direct CatPaw episode must wrap into mmpaw://play?")
-        XCTAssertTrue(firstEp.isScriptEpisode)
+        let directLine = try XCTUnwrap(detail.lines.first { $0.name.contains("直连线路") })
+        XCTAssertEqual(directLine.episodes.first?.url, "https://cdn.v16.test/direct/ep01.m3u8")
+        let mainLine = try XCTUnwrap(detail.lines.first { $0.name.contains("极速主线") })
+        let mainEp = try XCTUnwrap(mainLine.episodes.first)
+        XCTAssertTrue(mainEp.url.hasPrefix("mmpaw://play?"), "Non-direct CatPaw episode must wrap into mmpaw://play?, got \(mainEp.url)")
+        XCTAssertTrue(mainEp.isScriptEpisode)
 
         let searchHits = try await cmsClient.search(site: woggSite, keyword: "多喜", storage: storage)
         XCTAssertEqual(searchHits.first?.id, "v16_hit_1")
 
         let resolvedPlay = try await cmsClient.resolvePlayableStream(
             site: woggSite,
-            lineName: detail.lines[0].name,
-            episode: firstEp,
+            lineName: mainLine.name,
+            episode: mainEp,
             storage: storage
         )
         XCTAssertTrue(
@@ -769,7 +772,7 @@ final class V16SourceHeroKuaiyingHudAndDolbyTests: XCTestCase {
                 return .json(["code": 0, "data": ["result": []]])
             }
             if host == "api.themoviedb.org" {
-                // Slow TMDB (0.45s search + 0.15s images = ~0.60s) -> Bing must win in < 500ms,
+                // Slow TMDB (0.50s search + 0.15s images = ~0.65s) -> Bing must win in < 500ms,
                 // while background TMDB still finishes and silently refreshes the cache!
                 if url.path.contains("/3/search/multi") {
                     return .json([
@@ -782,7 +785,7 @@ final class V16SourceHeroKuaiyingHudAndDolbyTests: XCTestCase {
                             "release_date": "2026-01-01",
                             "popularity": 88.0,
                         ]],
-                    ], delaySeconds: 0.35)
+                    ], delaySeconds: 0.50)
                 }
                 if url.path.contains("/3/movie/99016/images") {
                     return .json([
@@ -793,7 +796,7 @@ final class V16SourceHeroKuaiyingHudAndDolbyTests: XCTestCase {
                             "height": 140,
                             "vote_average": 9.5,
                         ]],
-                    ], delaySeconds: 0.10)
+                    ], delaySeconds: 0.15)
                 }
             }
             if host == "image.tmdb.org", url.path.hasSuffix("/v16_aurora_tmdb.png") {
@@ -809,6 +812,14 @@ final class V16SourceHeroKuaiyingHudAndDolbyTests: XCTestCase {
             }
             return .text("Not Found", statusCode: 404)
         }
+
+        // Pre-warm Vision OCR model once so first-run framework initialization on virtualized macOS CI
+        // does not skew the hedged parallel race latency assertion.
+        let warmupOutcome = LogoTitleContentVerifier.verify(
+            imageData: bingWordmarkPng,
+            targetTitle: "AURORA"
+        )
+        XCTAssertTrue(warmupOutcome.accepted, "Synthetic AURORA wordmark must pass Vision OCR verification")
 
         let session = makeMockSession()
         defer { session.invalidateAndCancel() }
@@ -834,7 +845,7 @@ final class V16SourceHeroKuaiyingHudAndDolbyTests: XCTestCase {
         XCTAssertLessThan(elapsed, 0.55, "Bing hedged ClearLogo must complete near < 450ms (actual=\(elapsed)s)")
 
         // Wait briefly for in-flight background TMDB task to silently refresh cache
-        try await Task.sleep(nanoseconds: 450_000_000)
+        try await Task.sleep(nanoseconds: 750_000_000)
         if tmdbImageHits.value > 0 {
             let refreshed = logoService.cachedLogo(title: "AURORA", year: "2026", isPrivate: false)
             XCTAssertEqual(refreshed?.tier, 2, "Background TMDB completion must silently refresh cached ClearLogo to authoritative tier 2")

@@ -1278,7 +1278,7 @@ public enum LogoTitleContentVerifier {
 
     private static func recognizeAccurateText(in cgImage: CGImage, targetNeedsCjk: Bool) -> String? {
         let request = VNRecognizeTextRequest()
-        #if targetEnvironment(simulator)
+        #if targetEnvironment(simulator) || os(macOS)
         request.usesCPUOnly = true
         request.recognitionLevel = targetNeedsCjk ? .accurate : .fast
         request.usesLanguageCorrection = targetNeedsCjk
@@ -3664,7 +3664,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let isUntaggedNullLang = nullLangPaths.contains(path)
             let targetTitleForOcr = cleanedTitle
             let originalTitleForOcr = tmdbOrigTitle
-            let trimmed = await self.runLogoValidationOffPool { () -> (data: Data, width: Int, height: Int)? in
+            let needsVision = expectsZh || isUntaggedNullLang
+            let trimmed = await self.runLogoValidationOffPool(needsVision: needsVision) { () -> (data: Data, width: Int, height: Int)? in
                 guard let valid = TransparentLogoValidator.validateTrimAndEncodePngWithSize(
                     imageData: data,
                     strict: false
@@ -4526,15 +4527,21 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
     private let visionValidationQueue = DispatchQueue(
         label: "com.pilipala.marcomovie.clearlogo.vision",
-        qos: .utility
+        qos: .userInitiated
+    )
+    private let pixelValidationQueue = DispatchQueue(
+        label: "com.pilipala.marcomovie.clearlogo.pixel",
+        qos: .userInitiated,
+        attributes: .concurrent
     )
 
     private func runLogoValidationOffPool<T: Sendable>(
+        needsVision: Bool = true,
         _ work: @escaping @Sendable () -> T?
     ) async -> T? {
         if Task.isCancelled { return nil }
         let flag = VisionCancelFlag()
-        let queue = visionValidationQueue
+        let queue = needsVision ? visionValidationQueue : pixelValidationQueue
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
                 queue.async {
@@ -4596,7 +4603,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
 
         if Task.isCancelled { return nil }
-        let trimmed = await self.runLogoValidationOffPool { () -> (data: Data, width: Int, height: Int)? in
+        let needsVision = expectsChineseScript || requireTitleContentMatch
+        let trimmed = await self.runLogoValidationOffPool(needsVision: needsVision) { () -> (data: Data, width: Int, height: Int)? in
             guard let valid = TransparentLogoValidator.validateTrimAndEncodePngWithSize(
                 imageData: data,
                 strict: strict
