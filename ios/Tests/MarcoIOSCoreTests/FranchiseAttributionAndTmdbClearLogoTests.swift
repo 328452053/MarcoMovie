@@ -368,12 +368,20 @@ final class FranchiseAttributionAndTmdbClearLogoTests: XCTestCase {
             let title = statusCode == 400 ? "降临" : "火星救援"
             let originalTitle = statusCode == 400 ? "Arrival" : "The Martian"
             let fallbackLogoPng = try makeCoreTextWordmarkPng(
-                lines: [originalTitle.uppercased()],
-                fontSize: statusCode == 400 ? 62.0 : 52.0,
-                yScale: 1.45,
+                lines: statusCode == 400 ? ["ARRIVAL"] : ["THE", "MARTIAN"],
+                fontSize: statusCode == 400 ? 64.0 : 56.0,
+                yScale: 1.0,
                 width: 520,
-                height: 140
+                height: statusCode == 400 ? 150 : 180
             )
+            let preVal = TransparentLogoValidator.validate(imageData: fallbackLogoPng, strict: false)
+            XCTAssertTrue(preVal.isValid, "Fixture geometry invalid for \(originalTitle): \(preVal.reason)")
+            let preOcr = LogoTitleContentVerifier.verify(
+                imageData: fallbackLogoPng,
+                targetTitle: title,
+                originalTitle: originalTitle
+            )
+            XCTAssertTrue(preOcr.accepted, "Fixture OCR mismatch for \(originalTitle): \(preOcr.reason) recognized=\(preOcr.recognizedText)")
 
             FranchiseTmdbMockURLProtocol.setHandler { req in
                 guard let url = req.url else { return .text("Not Found", statusCode: 404) }

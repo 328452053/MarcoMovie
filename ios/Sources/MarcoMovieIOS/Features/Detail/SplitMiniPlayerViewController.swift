@@ -4688,7 +4688,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let lookupYear = activeSeriesOverride?.matchedYear.isEmpty == false ? activeSeriesOverride!.matchedYear : video.year
         let wantMotionComic = SeriesScraperService.isMotionComic(video: video, override: activeSeriesOverride)
         let lookupArea = video.area
-        let lookupTag = "\(video.typeName) \(video.tag)"
+        let lookupTag = video.tag
         let seasonNum = selectedInLineSeasonNumber ?? 1
         let epCount = min(line.episodes.count, 30)
         let tmdbApiKey = store.storage.tmdbApiKey()
