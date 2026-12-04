@@ -621,44 +621,57 @@ public final class TvOverhaulAcceptanceChecks {
                         && posterSrc.contains("next == 0f && scrollProgress != 0f"),
                 "ImmersivePoster.Backdrop isolates scrollVeilPaint, resets shader scrim alpha to 255, and snaps scrollProgress to exact 0");
 
-        // 5c. Detail '全源搜索' button + scaled-down search popup dialog (>= 2 rows x 4+ cols) & focus states
+        // 5c. Landscape cards fill each TV grid cell and retain room for readable text.
         int[] bounds1080 = TvDetailAllSourceSearchDialog.computeDialogBoundsPx(1920, 1080);
-        int cols1080 = TvDetailAllSourceSearchDialog.computePopupColumns(bounds1080[0] / 2f, 1.0f);
-        int[] poster1080 =
-                TvDetailAllSourceSearchDialog.computeCardPosterSizePx(
-                        bounds1080[0], bounds1080[1], cols1080, 36, 2.0f);
-        int twoRowsPx = 2 * (poster1080[1] + Math.round(48f * 2.0f));
-        check(
-                "宝珠".equals(TvDetailAllSourceSearchDialog.cleanPopupSearchQuery("宝珠 [4K]"))
-                        && cols1080 >= 4
-                        && TvDetailAllSourceSearchDialog.computePopupColumns(620f, 1.0f) >= 4
-                        && bounds1080[0] >= Math.round(1920 * 0.90f)
-                        && bounds1080[1] >= Math.round(1080 * 0.88f)
-                        && twoRowsPx <= (bounds1080[1] - Math.round(120f * 2.0f))
+        int cols1080 = TvDetailAllSourceSearchDialog.computePopupColumns(bounds1080[0] / 2f, 1f);
+        check("宝珠".equals(TvDetailAllSourceSearchDialog.cleanPopupSearchQuery("宝珠 [4K]"))
+                        && cols1080 == 5
+                        && TvDetailAllSourceSearchDialog.computePopupColumns(620f, 1f) == 4
+                        && TvDetailAllSourceSearchDialog.computePopupColumns(1190f, 1f) == 6
+                        && TvDetailAllSourceSearchDialog.computePopupColumns(bounds1080[0] / 2f, 1.3f) == 4
+                        && bounds1080[0] >= Math.round(1920 * .9f)
+                        && bounds1080[1] >= Math.round(1080 * .88f)
                         && TvDetailAllSourceSearchDialog.formatPopupStatus(
-                                        TvSearchMatcher.Mode.EXACT, 12, 20, 5, 18)
-                                .contains("12/20"),
-                "TvDetailAllSourceSearchDialog sizes near-fullscreen (93%x91%) and fits >= 2 rows x 4+ cols simultaneously");
-        // Check the measured horizontal span for common 720p/1080p/4K TV densities,
-        // including wide columns where two rows force a narrower poster.
+                                TvSearchMatcher.Mode.EXACT, 12, 20, 5, 18).contains("12/20"),
+                "Target Xiaomi 1080p has five columns; narrow/large-text uses four and wide uses six");
         for (int[] screen : new int[][] {{1280, 720, 160}, {1920, 1080, 320},
-                {1920, 1080, 240}, {3840, 2160, 640}}) {
+                {1920, 1080, 240}, {3840, 2160, 640}, {1280, 720, 320}, {3840, 2160, 160}}) {
             float d = screen[2] / 160f;
             int[] dialog = TvDetailAllSourceSearchDialog.computeDialogBoundsPx(screen[0], screen[1]);
-            int cols = TvDetailAllSourceSearchDialog.computePopupColumns(dialog[0] / d, 1.12f);
-            int inset = Math.round(4 * d);
-            int gridWidth = dialog[0] - 2 * Math.round(18 * d) - 2 * inset;
-            int span = gridWidth / cols;
-            int[] poster = TvDetailAllSourceSearchDialog.computeCardPosterSizePx(
-                    dialog[0], dialog[1], cols, Math.round(18 * d), d);
-            int gap = TvDetailAllSourceSearchDialog.cardOuterGapPx(gridWidth, cols, poster[0], inset, inset);
-            int focusWidth = span - gap;
-            check(focusWidth == Math.min(poster[0] + 2 * inset, span - 2 * inset)
-                            && Math.abs(gap / 2 - (gap - gap / 2)) <= 1,
-                    "Popup result focuses a centered poster-width card at " + screen[0] + "px / " + screen[2] + "dpi");
+            int gridWidth = dialog[0] - 2 * Math.round(18 * d) - 2 * Math.round(4 * d);
+            for (float fontScale : new float[]{1f, 1.15f, 1.4f}) {
+                int cols = TvDetailAllSourceSearchDialog.computePopupColumns(dialog[0] / d, fontScale);
+                TvDetailAllSourceSearchDialog.ResultCardSize card =
+                        new TvDetailAllSourceSearchDialog.ResultCardSize(gridWidth, cols, d, fontScale);
+                int copyWidth = card.width - card.posterWidth - 2 * card.inset - Math.round(7 * d);
+                float maxGrowth = Math.max(card.width, card.height) * (card.focusScale - 1f);
+                check(card.width + card.gap == gridWidth / cols
+                                && card.gap >= 6 * d && card.gap <= 8 * d
+                                && card.gap - maxGrowth >= 3 * d - .5f
+                                && card.gap / 2f + Math.round(4 * d) > maxGrowth / 2
+                                && Math.abs(3 * card.posterWidth - 2 * card.posterHeight) <= 2
+                                && copyWidth >= 4 * 13 * fontScale * d
+                                && card.height - 2 * card.inset >= Math.round(58 * fontScale * d)
+                                && (fontScale > 1 || card.width >= card.height * 1.8f)
+                                && card.width <= card.height * 2.2f,
+                        "Full-width focus cell, portrait art, title/meta/source space at " + screen[0]
+                                + "px / " + screen[2] + "dpi / " + fontScale + "x text");
+            }
         }
-        check(TvDetailAllSourceSearchDialog.cardOuterGapPx(333, 4, 100, 4, 4) == 8,
-                "Popup result preserves its minimum gutter when the actual grid is unusually narrow");
+        Cms.Site popupSite = new Cms.Site();
+        popupSite.name = "💓‍玩偶┃4K💓‍";
+        Cms.Video popupVideo = new Cms.Video();
+        popupVideo.year = "2020";
+        popupVideo.remarks = "全21集";
+        check("玩偶 · 4K".equals(TvDetailAllSourceSearchDialog.resultSourceLabel(popupSite))
+                        && "全21集 · 2020".equals(TvDetailAllSourceSearchDialog.resultMeta(popupVideo)),
+                "Result keeps an identifiable source, episode count and release year once");
+        popupSite.name = "";
+        popupSite.key = TvMultiSourceStore.stableSiteKey("test warehouse", "备用站");
+        popupVideo.remarks = "2020";
+        check("备用站".equals(TvDetailAllSourceSearchDialog.resultSourceLabel(popupSite))
+                        && "2020".equals(TvDetailAllSourceSearchDialog.resultMeta(popupVideo)),
+                "Missing source label keeps the station name and year is never repeated");
         String detailUiSrc = readTvSrc("TvV17DetailScreen.java");
         String detailHostSrc = readTvSrc("TvDetailHost.java");
         String detailScreenSrc = readTvSrc("DetailScreen.java");

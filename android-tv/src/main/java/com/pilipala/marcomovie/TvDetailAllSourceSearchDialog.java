@@ -40,8 +40,7 @@ import java.util.Map;
  * {@code ⌕ 全源搜索} action button.
  *
  * <p>Runs concurrent multi-source search via {@link SearchCoordinator} + {@link TvSearchMatcher}
- * across all enabled searchable sites, streaming live source filter capsules and a compact 2:3
- * poster result grid directly in a floating TV modal without leaving the detail context.
+ * across all enabled searchable sites, streaming live source filter capsules and a grid of landscape result cards directly in a floating TV modal without leaving the detail context.
  */
 final class TvDetailAllSourceSearchDialog {
 
@@ -74,9 +73,9 @@ final class TvDetailAllSourceSearchDialog {
     }
 
     static int computePopupColumns(float dialogWidthDp, float fontScale) {
-        float effective = dialogWidthDp / Math.max(1f, Math.min(1.20f, fontScale));
-        if (effective >= 820f) return 6;
-        if (effective >= 680f) return 5;
+        float effective = dialogWidthDp / Math.max(1f, fontScale);
+        if (effective >= 1080f) return 6;
+        if (effective >= 740f) return 5;
         return 4;
     }
 
@@ -88,30 +87,58 @@ final class TvDetailAllSourceSearchDialog {
         return new int[] {w, h};
     }
 
-    static int[] computeCardPosterSizePx(
-            int dialogW, int dialogH, int columns, int innerPadPx, float density) {
-        int safeCols = Math.max(4, columns);
-        int availGridW = Math.max(Math.round(480f * density), dialogW - innerPadPx * 2 - Math.round(12f * density));
-        int colW = Math.max(Math.round(88f * density), availGridW / safeCols);
-        int rawPosterW = Math.max(Math.round(72f * density), colW - Math.round(18f * density));
-        // Reserve chrome (header + filter rail + status + footer + vertical paddings ~= 136dp)
-        // and guarantee AT LEAST 2 full poster rows fit cleanly inside the modal viewport.
-        int chromeH = Math.round(136f * density);
-        int availGridH = Math.max(Math.round(240f * density), dialogH - chromeH);
-        int maxRowH = Math.max(Math.round(118f * density), (availGridH - Math.round(6f * density)) / 2);
-        int cardTextChromeH = Math.round(48f * density);
-        int maxPosterH = Math.max(Math.round(76f * density), maxRowH - cardTextChromeH);
-        int posterH = Math.min(Math.round(rawPosterW * 1.44f), maxPosterH);
-        int posterW = Math.min(rawPosterW, Math.max(Math.round(64f * density), Math.round(posterH / 1.38f)));
-        return new int[] {posterW, posterH};
+    static final class ResultCardSize {
+        final int width, height, posterWidth, posterHeight, gap, inset;
+        final float focusScale;
+
+        ResultCardSize(int gridWidth, int columns, float density, float fontScale) {
+            inset = Math.max(1, Math.round(5f * density));
+            gap = Math.max(2, Math.round(7f * density));
+            width = Math.max(1, gridWidth / Math.max(1, columns) - gap);
+            // At large text sizes reserve room for two title lines, a release line and a source.
+            int textHeight = Math.round((58f * Math.max(1f, fontScale) + 4f) * density);
+            height = Math.max(Math.round(width / 1.98f), textHeight + inset * 2);
+            // Even while two focus animations overlap, keep at least 3dp between their edges.
+            focusScale = 1f + Math.min(.025f, 4f * density / Math.max(width, height));
+            int textSpace = Math.round(7f * density) + (int) Math.ceil(52f * fontScale * density);
+            posterWidth = Math.max(1, Math.min(width - inset * 2 - textSpace,
+                    Math.min(Math.round((height - inset * 2) * 2f / 3f), Math.round(width * 0.34f))));
+            posterHeight = Math.min(height - inset * 2, Math.round(posterWidth * 1.5f));
+        }
     }
 
-    // The grid owns the unused space. The focus outline and touch target wrap the
-    // poster and its two caption lines, including the same narrow inset on either side.
-    static int cardOuterGapPx(int contentWidth, int columns, int posterWidth,
-            int innerInset, int minimumMargin) {
-        int spanWidth = contentWidth / Math.max(1, columns);
-        return Math.max(minimumMargin * 2, spanWidth - posterWidth - innerInset * 2);
+    private static final java.util.regex.Pattern SOURCE_DECOR = java.util.regex.Pattern.compile(
+            "^[\\p{So}\\p{Sk}\\p{Cf}\\s\\uFE0F]+|[\\p{So}\\p{Sk}\\p{Cf}\\s\\uFE0F]+$");
+    private static final java.util.regex.Pattern SOURCE_DIVIDER = java.util.regex.Pattern.compile("\\s*[┃│丨|]+\\s*");
+
+    static String resultSourceLabel(Cms.Site site) {
+        if (site == null) return "未知片源";
+        String label = site.name == null ? "" : site.name.trim();
+        if (label.isEmpty()) label = TvMultiSourceStore.extractRawKeyFromStable(site.key);
+        if (label == null || label.trim().isEmpty()) return "未知片源";
+        String trimmed = SOURCE_DIVIDER.matcher(SOURCE_DECOR.matcher(label).replaceAll("")).replaceAll(" · ").trim();
+        return trimmed.isEmpty() ? label : trimmed;
+    }
+
+    private static final java.util.regex.Pattern EPISODE_COUNT = java.util.regex.Pattern.compile(
+            "(?:更新至?|全|共|第)?\\s*\\d{1,4}(?:\\s*[-–~至]\\s*\\d{1,4})?\\s*[集期话話](?:全)?");
+
+    static String resultMeta(Cms.Video video) {
+        String remarks = video.remarks == null ? "" : video.remarks.trim();
+        java.util.regex.Matcher match = EPISODE_COUNT.matcher(remarks);
+        String count = "";
+        if (match.find()) count = match.group().trim();
+        else {
+            int size = 0;
+            for (Cms.Line line : video.lines) {
+                if (line != null && !Cms.pendingLine(line)) size = Math.max(size, line.episodes.size());
+            }
+            if (size > 1) count = size + "集";
+            else if ("全集".equals(remarks) || "完结".equals(remarks) || "已完结".equals(remarks)) count = remarks;
+        }
+        int year = TvCuratedHome.extractYearInt(video.year);
+        if (year <= 0) return count;
+        return count.isEmpty() ? Integer.toString(year) : count + " · " + year;
     }
 
     static String formatPopupStatus(
@@ -177,8 +204,7 @@ final class TvDetailAllSourceSearchDialog {
         int finished = 0;
         int matched = 0;
         int columns = 5;
-        int cardPosterW = 120;
-        int cardPosterH = 180;
+        ResultCardSize cardSize;
 
         final List<Cms.Site> allAvailableSites = new ArrayList<>();
         final List<Cms.Site> searchSites = new ArrayList<>();
@@ -233,9 +259,8 @@ final class TvDetailAllSourceSearchDialog {
             float dialogWDp = dialogW / density;
             columns = computePopupColumns(dialogWDp, fontScale);
             int innerPadPx = a.dp(18);
-            int[] posterSz = computeCardPosterSizePx(dialogW, dialogH, columns, innerPadPx, density);
-            cardPosterW = posterSz[0];
-            cardPosterH = posterSz[1];
+            int gridContentWidth = dialogW - innerPadPx * 2 - a.dp(4) * 2;
+            cardSize = new ResultCardSize(gridContentWidth, columns, density, fontScale);
 
             dialog = new Dialog(a, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen);
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -412,14 +437,10 @@ final class TvDetailAllSourceSearchDialog {
             recycler.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(10));
             gridLayout = new GridLayoutManager(a, columns);
             recycler.setLayoutManager(gridLayout);
-            final int fallbackGridWidth = dialogW - innerPadPx * 2;
-            final int cardInset = a.dp(4);
             recycler.addItemDecoration(new RecyclerView.ItemDecoration() {
                 @Override public void getItemOffsets(Rect out, View view, RecyclerView parent, RecyclerView.State state) {
-                    int gridWidth = parent.getWidth() > 0 ? parent.getWidth() : fallbackGridWidth;
-                    int contentWidth = gridWidth - parent.getPaddingLeft() - parent.getPaddingRight();
-                    int gap = cardOuterGapPx(contentWidth, columns, cardPosterW, cardInset, cardInset);
-                    out.set(gap / 2, 0, gap - gap / 2, 0);
+                    int half = cardSize.gap / 2;
+                    out.set(half, half, cardSize.gap - half, cardSize.gap - half);
                 }
             });
             adapter = new CompactResultAdapter();
@@ -535,7 +556,7 @@ final class TvDetailAllSourceSearchDialog {
                 bg.setColor(TvV17Theme.FOCUS);
                 bg.setStroke(0, Color.TRANSPARENT);
                 b.setTextColor(TEXT_ON_LIGHT);
-                float sc = a.reduced ? 1f : 1.045f;
+                float sc = a.reduced ? 1f : 1.025f;
                 b.animate().scaleX(sc).scaleY(sc).setDuration(a.reduced ? 0 : 110).start();
             } else {
                 bg.setColor(selected ? BG_PILL_SELECTED : BG_PILL);
@@ -1012,10 +1033,9 @@ final class TvDetailAllSourceSearchDialog {
         }
 
         private final class CompactCardHolder extends RecyclerView.ViewHolder {
-            final FrameLayout posterFrame;
             final ImageView posterImg;
             final TextView sourceBadge;
-            final TextView remarkBadge;
+            final TextView noPoster;
             final TextView titleView;
             final TextView metaView;
             final GradientDrawable cardBg;
@@ -1024,18 +1044,16 @@ final class TvDetailAllSourceSearchDialog {
             CompactCardHolder(
                     LinearLayout card,
                     GradientDrawable cardBg,
-                    FrameLayout posterFrame,
                     ImageView posterImg,
                     TextView sourceBadge,
-                    TextView remarkBadge,
+                    TextView noPoster,
                     TextView titleView,
                     TextView metaView) {
                 super(card);
                 this.cardBg = cardBg;
-                this.posterFrame = posterFrame;
                 this.posterImg = posterImg;
                 this.sourceBadge = sourceBadge;
-                this.remarkBadge = remarkBadge;
+                this.noPoster = noPoster;
                 this.titleView = titleView;
                 this.metaView = metaView;
             }
@@ -1045,7 +1063,7 @@ final class TvDetailAllSourceSearchDialog {
                     cardBg.setColor(0x36ffffff);
                     cardBg.setStroke(Math.max(2, a.dp(2)), TvV17Theme.FOCUS);
                     titleView.setTextColor(0xffffffff);
-                    float sc = a.reduced ? 1f : 1.045f;
+                    float sc = a.reduced ? 1f : cardSize.focusScale;
                     itemView.animate().scaleX(sc).scaleY(sc).setDuration(a.reduced ? 0 : 115).start();
                     if (Build.VERSION.SDK_INT >= 21) itemView.setZ(a.dp(6));
                 } else {
@@ -1075,11 +1093,9 @@ final class TvDetailAllSourceSearchDialog {
 
             @Override
             public CompactCardHolder onCreateViewHolder(ViewGroup parent, int viewType) {
-                LinearLayout card = a.vertical();
-                card.setGravity(Gravity.CENTER_HORIZONTAL);
-                card.setClipChildren(false);
-                card.setClipToPadding(false);
-                card.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(5));
+                LinearLayout card = a.row();
+                card.setGravity(Gravity.CENTER_VERTICAL);
+                card.setPadding(cardSize.inset, cardSize.inset, cardSize.inset, cardSize.inset);
                 card.setFocusable(true);
                 card.setFocusableInTouchMode(true);
                 card.setClickable(true);
@@ -1107,72 +1123,52 @@ final class TvDetailAllSourceSearchDialog {
                     posterFrame.setClipToOutline(true);
                 }
 
-                ImageView posterImg = new ImageView(a);
-                posterImg.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                posterFrame.addView(posterImg, new FrameLayout.LayoutParams(-1, -1));
-
-                TextView sourceBadge = a.text("", 9.5f, 0xfff5f5f7);
-                sourceBadge.setTypeface(null, Typeface.BOLD);
-                sourceBadge.setSingleLine(true);
-                sourceBadge.setEllipsize(TextUtils.TruncateAt.END);
-                sourceBadge.setMaxWidth(Math.max(a.dp(54), cardPosterW - a.dp(8)));
-                sourceBadge.setPadding(a.dp(5), a.dp(1.5f), a.dp(5), a.dp(1.5f));
-                GradientDrawable srcBg = new GradientDrawable();
-                srcBg.setColor(0xcc141d2e);
-                srcBg.setCornerRadius(a.dp(5));
-                sourceBadge.setBackground(srcBg);
-                FrameLayout.LayoutParams sbLp =
-                        new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
-                sbLp.setMargins(a.dp(4), a.dp(4), a.dp(4), 0);
-                posterFrame.addView(sourceBadge, sbLp);
-
-                TextView remarkBadge = a.text("", 9f, 0xffd7f9e9);
-                remarkBadge.setTypeface(null, Typeface.BOLD);
-                remarkBadge.setSingleLine(true);
-                remarkBadge.setEllipsize(TextUtils.TruncateAt.END);
-                remarkBadge.setMaxWidth(Math.max(a.dp(50), cardPosterW - a.dp(8)));
-                remarkBadge.setPadding(a.dp(5), a.dp(1.5f), a.dp(5), a.dp(1.5f));
-                GradientDrawable rmBg = new GradientDrawable();
-                rmBg.setColor(0xcc0d1620);
-                rmBg.setCornerRadius(a.dp(5));
-                remarkBadge.setBackground(rmBg);
-                FrameLayout.LayoutParams rbLp =
-                        new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
-                rbLp.setMargins(a.dp(4), 0, a.dp(4), a.dp(4));
-                posterFrame.addView(remarkBadge, rbLp);
-
                 posterFrame.setTag("popup-result-art");
-                int contentWidth = ViewGroup.LayoutParams.MATCH_PARENT;
-                card.addView(posterFrame, new LinearLayout.LayoutParams(contentWidth, cardPosterH));
+                TextView noPoster = a.text("暂无海报", 9.5f, TEXT_MUTED);
+                noPoster.setTag("popup-result-art-fallback");
+                noPoster.setGravity(Gravity.CENTER);
+                posterFrame.addView(noPoster, new FrameLayout.LayoutParams(-1, -1));
+                ImageView posterImg = new ImageView(a);
+                posterImg.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                posterFrame.addView(posterImg, new FrameLayout.LayoutParams(-1, -1));
+                card.addView(posterFrame, new LinearLayout.LayoutParams(cardSize.posterWidth, cardSize.posterHeight));
 
-                TextView titleTv = a.text("", 12f, 0xffe2e8f0);
+                LinearLayout copy = a.vertical();
+                copy.setGravity(Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(0, -1, 1f);
+                copyLp.leftMargin = a.dp(7);
+                card.addView(copy, copyLp);
+
+                TextView titleTv = a.text("", 13f, TEXT_PRIMARY);
+                titleTv.setTag("popup-result-title");
                 titleTv.setTypeface(null, Typeface.BOLD);
-                titleTv.setSingleLine(true);
+                titleTv.setMaxLines(2);
                 titleTv.setEllipsize(TextUtils.TruncateAt.END);
                 titleTv.setIncludeFontPadding(false);
-                titleTv.setTag("popup-result-title");
-                LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(contentWidth, -2);
-                tLp.topMargin = a.dp(4);
-                card.addView(titleTv, tLp);
+                copy.addView(titleTv, new LinearLayout.LayoutParams(-1, -2));
 
-                TextView metaTv = a.text("", 10f, TEXT_MUTED);
+                TextView metaTv = a.text("", 10.5f, TEXT_SECONDARY);
+                metaTv.setTag("popup-result-meta");
                 metaTv.setSingleLine(true);
                 metaTv.setEllipsize(TextUtils.TruncateAt.END);
                 metaTv.setIncludeFontPadding(false);
-                metaTv.setTag("popup-result-meta");
-                LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(contentWidth, -2);
-                mLp.topMargin = a.dp(2);
-                card.addView(metaTv, mLp);
+                LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(-1, -2);
+                metaLp.topMargin = a.dp(3);
+                copy.addView(metaTv, metaLp);
 
-                RecyclerView.LayoutParams cellLp =
-                        new RecyclerView.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.WRAP_CONTENT);
-                cellLp.setMargins(0, a.dp(2), 0, a.dp(4));
-                card.setLayoutParams(cellLp);
+                TextView sourceBadge = a.text("", 10.5f, 0xffa8d3e4);
+                sourceBadge.setTag("popup-result-source");
+                sourceBadge.setSingleLine(true);
+                sourceBadge.setEllipsize(TextUtils.TruncateAt.END);
+                sourceBadge.setIncludeFontPadding(false);
+                LinearLayout.LayoutParams srcLp = new LinearLayout.LayoutParams(-1, -2);
+                srcLp.topMargin = a.dp(2);
+                copy.addView(sourceBadge, srcLp);
 
+                card.setLayoutParams(new RecyclerView.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, cardSize.height));
                 return new CompactCardHolder(
-                        card, cardBg, posterFrame, posterImg, sourceBadge, remarkBadge, titleTv, metaTv);
+                        card, cardBg, posterImg, sourceBadge, noPoster, titleTv, metaTv);
             }
 
             @Override
@@ -1183,39 +1179,22 @@ final class TvDetailAllSourceSearchDialog {
                 final int seq = ++holder.bindSeq;
 
                 holder.itemView.setTag("popup-result:" + hit.stableKey());
-                String srcName =
-                        site != null && site.name != null && !site.name.trim().isEmpty()
-                                ? site.name.trim()
-                                : (site != null ? site.key : "");
-                holder.sourceBadge.setText(srcName);
-                holder.sourceBadge.setVisibility(srcName.isEmpty() ? View.GONE : View.VISIBLE);
-
-                String rem = video.remarks == null ? "" : video.remarks.trim();
-                holder.remarkBadge.setText(rem);
-                holder.remarkBadge.setVisibility(rem.isEmpty() ? View.GONE : View.VISIBLE);
-
+                holder.sourceBadge.setText(resultSourceLabel(site));
                 holder.titleView.setText(video.title == null ? "" : video.title);
-                StringBuilder meta = new StringBuilder();
-                if (video.year != null && !video.year.trim().isEmpty()) {
-                    meta.append(video.year.trim());
-                }
-                if (video.tag != null && !video.tag.trim().isEmpty()) {
-                    if (meta.length() > 0) meta.append(" · ");
-                    meta.append(video.tag.trim());
-                }
-                if (meta.length() == 0) meta.append(srcName);
-                holder.metaView.setText(meta.toString());
-
+                String meta = resultMeta(video);
+                holder.metaView.setText(meta);
+                holder.metaView.setVisibility(meta.isEmpty() ? View.GONE : View.VISIBLE);
                 ImageLoader.unbindBitmapTarget(holder.posterImg);
                 Bitmap cached =
-                        ImageLoader.cachedPosterBitmap(a, video.poster, cardPosterW, cardPosterH);
+                        ImageLoader.cachedPosterBitmap(a, video.poster, cardSize.posterWidth, cardSize.posterHeight);
+                holder.noPoster.setVisibility(cached == null ? View.VISIBLE : View.GONE);
                 holder.posterImg.setImageBitmap(cached);
                 if (cached == null && video.poster != null && !video.poster.isEmpty()) {
                     ImageLoader.loadPosterBitmap(
                             a,
                             video.poster,
-                            cardPosterW,
-                            cardPosterH,
+                            cardSize.posterWidth,
+                            cardSize.posterHeight,
                             pageTicket,
                             artworkScope,
                             holder.posterImg,
@@ -1224,6 +1203,7 @@ final class TvDetailAllSourceSearchDialog {
                                         && holder.bindSeq == seq
                                         && !ImageLoader.isScopeCancelled(artworkScope)) {
                                     holder.posterImg.setImageBitmap(bmp);
+                                    holder.noPoster.setVisibility(bmp == null ? View.VISIBLE : View.GONE);
                                 }
                             });
                 }
