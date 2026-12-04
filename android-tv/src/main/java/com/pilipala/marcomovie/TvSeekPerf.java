@@ -9,6 +9,8 @@ final class TvSeekPerf {
     enum Event {
         CREATED,
         REQUEST,
+        COMMIT,
+        COMMIT_DRAW,
         INDEX,
         SEGMENT,
         FAILURE,
@@ -64,6 +66,11 @@ final class TvSeekPerf {
                         + height);
     }
 
+    static boolean isTransient(Throwable error) {
+        return error instanceof SocketTimeoutException
+                || "Preview deadline".equals(error.getMessage());
+    }
+
     static String failure(Throwable error) {
         if (error instanceof TvSeekStoryboard.HttpFailure)
             return "http_" + ((TvSeekStoryboard.HttpFailure) error).status;
@@ -81,6 +88,7 @@ final class TvSeekPerf {
             case "Preview budget exhausted":
                 return "byte_budget";
             case "Preview limit":
+            case "Preview deadline":
                 return "read_limit";
             case "Invalid preview range":
                 return "range";

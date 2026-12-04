@@ -54,9 +54,18 @@ final class TvPreviewRangeFile implements Closeable {
     }
 
     static final class Budget {
+        private static final java.util.concurrent.Executor DISCONNECT =
+                java.util.concurrent.Executors.newSingleThreadExecutor(
+                        task -> {
+                            Thread thread = new Thread(task, "tv-preview-disconnect");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
         final String userAgent;
+        final boolean seekHls;
         private volatile int available = 4 * 1024 * 1024;
         private volatile boolean cancelled;
+        private HttpURLConnection current;
         private Pages sharedPages;
 
         Budget() {
@@ -64,7 +73,12 @@ final class TvPreviewRangeFile implements Closeable {
         }
 
         Budget(String userAgent) {
+            this(userAgent, false);
+        }
+
+        Budget(String userAgent, boolean seekHls) {
             this.userAgent = userAgent;
+            this.seekHls = seekHls;
         }
 
         boolean active() {
@@ -75,8 +89,20 @@ final class TvPreviewRangeFile implements Closeable {
             return cancelled;
         }
 
-        void cancel() {
+        synchronized void attach(HttpURLConnection connection) throws IOException {
+            if (cancelled) throw new IOException("Preview cancelled");
+            current = connection;
+        }
+
+        synchronized void detach(HttpURLConnection connection) {
+            if (current == connection) current = null;
+        }
+
+        synchronized void cancel() {
             cancelled = true;
+            HttpURLConnection pending = current;
+            current = null;
+            if (pending != null) DISCONNECT.execute(pending::disconnect);
         }
 
         void charge(int bytes) throws IOException {
@@ -158,6 +184,7 @@ final class TvPreviewRangeFile implements Closeable {
         if (length >= 0) end = Math.min(end, length - 1);
         HttpURLConnection con = (HttpURLConnection) url.openConnection();
         try {
+            budget.attach(con);
             con.setConnectTimeout(1500);
             con.setReadTimeout(1500);
             con.setInstanceFollowRedirects(false);
@@ -214,6 +241,7 @@ final class TvPreviewRangeFile implements Closeable {
         } catch (NumberFormatException malformed) {
             throw new IOException("Invalid range", malformed);
         } finally {
+            budget.detach(con);
             con.disconnect();
         }
     }

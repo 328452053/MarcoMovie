@@ -195,12 +195,14 @@ final class TvSeekStoryboard {
     static byte[] download(URI uri, int maxBytes, TvPreviewRangeFile.Budget budget, boolean prefix)
             throws IOException {
         if (!budget.active()) throw new IOException("Preview cancelled");
-        long deadline = System.nanoTime() + 3_000_000_000L;
+        long deadline = System.nanoTime() + (budget.seekHls ? 3_750_000_000L : 3_000_000_000L);
         HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
         try {
+            budget.attach(connection);
             connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(1500);
-            connection.setReadTimeout(1500);
+            int timeout = budget.seekHls ? 2000 : 1500;
+            connection.setConnectTimeout(timeout);
+            connection.setReadTimeout(timeout);
             connection.setUseCaches(false);
             connection.setRequestProperty("Accept-Encoding", "identity");
             if (prefix) connection.setRequestProperty("Range", "bytes=0-" + (maxBytes - 1));
@@ -239,8 +241,8 @@ final class TvSeekStoryboard {
                                                         : buf.length))
                                 > 0) {
                     budget.charge(n);
-                    if (System.nanoTime() > deadline || n > maxBytes - bytes.size())
-                        throw new IOException("Preview limit");
+                    if (System.nanoTime() > deadline) throw new IOException("Preview deadline");
+                    if (n > maxBytes - bytes.size()) throw new IOException("Preview limit");
                     bytes.write(buf, 0, n);
                 }
             }
@@ -248,6 +250,7 @@ final class TvSeekStoryboard {
                 throw new IOException("Incomplete preview");
             return bytes.toByteArray();
         } finally {
+            budget.detach(connection);
             connection.disconnect();
         }
     }

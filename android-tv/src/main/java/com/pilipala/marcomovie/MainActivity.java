@@ -4273,6 +4273,8 @@ public final class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN && playbackControls != null)
+            playbackControls.cancelCommittedSeekPreview();
         if (handleQuickExit(event)) return true;
         if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
             markUserInteraction();
@@ -4480,7 +4482,16 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        if (event != null
+                && event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
+                && playbackControls != null) playbackControls.cancelCommittedSeekPreview();
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override
     protected void onPause() {
+        if (playbackControls != null) playbackControls.cancelCommittedSeekPreview();
         startupResumed = false;
         clearStartupBootGuard(getCacheDir());
         cancelActiveTransition();

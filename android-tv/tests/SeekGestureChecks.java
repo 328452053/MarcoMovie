@@ -39,6 +39,35 @@ public final class SeekGestureChecks {
     }
 
     public static void main(String[] args) {
+        TvSeekCommitWindow window = new TvSeekCommitWindow();
+        window.open(100, false, false);
+        check(
+                window.reserve(true, 101)
+                        && !window.reserve(true, 102)
+                        && window.reserve(false, 103)
+                        && !window.reserve(false, 104),
+                "Committed point allows only one index and one frame read");
+        check(
+                !window.expired(2599)
+                        && window.drew(2599)
+                        && window.expiresAt() == 3100
+                        && !window.drew(2600),
+                "A late committed draw is readable with a three-second hard stop");
+        window.open(200, true, true);
+        check(
+                !window.reserve(true, 201) && !window.reserve(false, 202),
+                "Reuse an already running exact index or frame");
+        check(
+                !window.expired(2699) && window.expired(2700) && !window.drew(2700),
+                "No new frame can appear after the 2.5s acquisition deadline");
+        window.open(300, false, false);
+        check(
+                window.drew(310) && window.expiresAt() == 1160,
+                "An immediately available committed frame holds briefly");
+        window.clear();
+        check(
+                !window.active() && !window.drew(1100),
+                "Cancellation invalidates all committed display deadlines");
         movingFrameChecks(1);
         movingFrameChecks(-1);
         for (int direction : new int[] {1, -1}) {

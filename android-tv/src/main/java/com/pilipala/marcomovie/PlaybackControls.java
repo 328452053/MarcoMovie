@@ -1791,6 +1791,15 @@ final class PlaybackControls {
         if (seekFramePreview != null) seekFramePreview.requestRemote(gesture);
     }
 
+    void settleSeekPreview(int target, int duration) {
+        if (seekFramePreview != null) seekFramePreview.settle(target, duration);
+        else if (seekPreviewAnchor != null) seekPreviewAnchor.end();
+    }
+
+    void cancelCommittedSeekPreview() {
+        if (seekFramePreview != null) seekFramePreview.endCommit();
+    }
+
     void updateTouchSeekPreview(int target, int duration) {
         if (seekPreviewAnchor != null) seekPreviewAnchor.update(target, duration);
         if (seekFramePreview != null) seekFramePreview.request(target, duration);
@@ -7418,7 +7427,8 @@ final class PlaybackControls {
             int max = Math.max(duration, position);
             if (timeline.getMax() != max) timeline.setMax(max);
             int clamped = Math.max(0, Math.min(position, max));
-            if (timeline.getProgress() != clamped) timeline.setProgress(clamped);
+            if ((seekFramePreview == null || !seekFramePreview.holdingCommit())
+                    && timeline.getProgress() != clamped) timeline.setProgress(clamped);
         } else {
             if (timeline.isEnabled()) timeline.setEnabled(false);
             if (timeline.getMax() != 100) timeline.setMax(100);

@@ -29,6 +29,33 @@ public final class TvPreviewRangeChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        TvPreviewRangeFile.Budget interrupted = new TvPreviewRangeFile.Budget(null, true);
+        java.util.concurrent.CountDownLatch disconnected =
+                new java.util.concurrent.CountDownLatch(1);
+        java.net.HttpURLConnection inFlight =
+                new java.net.HttpURLConnection(new java.net.URL("http://example.invalid/")) {
+                    public void disconnect() {
+                        disconnected.countDown();
+                    }
+
+                    public boolean usingProxy() {
+                        return false;
+                    }
+
+                    public void connect() {}
+                };
+        interrupted.attach(inFlight);
+        interrupted.cancel();
+        check(
+                disconnected.await(1, java.util.concurrent.TimeUnit.SECONDS)
+                        && !interrupted.active());
+        try {
+            interrupted.attach(inFlight);
+            throw new AssertionError("Cancelled budget restarted a connection");
+        } catch (java.io.IOException expected) {
+        }
+        System.out.println(
+                "PASS cancelling a preview closes in-flight HTTP and prevents a replacement request");
         checkHlsVod();
         for (int scale : new int[] {1, 2, 4}) {
             int safeLeft = 24 * scale, safeRight = 936 * scale, nodeTop = 440 * scale;
@@ -331,10 +358,8 @@ public final class TvPreviewRangeChecks {
                         else if (path.equals("/low.m3u8")) body = media.getBytes("UTF-8");
                         else if (path.equals("/second.ts")
                                 && "bytes=0-1023".equals(ex.getRequestHeaders().getFirst("Range")))
-                            body =
-                                    new byte
-                                            [65536]; // Server ignores Range; the client still
-                                                     // enforces its prefix cap.
+                            body = new byte[65536]; // Server ignores Range; the client still
+                        // enforces its prefix cap.
                         else throw new AssertionError("Unexpected HLS request " + path);
                         count.incrementAndGet();
                         ex.sendResponseHeaders(200, body.length);

@@ -46,6 +46,11 @@ final class TvSeekFramePreview {
     private final TvSeekStoryboard storyboard;
     private final TvHlsFramePreview hls;
     private final TvSeekPerf perf;
+    private final TvSeekCommitWindow commit = new TvSeekCommitWindow();
+    private final Runnable expireCommit = this::endCommit;
+    private int readingKey = -1, readingGesture;
+    private boolean readingIndex;
+    private volatile boolean transientFailure;
     private final int width, height;
     private final LruCache<Integer, Bitmap> cache = new LruCache<>(12);
     private final Runnable dispatch = this::startLatest;
@@ -171,13 +176,50 @@ final class TvSeekFramePreview {
     }
 
     void request(int positionMs, int durationMs) {
+        endCommit();
         remoteGesture = null;
         update(positionMs, durationMs);
     }
 
     void requestRemote(SeekGesture remote) {
+        endCommit();
         remoteGesture = remote;
         update(remote.target, remote.duration);
+    }
+
+    void settle(int positionMs, int durationMs) {
+        if (closed || durationMs <= 0 || budget == null) {
+            anchor.end();
+            cancel();
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        remoteGesture = null;
+        duration = durationMs;
+        int point = Math.max(0, Math.min(positionMs, durationMs - 1));
+        boolean sameRead = busy && readingGesture == gesture;
+        commit.open(
+                now,
+                sameRead && readingIndex,
+                sameRead && !readingIndex && readingKey == keyAt(point));
+        if (transientFailure) retryAfter = 0;
+        nextRead = now;
+        ui.removeCallbacks(dispatch);
+        anchor.update(positionMs, durationMs);
+        perf.report(TvSeekPerf.Event.COMMIT, "remote_release", point, durationMs, 0L, 0, 0);
+        ui.postAtTime(expireCommit, commit.expiresAt());
+        update(point, durationMs);
+        if (shown >= 0) panel.postInvalidateOnAnimation();
+    }
+
+    boolean holdingCommit() {
+        return commit.active();
+    }
+
+    void endCommit() {
+        if (!commit.active()) return;
+        anchor.end();
+        cancel();
     }
 
     private int keyAt(int time) {
@@ -197,11 +239,15 @@ final class TvSeekFramePreview {
 
     private void update(int positionMs, int durationMs) {
         if (closed || durationMs <= 0) return;
+        if (commit.expired(SystemClock.uptimeMillis())) {
+            endCommit();
+            return;
+        }
         duration = durationMs;
         target = Math.max(0, Math.min(positionMs, durationMs - 1));
         wanted = keyAt(target);
         if (budget == null) {
-            budget = new TvPreviewRangeFile.Budget(hls == null ? null : hls.userAgent);
+            budget = new TvPreviewRangeFile.Budget(hls == null ? null : hls.userAgent, hls != null);
             ensurePanel();
             anchor.preparePicture(panel);
             perf.report(
@@ -232,7 +278,12 @@ final class TvSeekFramePreview {
         }
         Bitmap hit = cache.get(wanted);
         if (hit != null) {
-            show(wanted, hit);
+            if (!commit.active()
+                    || Math.abs((long) sampleTime(wanted) - target) <= SeekGesture.TAP_MS) {
+                show(wanted, hit);
+            } else {
+                hide();
+            }
             if (remoteGesture == null || !remoteGesture.accelerated(SystemClock.uptimeMillis()))
                 return;
         } else {
@@ -286,8 +337,15 @@ final class TvSeekFramePreview {
         final int key = predicted < 0 ? wanted : predicted;
         if (cache.get(key) != null || missing.get(key)) return;
         final TvPreviewRangeFile.Budget currentBudget = budget;
+        boolean index =
+                (storyboard != null && !storyboard.ready()) || (hls != null && !hls.ready());
+        if (!commit.reserve(index, now)) return;
+        readingKey = key;
+        readingGesture = gesture;
+        readingIndex = index;
+        transientFailure = false;
         busy = true;
-        if (storyboard != null && !storyboard.ready() || hls != null && !hls.ready()) {
+        if (index) {
             WORKER.execute(
                     () -> {
                         List<TvSeekStoryboard.Cue> parsed = null;
@@ -297,6 +355,8 @@ final class TvSeekFramePreview {
                                 else parsed = storyboard.load(currentBudget);
                             }
                         } catch (Exception unavailable) {
+                            if (token == gesture)
+                                transientFailure = TvSeekPerf.isTransient(unavailable);
                             perf.report(
                                     TvSeekPerf.Event.FAILURE,
                                     TvSeekPerf.failure(unavailable),
@@ -370,7 +430,10 @@ final class TvSeekFramePreview {
                                     } else if (network) {
                                         // One failure must not trigger a request storm on a server
                                         // without Range.
-                                        retryAfter = SystemClock.uptimeMillis() + 15000;
+                                        retryAfter =
+                                                transientFailure && commit.active() && key != wanted
+                                                        ? 0
+                                                        : SystemClock.uptimeMillis() + 15000;
                                     } else {
                                         missing.put(key, true);
                                     }
@@ -443,6 +506,7 @@ final class TvSeekFramePreview {
                 perf.report(TvSeekPerf.Event.FAILURE, "decoder_frame", position, 0, started, 0, 0);
             return result;
         } catch (Exception | OutOfMemoryError unreadable) {
+            if (!currentBudget.cancelled()) transientFailure = TvSeekPerf.isTransient(unreadable);
             perf.report(
                     TvSeekPerf.Event.FAILURE,
                     TvSeekPerf.failure(unreadable),
@@ -500,7 +564,21 @@ final class TvSeekFramePreview {
 
                         @Override
                         protected void dispatchDraw(android.graphics.Canvas canvas) {
+                            long now = SystemClock.uptimeMillis();
+                            if (commit.expired(now)) return;
                             super.dispatchDraw(canvas);
+                            if (shown >= 0 && commit.drew(now)) {
+                                perf.report(
+                                        TvSeekPerf.Event.COMMIT_DRAW,
+                                        "drawn",
+                                        sampleTime(shown),
+                                        target,
+                                        commit.startedAt(),
+                                        getWidth(),
+                                        getHeight());
+                                ui.removeCallbacks(expireCommit);
+                                ui.postAtTime(expireCommit, commit.expiresAt());
+                            }
                             if (shown >= 0 && shown != lastDrawn) {
                                 lastDrawn = shown;
                                 perf.report(
@@ -576,6 +654,9 @@ final class TvSeekFramePreview {
     }
 
     void cancel() {
+        commit.clear();
+        transientFailure = false;
+        ui.removeCallbacks(expireCommit);
         gesture++;
         ui.removeCallbacks(dispatch);
         if (budget != null) budget.cancel();

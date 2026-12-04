@@ -50,6 +50,22 @@ public final class R3HudChecks {
         testSeekPreviewPreference();
         String preview = readJava("TvSeekFramePreview.java");
         String anchor = readJava("TvSeekPreviewAnchor.java");
+        String playback = readJava("PlaybackController.java");
+        String activity = readJava("MainActivity.java");
+        check(
+                playback.indexOf(
+                                        "a.player.seekTo(target);",
+                                        playback.indexOf("boolean releasedRemoteKey"))
+                                < playback.indexOf(
+                                        "a.playbackControls.settleSeekPreview(target",
+                                        playback.indexOf("boolean releasedRemoteKey"))
+                        && playback.contains("finishSeek(a, !event.isCanceled(), true)"),
+                "Only completed remote key release can hold the thumbnail, after the real seek");
+        check(
+                activity.contains("playbackControls.cancelCommittedSeekPreview()")
+                        && preview.contains("commit.clear()")
+                        && preview.contains("ui.removeCallbacks(expireCommit)"),
+                "Fresh input and lifecycle teardown invalidate the committed preview");
         check(
                 preview.contains("anchor.preparePicture(panel)")
                         && anchor.contains("pictureReady ? View.VISIBLE : View.INVISIBLE")

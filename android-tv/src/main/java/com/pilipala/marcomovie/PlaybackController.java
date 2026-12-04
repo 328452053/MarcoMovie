@@ -2532,6 +2532,7 @@ final class PlaybackController {
 
     static void minimizePlayback(MainActivity a) {
         if (a.playbackControls == null || a.miniMode) return;
+        a.playbackControls.cancelCommittedSeekPreview();
         if (a.playerLocked) {
             setPlayerLocked(a, false);
         }
@@ -4720,8 +4721,14 @@ final class PlaybackController {
     }
 
     static void finishSeek(MainActivity a, boolean commit) {
+        finishSeek(a, commit, false);
+    }
+
+    private static void finishSeek(MainActivity a, boolean commit, boolean releasedRemoteKey) {
         if (!a.seekGesture.active) return;
-        if (a.playbackControls != null) a.playbackControls.cancelSeekPreview();
+        boolean settle =
+                releasedRemoteKey && commit && a.isTvDevice() && a.player != null && a.prepared;
+        if (!settle && a.playbackControls != null) a.playbackControls.cancelSeekPreview();
         int dir = a.seekGesture.direction;
         a.seekGesture.advance(SystemClock.uptimeMillis());
         int target = a.seekGesture.target;
@@ -4731,6 +4738,9 @@ final class PlaybackController {
             if (a.playbackControls != null) a.playbackControls.recordUserSeek(target);
             else notifyPendingHistoryMigrationSeek(a, target);
             a.player.seekTo(target);
+            if (settle && a.playbackControls != null) {
+                a.playbackControls.settleSeekPreview(target, a.seekGesture.duration);
+            }
             if (a.playingBookmark != null) a.playingBookmark.position = Math.max(0, target);
             savePlaybackHistory(a, true);
         }
@@ -5272,7 +5282,7 @@ final class PlaybackController {
                     && a.seekGesture.active
                     && a.seekGesture.direction == direction
                     && (a.activeSeekKeyCode == 0 || a.activeSeekKeyCode == key)) {
-                finishSeek(a, !event.isCanceled());
+                finishSeek(a, !event.isCanceled(), true);
             }
             return true;
         }
