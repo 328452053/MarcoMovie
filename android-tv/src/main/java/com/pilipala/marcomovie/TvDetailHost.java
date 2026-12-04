@@ -1789,11 +1789,7 @@ final class TvDetailHost {
         }
 
         // Mount immediately so entering detail is instant
-        a.root.removeView(a.scroll);
-        a.root.addView(ui.view, new FrameLayout.LayoutParams(-1, -1));
-        TvEpisodeFirstPaint.attach(ui.view, paintStart, initiallyPlayable);
-        a.scroll = ui.scroll;
-        a.body = ui.content;
+        mountDetail(a, ui, paintStart, initiallyPlayable);
 
         if (!initiallyPlayable) {
             ui.setLoadingStatus("正在获取播放线路…");
@@ -2313,6 +2309,7 @@ final class TvDetailHost {
             Cms.Video curated,
             String verifiedBackdrop,
             String verifiedLogoUrl) {
+        final long paintStart = TvEpisodeFirstPaint.start();
         final String query = curated.title == null ? "" : curated.title.trim();
         a.renderPage(query.isEmpty() ? "热门推荐" : query, "");
         final MainActivity.Screen screen = a.current;
@@ -2497,10 +2494,7 @@ final class TvDetailHost {
                     }
                 });
 
-        a.root.removeView(a.scroll);
-        a.root.addView(ui.view, new FrameLayout.LayoutParams(-1, -1));
-        a.scroll = ui.scroll;
-        a.body = ui.content;
+        mountDetail(a, ui, paintStart, false);
         screen.focus = "detail-favorite";
         a.restore(screen);
 
@@ -2529,6 +2523,14 @@ final class TvDetailHost {
                 detailBound,
                 activeSourceRequestSerial,
                 () -> focusReadyPlayIfAtEntry(a, screen, ui));
+    }
+
+    private static void mountDetail(MainActivity a, TvV17DetailScreen ui, long started, boolean playable) {
+        a.root.removeView(a.scroll);
+        a.root.addView(ui.view, new FrameLayout.LayoutParams(-1, -1));
+        TvEpisodeFirstPaint.attach(ui.view, started, playable);
+        a.scroll = ui.scroll;
+        a.body = ui.content;
     }
 
     private static void focusReadyPlayIfAtEntry(

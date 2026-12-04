@@ -1420,6 +1420,19 @@ final class HomeScreen {
         }
     }
 
+    private void openCuratedCard(Cms.Video item) {
+        TvEpisodeFirstPaint.fromClick(
+                () -> {
+                    ImmersivePoster.primePendingDetailArtwork(a, item);
+                    ImmersivePoster.ArtworkBundle art = ImmersivePoster.peekResolvedArtwork(a, item);
+                    TvDetailHost.openCurated(
+                            a,
+                            item,
+                            art != null ? art.backdropUrl : null,
+                            art != null ? art.logoUrl : null);
+                });
+    }
+
     private void renderCuratedSection(final TvCuratedHome.Catalog catalog) {
         if (curatedHost == null || catalog == null) return;
         cancelHeroPreview();
@@ -2481,15 +2494,7 @@ final class HomeScreen {
                 v -> {
                     if (heroList.isEmpty()) return;
                     int idx = Math.max(0, Math.min(heroList.size() - 1, curatedHeroIndex));
-                    Cms.Video selectedHero = heroList.get(idx);
-                    ImmersivePoster.primePendingDetailArtwork(a, selectedHero);
-                    ImmersivePoster.ArtworkBundle art =
-                            ImmersivePoster.peekResolvedArtwork(a, selectedHero);
-                    TvDetailHost.openCurated(
-                            a,
-                            selectedHero,
-                            art != null ? art.backdropUrl : null,
-                            art != null ? art.logoUrl : null);
+                    openCuratedCard(heroList.get(idx));
                 });
         playBtn.setOnKeyListener(
                 (v, keyCode, ev) -> {
@@ -2841,17 +2846,7 @@ final class HomeScreen {
             focusable(card, tagPrefix + ":" + i);
             TvV17PosterCard.focus(a, card, name, false);
             card.setContentDescription(item.title);
-            card.setOnClickListener(
-                    v -> {
-                        ImmersivePoster.primePendingDetailArtwork(a, item);
-                        ImmersivePoster.ArtworkBundle bundle =
-                                ImmersivePoster.peekResolvedArtwork(a, item);
-                        TvDetailHost.openCurated(
-                                a,
-                                item,
-                                bundle != null ? bundle.backdropUrl : null,
-                                bundle != null ? bundle.logoUrl : null);
-                    });
+            card.setOnClickListener(v -> openCuratedCard(item));
             card.setOnFocusChangeListener(
                     (v, f) -> {
                         TvV17PosterCard.focus(a, card, name, f);

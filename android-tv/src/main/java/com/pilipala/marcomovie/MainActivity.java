@@ -927,6 +927,10 @@ public final class MainActivity extends Activity {
     /** Opens a list card without leaving an invisible redirect page in the back stack. */
     void openListing(Cms.Site s, Cms.Video v) {
         if (v == null) return;
+        TvEpisodeFirstPaint.fromClick(() -> routeListing(s, v));
+    }
+
+    private void routeListing(Cms.Site s, Cms.Video v) {
         if ("folder".equalsIgnoreCase(v.tag)) {
             open(new Screen(() -> videos(s, v.id, v.title, 1, null)), true);
             return;

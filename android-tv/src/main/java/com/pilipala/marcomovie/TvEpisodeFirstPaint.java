@@ -24,9 +24,10 @@ final class TvEpisodeFirstPaint
     private static final String TAG = "MarcoDetailPerf";
     private static int nextVisit;
     private static TvEpisodeFirstPaint active;
+    private static long clickTime;
     private final int visit = ++nextVisit;
     private final View root;
-    private final ViewGroup grid;
+    private final ViewGroup grid, sources;
     private final long started;
     private final Rect visible = new Rect();
     private final WeakHashMap<View, Integer> starts = new WeakHashMap<>();
@@ -34,10 +35,29 @@ final class TvEpisodeFirstPaint
     private ViewGroup row;
     private int goal, textPeak, artPeak, summaryPeak;
     private long gridVisible;
-    private boolean drawn;
+    private boolean drawn, sourceReady, linesReady;
     private Runnable focusCheck;
 
+    /** Scope the timestamp to synchronous navigation from this main-thread click. */
+    static void fromClick(Runnable action) {
+        if (clickTime != 0 || !Log.isLoggable(TAG, Log.DEBUG)) {
+            action.run();
+            return;
+        }
+        clickTime = SystemClock.uptimeMillis();
+        try {
+            action.run();
+        } finally {
+            clickTime = 0;
+        }
+    }
+
     static long start() {
+        if (clickTime != 0) {
+            long started = clickTime;
+            clickTime = 0;
+            return started;
+        }
         return Log.isLoggable(TAG, Log.DEBUG) ? SystemClock.uptimeMillis() : 0;
     }
 
@@ -52,6 +72,7 @@ final class TvEpisodeFirstPaint
         this.root = root;
         this.started = started;
         grid = root.findViewWithTag("detail-tier3-grid");
+        sources = root.findViewWithTag("detail-tier1-rail");
         root.addOnAttachStateChangeListener(this);
         root.getViewTreeObserver().addOnDrawListener(this);
         root.getViewTreeObserver().addOnGlobalFocusChangeListener(this);
@@ -111,9 +132,18 @@ final class TvEpisodeFirstPaint
             drawn = true;
             log("detail_draw", "");
         }
-        if (grid == null || !grid.isShown() || !root.hasWindowFocus() || grid.getChildCount() == 0)
-            return;
+        // The first source-rail child always switches warehouses. Actual site buttons follow it.
+        if (!sourceReady && sources != null && sources.getChildCount() > 1) {
+            sourceReady = true;
+            log("ready_source", "");
+        }
+        if (grid == null || grid.getChildCount() == 0) return;
         ViewGroup first = (ViewGroup) grid.getChildAt(0);
+        if (!linesReady && first.getChildAt(0) instanceof TvEpisodeFocusCard) {
+            linesReady = true;
+            log("lines_ready", "");
+        }
+        if (!grid.isShown() || !root.hasWindowFocus()) return;
         if (!first.getLocalVisibleRect(visible) || visible.isEmpty()) return;
         if (gridVisible == 0) {
             gridVisible = SystemClock.uptimeMillis();
