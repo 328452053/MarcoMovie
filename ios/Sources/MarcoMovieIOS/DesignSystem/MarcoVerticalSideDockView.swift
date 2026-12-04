@@ -849,10 +849,20 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         return (aligned, aligned.width > 1.0 && aligned.height > 1.0 ? 1.0 : 0.0)
     }
 
-    private func applySelectionIndicatorFrameImmediately() {
-        if bounds.width > 1.0 && bounds.height > 1.0 {
-            navCapsuleSurface.layoutIfNeeded()
+    private static func layoutSubtreeIfNeeded(_ view: UIView) {
+        view.layoutIfNeeded()
+        for subview in view.subviews {
+            layoutSubtreeIfNeeded(subview)
         }
+    }
+
+    private func ensureDockSubtreeLayoutIfNeeded() {
+        guard bounds.width > 1.0 && bounds.height > 1.0 else { return }
+        Self.layoutSubtreeIfNeeded(glassContainerView)
+    }
+
+    private func applySelectionIndicatorFrameImmediately() {
+        ensureDockSubtreeLayoutIfNeeded()
         let target = targetIndicatorFrame()
         selectionIndicatorView.frame = target.frame
         selectionIndicatorView.layer.cornerRadius = min(target.frame.width, target.frame.height) * 0.5
@@ -864,7 +874,7 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         selectionAnimator = nil
         isAnimatingSelectionIndicator = false
 
-        navCapsuleSurface.contentView.layoutIfNeeded()
+        ensureDockSubtreeLayoutIfNeeded()
         let target = targetIndicatorFrame()
 
         let canAnimate = animated

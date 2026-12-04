@@ -6339,11 +6339,13 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let standardBar = MarcoPadTopTabBarView()
         standardBar.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(standardBar)
+        let standardWidthConstraint = standardBar.widthAnchor.constraint(equalToConstant: 404.0)
+        let standardHeightConstraint = standardBar.heightAnchor.constraint(equalToConstant: MarcoPadTopTabBarView.standardHeight)
         NSLayoutConstraint.activate([
             standardBar.topAnchor.constraint(equalTo: container.topAnchor, constant: 40.0),
             standardBar.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            standardBar.widthAnchor.constraint(equalToConstant: 404.0),
-            standardBar.heightAnchor.constraint(equalToConstant: MarcoPadTopTabBarView.standardHeight),
+            standardWidthConstraint,
+            standardHeightConstraint,
         ])
         container.setNeedsLayout()
         container.layoutIfNeeded()
@@ -6360,6 +6362,32 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 context: "StandardPad[\(section)]"
             )
         }
+
+        // 1b. Dynamic 46pt -> 42pt -> 46pt transition (matching RootNavigationCoordinator iPad <-> Duo Book resize)
+        standardBar.isCompactDuoLayout = true
+        standardWidthConstraint.constant = 296.0
+        standardHeightConstraint.constant = MarcoPadTopTabBarView.compactDuoHeight
+        container.setNeedsLayout()
+        container.layoutIfNeeded()
+        assertSingleLayerConcentricPadTopTabBar(
+            standardBar,
+            expectedBarHeight: MarcoPadTopTabBarView.compactDuoHeight,
+            expectedInset: MarcoPadTopTabBarView.compactDuoConcentricInset,
+            activeSection: .home,
+            context: "DynamicResize46To42"
+        )
+        standardBar.isCompactDuoLayout = false
+        standardWidthConstraint.constant = 404.0
+        standardHeightConstraint.constant = MarcoPadTopTabBarView.standardHeight
+        container.setNeedsLayout()
+        container.layoutIfNeeded()
+        assertSingleLayerConcentricPadTopTabBar(
+            standardBar,
+            expectedBarHeight: MarcoPadTopTabBarView.standardHeight,
+            expectedInset: MarcoPadTopTabBarView.standardConcentricInset,
+            activeSection: .home,
+            context: "DynamicResize42To46"
+        )
 
         // 2. Compact Duo MarcoPadTopTabBarView (42pt bar, 3.0pt equidistant concentric inset -> 36pt/r18 indicator)
         let compactBar = MarcoPadTopTabBarView()

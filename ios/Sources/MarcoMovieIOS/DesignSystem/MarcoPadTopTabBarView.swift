@@ -667,11 +667,20 @@ public final class MarcoPadTopTabBarView: UIView, UIPointerInteractionDelegate {
         return (aligned, alpha)
     }
 
-    private func applySelectionIndicatorFrameImmediately() {
-        if bounds.width > 1.0 && bounds.height > 1.0 {
-            tabCapsuleSurface.layoutIfNeeded()
-            searchCapsuleSurface.layoutIfNeeded()
+    private static func layoutSubtreeIfNeeded(_ view: UIView) {
+        view.layoutIfNeeded()
+        for subview in view.subviews {
+            layoutSubtreeIfNeeded(subview)
         }
+    }
+
+    private func ensureCapsuleSubtreeLayoutIfNeeded() {
+        guard bounds.width > 1.0 && bounds.height > 1.0 else { return }
+        Self.layoutSubtreeIfNeeded(glassContainerView)
+    }
+
+    private func applySelectionIndicatorFrameImmediately() {
+        ensureCapsuleSubtreeLayoutIfNeeded()
         let target = targetIndicatorFrame()
         selectionIndicatorView.frame = target.frame
         selectionIndicatorView.layer.cornerRadius = target.frame.height * 0.5
@@ -688,8 +697,7 @@ public final class MarcoPadTopTabBarView: UIView, UIPointerInteractionDelegate {
         selectionAnimator = nil
         isAnimatingSelectionIndicator = false
 
-        tabCapsuleSurface.contentView.layoutIfNeeded()
-        searchCapsuleSurface.contentView.layoutIfNeeded()
+        ensureCapsuleSubtreeLayoutIfNeeded()
         let target = targetIndicatorFrame()
         let searchTarget = targetSearchIndicatorFrame()
 
