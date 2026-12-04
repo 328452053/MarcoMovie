@@ -54,9 +54,18 @@ final class TvPreviewRangeFile implements Closeable {
     }
 
     static final class Budget {
+        final String userAgent;
         private volatile int available = 4 * 1024 * 1024;
         private volatile boolean cancelled;
         private Pages sharedPages;
+
+        Budget() {
+            this(null);
+        }
+
+        Budget(String userAgent) {
+            this.userAgent = userAgent;
+        }
 
         boolean active() {
             return !cancelled && available > 0;
@@ -151,6 +160,7 @@ final class TvPreviewRangeFile implements Closeable {
             con.setUseCaches(false);
             con.setRequestProperty("Range", "bytes=" + at + "-" + end);
             con.setRequestProperty("Accept-Encoding", "identity");
+            if (budget.userAgent != null) con.setRequestProperty("User-Agent", budget.userAgent);
             if (validator != null) con.setRequestProperty("If-Range", validator);
             if (con.getResponseCode() != 206) throw new IOException("Range unavailable");
             String range = con.getHeaderField("Content-Range");

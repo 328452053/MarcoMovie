@@ -37,6 +37,7 @@ public final class TvEpisodeMetadataChecks {
     }
 
     private static void sourcePolicyTests() throws Exception {
+        parsedSiteAccess();
         Cms.Site site = new Cms.Site();
         site.key = "fixture";
         site.api = "https://media.test/api";
@@ -86,6 +87,79 @@ public final class TvEpisodeMetadataChecks {
         cancelledStoryboardRead(site);
     }
 
+    private static void parsedSiteAccess() throws Exception {
+        String host = "http://127.0.0.1:18767";
+        JSONObject config =
+                new JSONObject()
+                        .put(
+                                "sites",
+                                new JSONArray()
+                                        .put(
+                                                new JSONObject()
+                                                        .put("key", "fixture")
+                                                        .put("name", "观测站")
+                                                        .put("type", 4)
+                                                        .put("api", host + "/api")));
+        Cms.Site site = Cms.parseConfig(config.toString(), host + "/config.json").sites.get(0);
+        expect(
+                site.headers.size() == 1 && Cms.USER_AGENT.equals(site.headers.get("User-Agent")),
+                "normal configuration parsing supplies the application User-Agent");
+        JSONObject ua = new JSONObject().put("user-agent", Cms.USER_AGENT);
+        JSONArray episodes =
+                new JSONArray()
+                        .put(row("第1集", host + "/ridge.mp4").put("headers", ua))
+                        .put(
+                                row("第2集", host + "/ridge.m3u8")
+                                        .put("previewVtt", "ridge.vtt")
+                                        .put(
+                                                "media",
+                                                new JSONObject().put("header", ua.toString())));
+        Cms.Line line =
+                parse(
+                                new JSONObject()
+                                        .put("vod_id", "real-config")
+                                        .put("vod_name", "观测手记")
+                                        .put("vod_play_list", new JSONArray().put(lane(episodes))))
+                        .lines
+                        .get(0);
+        Cms.Episode mp4 = line.episodes.get(0), hls = line.episodes.get(1);
+        mp4.headers.put("USER-AGENT", Cms.USER_AGENT);
+        TvEpisodeStillFrame.Source file = TvEpisodeStillFrame.sourceFor(site, mp4, "", false);
+        TvEpisodeStillFrame.Source track = TvEpisodeStillFrame.sourceFor(site, hls, "", false);
+        expect(
+                file != null && file.address.equals(host + "/ridge.mp4") && file.track == null,
+                "public progressive episode survives the parsed site and episode default headers");
+        expect(
+                track != null
+                        && track.track != null
+                        && track.track.index.toString().equals(host + "/ridge.vtt"),
+                "public VTT survives a serialized default UA inside structured episode media");
+        site.headers.put("User-Agent", "custom-profile");
+        expect(
+                TvEpisodeStillFrame.sourceFor(site, mp4, "", false) == null,
+                "custom site agent remains excluded");
+        site.headers.put("User-Agent", Cms.USER_AGENT);
+        mp4.headers.put("USER-AGENT", "custom-device");
+        expect(
+                TvEpisodeStillFrame.sourceFor(site, mp4, "", false) == null,
+                "custom episode agent remains excluded");
+        hls.details
+                .getJSONObject("media")
+                .put(
+                        "header",
+                        new JSONObject()
+                                .put("user-agent", Cms.USER_AGENT)
+                                .put("Authorization", "test")
+                                .toString());
+        expect(
+                TvEpisodeStillFrame.sourceFor(site, hls, "", false) == null,
+                "default agent never masks nested authentication");
+        hls.details.getJSONObject("media").put("header", "{bad");
+        expect(
+                TvEpisodeStillFrame.sourceFor(site, hls, "", false) == null,
+                "malformed header data stays excluded");
+    }
+
     private static void cancelledStoryboardRead(Cms.Site site) throws Exception {
         com.sun.net.httpserver.HttpServer server =
                 com.sun.net.httpserver.HttpServer.create(
@@ -94,9 +168,28 @@ public final class TvEpisodeMetadataChecks {
         java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.atomic.AtomicInteger hits =
                 new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicReference<String> sentAgent =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        server.createContext(
+                "/bytes.mp4",
+                exchange -> {
+                    try {
+                        if (!Cms.USER_AGENT.equals(
+                                exchange.getRequestHeaders().getFirst("User-Agent"))) {
+                            exchange.sendResponseHeaders(403, -1);
+                            return;
+                        }
+                        exchange.getResponseHeaders().set("Content-Range", "bytes 0-0/1");
+                        exchange.sendResponseHeaders(206, 1);
+                        exchange.getResponseBody().write(1);
+                    } finally {
+                        exchange.close();
+                    }
+                });
         server.createContext(
                 "/thumbs.vtt",
                 exchange -> {
+                    sentAgent.set(exchange.getRequestHeaders().getFirst("User-Agent"));
                     hits.incrementAndGet();
                     opened.countDown();
                     try {
@@ -111,6 +204,17 @@ public final class TvEpisodeMetadataChecks {
         java.util.concurrent.ExecutorService caller =
                 java.util.concurrent.Executors.newSingleThreadExecutor();
         try {
+            try (TvPreviewRangeFile file =
+                    new TvPreviewRangeFile(
+                            new java.net.URL(
+                                    "http://127.0.0.1:"
+                                            + server.getAddress().getPort()
+                                            + "/bytes.mp4"),
+                            new TvPreviewRangeFile.Budget(Cms.USER_AGENT))) {
+                expect(
+                        file.size() == 1,
+                        "the bounded direct-file request sends the application User-Agent");
+            }
             Cms.Episode ep = new Cms.Episode();
             ep.url = "http://127.0.0.1:" + server.getAddress().getPort() + "/series.m3u8";
             ep.details = new JSONObject().put("previewVtt", "thumbs.vtt");
@@ -121,6 +225,9 @@ public final class TvEpisodeMetadataChecks {
             expect(
                     opened.await(3, java.util.concurrent.TimeUnit.SECONDS),
                     "background VTT access started");
+            expect(
+                    Cms.USER_AGENT.equals(sentAgent.get()),
+                    "the public VTT request sends the application User-Agent");
             long now = System.nanoTime();
             expect(
                     new TvEpisodeStillFrame(null, source).read() == null

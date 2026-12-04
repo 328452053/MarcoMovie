@@ -39,7 +39,7 @@ final class TvEpisodeStillFrame {
                     });
     private final Context app;
     private final Source source;
-    private final TvPreviewRangeFile.Budget budget = new TvPreviewRangeFile.Budget();
+    private final TvPreviewRangeFile.Budget budget = new TvPreviewRangeFile.Budget(Cms.USER_AGENT);
     private final FutureTask<Bitmap> work = new FutureTask<>(this::load);
 
     static final class Source {
@@ -82,8 +82,8 @@ final class TvEpisodeStillFrame {
                 || (site.api != null
                         && (site.api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX)
                                 || site.api.startsWith(AlistEngine.PREFIX)))
-                || !site.headers.isEmpty()
-                || !ep.headers.isEmpty()) return null;
+                || hasCustomHeaders(site.headers)
+                || hasCustomHeaders(ep.headers)) return null;
         Source fallback = null;
         if (ep.details != null
                 && clipUrl != null
@@ -134,9 +134,34 @@ final class TvEpisodeStillFrame {
     private static boolean hasHeaders(JSONObject obj, String key) {
         Object headers = obj.opt(key);
         if (headers == null || headers == JSONObject.NULL) return false;
-        return headers instanceof JSONObject
-                ? ((JSONObject) headers).length() != 0
-                : !headers.toString().trim().isEmpty();
+        if (headers instanceof String) {
+            String raw = ((String) headers).trim();
+            if (raw.isEmpty()) return false;
+            try {
+                org.json.JSONTokener tokens = new org.json.JSONTokener(raw);
+                headers = tokens.nextValue();
+                if (tokens.nextClean() != 0) return true;
+            } catch (org.json.JSONException invalid) {
+                return true;
+            }
+        }
+        if (!(headers instanceof JSONObject)) return true;
+        JSONObject map = (JSONObject) headers;
+        for (java.util.Iterator<String> keys = map.keys(); keys.hasNext(); ) {
+            String name = keys.next();
+            if (!defaultUserAgent(name, map.opt(name))) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasCustomHeaders(java.util.Map<String, String> headers) {
+        for (java.util.Map.Entry<String, String> header : headers.entrySet())
+            if (!defaultUserAgent(header.getKey(), header.getValue())) return true;
+        return false;
+    }
+
+    private static boolean defaultUserAgent(String name, Object value) {
+        return "User-Agent".equalsIgnoreCase(name) && Cms.USER_AGENT.equals(value);
     }
 
     TvEpisodeStillFrame(Context app, Source source) {

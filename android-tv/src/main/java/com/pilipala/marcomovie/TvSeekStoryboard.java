@@ -187,6 +187,8 @@ final class TvSeekStoryboard {
             connection.setReadTimeout(1500);
             connection.setUseCaches(false);
             connection.setRequestProperty("Accept-Encoding", "identity");
+            if (budget.userAgent != null)
+                connection.setRequestProperty("User-Agent", budget.userAgent);
             if (connection.getResponseCode() != 200) throw new IOException("Preview unavailable");
             int length = connection.getContentLength();
             String coding = connection.getHeaderField("Content-Encoding");
