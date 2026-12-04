@@ -226,12 +226,13 @@ private final class V17MockSmb2Responder: @unchecked Sendable {
 
             var outgoing = Data()
             while state.buffer.count >= 4 {
-                let frameLen = (Int(state.buffer[1]) << 16)
-                    | (Int(state.buffer[2]) << 8)
-                    | Int(state.buffer[3])
+                let base = state.buffer.startIndex
+                let frameLen = (Int(state.buffer[base + 1]) << 16)
+                    | (Int(state.buffer[base + 2]) << 8)
+                    | Int(state.buffer[base + 3])
                 guard state.buffer.count >= 4 + frameLen else { break }
-                let pkt = state.buffer.subdata(in: 4..<(4 + frameLen))
-                state.buffer.removeFirst(4 + frameLen)
+                let pkt = Data(state.buffer[(base + 4)..<(base + 4 + frameLen)])
+                state.buffer = Data(state.buffer[(base + 4 + frameLen)...])
                 guard pkt.count >= 64 else { continue }
 
                 let cmd = Self.u16LE(pkt, 12)
