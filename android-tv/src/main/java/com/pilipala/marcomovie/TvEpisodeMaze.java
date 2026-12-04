@@ -181,9 +181,10 @@ final class TvEpisodeMaze {
             if (status == 404) return new JSONObject();
             if (path.startsWith("/lookup/") && (status == 301 || status == 302)) {
                 String location = conn.getHeaderField("Location");
-                if (location != null
-                        && location.matches(
-                                "(?:https://api[.]tvmaze[.]com)?/shows/[1-9][0-9]{0,9}"))
+                if (location != null && location.startsWith(ORIGIN + "/")) {
+                    location = location.substring(ORIGIN.length());
+                }
+                if (location != null && location.matches("/shows/[1-9][0-9]{0,9}"))
                     return new JSONObject()
                             .put("showId", location.substring(location.lastIndexOf('/') + 1));
                 return new JSONObject();
@@ -238,7 +239,8 @@ final class TvEpisodeMaze {
                 JSONObject links = obj.optJSONObject("_links");
                 JSONObject show = links == null ? null : links.optJSONObject("show");
                 String href = TvEpisodeMetadata.text(show, "href");
-                if (!href.matches("https://api[.]tvmaze[.]com/shows/[1-9][0-9]{0,9}")) continue;
+                if (!href.startsWith(ORIGIN + "/") ||
+                        !href.substring(ORIGIN.length()).matches("/shows/[1-9][0-9]{0,9}")) continue;
                 JSONObject image = obj.optJSONObject("image");
                 String pic = TvEpisodeMetadata.text(image, "medium");
                 if (pic.isEmpty()) pic = TvEpisodeMetadata.text(image, "original");

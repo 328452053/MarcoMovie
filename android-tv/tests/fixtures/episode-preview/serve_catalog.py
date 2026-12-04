@@ -24,13 +24,19 @@ SHOWCASE_EPISODES = [
 HLS_FILES = {"ridge.m3u8", "ridge.vtt", "ridge-sprite.jpg"} | {f"ridge-{i:02d}.ts" for i in range(16)}
 
 
-def series(base, films=EPISODES):
+def series(base, films=EPISODES, plain_hls=False):
     episodes = []
     for number, name, key, summary in films:
         episodes.append(dict(name=f"第{number}集", title=name, season_number=1, episode_number=number,
                              overview=summary, url=f"{base}/{key}.mp4", still_url=f"{base}/{key}.jpg",
                              preview_clip_url=f"{base}/{key}-clip.mp4"))
-    episodes[2].update(url=f"{base}/ridge.m3u8", previewVtt=f"{base}/ridge.vtt")
+    ridge = episodes[2]
+    ridge["url"] = f"{base}/ridge.m3u8"
+    if plain_hls:
+        ridge.pop("still_url")
+        ridge.pop("preview_clip_url")
+    else:
+        ridge["previewVtt"] = f"{base}/ridge.vtt"
     episodes.append(dict(name="特别篇", url=f"{base}/harbor.mp4?edition=special"))
     return dict(vod_id="field-notes-1", vod_name="海岸观测手记", vod_year="2026",
                 vod_pic=f"{base}/harbor.jpg", vod_remarks="原创动态测试片",
@@ -66,6 +72,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--showcase", action="store_true", help="Include three additional films for the four-column TV catalog.")
     modes.add_argument("--still-fallback", action="store_true", help="Separate still, first-frame and direct-MP4 fallback catalog.")
+    modes.add_argument("--plain-hls", action="store_true", help="Episode 2 has only a public HLS VOD, without a still, clip or WebVTT track.")
     args = parser.parse_args()
     films = EPISODES + SHOWCASE_EPISODES if args.showcase else EPISODES
     files = HLS_FILES | {key + suffix for _, _, key, _ in films for suffix in (".mp4", ".jpg", "-clip.mp4")}
@@ -95,7 +102,7 @@ def main():
                 elif "play" in query:
                     payload = dict(parse=0, url=query["play"][0])
                 else:
-                    show = still_fallback_series(base) if args.still_fallback else series(base, films)
+                    show = still_fallback_series(base) if args.still_fallback else series(base, films, args.plain_hls)
                     payload = {"class": [{"type_id":"demo","type_name":"观测手记"}],
                                "list": [show], "page":1, "pagecount":1, "total":1}
                 data = json.dumps(payload, ensure_ascii=False).encode("utf-8")

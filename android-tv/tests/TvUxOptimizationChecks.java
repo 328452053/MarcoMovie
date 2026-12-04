@@ -3641,7 +3641,8 @@ public final class TvUxOptimizationChecks {
                 detailSrcTv.contains(
                                 "protected void onLayout(boolean changed, int l, int t, int r, int"
                                         + " b)")
-                        && detailSrcTv.contains("card.bindEpisode(episode, scraped, parts[0], state);"),
+                        && detailSrcTv.contains("rich.bindEpisode(episode, scraped, parts[0], state);")
+                        && detailSrcTv.contains("compact.button(a, tag, episode.name, parts, bookmarked, play)"),
                 "TV DetailScreen EqualHeightEpisodeRow enforces exact card alignment in onLayout"
                         + " and binds each card to its own episode");
 

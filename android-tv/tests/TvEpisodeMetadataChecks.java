@@ -352,7 +352,7 @@ public final class TvEpisodeMetadataChecks {
                         && !TvEpisodeMetadata.externalAllowed(false, true, true, site)
                         && !TvEpisodeMetadata.externalAllowed(false, false, false, site),
                 "explicit switch and private mode");
-        site.api = "https://192.168.2.2/library";
+        site.api = "https://127.0.0.1/library";
         expect(
                 !TvEpisodeMetadata.externalAllowed(false, false, true, site),
                 "LAN library titles stay private");
