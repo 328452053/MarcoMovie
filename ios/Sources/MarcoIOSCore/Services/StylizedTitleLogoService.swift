@@ -2669,6 +2669,18 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let tmdbStarted = (tmdbTask != nil)
         var tmdbCompleted = !tmdbStarted
         var pendingBingWinner: StylizedLogoResolved?
+        var didExtendForAuthoritativeOcr = false
+        let authoritativeOcrGraceSeconds: TimeInterval = 0.65
+
+        func scheduleGraceTimer(_ seconds: TimeInterval) {
+            let graceNanos = UInt64(max(0.01, seconds) * 1_000_000_000)
+            let timerTask = Task<Void, Never> {
+                try? await Task.sleep(nanoseconds: graceNanos)
+                guard !Task.isCancelled else { return }
+                streamContinuation.yield(.graceTimeout)
+            }
+            registry.setGraceTask(timerTask)
+        }
 
         return await withTaskCancellationHandler {
             for await event in stream {
@@ -2709,20 +2721,21 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                                 return (bingResolved, nil)
                             }
                             let elapsed = CFAbsoluteTimeGetCurrent() - raceStart
-                            let graceWait = Self.computeBingGraceWaitSeconds(elapsed: elapsed)
+                            var graceWait = Self.computeBingGraceWaitSeconds(elapsed: elapsed)
+                            if graceWait <= 0.005,
+                               !didExtendForAuthoritativeOcr,
+                               self.hasInFlightAuthoritativeValidation()
+                            {
+                                didExtendForAuthoritativeOcr = true
+                                graceWait = authoritativeOcrGraceSeconds
+                            }
                             if graceWait <= 0.005 {
                                 let preserveTmdb = tmdbStarted && !tmdbCompleted
                                 let surviving = registry.finishRace(preserveTmdb: preserveTmdb)
                                 return (bingResolved, surviving)
                             }
                             pendingBingWinner = bingResolved
-                            let graceNanos = UInt64(graceWait * 1_000_000_000)
-                            let timerTask = Task<Void, Never> {
-                                try? await Task.sleep(nanoseconds: graceNanos)
-                                guard !Task.isCancelled else { return }
-                                streamContinuation.yield(.graceTimeout)
-                            }
-                            registry.setGraceTask(timerTask)
+                            scheduleGraceTimer(graceWait)
                         } else if remainingTotal <= 0 {
                             _ = registry.finishRace(preserveTmdb: false)
                             return (nil, nil)
@@ -2731,6 +2744,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
                 case .graceTimeout:
                     if let bingWin = pendingBingWinner {
+                        if !didExtendForAuthoritativeOcr && self.hasInFlightAuthoritativeValidation() {
+                            didExtendForAuthoritativeOcr = true
+                            scheduleGraceTimer(authoritativeOcrGraceSeconds)
+                            continue
+                        }
                         let preserveTmdb = tmdbStarted && !tmdbCompleted
                         let surviving = registry.finishRace(preserveTmdb: preserveTmdb)
                         return (bingWin, surviving)
@@ -5272,6 +5290,21 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         attributes: .concurrent
     )
 
+    private let authoritativeValidationLock = NSLock()
+    private var inFlightAuthoritativeValidationCount: Int = 0
+
+    private func hasInFlightAuthoritativeValidation() -> Bool {
+        authoritativeValidationLock.lock()
+        defer { authoritativeValidationLock.unlock() }
+        return inFlightAuthoritativeValidationCount > 0
+    }
+
+    private func adjustInFlightAuthoritativeValidation(_ delta: Int) {
+        authoritativeValidationLock.lock()
+        inFlightAuthoritativeValidationCount = max(0, inFlightAuthoritativeValidationCount + delta)
+        authoritativeValidationLock.unlock()
+    }
+
     private func runLogoValidationOffPool<T: Sendable>(
         needsVision: Bool = true,
         isAuthoritative: Bool = true,
@@ -5280,14 +5313,23 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         if Task.isCancelled { return nil }
         let flag = VisionCancelFlag()
         let queue: DispatchQueue
+        let trackAuthoritative = needsVision && isAuthoritative
         if needsVision {
             queue = isAuthoritative ? authoritativeVisionQueue : fallbackVisionQueue
         } else {
             queue = pixelValidationQueue
         }
+        if trackAuthoritative {
+            adjustInFlightAuthoritativeValidation(1)
+        }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
-                queue.async {
+                queue.async { [weak self] in
+                    defer {
+                        if trackAuthoritative {
+                            self?.adjustInFlightAuthoritativeValidation(-1)
+                        }
+                    }
                     if flag.isCancelled {
                         continuation.resume(returning: nil)
                         return

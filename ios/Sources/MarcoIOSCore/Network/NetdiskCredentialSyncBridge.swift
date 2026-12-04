@@ -679,7 +679,22 @@ public enum NetdiskCredentialSyncBridge {
         let rawTvToken = dual.tvRawTokenJson
         let ut = legacy.ut
 
+        let explicitLegacyToken: String = {
+            guard trimmed.hasPrefix("{"), trimmed.hasSuffix("}"),
+                  let data = trimmed.data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            else { return "" }
+            for key in ["token", "uc_token", "ucToken"] {
+                if let val = obj[key] as? String {
+                    let clean = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty { return clean }
+                }
+            }
+            return ""
+        }()
+
         let token: String = {
+            if !explicitLegacyToken.isEmpty && explicitLegacyToken != pcCookie { return explicitLegacyToken }
             if !refreshToken.isEmpty { return refreshToken }
             if !accessToken.isEmpty { return accessToken }
             if !legacy.token.isEmpty && legacy.token != legacy.cookie { return legacy.token }

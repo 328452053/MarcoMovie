@@ -785,7 +785,7 @@ final class V18UcSubtitlesLibraryAndNetdiskParityTests: XCTestCase {
         let qkListed = try await qkClient.listShare(shareUrl: "https://pan.quark.cn/s/qk0712share")
         XCTAssertEqual(qkListed.files.count, 1)
         XCTAssertNil(anonTokenOrigin.value, "Anonymous Quark share token request must omit Origin header (0.7.12 parity)")
-        XCTAssertTrue(anonTokenUA.value.contains("Electron/15.5.7"), "Anonymous Quark share must use 0.7.12 Electron UA")
+        XCTAssertEqual(anonTokenUA.value, QuarkDriveClient.electronUserAgent, "Anonymous Quark share must use 0.7.12 Electron UA")
         let fastPlayUri = qkListed.files[0].playUrl
         XCTAssertTrue(fastPlayUri.contains("stoken=qk%2Bstoken%2Fv18%3D%3D"))
         XCTAssertTrue(fastPlayUri.contains("fid_token=qk_sft_0712_01"))
@@ -823,6 +823,7 @@ final class V18UcSubtitlesLibraryAndNetdiskParityTests: XCTestCase {
         // 4C. Baidu 0.7.12 Parity: mmcloud://baidu carries {shareid, uk, sekey}, pure BDUSS+BDCLND on DLNA,
         // and secondary fallback (/0000temp transfer -> /api/filemetas?dlink=1 -> M3U8_AUTO_4K)
         let baiduShareCrawlCalls = V18LockedBox<Int>(0)
+        let baiduSubdirQueries = V18LockedBox<[String]>([])
         let baiduDlnaCookieHeader = V18LockedBox<String>("")
         let baiduInfoCookieHeader = V18LockedBox<String>("")
         let baiduDlnaMode = V18LockedBox<String>("ok") // "ok" | "fail_to_dlink" | "fail_to_m3u8"
@@ -838,20 +839,37 @@ final class V18UcSubtitlesLibraryAndNetdiskParityTests: XCTestCase {
             }
             if path.hasPrefix("/s/") {
                 baiduShareCrawlCalls.withLock { $0 += 1 }
-                let html = """
-                <html><script>locals.mset({"shareid":887766,"share_uk":"554433"});</script></html>
-                """
-                return .text(html, headers: ["Content-Type": "text/html; charset=utf-8"])
+                return .text("<html>ok</html>", headers: ["Content-Type": "text/html; charset=utf-8"])
             }
             if path == "/share/list" && !query.contains("origin=dlna") {
                 baiduShareCrawlCalls.withLock { $0 += 1 }
-                XCTAssertTrue(query.contains("sekey=bd%2Bsekey%2F0712%3D%3D"), "Baidu share list must encode '+' as %2B without double-encoding")
+                if query.contains("root=1") {
+                    return .json([
+                        "errno": 0,
+                        "uk": 554433,
+                        "share_id": 887766,
+                        "list": [[
+                            "fs_id": 100200001,
+                            "server_filename": "4KMovies",
+                            "path": "/4KMovies",
+                            "isdir": 1,
+                            "size": 0,
+                        ]],
+                    ])
+                }
+                baiduSubdirQueries.withLock { $0.append(query) }
+                XCTAssertTrue(
+                    query.contains("sekey=bd%2Bsekey%2F0712%3D%3D"),
+                    "Baidu subdir share list must encode '+' as %2B without double-encoding (query=\(query))"
+                )
                 return .json([
                     "errno": 0,
+                    "uk": 554433,
+                    "share_id": 887766,
                     "list": [[
                         "fs_id": 100200300,
                         "server_filename": "Movie.2160p.HEVC.mkv",
-                        "path": "/Movie.2160p.HEVC.mkv",
+                        "path": "/4KMovies/Movie.2160p.HEVC.mkv",
                         "isdir": 0,
                         "size": 95_000_000,
                     ]],
@@ -883,7 +901,7 @@ final class V18UcSubtitlesLibraryAndNetdiskParityTests: XCTestCase {
                     "errno": 0,
                     "extra": [
                         "list": [[
-                            "from": "/Movie.2160p.HEVC.mkv",
+                            "from": "/4KMovies/Movie.2160p.HEVC.mkv",
                             "to": "/0000temp/Movie.2160p.HEVC.mkv",
                             "to_fs_id": "9900112233",
                         ]],
@@ -916,6 +934,7 @@ final class V18UcSubtitlesLibraryAndNetdiskParityTests: XCTestCase {
 
         let bdList = try await bdCloudClient.listShare(rawUrl: "https://pan.baidu.com/s/1bd0712test?pwd=abcd")
         XCTAssertEqual(bdList.files.count, 1)
+        XCTAssertEqual(baiduSubdirQueries.value.count, 1, "Subdirectory walk must execute and encode sekey cleanly")
         let bdPlayUri = bdList.files[0].playUrl
         XCTAssertTrue(bdPlayUri.hasPrefix("mmcloud://baidu?"))
         XCTAssertTrue(bdPlayUri.contains("shareid=887766"))
