@@ -456,8 +456,8 @@ final class V16SourceHeroKuaiyingHudAndDolbyTests: XCTestCase {
         let cmsClient = CmsClient(
             timeoutSeconds: 8,
             session: session,
-            latencyTracker: SiteLatencyTracker(),
-            catpawHost: host
+            catpawHost: host,
+            latencyTracker: SiteLatencyTracker()
         )
         defer { cmsClient.clearDetailCaches() }
 
@@ -885,8 +885,9 @@ final class V16SourceHeroKuaiyingHudAndDolbyTests: XCTestCase {
 
         // 4B. NetdiskRangeProxyServer per-resource concurrency cap <= 2 for quark/baidu/uc/ali
         let quarkUrl = try XCTUnwrap(URL(string: "https://drive-pc.quark.cn/dl/01_4K_1.mp4"))
+        let quarkOriginUrl = try XCTUnwrap(URL(string: "https://pan.quark.cn/s/duoxi"))
         let quarkPolicy = NetdiskHeaderPolicy(
-            originUrl: URL(string: "https://pan.quark.cn/s/duoxi"),
+            originUrl: quarkOriginUrl,
             baseHeaders: ["Referer": "https://pan.quark.cn/"],
             cookieDomains: ["quark.cn", "quark.com"]
         )
@@ -969,7 +970,7 @@ final class V16SourceHeroKuaiyingHudAndDolbyTests: XCTestCase {
             memoryLimit: 64 * 1024,
             sessionConfiguration: upstreamCfg
         )
-        defer { Task { await proxy.stop() } }
+        defer { proxy.stop() }
 
         let reg = try await proxy.registerStream(
             url: quarkUrl,
@@ -1002,9 +1003,9 @@ final class V16SourceHeroKuaiyingHudAndDolbyTests: XCTestCase {
     func testDolbyVisionRoutingAndProfile5IptPqC2ShaderMathPrecision() {
         let hwPro = DeviceHardwareProfile(
             physicalMemoryBytes: 8 * 1024 * 1024 * 1024,
+            maxPotentialEdrHeadroom: 3.0,
             thermalState: .nominal,
-            isLowPowerModeEnabled: false,
-            maxPotentialEdrHeadroom: 3.0
+            isLowPowerModeEnabled: false
         )
 
         // 5A. Apple-native containers (.mp4/.m4v/.mov/.m3u8) + netdisk proxy MP4 + EAC3/AC3/Atmos/FLAC/ALAC -> AVPlayer Tier 1!
@@ -1121,5 +1122,303 @@ final class V16SourceHeroKuaiyingHudAndDolbyTests: XCTestCase {
         XCTAssertGreaterThan(highPeak.r, midPeak.r, "Highlight knee roll-off must remain monotonically increasing")
         XCTAssertLessThanOrEqual(highPeak.r, 1.0)
         XCTAssertTrue(highPeak.r.isFinite && highPeak.g.isFinite && highPeak.b.isFinite)
+    }
+
+    // MARK: 6. CatVodSpiderios .js.md5 / index.js / index.config.js Full-Chain Compatibility
+
+    func testCatVodSpideriosThreeEntryModesMd5FormatsCompanionConfigAndImageProxy() async throws {
+        // 6A. All 4 MD5 digest formats + tamper rejection with exact Chinese message
+        let sampleDigest = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        XCTAssertEqual(ChecksumSource.parseMd5Digest(sampleDigest), sampleDigest)
+        XCTAssertEqual(ChecksumSource.parseMd5Digest("  \(sampleDigest.uppercased())  index.js\n"), sampleDigest)
+        XCTAssertEqual(ChecksumSource.parseMd5Digest("\(sampleDigest) *index.js"), sampleDigest)
+        XCTAssertEqual(ChecksumSource.parseMd5Digest("MD5 (index.js) = \(sampleDigest.uppercased())"), sampleDigest)
+        XCTAssertEqual(ChecksumSource.parseMd5Digest(#"{"md5": "\#(sampleDigest.uppercased())", "file": "index.js"}"#), sampleDigest)
+        XCTAssertNil(ChecksumSource.parseMd5Digest("<html>404</html>"))
+        XCTAssertNil(ChecksumSource.parseMd5Digest("not-a-digest"))
+
+        XCTAssertEqual(ChecksumSource.classifyEntryUrl("https://cat.v16.test/cat/index.js.md5"), .md5Checksum)
+        XCTAssertEqual(ChecksumSource.classifyEntryUrl("https://cat.v16.test/cat/index.js"), .scriptBundleOrFile)
+        XCTAssertEqual(ChecksumSource.classifyEntryUrl("https://cat.v16.test/cat/index.config.js"), .companionConfig)
+        XCTAssertEqual(ChecksumSource.classifyEntryUrl("https://cat.v16.test/cat/tvbox.json"), .standard)
+
+        // Basic Auth userinfo preserved when deriving sibling URLs
+        func makeAuthUrl(path: String, query: String? = nil) throws -> String {
+            var comps = URLComponents()
+            comps.scheme = "https"
+            comps.user = "alice"
+            comps.password = "secret"
+            comps.host = "cat.v16.test"
+            comps.path = path
+            comps.query = query
+            return try XCTUnwrap(comps.string)
+        }
+        let authMd5Url = try makeAuthUrl(path: "/cat/index.js.md5", query: "v=2")
+        XCTAssertEqual(
+            ChecksumSource.deriveScriptUrlFromMd5(authMd5Url),
+            try makeAuthUrl(path: "/cat/index.js", query: "v=2")
+        )
+        XCTAssertEqual(
+            ChecksumSource.deriveCompanionConfigUrl(from: authMd5Url),
+            try makeAuthUrl(path: "/cat/index.config.js")
+        )
+        XCTAssertEqual(
+            ChecksumSource.deriveCompanionBundleCandidates(fromConfigUrl: try makeAuthUrl(path: "/cat/index.config.js")),
+            [
+                try makeAuthUrl(path: "/cat/index.js.md5"),
+                try makeAuthUrl(path: "/cat/index.js"),
+            ]
+        )
+
+        // 6B. CatVodSpiderios detection (has catServerFactory WITHOUT catDartServerPort, plus CatVodSpider+/full-config)
+        let padding66Mb = String(repeating: " ", count: 6_600_000)
+        let catVodBundleHeader = """
+        // CatVodSpiderios mock bundle without catDartServerPort
+        function Ott(e = { defaultAlist: true }) { return global.catServerFactory(() => {}); }
+        module.exports = { start: Ott, stop: async () => {} };
+        """
+        let catVodBundleCode = catVodBundleHeader + "\n/*" + padding66Mb + "*/\n"
+        let catVodBundleData = Data(catVodBundleCode.utf8)
+        XCTAssertGreaterThan(catVodBundleData.count, ChecksumSource.maxStandaloneScriptBytes)
+        XCTAssertLessThan(catVodBundleData.count, ChecksumSource.maxBundleBytes)
+        XCTAssertTrue(CatpawSourceHost.isBundle(catVodBundleCode), "CatVodSpiderios without catDartServerPort must be detected as CatPaw bundle")
+        XCTAssertTrue(
+            CatpawSourceHost.isBundle("const CatVodSpider = {}; app.get('/full-config', fn); exports.start = () => {};"),
+            "CatVodSpider + /full-config bundle must be detected"
+        )
+
+        let companionConfigCode = """
+        module.exports = {
+          video: { sites: [] },
+          pan: { quark: { cookie: '' } },
+          music: { sites: [] }
+        };
+        """
+        XCTAssertTrue(ChecksumSource.looksLikeCompanionConfigScript(companionConfigCode))
+        XCTAssertFalse(ChecksumSource.looksLikeCompanionConfigScript("module.exports = { homeContent() { return '{}'; } };"))
+
+        let standaloneScriptCode = """
+        // Standalone non-bundle JS spider
+        function init(ext) {}
+        function home(filter) { return JSON.stringify({ class: [], list: [] }); }
+        module.exports = { init, home };
+        """
+        let standaloneScriptData = Data(standaloneScriptCode.utf8)
+        let standaloneScriptMd5 = CatpawSourceHost.md5Hex(standaloneScriptData)
+        XCTAssertFalse(CatpawSourceHost.isBundle(standaloneScriptCode))
+
+        // Verify exact Chinese error on MD5 mismatch
+        do {
+            try ChecksumSource.verifyMd5(data: standaloneScriptData, expectedHex: String(repeating: "0", count: 32))
+            XCTFail("Expected MD5 mismatch error")
+        } catch MarcoError.invalidFormat(let message) {
+            XCTAssertEqual(message, "脚本 MD5 校验不一致，请稍后重试")
+        }
+
+        // 6C. Full 9-key CatVodSpiderios pan.* credential schema in NetdiskCredentialSyncBridge
+        let storage = try makeTempStorage(name: "v16_catvod_storage")
+        try storage.setNetdiskCredential("__pus=q1; __puus=q2", for: .quark)
+        try storage.setNetdiskCredential(#"{"cookie":"__pus=u1; __puus=u2","token":"uc_tok_1","refreshToken":"uc_rt_1","ut":"uc_ut_1"}"#, for: .uc)
+        try storage.setNetdiskCredential("BDUSS=bd_secret_1; STOKEN=st1", for: .baidu)
+        try storage.setNetdiskCredential("UID=115_u; CID=115_c; SEID=115_s", for: .drive115)
+        try storage.setNetdiskCredential("auth_123_secret", for: .pan123)
+        try storage.setNetdiskCredential("COOKIE_LOGIN_USER=ty189", for: .tianyi)
+        try storage.setNetdiskCredential("session_139_val", for: .yidong)
+        try storage.setNetdiskCredential("gy_token_val", for: .guangya)
+        try storage.setNetdiskCredential("xl_thunder_cfg", for: .xunlei)
+
+        let combinedCfg = NetdiskCredentialSyncBridge.buildCombinedConfigObject(isPrivate: false, storage: storage)
+        let panObj = try XCTUnwrap(combinedCfg["pan"] as? [String: [String: String]])
+        XCTAssertFalse((panObj["quark"]?["cookie"] ?? "").isEmpty)
+        XCTAssertEqual(panObj["uc"]?["token"], "uc_tok_1")
+        XCTAssertEqual(panObj["uc"]?["refreshToken"], "uc_rt_1")
+        XCTAssertEqual(panObj["uc"]?["ut"], "uc_ut_1")
+        XCTAssertFalse((panObj["baidu"]?["cookie"] ?? "").isEmpty)
+        XCTAssertFalse((panObj["pan115"]?["cookie"] ?? "").isEmpty)
+        XCTAssertEqual(panObj["pan123"]?["auth"], "auth_123_secret")
+        XCTAssertFalse((panObj["pan189"]?["cookie"] ?? "").isEmpty)
+        XCTAssertEqual(panObj["new139"]?["session"], "session_139_val")
+        XCTAssertEqual(panObj["guangya"]?["token"], "gy_token_val")
+        XCTAssertEqual(panObj["thunder"]?["config"], "xl_thunder_cfg")
+
+        // 6D. Durable catpaw://<hash> rewrite & /imageProxy unwrap + local proxy URL resolution
+        let bundleHash = CatpawSourceHost.sha256Hex(catVodBundleData)
+        let bundleMd5 = CatpawSourceHost.md5Hex(catVodBundleData)
+        let activeSecret = String(repeating: "e", count: 64)
+        let activeBase = "http://127.0.0.1:19517/\(activeSecret)"
+        let rawLoopbackPayload = """
+        {"list":[{"vod_pic":"\(activeBase)/\(bundleHash)/imageProxy?url=https%3A%2F%2Fimg1.doubanio.com%2Fview%2Fphoto%2Fs_ratio_poster%2Fpublic%2Fp2886.jpg","local":"http://127.0.0.1:9978/file/token.json"}]}
+        """
+        let durableRewritten = CatpawSourceHost.rewriteLoopbackToDurableCatpaw(rawLoopbackPayload, fallbackHash: bundleHash)
+        XCTAssertTrue(durableRewritten.contains("catpaw://\(bundleHash)/imageProxy?url="))
+        XCTAssertTrue(durableRewritten.contains("http://127.0.0.1:9978/file/token.json"), "Virtual :9978/file/ URL must stay untouched")
+
+        let proxyImgUrl = "catpaw://\(bundleHash)/imageProxy?url=https%3A%2F%2Fimg1.doubanio.com%2Fview%2Fphoto%2Fl%2Fpublic%2Fp9988.jpg&headers=%7B%22Referer%22%3A%22https%3A%2F%2Fmovie.douban.com%2F%22%7D"
+        let unwrappedImg = try XCTUnwrap(CatpawSourceHost.unwrapImageProxyUrl(proxyImgUrl))
+        XCTAssertEqual(unwrappedImg.url, "https://img1.doubanio.com/view/photo/l/public/p9988.jpg")
+        XCTAssertEqual(unwrappedImg.headers["Referer"], "https://movie.douban.com/")
+
+        let resolvedImgProxy = CatpawSourceHost.resolveLocalProxyUrlSync(
+            proxyImgUrl,
+            activeBaseUrl: try XCTUnwrap(URL(string: activeBase))
+        )
+        XCTAssertEqual(
+            resolvedImgProxy,
+            "\(activeBase)/\(bundleHash)/imageProxy?url=https%3A%2F%2Fimg1.doubanio.com%2Fview%2Fphoto%2Fl%2Fpublic%2Fp9988.jpg&headers=%7B%22Referer%22%3A%22https%3A%2F%2Fmovie.douban.com%2F%22%7D"
+        )
+        let resolvedLrcProxy = CatpawSourceHost.resolveLocalProxyUrlSync(
+            "catpaw://\(bundleHash)/lrcproxy/song42",
+            activeBaseUrl: try XCTUnwrap(URL(string: activeBase))
+        )
+        XCTAssertEqual(resolvedLrcProxy, "\(activeBase)/\(bundleHash)/lrcproxy/song42")
+
+        // 6E. End-to-end 3 entry modes (302-redirected .js.md5, direct index.js, direct index.config.js)
+        //     + standalone non-bundle .js.md5 + self-healing recovery from .js.md5 subscription URL
+        let catpawRoot = tempRoot.appendingPathComponent("MarcoMovie/catpaw_v16_catvod", isDirectory: true)
+        let transport = V16MockCatpawTransport(port: 19517, secret: activeSecret)
+        let session = makeMockSession()
+        defer { session.invalidateAndCancel() }
+        let host = CatpawSourceHost(
+            transport: transport,
+            rootDirectory: catpawRoot,
+            session: session
+        )
+        let cmsClient = CmsClient(
+            timeoutSeconds: 8,
+            session: session,
+            catpawHost: host,
+            latencyTracker: SiteLatencyTracker()
+        )
+        defer { cmsClient.clearDetailCaches() }
+
+        let sawRedirectTargetScript = V16LockedBox<Bool>(false)
+        let sawCompanionProbe = V16LockedBox<Bool>(false)
+
+        V16MockURLProtocol.setHandler { req in
+            guard let url = req.url else { return .text("bad url", statusCode: 400) }
+            let hostStr = url.host?.lowercased() ?? ""
+
+            if hostStr == "cat.v16.test" {
+                // 302 redirect on entry .js.md5
+                if url.path == "/short/index.js.md5" {
+                    return .text("", statusCode: 302, headers: ["Location": "https://cat.v16.test/realcat/index.js.md5"])
+                }
+                if url.path == "/realcat/index.js.md5" {
+                    return .text("MD5 (index.js) = \(bundleMd5)\n")
+                }
+                if url.path == "/realcat/index.js" {
+                    sawRedirectTargetScript.withLock { $0 = true }
+                    return .data(catVodBundleData, statusCode: 200, contentType: "application/javascript")
+                }
+                if url.path == "/realcat/index.config.js" {
+                    sawCompanionProbe.withLock { $0 = true }
+                    return .text(companionConfigCode, contentType: "application/javascript")
+                }
+                if url.path == "/standalone/rule.js.md5" {
+                    return .text(#"{"md5":"\#(standaloneScriptMd5)"}"#)
+                }
+                if url.path == "/standalone/rule.js" {
+                    return .data(standaloneScriptData, statusCode: 200, contentType: "application/javascript")
+                }
+            }
+
+            if hostStr == "127.0.0.1" && url.port == transport.port {
+                if url.path == "/\(activeSecret)/health" {
+                    return .json(["ok": true])
+                }
+                if url.path == "/\(activeSecret)/\(bundleHash)/t4" {
+                    return .json([
+                        "sites": [
+                            [
+                                "key": "catvod_video",
+                                "name": "影视主站",
+                                "type": 4,
+                                "api": "\(activeBase)/\(bundleHash)/api/spider/video/1",
+                            ],
+                            [
+                                "key": "catvod_pan",
+                                "name": "网盘聚合",
+                                "type": 4,
+                                "api": "\(activeBase)/\(bundleHash)/api/spider/pan/1",
+                            ],
+                        ],
+                    ])
+                }
+            }
+            return .text("Not Found", statusCode: 404)
+        }
+
+        // Mode 1: 302-redirected .js.md5 -> 6.6MB CatVodSpiderios bundle + companion index.config.cjs
+        let fromMd5 = try await cmsClient.fetchConfig(
+            from: "https://cat.v16.test/short/index.js.md5",
+            subscriptionId: "sub_catvod_md5",
+            storage: storage
+        )
+        XCTAssertTrue(sawRedirectTargetScript.value, "302 redirect on .js.md5 must resolve sibling index.js in redirected directory")
+        XCTAssertTrue(sawCompanionProbe.value, "installBundle must concurrently probe sibling index.config.js")
+        XCTAssertEqual(fromMd5.config.sites.count, 2)
+        XCTAssertEqual(fromMd5.config.sites[0].key, "paw_catvod_video")
+        XCTAssertEqual(fromMd5.config.sites[0].api, "catpaw://\(bundleHash)/api/spider/video/1")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: catpawRoot.appendingPathComponent("\(bundleHash)/index.cjs").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: catpawRoot.appendingPathComponent("\(bundleHash)/index.config.cjs").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: catpawRoot.appendingPathComponent("wexfnwconfig.json").path))
+        // index.cjs SHA-256 must remain untouched by companion index.config.cjs
+        let stagedBytes = try Data(contentsOf: catpawRoot.appendingPathComponent("\(bundleHash)/index.cjs"))
+        XCTAssertEqual(CatpawSourceHost.sha256Hex(stagedBytes), bundleHash)
+
+        // Mode 2: Direct index.js entry (with optional sibling .js.md5 validation)
+        let fromDirectJs = try await cmsClient.fetchConfig(
+            from: "https://cat.v16.test/realcat/index.js",
+            subscriptionId: "sub_catvod_js",
+            storage: storage
+        )
+        XCTAssertEqual(fromDirectJs.config.sites.count, 2)
+        XCTAssertEqual(fromDirectJs.config.sites[1].api, "catpaw://\(bundleHash)/api/spider/pan/1")
+
+        // Mode 3: Direct index.config.js entry -> discovers sibling index.js.md5/index.js & stages itself as index.config.cjs
+        try? FileManager.default.removeItem(at: catpawRoot.appendingPathComponent("\(bundleHash)/index.config.cjs"))
+        let fromConfigJs = try await cmsClient.fetchConfig(
+            from: "https://cat.v16.test/realcat/index.config.js",
+            subscriptionId: "sub_catvod_cfg",
+            storage: storage
+        )
+        XCTAssertEqual(fromConfigJs.config.sites.count, 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: catpawRoot.appendingPathComponent("\(bundleHash)/index.config.cjs").path))
+
+        // Non-bundle .js.md5 routes cleanly to standalone csp_LocalScript.js
+        let fromStandaloneMd5 = try await cmsClient.fetchConfig(
+            from: "https://cat.v16.test/standalone/rule.js.md5",
+            subscriptionId: "sub_standalone_md5",
+            storage: storage
+        )
+        XCTAssertEqual(fromStandaloneMd5.config.sites.count, 1)
+        XCTAssertEqual(fromStandaloneMd5.config.sites[0].api, "csp_LocalScript.js")
+
+        // Self-healing from .js.md5 subscription when local <hash>/index.cjs is deleted
+        try FileManager.default.removeItem(at: catpawRoot.appendingPathComponent(bundleHash, isDirectory: true))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: catpawRoot.appendingPathComponent("\(bundleHash)/index.cjs").path))
+        storage.saveSubscriptions([
+            SubscriptionEntry(
+                id: "sub_catvod_heal",
+                name: "CatVod 主站",
+                url: "https://cat.v16.test/realcat/index.js.md5",
+                group: "默认",
+                format: "json",
+                isPrivate: false,
+                enabled: true,
+                rawContent: "",
+                siteCount: 2,
+                liveCount: 0,
+                updatedAt: 1_700_000_100
+            ),
+        ])
+        let healedHash = try await host.healMissingBundleIfNeeded(
+            hash: bundleHash,
+            subscriptionId: "sub_catvod_heal",
+            storage: storage
+        )
+        XCTAssertEqual(healedHash, bundleHash)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: catpawRoot.appendingPathComponent("\(bundleHash)/index.cjs").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: catpawRoot.appendingPathComponent("\(bundleHash)/index.config.cjs").path))
     }
 }

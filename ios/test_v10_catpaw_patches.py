@@ -1784,6 +1784,375 @@ console.log(JSON.stringify({
         self.assertEqual(res["appttB64Api"], "https://b64-apptt.marco.test/api")
         self.assertEqual(res["t4B64Api"], "https://b64-t4.marco.test/t4")
 
+    def test_14_catvodspiderios_start_default_config_companion_imageproxy_and_t4_aggregation(self) -> None:
+        script = r"""
+const http = require('node:http');
+const os = require('node:os');
+const { spawn } = require('node:child_process');
+
+function httpReq(port, method, rawPath, bodyObj) {
+  return new Promise((resolve, reject) => {
+    const payload = bodyObj !== undefined ? Buffer.from(JSON.stringify(bodyObj), 'utf8') : null;
+    const headers = { host: `127.0.0.1:${port}` };
+    if (payload) {
+      headers['content-type'] = 'application/json; charset=utf-8';
+      headers['content-length'] = String(payload.length);
+    }
+    const req = http.request({ host: '127.0.0.1', port, method, path: rawPath, headers }, res => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString('utf8')
+      }));
+      res.on('error', reject);
+    });
+    req.setTimeout(15000, () => req.destroy(new Error('req_timeout')));
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+async function waitForReady(readyFile, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(readyFile)) {
+      try {
+        const data = JSON.parse(fs.readFileSync(readyFile, 'utf8'));
+        if (data && data.port > 0 && typeof data.secret === 'string') return data;
+      } catch (_) {}
+    }
+    await new Promise(r => setTimeout(r, 30));
+  }
+  throw new Error('host.cjs readyFile timeout');
+}
+
+(async () => {
+  const runtimeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'marco_catpaw_t14_'));
+  const readyFile = path.join(runtimeRoot, 'ready.json');
+
+  // CatVodSpiderios-style bundle: uses global.catServerFactory, NO catDartServerPort,
+  // async function start(cfg = DEFAULT_CFG)
+  const bundleSourceA = `'use strict';
+const DEFAULT_CFG = {
+  fromDefault: true,
+  alist: ['default_alist_1'],
+  customFlag: 'builtin_default'
+};
+let activeCfg = null;
+let startArgCount = -1;
+let startArgType = '';
+
+async function start(cfg = DEFAULT_CFG) {
+  startArgCount = arguments.length;
+  startArgType = typeof arguments[0];
+  activeCfg = cfg;
+  const server = global.catServerFactory((req, res) => {
+    const u = new URL('http://127.0.0.1' + req.url);
+    if (req.method === 'GET' && u.pathname === '/t4') {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'no_t4' }));
+      return;
+    }
+    if (req.method === 'GET' && u.pathname === '/config') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        video: {
+          sites: [
+            { key: 'nodejs_douban', name: 'Douban', api: '/spider/douban/0' },
+            { key: 'vod_main', name: 'MainVod', api: '/spider/vod_main/0' },
+            { key: 'nodejs_baseset', name: 'BaseSet', api: '/spider/baseset/0' },
+            { key: 'non_spider', name: 'NonSpider', api: '/website' },
+            { key: 'cfg_probe', name: 'CfgProbe', api: '/spider/cfg_probe/0', ext: { activeCfg, startArgCount, startArgType } }
+          ]
+        },
+        pan: {
+          sites: [
+            { key: 'vod_main', name: 'MainVodDupInPan', api: '/spider/vod_main_dup/0' },
+            { key: 'pan_quark', name: 'QuarkPan', api: '/spider/pan_quark/0' },
+            { key: 'nodejs_mypan', name: 'MyPan', api: '/spider/mypan/0' }
+          ]
+        },
+        music: {
+          sites: [
+            { key: 'music_lrc', name: 'LrcMusic', api: '/spider/music_lrc/0' },
+            { name: 'KeylessFirst', api: '/spider/keyless/0' },
+            { name: 'KeylessDup', api: '/spider/keyless/0' },
+            { key: 'nodejs_gengxin', name: 'Gengxin', api: '/spider/gengxin/0' }
+          ]
+        }
+      }));
+      return;
+    }
+    if ((req.method === 'GET' || req.method === 'HEAD') && (u.pathname === '/imageProxy' || u.pathname.startsWith('/imageProxy/'))) {
+      const target = u.searchParams.get('url') || u.pathname;
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'X-Image-Target': target });
+      if (req.method === 'HEAD') { res.end(); return; }
+      res.end(Buffer.from('FAKEJPEG:' + target));
+      return;
+    }
+    if ((req.method === 'GET' || req.method === 'HEAD') && (u.pathname === '/lrcproxy' || u.pathname.startsWith('/lrcproxy/'))) {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      if (req.method === 'HEAD') { res.end(); return; }
+      res.end('[00:01.00]Lyric:' + u.pathname);
+      return;
+    }
+    if (req.method === 'POST' && u.pathname.startsWith('/spider/')) {
+      const chunks = [];
+      req.on('data', c => chunks.push(c));
+      req.on('end', () => {
+        if (u.pathname.endsWith('/init')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        if (u.pathname.endsWith('/home')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            spider: u.pathname,
+            activeCfg,
+            list: [{ vod_id: '1', vod_name: 'From:' + u.pathname }]
+          }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'not_found', path: u.pathname }));
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(3000, '0.0.0.0', resolve);
+  });
+}
+
+module.exports = { start };
+`;
+
+  // Second bundle where both /t4 and /config return 404, exercising /full-config fallback + top-level sites
+  const bundleSourceFullCfg = `'use strict';
+async function start() {
+  const server = global.catServerFactory((req, res) => {
+    const u = new URL('http://127.0.0.1' + req.url);
+    if (req.method === 'GET' && u.pathname === '/full-config') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        video: { sites: [{ key: 'fc_video', name: 'FcVideo', api: '/spider/fc_video/0' }] },
+        pan: { sites: [{ key: 'fc_pan', name: 'FcPan', api: '/spider/fc_pan/0' }, { key: 'nodejs_mypan', name: 'Skip', api: '/spider/mypan/0' }] },
+        music: { sites: [{ key: 'fc_music', name: 'FcMusic', api: '/spider/fc_music/0' }] },
+        sites: [
+          { key: 'fc_pan', name: 'FcPanDup', api: '/spider/fc_pan_dup/0' },
+          { key: 'fc_top', name: 'FcTop', api: '/spider/fc_top/0' }
+        ]
+      }));
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'not_found' }));
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(3001, '0.0.0.0', resolve);
+  });
+}
+module.exports = { start };
+`;
+
+  const hashA = crypto.createHash('sha256').update(bundleSourceA, 'utf8').digest('hex');
+  const dirA = path.join(runtimeRoot, hashA);
+  fs.mkdirSync(dirA, { recursive: true });
+  const scriptPathA = path.join(dirA, 'index.cjs');
+  fs.writeFileSync(scriptPathA, bundleSourceA, 'utf8');
+
+  const hashB = crypto.createHash('sha256').update(bundleSourceFullCfg, 'utf8').digest('hex');
+  const dirB = path.join(runtimeRoot, hashB);
+  fs.mkdirSync(dirB, { recursive: true });
+  fs.writeFileSync(path.join(dirB, 'index.cjs'), bundleSourceFullCfg, 'utf8');
+
+  const child = spawn(process.execPath, [path.join(catpawDir, 'host.cjs'), runtimeRoot, readyFile], {
+    stdio: ['pipe', 'pipe', 'pipe']
+  });
+  child.stdout.resume();
+  child.stderr.resume();
+
+  try {
+    const { port, secret } = await waitForReady(readyFile);
+    const baseA = `/${secret}/${hashA}`;
+    const publicBaseA = `http://127.0.0.1:${port}${baseA}`;
+
+    // --- Test A: Without index.config.cjs ---
+    const t4RespA = await httpReq(port, 'GET', `${baseA}/t4`);
+    assert.equal(t4RespA.status, 200, `Expected 200 for /t4 fallback, got ${t4RespA.status}: ${t4RespA.body}`);
+    const t4JsonA = JSON.parse(t4RespA.body);
+    assert.ok(Array.isArray(t4JsonA.sites), 't4 response must include sites array');
+
+    // Verify order (video -> pan -> music), dedup (key + keyless api), and admin key stripping
+    const keysA = t4JsonA.sites.map(s => s.key || s.name);
+    assert.deepEqual(
+      keysA,
+      ['nodejs_douban', 'vod_main', 'cfg_probe', 'pan_quark', 'music_lrc', 'KeylessFirst'],
+      'Sites must preserve video->pan->music order, deduplicate key/api, and strip admin/non-spider entries'
+    );
+
+    const doubanSite = t4JsonA.sites.find(s => s.key === 'nodejs_douban');
+    assert.equal(doubanSite.type, 4);
+    assert.equal(doubanSite.searchable, 0);
+    assert.equal(doubanSite.quickSearch, 0);
+    assert.equal(doubanSite.api, `${publicBaseA}/api/spider/douban/0`);
+
+    const vodMainSite = t4JsonA.sites.find(s => s.key === 'vod_main');
+    assert.equal(vodMainSite.name, 'MainVod', 'First occurrence in video.sites must win over duplicate in pan.sites');
+    assert.equal(vodMainSite.type, 4);
+    assert.equal(vodMainSite.searchable, 1);
+    assert.equal(vodMainSite.quickSearch, 1);
+    assert.equal(vodMainSite.api, `${publicBaseA}/api/spider/vod_main/0`);
+
+    const panSite = t4JsonA.sites.find(s => s.key === 'pan_quark');
+    assert.equal(panSite.api, `${publicBaseA}/api/spider/pan_quark/0`);
+    const musicSite = t4JsonA.sites.find(s => s.key === 'music_lrc');
+    assert.equal(musicSite.api, `${publicBaseA}/api/spider/music_lrc/0`);
+
+    // Verify bundle.start() was invoked with NO arguments (undefined), keeping DEFAULT_CFG intact
+    const probeA = t4JsonA.sites.find(s => s.key === 'cfg_probe');
+    assert.equal(probeA.ext.startArgCount, 0, 'bundle.start() without index.config.cjs must pass 0 arguments');
+    assert.equal(probeA.ext.startArgType, 'undefined', 'bundle.start() first arg must be undefined, never {}');
+    assert.deepEqual(probeA.ext.activeCfg, {
+      fromDefault: true,
+      alist: ['default_alist_1'],
+      customFlag: 'builtin_default'
+    });
+
+    // Verify /imageProxy and /lrcproxy/ route whitelist + security guardrails
+    const imgUrl = 'https://img1.doubanio.com/view/photo/l/public/p1.jpg';
+    const imgGet = await httpReq(
+      port,
+      'GET',
+      `${baseA}/imageProxy?url=${encodeURIComponent(imgUrl)}&headers=${encodeURIComponent('{}')}`
+    );
+    assert.equal(imgGet.status, 200, 'GET /imageProxy?url=... must be allowed');
+    assert.equal(imgGet.body, `FAKEJPEG:${imgUrl}`);
+
+    const imgHead = await httpReq(port, 'HEAD', `${baseA}/imageProxy?url=${encodeURIComponent(imgUrl)}`);
+    assert.equal(imgHead.status, 200, 'HEAD /imageProxy?url=... must be allowed');
+
+    const imgSub = await httpReq(port, 'GET', `${baseA}/imageProxy/thumb/p1.jpg`);
+    assert.equal(imgSub.status, 200, 'GET /imageProxy/... subpath must be allowed');
+
+    const lrcGet = await httpReq(port, 'GET', `${baseA}/lrcproxy/song1`);
+    assert.equal(lrcGet.status, 200, 'GET /lrcproxy/song1 must be allowed');
+    assert.equal(lrcGet.body, '[00:01.00]Lyric:/lrcproxy/song1');
+
+    const lrcHead = await httpReq(port, 'HEAD', `${baseA}/lrcproxy/song1`);
+    assert.equal(lrcHead.status, 200, 'HEAD /lrcproxy/song1 must be allowed');
+
+    const lrcExact = await httpReq(port, 'GET', `${baseA}/lrcproxy`);
+    assert.equal(lrcExact.status, 200, 'GET /lrcproxy exact path must be allowed');
+
+    // Blocked methods & paths must return 403
+    const imgPost = await httpReq(port, 'POST', `${baseA}/imageProxy`, { url: imgUrl });
+    assert.equal(imgPost.status, 403, 'POST /imageProxy must be blocked with 403');
+
+    const lrcPost = await httpReq(port, 'POST', `${baseA}/lrcproxy/song1`, {});
+    assert.equal(lrcPost.status, 403, 'POST /lrcproxy/song1 must be blocked with 403');
+
+    const traversalRoot = await httpReq(port, 'GET', `${baseA}/../etc/passwd`);
+    assert.equal(traversalRoot.status, 403, 'GET /../etc/passwd must be blocked with 403');
+
+    const traversalImg = await httpReq(port, 'GET', `${baseA}/imageProxy/../config`);
+    assert.equal(traversalImg.status, 403, 'GET /imageProxy/../config must be blocked with 403');
+
+    const traversalLrc = await httpReq(port, 'GET', `${baseA}/lrcproxy/%2e%2e/config`);
+    assert.equal(traversalLrc.status, 403, 'GET /lrcproxy/%2e%2e/config must be blocked with 403');
+
+    const adminCfg = await httpReq(port, 'GET', `${baseA}/config`);
+    assert.equal(adminCfg.status, 403, 'Direct GET /config admin route must remain blocked with 403');
+
+    // Direct endpoint fallback site lookup across pan.sites and music.sites
+    const directPan = await httpReq(port, 'POST', `${baseA}/home`, { site: { key: 'pan_quark' } });
+    assert.equal(directPan.status, 200);
+    assert.equal(JSON.parse(directPan.body).spider, '/spider/pan_quark/0/home');
+
+    const directMusic = await httpReq(port, 'POST', `${baseA}/home`, { site: { key: 'paw_music_lrc' } });
+    assert.equal(directMusic.status, 200);
+    assert.equal(JSON.parse(directMusic.body).spider, '/spider/music_lrc/0/home');
+
+    // --- Test B: Companion index.config.cjs with default export (index.cjs SHA-256 untouched) ---
+    const rel1 = await httpReq(port, 'POST', `${baseA}/_release`);
+    assert.equal(rel1.status, 200);
+
+    const companionPathA = path.join(dirA, 'index.config.cjs');
+    fs.writeFileSync(
+      companionPathA,
+      "module.exports = { default: { customFlag: 'from_companion' } };\n",
+      'utf8'
+    );
+    // Assert index.cjs SHA-256 was not modified at all
+    const shaAfterCompanion = crypto.createHash('sha256').update(fs.readFileSync(scriptPathA)).digest('hex');
+    assert.equal(shaAfterCompanion, hashA, 'index.cjs SHA-256 must remain 100% untouched');
+
+    const t4RespB = await httpReq(port, 'GET', `${baseA}/t4`);
+    assert.equal(t4RespB.status, 200, `Expected 200 with companion config, got ${t4RespB.status}: ${t4RespB.body}`);
+    const probeB = JSON.parse(t4RespB.body).sites.find(s => s.key === 'cfg_probe');
+    assert.equal(probeB.ext.startArgCount, 1);
+    assert.deepEqual(probeB.ext.activeCfg, { customFlag: 'from_companion' });
+
+    // Also verify plain CommonJS object export (no .default wrapper) in index.config.cjs
+    const rel2 = await httpReq(port, 'POST', `${baseA}/_release`);
+    assert.equal(rel2.status, 200);
+    fs.writeFileSync(
+      companionPathA,
+      "module.exports = { customFlag: 'from_plain_cjs' };\n",
+      'utf8'
+    );
+    const t4RespPlain = await httpReq(port, 'GET', `${baseA}/t4`);
+    assert.equal(t4RespPlain.status, 200);
+    const probePlain = JSON.parse(t4RespPlain.body).sites.find(s => s.key === 'cfg_probe');
+    assert.deepEqual(probePlain.ext.activeCfg, { customFlag: 'from_plain_cjs' });
+
+    // --- Test C: /full-config fallback + top-level sites aggregation ---
+    const baseB = `/${secret}/${hashB}`;
+    const t4RespFull = await httpReq(port, 'GET', `${baseB}/t4`);
+    assert.equal(t4RespFull.status, 200);
+    const fullKeys = JSON.parse(t4RespFull.body).sites.map(s => s.key);
+    assert.deepEqual(fullKeys, ['fc_video', 'fc_pan', 'fc_music', 'fc_top']);
+
+    console.log(JSON.stringify({
+      ok: true,
+      testASites: keysA,
+      testBFlag: probeB.ext.activeCfg.customFlag,
+      testCKeys: fullKeys
+    }));
+  } finally {
+    try { child.stdin.end(); } catch (_) {}
+    try { child.kill('SIGTERM'); } catch (_) {}
+    await new Promise(resolve => {
+      const t = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch (_) {}
+        resolve();
+      }, 2000);
+      child.once('exit', () => { clearTimeout(t); resolve(); });
+    });
+    fs.rmSync(runtimeRoot, { recursive: true, force: true });
+  }
+})().catch(err => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        res = self._run_node(script)
+        self.assertTrue(res["ok"])
+        self.assertEqual(
+            res["testASites"],
+            ["nodejs_douban", "vod_main", "cfg_probe", "pan_quark", "music_lrc", "KeylessFirst"],
+        )
+        self.assertEqual(res["testBFlag"], "from_companion")
+        self.assertEqual(res["testCKeys"], ["fc_video", "fc_pan", "fc_music", "fc_top"])
+
 
 if __name__ == "__main__":
     unittest.main()

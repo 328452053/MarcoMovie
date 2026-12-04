@@ -831,6 +831,33 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
     )
     text = _patch_replace_once(text, worker_anchor, worker_replacement, "host.cjs worker fetch interceptor")
 
+    # 1b. Worker thread: preserve default config in bundle.start() and mount companion index.config.cjs when present
+    bundle_start_anchor = (
+        "    const bundle = require(workerData.script);\n"
+        "    if (typeof bundle.start !== 'function') throw Error('entry');\n"
+        "    await bundle.start({});"
+    )
+    bundle_start_replacement = (
+        "    const bundle = require(workerData.script);\n"
+        "    if (typeof bundle.start !== 'function') throw Error('entry');\n"
+        "    const companionConfigPath = path.join(path.dirname(workerData.script), 'index.config.cjs');\n"
+        "    if (fs.existsSync(companionConfigPath)) {\n"
+        "      let cfgMod = require(companionConfigPath);\n"
+        "      if (cfgMod && typeof cfgMod === 'object' && 'default' in cfgMod) {\n"
+        "        cfgMod = cfgMod.default;\n"
+        "      }\n"
+        "      await bundle.start(cfgMod);\n"
+        "    } else {\n"
+        "      await bundle.start();\n"
+        "    }"
+    )
+    text = _patch_replace_once(
+        text,
+        bundle_start_anchor,
+        bundle_start_replacement,
+        "host.cjs worker bundle.start companion config",
+    )
+
     # 2. Main thread: export MARCO_CATPAW_ROOT for drpy-http.cjs / workers
     root_anchor = (
         "  const root = path.resolve(process.argv[2]);\n"
@@ -1040,8 +1067,55 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
       });
       req.once('error', err => finish(err));
     });
+  }
+
+  function collectConfigSites(cfg) {
+    if (!cfg || typeof cfg !== 'object') return [];
+    const out = [];
+    for (const list of [cfg?.video?.sites, cfg?.pan?.sites, cfg?.music?.sites, cfg?.sites]) {
+      if (Array.isArray(list)) {
+        for (const s of list) {
+          if (s && typeof s === 'object') out.push(s);
+        }
+      }
+    }
+    return out;
   }"""
     text = _patch_replace_once(text, sync_pan_anchor, sync_pan_replacement, "host.cjs syncPanConfigToState 11-drive")
+
+    # 4b. Main thread: extend standard media proxy route whitelist for /imageProxy and /lrcproxy
+    std_proxy_anchor = r"""  function isStandardProxyPath(pathname) {
+    const m = /^\/(?:api\/)?proxy(?:\/(.*))?$/.exec(pathname);
+    if (m) return m[1] === undefined || isSafeProxyTail(m[1]);
+    const apiSpider = /^\/api\/spider\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/proxy(?:\/(.*))?$/.exec(pathname);
+    if (!apiSpider || apiSpider[1] === '.' || apiSpider[1] === '..' || apiSpider[2] === '.' || apiSpider[2] === '..') return false;
+    return apiSpider[3] === undefined || isSafeProxyTail(apiSpider[3]);
+  }"""
+    std_proxy_replacement = r"""  function isStandardProxyPath(pathname) {
+    if (isAdminOrInternalPath(pathname)) return false;
+    const m = /^\/(?:api\/)?(?:proxy|imageProxy|lrcproxy)(?:\/(.*))?$/.exec(pathname);
+    if (m) return m[1] === undefined || isSafeProxyTail(m[1]);
+    const apiSpider = /^\/api\/spider\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/proxy(?:\/(.*))?$/.exec(pathname);
+    if (!apiSpider || apiSpider[1] === '.' || apiSpider[1] === '..' || apiSpider[2] === '.' || apiSpider[2] === '..') return false;
+    return apiSpider[3] === undefined || isSafeProxyTail(apiSpider[3]);
+  }"""
+    text = _patch_replace_once(
+        text,
+        std_proxy_anchor,
+        std_proxy_replacement,
+        "host.cjs isStandardProxyPath imageProxy and lrcproxy",
+    )
+
+    std_proxy_check_anchor = "      const standardProxy = isReadMethod && rawPathSafe && isStandardProxyPath(normalizedPath);"
+    std_proxy_check_replacement = (
+        "      const standardProxy = isReadMethod && rawPathSafe && !isAdminOrInternalPath(normalizedPath) && isStandardProxyPath(normalizedPath);"
+    )
+    text = _patch_replace_once(
+        text,
+        std_proxy_check_anchor,
+        std_proxy_check_replacement,
+        "host.cjs standardProxy admin path guard",
+    )
 
     # 5. Main thread: add POST /<secret>/_reload_config & POST /<secret>/_reset_network routes
     reload_anchor = "      if (route === '_port-bootstrap' && req.method === 'POST') return portBootstrap(req, res);"
@@ -1089,6 +1163,81 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
         "      }"
     )
     text = _patch_replace_once(text, whitelist_anchor, whitelist_replacement, "host.cjs direct endpoint whitelist")
+
+    # 6b. Main thread: enhance GET /t4 fallback (/config & /full-config) to aggregate video/pan/music/sites
+    t4_fallback_anchor = r"""          if (t4Resp.status === 404) {
+            let cfgResp = await requestBackend(backend, 'GET', '/config');
+            if (cfgResp.status !== 200) cfgResp = await requestBackend(backend, 'GET', '/full-config');
+            if (cfgResp.status === 200) {
+              const cfg = JSON.parse(cfgResp.text);
+              const rawSites = Array.isArray(cfg?.video?.sites)
+                ? cfg.video.sites
+                : (Array.isArray(cfg?.sites) ? cfg.sites : null);
+              if (rawSites) {
+                const skipKeys = new Set(['nodejs_baseset', 'nodejs_gengxin', 'nodejs_mypan']);
+                const sites = rawSites
+                  .filter(s => s && typeof s === 'object' && typeof s.api === 'string' && s.api.startsWith('/spider/') && !skipKeys.has(s.key))
+                  .map(s => {
+                    const isDouban = s.key === 'nodejs_douban' || /\/douban\//i.test(s.api);
+                    return {
+                      ...s,
+                      type: 4,
+                      searchable: isDouban ? 0 : (s.searchable ?? 1),
+                      quickSearch: isDouban ? 0 : (s.quickSearch ?? 1),
+                      api: `${publicBase}/api${s.api}`,
+                    };
+                  });
+                if (sites.length > 0 && !res.destroyed) {
+                  return respond(res, 200, { sites });
+                }
+              }
+            }
+          }"""
+    t4_fallback_replacement = r"""          if (t4Resp.status === 404) {
+            const skipKeys = new Set(['nodejs_baseset', 'nodejs_gengxin', 'nodejs_mypan']);
+            const extractT4Sites = (cfgText) => {
+              const cfg = JSON.parse(cfgText);
+              const rawSites = collectConfigSites(cfg);
+              const seen = new Set();
+              const out = [];
+              for (const s of rawSites) {
+                if (!s || typeof s !== 'object' || typeof s.api !== 'string' || !s.api.startsWith('/spider/') || skipKeys.has(s.key)) {
+                  continue;
+                }
+                const dedupId = (typeof s.key === 'string' && s.key.trim()) ? s.key.trim() : s.api.trim();
+                if (seen.has(dedupId)) continue;
+                seen.add(dedupId);
+                const isDouban = s.key === 'nodejs_douban' || /\/douban\//i.test(s.api);
+                out.push({
+                  ...s,
+                  type: 4,
+                  searchable: isDouban ? 0 : (s.searchable ?? 1),
+                  quickSearch: isDouban ? 0 : (s.quickSearch ?? 1),
+                  api: `${publicBase}/api${s.api}`,
+                });
+              }
+              return out;
+            };
+            let sites = [];
+            for (const cfgPath of ['/config', '/full-config']) {
+              const cfgResp = await requestBackend(backend, 'GET', cfgPath);
+              if (cfgResp.status === 200) {
+                try {
+                  sites = extractT4Sites(cfgResp.text);
+                } catch (_) {}
+                if (sites.length > 0) break;
+              }
+            }
+            if (sites.length > 0 && !res.destroyed) {
+              return respond(res, 200, { sites });
+            }
+          }"""
+    text = _patch_replace_once(
+        text,
+        t4_fallback_anchor,
+        t4_fallback_replacement,
+        "host.cjs /t4 multi-category config aggregation",
+    )
 
     # 7. Main thread: replace 3-drive loop in GET /api/spider/... with 11-drive syncInstancePanIfNeeded
     three_drive_anchor = """        try {
@@ -1173,23 +1322,24 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
             }
           }
           if (!spiderPath) {
-            let cfgResp = await requestBackend(backend, 'GET', '/config').catch(() => null);
-            if (!cfgResp || cfgResp.status !== 200) {
-              cfgResp = await requestBackend(backend, 'GET', '/full-config').catch(() => null);
-            }
-            if (cfgResp && cfgResp.status === 200) {
+            const wantedKey = String(reqBody.site?.key || '').trim();
+            const strippedKey = wantedKey.startsWith('paw_') ? wantedKey.slice(4) : wantedKey;
+            const skipKeys = new Set(['nodejs_baseset', 'nodejs_gengxin', 'nodejs_mypan']);
+            for (const cfgPath of ['/config', '/full-config']) {
+              const cfgResp = await requestBackend(backend, 'GET', cfgPath).catch(() => null);
+              if (!cfgResp || cfgResp.status !== 200) continue;
               try {
                 const cfg = JSON.parse(cfgResp.text);
-                const rawSites = Array.isArray(cfg?.video?.sites)
-                  ? cfg.video.sites
-                  : (Array.isArray(cfg?.sites) ? cfg.sites : []);
-                const wantedKey = String(reqBody.site?.key || '').trim();
-                const strippedKey = wantedKey.startsWith('paw_') ? wantedKey.slice(4) : wantedKey;
-                const matched = rawSites.find(s =>
-                  s && typeof s.api === 'string' && /^\\/spider\\/[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$/.test(s.api) &&
-                  (s.key === wantedKey || s.key === strippedKey)
-                ) || rawSites.find(s => s && typeof s.api === 'string' && /^\\/spider\\/[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$/.test(s.api));
-                if (matched) spiderPath = matched.api;
+                const rawSites = collectConfigSites(cfg).filter(s =>
+                  s && typeof s.api === 'string' && /^\\/spider\\/[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$/.test(s.api) && !skipKeys.has(s.key)
+                );
+                const matched = (wantedKey
+                  ? rawSites.find(s => s.key === wantedKey || s.key === strippedKey)
+                  : null) || rawSites[0];
+                if (matched) {
+                  spiderPath = matched.api;
+                  break;
+                }
               } catch (_) {}
             }
           }

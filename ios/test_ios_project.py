@@ -1718,7 +1718,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         for symbol in (
             "isCatPawHttpT4Api",
             "mmpaw://play?",
-            "deriveMd5CompanionScriptUrl",
+            "ChecksumSource.deriveScriptUrlFromMd5",
             "isGuardPortedSource",
             "netdiskLinePlayabilityTier",
             "isGuestPlayableNetdiskDrive",
@@ -1935,8 +1935,31 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "testClearLogoHedgedParallelRaceSub500msAndWikimediaCircuitBreaker",
             "testKuaiyingSmartLinePriorityAndRangeProxyConcurrencyDegradation",
             "testDolbyVisionRoutingAndProfile5IptPqC2ShaderMathPrecision",
+            "testCatVodSpideriosThreeEntryModesMd5FormatsCompanionConfigAndImageProxy",
         ):
             self.assertIn(test_fn, v16_src, f"V16 test file missing {test_fn}")
+
+        # CatVodSpiderios .js.md5 / index.js / index.config.js & /imageProxy guardrails
+        for token in (
+            "enum ChecksumSource",
+            "脚本 MD5 校验不一致，请稍后重试",
+            "unwrapImageProxyUrl",
+            "rewriteLoopbackToDurableCatpaw",
+            "index.config.cjs",
+            "CatVodSpider",
+        ):
+            self.assertIn(token, catpaw_src, f"CatpawSourceHost.swift missing {token}")
+        self.assertIn("unwrapCatpawImageProxy", poster_src)
+        self.assertIn("CatpawSourceHost.shared.resolveLocalProxyUrl", poster_src)
+        cred_bridge_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "NetdiskCredentialSyncBridge.swift"
+        ).read_text(encoding="utf-8")
+        for token in ('panDict["pan115"]', 'panDict["pan123"]', 'panDict["pan189"]', 'panDict["new139"]', 'panDict["thunder"]', '"refreshToken"'):
+            self.assertIn(token, cred_bridge_src, f"NetdiskCredentialSyncBridge.swift missing {token}")
+        self.assertIn("index.config.cjs", prep_src)
+        self.assertIn("imageProxy", prep_src)
+        self.assertIn("lrcproxy", prep_src)
+        self.assertIn("collectConfigSites", prep_src)
 
 
 if __name__ == "__main__":

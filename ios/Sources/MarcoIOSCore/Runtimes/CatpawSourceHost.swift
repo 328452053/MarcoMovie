@@ -82,6 +82,342 @@ private final class CatpawTransitionRegistrationBox: @unchecked Sendable {
     }
 }
 
+/// Entry URL classification, multi-format MD5 parsing/verification, companion URL derivation,
+/// and Basic Auth extraction for CatPaw / CatVodSpiderios and standalone script subscriptions.
+public enum ChecksumSource {
+    public static let maxBundleBytes: Int = 16 * 1024 * 1024
+    public static let maxStandaloneScriptBytes: Int = 6 * 1024 * 1024
+    public static let companionConfigProbeTimeoutSeconds: TimeInterval = 3.5
+    public static let md5MismatchErrorMessage = "脚本 MD5 校验不一致，请稍后重试"
+
+    public enum EntryKind: Equatable, Sendable {
+        case md5Checksum
+        case scriptBundleOrFile
+        case companionConfig
+        case standard
+    }
+
+    private static let bsdMd5Regex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"^md5\s*\([^)]+\)\s*=\s*([0-9a-f]{32})$"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let companionConfigStructureRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"(?:\b|["'])(?:video|pan|music|quark|uc|baidu|ali|alist|site|sites|config)(?:["']?\s*:|\s*=)"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static func isHex32(_ value: String) -> Bool {
+        guard value.count == 32 else { return false }
+        return value.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }
+    }
+
+    /// Classifies a subscription URL into `.md5Checksum`, `.companionConfig`,
+    /// `.scriptBundleOrFile`, or `.standard`.
+    public static func classifyEntryUrl(_ rawUrl: String) -> EntryKind {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .standard }
+
+        var rawPath: String
+        if let comps = URLComponents(string: trimmed), !comps.path.isEmpty {
+            rawPath = comps.path
+        } else {
+            var stripped = trimmed
+            if let hashIdx = stripped.firstIndex(of: "#") {
+                stripped = String(stripped[..<hashIdx])
+            }
+            if let qIdx = stripped.firstIndex(of: "?") {
+                stripped = String(stripped[..<qIdx])
+            }
+            rawPath = stripped
+        }
+
+        while rawPath.hasSuffix("/") {
+            rawPath.removeLast()
+        }
+        let pathLower = rawPath.lowercased()
+        let fileName = (pathLower as NSString).lastPathComponent
+
+        if pathLower.hasSuffix(".js.md5")
+            || pathLower.hasSuffix(".cjs.md5")
+            || pathLower.hasSuffix(".md5")
+        {
+            return .md5Checksum
+        }
+        if fileName == "index.config.js" || fileName == "index.config.cjs" {
+            return .companionConfig
+        }
+        if pathLower.hasSuffix(".js") || pathLower.hasSuffix(".cjs") {
+            return .scriptBundleOrFile
+        }
+        return .standard
+    }
+
+    /// Parses a 32-character lowercase hex MD5 digest from all 4 mainstream checksum formats:
+    /// 1. Pure 32-hex (`"<32-hex>"`)
+    /// 2. GNU checksum line (`"<32-hex>  index.js"` or `"<32-hex> *index.js"`)
+    /// 3. BSD checksum line (`"MD5 (index.js) = <32-hex>"`, case-insensitive)
+    /// 4. JSON object (`{"md5":"<32-hex>"}`, also `"MD5"`, `"checksum"`, `"hash"`)
+    public static func parseMd5Digest(_ rawText: String) -> String? {
+        let cleaned = rawText
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        if cleaned.hasPrefix("<") {
+            return nil
+        }
+
+        // Format 4: JSON object (`{"md5":"..."}` / `"MD5"` / `"checksum"` / `"hash"`)
+        if cleaned.hasPrefix("{") {
+            let jsonSource = ConfigDecoder.stripJsonComments(cleaned)
+            if let data = jsonSource.data(using: .utf8),
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            {
+                let priorityKeys = ["md5", "checksum", "hash"]
+                for wanted in priorityKeys {
+                    for (k, v) in obj where k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == wanted {
+                        if let str = v as? String {
+                            let candidate = str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                            if isHex32(candidate) {
+                                return candidate
+                            }
+                        }
+                    }
+                }
+            }
+            return nil
+        }
+
+        // Format 1: Pure 32-hex
+        let lowerFull = cleaned.lowercased()
+        if isHex32(lowerFull) {
+            return lowerFull
+        }
+
+        let lines = cleaned
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard let firstLine = lines.first else { return nil }
+
+        // Format 3: BSD format (`MD5 (index.js) = <32-hex>`)
+        let nsRange = NSRange(firstLine.startIndex..., in: firstLine)
+        if let match = bsdMd5Regex.firstMatch(in: firstLine, range: nsRange),
+           match.numberOfRanges >= 2,
+           let digestRange = Range(match.range(at: 1), in: firstLine)
+        {
+            let candidate = String(firstLine[digestRange]).lowercased()
+            if isHex32(candidate) {
+                return candidate
+            }
+        }
+
+        // Format 2: Checksum line (`<32-hex>  index.js` or `<32-hex> *index.js`)
+        let firstToken = firstLine
+            .split(whereSeparator: { $0.isWhitespace })
+            .first
+            .map(String.init)?
+            .lowercased() ?? ""
+        if isHex32(firstToken) {
+            return firstToken
+        }
+
+        return nil
+    }
+
+    /// Derives the sibling script URL from a `.md5` checksum URL while preserving scheme,
+    /// Basic Auth userinfo, host, port, path (with trailing `.md5` stripped), and query string.
+    public static func deriveScriptUrlFromMd5(_ md5Url: String) -> String? {
+        let trimmed = md5Url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if var comps = URLComponents(string: trimmed) {
+            let path = comps.percentEncodedPath
+            guard path.lowercased().hasSuffix(".md5") else { return nil }
+            let strippedPath = String(path.dropLast(4))
+            guard !strippedPath.isEmpty && strippedPath != "/" else { return nil }
+            comps.percentEncodedPath = strippedPath
+            return comps.string
+        }
+        let pathPart: String
+        let queryAndFrag: String
+        if let qIdx = trimmed.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+            pathPart = String(trimmed[..<qIdx])
+            queryAndFrag = String(trimmed[qIdx...])
+        } else {
+            pathPart = trimmed
+            queryAndFrag = ""
+        }
+        guard pathPart.lowercased().hasSuffix(".md5") else { return nil }
+        let stripped = String(pathPart.dropLast(4))
+        guard !stripped.isEmpty && stripped != "/" else { return nil }
+        return stripped + queryAndFrag
+    }
+
+    /// Derives an optional sibling `.md5` checksum URL from a `.js` / `.cjs` script URL,
+    /// preserving scheme, Basic Auth userinfo, host, port, and query string.
+    public static func deriveOptionalMd5Url(fromScriptUrl scriptUrl: String) -> String? {
+        let trimmed = scriptUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard var comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = comps.host, !host.isEmpty
+        else {
+            return nil
+        }
+        let path = comps.percentEncodedPath
+        let pathLower = path.lowercased()
+        guard (pathLower.hasSuffix(".js") || pathLower.hasSuffix(".cjs")),
+              !pathLower.hasSuffix(".md5")
+        else {
+            return nil
+        }
+        comps.percentEncodedPath = path + ".md5"
+        return comps.string
+    }
+
+    private static func sameDirectorySiblingUrl(from rawUrl: String, fileName: String) -> String? {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              var comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = comps.host, !host.isEmpty
+        else {
+            return nil
+        }
+        let encodedPath = comps.percentEncodedPath
+        let dirPath: String
+        if encodedPath.isEmpty {
+            dirPath = "/"
+        } else if encodedPath.hasSuffix("/") {
+            dirPath = encodedPath
+        } else if let lastSlash = encodedPath.lastIndex(of: "/") {
+            dirPath = String(encodedPath[...lastSlash])
+        } else {
+            dirPath = "/"
+        }
+        comps.percentEncodedPath = dirPath + fileName
+        comps.percentEncodedQuery = nil
+        comps.percentEncodedFragment = nil
+        return comps.string
+    }
+
+    /// Derives the same-directory companion `index.config.js` URL, preserving Basic Auth userinfo.
+    public static func deriveCompanionConfigUrl(from scriptOrMd5Url: String) -> String? {
+        sameDirectorySiblingUrl(from: scriptOrMd5Url, fileName: "index.config.js")
+    }
+
+    /// Returns ordered same-directory bundle candidates (`[index.js.md5, index.js]`) for an
+    /// `index.config.js` subscription URL, preserving Basic Auth userinfo.
+    public static func deriveCompanionBundleCandidates(fromConfigUrl configUrl: String) -> [String] {
+        var out: [String] = []
+        if let md5Url = sameDirectorySiblingUrl(from: configUrl, fileName: "index.js.md5") {
+            out.append(md5Url)
+        }
+        if let jsUrl = sameDirectorySiblingUrl(from: configUrl, fileName: "index.js") {
+            out.append(jsUrl)
+        }
+        return out
+    }
+
+    /// Returns `true` when `code` looks like a CatPaw / CatVodSpiderios companion config script
+    /// (`index.config.js` / `index.config.cjs`) rather than a CatPaw server bundle or standalone spider.
+    public static func looksLikeCompanionConfigScript(_ code: String) -> Bool {
+        let trimmed = code
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let head = String(trimmed.prefix(64)).lowercased()
+        if head.hasPrefix("<!doctype html") || head.hasPrefix("<html") {
+            return false
+        }
+        if CatpawSourceHost.isBundle(trimmed) {
+            return false
+        }
+        let spiderHooks = [
+            "homeContent",
+            "categoryContent",
+            "detailContent",
+            "searchContent",
+            "playContent",
+        ]
+        if spiderHooks.contains(where: { trimmed.contains($0) }) {
+            return false
+        }
+        let hasModuleMarker = trimmed.contains("module.exports")
+            || trimmed.contains("export default")
+            || trimmed.contains("index_config")
+            || trimmed.contains("exports.default")
+        guard hasModuleMarker else { return false }
+        let fullRange = NSRange(trimmed.startIndex..., in: trimmed)
+        return companionConfigStructureRegex.firstMatch(in: trimmed, range: fullRange) != nil
+    }
+
+    /// Strictly verifies that `data`'s MD5 digest equals `expectedHex`; throws
+    /// `MarcoError.invalidFormat(md5MismatchErrorMessage)` on any mismatch.
+    public static func verifyMd5(data: Data, expectedHex: String) throws {
+        let expected = expectedHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let actual = CatpawSourceHost.md5Hex(data)
+        guard isHex32(expected), actual == expected else {
+            throw MarcoError.invalidFormat(md5MismatchErrorMessage)
+        }
+    }
+
+    /// Extracts Basic Auth userinfo from an HTTP(S) URL into a credential-free request URL and
+    /// an RFC 7617 `Authorization: Basic ...` header value so requests authenticate cleanly
+    /// while allowing redirect layers to strip credentials on cross-origin hops.
+    internal static func extractBasicAuth(
+        from rawUrl: String
+    ) -> (cleanUrl: URL, authorizationHeader: String?, percentEncodedUser: String?, percentEncodedPassword: String?)? {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = comps.host, !host.isEmpty
+        else {
+            return nil
+        }
+        let rawUser = comps.percentEncodedUser
+        let rawPass = comps.percentEncodedPassword
+        var authHeader: String?
+        if rawUser != nil || rawPass != nil {
+            let decodedUser = comps.user ?? ""
+            let decodedPass = comps.password ?? ""
+            let token = Data("\(decodedUser):\(decodedPass)".utf8).base64EncodedString()
+            authHeader = "Basic \(token)"
+            comps.percentEncodedUser = nil
+            comps.percentEncodedPassword = nil
+        }
+        comps.percentEncodedFragment = nil
+        guard let cleanUrl = comps.url else { return nil }
+        return (cleanUrl, authHeader, rawUser, rawPass)
+    }
+
+    /// Re-attaches original URL Basic Auth userinfo onto `finalUrl` strictly when `finalUrl`
+    /// shares the exact same origin as `originalCleanUrl` (never leaks credentials cross-host).
+    internal static func reattachSameOriginUserInfo(
+        to finalUrl: URL,
+        originalCleanUrl: URL,
+        percentEncodedUser: String?,
+        percentEncodedPassword: String?
+    ) -> String {
+        guard (percentEncodedUser != nil || percentEncodedPassword != nil),
+              ResilientHttpClient.isSameOrigin(originalCleanUrl, finalUrl),
+              var comps = URLComponents(url: finalUrl, resolvingAgainstBaseURL: false)
+        else {
+            return finalUrl.absoluteString
+        }
+        comps.percentEncodedUser = percentEncodedUser
+        comps.percentEncodedPassword = percentEncodedPassword
+        return comps.string ?? finalUrl.absoluteString
+    }
+}
+
 /// Pure-Swift host managing the embedded NodeMobile (`MMCatpawNativeBridge`) loopback server
 /// for `catpaw://` bundles, including asset staging, `ready.json` handshake, `wexfnwconfig.json`
 /// netdisk credential sync, and post-background XNU socket rebind recovery.
@@ -341,6 +677,19 @@ public actor CatpawSourceHost {
         }
         try? fm.createDirectory(at: tvboxDirectory, withIntermediateDirectories: true)
 
+        let rawUcForFields: String = {
+            for key in ["uc", "uc_cookie"] {
+                let raw = storage.netdiskCredential(for: key)
+                if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return raw
+                }
+            }
+            return ucCookie
+        }()
+        let ucFields = NetdiskCredentialSyncBridge.extractUcCredentialFields(rawUcForFields)
+        let effectiveUcCookie = ucCookie.isEmpty ? ucFields.cookie : ucCookie
+        let effectiveUcToken = ucFields.token.isEmpty ? effectiveUcCookie : ucFields.token
+
         var payload = NetdiskCredentialSyncBridge.buildCombinedConfigObject(storage: storage)
         var panObj = (payload["pan"] as? [String: Any]) ?? [:]
         func mergePan(_ key: String, entries: [String: String]) {
@@ -351,18 +700,27 @@ public actor CatpawSourceHost {
             panObj[key] = existing
         }
         mergePan("quark", entries: ["cookie": quarkCookie, "token": quarkCookie])
-        mergePan("uc", entries: ["cookie": ucCookie, "token": ucCookie])
+        mergePan("uc", entries: [
+            "cookie": effectiveUcCookie,
+            "token": effectiveUcToken,
+            "refreshToken": ucFields.refreshToken,
+            "ut": ucFields.ut,
+        ])
         mergePan("baidu", entries: ["cookie": baiduCookie, "token": baiduCookie])
         mergePan("ali", entries: ["token": aliToken, "cookie": aliToken])
         mergePan("115", entries: ["cookie": drive115Cookie, "token": drive115Cookie])
+        mergePan("pan115", entries: ["cookie": drive115Cookie, "token": drive115Cookie])
         mergePan("xunlei", entries: ["cookie": xunleiCookie, "token": xunleiCookie])
+        mergePan("thunder", entries: ["cookie": xunleiCookie, "token": xunleiCookie, "config": xunleiCookie])
         mergePan("guangya", entries: ["cookie": guangyaCookie, "token": guangyaCookie])
         mergePan("tianyi", entries: ["cookie": tianyiCookie, "token": tianyiCookie])
         mergePan("189", entries: ["cookie": tianyiCookie, "token": tianyiCookie])
+        mergePan("pan189", entries: ["cookie": tianyiCookie, "token": tianyiCookie])
         mergePan("yidong", entries: ["cookie": yidongCookie, "token": yidongCookie])
         mergePan("139", entries: ["cookie": yidongCookie, "token": yidongCookie])
+        mergePan("new139", entries: ["cookie": yidongCookie, "token": yidongCookie, "session": yidongCookie])
         mergePan("123", entries: ["cookie": pan123Cookie, "token": pan123Cookie])
-        mergePan("pan123", entries: ["cookie": pan123Cookie, "token": pan123Cookie])
+        mergePan("pan123", entries: ["cookie": pan123Cookie, "token": pan123Cookie, "auth": pan123Cookie])
         mergePan("pikpak", entries: ["token": pikpakToken, "cookie": pikpakToken])
         payload["pan"] = panObj
         payload["order"] = order
@@ -516,9 +874,14 @@ public actor CatpawSourceHost {
         return candidate
     }
 
-    /// Returns `true` when `code` is a packaged CatPawJS server bundle (`index.cjs` / `index.js`).
+    /// Returns `true` when `code` is a packaged CatPawJS or `CatVodSpiderios` server bundle (`index.cjs` / `index.js`).
     public static func isBundle(_ code: String) -> Bool {
-        code.contains("catServerFactory") && code.contains("catDartServerPort")
+        if code.contains("catServerFactory") {
+            return true
+        }
+        return code.contains("CatVodSpider")
+            && code.contains("/full-config")
+            && (code.contains("start") || code.contains("stop") || code.contains("exports"))
     }
 
     /// Validates whether `value` is a canonical 64-character lowercase SHA-256 hex digest.
@@ -541,34 +904,296 @@ public actor CatpawSourceHost {
     /// If `rawUrl` points to a `.md5` companion file (e.g. `.../index.js.md5` or `.../index.cjs.md5`),
     /// returns the sibling script URL with the trailing `.md5` suffix stripped; otherwise `nil`.
     public static func deriveMd5CompanionScriptUrl(from rawUrl: String) -> String? {
-        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if var comps = URLComponents(string: trimmed) {
-            let path = comps.percentEncodedPath
-            guard path.lowercased().hasSuffix(".md5") else { return nil }
-            let strippedPath = String(path.dropLast(4))
-            guard !strippedPath.isEmpty && strippedPath != "/" else { return nil }
-            comps.percentEncodedPath = strippedPath
-            return comps.string
-        }
-        guard trimmed.lowercased().hasSuffix(".md5") else { return nil }
-        let stripped = String(trimmed.dropLast(4))
-        return stripped.isEmpty ? nil : stripped
+        ChecksumSource.deriveScriptUrlFromMd5(rawUrl)
     }
 
-    /// Parses a 32-hex lowercase MD5 digest from the first whitespace-delimited token of `rawText`.
+    /// Parses a 32-hex lowercase MD5 digest across all 4 checksum formats via `ChecksumSource.parseMd5Digest`.
     public static func parseMd5Digest(_ rawText: String) -> String? {
-        let cleaned = rawText
-            .replacingOccurrences(of: "\u{FEFF}", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return nil }
-        let firstToken = cleaned.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).first.map(String.init) ?? ""
-        let lower = firstToken.lowercased()
-        guard lower.count == 32 else { return nil }
-        guard lower.utf8.allSatisfy({ ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }) else {
+        ChecksumSource.parseMd5Digest(rawText)
+    }
+
+    private static let loopbackSecretHashUnescapedRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"https?://(?:127\.0\.0\.1|localhost):\d{1,5}/[0-9a-fA-F]{64}/([0-9a-fA-F]{64})(?![0-9a-fA-F])"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let loopbackSecretHashEscapedRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"https?:\\/\\/(?:127\.0\.0\.1|localhost):\d{1,5}\\/[0-9a-fA-F]{64}\\/([0-9a-fA-F]{64})(?![0-9a-fA-F])"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let loopbackSingleHashUnescapedRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"https?://(?:127\.0\.0\.1|localhost):\d{1,5}/([0-9a-fA-F]{64})(?![0-9a-fA-F])"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let loopbackSingleHashEscapedRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"https?:\\/\\/(?:127\.0\.0\.1|localhost):\d{1,5}\\/([0-9a-fA-F]{64})(?![0-9a-fA-F])"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let loopbackBareRouteUnescapedRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"(https?://(?:127\.0\.0\.1|localhost):(\d{1,5}))(/(?:imageproxy|lrcproxy|proxy|api|spider|videos|stream|t4)(?:[/?#"'\s\\&]|$))"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let loopbackBareRouteEscapedRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"(https?:\\/\\/(?:127\.0\.0\.1|localhost):(\d{1,5}))(\\/(?:imageproxy|lrcproxy|proxy|api|spider|videos|stream|t4)(?:\\\/|[?#"'\s&]|$))"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    /// Rewrites transient loopback CatPaw URLs (`127.0.0.1:<port>/<64-hex-secret>/<64-hex-hash>`
+    /// and `localhost:<port>/...`, both unescaped and JSON-escaped `\/`) into durable `catpaw://<hash>`
+    /// (and `catpaw:\/\/<hash>`) references. Never alters virtual TVBox `:9978/file/` URLs.
+    public static func rewriteLoopbackToDurableCatpaw(
+        _ rawText: String,
+        fallbackHash: String? = nil
+    ) -> String {
+        guard !rawText.isEmpty,
+              (rawText.contains("127.0.0.1") || rawText.lowercased().contains("localhost"))
+        else {
+            return rawText
+        }
+
+        var result = rawText
+
+        func replaceHashMatches(regex: NSRegularExpression, schemePrefix: String, requiredHash: String?) {
+            let matches = regex.matches(in: result, range: NSRange(result.startIndex..., in: result))
+            guard !matches.isEmpty else { return }
+            for match in matches.reversed() {
+                guard match.numberOfRanges >= 2,
+                      let fullRange = Range(match.range, in: result),
+                      let hashRange = Range(match.range(at: 1), in: result)
+                else {
+                    continue
+                }
+                let hash = String(result[hashRange]).lowercased()
+                if let required = requiredHash, hash != required {
+                    continue
+                }
+                result.replaceSubrange(fullRange, with: "\(schemePrefix)\(hash)")
+            }
+        }
+
+        replaceHashMatches(regex: loopbackSecretHashUnescapedRegex, schemePrefix: "catpaw://", requiredHash: nil)
+        replaceHashMatches(regex: loopbackSecretHashEscapedRegex, schemePrefix: "catpaw:\\/\\/", requiredHash: nil)
+
+        if let rawFallback = fallbackHash?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           isValidBundleHash(rawFallback)
+        {
+            replaceHashMatches(regex: loopbackSingleHashUnescapedRegex, schemePrefix: "catpaw://", requiredHash: rawFallback)
+            replaceHashMatches(regex: loopbackSingleHashEscapedRegex, schemePrefix: "catpaw:\\/\\/", requiredHash: rawFallback)
+
+            func replaceBareRouteOrigin(regex: NSRegularExpression, replacement: String) {
+                let matches = regex.matches(in: result, range: NSRange(result.startIndex..., in: result))
+                guard !matches.isEmpty else { return }
+                for match in matches.reversed() {
+                    guard match.numberOfRanges >= 3,
+                          let originRange = Range(match.range(at: 1), in: result),
+                          let portRange = Range(match.range(at: 2), in: result)
+                    else {
+                        continue
+                    }
+                    let port = String(result[portRange])
+                    if port == "9978" {
+                        continue
+                    }
+                    result.replaceSubrange(originRange, with: replacement)
+                }
+            }
+
+            replaceBareRouteOrigin(regex: loopbackBareRouteUnescapedRegex, replacement: "catpaw://\(rawFallback)")
+            replaceBareRouteOrigin(regex: loopbackBareRouteEscapedRegex, replacement: "catpaw:\\/\\/\(rawFallback)")
+        }
+
+        return result
+    }
+
+    /// Unwraps a CatPaw / CatVodSpiderios `/imageProxy` URL (`catpaw://<hash>/imageProxy?url=...`,
+    /// loopback `127.0.0.1` / `localhost` `/.../imageProxy?url=...`, or relative `/imageProxy?url=...`)
+    /// into its underlying HTTP(S) target URL and optional HTTP headers.
+    public static func unwrapImageProxyUrl(_ rawUrl: String) -> (url: String, headers: [String: String])? {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+
+        let pathToInspect: String
+        var queryPairs: [(name: String, value: String)] = []
+
+        if let comps = URLComponents(string: trimmed) {
+            if lower.hasPrefix("catpaw://") {
+                guard let host = comps.host?.lowercased(), isValidBundleHash(host) else {
+                    return nil
+                }
+                pathToInspect = comps.path
+            } else if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+                guard let host = comps.host?.lowercased(),
+                      (host == "127.0.0.1" || host == "localhost")
+                else {
+                    return nil
+                }
+                pathToInspect = comps.path
+            } else if trimmed.hasPrefix("/") {
+                pathToInspect = comps.path
+            } else {
+                return nil
+            }
+            if let items = comps.queryItems {
+                queryPairs = items.map { ($0.name, $0.value ?? "") }
+            }
+        } else {
+            // Fallback manual parse when query contains unescaped characters
+            let withoutFrag = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? trimmed
+            guard let qIdx = withoutFrag.firstIndex(of: "?") else { return nil }
+            let prefixPart = String(withoutFrag[..<qIdx])
+            let queryStr = String(withoutFrag[withoutFrag.index(after: qIdx)...])
+
+            if lower.hasPrefix("catpaw://") {
+                let afterScheme = String(prefixPart.dropFirst("catpaw://".count))
+                guard let slashIdx = afterScheme.firstIndex(of: "/") else { return nil }
+                let host = String(afterScheme[..<slashIdx]).lowercased()
+                guard isValidBundleHash(host) else { return nil }
+                pathToInspect = String(afterScheme[slashIdx...])
+            } else if lower.hasPrefix("http://127.0.0.1")
+                || lower.hasPrefix("https://127.0.0.1")
+                || lower.hasPrefix("http://localhost")
+                || lower.hasPrefix("https://localhost")
+            {
+                guard let schemeEnd = prefixPart.range(of: "://") else { return nil }
+                let afterScheme = String(prefixPart[schemeEnd.upperBound...])
+                guard let slashIdx = afterScheme.firstIndex(of: "/") else { return nil }
+                pathToInspect = String(afterScheme[slashIdx...])
+            } else if prefixPart.hasPrefix("/") {
+                pathToInspect = prefixPart
+            } else {
+                return nil
+            }
+
+            for pair in queryStr.split(separator: "&", omittingEmptySubsequences: true) {
+                if let eq = pair.firstIndex(of: "=") {
+                    let rawName = String(pair[..<eq])
+                    let rawVal = String(pair[pair.index(after: eq)...])
+                    let name = rawName.removingPercentEncoding ?? rawName
+                    let value = rawVal.removingPercentEncoding ?? rawVal
+                    queryPairs.append((name, value))
+                }
+            }
+        }
+
+        guard hasSafeProxyPath(pathToInspect) else { return nil }
+        let pathSegments = pathToInspect
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map { String($0).lowercased() }
+        guard pathSegments.contains("imageproxy") else { return nil }
+
+        func queryValue(_ names: [String]) -> String? {
+            for wanted in names {
+                if let hit = queryPairs.first(where: { $0.name.lowercased() == wanted })?.value
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   !hit.isEmpty
+                {
+                    return hit
+                }
+            }
             return nil
         }
-        return lower
+
+        guard var targetUrl = queryValue(["url", "u", "src"]) else { return nil }
+        for _ in 0..<2 {
+            let targetLower = targetUrl.lowercased()
+            if targetLower.hasPrefix("http://") || targetLower.hasPrefix("https://") {
+                break
+            }
+            if let decoded = targetUrl.removingPercentEncoding?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !decoded.isEmpty,
+               decoded != targetUrl
+            {
+                targetUrl = decoded
+            } else {
+                break
+            }
+        }
+
+        let targetLower = targetUrl.lowercased()
+        guard (targetLower.hasPrefix("http://") || targetLower.hasPrefix("https://")),
+              targetUrl.count > 8,
+              !targetUrl.utf8.contains(where: { $0 <= 0x1F || $0 == 0x7F })
+        else {
+            return nil
+        }
+
+        var headers: [String: String] = [:]
+        func setHeaderIfSafe(_ rawKey: String, _ rawVal: String, overwrite: Bool = true) {
+            let k = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            let v = rawVal.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !k.isEmpty, !v.isEmpty,
+                  !k.utf8.contains(where: { $0 <= 0x1F || $0 == 0x7F }),
+                  !v.utf8.contains(where: { $0 <= 0x1F || $0 == 0x7F })
+            else {
+                return
+            }
+            if !overwrite {
+                let lk = k.lowercased()
+                if headers.keys.contains(where: { $0.lowercased() == lk }) {
+                    return
+                }
+            }
+            headers[k] = v
+        }
+
+        if var rawHeaders = queryValue(["headers", "header"]) {
+            if rawHeaders.lowercased().hasPrefix("%7b"),
+               let decoded = rawHeaders.removingPercentEncoding?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !decoded.isEmpty
+            {
+                rawHeaders = decoded
+            }
+            if rawHeaders.hasPrefix("{"),
+               let data = rawHeaders.data(using: .utf8),
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            {
+                for (k, v) in obj where !(v is NSNull) {
+                    let strVal = (v as? String) ?? String(describing: v)
+                    setHeaderIfSafe(k, strVal)
+                }
+            } else {
+                if rawHeaders.contains("%0A") || rawHeaders.contains("%0a") || rawHeaders.contains("%3A") || rawHeaders.contains("%3a") {
+                    rawHeaders = rawHeaders.removingPercentEncoding ?? rawHeaders
+                }
+                for line in rawHeaders.split(whereSeparator: \.isNewline) {
+                    let lineStr = String(line).trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard let colonIdx = lineStr.firstIndex(of: ":") else { continue }
+                    let k = String(lineStr[..<colonIdx])
+                    let v = String(lineStr[lineStr.index(after: colonIdx)...])
+                    setHeaderIfSafe(k, v)
+                }
+            }
+        }
+
+        if var referer = queryValue(["referer", "referrer"]) {
+            let refLower = referer.lowercased()
+            if refLower.hasPrefix("http%3a") || refLower.hasPrefix("https%3a") {
+                referer = referer.removingPercentEncoding ?? referer
+            }
+            setHeaderIfSafe("Referer", referer, overwrite: false)
+        }
+        if let ua = queryValue(["ua", "user-agent"]) {
+            setHeaderIfSafe("User-Agent", ua, overwrite: false)
+        }
+
+        return (url: targetUrl, headers: headers)
     }
 
     /// Returns candidate legacy CatPaw bundle roots under Application Support for transparent sandbox migration:
@@ -650,9 +1275,26 @@ public actor CatpawSourceHost {
         return true
     }
 
+    private static func isRelativeCatpawProxyPath(_ lowerPath: String) -> Bool {
+        lowerPath == "/proxy"
+            || lowerPath.hasPrefix("/proxy/")
+            || lowerPath == "/api/proxy"
+            || lowerPath.hasPrefix("/api/proxy/")
+            || lowerPath.hasPrefix("/spider/")
+            || lowerPath.hasPrefix("/api/spider/")
+            || lowerPath.hasPrefix("/videos/")
+            || lowerPath == "/stream"
+            || lowerPath.hasPrefix("/stream/")
+            || lowerPath == "/imageproxy"
+            || lowerPath.hasPrefix("/imageproxy/")
+            || lowerPath == "/lrcproxy"
+            || lowerPath.hasPrefix("/lrcproxy/")
+    }
+
     /// Synchronously resolves a `catpaw://<hash>/...`, stale `http://127.0.0.1:<oldPort>/<oldSecret>/<hash>/...`,
-    /// or relative CatPaw proxy path (`/proxy?...`, `/api/proxy?...`, `/spider/.../proxy/...`, `/videos/...`, `/stream/...`)
-    /// to an active loopback URL rooted at `activeBaseUrl`. Returns `nil` if `rawUrl` is not a CatPaw proxy URL.
+    /// or relative CatPaw proxy path (`/proxy?...`, `/api/proxy?...`, `/spider/.../proxy/...`, `/imageProxy?...`,
+    /// `/lrcproxy/...`, `/videos/...`, `/stream/...`) to an active loopback URL rooted at `activeBaseUrl`.
+    /// Returns `nil` if `rawUrl` is not a CatPaw proxy URL.
     public static func resolveLocalProxyUrlSync(
         _ rawUrl: String,
         activeBaseUrl: URL,
@@ -688,29 +1330,42 @@ public actor CatpawSourceHost {
             guard let comps = URLComponents(string: trimmed) else { return nil }
             let encodedPath = comps.percentEncodedPath
             let segments = encodedPath.split(separator: "/", omittingEmptySubsequences: true)
-            guard segments.count >= 3 else { return nil }
-            let seg0 = String(segments[0]).lowercased()
-            let seg1 = String(segments[1]).lowercased()
-            guard isValidBundleHash(seg0), isValidBundleHash(seg1) else {
-                return nil
+            if segments.count >= 3 {
+                let seg0 = String(segments[0]).lowercased()
+                let seg1 = String(segments[1]).lowercased()
+                if isValidBundleHash(seg0), isValidBundleHash(seg1) {
+                    let prefixToDrop = "/\(segments[0])/\(segments[1])"
+                    let tail: String
+                    if encodedPath.hasPrefix(prefixToDrop) {
+                        let rem = String(encodedPath.dropFirst(prefixToDrop.count))
+                        tail = rem.isEmpty ? "/" : rem
+                    } else {
+                        tail = "/" + segments.dropFirst(2).joined(separator: "/")
+                    }
+                    guard hasSafeProxyPath(tail) else { return nil }
+                    var out = "\(baseStr)/\(seg1)\(tail.hasPrefix("/") ? tail : "/\(tail)")"
+                    if let query = comps.percentEncodedQuery, !query.isEmpty {
+                        out += "?\(query)"
+                    }
+                    return out
+                }
             }
-            let prefixToDrop = "/\(segments[0])/\(segments[1])"
-            let tail: String
-            if encodedPath.hasPrefix(prefixToDrop) {
-                let rem = String(encodedPath.dropFirst(prefixToDrop.count))
-                tail = rem.isEmpty ? "/" : rem
-            } else {
-                tail = "/" + segments.dropFirst(2).joined(separator: "/")
+            if comps.port != 9978,
+               hasSafeProxyPath(encodedPath),
+               isRelativeCatpawProxyPath(encodedPath.lowercased()),
+               let defaultHash = defaultBundleHash?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               isValidBundleHash(defaultHash)
+            {
+                var out = "\(baseStr)/\(defaultHash)\(encodedPath.hasPrefix("/") ? encodedPath : "/\(encodedPath)")"
+                if let query = comps.percentEncodedQuery, !query.isEmpty {
+                    out += "?\(query)"
+                }
+                return out
             }
-            guard hasSafeProxyPath(tail) else { return nil }
-            var out = "\(baseStr)/\(seg1)\(tail.hasPrefix("/") ? tail : "/\(tail)")"
-            if let query = comps.percentEncodedQuery, !query.isEmpty {
-                out += "?\(query)"
-            }
-            return out
+            return nil
         }
 
-        // 3. Relative CatPaw proxy paths (`/proxy?...`, `/api/proxy?...`, `/spider/.../proxy/...`, `/<hash>/...`, `/videos/...`, `/stream/...`)
+        // 3. Relative CatPaw proxy paths (`/proxy?...`, `/api/proxy?...`, `/spider/...`, `/imageProxy?...`, `/lrcproxy/...`, `/<hash>/...`, `/videos/...`, `/stream/...`)
         if trimmed.hasPrefix("/") {
             let withoutFragment: String
             if let hashIdx = trimmed.firstIndex(of: "#") {
@@ -739,16 +1394,7 @@ public actor CatpawSourceHost {
             }
 
             let lowerPath = rawPath.lowercased()
-            let isRelativeCatpawProxy = lowerPath == "/proxy"
-                || lowerPath.hasPrefix("/proxy/")
-                || lowerPath == "/api/proxy"
-                || lowerPath.hasPrefix("/api/proxy/")
-                || lowerPath.hasPrefix("/spider/")
-                || lowerPath.hasPrefix("/api/spider/")
-                || lowerPath.hasPrefix("/videos/")
-                || lowerPath == "/stream"
-                || lowerPath.hasPrefix("/stream/")
-            guard isRelativeCatpawProxy,
+            guard isRelativeCatpawProxyPath(lowerPath),
                   let defaultHash = defaultBundleHash?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                   isValidBundleHash(defaultHash)
             else {
@@ -794,14 +1440,15 @@ public actor CatpawSourceHost {
     }
 
     /// Normalizes a CatPaw `/<bundleHash>/t4` JSON payload into standard TVBox config JSON (`{"sites": [...]}`),
-    /// rewriting site APIs to `catpaw://<bundleHash>/api/...`, enforcing `"paw_"` key prefix & `type: 4`,
-    /// and preserving optional `spider`/`lives`/`parses`/`rules`/`ads` entries.
+    /// rewriting ALL transient loopback prefixes across the JSON to durable `catpaw://<bundleHash>`,
+    /// enforcing `"paw_"` key prefix & `type: 4`, and preserving optional `spider`/`lives`/`parses`/`rules`/`ads` entries.
     public static func normalizeT4Config(_ rawT4: String, bundleHash: String) throws -> String {
         let lowerHash = bundleHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard isValidBundleHash(lowerHash) else {
             throw MarcoError.invalidFormat("无效的 CatPaw Bundle Hash")
         }
-        guard let data = rawT4.data(using: .utf8),
+        let durableRawT4 = rewriteLoopbackToDurableCatpaw(rawT4, fallbackHash: lowerHash)
+        guard let data = durableRawT4.data(using: .utf8),
               let configObj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let rawSites = configObj["sites"] as? [Any]
         else {
@@ -1112,14 +1759,145 @@ public actor CatpawSourceHost {
         return hasLocalStagedBundle(hash: lower)
     }
 
-    /// Stages a CatPaw bundle script, queries `GET /<sha256>/t4` against the embedded Node runtime,
-    /// and returns a normalized standard TVBox JSON string (`{"sites": [...]}`).
-    public func installBundle(code: String, storage: IOSStorageManager? = nil) async throws -> String {
+    private static let maxCompanionConfigBytes: Int = 2 * 1024 * 1024
+
+    private static func isValidCompanionConfigText(_ text: String) -> Bool {
+        let trimmed = text
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, Data(trimmed.utf8).count <= maxCompanionConfigBytes else {
+            return false
+        }
+        let head = String(trimmed.prefix(128)).lowercased()
+        if head.hasPrefix("<!doctype html")
+            || head.hasPrefix("<html")
+            || head.hasPrefix("<head")
+            || head.hasPrefix("<title")
+            || head.hasPrefix("<?xml")
+        {
+            return false
+        }
+        if isBundle(trimmed) {
+            return false
+        }
+        return ChecksumSource.looksLikeCompanionConfigScript(trimmed)
+            || trimmed.contains("module.exports")
+            || trimmed.contains("export default")
+            || trimmed.contains("exports.")
+            || (trimmed.hasPrefix("{") && trimmed.hasSuffix("}"))
+    }
+
+    private func stageCompanionConfigIfValid(code: String, bundleHash: String) {
+        guard Self.isValidCompanionConfigText(code) else { return }
+        let data = Data(code.utf8)
+        guard !data.isEmpty, data.count <= Self.maxCompanionConfigBytes else { return }
+        let fm = FileManager.default
+        let bundleDir = rootDirectory.appendingPathComponent(bundleHash, isDirectory: true)
+        try? fm.createDirectory(at: bundleDir, withIntermediateDirectories: true)
+        let targetFile = bundleDir.appendingPathComponent("index.config.cjs")
+        if fm.fileExists(atPath: targetFile.path),
+           let existing = try? Data(contentsOf: targetFile),
+           existing == data
+        {
+            return
+        }
+        try? data.write(to: targetFile, options: [.atomic])
+    }
+
+    private static func probeCompanionConfigText(
+        urlString: String,
+        fetcher: BundleSourceFetcher?,
+        session: URLSession
+    ) async -> String? {
+        let timeout = ChecksumSource.companionConfigProbeTimeoutSeconds
+        do {
+            let data: Data = try await marcoWithHardTimeout(
+                seconds: timeout,
+                timeoutError: { URLError(.timedOut) }
+            ) {
+                if let activeFetcher = fetcher {
+                    return try await activeFetcher(urlString)
+                }
+                guard let authInfo = ChecksumSource.extractBasicAuth(from: urlString) else {
+                    throw URLError(.badURL)
+                }
+                var req = URLRequest(
+                    url: authInfo.cleanUrl,
+                    cachePolicy: .reloadIgnoringLocalCacheData,
+                    timeoutInterval: timeout
+                )
+                req.httpMethod = "GET"
+                req.setValue("okhttp/3.15", forHTTPHeaderField: "User-Agent")
+                if let authHeader = authInfo.authorizationHeader {
+                    req.setValue(authHeader, forHTTPHeaderField: "Authorization")
+                }
+                let reqCopy = req
+                let (bytes, resp) = try await session.marcoData(for: reqCopy)
+                guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                    throw URLError(.fileDoesNotExist)
+                }
+                return bytes
+            }
+            guard !data.isEmpty, data.count <= maxCompanionConfigBytes else {
+                return nil
+            }
+            let decoded = ConfigDecoder.decodeText(ConfigDecoder.gunzipIfNeeded(data))
+            guard isValidCompanionConfigText(decoded) else {
+                return nil
+            }
+            return decoded
+        } catch {
+            return nil
+        }
+    }
+
+    /// Syncs netdisk config (`wexfnwconfig.json`), stages raw `<sha256>/index.cjs` and optional
+    /// companion `index.config.cjs` (explicit or probed with a 3.5s soft timeout), queries
+    /// `GET /<sha256>/t4` against the embedded Node runtime, and returns a normalized durable
+    /// TVBox JSON string (`{"sites": [...]}` with `catpaw://<hash>` URLs).
+    public func installBundle(
+        code: String,
+        sourceUrl: String? = nil,
+        companionConfigCode: String? = nil,
+        storage: IOSStorageManager? = nil,
+        fetcher: BundleSourceFetcher? = nil
+    ) async throws -> String {
         guard Self.isBundle(code) else {
             throw MarcoError.invalidFormat("脚本不是有效的 CatPawJS 服务包")
         }
+        // Step 1: Ensure `<rootDirectory>/wexfnwconfig.json` is up-to-date before worker startup
+        if let storage = storage {
+            _ = syncNetdiskConfig(from: storage)
+        }
+        // Step 2: Stage untouched raw bundle bytes at `<sha256>/index.cjs`
         let hash = try stageCatpawBundle(code: code)
-        let rawT4 = try await callEndpoint(path: "/\(hash)/t4", body: [:], storage: storage)
+
+        // Step 3: Stage explicit companion config or concurrently probe sibling `index.config.js` (3.5s soft timeout)
+        if let explicitCfg = companionConfigCode {
+            stageCompanionConfigIfValid(code: explicitCfg, bundleHash: hash)
+        } else if let srcUrl = sourceUrl,
+                  let cfgUrl = ChecksumSource.deriveCompanionConfigUrl(from: srcUrl)
+        {
+            let activeFetcher = fetcher ?? self.bundleFetcher
+            let activeSession = self.session
+            let probeTask = Task<String?, Never> {
+                await Self.probeCompanionConfigText(
+                    urlString: cfgUrl,
+                    fetcher: activeFetcher,
+                    session: activeSession
+                )
+            }
+            defer { probeTask.cancel() }
+            if transport.isAvailable {
+                _ = try? await ensureRunning(storage: nil)
+            }
+            if let probedCfg = await probeTask.value {
+                stageCompanionConfigIfValid(code: probedCfg, bundleHash: hash)
+            }
+        }
+
+        // Step 4: Query `GET /<hash>/t4` and normalize transient loopback URLs to durable `catpaw://<hash>`
+        let rawT4 = try await callEndpoint(path: "/\(hash)/t4", body: [:], storage: nil)
         return try Self.normalizeT4Config(rawT4, bundleHash: hash)
     }
 
@@ -1202,17 +1980,14 @@ public actor CatpawSourceHost {
             }
         }
 
-        // Priority 3: Subscriptions whose URL looks like a CatPaw script / `.md5` companion
+        // Priority 3: Subscriptions whose URL looks like a CatPaw script / `.md5` / `index.config.js` companion
         func looksLikeCatpawSourceUrl(_ raw: String) -> Bool {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return false }
-            let lower = trimmed.lowercased()
-            let pathLower = URLComponents(string: trimmed)?.path.lowercased() ?? lower
-            return pathLower.hasSuffix(".js")
-                || pathLower.hasSuffix(".cjs")
-                || pathLower.hasSuffix(".js.md5")
-                || pathLower.hasSuffix(".cjs.md5")
-                || lower.contains("catpaw")
+            if ChecksumSource.classifyEntryUrl(trimmed) != .standard {
+                return true
+            }
+            return trimmed.lowercased().contains("catpaw")
         }
 
         for entry in subscriptions {
@@ -1272,17 +2047,72 @@ public actor CatpawSourceHost {
         if let activeFetcher = fetcher ?? self.bundleFetcher {
             return try await activeFetcher(urlString)
         }
-        guard let url = URL(string: urlString) else {
+        guard let authInfo = ChecksumSource.extractBasicAuth(from: urlString) else {
             throw MarcoError.invalidFormat("无效的 CatPaw 服务包地址：\(urlString)")
         }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        var req = URLRequest(url: authInfo.cleanUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         req.httpMethod = "GET"
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        if let authHeader = authInfo.authorizationHeader {
+            req.setValue(authHeader, forHTTPHeaderField: "Authorization")
+        }
         let (data, resp) = try await session.marcoData(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw MarcoError.networkFailure("下载 CatPaw 服务包失败：HTTP \(http.statusCode)")
         }
         return data
+    }
+
+    private func fetchCompanionBundleForSelfHeal(
+        fromConfigUrl configUrl: String,
+        fetcher: BundleSourceFetcher?
+    ) async throws -> (scriptText: String, resolvedBundleUrl: String) {
+        let bundleCandidates = ChecksumSource.deriveCompanionBundleCandidates(fromConfigUrl: configUrl)
+        guard !bundleCandidates.isEmpty else {
+            throw MarcoError.invalidFormat("无法从配置脚本推导同目录服务包地址")
+        }
+        var lastError: Error?
+        for candidateUrl in bundleCandidates {
+            try Task.checkCancellation()
+            if ChecksumSource.classifyEntryUrl(candidateUrl) == .md5Checksum,
+               let siblingScriptUrl = ChecksumSource.deriveScriptUrlFromMd5(candidateUrl)
+            {
+                let md5Digest: String?
+                do {
+                    let md5Data = try await fetchBundleSourceData(urlString: candidateUrl, fetcher: fetcher)
+                    let md5Raw = ConfigDecoder.decodeText(md5Data)
+                    md5Digest = ChecksumSource.parseMd5Digest(md5Raw)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    lastError = error
+                    md5Digest = nil
+                }
+                if let expectedMd5 = md5Digest {
+                    let scriptData = try await fetchBundleSourceData(urlString: siblingScriptUrl, fetcher: fetcher)
+                    guard scriptData.count <= ChecksumSource.maxBundleBytes else {
+                        throw MarcoError.invalidFormat("CatPaw 服务包超过 16 MB 限制")
+                    }
+                    try ChecksumSource.verifyMd5(data: scriptData, expectedHex: expectedMd5)
+                    let text = ConfigDecoder.decodeText(ConfigDecoder.gunzipIfNeeded(scriptData))
+                    return (text, siblingScriptUrl)
+                }
+            } else {
+                do {
+                    let scriptData = try await fetchBundleSourceData(urlString: candidateUrl, fetcher: fetcher)
+                    guard scriptData.count <= ChecksumSource.maxBundleBytes else {
+                        throw MarcoError.invalidFormat("CatPaw 服务包超过 16 MB 限制")
+                    }
+                    let text = ConfigDecoder.decodeText(ConfigDecoder.gunzipIfNeeded(scriptData))
+                    return (text, candidateUrl)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    lastError = error
+                }
+            }
+        }
+        throw lastError ?? MarcoError.storageError("无法下载同目录 CatPaw 服务包")
     }
 
     private func performBundleSelfHeal(
@@ -1307,28 +2137,71 @@ public actor CatpawSourceHost {
         for candidate in candidates {
             try Task.checkCancellation()
             do {
+                let entryKind = ChecksumSource.classifyEntryUrl(candidate.url)
                 let scriptText: String
-                if let companionScriptUrl = Self.deriveMd5CompanionScriptUrl(from: candidate.url) {
+                let resolvedBundleUrl: String
+                var explicitCompanionConfig: String?
+
+                switch entryKind {
+                case .md5Checksum:
+                    guard let companionScriptUrl = ChecksumSource.deriveScriptUrlFromMd5(candidate.url) else {
+                        continue
+                    }
                     let md5Data = try await fetchBundleSourceData(urlString: candidate.url, fetcher: fetcher)
                     let md5Raw = ConfigDecoder.decodeText(md5Data)
-                    guard let expectedMd5 = Self.parseMd5Digest(md5Raw) else {
+                    guard let expectedMd5 = ChecksumSource.parseMd5Digest(md5Raw) else {
                         throw MarcoError.invalidFormat("CatPaw MD5 校验文件格式无效")
                     }
                     let scriptData = try await fetchBundleSourceData(urlString: companionScriptUrl, fetcher: fetcher)
-                    let actualMd5 = Self.md5Hex(scriptData)
-                    guard actualMd5 == expectedMd5 else {
-                        throw MarcoError.invalidFormat("CatPaw 服务包 MD5 校验失败（期望 \(expectedMd5)，实际 \(actualMd5)）")
+                    guard scriptData.count <= ChecksumSource.maxBundleBytes else {
+                        throw MarcoError.invalidFormat("CatPaw 服务包超过 16 MB 限制")
                     }
-                    scriptText = ConfigDecoder.decodeText(scriptData)
-                } else {
+                    try ChecksumSource.verifyMd5(data: scriptData, expectedHex: expectedMd5)
+                    scriptText = ConfigDecoder.decodeText(ConfigDecoder.gunzipIfNeeded(scriptData))
+                    resolvedBundleUrl = companionScriptUrl
+
+                case .companionConfig:
+                    let cfgData = try await fetchBundleSourceData(urlString: candidate.url, fetcher: fetcher)
+                    let cfgText = ConfigDecoder.decodeText(ConfigDecoder.gunzipIfNeeded(cfgData))
+                    explicitCompanionConfig = Self.isValidCompanionConfigText(cfgText) ? cfgText : nil
+                    let fetched = try await fetchCompanionBundleForSelfHeal(fromConfigUrl: candidate.url, fetcher: fetcher)
+                    scriptText = fetched.scriptText
+                    resolvedBundleUrl = fetched.resolvedBundleUrl
+
+                case .scriptBundleOrFile, .standard:
                     let scriptData = try await fetchBundleSourceData(urlString: candidate.url, fetcher: fetcher)
-                    scriptText = ConfigDecoder.decodeText(scriptData)
+                    guard scriptData.count <= ChecksumSource.maxBundleBytes else {
+                        throw MarcoError.invalidFormat("CatPaw 服务包超过 16 MB 限制")
+                    }
+                    let decoded = ConfigDecoder.decodeText(ConfigDecoder.gunzipIfNeeded(scriptData))
+                    if ChecksumSource.looksLikeCompanionConfigScript(decoded) {
+                        explicitCompanionConfig = decoded
+                        let fetched = try await fetchCompanionBundleForSelfHeal(fromConfigUrl: candidate.url, fetcher: fetcher)
+                        scriptText = fetched.scriptText
+                        resolvedBundleUrl = fetched.resolvedBundleUrl
+                    } else {
+                        scriptText = decoded
+                        resolvedBundleUrl = candidate.url
+                    }
                 }
 
                 guard Self.isBundle(scriptText) else {
                     continue
                 }
                 let stagedHash = try stageCatpawBundle(code: scriptText)
+                if let cfg = explicitCompanionConfig {
+                    stageCompanionConfigIfValid(code: cfg, bundleHash: stagedHash)
+                } else if let cfgUrl = ChecksumSource.deriveCompanionConfigUrl(from: resolvedBundleUrl) {
+                    let activeFetcher = fetcher ?? self.bundleFetcher
+                    let activeSession = self.session
+                    if let probedCfg = await Self.probeCompanionConfigText(
+                        urlString: cfgUrl,
+                        fetcher: activeFetcher,
+                        session: activeSession
+                    ) {
+                        stageCompanionConfigIfValid(code: probedCfg, bundleHash: stagedHash)
+                    }
+                }
                 if stagedHash == missingHash {
                     return stagedHash
                 }

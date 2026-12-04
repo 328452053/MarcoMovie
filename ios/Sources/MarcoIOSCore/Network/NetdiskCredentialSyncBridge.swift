@@ -548,6 +548,105 @@ public enum NetdiskCredentialSyncBridge {
         activeCredentialMap(isPrivate: storage.isPrivateSpaceActive, storage: storage)
     }
 
+    /// Extracts structured UC netdisk credential fields (`cookie`, `token`, `refreshToken`, `ut`)
+    /// from JSON wrappers or `k=v` cookie/field strings, falling back cleanly to `cookie` or `""`.
+    public static func extractUcCredentialFields(
+        _ raw: String
+    ) -> (cookie: String, token: String, refreshToken: String, ut: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ("", "", "", "") }
+
+        func cleanScalar(_ val: String?) -> String {
+            let s = (val ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if s.isEmpty || (s.hasPrefix("{") && s.hasSuffix("}")) {
+                return ""
+            }
+            return s
+        }
+
+        func parseKvFields(from text: String) -> (token: String, refreshToken: String, ut: String) {
+            var cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.lowercased().hasPrefix("cookie:") {
+                cleaned = String(cleaned.dropFirst("cookie:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let separators: CharacterSet = (cleaned.contains(";") || cleaned.contains("\n") || cleaned.contains("\r"))
+                ? CharacterSet(charactersIn: ";\r\n")
+                : CharacterSet(charactersIn: "&;\r\n")
+            var tok = ""
+            var rt = ""
+            var ut = ""
+            for part in cleaned.components(separatedBy: separators) {
+                let seg = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let eq = seg.firstIndex(of: "=") else { continue }
+                let k = String(seg[..<eq]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let v = cleanScalar(String(seg[seg.index(after: eq)...]))
+                guard !v.isEmpty else { continue }
+                switch k {
+                case "token", "uc_token", "uctoken", "access_token", "accesstoken":
+                    if tok.isEmpty { tok = v }
+                case "refreshtoken", "refresh_token", "uc_refresh_token":
+                    if rt.isEmpty { rt = v }
+                case "ut", "uc_ut", "ucut":
+                    if ut.isEmpty { ut = v }
+                default:
+                    break
+                }
+            }
+            return (tok, rt, ut)
+        }
+
+        if trimmed.hasPrefix("{"),
+           let data = trimmed.data(using: .utf8),
+           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        {
+            func jsonStr(_ keys: [String]) -> String {
+                for key in keys {
+                    if let s = json[key] as? String {
+                        let cleaned = cleanScalar(s)
+                        if !cleaned.isEmpty { return cleaned }
+                    }
+                }
+                for key in keys {
+                    let lk = key.lowercased()
+                    for (jk, jv) in json where jk.lowercased() == lk {
+                        if let s = jv as? String {
+                            let cleaned = cleanScalar(s)
+                            if !cleaned.isEmpty { return cleaned }
+                        }
+                    }
+                }
+                return ""
+            }
+
+            var cookie = jsonStr(["cookie", "uc_cookie", "ucCookie"])
+            var token = jsonStr(["token", "uc_token", "ucToken", "access_token", "accessToken"])
+            var refreshToken = jsonStr(["refreshToken", "refresh_token", "uc_refresh_token"])
+            var ut = jsonStr(["ut", "uc_ut", "ucUt"])
+            if !cookie.isEmpty {
+                cookie = NetdiskSessionValidator.extractCleanCredential(driveKey: "uc", credential: cookie)
+                let kv = parseKvFields(from: cookie)
+                if token.isEmpty { token = kv.token }
+                if refreshToken.isEmpty { refreshToken = kv.refreshToken }
+                if ut.isEmpty { ut = kv.ut }
+            }
+            if cookie.isEmpty {
+                cookie = !token.isEmpty ? token : (!refreshToken.isEmpty ? refreshToken : ut)
+            }
+            if token.isEmpty {
+                token = cookie
+            }
+            return (cookie, token, refreshToken, ut)
+        }
+
+        var cookie = NetdiskSessionValidator.extractCleanCredential(driveKey: "uc", credential: trimmed)
+        if cookie.hasPrefix("{") && cookie.hasSuffix("}") {
+            cookie = ""
+        }
+        let kv = parseKvFields(from: cookie.isEmpty ? trimmed : cookie)
+        let token = kv.token.isEmpty ? cookie : kv.token
+        return (cookie, token, kv.refreshToken, kv.ut)
+    }
+
     public static func buildCombinedConfigObject(storage: IOSStorageManager = .shared) -> [String: Any] {
         buildCombinedConfigObject(isPrivate: storage.isPrivateSpaceActive, storage: storage)
     }
@@ -569,6 +668,13 @@ public enum NetdiskCredentialSyncBridge {
         let pan123 = creds["pan123"] ?? ""
         let pikpak = creds["pikpak"] ?? ""
 
+        let rawUcStored = storage.netdiskCredential(for: "uc", isPrivate: isPrivate)
+        let ucFields = extractUcCredentialFields(rawUcStored.isEmpty ? uc : rawUcStored)
+        let ucCookie = uc.isEmpty ? ucFields.cookie : uc
+        let ucToken = ucFields.token.isEmpty ? ucCookie : ucFields.token
+        let ucRefreshToken = ucFields.refreshToken
+        let ucUt = ucFields.ut
+
         let order = normalizedDriveOrder(isPrivate: isPrivate, storage: storage)
 
         var panDict: [String: [String: String]] = [:]
@@ -579,6 +685,23 @@ public enum NetdiskCredentialSyncBridge {
                 "token": val,
             ]
         }
+        // Full 9-key CatVodSpiderios `pan.*` schema alongside existing canonical and alias keys
+        panDict["quark"] = ["cookie": quark, "token": quark]
+        panDict["uc"] = [
+            "cookie": ucCookie,
+            "token": ucToken,
+            "refreshToken": ucRefreshToken,
+            "ut": ucUt,
+        ]
+        panDict["baidu"] = ["cookie": baidu, "token": baidu]
+        panDict["115"] = ["cookie": d115, "token": d115]
+        panDict["pan115"] = ["cookie": d115, "token": d115]
+        panDict["pan123"] = ["cookie": pan123, "token": pan123, "auth": pan123]
+        panDict["pan189"] = ["cookie": tianyi, "token": tianyi]
+        panDict["new139"] = ["cookie": yidong, "token": yidong, "session": yidong]
+        panDict["guangya"] = ["cookie": guangya, "token": guangya]
+        panDict["thunder"] = ["cookie": xunlei, "token": xunlei, "config": xunlei]
+
         if !ali.isEmpty {
             panDict["aliyun"] = ["cookie": ali, "token": ali]
             panDict["alipan"] = ["cookie": ali, "token": ali]
@@ -611,10 +734,10 @@ public enum NetdiskCredentialSyncBridge {
         obj["quark_token"] = quark
         obj["qk_cookie"] = quark
         // UC
-        obj["uc_cookie"] = uc
-        obj["ucCookie"] = uc
-        obj["uc_token"] = uc
-        obj["uc_ut"] = uc
+        obj["uc_cookie"] = ucCookie
+        obj["ucCookie"] = ucCookie
+        obj["uc_token"] = ucToken
+        obj["uc_ut"] = ucUt.isEmpty ? ucCookie : ucUt
         // Baidu
         obj["baidu_cookie"] = baidu
         obj["baiduCookie"] = baidu
@@ -1396,16 +1519,39 @@ public enum NetdiskCredentialSyncBridge {
 
         var panDict = (result["pan"] as? [String: Any]) ?? [:]
         var panChanged = false
+        let rawUcStored = storage.netdiskCredential(for: "uc", isPrivate: isPrivate)
+        let ucFields = extractUcCredentialFields(rawUcStored.isEmpty ? (creds["uc"] ?? "") : rawUcStored)
+
+        func buildPanEntry(alias: String, drive: String, activeCred: String) -> [String: String] {
+            switch alias.lowercased() {
+            case "uc":
+                let tok = ucFields.token.isEmpty ? activeCred : ucFields.token
+                return [
+                    "cookie": activeCred,
+                    "token": tok,
+                    "refreshToken": ucFields.refreshToken,
+                    "ut": ucFields.ut,
+                ]
+            case "pan123":
+                return ["cookie": activeCred, "token": activeCred, "auth": activeCred]
+            case "new139":
+                return ["cookie": activeCred, "token": activeCred, "session": activeCred]
+            case "thunder":
+                return ["cookie": activeCred, "token": activeCred, "config": activeCred]
+            default:
+                return ["cookie": activeCred, "token": activeCred]
+            }
+        }
+
         for provider in NetdiskProvider.defaultOrder {
             guard let activeCred = creds[provider.rawValue], !activeCred.isEmpty else { continue }
+            let desired = buildPanEntry(alias: provider.rawValue, drive: provider.rawValue, activeCred: activeCred)
             if var subDict = panDict[provider.rawValue] as? [String: Any] {
-                if (subDict["cookie"] as? String) != activeCred {
-                    subDict["cookie"] = activeCred
-                    panChanged = true
-                }
-                if (subDict["token"] as? String) != activeCred {
-                    subDict["token"] = activeCred
-                    panChanged = true
+                for (dk, dv) in desired {
+                    if (subDict[dk] as? String) != dv {
+                        subDict[dk] = dv
+                        panChanged = true
+                    }
                 }
                 panDict[provider.rawValue] = subDict
             } else if let strVal = panDict[provider.rawValue] as? String {
@@ -1415,27 +1561,34 @@ public enum NetdiskCredentialSyncBridge {
                     panChanged = true
                 }
             } else {
-                panDict[provider.rawValue] = [
-                    "cookie": activeCred,
-                    "token": activeCred,
-                ]
+                panDict[provider.rawValue] = desired
                 panChanged = true
             }
         }
         let panAliases: [(alias: String, drive: String)] = [
             ("aliyun", "ali"),
             ("alipan", "ali"),
+            ("pan115", "115"),
             ("189", "tianyi"),
+            ("pan189", "tianyi"),
             ("139", "yidong"),
+            ("new139", "yidong"),
             ("123", "pan123"),
+            ("thunder", "xunlei"),
         ]
         for pair in panAliases {
             guard let activeCred = creds[pair.drive], !activeCred.isEmpty else { continue }
-            if panDict[pair.alias] == nil {
-                panDict[pair.alias] = [
-                    "cookie": activeCred,
-                    "token": activeCred,
-                ]
+            let desired = buildPanEntry(alias: pair.alias, drive: pair.drive, activeCred: activeCred)
+            if var existingSub = panDict[pair.alias] as? [String: Any] {
+                for (dk, dv) in desired {
+                    if (existingSub[dk] as? String) != dv {
+                        existingSub[dk] = dv
+                        panChanged = true
+                    }
+                }
+                panDict[pair.alias] = existingSub
+            } else if panDict[pair.alias] == nil {
+                panDict[pair.alias] = desired
                 panChanged = true
             }
         }
@@ -1465,33 +1618,53 @@ public enum NetdiskCredentialSyncBridge {
         for (rawKey, rawVal) in dict {
             let lk = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-            // Handle nested `pan` dictionary cleanly for all 11 drives
+            // Handle nested `pan` dictionary cleanly for all 11 drives + CatVodSpiderios aliases
             if lk == "pan", var panDict = rawVal as? [String: Any] {
                 var panChanged = false
+                let rawUcStored = storage.netdiskCredential(for: "uc", isPrivate: isPrivate)
+                let ucFields = extractUcCredentialFields(rawUcStored.isEmpty ? (creds["uc"] ?? "") : rawUcStored)
                 for (panKey, panVal) in panDict {
-                    guard let provider = NetdiskProvider.fromKey(panKey),
-                          let activeCred = creds[provider.rawValue], !activeCred.isEmpty
-                    else { continue }
+                    let driveKey: String
+                    if let provider = NetdiskProvider.fromKey(panKey) {
+                        driveKey = provider.rawValue
+                    } else if panKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "new139" {
+                        driveKey = "yidong"
+                    } else {
+                        continue
+                    }
+                    guard let activeCred = creds[driveKey], !activeCred.isEmpty else { continue }
                     if var subDict = panVal as? [String: Any] {
-                        if let existingCookie = subDict["cookie"] as? String {
-                            let trimmed = existingCookie.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !isCompoundConfigReferenceUrl(trimmed) && !isRemoteOrRelativeJsonUrl(trimmed) && existingCookie != activeCred {
-                                subDict["cookie"] = activeCred
-                                panChanged = true
-                            }
-                        } else {
-                            subDict["cookie"] = activeCred
-                            panChanged = true
+                        let lowerPanKey = panKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        let fieldsToSet: [(String, String)]
+                        switch lowerPanKey {
+                        case "uc":
+                            let tok = ucFields.token.isEmpty ? activeCred : ucFields.token
+                            fieldsToSet = [
+                                ("cookie", activeCred),
+                                ("token", tok),
+                                ("refreshToken", ucFields.refreshToken),
+                                ("ut", ucFields.ut),
+                            ]
+                        case "pan123":
+                            fieldsToSet = [("cookie", activeCred), ("token", activeCred), ("auth", activeCred)]
+                        case "new139":
+                            fieldsToSet = [("cookie", activeCred), ("token", activeCred), ("session", activeCred)]
+                        case "thunder":
+                            fieldsToSet = [("cookie", activeCred), ("token", activeCred), ("config", activeCred)]
+                        default:
+                            fieldsToSet = [("cookie", activeCred), ("token", activeCred)]
                         }
-                        if let existingToken = subDict["token"] as? String {
-                            let trimmed = existingToken.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !isCompoundConfigReferenceUrl(trimmed) && !isRemoteOrRelativeJsonUrl(trimmed) && existingToken != activeCred {
-                                subDict["token"] = activeCred
+                        for (fieldName, fieldVal) in fieldsToSet {
+                            if let existing = subDict[fieldName] as? String {
+                                let trimmed = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !isCompoundConfigReferenceUrl(trimmed) && !isRemoteOrRelativeJsonUrl(trimmed) && existing != fieldVal {
+                                    subDict[fieldName] = fieldVal
+                                    panChanged = true
+                                }
+                            } else {
+                                subDict[fieldName] = fieldVal
                                 panChanged = true
                             }
-                        } else {
-                            subDict["token"] = activeCred
-                            panChanged = true
                         }
                         panDict[panKey] = subDict
                     } else if let strVal = panVal as? String {
@@ -1505,10 +1678,26 @@ public enum NetdiskCredentialSyncBridge {
                 for provider in NetdiskProvider.defaultOrder {
                     guard let activeCred = creds[provider.rawValue], !activeCred.isEmpty else { continue }
                     if panDict[provider.rawValue] == nil {
-                        panDict[provider.rawValue] = [
-                            "cookie": activeCred,
-                            "token": activeCred,
-                        ]
+                        if provider == .uc {
+                            let tok = ucFields.token.isEmpty ? activeCred : ucFields.token
+                            panDict[provider.rawValue] = [
+                                "cookie": activeCred,
+                                "token": tok,
+                                "refreshToken": ucFields.refreshToken,
+                                "ut": ucFields.ut,
+                            ]
+                        } else if provider == .pan123 {
+                            panDict[provider.rawValue] = [
+                                "cookie": activeCred,
+                                "token": activeCred,
+                                "auth": activeCred,
+                            ]
+                        } else {
+                            panDict[provider.rawValue] = [
+                                "cookie": activeCred,
+                                "token": activeCred,
+                            ]
+                        }
                         panChanged = true
                     }
                 }

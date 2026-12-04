@@ -1106,6 +1106,14 @@ public final class PosterImageLoader: @unchecked Sendable {
         let trimmed = rawUrlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         var normalized = extractUrlAndInlineHeaders(from: trimmed).url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let unwrapped = Self.unwrapCatpawImageProxy(normalized) {
+            let innerUrl = extractUrlAndInlineHeaders(from: unwrapped.url)
+                .url
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !innerUrl.isEmpty {
+                normalized = innerUrl
+            }
+        }
         if normalized.hasPrefix("//") {
             normalized = "https:" + normalized
         }
@@ -2491,8 +2499,15 @@ public final class PosterImageLoader: @unchecked Sendable {
 
     // MARK: - Anti-Hotlink Fetch Attempt Engine (Aligned with flutter/lib/ui/poster_image.dart)
 
+    /// Unwraps CatPaw `/imageProxy?url=...&headers=...` wrapper URLs (`catpaw://<hash>/imageProxy?...`,
+    /// loopback `/imageProxy?...`, or relative `/imageProxy?...`) into the underlying target image URL
+    /// and optional HTTP headers.
+    public static func unwrapCatpawImageProxy(_ rawUrl: String) -> (url: String, headers: [String: String])? {
+        CatpawSourceHost.unwrapImageProxyUrl(rawUrl)
+    }
+
     /// Builds an ordered, deduplicated multi-stage fetch chain for a raw poster string,
-    /// handling inline `@Referer=`/`@User-Agent=`/`@Cookie=`/`|Referer=` directives,
+    /// handling CatPaw `/imageProxy` unwrapping, inline `@Referer=`/`@User-Agent=`/`@Cookie=`/`|Referer=` directives,
     /// protocol-relative URLs, CJK/space percent encoding, HD/UHD upgrades, and host-specific anti-hotlink headers.
     public static func buildFetchAttempts(
         rawUrlString: String,
@@ -2503,6 +2518,18 @@ public final class PosterImageLoader: @unchecked Sendable {
         let extracted = extractUrlAndInlineHeaders(from: rawUrlString)
         var cleaned = extracted.url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return [] }
+
+        var unwrappedHeaders: [String: String] = [:]
+        if let unwrapped = Self.unwrapCatpawImageProxy(cleaned) {
+            let innerExtracted = extractUrlAndInlineHeaders(from: unwrapped.url)
+            let innerUrl = innerExtracted.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !innerUrl.isEmpty else { return [] }
+            cleaned = innerUrl
+            unwrappedHeaders = innerExtracted.headers.isEmpty
+                ? unwrapped.headers
+                : mergeHeaders(base: unwrapped.headers, override: innerExtracted.headers)
+        }
+
         if cleaned.hasPrefix("//") {
             cleaned = "https:" + cleaned
         }
@@ -2528,7 +2555,10 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
 
         let host = rawHost.lowercased()
-        let mergedCaller = mergeHeaders(base: callerHeaders, override: extracted.headers)
+        let callerMerged = mergeHeaders(base: callerHeaders, override: extracted.headers)
+        let mergedCaller = unwrappedHeaders.isEmpty
+            ? callerMerged
+            : mergeHeaders(base: unwrappedHeaders, override: callerMerged)
         let preservedAuth = mergedCaller.filter { authSensitiveHeaderKeys.contains($0.key.lowercased()) }
 
         var attempts: [PosterFetchAttempt] = []
@@ -2832,6 +2862,10 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         // 1. Base64 Data URL (`data:image/...;base64,...`)
         let lowerRaw = rawUrlString.lowercased()
+        let rawExtracted = Self.extractUrlAndInlineHeaders(from: rawUrlString)
+        let rawProxySource = rawExtracted.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isImageProxyUrl = (Self.unwrapCatpawImageProxy(rawProxySource) != nil)
+        let isCatpawProxyCandidate = isImageProxyUrl || rawProxySource.lowercased().hasPrefix("catpaw://")
         if lowerRaw.hasPrefix("data:image/") {
             if let data = Self.decodeBase64DataUrl(rawUrlString),
                let decoded = Self.decodeDownsampledImage(
@@ -2850,8 +2884,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             return PipelineOutcome(image: nil, uhdUpgradePlan: nil)
         }
 
-        // 2. Local file URL (`file://...` or absolute `/...`)
-        if lowerRaw.hasPrefix("file://") || rawUrlString.hasPrefix("/") {
+        // 2. Local file URL (`file://...` or absolute `/...`, excluding CatPaw `/imageProxy?...` paths)
+        if !isImageProxyUrl && (lowerRaw.hasPrefix("file://") || rawUrlString.hasPrefix("/")) {
             let fileURL = lowerRaw.hasPrefix("file://")
                 ? URL(string: rawUrlString)
                 : URL(fileURLWithPath: rawUrlString)
@@ -3034,6 +3068,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         guard !Task.isCancelled else { return PipelineOutcome(image: nil, uhdUpgradePlan: nil) }
 
         // 4. Multi-stage HTTP(S) anti-hotlink fetch chain
+        //    Priority 1: Direct HD/UHD fetch (automatically unwrapping CatPaw `/imageProxy?url=...`)
+        //    Priority 2: Automatic local loopback CatPaw proxy fallback for failed `/imageProxy` or direct `catpaw://` URLs
         if !rawUrlString.isEmpty {
             let attempts = Self.buildFetchAttempts(
                 rawUrlString: rawUrlString,
@@ -3041,9 +3077,10 @@ public final class PosterImageLoader: @unchecked Sendable {
                 preferHighRes: preferHighRes,
                 maxPixelDimension: maxPixelDimension
             )
+            var fetchedResult: (image: UIImage, data: Data)?
             if !attempts.isEmpty {
                 let policy = await resolveMediaServerPolicy(for: attempts[0].url)
-                if let fetched = await executeFetchAttempts(
+                fetchedResult = await executeFetchAttempts(
                     attempts,
                     isPrivate: isPrivate,
                     policy: policy,
@@ -3051,72 +3088,99 @@ public final class PosterImageLoader: @unchecked Sendable {
                     displayScale: displayScale,
                     autoCorrectSidewaysPortrait: maxPixelDimension >= 600,
                     inFlightEntry: inFlightEntry
-                ) {
-                    if canAutoUpgradeUhd && !Self.meetsUhdResolutionGate(
-                        image: fetched.image,
-                        isRegularOrPad: isPad,
-                        maxPixelDimension: maxPxInt,
-                        preferPortrait: preferPortrait
-                    ) {
-                        // Deliver immediate low-res original `vod_pic` ONLY as temporary progressive preview,
-                        // keep `.heroUhd` primary memory & UHD disk completely unpolluted, and race domestic+TMDB UHD!
-                        let cardKey = Self.cacheKey(
-                            urlString: rawUrlString,
-                            headers: callerHeaders,
-                            isPrivate: false,
-                            preferHighRes: false,
-                            bucket: .card
-                        )
-                        storeInMemory(fetched.image, keys: [cardKey], isPrivate: false)
-                        let stdDiskKey = Self.diskCacheKey(
-                            urlString: rawUrlString,
-                            headers: callerHeaders,
-                            preferHighRes: false
-                        )
-                        let dataToSave = fetched.data
-                        diskQueue.async { [weak self] in
-                            self?.writeToDisk(data: dataToSave, cacheKey: stdDiskKey)
-                        }
-                        let plan = UhdUpgradePlan(
-                            primaryKey: primaryKey,
-                            rawUrlString: rawUrlString,
-                            callerHeaders: callerHeaders,
-                            title: cleanTitle,
-                            year: effectiveYear,
-                            backfillKey: backfillKey,
-                            maxPixelDimension: maxPixelDimension,
-                            displayScale: displayScale,
-                            preferPortrait: preferPortrait,
-                            fallbackImage: fetched.image
-                        )
-                        return PipelineOutcome(image: fetched.image, uhdUpgradePlan: plan)
-                    }
+                )
+            }
 
-                    // Store ONLY in the matching resolution bucket (never cross-bucket or unbucketed).
-                    var memKeys = [primaryKey]
-                    if let bKey = backfillKey { memKeys.append(bKey) }
-                    if canAutoUpgradeUhd, let yKey = yearlessBackfillKey, yKey != backfillKey {
-                        memKeys.append(yKey)
+            if fetchedResult == nil, !Task.isCancelled, isCatpawProxyCandidate {
+                if let localProxyUrlStr = try? await CatpawSourceHost.shared.resolveLocalProxyUrl(rawProxySource),
+                   let localProxyUrl = Self.makeSafeURL(from: localProxyUrlStr)
+                {
+                    var proxyHeaders = Self.mergeHeaders(base: callerHeaders, override: rawExtracted.headers)
+                    if !Self.hasHeader("accept", in: proxyHeaders) {
+                        proxyHeaders["Accept"] = Self.genericAccept
                     }
-                    storeInMemory(fetched.image, keys: memKeys, isPrivate: isPrivate)
-                    if !isPrivate {
-                        let dataToSave = fetched.data
-                        diskQueue.async { [weak self] in
-                            if let dKey = directDiskKey {
-                                self?.writeToDisk(data: dataToSave, cacheKey: dKey)
+                    let proxyAttempt = PosterFetchAttempt(
+                        url: localProxyUrl,
+                        headers: Self.canonicalizeHeaders(proxyHeaders)
+                    )
+                    fetchedResult = await executeFetchAttempts(
+                        [proxyAttempt],
+                        isPrivate: isPrivate,
+                        policy: nil,
+                        maxPixelDimension: maxPixelDimension,
+                        displayScale: displayScale,
+                        autoCorrectSidewaysPortrait: maxPixelDimension >= 600,
+                        inFlightEntry: inFlightEntry,
+                        attemptTimeoutSeconds: 5.0
+                    )
+                }
+            }
+
+            if let fetched = fetchedResult {
+                if canAutoUpgradeUhd && !Self.meetsUhdResolutionGate(
+                    image: fetched.image,
+                    isRegularOrPad: isPad,
+                    maxPixelDimension: maxPxInt,
+                    preferPortrait: preferPortrait
+                ) {
+                    // Deliver immediate low-res original `vod_pic` ONLY as temporary progressive preview,
+                    // keep `.heroUhd` primary memory & UHD disk completely unpolluted, and race domestic+TMDB UHD!
+                    let cardKey = Self.cacheKey(
+                        urlString: rawUrlString,
+                        headers: callerHeaders,
+                        isPrivate: false,
+                        preferHighRes: false,
+                        bucket: .card
+                    )
+                    storeInMemory(fetched.image, keys: [cardKey], isPrivate: false)
+                    let stdDiskKey = Self.diskCacheKey(
+                        urlString: rawUrlString,
+                        headers: callerHeaders,
+                        preferHighRes: false
+                    )
+                    let dataToSave = fetched.data
+                    diskQueue.async { [weak self] in
+                        self?.writeToDisk(data: dataToSave, cacheKey: stdDiskKey)
+                    }
+                    let plan = UhdUpgradePlan(
+                        primaryKey: primaryKey,
+                        rawUrlString: rawUrlString,
+                        callerHeaders: callerHeaders,
+                        title: cleanTitle,
+                        year: effectiveYear,
+                        backfillKey: backfillKey,
+                        maxPixelDimension: maxPixelDimension,
+                        displayScale: displayScale,
+                        preferPortrait: preferPortrait,
+                        fallbackImage: fetched.image
+                    )
+                    return PipelineOutcome(image: fetched.image, uhdUpgradePlan: plan)
+                }
+
+                // Store ONLY in the matching resolution bucket (never cross-bucket or unbucketed).
+                var memKeys = [primaryKey]
+                if let bKey = backfillKey { memKeys.append(bKey) }
+                if canAutoUpgradeUhd, let yKey = yearlessBackfillKey, yKey != backfillKey {
+                    memKeys.append(yKey)
+                }
+                storeInMemory(fetched.image, keys: memKeys, isPrivate: isPrivate)
+                if !isPrivate {
+                    let dataToSave = fetched.data
+                    diskQueue.async { [weak self] in
+                        if let dKey = directDiskKey {
+                            self?.writeToDisk(data: dataToSave, cacheKey: dKey)
+                        }
+                        if canAutoUpgradeUhd {
+                            if let bDiskKey = backfillDiskKey {
+                                self?.writeToDisk(data: dataToSave, cacheKey: bDiskKey)
                             }
-                            if canAutoUpgradeUhd {
-                                if let bDiskKey = backfillDiskKey {
-                                    self?.writeToDisk(data: dataToSave, cacheKey: bDiskKey)
-                                }
-                                if let yDiskKey = yearlessBackfillDiskKey, yDiskKey != backfillDiskKey {
-                                    self?.writeToDisk(data: dataToSave, cacheKey: yDiskKey)
-                                }
+                            if let yDiskKey = yearlessBackfillDiskKey, yDiskKey != backfillDiskKey {
+                                self?.writeToDisk(data: dataToSave, cacheKey: yDiskKey)
                             }
                         }
                     }
-                    return PipelineOutcome(image: fetched.image, uhdUpgradePlan: nil)
                 }
+                return PipelineOutcome(image: fetched.image, uhdUpgradePlan: nil)
             }
         }
 
@@ -3246,7 +3310,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         maxPixelDimension: CGFloat,
         displayScale: CGFloat,
         autoCorrectSidewaysPortrait: Bool = false,
-        inFlightEntry: InFlightRequest? = nil
+        inFlightEntry: InFlightRequest? = nil,
+        attemptTimeoutSeconds: TimeInterval = 3.0
     ) async -> (image: UIImage, data: Data)? {
         let allowInvalidCert = policy?.allowInvalidCert ?? false
         let scopedHeaders = policy?.scopedHeaders ?? [:]
@@ -3303,7 +3368,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                 continue
             }
 
-            var request = URLRequest(url: attempt.url, cachePolicy: cachePolicy, timeoutInterval: 3.0)
+            var request = URLRequest(url: attempt.url, cachePolicy: cachePolicy, timeoutInterval: attemptTimeoutSeconds)
             request.httpMethod = "GET"
             let finalHeaders = scopedHeaders.isEmpty
                 ? attempt.headers
@@ -3315,7 +3380,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             let taskBox = PosterAttemptTaskBox()
             do {
                 let (data, response) = try await marcoWithHardTimeout(
-                    seconds: 3.0,
+                    seconds: attemptTimeoutSeconds,
                     timeoutError: URLError(.timedOut)
                 ) {
                     try await session.marcoData(for: capturedRequest) { createdTask in
@@ -4988,12 +5053,13 @@ public final class PosterImageLoader: @unchecked Sendable {
         req.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
 
         let capturedReq = req
-        guard let (data, response) = try? await marcoWithHardTimeout(
+        let fetched = try? await marcoWithHardTimeout(
             seconds: 3.0,
             timeoutError: { URLError(.timedOut) }
         ) {
             try await self.standardSession.marcoData(for: capturedReq)
-        },
+        }
+        guard let (data, response) = fetched,
               !Task.isCancelled,
               let http = response as? HTTPURLResponse,
               (200...299).contains(http.statusCode),
@@ -5143,12 +5209,13 @@ public final class PosterImageLoader: @unchecked Sendable {
         req.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
 
         let capturedReq = req
-        guard let (data, response) = try? await marcoWithHardTimeout(
+        let fetched = try? await marcoWithHardTimeout(
             seconds: 3.0,
             timeoutError: { URLError(.timedOut) }
         ) {
             try await self.standardSession.marcoData(for: capturedReq)
-        },
+        }
+        guard let (data, response) = fetched,
               !Task.isCancelled,
               let http = response as? HTTPURLResponse,
               (200...299).contains(http.statusCode),
@@ -7052,30 +7119,15 @@ public final class PosterImageLoader: @unchecked Sendable {
         } else {
             tier = "std|"
         }
-        let extracted = extractUrlAndInlineHeaders(from: urlString)
-        var cleanUrl = extracted.url.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleanUrl.hasPrefix("//") {
-            cleanUrl = "https:" + cleanUrl
-        }
-        if cleanUrl.lowercased().hasPrefix("http://") || cleanUrl.lowercased().hasPrefix("https://") {
-            cleanUrl = upgradeUrlToHd(
-                cleanUrl,
+        let comps = normalizedKeyComponents(urlString: urlString, headers: headers)
+        let cleanUrl = comps.isHttpUrl
+            ? upgradeUrlToHd(
+                comps.baseUrl,
                 preferHighRes: preferHighRes,
                 maxPixelDimension: maxPixelDimension
             )
-        }
-
-        let merged = mergeHeaders(base: headers, override: extracted.headers)
-        let authPairs = merged
-            .filter { authSensitiveHeaderKeys.contains($0.key.lowercased()) && !$0.value.isEmpty }
-            .sorted { $0.key.lowercased() < $1.key.lowercased() }
-            .map { "\($0.key.lowercased())=\($0.value)" }
-            .joined(separator: "&")
-
-        if authPairs.isEmpty {
-            return "disk|\(tier)\(cleanUrl)"
-        }
-        return "disk|\(tier)\(cleanUrl)|\(authPairs)"
+            : comps.baseUrl
+        return "disk|\(tier)\(cleanUrl)\(comps.authSuffix)"
     }
 
     private struct NormalizedKeyComponents {
@@ -7102,6 +7154,17 @@ public final class PosterImageLoader: @unchecked Sendable {
     ) -> NormalizedKeyComponents {
         let extracted = extractUrlAndInlineHeaders(from: urlString)
         var baseUrl = extracted.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        var unwrappedHeaders: [String: String] = [:]
+        if let unwrapped = unwrapCatpawImageProxy(baseUrl) {
+            let innerExtracted = extractUrlAndInlineHeaders(from: unwrapped.url)
+            let innerUrl = innerExtracted.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !innerUrl.isEmpty {
+                baseUrl = innerUrl
+                unwrappedHeaders = innerExtracted.headers.isEmpty
+                    ? unwrapped.headers
+                    : mergeHeaders(base: unwrapped.headers, override: innerExtracted.headers)
+            }
+        }
         if baseUrl.hasPrefix("//") {
             baseUrl = "https:" + baseUrl
         }
@@ -7109,12 +7172,15 @@ public final class PosterImageLoader: @unchecked Sendable {
         let isHttp = lower.hasPrefix("http://") || lower.hasPrefix("https://")
 
         let authSuffix: String
-        if headers.isEmpty && extracted.headers.isEmpty {
+        if headers.isEmpty && extracted.headers.isEmpty && unwrappedHeaders.isEmpty {
             authSuffix = ""
         } else {
-            let merged = extracted.headers.isEmpty
+            let callerMerged = extracted.headers.isEmpty
                 ? headers
                 : mergeHeaders(base: headers, override: extracted.headers)
+            let merged = unwrappedHeaders.isEmpty
+                ? callerMerged
+                : mergeHeaders(base: unwrappedHeaders, override: callerMerged)
             let authPairs = merged
                 .filter { authSensitiveHeaderKeys.contains($0.key.lowercased()) && !$0.value.isEmpty }
                 .sorted { $0.key.lowercased() < $1.key.lowercased() }
