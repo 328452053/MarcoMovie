@@ -2229,6 +2229,7 @@ final class TvMultiSourceStore {
         }
 
         JSONArray mergedSites = new JSONArray();
+        List<Cms.Site> decodedRows = new ArrayList<>();
         JSONArray mergedParses = new JSONArray();
         JSONArray mergedRules = new JSONArray();
         JSONArray mergedAds = new JSONArray();
@@ -2285,6 +2286,7 @@ final class TvMultiSourceStore {
                     copy.put("playUrl", site.playUrl);
                 if (site.ext != null) copy.put("ext", site.ext);
                 mergedSites.put(copy);
+                decodedRows.add(rawSite == null ? null : site);
                 keyToSub.put(stableKey, rec.id);
                 keyToRaw.put(stableKey, rawKey);
             }
@@ -2350,7 +2352,7 @@ final class TvMultiSourceStore {
                                 + ConfigLibrary.hash(originSig.toString()).substring(0, 16);
         Cms.Config built;
         if (mergedSites.length() > 0) {
-            built = Cms.parseMergedConfig(root, effectiveOrigin);
+            built = Cms.parseMergedConfig(root, effectiveOrigin, decodedRows);
         } else {
             // Enabled subscription(s) exist but zero VOD sites remain enabled (e.g. last site
             // disabled or pure-live subscription). Build a valid empty-VOD runtime config while

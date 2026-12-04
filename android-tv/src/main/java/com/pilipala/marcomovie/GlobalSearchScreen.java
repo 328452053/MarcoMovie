@@ -5100,13 +5100,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
 
     Cms.Listing fetchSearchPage(TvSearchContext context, Cms.Site site, String term, int page)
             throws Exception {
-        if (!context.matches(a.config, a.privateMode, a.engineEpoch)
-                || Thread.currentThread().isInterrupted()) throw new InterruptedException();
-        final SourceEngine engine = SourceController.engine(a, site, context);
-        if (!context.matches(a.config, a.privateMode, a.engineEpoch)
-                || Thread.currentThread().isInterrupted()) throw new InterruptedException();
         try {
-            return Cms.listing(engine.search(term, page));
+            return TvNativeCheckClient.fetchPage(a, context, site, term, page);
         } catch (com.pilipala.catpaw.CatPawHost.DrpySourceException error) {
             if ("drpy_verification_required".equals(error.code))
                 throw new SearchCoordinator.VerificationRequiredException();

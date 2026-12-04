@@ -231,16 +231,6 @@ final class PlayerChrome {
         return d;
     }
 
-    private GradientDrawable modernSurface(int color, float radiusU, int strokeColor) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(color);
-        d.setCornerRadius(modernUnit(a) * radiusU);
-        if (strokeColor != 0) {
-            d.setStroke(Math.max(1, Math.round(modernUnit(a) * .75f)), strokeColor);
-        }
-        return d;
-    }
-
     private String formatWallTime() {
         return String.valueOf(
                 android.text.format.DateFormat.format("HH:mm", System.currentTimeMillis()));

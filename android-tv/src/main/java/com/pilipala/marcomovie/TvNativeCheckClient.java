@@ -10,8 +10,17 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.Message;
 import android.os.Messenger;
+import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.os.SystemClock;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructPollfd;
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -24,6 +33,30 @@ final class TvNativeCheckClient implements AutoCloseable {
     private int sequence;
 
     TvNativeCheckClient(Context context) { this.context = context.getApplicationContext(); }
+
+    static Cms.Listing fetchPage(MainActivity activity, TvSearchContext scope,
+            Cms.Site site, String term, int page) throws Exception {
+        Cms.Config snapshot = activity.config;
+        if (!scope.matches(snapshot, activity.privateMode, activity.engineEpoch)
+                || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        String raw;
+        if (activity.isTvDevice() && snapshot != null && site != null
+                && TvNativeSearchPage.affected(site.type, site.api) && TvNativeCheckService.handles(site)) {
+            if (!activity.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true))
+                throw new IOException("此来源的扩展插件已关闭");
+            try (TvNativeCheckClient client = new TvNativeCheckClient(activity)) {
+                raw = client.searchPage(snapshot, site, term, page);
+            }
+        } else {
+            SourceEngine direct = SourceController.engine(activity, site, scope);
+            if (!scope.matches(activity.config, activity.privateMode, activity.engineEpoch)
+                    || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            raw = direct.search(term, page);
+        }
+        if (!scope.matches(activity.config, activity.privateMode, activity.engineEpoch)
+                || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        return Cms.listing(raw);
+    }
 
     private static final class Binding implements ServiceConnection {
         final LinkedBlockingQueue<Message> events = new LinkedBlockingQueue<>();
@@ -39,22 +72,81 @@ final class TvNativeCheckClient implements AutoCloseable {
         }
     }
 
+    private boolean connect() throws InterruptedException {
+        if (binding != null) return remote != null;
+        Binding next = new Binding();
+        if (!context.bindService(new Intent(context, TvNativeCheckService.class), next, Context.BIND_AUTO_CREATE))
+            return false;
+        binding = next;
+        Message ready = binding.events.poll(10, TimeUnit.SECONDS);
+        if (ready == null || ready.what != CONNECTED) {
+            close();
+            return false;
+        }
+        remote = (Messenger) ready.obj;
+        return true;
+    }
+
+    String searchPage(Cms.Config config, Cms.Site site, String term, int page) throws Exception {
+        if (!connect()) throw new IOException("来源搜索进程未能连接");
+        Message query = Message.obtain(null, TvNativeCheckService.SEARCH_PAGE);
+        query.replyTo = binding.reply;
+        Bundle data = TvNativeCheckService.request(config, site);
+        data.putString("term", term);
+        data.putInt("page", page);
+        ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+        boolean completed = false;
+        try (ParcelFileDescriptor.AutoCloseInputStream input =
+                        new ParcelFileDescriptor.AutoCloseInputStream(pipe[0]);
+                ParcelFileDescriptor write = pipe[1]) {
+            data.putParcelable("output", write);
+            query.setData(data);
+            remote.send(query);
+            write.close(); // Only the service holds a writer now. Process death gives the reader EOF.
+            StructPollfd fd = new StructPollfd();
+            fd.fd = pipe[0].getFileDescriptor();
+            fd.events = (short) OsConstants.POLLIN;
+            StructPollfd[] fds = {fd};
+            long until = SystemClock.elapsedRealtime() + 30_000;
+            String pageJson = TvNativeSearchPage.read(new FilterInputStream(input) {
+                private void await() throws IOException {
+                    while (!Thread.currentThread().isInterrupted()) {
+                        long left = until - SystemClock.elapsedRealtime();
+                        if (left <= 0) throw new SocketTimeoutException("来源搜索超时");
+                        try {
+                            if (Os.poll(fds, (int) Math.min(150, left)) > 0) return;
+                        } catch (ErrnoException e) {
+                            if (e.errno != OsConstants.EINTR) throw new IOException(e);
+                        }
+                    }
+                    throw new InterruptedIOException("已取消来源搜索");
+                }
+                @Override public int read() throws IOException { await(); return super.read(); }
+                @Override public int read(byte[] b, int off, int n) throws IOException {
+                    await();
+                    return super.read(b, off, n);
+                }
+            });
+            completed = true;
+            if (android.util.Log.isLoggable("MarcoSearchIPC", android.util.Log.DEBUG))
+                android.util.Log.d("MarcoSearchIPC", "page received");
+            return pageJson;
+        } finally {
+            if (!completed) {
+                if (android.util.Log.isLoggable("MarcoSearchIPC", android.util.Log.DEBUG))
+                    android.util.Log.d("MarcoSearchIPC", "page interrupted or unavailable");
+                Message cancel = Message.obtain(null, TvNativeCheckService.CANCEL_PAGE);
+                cancel.replyTo = binding.reply;
+                try { remote.send(cancel); } catch (RemoteException ignored) {}
+            }
+        }
+    }
+
     TvSourceCheck.Result search(Cms.Config config, Cms.Site site, String pass) throws InterruptedException {
         long started = 0;
         TvSourceCheck.State state = TvSourceCheck.State.BUSY;
         try {
-            if (binding == null) {
-                Binding next = new Binding();
-                if (!context.bindService(new Intent(context, TvNativeCheckService.class), next, Context.BIND_AUTO_CREATE))
-                    return new TvSourceCheck.Result(state, 0, pass, "");
-                binding = next;
-                Message ready = binding.events.poll(10, TimeUnit.SECONDS);
-                if (ready == null || ready.what != CONNECTED) {
-                    close();
-                    return new TvSourceCheck.Result(state, 0, pass, "");
-                }
-                remote = (Messenger) ready.obj;
-            }
+            if (!connect()) return new TvSourceCheck.Result(state, 0, pass, "");
             int id = ++sequence;
             Message query = Message.obtain(null, TvNativeCheckService.SEARCH);
             query.arg1 = id;

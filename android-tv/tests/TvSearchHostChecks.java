@@ -31,7 +31,48 @@ public final class TvSearchHostChecks {
         return out;
     }
 
+    static void checkNativeSearchPage() throws Exception {
+        for (String owner : Arrays.asList("GlobalSearchScreen", "TvDetailAllSourceSearchDialog",
+                "TvDetailHost", "TvInPlayerSourceSwitcher", "CatalogScreen", "PlaybackController",
+                "DetailScreen")) {
+            java.nio.file.Path ownerFile = java.nio.file.Paths.get("android-tv", "src", "main",
+                    "java", "com", "pilipala", "marcomovie", owner + ".java");
+            String source = new String(java.nio.file.Files.readAllBytes(ownerFile), StandardCharsets.UTF_8);
+            check(source.contains("TvNativeCheckClient.fetchPage(") && !source.contains("eng.search("),
+                    owner + " routes background TV search through the private-process selector");
+        }
+        check(TvNativeSearchPage.affected(3, "csp_Bili")
+                        && !TvNativeSearchPage.affected(3, "csp_BiliOther")
+                        && !TvNativeSearchPage.affected(1, "csp_Bili")
+                        && !TvNativeSearchPage.affected(3, null),
+                "private-process route follows the actual native Bili entry and type");
+        String raw = new JSONObject().put("page", 2).put("pagecount", 5)
+                .put("list", new JSONArray().put(new JSONObject()
+                        .put("vod_id", "v2").put("vod_name", "片中").put("vod_remarks", "第2集")))
+                .toString();
+        java.io.ByteArrayOutputStream packet = new java.io.ByteArrayOutputStream();
+        TvNativeSearchPage.write(raw, packet);
+        byte[] body = packet.toByteArray();
+        String parsed = TvNativeSearchPage.read(new java.io.ByteArrayInputStream(body));
+        Cms.Listing result = Cms.listing(parsed);
+        check(parsed.equals(raw) && result.page == 2 && result.pageCount == 5
+                        && result.videos.size() == 1 && "v2".equals(result.videos.get(0).id),
+                "real search page, UTF-8 fields and pagination survive private-process transport");
+        for (int n : new int[]{0, 3, body.length - 1}) {
+            try {
+                TvNativeSearchPage.read(new java.io.ByteArrayInputStream(body, 0, n));
+                throw new AssertionError("accepted an incomplete native search page");
+            } catch (java.io.EOFException expected) { checks++; }
+        }
+        byte[] oversize = java.nio.ByteBuffer.allocate(4).putInt(Cms.MAX_JSON + 1).array();
+        try {
+            TvNativeSearchPage.read(new java.io.ByteArrayInputStream(oversize));
+            throw new AssertionError("accepted an invalid page length");
+        } catch (java.io.IOException expected) { checks++; }
+    }
+
     public static void main(String[] args) throws Exception {
+        checkNativeSearchPage();
         Object config = new Object();
         TvSearchContext publicContext = new TvSearchContext(config, false, 7);
         check(publicContext.matches(config, false, 7), "same public context remains reusable");

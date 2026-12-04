@@ -779,10 +779,6 @@ final class SettingsScreen {
                         + " · github.com/Pilipala9919/MarcoMovie。本产品仅为工具，不含任何影视资源；内容与配置请自行合法获取。播放能力取决于服务授权和设备支持。");
     }
 
-    private void tvUpdateInlineRows() {
-        tvUpdatesDiagRows();
-    }
-
     void link(String title, String detail, String key, Runnable action) {
         boolean tv = a.isTvDevice();
         LinearLayout row = a.row();

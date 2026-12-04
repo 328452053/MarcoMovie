@@ -491,6 +491,51 @@ public final class TvPlaybackMultiSourceChecks {
         String array = "[{\"key\":\"array\",\"type\":1,\"api\":\"./api\"}]";
         check(Cms.parseConfig(array, origin, decoded).sites.size() == 1 && decoded[0] == null,
                 "Array-format subscription keeps the legacy no-raw-object merge semantics");
+        testDecodedMergeRowEquivalence();
+    }
+
+    private static void testDecodedMergeRowEquivalence() throws Exception {
+        String base = "https://sub.example/path/config.json";
+        org.json.JSONArray rows = new org.json.JSONArray()
+                .put(new org.json.JSONObject().put("key", "one").put("type", 4).put("api", "./t4")
+                        .put("jar", "./a.jar;md5;abc").put("parse", 1)
+                        .put("header", new org.json.JSONObject().put("X-Custom", "t4")
+                                .put("User-Agent", "old").put("Connection", "unsafe"))
+                        .put("ext", new org.json.JSONObject().put("url", "../dir").put("ua", "ext")))
+                .put(new org.json.JSONObject().put("key", "two").put("type", 4).put("api", "csp_Two")
+                        .put("jar", "./a.jar;md5;abc").put("jx", 1).put("searchable", 0))
+                .put(new org.json.JSONObject().put("key", "three").put("api", "./feed.xml")
+                        .put("ua", "synthetic").put("playUrl", "https://explicit.example/"));
+        org.json.JSONObject src = new org.json.JSONObject().put("sites", rows);
+        org.json.JSONObject[] obj = new org.json.JSONObject[1];
+        Cms.Config source = Cms.parseConfig(src.toString(), base, obj);
+        org.json.JSONArray outRows = obj[0].getJSONArray("sites");
+        java.util.List<Cms.Site> decoded = new java.util.ArrayList<>();
+        for (int i=0; i < source.sites.size(); i++) {
+            Cms.Site site = source.sites.get(i);
+            org.json.JSONObject row = outRows.getJSONObject(i);
+            row.put("key", site.key + "::12345678").put("name", site.name).put("group", "合并")
+                    .put("type", site.type).put("api", site.api);
+            if (!site.jar.isEmpty()) row.put("jar", site.jar);
+            decoded.add(i == 2 ? null : site);
+        }
+        // The first source had parse/jx enabled but no own parser. Another subscription supplies one.
+        obj[0].put("parses", new org.json.JSONArray().put(new org.json.JSONObject()
+                .put("type",1).put("url","https://merged-parse.example/")));
+        String mergedOrigin = "marco-tv-multi://test";
+        Cms.Config reference = Cms.parseConfig(obj[0].toString(),mergedOrigin);
+        Cms.Config merged = Cms.parseMergedConfig(obj[0],mergedOrigin,decoded);
+        check(merged.raw.equals(reference.raw), "merging decoded source rows preserves exact exported JSON");
+        for (int i=0;i<reference.sites.size();i++) {
+            Cms.Site a = merged.sites.get(i), b = reference.sites.get(i);
+            check(a.key.equals(b.key) && a.originalKey.equals(b.originalKey)
+                    && a.originalApi.equals(b.originalApi) && a.api.equals(b.api)
+                    && a.jar.equals(b.jar) && a.name.equals(b.name) && a.group.equals(b.group)
+                    && a.type == b.type && a.playUrl.equals(b.playUrl) && a.requiresParser == b.requiresParser
+                    && a.searchable == b.searchable && a.headers.equals(b.headers)
+                    && String.valueOf(a.ext).equals(String.valueOf(b.ext)),
+                    "canonical merge matches reparse for type, identities, origin, parser, ext and headers " + i);
+        }
     }
 
     private static void testMultiSourceStoreContracts(File rootDir) throws Exception {
@@ -5030,7 +5075,52 @@ public final class TvPlaybackMultiSourceChecks {
                 "explicit retry using the same catalog item gets a fresh budget");
     }
 
+    private static void testPendingSourceDetail() throws Exception {
+        org.json.JSONObject item = new org.json.JSONObject()
+                .put("vod_id", "fixture-work").put("vod_name", "公开测试节目")
+                .put("vod_play_from", "原线路")
+                .put("vod_play_url", "待补链#第1集$  #第2集$undefined#第3集$null");
+        org.json.JSONObject listing = new org.json.JSONObject().put("list", new org.json.JSONArray().put(item));
+        String pending = listing.toString();
+        check(!TvDetailHost.hasPlayableLines(Cms.listing(pending).videos.get(0))
+                        && SourceController.usableDetailResponse(pending) == null,
+                "a listing with only pending targets needs the real source detail and is not reusable");
+        item.put("vod_play_list", new org.json.JSONArray().put(new org.json.JSONObject()
+                .put("from", "原线路").put("url", "第1集$待补链")
+                .put("urls", new org.json.JSONArray()
+                        .put(new org.json.JSONObject().put("name", "待补链").put("url", "opaque$id#payload"))
+                        .put(new org.json.JSONObject().put("name", "未提供").put("url", "null")))));
+        String detail = listing.toString();
+        Cms.Video actual = Cms.listing(detail).videos.get(0);
+        check(TvDetailHost.hasPlayableLines(actual) && actual.lines.size() == 1
+                        && actual.lines.get(0).episodes.size() == 1
+                        && actual.lines.get(0).episodes.get(0).url.equals("opaque$id#payload")
+                        && !Cms.hasReadyLines(actual) && SourceController.usableDetailResponse(detail) == null,
+                "a real opaque target under a pending label remains available to the user but is not cached as ready");
+        item.remove("vod_play_list");
+        item.put("vod_play_url","待补链$1#第2集$opaque$second#第3集$待補鏈");
+        Cms.Line valid = Cms.listing(listing.toString()).videos.get(0).lines.get(0);
+        check(valid.episodes.size() == 2 && "1".equals(valid.episodes.get(0).url)
+                        && "opaque$second".equals(valid.episodes.get(1).url),
+                "valid opaque targets keep their original display label, order and dollar delimiters");
+        check(listing.toString().equals(SourceController.usableDetailResponse(listing.toString())),
+                "a real episode alongside a pending label permits positive caching");
+        item.put("vod_play_from", "补链 待补链").put("vod_play_url", "正片$opaque-fixture-value");
+        actual = Cms.listing(listing.toString()).videos.get(0);
+        check(actual.hasPendingLinkNotice && Cms.pendingLine(actual.lines.get(0))
+                        && TvDetailHost.hasPlayableLines(actual) && !Cms.hasReadyLines(actual)
+                        && SourceController.usableDetailResponse(listing.toString()) == null,
+                "a source-marked pending line retains its opaque target without being auto-selected or cached");
+        item.put("vod_play_from", "原线路").put("vod_play_url", "第1集$失效待补链");
+        actual = Cms.listing(listing.toString()).videos.get(0);
+        check(actual.hasPendingLinkNotice && !TvDetailHost.hasPlayableLines(actual) && SourceController.usableDetailResponse(listing.toString()) == null,
+                "literal offline target text is not passed to a player");
+        check(SourceController.usableDetailResponse("not-json") == null,
+                "a corrupt cached detail must not suppress the next source detail lookup");
+    }
+
     public static void main(String[] args) throws Exception {
+        testPendingSourceDetail();
         testPlaybackFallbackProbeLimit();
         testExpiredPlaybackRecovery();
         File tmpRoot =

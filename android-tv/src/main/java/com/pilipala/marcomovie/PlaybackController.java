@@ -840,8 +840,8 @@ final class PlaybackController {
             WatchHistory.Entry probe = new WatchHistory.Entry();
             probe.title = title.trim();
             probe.id = oldVodId == null ? "" : oldVodId.trim();
-            SourceEngine eng = a.engine(s);
-            List<Cms.Video> cands = Cms.listing(eng.search(cleanKw, 1)).videos;
+            TvSearchContext scope = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
+            List<Cms.Video> cands = TvNativeCheckClient.fetchPage(a, scope, s, cleanKw, 1).videos;
             if (cands == null || cands.isEmpty()) return null;
             Cms.Video bestDifferent = null;
             int bestDiffScore = 54;
@@ -873,7 +873,7 @@ final class PlaybackController {
                         a.engineEpoch + ":" + s.key.length() + ":" + s.key + picked.id.trim();
                 a.detailCache.remove(cacheKey);
                 SourceController.invalidateDetailDiskCache(a, s, picked.id.trim());
-                String rawDet = eng.detail(picked.id.trim());
+                String rawDet = SourceController.engine(a, s, scope).detail(picked.id.trim());
                 Cms.Listing detList = Cms.listing(rawDet);
                 if (!detList.videos.isEmpty()) {
                     loaded = detList.videos.get(0);

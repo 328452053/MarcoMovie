@@ -1186,10 +1186,7 @@ final class CatalogScreen {
         SearchCoordinator.configureThreads(a.prefs.getInt(Prefs.SEARCH_THREADS, 6));
         SearchCoordinator coordinator =
                 new SearchCoordinator(
-                        (site, q) -> {
-                            SourceEngine eng = SourceController.engine(a, site, ctx);
-                            return Cms.listing(eng.search(q, 1)).videos;
-                        },
+                        (site, q) -> TvNativeCheckClient.fetchPage(a, ctx, site, q, 1).videos,
                         (site, videos, outcome) ->
                                 a.ui.post(
                                         () -> {

@@ -499,11 +499,7 @@ final class TvDetailHost {
     }
 
     static boolean hasPlayableLines(Cms.Video video) {
-        if (video == null || video.lines == null) return false;
-        for (Cms.Line line : video.lines) {
-            if (line != null && line.episodes != null && !line.episodes.isEmpty()) return true;
-        }
-        return false;
+        return Cms.hasPlayableLines(video);
     }
 
     static String buildEpisodesButtonLabel(Cms.Video video, int lineIdx) {
@@ -744,13 +740,15 @@ final class TvDetailHost {
             WatchHistory.Entry[] activeBookmark,
             int[] activeSourceRequestSerial,
             String sessionQuery,
+            boolean manualSelection,
             Runnable onBoundCallback,
             Runnable onFailedCallback) {
         if (a == null || ui == null || !valid.get() || cand == null || cand.site == null) {
             if (onFailedCallback != null) onFailedCallback.run();
             return;
         }
-        if (Objects.equals(cand.site.key, activeSite[0].key) && hasPlayableLines(activeVideo[0])) {
+        if (Objects.equals(cand.site.key, activeSite[0].key) && Cms.hasReadyLines(activeVideo[0])
+                && cand.listing != null && Objects.equals(cand.listing.id, activeVideo[0].id)) {
             if (onBoundCallback != null) onBoundCallback.run();
             return;
         }
@@ -784,6 +782,14 @@ final class TvDetailHost {
                     if (loaded != null) {
                         mergeListingFallback(loaded, cand.listing);
                         mergeListingFallback(loaded, prevVideo);
+                    }
+                    if (loaded != null && loaded.hasPendingLinkNotice && !Cms.hasReadyLines(loaded)) {
+                        if (manualSelection) {
+                            a.open(new MainActivity.Screen(() -> a.detail(cand.site, cand.listing, loaded)), true);
+                        } else if (onFailedCallback != null) {
+                            onFailedCallback.run();
+                        }
+                        return;
                     }
                     if (!hasPlayableLines(loaded)) {
                         a.toast("「" + cand.site.name + "」暂无可播放线路");
@@ -886,7 +892,7 @@ final class TvDetailHost {
                 };
 
         Cms.Video cached = cand.effectiveVideo();
-        if (hasPlayableLines(cached)) {
+        if (Cms.hasReadyLines(cached)) {
             try {
                 applyTarget.accept(cached);
             } catch (Throwable err) {
@@ -1004,7 +1010,7 @@ final class TvDetailHost {
                     for (SourceCandidate c : snap) {
                         if (c == null || c.site == null || c.site.key == null) continue;
                         if (failedBindKeys.contains(c.site.key)) continue;
-                        if (hasPlayableLines(c.effectiveVideo())) {
+                        if (Cms.hasReadyLines(c.effectiveVideo())) {
                             nextCand = c;
                             break;
                         }
@@ -1026,6 +1032,7 @@ final class TvDetailHost {
                                 activeBookmark,
                                 activeSourceRequestSerial,
                                 query,
+                                false,
                                 () -> {
                                     if (inFlightAutoBindSerial[0] == expectedAttemptSerial) {
                                         inFlightAutoBindSerial[0] = -1;
@@ -1070,8 +1077,8 @@ final class TvDetailHost {
                 new SearchCoordinator(
                         (site, q) -> {
                             long t0 = System.nanoTime();
-                            SourceEngine eng = SourceController.engine(a, site, context);
-                            List<Cms.Video> res = Cms.listing(eng.search(q, 1)).videos;
+                            List<Cms.Video> res =
+                                    TvNativeCheckClient.fetchPage(a, context, site, q, 1).videos;
                             long elapsedMs =
                                     Math.max(
                                             1L,
@@ -1109,7 +1116,7 @@ final class TvDetailHost {
                                                             new SourceCandidate(
                                                                     site,
                                                                     bestCand,
-                                                                    hasPlayableLines(bestCand)
+                                                                    Cms.hasReadyLines(bestCand)
                                                                             ? bestCand
                                                                             : null,
                                                                     bestScore,
@@ -1141,7 +1148,7 @@ final class TvDetailHost {
                                                                     || !failedBindKeys.contains(
                                                                             site.key))) {
                                                         tryAutoBindNextRef[0].run();
-                                                    } else if (!hasPlayableLines(bestCand)
+                                                    } else if (!Cms.hasReadyLines(bestCand)
                                                             && session.detailPrefetchedCount
                                                                     < INLINE_DETAIL_PREFETCH_CAP) {
                                                         session.detailPrefetchedCount++;
@@ -1210,7 +1217,7 @@ final class TvDetailHost {
                                 det != null && det.videos != null && !det.videos.isEmpty()
                                         ? det.videos.get(0)
                                         : null;
-                        if (hasPlayableLines(detail)) {
+                        if (Cms.hasReadyLines(detail)) {
                             mergeListingFallback(detail, cand.listing);
                             cand.resolvedDetail = detail;
                             session.upsert(cand);
@@ -1491,6 +1498,7 @@ final class TvDetailHost {
                     activeBookmark,
                     activeSourceRequestSerial,
                     query,
+                    true,
                     () -> {
                         if (activeSess != null
                                 && activeSess.inFlightManualSerial == expectedManualSerial) {
@@ -1576,7 +1584,7 @@ final class TvDetailHost {
                         site,
                         initialVideo);
         final WatchHistory.Entry[] activeBookmark = {initBm};
-        final boolean initiallyPlayable = hasPlayableLines(initialVideo);
+        final boolean initiallyPlayable = Cms.hasReadyLines(initialVideo);
 
         int[] initSel =
                 initiallyPlayable
@@ -1865,7 +1873,7 @@ final class TvDetailHost {
                     String fileCap =
                             TvV17DetailScreen.formatEpisodeFileCaption(activeLine, activeEpisode);
                     String histCap = formatHistoryCaption(a, bm, fileCap);
-                    if (playable) {
+                    if (Cms.hasReadyLines(resolved)) {
                         sessionRef[0].upsert(
                                 new SourceCandidate(site, resolved, resolved, 1000, 1L));
                         markDetailResolved(a, resolved.title, site, resolved);
@@ -1892,6 +1900,10 @@ final class TvDetailHost {
                             buildEpisodesButtonLabel(resolved, sel[0]),
                             fileCap,
                             histCap);
+                    if (resolved.hasPendingLinkNotice && !Cms.hasReadyLines(resolved)) {
+                        ui.setLoadingStatus("该来源标记线路待补链，可重试本源或查找其它片源");
+                        return;
+                    }
                     if (!playable) {
                         WatchHistory.Entry pendingFallback = a.historyFallbackBookmark;
                         if (pendingFallback != null
@@ -2080,8 +2092,8 @@ final class TvDetailHost {
                     Cms.Video recovered = null;
                     try {
                         String cleanKw = HistoryResumeMatcher.cleanSearchTitle(fallbackBm.title);
-                        SourceEngine eng = SourceController.engine(a, site, context);
-                        List<Cms.Video> cands = Cms.listing(eng.search(cleanKw, 1)).videos;
+                        List<Cms.Video> cands =
+                                TvNativeCheckClient.fetchPage(a, context, site, cleanKw, 1).videos;
                         Cms.Video bestCand = null;
                         int bestScore = 54;
                         if (cands != null) {
@@ -2098,10 +2110,11 @@ final class TvDetailHost {
                             }
                         }
                         if (bestCand != null) {
-                            if (hasPlayableLines(bestCand)) {
+                            if (Cms.hasReadyLines(bestCand)) {
                                 recovered = bestCand;
                             } else {
-                                Cms.Listing det = Cms.listing(eng.detail(bestCand.id));
+                                Cms.Listing det = Cms.listing(
+                                        SourceController.engine(a, site, context).detail(bestCand.id));
                                 if (det != null && !det.videos.isEmpty()) {
                                     recovered = det.videos.get(0);
                                 }
@@ -2119,7 +2132,7 @@ final class TvDetailHost {
                         recovered = null;
                     }
                     final Cms.Video finalVideo = recovered;
-                    final boolean playable = hasPlayableLines(finalVideo);
+                    final boolean playable = Cms.hasReadyLines(finalVideo);
                     a.ui.post(
                             () -> {
                                 if (!valid.get()

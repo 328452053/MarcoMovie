@@ -561,8 +561,7 @@ final class TvInPlayerSourceSwitcher {
                 new SearchCoordinator(
                         (s, q) -> {
                             long t0 = System.nanoTime();
-                            SourceEngine eng = SourceController.engine(a, s, ctx);
-                            List<Cms.Video> res = Cms.listing(eng.search(q, 1)).videos;
+                            List<Cms.Video> res = TvNativeCheckClient.fetchPage(a, ctx, s, q, 1).videos;
                             long ms =
                                     Math.max(
                                             1L,

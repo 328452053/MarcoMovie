@@ -689,14 +689,13 @@ final class TvDetailAllSourceSearchDialog {
         private List<Cms.Video> searchSingleSite(
                 Cms.Site site, TvSearchMatcher.Mode reqMode, List<String> terms) throws Exception {
             if (!alive()) return Collections.emptyList();
-            SourceEngine eng = SourceController.engine(a, site, searchContext);
             List<Cms.Video> out = new ArrayList<>();
             Map<String, Boolean> seen = new LinkedHashMap<>();
             int maxTerms = reqMode == TvSearchMatcher.Mode.EXACT ? 1 : Math.min(2, terms.size());
             for (int t = 0; t < maxTerms; t++) {
                 if (Thread.currentThread().isInterrupted() || !alive()) break;
                 String kw = terms.get(t);
-                Cms.Listing list = Cms.listing(eng.search(kw, 1));
+                Cms.Listing list = TvNativeCheckClient.fetchPage(a, searchContext, site, kw, 1);
                 if (list != null && list.videos != null) {
                     for (Cms.Video v : list.videos) {
                         if (v == null || v.id == null || v.id.isEmpty()) continue;

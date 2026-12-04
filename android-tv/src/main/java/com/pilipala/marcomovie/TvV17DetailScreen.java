@@ -425,6 +425,7 @@ final class TvV17DetailScreen {
     private Runnable seasonsAction;
     private Runnable scrapeAction;
     private Runnable allSourceSearchAction;
+    private boolean pendingRetryBusy;
     private Runnable switchSourceAction;
     private Runnable warehouseSwitchAction;
     private SourceSelectListener sourceSelectListener;
@@ -1807,6 +1808,44 @@ final class TvV17DetailScreen {
         }
     }
 
+    private void renderPendingLinkActions() {
+        tier3CountView.setText("该线路待补链");
+        addPendingLinkAction("重试本源", "episode-pending-retry", this::retryPendingSource);
+        addPendingLinkAction("找其它片源", "episode-pending-find", () -> {
+            if (allSourceSearchAction != null) allSourceSearchAction.run();
+        });
+    }
+
+    private void addPendingLinkAction(String text, String tag, Runnable onClick) {
+        Button button = DetailScreen.makeCompactShelfAction(host, text, tag, false, onClick);
+        button.setId(View.generateViewId());
+        button.setOnFocusChangeListener((v, focus) -> {
+            if (focus) ensureHorizontalReveal(tier3ControlScroll, button);
+            DetailScreen.styleAppleShelfPill(host, button, focus, false);
+        });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, aDp(34));
+        if (!tier3ControlButtons.isEmpty()) params.leftMargin = aDp(8);
+        tier3ControlStrip.addView(button, params);
+        tier3ControlButtons.add(button);
+    }
+
+    private void retryPendingSource() {
+        if (pendingRetryBusy || site == null || video == null || video.id == null || video.id.trim().isEmpty()) return;
+        final Cms.Site requestedSite = site;
+        final Cms.Video requestedVideo = video;
+        pendingRetryBusy = true;
+        setLoadingStatus("正在重新读取本源…");
+        SourceController.loadDetail(host, requestedSite, requestedVideo.id, next -> {
+            pendingRetryBusy = false;
+            if (site != requestedSite || video != requestedVideo || !UiCompat.isAttached(view)) return;
+            host.open(new MainActivity.Screen(() -> host.detail(requestedSite, requestedVideo, next)), false);
+        }, error -> {
+            pendingRetryBusy = false;
+            if (site == requestedSite && video == requestedVideo && UiCompat.isAttached(view))
+                setLoadingStatus("本源暂时无法刷新，可以重试或查找其它片源");
+        }, true);
+    }
+
     private void renderTier3Episodes(String focusTag) {
         lastFocusedEpisodeCard = null;
         tier3ControlStrip.removeAllViews();
@@ -1815,7 +1854,9 @@ final class TvV17DetailScreen {
         tier3GridRows.clear();
 
         if (video == null || video.lines == null || video.lines.isEmpty()) {
-            tier3Section.setVisibility(View.GONE);
+            boolean pending = video != null && video.hasPendingLinkNotice;
+            tier3Section.setVisibility(pending ? View.VISIBLE : View.GONE);
+            if (pending) renderPendingLinkActions();
             workbenchState.selectLine(activeInlineLineIdx, 0, 0, 5);
             return;
         }
@@ -1872,6 +1913,7 @@ final class TvV17DetailScreen {
                                         + (scrapeOverride.episodeOffset > 0 ? "+" : "")
                                         + scrapeOverride.episodeOffset
                                 : ""));
+        if (Cms.pendingLine(line)) renderPendingLinkActions();
 
         int start = safePage * 50;
         int end = Math.min(start + 50, totalEpisodes);

@@ -1431,17 +1431,15 @@ final class DetailScreen {
                                 .trim();
         if (baseKey.isEmpty()) return;
         final int ticket = a.generation;
+        final TvSearchContext searchScope = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
         anchor.postDelayed(
                 () -> {
                     if (a.isFinishing() || a.isDestroyed() || ticket != a.generation) return;
                     a.submitPage(
                             () -> {
                                 try {
-                                    List<Cms.Video> found =
-                                            Cms.listing(
-                                                            SourceController.engine(a, site)
-                                                                    .search(curMeta.baseTitle, 1))
-                                                    .videos;
+                                    List<Cms.Video> found = TvNativeCheckClient.fetchPage(
+                                            a, searchScope, site, curMeta.baseTitle, 1).videos;
                                     if (found == null || found.isEmpty()) return;
                                     final Map<Integer, Cms.Video> bySeason = new TreeMap<>();
                                     final Map<Integer, String> labels = new TreeMap<>();
