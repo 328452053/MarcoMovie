@@ -32,6 +32,46 @@ public final class HomeRefreshChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        Cms.Config sources =
+                Cms.parseConfig(
+                        "{\"sites\":[{\"key\":\"plugin\",\"name\":\"Source\",\"type\":3,\"api\":\"csp_Fixture\"},"
+                                + "{\"key\":\"cms\",\"name\":\"HTTP\",\"type\":1,\"api\":\"https://fixture.test/api\"}]}",
+                        "");
+        Cms.Site plugin = sources.sites.get(0), http = sources.sites.get(1);
+        check(
+                HomeScreen.deferPluginLibrary(true, false, plugin),
+                "Passive public home never initializes the native source");
+        check(
+                !HomeScreen.deferPluginLibrary(true, true, plugin),
+                "Picking the source explicitly opens the library");
+        check(
+                !HomeScreen.deferPluginLibrary(false, false, plugin),
+                "Dedicated private library keeps its existing route");
+        check(
+                !HomeScreen.deferPluginLibrary(true, false, http),
+                "Built-in CMS still loads on entry");
+        check(
+                HomeScreen.canRestoreDeferredLibrary(true, sources, "plugin", "plugin"),
+                "Interrupted native source can reopen safely and keep its selection");
+        check(
+                !HomeScreen.canRestoreDeferredLibrary(true, sources, "plugin", "other"),
+                "Unrelated boot failures keep ordinary recovery");
+        check(
+                !HomeScreen.canRestoreDeferredLibrary(false, sources, "plugin", "plugin"),
+                "Recovery only preserves sources with passive home protection");
+        check(
+                !HomeScreen.canRestoreDeferredLibrary(true, sources, "cms", "cms"),
+                "Eager HTTP source retains ordinary recovery");
+        HomeScreen.Snapshot cache = sample();
+        check(
+                HomeScreen.needsLibraryRefresh(cache, true),
+                "Missing filter schema on cached library offers refresh");
+        cache.filterSchema = "{\"filters\":{}}";
+        check(
+                !HomeScreen.needsLibraryRefresh(cache, true),
+                "Complete fresh cache requires no action");
+        cache.time -= 1800001;
+        check(HomeScreen.needsLibraryRefresh(cache, true), "Expired cache can refresh on request");
         for (float density : new float[] {1f, 1.5f, 2f, 3f}) {
             int minimum = Math.round(4 * density);
             for (int dp : new int[] {122, 156, 178, 228, 270}) {

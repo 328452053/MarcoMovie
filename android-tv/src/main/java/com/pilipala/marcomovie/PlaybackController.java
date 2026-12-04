@@ -3154,6 +3154,8 @@ final class PlaybackController {
                                                                             || a.player != ready
                                                                             || a.isFinishing())
                                                                         return;
+                                                                    TvWatchedEpisodeStill.afterFirstFrame(
+                                                                            a, s, v, ep, surface, mp, sessionId);
                                                                     int surfId =
                                                                             renderedSurface == null
                                                                                     ? 0

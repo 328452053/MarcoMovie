@@ -470,7 +470,7 @@ final class TvMultiSourceStore {
     /** Deterministic 8-hex-char subscription prefix derived ONLY from permanent subscription ID. */
     static String stableShortId(String subscriptionId) {
         String clean = subscriptionId == null ? "" : subscriptionId.trim().toLowerCase(Locale.ROOT);
-        if (clean.length() >= 8 && clean.substring(0, 8).matches("[0-9a-f]{8}")) {
+        if (clean.length() >= 8 && eightLowerHex(clean, 0)) {
             return clean.substring(0, 8);
         }
         try {
@@ -497,8 +497,15 @@ final class TvMultiSourceStore {
         if (key == null) return false;
         int idx = key.lastIndexOf(KEY_SEPARATOR);
         if (idx <= 0 || idx + KEY_SEPARATOR.length() + 8 != key.length()) return false;
-        String tail = key.substring(idx + KEY_SEPARATOR.length());
-        return tail.matches("[0-9a-f]{8}");
+        return eightLowerHex(key, idx + KEY_SEPARATOR.length());
+    }
+
+    private static boolean eightLowerHex(String value, int start) {
+        for (int i = start; i < start + 8; i++) {
+            char c = value.charAt(i);
+            if ((c < '0' || c > '9') && (c < 'a' || c > 'f')) return false;
+        }
+        return true;
     }
 
     static String extractRawKeyFromStable(String key) {
@@ -2005,20 +2012,57 @@ final class TvMultiSourceStore {
     EffectiveBuild buildEffectiveConfig(
             ConfigLibrary library, String preferredSiteKey, SiteAvailability availability)
             throws Exception {
-        // When an in-process backup restore is active, concurrent readers MUST stay strictly
-        // read-only on the consistent pre-restore/post-prefs snapshot and never mutate disk state.
-        boolean restoreActive = ConfigLibrary.isRestoreActiveInProcess(directory.getParentFile());
-        if (!restoreActive) {
-            // Safely heal any subscription polluted by a legacy filtered snapshot BEFORE capturing
-            // startRevision so normal boot never marks its own recovery build stale and preserves
-            // all user enabled/disabled switches.
-            recoverDamagedSubscriptionsIfAny(library);
+        return buildEffectiveConfig(library, preferredSiteKey, availability, readState());
+    }
+
+    // Keep verification scoped to a single build. Reuse a body only when both the file identity
+    // and its expected digest still match the newly captured library index. Cap retained raw text
+    // so large subscriptions continue to be loaded one at a time on 32-bit televisions.
+    private static final class VerifiedBodies {
+        final Map<String, String> texts = new HashMap<>();
+        int characters;
+
+        void remember(ConfigLibrary.Entry entry, String raw) {
+            if (raw.length() > 512 * 1024 - characters) return;
+            texts.put(entry.id + ":" + entry.digest, raw);
+            characters += raw.length();
         }
-        final State st = readState();
-        List<ConfigLibrary.Entry> libEntries =
-                library != null ? library.entries() : Collections.emptyList();
-        return buildEffectiveConfigInternal(
-                library, st, libEntries, preferredSiteKey, availability, !restoreActive);
+
+        String read(ConfigLibrary library, ConfigLibrary.Entry entry) throws Exception {
+            String raw = texts.remove(entry.id + ":" + entry.digest);
+            return raw != null ? raw : library.raw(entry);
+        }
+    }
+
+    EffectiveBuild buildEffectiveConfig(ConfigLibrary library, String preferredSiteKey,
+            SiteAvailability availability, State before) throws Exception {
+        boolean restoreActive = ConfigLibrary.isRestoreActiveInProcess(directory.getParentFile());
+        VerifiedBodies verified = new VerifiedBodies();
+        if (!restoreActive && library != null && !before.subscriptions.isEmpty()) {
+            List<ConfigLibrary.Entry> entries = library.entries();
+            for (SubscriptionRecord rec : before.subscriptions) {
+                ConfigLibrary.Entry entry = findLibraryEntry(entries, rec);
+                if (entry == null) continue;
+                try {
+                    String raw = library.raw(entry);
+                    if (rawJsonHasDerivedRuntimeSiteKeys(raw)) {
+                        // The exceptional recovery path reopens live state, checks the expected
+                        // digest/revision and validates all surviving routes before any write.
+                        tryRecoverDamagedSubscriptionRaw(library, rec);
+                    } else {
+                        recoveryHints.remove(rec.id);
+                        verified.remember(entry, raw);
+                    }
+                } catch (Exception ignored) {
+                    // Build will expose missing/corrupt bodies through its existing error path.
+                }
+            }
+        }
+        // A recovery or simultaneous library refresh may have advanced either snapshot.
+        State st = readState();
+        List<ConfigLibrary.Entry> libEntries = library != null ? library.entries() : Collections.emptyList();
+        return buildEffectiveConfigInternal(library, st, libEntries, preferredSiteKey, availability,
+                !restoreActive, verified);
     }
 
     /**
@@ -2039,7 +2083,8 @@ final class TvMultiSourceStore {
                 stagedEntries == null ? Collections.emptyList() : stagedEntries,
                 preferredSiteKey,
                 availability,
-                false);
+                false,
+                new VerifiedBodies());
     }
 
     private EffectiveBuild buildEffectiveConfigInternal(
@@ -2048,7 +2093,7 @@ final class TvMultiSourceStore {
             List<ConfigLibrary.Entry> libEntries,
             String preferredSiteKey,
             SiteAvailability availability,
-            boolean persistDerivedState)
+            boolean persistDerivedState, VerifiedBodies verified)
             throws Exception {
         final long startRevision = st.revision;
         List<SubscriptionRecord> enabledSubs = new ArrayList<>();
@@ -2145,10 +2190,11 @@ final class TvMultiSourceStore {
                 continue;
             }
             try {
-                String raw = library.raw(entry);
-                Cms.Config parsed = Cms.parseConfig(raw, rec.origin);
-                JSONObject rawRoot = parseRootOrEmpty(parsed.raw);
-                LoadedSub ls = new LoadedSub(rec, parsed, rawRoot);
+                String raw = verified.read(library, entry);
+                JSONObject[] sourceObject = new JSONObject[1];
+                Cms.Config parsed = Cms.parseConfig(raw, rec.origin, sourceObject);
+                LoadedSub ls = new LoadedSub(rec, parsed,
+                        sourceObject[0] == null ? new JSONObject() : sourceObject[0]);
                 parsed.raw = null;
                 rec.totalSiteCount = ls.realVodSiteCount;
                 loaded.add(ls);
@@ -2213,7 +2259,8 @@ final class TvMultiSourceStore {
                 Cms.Site site = ls.keptSites.get(sIdx);
                 String rawKey = ls.keptRawKeys.get(sIdx);
                 JSONObject rawSite = ls.keptRawSites.get(sIdx);
-                JSONObject copy = copyJson(rawSite);
+                // Each LoadedSub owns this JSON tree exclusively, and every site is emitted once.
+                JSONObject copy = rawSite == null ? new JSONObject() : rawSite;
                 String stableKey = stableSiteKey(rec.id, rawKey);
                 if (!usedStableKeys.add(stableKey)) {
                     int dup = 2;
@@ -2249,7 +2296,7 @@ final class TvMultiSourceStore {
                     if (dep == null) continue;
                     String u = dep.optString("url", "").trim();
                     if (!u.isEmpty() && seenDepots.add(u)) {
-                        JSONObject depCopy = copyJson(dep);
+                        JSONObject depCopy = dep;
                         depCopy.put("_subId", rec.id);
                         if (!ls.warehouse.isEmpty()) depCopy.put("_warehouseRoot", ls.warehouse);
                         mergedDepots.put(depCopy);
@@ -2262,14 +2309,14 @@ final class TvMultiSourceStore {
                     JSONObject obj = rawParses.optJSONObject(p);
                     if (obj == null) continue;
                     String u = obj.optString("url", "").trim();
-                    if (!u.isEmpty() && seenParses.add(u)) mergedParses.put(copyJson(obj));
+                    if (!u.isEmpty() && seenParses.add(u)) mergedParses.put(obj);
                 }
             }
             JSONArray rawRules = ls.rawRules;
             if (rawRules != null) {
                 for (int r = 0; r < rawRules.length() && mergedRules.length() < 200; r++) {
                     JSONObject obj = rawRules.optJSONObject(r);
-                    if (obj != null) mergedRules.put(copyJson(obj));
+                    if (obj != null) mergedRules.put(obj);
                 }
             }
             JSONArray rawAds = ls.rawAds;
@@ -2303,7 +2350,7 @@ final class TvMultiSourceStore {
                                 + ConfigLibrary.hash(originSig.toString()).substring(0, 16);
         Cms.Config built;
         if (mergedSites.length() > 0) {
-            built = Cms.parseConfig(root.toString(), effectiveOrigin);
+            built = Cms.parseMergedConfig(root, effectiveOrigin);
         } else {
             // Enabled subscription(s) exist but zero VOD sites remain enabled (e.g. last site
             // disabled or pure-live subscription). Build a valid empty-VOD runtime config while
@@ -2321,7 +2368,7 @@ final class TvMultiSourceStore {
         // detail bookmark lookup and fallback matching recognize migrated records without ever
         // guessing across colliding subscriptions.
         attachBuiltSiteAliases(
-                st, library, libEntries, built, keyToSub, keyToRaw, loadedRawKeysBySubId);
+                st, library, libEntries, built, keyToSub, keyToRaw, loadedRawKeysBySubId, verified);
 
         // Resolve current browsing site cleanly:
         // 1. Keep currentStableSiteKey if still present & available (enabling B does NOT jump away
@@ -2493,7 +2540,7 @@ final class TvMultiSourceStore {
             Cms.Config built,
             Map<String, String> keyToSub,
             Map<String, String> keyToRaw,
-            Map<String, Set<String>> loadedRawKeysBySubId) {
+            Map<String, Set<String>> loadedRawKeysBySubId, VerifiedBodies verified) {
         if (built == null || built.sites == null || built.sites.isEmpty()) return;
         Map<String, Set<String>> subAliasByStableKey = new HashMap<>();
         for (Map.Entry<String, AliasTarget> entry : st.legacyAliases.entrySet()) {
@@ -2528,7 +2575,7 @@ final class TvMultiSourceStore {
                 ConfigLibrary.Entry e = findLibraryEntry(libEntries, rec);
                 if (e == null) continue;
                 try {
-                    Cms.Config parsed = Cms.parseConfig(library.raw(e), rec.origin);
+                    Cms.Config parsed = Cms.parseConfig(verified.read(library, e), rec.origin);
                     Set<String> seenInSub = new HashSet<>();
                     for (Cms.Site s : parsed.sites) {
                         if (s == null || s.key == null || s.key.isEmpty()) continue;
@@ -3109,15 +3156,6 @@ final class TvMultiSourceStore {
         } catch (Throwable ignored) {
         }
         return new JSONObject();
-    }
-
-    private static JSONObject copyJson(JSONObject src) {
-        if (src == null) return new JSONObject();
-        try {
-            return new JSONObject(src.toString());
-        } catch (Exception e) {
-            return new JSONObject();
-        }
     }
 
     private static String readText(File file, int limit) throws IOException {

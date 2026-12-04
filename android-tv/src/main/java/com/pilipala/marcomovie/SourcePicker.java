@@ -4017,7 +4017,9 @@ final class SourcePicker {
         handingOff[0] = true;
         if (a.activePickerOrigin == origin) a.activePickerOrigin = null;
         dialog.dismiss();
-        a.open(new MainActivity.Screen(a::home), false);
+        MainActivity.Screen home = new MainActivity.Screen(a::home);
+        home.explicitlySelectedHomeSite = site.key;
+        a.open(home, false);
     }
 
     private static void showSubscriptionActionPanel(

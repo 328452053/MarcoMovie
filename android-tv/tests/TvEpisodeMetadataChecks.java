@@ -56,7 +56,7 @@ public final class TvEpisodeMetadataChecks {
                         && found.fallback.address.equals(ep.url)
                         && found.fallback.fallback.address.equals(clip),
                 "declared same-origin images, then the episode itself, then its distinct declared"
-                    + " clip");
+                        + " clip");
         ep.details.put("previewVtt", "https://foreign.test/track.vtt");
         expect(
                 TvEpisodeStillFrame.sourceFor(site, ep, clip, false).address.equals(ep.url),
@@ -73,7 +73,7 @@ public final class TvEpisodeMetadataChecks {
                                         .fallback
                                 == null,
                 "exact public HLS permits one source frame, only its correctly declared short clip"
-                    + " can follow");
+                        + " can follow");
         ep.url += "?access=opaque";
         expect(
                 TvEpisodeStillFrame.sourceFor(site, ep, "", false) == null,
@@ -473,7 +473,67 @@ public final class TvEpisodeMetadataChecks {
                 "loading is distinct from confirmed absence");
     }
 
+    private static void watchedEpisodeIdentity() throws Exception {
+        Cms.Video show = new Cms.Video();
+        show.id = "work-1";
+        Cms.Site site = new Cms.Site();
+        site.key = "ordinary";
+        site.api = "https://service.test/catalog";
+        Cms.Line line = new Cms.Line();
+        line.name = "A";
+        show.lines.add(line);
+        Cms.Episode ep = new Cms.Episode();
+        ep.url = "plugin-item-1";
+        ep.name = "第1集";
+        line.episodes.add(ep);
+        String key = TvWatchedEpisodeStill.key(site, show, line, ep);
+        expect(
+                !key.isEmpty()
+                        && !key.contains("plugin")
+                        && TvWatchedEpisodeStill.unique(show, line, ep),
+                "watched frame matches exact original source identity");
+        Cms.Episode next = new Cms.Episode();
+        next.url = "plugin-item-2";
+        next.name = "第2集";
+        line.episodes.add(next);
+        expect(
+                !key.equals(TvWatchedEpisodeStill.key(site, show, line, next)),
+                "other episodes never share the watched frame");
+        line.name = "B";
+        expect(!key.equals(TvWatchedEpisodeStill.key(site, show, line, ep)), "other line");
+        line.name = "A";
+        site.api = "https://different.test/catalog";
+        expect(
+                !key.equals(TvWatchedEpisodeStill.key(site, show, line, ep)),
+                "other subscription or source");
+        next.name = ep.name;
+        next.url = ep.url;
+        expect(
+                !TvWatchedEpisodeStill.unique(show, line, ep),
+                "ambiguous duplicated identifiers rejected");
+        expect(
+                TvWatchedEpisodeStill.restricted(
+                                new JSONObject()
+                                        .put("media", new JSONObject().put("drmScheme", "test")))
+                        && TvWatchedEpisodeStill.restricted(new JSONObject().put("live", true))
+                        && !TvWatchedEpisodeStill.restricted(new JSONObject()),
+                "live and protected content excluded");
+        TvEpisodeMetadata missing = TvEpisodeMetadata.fromSource(null);
+        expect(
+                TvEpisodeFocusCard.collapseMissingArt(true, missing, true, false, false, false)
+                        && !TvEpisodeFocusCard.collapseMissingArt(
+                                false, missing, true, false, false, false)
+                        && !TvEpisodeFocusCard.collapseMissingArt(
+                                true, missing, true, false, false, true)
+                        && !TvEpisodeFocusCard.collapseMissingArt(
+                                true, missing, true, true, false, false)
+                        && !TvEpisodeFocusCard.collapseMissingArt(
+                                true, missing.fill("", "剧情", ""), true, false, false, false),
+                "only finished genuinely empty cards fold their image area");
+    }
+
     public static void main(String[] args) throws Exception {
+        watchedEpisodeIdentity();
         JSONObject ep3 =
                 row("S01E03", "https://media.test/third.mp4")
                         .put("title", "第三夜")
@@ -669,14 +729,27 @@ public final class TvEpisodeMetadataChecks {
                 series.year = name.equals("此刻的生活") ? "2026" : "2013";
                 int stills = 0, plots = 0, facts = 0;
                 for (int n = 1; n <= 4; n++) {
-                    TvEpisodeMetadata episode = TvEpisodeMaze.resolve(empty, series, Collections.singletonList(name), 1, n);
+                    TvEpisodeMetadata episode =
+                            TvEpisodeMaze.resolve(
+                                    empty, series, Collections.singletonList(name), 1, n);
                     if (!episode.stillUrl.isEmpty()) stills++;
                     if (!episode.overview.isEmpty()) plots++;
                     if (!episode.broadcastFacts.isEmpty()) facts++;
                 }
-                System.out.println(name + " images=" + stills + "/4 plots=" + plots + "/4 broadcast_facts=" + facts + "/4");
-                expect(facts == 4, "live broadcaster metadata is bound to four exact season/episode records");
-                if (name.equals("Under the Dome")) expect(stills == 4 && plots == 4, "catalog with pictures and descriptions");
+                System.out.println(
+                        name
+                                + " images="
+                                + stills
+                                + "/4 plots="
+                                + plots
+                                + "/4 broadcast_facts="
+                                + facts
+                                + "/4");
+                expect(
+                        facts == 4,
+                        "live broadcaster metadata is bound to four exact season/episode records");
+                if (name.equals("Under the Dome"))
+                    expect(stills == 4 && plots == 4, "catalog with pictures and descriptions");
             }
         }
         System.out.println("TV episode metadata checks passed");

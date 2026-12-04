@@ -3967,6 +3967,18 @@ final class SettingsScreen {
         row.addView(toggleSwitch, switchLp);
 
         row.setTag("setting-" + key);
+        if (tv && (Prefs.TV_EPISODE_CARDS.equals(key) || Prefs.TV_SEEK_PREVIEW.equals(key))) {
+            row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override public void onInitializeAccessibilityNodeInfo(View v,
+                        android.view.accessibility.AccessibilityNodeInfo info) {
+                    super.onInitializeAccessibilityNodeInfo(v, info);
+                    info.setClassName("android.widget.Switch");
+                    info.setContentDescription(title);
+                    info.setCheckable(true);
+                    info.setChecked(a.prefs.getBoolean(key, defaultValue));
+                }
+            });
+        }
         row.setId(View.generateViewId());
         row.setFocusable(tv);
         row.setFocusableInTouchMode(tv);

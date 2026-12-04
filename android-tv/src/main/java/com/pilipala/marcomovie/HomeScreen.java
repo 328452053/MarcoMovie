@@ -79,6 +79,7 @@ final class HomeScreen {
     InlineFilters inlineFilters;
     HomeAmbient ambient;
     TextView status, source, filterToggle, more, earlier, allHistory;
+    TextView libraryAction;
     int ticket, request, posterWidth, gridEpoch;
     Runnable pendingGrid;
     Runnable pendingTabSwitch;
@@ -389,6 +390,9 @@ final class HomeScreen {
                     new LinearLayout.LayoutParams(-2, a.dp(Math.round(34 * navScale)));
             filterSize.leftMargin = a.dp(10);
             heading.addView(filterToggle, filterSize);
+            libraryAction = pill("打开片库", "home-open-source-library", this::openSourceLibrary);
+            libraryAction.setVisibility(View.GONE);
+            heading.addView(libraryAction, new LinearLayout.LayoutParams(filterSize));
         } else {
             filterToggle = null;
         }
@@ -587,30 +591,83 @@ final class HomeScreen {
             SourcePicker.prewarmForHomeIdle(a);
             CatalogScreen.prewarmTvHistoryOnIdle(a);
         }
+        boolean explicitSelection =
+                a.current != null && site.key.equals(a.current.explicitlySelectedHomeSite);
+        if (a.current != null) a.current.explicitlySelectedHomeSite = null;
+        boolean deferred = deferPluginLibrary(curatedHost != null, explicitSelection, site);
         Snapshot saved = state.snapshot != null ? state.snapshot : a.homeData.get(site.key);
         if (saved != null
                 && (state.snapshot != null || System.currentTimeMillis() - saved.time < 300000)) {
             snapshot = saved;
             renderSnapshot();
+            if (deferred && needsLibraryRefresh(saved, true)) offerSourceLibrary();
             return;
         }
-        if (!a.reduced && (site.api == null || !site.api.contains("fixture.test"))) {
+        if ((!a.reduced || deferred) && (site.api == null || !site.api.contains("fixture.test"))) {
             Snapshot disk = readDiskSnapshot(a, site.key);
             if (disk != null && !disk.videos.isEmpty()) {
                 snapshot = disk;
                 a.homeData.put(site.key, disk);
                 renderSnapshot();
-                long staleMs = a.isTvDevice() ? 1800000L : 300000L;
-                boolean missingSchema =
-                        disk.filterSchema == null || disk.filterSchema.trim().length() <= 2;
-                if (System.currentTimeMillis() - disk.time >= staleMs
-                        || (missingSchema && !disk.categories.isEmpty())) {
-                    refreshHomeSilently();
+                if (needsLibraryRefresh(disk, a.isTvDevice())) {
+                    if (deferred) offerSourceLibrary();
+                    else refreshHomeSilently();
                 }
                 return;
             }
         }
-        loadHome();
+        if (deferred) offerSourceLibrary();
+        else loadHome();
+    }
+
+    // The public TV shelves are independent of the selected source's native plugin.
+    static boolean deferPluginLibrary(
+            boolean publicTvHome, boolean explicitSelection, Cms.Site site) {
+        return publicTvHome && !explicitSelection && CspEngine.eligible(site);
+    }
+
+    static boolean canRestoreDeferredLibrary(
+            boolean publicTvHome, Cms.Config config, String selected, String interrupted) {
+        if (config == null
+                || selected == null
+                || selected.isEmpty()
+                || !selected.equals(interrupted)) return false;
+        for (Cms.Site candidate : config.sites) {
+            if (candidate != null && selected.equals(candidate.key))
+                return deferPluginLibrary(publicTvHome, false, candidate);
+        }
+        return false;
+    }
+
+    static boolean needsLibraryRefresh(Snapshot cached, boolean tv) {
+        return System.currentTimeMillis() - cached.time >= (tv ? 1800000L : 300000L)
+                || ((cached.filterSchema == null || cached.filterSchema.trim().length() <= 2)
+                        && !cached.categories.isEmpty());
+    }
+
+    private void offerSourceLibrary() {
+        if (snapshot == null) {
+            status.setVisibility(View.GONE);
+            filterToggle.setVisibility(View.GONE);
+            if (a.current != null && a.current.focus == null && curatedHeroBtn != null) {
+                a.current.focus = String.valueOf(curatedHeroBtn.getTag());
+                restoreFocus();
+            }
+        }
+        libraryAction.setText(snapshot == null ? "打开片库" : "刷新片库");
+        libraryAction.setVisibility(View.VISIBLE);
+        wireNavigation();
+    }
+
+    private void openSourceLibrary() {
+        if (!active() || busy || libraryAction.getVisibility() != View.VISIBLE) return;
+        if (libraryAction.hasFocus()) source.requestFocus();
+        libraryAction.setVisibility(View.GONE);
+        filterToggle.setVisibility(
+                SourceController.isConfigOrNetdiskSite(site) ? View.GONE : View.VISIBLE);
+        wireNavigation();
+        if (snapshot == null) loadHome();
+        else refreshHomeSilently();
     }
 
     private boolean hasModalDialogOpen() {
@@ -775,6 +832,7 @@ final class HomeScreen {
      */
     void switchSiteInPlace(Cms.Site nextSite, int anchorRelTopPx, int fallbackScrollY) {
         if (!active() || nextSite == null) return;
+        if (libraryAction != null) libraryAction.setVisibility(View.GONE);
         detachPendingAnchorLayoutListener();
         cancelGrid();
         if (pendingTabSwitch != null) {
@@ -845,11 +903,7 @@ final class HomeScreen {
                 snapshot = disk;
                 a.homeData.put(nextSite.key, disk);
                 renderSnapshot();
-                long staleMs = a.isTvDevice() ? 1800000L : 300000L;
-                boolean missingSchema =
-                        disk.filterSchema == null || disk.filterSchema.trim().length() <= 2;
-                if (System.currentTimeMillis() - disk.time >= staleMs
-                        || (missingSchema && !disk.categories.isEmpty())) {
+                if (needsLibraryRefresh(disk, a.isTvDevice())) {
                     refreshHomeSilently();
                 }
                 return;
@@ -881,15 +935,17 @@ final class HomeScreen {
                 () -> {
                     commitLoadingSite(a, reqSite.key);
                     try {
-                        SourceEngine engine = a.engine(reqSite);
-                        String raw = engine.home();
+                        SourceEngine engine = libraryEngine(reqSite);
+                        String raw = libraryHome(engine);
                         RequestScope.checkCurrent();
                         List<Cms.Category> categories = Cms.categories(raw);
                         Cms.Listing list = parseHomeListing(raw);
                         clean(list.videos);
                         if (list.videos.isEmpty())
                             try {
+                                traceSourcePhase("recommendations_begin");
                                 list = Cms.listing(engine.homeVideos());
+                                traceSourcePhase("recommendations_ready");
                                 clean(list.videos);
                             } catch (Throwable ignored) {
                             }
@@ -897,7 +953,9 @@ final class HomeScreen {
                         String skip = "";
                         if (list.videos.isEmpty() && !categories.isEmpty()) {
                             skip = categories.get(0).id;
+                            traceSourcePhase("category_begin");
                             list = Cms.listing(engine.category(skip, 1));
+                            traceSourcePhase("category_ready");
                             clean(list.videos);
                         }
                         if (list.videos.isEmpty() && categories.isEmpty()) return;
@@ -1222,8 +1280,8 @@ final class HomeScreen {
                         commitLoadingSite(a, reqSite.key);
                     }
                     try {
-                        SourceEngine engine = a.engine(reqSite);
-                        String raw = engine.home();
+                        SourceEngine engine = libraryEngine(reqSite);
+                        String raw = libraryHome(engine);
                         RequestScope.checkCurrent();
                         List<Cms.Category> categories = Cms.categories(raw);
                         Cms.Listing list = parseHomeListing(raw);
@@ -1246,7 +1304,9 @@ final class HomeScreen {
                         }
                         if (list.videos.isEmpty())
                             try {
+                                traceSourcePhase("recommendations_begin");
                                 list = Cms.listing(engine.homeVideos());
+                                traceSourcePhase("recommendations_ready");
                                 clean(list.videos);
                             } catch (Throwable ignored) {
                             }
@@ -1254,14 +1314,18 @@ final class HomeScreen {
                         String skip = "";
                         if (list.videos.isEmpty() && !categories.isEmpty()) {
                             skip = categories.get(0).id;
+                            traceSourcePhase("category_begin");
                             list = Cms.listing(engine.category(skip, 1));
+                            traceSourcePhase("category_ready");
                             clean(list.videos);
                         }
                         Snapshot result =
                                 new Snapshot(list.videos, categories, skip, list.pageCount);
                         RequestScope.checkCurrent();
                         result.filterSchema = raw;
-                        if (!a.reduced
+                        if ((!a.reduced
+                                        || deferPluginLibrary(
+                                                a.isTvDevice() && !a.privateMode, false, reqSite))
                                 && (reqSite.api == null || !reqSite.api.contains("fixture.test"))) {
                             a.worker.execute(() -> writeDiskSnapshot(a, reqSite.key, result));
                         }
@@ -1307,6 +1371,26 @@ final class HomeScreen {
                                 });
                     }
                 });
+    }
+
+    private static void traceSourcePhase(String phase) {
+        if (android.util.Log.isLoggable("MarcoSourceBoot", android.util.Log.DEBUG)) {
+            android.util.Log.d("MarcoSourceBoot", phase);
+        }
+    }
+
+    private SourceEngine libraryEngine(Cms.Site selected) throws Exception {
+        traceSourcePhase("engine_begin");
+        SourceEngine engine = a.engine(selected);
+        traceSourcePhase("engine_ready");
+        return engine;
+    }
+
+    private String libraryHome(SourceEngine engine) throws Exception {
+        traceSourcePhase("home_begin");
+        String result = engine.home();
+        traceSourcePhase("home_ready");
+        return result;
     }
 
     private static java.io.File snapshotCacheFile(MainActivity a, String siteKey) {
@@ -4663,6 +4747,16 @@ final class HomeScreen {
                             : null);
         } else {
             source.setNextFocusRightId(source.getId());
+        }
+        if (libraryAction != null && libraryAction.getVisibility() == View.VISIBLE) {
+            View previous = filterToggleShown ? filterToggle : source;
+            previous.setNextFocusRightId(libraryAction.getId());
+            libraryAction.setNextFocusLeftId(previous.getId());
+            libraryAction.setNextFocusRightId(libraryAction.getId());
+            libraryAction.setNextFocusUpId(sourceUpId);
+            libraryAction.setNextFocusDownId(
+                    tabs.isEmpty() ? libraryAction.getId() : selectedTab().getId());
+            if (tabs.isEmpty()) source.setNextFocusDownId(libraryAction.getId());
         }
         int contentDownId =
                 earlier.isShown()

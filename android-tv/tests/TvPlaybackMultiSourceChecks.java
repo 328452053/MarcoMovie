@@ -473,6 +473,26 @@ public final class TvPlaybackMultiSourceChecks {
                 "Legacy custom toolbar order is strictly preserved across Classic and Modern styles");
     }
 
+    private static void testSinglePassSourceMerge() throws Exception {
+        String origin = "https://first.example/catalog/config.json";
+        String source = "{/* directory comment */\"sites\":[{\"key\":\"影院\",\"name\":\"影院\","
+                + "\"type\":4,\"api\":\"./api\",\"extension_owned\":{\"n\":3},"
+                + "\"header\":{\"X-Fixture\":\"one\"}}]}";
+        org.json.JSONObject[] decoded = new org.json.JSONObject[1];
+        Cms.Config parsed = Cms.parseConfig(source, origin, decoded);
+        check(source.equals(parsed.raw) && decoded[0].getJSONArray("sites").getJSONObject(0)
+                        .getJSONObject("extension_owned").getInt("n") == 3,
+                "One source decode retains raw text and extension-owned JSON for merging");
+        Cms.Config canonical = Cms.parseMergedConfig(decoded[0], origin);
+        Cms.Config reparsed = Cms.parseConfig(decoded[0].toString(), origin);
+        check(canonical.raw.equals(reparsed.raw) && canonical.sites.get(0).api.equals(reparsed.sites.get(0).api)
+                        && canonical.sites.get(0).headers.equals(reparsed.sites.get(0).headers),
+                "Direct canonical merge preserves emitted JSON, base URL resolution and headers");
+        String array = "[{\"key\":\"array\",\"type\":1,\"api\":\"./api\"}]";
+        check(Cms.parseConfig(array, origin, decoded).sites.size() == 1 && decoded[0] == null,
+                "Array-format subscription keeps the legacy no-raw-object merge semantics");
+    }
+
     private static void testMultiSourceStoreContracts(File rootDir) throws Exception {
         // ---- Scenario 1: Two subscriptions A & B with IDENTICAL site key="same" and name="同名影视"
         // ----
@@ -5025,6 +5045,7 @@ public final class TvPlaybackMultiSourceChecks {
         testLightSeekCapsuleContracts();
         testMinimalistSpeedMonitorContracts();
         testClassicTwoTierToolbarContracts();
+        testSinglePassSourceMerge();
         testMultiSourceStoreContracts(tmpRoot);
         testPostReviewReworkCounterexamples(tmpRoot);
         testSecondRecheckReworkContracts(tmpRoot);

@@ -1183,7 +1183,7 @@ final class DetailScreen {
         if (compact != null) {
             card = compact.button(a, tag, episode.name, parts, bookmarked, play);
         } else {
-            TvEpisodeFocusCard rich = new TvEpisodeFocusCard(a, site, video);
+            TvEpisodeFocusCard rich = new TvEpisodeFocusCard(a, site, video, line);
             String state = bookmarked ? "上次观看" : "";
             if (!parts[1].isEmpty()) state = state.isEmpty() ? parts[1] : state + " · " + parts[1];
             rich.setTag(tag);

@@ -717,6 +717,7 @@ public final class MainActivity extends Activity {
         String episodeFocusLine = "";
         final EpisodeSelection selection = new EpisodeSelection();
         boolean player, home;
+        String explicitlySelectedHomeSite;
         HomeScreen.State homeState;
         HomeScreen retainedHome;
         GlobalSearchScreen retainedSearch;
@@ -1330,9 +1331,6 @@ public final class MainActivity extends Activity {
         final boolean priorLoadingCrash = !prefs.getString(Prefs.LOADING_SITE, "").isEmpty();
         if (priorBootCrashes >= 1 || priorLoadingCrash) {
             purgeVolatileCrashCaches(getCacheDir());
-            if (priorBootCrashes >= 2) {
-                clearRecoveredCrashSite(prefs);
-            }
         }
         String configOrigin = prefs.getString("origin", "");
         Cms.Config config = null;
@@ -1348,7 +1346,7 @@ public final class MainActivity extends Activity {
                             multiSourceStore.buildEffectiveConfig(
                                     lib,
                                     prefs.getString(Prefs.PREFERRED_SITE, ""),
-                                    (cfg, site) -> SourceController.available(this, cfg, site));
+                                    (cfg, site) -> SourceController.available(this, cfg, site), msState);
                     if (built.totalSubscriptionCount == 0) {
                         config = null;
                         configOrigin = "";
@@ -1470,8 +1468,15 @@ public final class MainActivity extends Activity {
         String crashedSite = prefs.getString(Prefs.LOADING_SITE, "");
         boolean recoveredFromCrash =
                 crashedSite != null && !crashedSite.isEmpty();
-        if (recoveredFromCrash) {
-            clearRecoveredCrashSite(prefs);
+        if (recoveredFromCrash || priorBootCrashes >= 2) {
+            String selected = prefs.getString(Prefs.SELECTED_SITE, "");
+            if (HomeScreen.canRestoreDeferredLibrary(
+                    isTvDevice() && !privateMode, config, selected, crashedSite)) {
+                // The public home can show this source without executing the failed operation.
+                prefs.edit().putString(Prefs.LOADING_SITE, "").apply();
+            } else {
+                clearRecoveredCrashSite(prefs);
+            }
         }
         if (!reduced
                 && !recoveredFromCrash

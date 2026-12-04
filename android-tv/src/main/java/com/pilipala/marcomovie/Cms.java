@@ -734,10 +734,10 @@ public final class Cms {
                 origin != null && origin.trim().regionMatches(true, 0, "clan://", 0, 7)
                         ? normalizeClanUri(origin)
                         : origin;
-        if (isHttp(target)
-                || target.isEmpty()
+        if (target.isEmpty()
                 || target.startsWith("file://")
                 || target.startsWith("csp_")
+                || isHttp(target)
                 || effectiveOrigin == null
                 || (!isHttp(effectiveOrigin) && !effectiveOrigin.startsWith("file://")))
             return target;
@@ -1004,8 +1004,9 @@ public final class Cms {
 
     public static boolean isHtml(String s) {
         if (s == null) return false;
-        String t = s.replaceFirst("^\\uFEFF", "").trim().toLowerCase(Locale.ROOT);
-        return t.startsWith("<!doctype") || t.startsWith("<html");
+        String t = (s.startsWith("\uFEFF") ? s.substring(1) : s).trim();
+        return t.regionMatches(true, 0, "<!doctype", 0, 9)
+                || t.regionMatches(true, 0, "<html", 0, 5);
     }
 
     static boolean isScriptOrJarApi(String api) {
@@ -1052,8 +1053,20 @@ public final class Cms {
         return bytes;
     }
 
+    private static boolean configExceedsLimit(String text) {
+        // Every UTF-16 code unit expands to at most three UTF-8 bytes.
+        return text == null || text.length() > MAX_JSON
+                || (text.length() > MAX_JSON / 3 && utf8ByteLength(text) > MAX_JSON);
+    }
+
     public static Config parseConfig(String text, String origin) throws Exception {
-        if (text == null || text.length() > MAX_JSON || utf8ByteLength(text) > MAX_JSON) {
+        return parseConfig(text, origin, null);
+    }
+
+    // A merge consumes both the typed config and its decoded source object. Return that same
+    // object for this one call without retaining multi-megabyte arbitrary fields in Cms.Config.
+    static Config parseConfig(String text, String origin, JSONObject[] sourceObject) throws Exception {
+        if (configExceedsLimit(text)) {
             throw new IOException("配置超过 16 MB 限制");
         }
         String trimmed = text.trim().replaceFirst("^\\uFEFF", "");
@@ -1121,7 +1134,7 @@ public final class Cms {
                                 .put("ext", new JSONObject().put("_mm_entrySource", trimmed));
                 return parseConfig(
                         new JSONObject().put("sites", new JSONArray().put(rule)).toString(),
-                        origin);
+                        origin, sourceObject);
             } else if (looksLikeJsSpider(trimmed, origin)
                     && origin != null
                     && (isHttp(origin) || origin.startsWith("file://"))) {
@@ -1135,7 +1148,7 @@ public final class Cms {
                                 .put("ext", new JSONObject().put("_mm_entrySource", trimmed))
                                 .put("searchable", 1);
                 JSONObject synth = new JSONObject().put("sites", new JSONArray().put(siteObj));
-                return parseConfig(synth.toString(), origin);
+                return parseConfig(synth.toString(), origin, sourceObject);
             } else if (looksLikePySpider(trimmed, origin)) {
                 String title = extractScriptTitle(trimmed, origin, "PY");
                 JSONObject siteObj = new JSONObject();
@@ -1156,12 +1169,13 @@ public final class Cms {
                 }
                 siteObj.put("searchable", 1);
                 JSONObject synth = new JSONObject().put("sites", new JSONArray().put(siteObj));
-                return parseConfig(synth.toString(), origin);
+                return parseConfig(synth.toString(), origin, sourceObject);
             }
         }
         String json = withoutComments(trimmed);
         JSONObject root;
-        if (json.trim().startsWith("[")) {
+        boolean arrayInput = json.trim().startsWith("[");
+        if (arrayInput) {
             JSONArray array = new JSONArray(json);
             if (!isSiteArray(array)) throw new IOException("配置数组需要包含带 api 的来源对象");
             root = new JSONObject().put("sites", array);
@@ -1172,6 +1186,7 @@ public final class Cms {
             String directOrigin = optSafeString(root, Warehouse.ORIGIN, "").trim();
             root = directCmsConfig(root, directOrigin.isEmpty() ? origin : directOrigin);
             text = root.toString();
+            arrayInput = false;
         }
         JSONArray sites = root.optJSONArray("sites");
         if ((sites == null || sites.length() == 0)
@@ -1187,7 +1202,7 @@ public final class Cms {
                             Cms::fetchImport,
                             raw -> new JSONObject(withoutComments(raw)),
                             (raw, base) -> parseConfig(raw, base));
-            return parseConfig(resolved, origin);
+            return parseConfig(resolved, origin, sourceObject);
         }
         if ((sites == null || sites.length() == 0)
                 && root.optJSONArray("lives") != null
@@ -1200,6 +1215,21 @@ public final class Cms {
                             .put("type", 3)
                             .put("api", "csp_LivePlaceholder"));
         }
+        if (sourceObject != null) sourceObject[0] = arrayInput ? null : root;
+        return parseResolvedConfig(root, sites, text, origin);
+    }
+
+    /** Canonical JSON produced by the TV subscription merger has already been decoded. */
+    static Config parseMergedConfig(JSONObject root, String origin) throws Exception {
+        String text = root.toString();
+        if (configExceedsLimit(text)) {
+            throw new IOException("配置超过 16 MB 限制");
+        }
+        return parseResolvedConfig(root, root.optJSONArray("sites"), text, origin);
+    }
+
+    private static Config parseResolvedConfig(JSONObject root, JSONArray sites, String text,
+            String origin) throws Exception {
         String taggedOrigin = optSafeString(root, Warehouse.ORIGIN, "").trim();
         if (!taggedOrigin.isEmpty()) origin = taggedOrigin;
         if (sites == null || sites.length() == 0) throw new IOException("配置中没有 sites 来源列表");

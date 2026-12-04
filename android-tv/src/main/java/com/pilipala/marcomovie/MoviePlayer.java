@@ -962,6 +962,22 @@ public class MoviePlayer {
                 });
     }
 
+    /** Only an already selected, clear SDR video track may supply a watched-episode tile. */
+    boolean canRememberVisibleFrame() {
+        if (exo == null) return false;
+        return onMain(() -> {
+            if (released || exo.isCurrentMediaItemLive() || hdrVideo) return false;
+            androidx.media3.common.Format f = exo.getVideoFormat();
+            MediaItem current = exo.getCurrentMediaItem();
+            return current != null && current.localConfiguration != null
+                    && current.localConfiguration.drmConfiguration == null && f != null
+                    && f.width > 0 && f.height > 0 && f.drmInitData == null
+                    && f.cryptoType == androidx.media3.common.C.CRYPTO_TYPE_NONE
+                    && !androidx.media3.common.ColorInfo.isTransferHdr(f.colorInfo)
+                    && !MimeTypes.VIDEO_DOLBY_VISION.equals(f.sampleMimeType);
+        });
+    }
+
     public boolean isHdrVideo() {
         if (exo == null) return false;
         return onMain(

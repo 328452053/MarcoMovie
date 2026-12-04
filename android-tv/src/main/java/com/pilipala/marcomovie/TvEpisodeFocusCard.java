@@ -114,6 +114,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
 
     private final MainActivity host;
     private final Handler clock = new Handler(Looper.getMainLooper());
+    private final FrameLayout media;
     private final ImageView art;
     private final TextView placeholder, number, status, title, summary;
     private final Object stillOwner = new Object();
@@ -122,6 +123,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
     private final int[] screenPosition = new int[2];
     private final Cms.Site site;
     private final Cms.Video video;
+    private final Cms.Line line;
     private Future<?> lookup, frameTask;
     private TvEpisodeStillFrame frameJob;
     private WeakReference<Bitmap> lastStill;
@@ -158,11 +160,12 @@ final class TvEpisodeFocusCard extends LinearLayout {
                 bindStill(epoch);
             };
 
-    TvEpisodeFocusCard(MainActivity host, Cms.Site site, Cms.Video video) {
+    TvEpisodeFocusCard(MainActivity host, Cms.Site site, Cms.Video video, Cms.Line line) {
         super(host);
         this.host = host;
         this.site = site;
         this.video = video;
+        this.line = line;
         setOrientation(VERTICAL);
         setFocusable(true);
         setFocusableInTouchMode(host.isTvDevice());
@@ -182,7 +185,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
         int pad = host.dp(4);
         setPadding(pad, pad, pad, host.dp(6));
 
-        FrameLayout media =
+        media =
                 new FrameLayout(host) {
                     @Override
                     protected void onMeasure(int widthSpec, int heightSpec) {
@@ -274,6 +277,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
         frameUnavailable = false;
         status.setText(statusLabel);
         status.setVisibility(statusLabel.isEmpty() ? GONE : VISIBLE);
+        applyMissingLayout(false);
         presentText();
         applyStyle(hasFocus());
         if (viewport != null) viewport.schedule();
@@ -480,11 +484,55 @@ final class TvEpisodeFocusCard extends LinearLayout {
 
     private void updateArtHint() {
         if (still != null || episode == null) return;
+        // Offscreen warm-up may establish that no supported frame source exists without any
+        // request.
+        if (lookedUp
+                && !frameUnavailable
+                && !onScreen()
+                && info.overview.isEmpty()
+                && nextStillUrl(info, failedImages).isEmpty()
+                && TvEpisodeStillFrame.sourceFor(site, episode, info.clipUrl, host.privateMode)
+                        == null) frameUnavailable = true;
+        boolean compact =
+                collapseMissingArt(
+                        lookedUp,
+                        info,
+                        frameUnavailable,
+                        frameReadFailed,
+                        !failedImages.isEmpty(),
+                        frameJob != null || !requestedImage.isEmpty());
+        applyMissingLayout(compact);
         String text;
         if (!requestedImage.isEmpty() || frameJob != null || !lookedUp) text = "正在加载本集画面…";
         else if (frameReadFailed || !failedImages.isEmpty()) text = "本集画面加载失败";
         else text = "暂无本集画面";
         if (!TextUtils.equals(placeholder.getText(), text)) placeholder.setText(text);
+    }
+
+    static boolean collapseMissingArt(
+            boolean resolved,
+            TvEpisodeMetadata metadata,
+            boolean noFrame,
+            boolean frameFailed,
+            boolean imageFailed,
+            boolean loading) {
+        return resolved
+                && metadata != null
+                && metadata.overview.isEmpty()
+                && !metadata.temporarilyUnavailable
+                && noFrame
+                && !frameFailed
+                && !imageFailed
+                && !loading;
+    }
+
+    private void applyMissingLayout(boolean compact) {
+        int visibility = compact ? GONE : VISIBLE;
+        if (media.getVisibility() != visibility) media.setVisibility(visibility);
+        boolean noText = compact && info.broadcastFacts.isEmpty();
+        summary.setVisibility(noText ? GONE : VISIBLE);
+        int minHeight = compact ? host.dp(42) : 0;
+        if (getMinimumHeight() != minHeight) setMinimumHeight(minHeight);
     }
 
     static String numberLabel(
@@ -535,6 +583,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
         // Frames supplied with the episode can paint immediately, alongside the optional metadata
         // lookup.
         Bitmap cached = lastStill == null ? null : lastStill.get();
+        if (cached == null) cached = TvWatchedEpisodeStill.get(host, site, video, line, episode);
         if (cached != null && !cached.isRecycled()) {
             showBitmap(cached);
             return;
@@ -600,6 +649,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
                 TvEpisodeStillFrame.forEpisode(host, site, episode, info.clipUrl);
         if (job == null) {
             frameUnavailable = true;
+            updateArtHint();
             return;
         }
         frameJob = job;
@@ -640,6 +690,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
         still = image;
         if (image == null) art.setImageDrawable(null);
         else {
+            applyMissingLayout(false);
             lastStill = new WeakReference<>(image);
             art.setImageBitmap(image);
         }
