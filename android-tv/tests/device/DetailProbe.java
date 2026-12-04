@@ -15,6 +15,7 @@ public final class DetailProbe extends Instrumentation {
     String previewRun;
     final CountDownLatch launched = new CountDownLatch(1);
     final JSONObject report = new JSONObject();
+    private Class<?> media3PlayerType;
 
     @Override
     public void onCreate(Bundle b) {
@@ -276,62 +277,6 @@ public final class DetailProbe extends Instrumentation {
                             android.graphics.Canvas canvas = new android.graphics.Canvas(result);
                             root.draw(canvas);
 
-                            // In this card the still and placeholder cover the surface until
-                            // onRenderedFirstFrame.
-                            View focusedCard = a.getCurrentFocus();
-                            View art = focusedCard == null ? null
-                                    : focusedCard.findViewWithTag("episode-preview-art");
-                            if (art == null
-                                    || art.getVisibility() != android.view.View.INVISIBLE
-                                    || !(art.getParent() instanceof android.view.ViewGroup))
-                                return result;
-                            android.view.ViewGroup media = (android.view.ViewGroup) art.getParent();
-                            android.graphics.Point rootOrigin = new android.graphics.Point();
-                            android.graphics.Rect rootVisible = new android.graphics.Rect();
-                            if (!root.getGlobalVisibleRect(rootVisible, rootOrigin)) return result;
-                            for (int i = 0; i < media.getChildCount(); i++) {
-                                android.view.View child = media.getChildAt(i);
-                                if (!(child instanceof android.view.TextureView)
-                                        || !child.isShown()) continue;
-                                android.view.TextureView texture = (android.view.TextureView) child;
-                                android.graphics.Rect visible = new android.graphics.Rect();
-                                if (!texture.isAvailable()
-                                        || !texture.getGlobalVisibleRect(visible)
-                                        || !visible.intersect(rootVisible)) continue;
-                                android.graphics.Matrix toRoot = new android.graphics.Matrix();
-                                float alpha = 1f;
-                                for (android.view.View v = texture; v != root; ) {
-                                    alpha *= v.getAlpha();
-                                    toRoot.postConcat(v.getMatrix());
-                                    android.view.View parent = (android.view.View) v.getParent();
-                                    toRoot.postTranslate(
-                                            v.getLeft() - parent.getScrollX(),
-                                            v.getTop() - parent.getScrollY());
-                                    v = parent;
-                                }
-                                if (alpha <= 0f) continue;
-                                android.graphics.Bitmap frame = texture.getBitmap();
-                                if (frame == null) continue;
-                                int save = canvas.save();
-                                try {
-                                    visible.offset(-rootOrigin.x, -rootOrigin.y);
-                                    canvas.clipRect(visible);
-                                    canvas.concat(toRoot);
-                                    android.graphics.Paint paint =
-                                            new android.graphics.Paint(
-                                                    android.graphics.Paint.FILTER_BITMAP_FLAG);
-                                    paint.setAlpha(Math.min(255, Math.round(alpha * 255)));
-                                    canvas.drawBitmap(
-                                            frame,
-                                            null,
-                                            new android.graphics.Rect(
-                                                    0, 0, texture.getWidth(), texture.getHeight()),
-                                            paint);
-                                } finally {
-                                    canvas.restoreToCount(save);
-                                    frame.recycle();
-                                }
-                            }
                             return result;
                         });
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) shot.run();
@@ -353,17 +298,15 @@ public final class DetailProbe extends Instrumentation {
                         && capture.startsWith("only-")
                         && !capture.substring(5).equals(name))) return;
         android.graphics.Bitmap image =
-                ("view".equals(capture) || "motion".equals(capture))
+                "view".equals(capture)
                         ? previewViewBitmap() : getUiAutomation().takeScreenshot();
         if (image == null) throw new AssertionError("No screenshot for " + name);
         java.io.File dir =
                 new java.io.File(getTargetContext().getExternalFilesDir(null), "preview-evidence");
         if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException(dir.toString());
-        boolean motionFrame = name.startsWith("motion-");
         try (java.io.OutputStream output = new java.io.FileOutputStream(
-                new java.io.File(dir, name + (motionFrame ? ".jpg" : ".png")))) {
-            image.compress(motionFrame ? android.graphics.Bitmap.CompressFormat.JPEG
-                    : android.graphics.Bitmap.CompressFormat.PNG, motionFrame ? 90 : 100, output);
+                new java.io.File(dir, name + ".png"))) {
+            image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output);
         } finally {
             image.recycle();
         }
@@ -392,7 +335,7 @@ public final class DetailProbe extends Instrumentation {
             report.put("focused_view", focused == null ? "none" : String.valueOf(focused.getTag()));
             report.put("window_focus", a.hasWindowFocus());
             report.put("reduced_motion", a.reduced);
-            report.put("detail_state", previewText("episode-preview-state"));
+            report.put("focused_still_present", stillBitmap(focused) != null);
             report.put("prepared", a.prepared);
             report.put("playing", a.playing);
             report.put("position", a.prepared && a.player != null ? a.player.getCurrentPosition() : -1);
@@ -577,9 +520,11 @@ public final class DetailProbe extends Instrumentation {
                 && !android.os.Build.MODEL.startsWith("sdk"))
             throw new AssertionError("Use a disposable emulator");
         boolean showcase = "showcase".equals(args.getString("previewCase"));
-        if (!(showcase ? "http://127.0.0.1:18766" : "http://127.0.0.1:18764").equals(base))
+        boolean fallback = "still-fallback".equals(args.getString("previewCase"));
+        String fixturePort = showcase ? "18766" : fallback ? "18767" : "18764";
+        if (!("http://127.0.0.1:" + fixturePort).equals(base))
             throw new AssertionError("Expected the ADB reverse demo catalog");
-        if (showcase && args.getString("capture") == null) args.putString("capture", "view");
+        if ((showcase || fallback) && args.getString("capture") == null) args.putString("capture", "view");
         Cms.Config config =
                 Cms.parseConfig(
                         Cms.fetch(base + "/config.json", java.util.Collections.emptyMap()),
@@ -614,6 +559,11 @@ public final class DetailProbe extends Instrumentation {
                 && tag("episode:观测站:1") instanceof ViewGroup);
         // Let the initial detail focus restoration finish before emulating a viewer's first move.
         SystemClock.sleep(1400);
+        if (fallback) {
+            checkStillFallbacks(base);
+            report.put("passed", true);
+            return;
+        }
         if (showcase) {
             showcaseGrid(show.lines.get(0));
             report.put("passed", true);
@@ -633,6 +583,7 @@ public final class DetailProbe extends Instrumentation {
                 && !"long".equals(args.getString("previewCase"))
                 && !"stationary".equals(args.getString("previewCase"))) checkFocusedEpisodes();
         if ("cards".equals(args.getString("previewCase"))) {
+            playSelectedFullEpisode();
             report.put("passed", true);
             return;
         }
@@ -651,6 +602,7 @@ public final class DetailProbe extends Instrumentation {
             return first.findViewWithTag("episode-preview-art")
                     != tag("episode:观测站:2").findViewWithTag("episode-preview-art");
         }));
+        checkStaticCardFocus();
         for (int idx : new int[] {1, 2, 0, 3}) {
             final String label = "episode:观测站:" + idx;
             if (idx == 2) {
@@ -685,28 +637,190 @@ public final class DetailProbe extends Instrumentation {
                             && ((android.widget.ImageView) neighbor.findViewWithTag("episode-preview-art")).getDrawable()
                                     instanceof android.graphics.drawable.BitmapDrawable);
                 }
-                previewWait(
-                        "silent clip " + idx,
-                        () -> previewText("episode-preview-state").contains("片段"));
-                if ("motion".equals(args.getString("capture"))) {
-                    long start = SystemClock.uptimeMillis();
-                    while (SystemClock.uptimeMillis() - start < 3100
-                            && ui(() -> previewText("episode-preview-state").contains("片段"))) {
-                        previewCapture("motion-" + idx + "-" + (SystemClock.uptimeMillis() - start));
-                        SystemClock.sleep(90);
-                    }
-                } else if ("record".equals(args.getString("capture"))) {
-                    SystemClock.sleep(1750);
-                } else if (idx == 1) {
-                    previewCapture("episode-1-start");
-                    SystemClock.sleep(1100);
-                }
+                previewWait("visible still for " + idx, () -> stillBitmap(tag(label)) != null);
             } else {
                 check(
                         "missing_summary_fallback",
                         ui(() -> previewText("episode-preview-summary").contains("暂无")));
             }
             previewCapture("episode-" + idx);
+        }
+    }
+
+    private android.graphics.Bitmap stillBitmap(View card) {
+        if (card == null) return null;
+        android.widget.ImageView image =
+                (android.widget.ImageView) card.findViewWithTag("episode-preview-art");
+        if (image == null || !image.isShown() || !(image.getDrawable()
+                instanceof android.graphics.drawable.BitmapDrawable)) return null;
+        android.graphics.Bitmap bitmap = ((android.graphics.drawable.BitmapDrawable)
+                image.getDrawable()).getBitmap();
+        return bitmap == null || bitmap.isRecycled() ? null : bitmap;
+    }
+
+    /** Check even invisible video output, and any actual player owned by an episode cell. */
+    private boolean hasCardPlayer(View view) throws Exception {
+        if (view instanceof TextureView || view instanceof SurfaceView) return true;
+        if (view instanceof TvEpisodeFocusCard) {
+            if (media3PlayerType == null)
+                media3PlayerType = Class.forName("androidx.media3.common.Player", false, a.getClassLoader());
+            for (java.lang.reflect.Field field : view.getClass().getDeclaredFields()) {
+                Class<?> type = field.getType();
+                if (media3PlayerType.isAssignableFrom(type)
+                        || android.media.MediaPlayer.class.isAssignableFrom(type)
+                        || MoviePlayer.class.isAssignableFrom(type)) {
+                    field.setAccessible(true);
+                    if (field.get(view) != null) return true;
+                }
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++)
+                if (hasCardPlayer(group.getChildAt(i))) return true;
+        }
+        return false;
+    }
+
+    private void assertHeldStill(String phase, View first, View second,
+            android.graphics.Bitmap[] reference, View focused, long durationMs) throws Exception {
+        long start = SystemClock.uptimeMillis();
+        int samples = 0;
+        do {
+            boolean unchanged = ui(() -> {
+                android.graphics.Bitmap left = stillBitmap(first), right = stillBitmap(second);
+                View grid = tag("detail-tier3-grid");
+                return focused.hasFocus() && left != null && right != null
+                        && left.sameAs(reference[0]) && right.sameAs(reference[1])
+                        && grid != null && !hasCardPlayer(grid) && a.player == null && !a.prepared;
+            });
+            check(phase, unchanged);
+            samples++;
+            SystemClock.sleep(150);
+        } while (SystemClock.uptimeMillis() - start < durationMs);
+        report.put(phase + "_samples", samples);
+        report.put(phase + "_elapsed_ms", SystemClock.uptimeMillis() - start);
+    }
+
+    private void checkStaticCardFocus() throws Exception {
+        remoteEnterEpisodeGrid();
+        View first = tag("episode:观测站:1"), second = tag("episode:观测站:2");
+        previewWait("two visible distinct stills before focusing the second card", () ->
+                first.hasFocus() && !second.hasFocus() && fullyVisible(first) && fullyVisible(second)
+                        && stillBitmap(first) != null && stillBitmap(second) != null);
+        final android.graphics.Bitmap[] reference = new android.graphics.Bitmap[2];
+        runOnMainSync(() -> {
+            android.graphics.Bitmap left = stillBitmap(first), right = stillBitmap(second);
+            // sameAs compares the bitmap format too. The TV poster cache may use RGB_565.
+            reference[0] = left.copy(left.getConfig(), false);
+            reference[1] = right.copy(right.getConfig(), false);
+        });
+        try {
+            check("neighbor_images_differ", !reference[0].sameAs(reference[1]));
+            assertHeldStill("before_second_card_focus", first, second, reference, first, 900);
+            previewCapture("static-before-focus");
+            sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT);
+            previewWait("remote focuses second card", second::hasFocus);
+            assertHeldStill("focused_card_remains_static", first, second, reference, second, 3600);
+            previewCapture("static-held-focus");
+            sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT);
+            previewWait("remote leaves second card", first::hasFocus);
+            assertHeldStill("after_second_card_blur", first, second, reference, first, 900);
+            previewCapture("static-after-blur");
+        } finally {
+            for (android.graphics.Bitmap bitmap : reference) if (bitmap != null) bitmap.recycle();
+        }
+    }
+
+    private android.graphics.Bitmap fixtureStill(String url) throws Exception {
+        java.net.URLConnection connection = new java.net.URL(url).openConnection();
+        connection.setConnectTimeout(4000);
+        connection.setReadTimeout(8000);
+        try (java.io.InputStream input = connection.getInputStream()) {
+            android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeStream(input);
+            if (bitmap == null) throw new AssertionError("Could not decode fixture still");
+            return bitmap;
+        }
+    }
+
+    /** Decode the test oracle from an independent local copy of the fixture video. */
+    private android.graphics.Bitmap fixtureVideoFrame(String url) throws Exception {
+        java.io.File copy = java.io.File.createTempFile("episode-oracle-", ".mp4", a.getCacheDir());
+        android.media.MediaMetadataRetriever oracle = new android.media.MediaMetadataRetriever();
+        try {
+            java.net.URLConnection connection = new java.net.URL(url).openConnection();
+            connection.setConnectTimeout(4000);
+            connection.setReadTimeout(10000);
+            try (java.io.InputStream input = connection.getInputStream();
+                 java.io.OutputStream out = new java.io.FileOutputStream(copy)) {
+                byte[] block = new byte[16384];
+                int n;
+                while ((n = input.read(block)) != -1) out.write(block, 0, n);
+            }
+            oracle.setDataSource(copy.getAbsolutePath());
+            long duration = Long.parseLong(oracle.extractMetadata(
+                    android.media.MediaMetadataRetriever.METADATA_KEY_DURATION));
+            android.graphics.Bitmap frame = oracle.getFrameAtTime(
+                    Math.min(45000, duration / 12) * 1000,
+                    android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (frame == null) throw new AssertionError("Could not decode reference video frame");
+            return frame;
+        } finally {
+            oracle.release();
+            copy.delete();
+        }
+    }
+
+    private double rgbError(android.graphics.Bitmap actual, android.graphics.Bitmap reference) {
+        if (actual == null) return Double.POSITIVE_INFINITY;
+        int sum = 0;
+        for (int y = 1; y <= 8; y++) for (int x = 1; x <= 16; x++) {
+            int a = actual.getPixel(x * actual.getWidth() / 17, y * actual.getHeight() / 9);
+            int b = reference.getPixel(x * reference.getWidth() / 17, y * reference.getHeight() / 9);
+            sum += Math.abs(android.graphics.Color.red(a) - android.graphics.Color.red(b))
+                    + Math.abs(android.graphics.Color.green(a) - android.graphics.Color.green(b))
+                    + Math.abs(android.graphics.Color.blue(a) - android.graphics.Color.blue(b));
+        }
+        return sum / (8.0 * 16 * 3);
+    }
+
+    private void checkStillFallbacks(String base) throws Exception {
+        remoteEnterEpisodeGrid();
+        View[] cards = new View[4];
+        for (int i = 0; i < cards.length; i++) cards[i] = tag("episode:观测站:" + i);
+        // Release the app's bounded frame extractor before the independent test oracle opens a
+        // decoder of its own on low-memory TVs and 32-bit emulators.
+        previewWait("direct episode artwork rendered before opening the oracle",
+                () -> stillBitmap(cards[2]) != null);
+        android.graphics.Bitmap[] expected = new android.graphics.Bitmap[3];
+        try {
+            expected[0] = fixtureStill(base + "/night.jpg");
+            expected[1] = fixtureStill(base + "/harbor.jpg");
+            expected[2] = fixtureVideoFrame(base + "/ridge.mp4");
+            String[] keys = {"dedicated_still", "first_sequence_frame", "single_direct_video_frame"};
+            for (int i = 0; i < 3; i++) {
+                final int index = i;
+                previewWait(keys[i], () -> {
+                    android.graphics.Bitmap actual = stillBitmap(cards[index]);
+                    if (actual == null) return false;
+                    double error = rgbError(actual, expected[index]);
+                    double other = Math.min(rgbError(actual, expected[(index + 1) % 3]),
+                            rgbError(actual, expected[(index + 2) % 3]));
+                    report.put(keys[index], new JSONObject().put("rgb_mae", error)
+                            .put("other_mae", other).put("width", actual.getWidth())
+                            .put("height", actual.getHeight()));
+                    return error <= (index == 2 ? 13 : 7) && error + 4 < other;
+                });
+            }
+            checkStaticCardFocus();
+            check("unsupported_source_keeps_placeholder", ui(() -> {
+                View label = cards[3].findViewWithTag("episode-card-no-art");
+                return label != null && label.isShown() && stillBitmap(cards[3]) == null
+                        && !hasCardPlayer(tag("detail-tier3-grid"));
+            }));
+            previewCapture("single-frame-fallbacks");
+        } finally {
+            for (android.graphics.Bitmap bitmap : expected) if (bitmap != null) bitmap.recycle();
         }
     }
 
@@ -947,13 +1061,21 @@ public final class DetailProbe extends Instrumentation {
                 && visible.width() >= target.getWidth() - 1;
     }
 
-    private void checkRemotePreview() throws Exception {
+    private void playSelectedFullEpisode() throws Exception {
         previewWait("select episode 3", () -> tag("episode:观测站:0").requestFocus());
+        Cms.Episode selected = ((TvEpisodeFocusCard) tag("episode:观测站:0")).boundEpisode();
         sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);
         previewWait(
                 "playing full episode",
                 () -> a.prepared && a.player != null && a.playing && a.player.isPlaying()
                         && a.player.getDuration() > 50000);
+        check("center_plays_selected_episode", ui(() -> a.current != null && a.current.player
+                && a.activeEpisode != null && selected.name.equals(a.activeEpisode.name)
+                && selected.url.equals(a.activeEpisode.url)));
+    }
+
+    private void checkRemotePreview() throws Exception {
+        playSelectedFullEpisode();
         long pause = SystemClock.uptimeMillis();
         previewKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, pause);
         previewKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, pause);

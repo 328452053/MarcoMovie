@@ -38,12 +38,34 @@ def series(base, films=EPISODES):
                 vod_play_list=[dict(name="观测站", urls=episodes)])
 
 
+def still_fallback_series(base):
+    """The regular and showcase catalogs keep their own episode art unchanged."""
+    show = series(base)
+    episodes = show["vod_play_list"][0]["urls"]
+    for ep in episodes:
+        ep.pop("preview_clip_url", None)
+        ep.pop("previewVtt", None)
+    # Three distinct source identities: a dedicated JPEG, an anthology's first preview
+    # frame, and an actual MP4 which can supply a single decoded frame.
+    episodes[0].update(still_url=f"{base}/night.jpg", preview_frames=[f"{base}/harbor.jpg"])
+    episodes[1].pop("still_url")
+    episodes[1].update(preview_frames=[f"{base}/harbor.jpg", f"{base}/ridge.jpg"],
+                       frame_interval_ms=400)
+    episodes[2].pop("still_url")
+    episodes[2]["url"] = f"{base}/ridge.mp4"
+    episodes[3]["url"] = f"{base}/unresolved-page"
+    show["vod_remarks"] = "单张集图验证"
+    return show
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--media", type=Path, default=Path(__file__).resolve().parent / "media")
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18764)
-    parser.add_argument("--showcase", action="store_true", help="Include three additional films for the four-column TV catalog.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--showcase", action="store_true", help="Include three additional films for the four-column TV catalog.")
+    modes.add_argument("--still-fallback", action="store_true", help="Separate still, first-frame and direct-MP4 fallback catalog.")
     args = parser.parse_args()
     films = EPISODES + SHOWCASE_EPISODES if args.showcase else EPISODES
     files = HLS_FILES | {key + suffix for _, _, key, _ in films for suffix in (".mp4", ".jpg", "-clip.mp4")}
@@ -73,8 +95,9 @@ def main():
                 elif "play" in query:
                     payload = dict(parse=0, url=query["play"][0])
                 else:
+                    show = still_fallback_series(base) if args.still_fallback else series(base, films)
                     payload = {"class": [{"type_id":"demo","type_name":"观测手记"}],
-                               "list": [series(base, films)], "page":1, "pagecount":1, "total":1}
+                               "list": [show], "page":1, "pagecount":1, "total":1}
                 data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type","application/json; charset=utf-8")

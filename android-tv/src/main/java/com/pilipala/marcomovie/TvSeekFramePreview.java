@@ -5,9 +5,6 @@ package com.pilipala.marcomovie;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.graphics.BitmapFactory;
-import android.graphics.BitmapRegionDecoder;
-import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaDataSource;
@@ -267,7 +264,7 @@ final class TvSeekFramePreview {
     }
 
     private Bitmap extract(int position, TvPreviewRangeFile.Budget currentBudget) {
-        if (storyboard != null) return decodeCue(storyboard.cue(position), currentBudget);
+        if (storyboard != null) return TvStoryboardImage.decode(storyboard, storyboard.cue(position), currentBudget);
         MediaMetadataRetriever retriever = null;
         MediaDataSource remote = null;
         try {
@@ -338,34 +335,6 @@ final class TvSeekFramePreview {
                     remote.close();
                 } catch (IOException ignored) {
                 }
-        }
-    }
-
-    private Bitmap decodeCue(TvSeekStoryboard.Cue cue, TvPreviewRangeFile.Budget currentBudget) {
-        BitmapRegionDecoder decoder = null;
-        try {
-            byte[] bytes = storyboard.sheet(cue, currentBudget);
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
-            int w = bounds.outWidth, h = bounds.outHeight;
-            if (w <= 0 || h <= 0 || w > 8192 || h > 8192 || (long) w * h > 8_388_608L) return null;
-            int right = cue.w == 0 ? w : cue.x + cue.w;
-            int bottom = cue.h == 0 ? h : cue.y + cue.h;
-            if (right > w || bottom > h) return null;
-            Rect crop = new Rect(cue.x, cue.y, right, bottom);
-            BitmapFactory.Options sample = new BitmapFactory.Options();
-            sample.inSampleSize = 1;
-            while (crop.width() / sample.inSampleSize > 512
-                    || crop.height() / sample.inSampleSize > 288) {
-                sample.inSampleSize *= 2;
-            }
-            decoder = BitmapRegionDecoder.newInstance(bytes, 0, bytes.length, false);
-            return decoder == null ? null : decoder.decodeRegion(crop, sample);
-        } catch (Exception | OutOfMemoryError unavailable) {
-            return null;
-        } finally {
-            if (decoder != null) decoder.recycle();
         }
     }
 

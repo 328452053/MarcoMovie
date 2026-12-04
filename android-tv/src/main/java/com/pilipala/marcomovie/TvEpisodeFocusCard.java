@@ -2,7 +2,6 @@ package com.pilipala.marcomovie;
 
 import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -10,7 +9,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.view.Gravity;
-import android.view.TextureView;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
@@ -18,16 +16,10 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import androidx.media3.common.C;
-import androidx.media3.common.MediaItem;
-import androidx.media3.common.PlaybackException;
-import androidx.media3.common.Player;
-import androidx.media3.common.VideoSize;
-import androidx.media3.exoplayer.DefaultLoadControl;
-import androidx.media3.exoplayer.ExoPlayer;
-
 import java.lang.ref.WeakReference;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Future;
@@ -38,12 +30,9 @@ import java.util.concurrent.TimeUnit;
 /** One real episode per focusable tile, with still imagery independent of focus. */
 final class TvEpisodeFocusCard extends LinearLayout {
     static final float SUMMARY_SP = 12.5f;
-    private static final int FOCUS_DELAY_MS = 600;
-    private static final int CLIP_LIMIT_MS = 5500;
-    private static final int LOAD_TIMEOUT_MS = 9500;
+    private static final int IMAGE_WAIT_MS = 6000;
     private static final ThreadPoolExecutor LOOKUPS = pool("tv-episode-metadata", 2, 12);
-    private static final ThreadPoolExecutor SAMPLES = pool("tv-episode-sample", 1, 1);
-    private static WeakReference<TvEpisodeFocusCard> motionOwner = new WeakReference<>(null);
+    private static final ThreadPoolExecutor FRAMES = pool("tv-episode-still", 1, 8);
     private static final WeakHashMap<View, Viewport> VIEWPORTS = new WeakHashMap<>();
 
     private static ThreadPoolExecutor pool(String name, int workers, int pending) {
@@ -122,25 +111,36 @@ final class TvEpisodeFocusCard extends LinearLayout {
 
     private final MainActivity host;
     private final Handler clock = new Handler(Looper.getMainLooper());
-    private final FrameLayout media;
     private final ImageView art;
-    private final TextView placeholder, state, number, status, title, summary;
-    private final Object stillOwner = new Object(), frameOwner = new Object();
+    private final TextView placeholder, number, status, title, summary;
+    private final Object stillOwner = new Object();
+    private final Set<String> failedImages = new LinkedHashSet<>();
     private final Rect visibleBounds = new Rect();
-    private final Runnable retryLookup = this::startLookup;
     private final Cms.Site site;
     private final Cms.Video video;
-    private Future<?> lookup, sampleTask;
+    private Future<?> lookup, frameTask;
+    private TvEpisodeStillFrame frameJob;
+    private WeakReference<Bitmap> extractedStill;
+    private Runnable imageTimeout;
     private Viewport viewport;
     private Cms.Episode episode;
     private TvSeriesScraper.ScrapedEpisode scraped;
-    private String label = "", statusLabel = "", stillUrl = "";
+    private String label = "", statusLabel = "", requestedImage = "";
     private TvEpisodeMetadata info;
-    private int epoch, motionEpoch, ticket, frameRun;
+    private int epoch, ticket;
     private Bitmap still;
-    private TextureView surface;
-    private ExoPlayer clip;
-    private boolean moving, visibleTile, lookedUp, motionArmed, suppressMotionUntilRefocus;
+    private boolean visibleTile, lookedUp, frameUnavailable;
+    private boolean waitingForLookupSlot, waitingForFrameSlot;
+    private final Runnable retryLookup =
+            () -> {
+                waitingForLookupSlot = false;
+                startLookup();
+            };
+    private final Runnable retryFrame =
+            () -> {
+                waitingForFrameSlot = false;
+                bindStill(epoch);
+            };
 
     TvEpisodeFocusCard(MainActivity host, Cms.Site site, Cms.Video video) {
         super(host);
@@ -166,7 +166,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
         int pad = host.dp(4);
         setPadding(pad, pad, pad, host.dp(6));
 
-        media =
+        FrameLayout media =
                 new FrameLayout(host) {
                     @Override
                     protected void onMeasure(int widthSpec, int heightSpec) {
@@ -190,19 +190,9 @@ final class TvEpisodeFocusCard extends LinearLayout {
         art.setScaleType(ImageView.ScaleType.FIT_CENTER);
         media.addView(art, new FrameLayout.LayoutParams(-1, -1));
         placeholder = host.text("暂无本集画面", 12, 0xffaab4c1);
+        placeholder.setTag("episode-card-no-art");
         placeholder.setGravity(Gravity.CENTER);
         media.addView(placeholder, new FrameLayout.LayoutParams(-1, -1));
-
-        state = field("episode-preview-state", 11, Color.WHITE, 1);
-        state.setGravity(Gravity.CENTER);
-        state.setBackground(host.bg(0xdd111923, 4));
-        state.setPadding(host.dp(5), host.dp(2), host.dp(5), host.dp(2));
-        state.setVisibility(GONE);
-        FrameLayout.LayoutParams badge =
-                new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
-        badge.setMarginEnd(host.dp(5));
-        badge.bottomMargin = host.dp(5);
-        media.addView(state, badge);
 
         LinearLayout body = host.vertical();
         body.setPadding(host.dp(4), host.dp(3), host.dp(4), 0);
@@ -257,11 +247,12 @@ final class TvEpisodeFocusCard extends LinearLayout {
         info = TvEpisodeMetadata.fromSource(next);
         ticket = host.generation;
         lookedUp = false;
-        suppressMotionUntilRefocus = false;
+        failedImages.clear();
+        extractedStill = null;
+        frameUnavailable = false;
         status.setText(statusLabel);
         status.setVisibility(statusLabel.isEmpty() ? GONE : VISIBLE);
         presentText();
-        showStill();
         applyStyle(hasFocus());
         if (viewport != null) viewport.schedule();
     }
@@ -299,12 +290,9 @@ final class TvEpisodeFocusCard extends LinearLayout {
             if (visibleTile) dropResources();
             return;
         }
-        if (!visibleTile) {
-            visibleTile = true;
-            bindStill(epoch);
-            startLookup();
-        }
-        if (hasFocus()) armMotion();
+        visibleTile = true;
+        startLookup();
+        bindStill(epoch);
     }
 
     private boolean current(int id) {
@@ -316,10 +304,11 @@ final class TvEpisodeFocusCard extends LinearLayout {
     }
 
     private void startLookup() {
-        if (!current(epoch)
-                || lookedUp
-                || lookup != null
-                || (!info.overview.isEmpty() && !info.stillUrl.isEmpty())) return;
+        if (!current(epoch) || lookedUp || lookup != null || waitingForLookupSlot) return;
+        if (!info.overview.isEmpty() && !info.stillUrl.isEmpty()) {
+            lookedUp = true;
+            return;
+        }
         final int id = epoch;
         final Cms.Episode selected = episode;
         final TvSeriesScraper.ScrapedEpisode identity = scraped;
@@ -342,69 +331,9 @@ final class TvEpisodeFocusCard extends LinearLayout {
                                         });
                             });
         } catch (RejectedExecutionException full) {
-            clock.removeCallbacks(retryLookup);
+            waitingForLookupSlot = true;
             clock.postDelayed(retryLookup, 350);
         }
-    }
-
-    private void armMotion() {
-        if (suppressMotionUntilRefocus
-                || motionArmed
-                || !current(epoch)
-                || !hasFocus()
-                || !hasWindowFocus()
-                || host.reduced) return;
-        motionArmed = true;
-        final int id = ++motionEpoch;
-        clock.postDelayed(
-                () -> {
-                    if (!mayAnimate(id) || host.player != null) return;
-                    TvEpisodeFocusCard previous = motionOwner.get();
-                    if (previous != null && previous != this) previous.stopMotion();
-                    motionOwner = new WeakReference<>(this);
-                    if (!info.clipUrl.isEmpty()) {
-                        startClip(id, info.clipUrl, 0, CLIP_LIMIT_MS, false);
-                    } else if (frameCount(info.frameUrls.size(), info.frameIntervalMs) > 0) {
-                        startFrames(id);
-                    } else {
-                        String local = TvLocalEpisodeSample.candidate(episode.url);
-                        if (!local.isEmpty()) {
-                            try {
-                                sampleTask =
-                                        SAMPLES.submit(
-                                                () -> {
-                                                    long[] window =
-                                                            TvLocalEpisodeSample.inspect(
-                                                                    host, local);
-                                                    if (window != null)
-                                                        clock.post(
-                                                                () -> {
-                                                                    if (mayAnimate(id)
-                                                                            && host.player == null)
-                                                                        startClip(
-                                                                                id, local,
-                                                                                window[0],
-                                                                                window[1], true);
-                                                                });
-                                                });
-                            } catch (RejectedExecutionException busy) {
-                                /* retain the still */
-                            }
-                        }
-                    }
-                },
-                FOCUS_DELAY_MS);
-    }
-
-    private boolean mayAnimate(int id) {
-        return motionArmed
-                && id == motionEpoch
-                && current(epoch)
-                && hasWindowFocus()
-                && hasFocus()
-                && host.current != null
-                && !host.current.player
-                && !host.reduced;
     }
 
     private void presentText() {
@@ -451,242 +380,139 @@ final class TvEpisodeFocusCard extends LinearLayout {
         return extra.isEmpty() || name.contains(extra) ? name : name + " · " + extra;
     }
 
+    /** Select a single picture. Extra URLs are fallback candidates only when a request fails. */
+    static String nextStillUrl(String primary, List<String> frames, Set<String> failed) {
+        if (primary != null && !primary.isEmpty() && !failed.contains(primary)) return primary;
+        if (frames == null) return "";
+        Set<String> alternatives = new LinkedHashSet<>();
+        for (String frame : frames) {
+            if (frame == null
+                    || frame.isEmpty()
+                    || frame.equals(primary)
+                    || !alternatives.add(frame)) continue;
+            if (!failed.contains(frame)) return frame;
+            if (alternatives.size() == 2) break;
+        }
+        return "";
+    }
+
     private void bindStill(int id) {
-        String request = info.stillUrl;
-        if (request.isEmpty() || request.equals(stillUrl)) return;
-        stillUrl = request;
-        ImageLoader.loadPosterBitmap(
-                host,
-                request,
-                320,
-                180,
-                ticket,
-                0,
-                stillOwner,
-                bitmap -> {
-                    if (id != epoch || !request.equals(stillUrl)) return;
-                    if (bitmap == null || !current(id)) {
-                        stillUrl = "";
-                        return;
-                    }
-                    still = bitmap;
-                    if (!moving) showStill();
-                });
-    }
-
-    private void showStill() {
-        art.setVisibility(VISIBLE);
-        art.setImageBitmap(still);
-        placeholder.setVisibility(still == null ? VISIBLE : GONE);
-        placeholder.setText(info != null && !info.clipUrl.isEmpty() ? "本集片段" : "暂无本集画面");
-        state.setVisibility(GONE);
-        state.setText("");
-    }
-
-    private void startClip(final int id, String uri, long startMs, long endMs, boolean sample) {
-        try {
-            DefaultLoadControl buffer =
-                    new DefaultLoadControl.Builder()
-                            .setBufferDurationsMs(450, 1500, 180, 350)
-                            .setTargetBufferBytes(3 * 1024 * 1024)
-                            .build();
-            final ExoPlayer next = new ExoPlayer.Builder(host).setLoadControl(buffer).build();
-            clip = next;
-            next.setVolume(0f);
-            next.setTrackSelectionParameters(
-                    next.getTrackSelectionParameters()
-                            .buildUpon()
-                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
-                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                            .setMaxVideoSize(640, 360)
-                            .setForceLowestBitrate(true)
-                            .build());
-            surface = new TextureView(host);
-            media.addView(surface, 0, new FrameLayout.LayoutParams(-1, -1));
-            next.setVideoTextureView(surface);
-            next.addListener(
-                    new Player.Listener() {
-                        @Override
-                        public void onRenderedFirstFrame() {
-                            if (clip != next || !mayAnimate(id)) return;
-                            moving = true;
-                            art.setVisibility(INVISIBLE);
-                            placeholder.setVisibility(GONE);
-                            state.setText(sample ? "片段取样 · 静音" : "片段 · 静音");
-                            state.setVisibility(VISIBLE);
-                        }
-
-                        @Override
-                        public void onVideoSizeChanged(VideoSize size) {
-                            if (clip != next
-                                    || surface == null
-                                    || size.width <= 0
-                                    || size.height <= 0) return;
-                            int w = media.getWidth(), h = media.getHeight();
-                            if (w <= 0 || h <= 0) return;
-                            float ratio =
-                                    (size.width * size.pixelWidthHeightRatio / size.height)
-                                            / ((float) w / h);
-                            Matrix matrix = new Matrix();
-                            matrix.setScale(
-                                    Math.min(1f, ratio), Math.min(1f, 1f / ratio), w / 2f, h / 2f);
-                            surface.setTransform(matrix);
-                        }
-
-                        @Override
-                        public void onPlaybackStateChanged(int state) {
-                            if (clip == next && state == Player.STATE_ENDED) finishMotion();
-                        }
-
-                        @Override
-                        public void onPlayerError(PlaybackException error) {
-                            if (clip != next) return;
-                            finishMotion();
-                            if (mayAnimate(id)) startFrames(id);
-                        }
-                    });
-            MediaItem.Builder item =
-                    new MediaItem.Builder()
-                            .setUri(uri)
-                            .setClippingConfiguration(
-                                    new MediaItem.ClippingConfiguration.Builder()
-                                            .setStartPositionMs(startMs)
-                                            .setEndPositionMs(endMs)
-                                            .build());
-            // Local documents are always progressive byte streams; never follow a playlist as a
-            // local sample.
-            if (sample) item.setMimeType(androidx.media3.common.MimeTypes.VIDEO_MP4);
-            next.setMediaItem(item.build());
-            next.prepare();
-            next.play();
-            clock.postDelayed(
-                    () -> {
-                        if (clip != next) return;
-                        finishMotion();
-                        if (mayAnimate(id)) startFrames(id);
-                    },
-                    LOAD_TIMEOUT_MS);
-        } catch (RuntimeException | LinkageError failure) {
-            finishMotion();
-            if (mayAnimate(id)) startFrames(id);
+        if (!current(id) || still != null || !requestedImage.isEmpty() || frameJob != null) return;
+        // A provider can supply a genuine episode still asynchronously. Give it priority over a
+        // frame-list fallback and leave the first successfully displayed picture in place.
+        String request =
+                nextStillUrl(info.stillUrl, lookedUp ? info.frameUrls : null, failedImages);
+        if (!request.isEmpty()) {
+            requestedImage = request;
+            // ImageLoader only guarantees a callback on successful decode.
+            imageTimeout = () -> imageResult(id, request, null);
+            clock.postDelayed(imageTimeout, IMAGE_WAIT_MS);
+            ImageLoader.loadPosterBitmap(
+                    host,
+                    request,
+                    320,
+                    180,
+                    ticket,
+                    0,
+                    stillOwner,
+                    bitmap -> imageResult(id, request, bitmap));
+        } else if (lookedUp && !frameUnavailable && !waitingForFrameSlot) {
+            Bitmap cached = extractedStill == null ? null : extractedStill.get();
+            if (cached != null && !cached.isRecycled()) {
+                showBitmap(cached);
+            } else {
+                requestFrame(id);
+            }
         }
     }
 
-    private void startFrames(int id) {
-        if (info.frameUrls.size() < 2) return;
-        int delay = info.frameIntervalMs;
-        int count = frameCount(info.frameUrls.size(), delay);
-        if (count < 2) return;
-        final int run = ++frameRun;
-        // Unresponsive images or a stuck loader must not leave the UI in motion mode.
-        clock.postDelayed(
-                () -> {
-                    if (mayAnimate(id) && run == frameRun) finishMotion();
-                },
-                LOAD_TIMEOUT_MS);
-        nextFrame(id, run, 0, count, delay);
+    private void imageResult(int id, String request, Bitmap bitmap) {
+        if (id != epoch || !request.equals(requestedImage)) return;
+        clock.removeCallbacks(imageTimeout);
+        imageTimeout = null;
+        requestedImage = "";
+        if (!current(id)) return;
+        if (bitmap != null && !bitmap.isRecycled()) {
+            showBitmap(bitmap);
+        } else {
+            failedImages.add(request);
+            ImageLoader.unbindBitmapTarget(host, stillOwner);
+            bindStill(id);
+        }
     }
 
-    static int frameCount(int available, int delayMs) {
-        if (available < 2 || delayMs < 100 || delayMs > 2000) return 0;
-        int count = Math.min(available, Math.min(24, CLIP_LIMIT_MS / delayMs));
-        return count < 2 ? 0 : count;
-    }
-
-    private void nextFrame(int id, int run, int index, int count, int delay) {
-        if (id != motionEpoch || run != frameRun) return;
-        if (!mayAnimate(id) || index >= count) {
-            finishMotion();
+    private void requestFrame(int id) {
+        final TvEpisodeStillFrame job =
+                TvEpisodeStillFrame.forEpisode(host, site, episode, info.clipUrl);
+        if (job == null) {
+            frameUnavailable = true;
             return;
         }
-        ImageLoader.loadPosterBitmap(
-                host,
-                info.frameUrls.get(index),
-                480,
-                270,
-                ticket,
-                0,
-                frameOwner,
-                bitmap -> {
-                    if (run != frameRun || !mayAnimate(id) || bitmap == null) return;
-                    moving = true;
-                    art.setVisibility(VISIBLE);
-                    art.setImageBitmap(bitmap);
-                    placeholder.setVisibility(GONE);
-                    state.setText("连续画面 · 静音");
-                    state.setVisibility(VISIBLE);
-                    clock.postDelayed(() -> nextFrame(id, run, index + 1, count, delay), delay);
-                });
+        frameJob = job;
+        try {
+            frameTask =
+                    FRAMES.submit(
+                            () -> {
+                                final Bitmap frame = job.read();
+                                clock.post(
+                                        () -> {
+                                            if (id != epoch || job != frameJob) return;
+                                            frameTask = null;
+                                            frameJob = null;
+                                            if (!current(id)) return;
+                                            if (frame == null || frame.isRecycled()) {
+                                                frameUnavailable = true;
+                                            } else {
+                                                extractedStill = new WeakReference<>(frame);
+                                                showBitmap(frame);
+                                            }
+                                        });
+                            });
+        } catch (RejectedExecutionException full) {
+            job.cancel();
+            frameJob = null;
+            waitingForFrameSlot = true;
+            clock.postDelayed(retryFrame, 350);
+        }
     }
 
-    private void finishMotion() {
-        ++frameRun;
-        ExoPlayer old = clip;
-        clip = null;
-        if (old != null) {
-            old.clearVideoSurface();
-            old.release();
-        }
-        if (surface != null) {
-            media.removeView(surface);
-            surface = null;
-        }
-        ImageLoader.unbindBitmapTarget(host, frameOwner);
-        moving = false;
-        showStill();
-    }
-
-    private void stopMotion() {
-        ++motionEpoch;
-        motionArmed = false;
-        if (sampleTask != null) {
-            sampleTask.cancel(true);
-            if (sampleTask instanceof Runnable) SAMPLES.remove((Runnable) sampleTask);
-            sampleTask = null;
-        }
-        if (motionOwner.get() == this) motionOwner.clear();
-        finishMotion();
+    private void showBitmap(Bitmap image) {
+        still = image;
+        if (image == null) art.setImageDrawable(null);
+        else art.setImageBitmap(image);
+        placeholder.setVisibility(image == null ? VISIBLE : GONE);
     }
 
     private void dropResources() {
         ++epoch;
         visibleTile = false;
         clock.removeCallbacksAndMessages(null);
+        waitingForLookupSlot = false;
+        waitingForFrameSlot = false;
+        imageTimeout = null;
+        requestedImage = "";
         if (lookup != null) {
             lookup.cancel(true);
             if (lookup instanceof Runnable) LOOKUPS.remove((Runnable) lookup);
             lookup = null;
         }
-        stopMotion();
+        if (frameJob != null) {
+            frameJob.cancel();
+            frameJob = null;
+        }
+        if (frameTask != null) {
+            frameTask.cancel(true);
+            if (frameTask instanceof Runnable) FRAMES.remove((Runnable) frameTask);
+            frameTask = null;
+        }
         ImageLoader.unbindBitmapTarget(host, stillOwner);
-        still = null;
-        stillUrl = "";
-        showStill();
-    }
-
-    @Override
-    public boolean performClick() {
-        suppressMotionUntilRefocus = true;
-        stopMotion();
-        return super.performClick();
-    }
-
-    @Override
-    public boolean performLongClick() {
-        suppressMotionUntilRefocus = true;
-        stopMotion();
-        return super.performLongClick();
+        showBitmap(null);
     }
 
     @Override
     protected void onFocusChanged(boolean focus, int direction, Rect previous) {
         super.onFocusChanged(focus, direction, previous);
-        if (host == null || art == null) return;
-        applyStyle(focus);
-        if (focus) {
-            suppressMotionUntilRefocus = false;
-            updateVisibility();
-        } else stopMotion();
+        if (host != null && art != null) applyStyle(focus);
     }
 
     @Override

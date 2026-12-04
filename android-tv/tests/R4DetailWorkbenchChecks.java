@@ -829,26 +829,32 @@ public final class R4DetailWorkbenchChecks {
         check(partialRow.focusedEpisodeIndex == 5, "Down from card four reaches the last card of a partial row");
         partialRow.moveUp();
         check(partialRow.focusedEpisodeIndex == 1, "Up from a partial four-column row keeps the actual column");
-        check(TvEpisodeFocusCard.frameCount(1, 500) == 0, "A lone per-episode still is never replayed as a moving clip");
-        check(TvEpisodeFocusCard.frameCount(200, 150) == 24, "Fast episode preview frames have a fixed decode budget");
-        check(TvEpisodeFocusCard.frameCount(30, 1000) == 5, "A timed preview stops within its short duration budget");
-        check(TvEpisodeFocusCard.frameCount(10, 4000) == 0, "Unrelated sparse storyboard frames do not form a clip");
-        check(TvEpisodeFocusCard.frameCount(10, 0) == 0, "Untimed galleries stay static");
+        java.util.List<String> alternatives = java.util.Arrays.asList("main", "frame1", "frame1", "frame2", "frame3");
+        java.util.Set<String> attempted = new java.util.HashSet<>();
+        check("main".equals(TvEpisodeFocusCard.nextStillUrl("main", alternatives, attempted)),
+                "The episode's primary still comes before its frame list");
+        attempted.add("main");
+        check("frame1".equals(TvEpisodeFocusCard.nextStillUrl("main", alternatives, attempted)),
+                "A failed official still allows one representative frame");
+        attempted.add("frame1");
+        check("frame2".equals(TvEpisodeFocusCard.nextStillUrl("main", alternatives, attempted)),
+                "Duplicate image addresses are skipped on fallback");
+        attempted.add("frame2");
+        check(TvEpisodeFocusCard.nextStillUrl("main", alternatives, attempted).isEmpty(),
+                "Each card tries at most two distinct backup images");
         check(!TvLocalEpisodeSample.candidate("/storage/emulated/0/My episode.mkv").isEmpty()
                         && !TvLocalEpisodeSample.candidate("file:///sdcard/demo.mp4").isEmpty()
                         && !TvLocalEpisodeSample.candidate("content://media/external/video/media/98").isEmpty(),
-                "Explicit local file and Android MediaStore identities can provide a short sample");
+                "Explicit local file and Android MediaStore identities can provide one local representative frame");
         check(TvLocalEpisodeSample.candidate("https://example.test/movie.mp4").isEmpty()
                         && TvLocalEpisodeSample.candidate("file://remote-server/film.mp4").isEmpty()
                         && TvLocalEpisodeSample.candidate("/sdcard/network.strm").isEmpty()
                         && TvLocalEpisodeSample.candidate("/sdcard/network.m3u8").isEmpty()
                         && TvLocalEpisodeSample.candidate("content://cloud-drive/document/video").isEmpty(),
-                "Network, playlist and cloud-provider episodes cannot trigger implicit video requests");
-        long[] shortSample = TvLocalEpisodeSample.earlyWindow(2000);
-        long[] longSample = TvLocalEpisodeSample.earlyWindow(90 * 60 * 1000);
-        check(TvLocalEpisodeSample.earlyWindow(0) == null && shortSample[0] > 0 && shortSample[1] == 2000
-                        && longSample[0] == 45000 && longSample[1] - longSample[0] == 3500,
-                "Local samples use a bounded early window for both short and long movies");
+                "Playlists, network URIs and cloud-provider URIs cannot enter the local-file reader");
+        check(TvEpisodeStillFrame.sampleMs(0) < 0 && TvEpisodeStillFrame.sampleMs(2000) == 166
+                        && TvEpisodeStillFrame.sampleMs(90L * 60 * 1000) == 45000,
+                "One bounded early timestamp supplies the card image for short and long videos");
         check("第 3 集 · 海潮".equals(TvEpisodeFocusCard.episodeHeading("第 3 集", "海潮")),
                 "Focused title preserves episode identity alongside the official episode name");
         check("第 3 集 · 海潮".equals(TvEpisodeFocusCard.episodeHeading("第 3 集 · 海潮", "海潮")),

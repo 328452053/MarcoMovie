@@ -36,6 +36,55 @@ public final class TvEpisodeMetadataChecks {
         return TvEpisodeMetadata.episodeNumbers(ep, scraped);
     }
 
+    private static void sourcePolicyTests() throws Exception {
+        Cms.Site site = new Cms.Site();
+        site.key = "fixture";
+        site.api = "https://media.test/api";
+        Cms.Episode ep = new Cms.Episode();
+        ep.url = "https://media.test/show.mp4";
+        String clip = "https://media.test/scene.mp4";
+        ep.details = new JSONObject().put("url",ep.url).put("preview_clip_url",clip)
+                .put("previewVtt","/thumbs.vtt");
+        TvEpisodeStillFrame.Source found = TvEpisodeStillFrame.sourceFor(site, ep, clip, false);
+        expect(found.track != null && found.track.index.getPath().equals("/thumbs.vtt")
+                && found.fallback.address.equals(ep.url) && found.fallback.fallback.address.equals(clip),
+                "declared same-origin images, then the episode itself, then its distinct declared clip");
+        ep.details.put("previewVtt","https://foreign.test/track.vtt");
+        expect(TvEpisodeStillFrame.sourceFor(site, ep, clip, false).address.equals(ep.url),
+                "an unrelated image track cannot replace an episode frame");
+        ep.url = "https://media.test/show.m3u8";
+        expect(TvEpisodeStillFrame.sourceFor(site, ep, clip, false).address.equals(clip)
+                && TvEpisodeStillFrame.sourceFor(site, ep, "https://media.test/other.mp4", false)==null,
+                "only the declared short source can supply a frame for unsupported progressive media");
+        ep.url = "https://media.test/show.mp4";
+        ep.details = new JSONObject();
+        expect(TvEpisodeStillFrame.sourceFor(site, ep, "", true)==null,
+                "private playback never opens remote media for a card");
+        ep.headers.put("Cookie","test");
+        expect(TvEpisodeStillFrame.sourceFor(site, ep, "", false)==null,"authenticated episodes remain untouched");
+        ep.headers.clear();
+        site.headers.put("Referer","https://media.test/");
+        expect(TvEpisodeStillFrame.sourceFor(site, ep, "", false)==null,"custom source headers are not replayed");
+        site.headers.clear();
+        site.requiresParser = true;
+        expect(TvEpisodeStillFrame.sourceFor(site, ep, "", false)==null,"a card never invokes a player resolver");
+        site.requiresParser = false;
+        for (JSONObject flag : java.util.Arrays.asList(new JSONObject().put("drm","widevine"),
+                new JSONObject().put("media",new JSONObject().put("drmLicenseUrl","license")),
+                new JSONObject().put("live",true),new JSONObject().put("header",new JSONObject().put("Cookie","test")))) {
+            ep.details = flag;
+            expect(TvEpisodeStillFrame.sourceFor(site, ep, "", false)==null,"protected, live and header-bound rows are excluded");
+        }
+        ep.details = new JSONObject();
+        for (String unsupported : Arrays.asList("https://media.test/v.mp4?token=test","https://media.test/v.m3u8",
+                "https://media.test/proxy/v.mp4","content://cloud.provider/video/1")) {
+            ep.url = unsupported;
+            expect(TvEpisodeStillFrame.sourceFor(site, ep, "", false)==null,"no implicit fetch for "+unsupported);
+        }
+        ep.url = "/sdcard/Movies/Film.mkv";
+        expect(TvEpisodeStillFrame.sourceFor(site, ep, "", true).local,"existing regular local video is eligible");
+    }
+
     public static void main(String[] args) throws Exception {
         JSONObject ep3 =
                 row("S01E03", "https://media.test/third.mp4")
@@ -82,22 +131,28 @@ public final class TvEpisodeMetadataChecks {
                 "real title, plot, still");
         expect(
                 third.frameUrls.size() == 2
-                        && third.frameIntervalMs == 450
                         && third.clipUrl.endsWith("/clip3.mp4"),
                 "bounded, local episode media");
         Cms.Episode sparse = new Cms.Episode();
         sparse.details = new JSONObject().put("preview_frames",
                 new JSONArray().put("https://img.test/1.jpg").put("https://img.test/2.jpg"));
-        expect(TvEpisodeMetadata.fromSource(sparse).frameIntervalMs == 0
-                && TvEpisodeMetadata.fromSource(sparse).stillUrl.endsWith("/1.jpg"),
-                "unknown interval still has a first image but no known animation timing");
+        expect(TvEpisodeMetadata.fromSource(sparse).stillUrl.isEmpty()
+                && TvEpisodeMetadata.fromSource(sparse).frameUrls.get(0).endsWith("/1.jpg"),
+                "a frame remains a fallback rather than replacing the official episode still");
         sparse.url = "https://media.test/feature.mp4";
         sparse.details.put("preview_clip_url", sparse.url);
         expect(TvEpisodeMetadata.fromSource(sparse).clipUrl.isEmpty(),
                 "a repeated feature URL is not a supplied short clip");
         sparse.details.put("frame_interval_ms", 20000);
-        expect(TvEpisodeMetadata.fromSource(sparse).frameIntervalMs == 20000,
-                "preserve actual storyboard timing instead of shortening it");
+        expect(TvEpisodeMetadata.fromSource(sparse).frameUrls.size() == 2,
+                "legacy timing does not change the still-image choices");
+        sparse.details.put("still_url", "https://img.test/primary.jpg")
+                .put("preview_frames", new JSONArray().put("https://img.test/one-fallback.jpg"));
+        TvEpisodeMetadata single = TvEpisodeMetadata.fromSource(sparse);
+        expect(single.stillUrl.endsWith("/primary.jpg") && single.frameUrls.size() == 1
+                && single.frameUrls.get(0).endsWith("/one-fallback.jpg"),
+                "a single per-episode frame survives alongside the primary still");
+        sourcePolicyTests();
         expect(
                 TvEpisodeMetadata.fromSource(line.episodes.get(1)).overview.isEmpty(),
                 "don't borrow the preceding plot");

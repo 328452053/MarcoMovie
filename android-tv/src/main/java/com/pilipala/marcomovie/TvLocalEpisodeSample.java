@@ -9,11 +9,12 @@ import android.system.OsConstants;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.util.Locale;
 
 /**
- * Read-only, local-file-only early scene. The implicit fallback must never resolve a network URL.
+ * Allow only regular local video files or existing grants from known local storage providers.
  */
 final class TvLocalEpisodeSample {
     private TvLocalEpisodeSample() {}
@@ -68,57 +69,27 @@ final class TvLocalEpisodeSample {
         return "";
     }
 
-    static long[] earlyWindow(long durationMs) {
-        if (durationMs < 750) return null;
-        long start = Math.min(45000, durationMs / 12);
-        return new long[] {start, Math.min(durationMs, start + 3500)};
-    }
-
-    /**
-     * Runs on a background thread after a stable focus; rejects pipes, denied grants and non-video
-     * files.
-     */
-    static long[] inspect(Context context, String address) {
-        if (Thread.currentThread().isInterrupted() || address.isEmpty()) return null;
-        MediaMetadataRetriever probe = new MediaMetadataRetriever();
-        try {
-            Uri uri = Uri.parse(address);
-            if ("file".equalsIgnoreCase(uri.getScheme())) {
-                File file = new File(uri.getPath());
-                if (!file.isFile() || !file.canRead()) return null;
-                try (FileInputStream input = new FileInputStream(file)) {
-                    if (!OsConstants.S_ISREG(Os.fstat(input.getFD()).st_mode)) return null;
-                    probe.setDataSource(input.getFD());
-                    return window(probe);
-                }
+    /** MediaMetadataRetriever duplicates the checked file descriptor during setDataSource. */
+    static void setSource(Context context, String address, MediaMetadataRetriever probe) throws Exception {
+        Uri uri = Uri.parse(address);
+        if ("file".equalsIgnoreCase(uri.getScheme())) {
+            File file = new File(uri.getPath());
+            if (!file.isFile() || !file.canRead()) throw new IOException("Not a readable file");
+            try (FileInputStream input = new FileInputStream(file)) {
+                if (!OsConstants.S_ISREG(Os.fstat(input.getFD()).st_mode))
+                    throw new IOException("Not a regular file");
+                probe.setDataSource(input.getFD());
             }
-            try (AssetFileDescriptor afd =
-                    context.getContentResolver().openAssetFileDescriptor(uri, "r")) {
-                if (afd == null || !OsConstants.S_ISREG(Os.fstat(afd.getFileDescriptor()).st_mode))
-                    return null;
-                if (afd.getDeclaredLength() >= 0) {
-                    probe.setDataSource(
-                            afd.getFileDescriptor(), afd.getStartOffset(), afd.getDeclaredLength());
-                } else if (afd.getStartOffset() == 0) {
-                    probe.setDataSource(afd.getFileDescriptor());
-                } else return null;
-                return window(probe);
-            }
-        } catch (Exception | LinkageError ignored) {
-            return null;
-        } finally {
-            try {
-                probe.release();
-            } catch (Exception ignored) {
-            }
+            return;
         }
-    }
-
-    private static long[] window(MediaMetadataRetriever probe) {
-        String video = probe.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO);
-        if (!"yes".equalsIgnoreCase(video)) return null;
-        return earlyWindow(
-                Long.parseLong(
-                        probe.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)));
+        try (AssetFileDescriptor afd = context.getContentResolver().openAssetFileDescriptor(uri, "r")) {
+            if (afd == null || !OsConstants.S_ISREG(Os.fstat(afd.getFileDescriptor()).st_mode))
+                throw new IOException("Not a regular local document");
+            if (afd.getDeclaredLength() >= 0) {
+                probe.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getDeclaredLength());
+            } else if (afd.getStartOffset() == 0) {
+                probe.setDataSource(afd.getFileDescriptor());
+            } else throw new IOException("Unbounded document segment");
+        }
     }
 }

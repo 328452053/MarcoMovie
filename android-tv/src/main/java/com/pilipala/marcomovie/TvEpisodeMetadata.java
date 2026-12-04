@@ -24,9 +24,8 @@ import java.util.regex.Pattern;
 final class TvEpisodeMetadata {
     final String title, overview, stillUrl, clipUrl;
     final List<String> frameUrls;
-    final int frameIntervalMs;
     private static final TvEpisodeMetadata EMPTY =
-            new TvEpisodeMetadata("", "", "", "", Collections.<String>emptyList(), 0);
+            new TvEpisodeMetadata("", "", "", "", Collections.<String>emptyList());
     private static final Pattern SPECIAL_ID =
             Pattern.compile(
                     "(?i)(?<![a-z0-9])S0+E0*([1-9][0-9]{0,3})(?![0-9a-z]|[-~至]\\s*(?:E)?[0-9])");
@@ -62,14 +61,12 @@ final class TvEpisodeMetadata {
             String overview,
             String stillUrl,
             String clipUrl,
-            List<String> frames,
-            int intervalMs) {
+            List<String> frames) {
         this.title = title;
         this.overview = overview;
         this.stillUrl = stillUrl;
         this.clipUrl = clipUrl;
         frameUrls = Collections.unmodifiableList(frames);
-        frameIntervalMs = intervalMs;
     }
 
     private static String text(JSONObject item, String field) {
@@ -111,14 +108,8 @@ final class TvEpisodeMetadata {
         if (sequence != null) {
             for (int i = 0; i < Math.min(12, sequence.length()); i++) {
                 String next = url(sequence.optString(i, ""));
-                if (next.isEmpty()) {
-                    frames.clear();
-                    break;
-                }
-                frames.add(next);
+                if (!next.isEmpty() && !frames.contains(next)) frames.add(next);
             }
-            if (still.isEmpty() && !frames.isEmpty()) still = frames.get(0);
-            if (frames.size() < 2) frames.clear();
         }
         // A source occasionally repeats its main-stream URL in the preview slot.
         String clip = url(text(obj, "preview_clip_url"));
@@ -128,8 +119,7 @@ final class TvEpisodeMetadata {
                 synopsis(text(obj, "overview")),
                 still,
                 clip,
-                frames,
-                obj.optInt("frame_interval_ms", 0));
+                frames);
     }
 
     private TvEpisodeMetadata fill(String extraTitle, String extraOverview, String extraStill) {
@@ -138,8 +128,7 @@ final class TvEpisodeMetadata {
                 overview.isEmpty() ? synopsis(extraOverview) : overview,
                 stillUrl.isEmpty() ? url(extraStill) : stillUrl,
                 clipUrl,
-                frameUrls,
-                frameIntervalMs);
+                frameUrls);
     }
 
     /** Season -1 is unresolved. It can only be inferred from a confirmed single-season work. */
