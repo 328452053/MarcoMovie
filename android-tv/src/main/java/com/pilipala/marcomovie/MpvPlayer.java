@@ -114,6 +114,17 @@ public final class MpvPlayer extends MoviePlayer {
             }
         }
 
+        void enqueueCommand(long gen, java.util.concurrent.Executor worker, Runnable command) {
+            worker.execute(() -> {
+                synchronized (nativeLock) {
+                    synchronized (stateLock) {
+                        if (!active || generation != gen) return;
+                    }
+                    command.run();
+                }
+            });
+        }
+
         java.util.concurrent.Future<?> scheduleDestroy(
                 long gen, java.util.concurrent.ExecutorService pool, final Runnable nativeDestroy) {
             synchronized (stateLock) {
@@ -473,7 +484,9 @@ public final class MpvPlayer extends MoviePlayer {
     private volatile double durationSec;
     private volatile boolean mpvSeeking;
     private volatile long mpvPendingSeekGen;
-    private volatile boolean mpvSeekEventSeenForPending;
+    private volatile long requestedSeekSerial;
+    private volatile long issuedSeekSerial;
+    private volatile long observedSeekSerial;
     private volatile String videoCodec = "";
     private volatile String audioCodec = "";
     private volatile String videoGamma = "";
@@ -636,9 +649,14 @@ public final class MpvPlayer extends MoviePlayer {
                         main.post(MpvPlayer.this::handleEndFile);
                     } else if (eventId == MPVLib.MPV_EVENT_SEEK) {
                         mpvSeeking = true;
-                        mpvSeekEventSeenForPending = true;
+                        observedSeekSerial = issuedSeekSerial;
                     } else if (eventId == MPVLib.MPV_EVENT_PLAYBACK_RESTART) {
-                        main.post(MpvPlayer.this::handlePlaybackRestart);
+                        long serial = issuedSeekSerial;
+                        if (serial > 0 && serial == requestedSeekSerial
+                                && mpvPendingSeekGen > completedSeekGeneration()) {
+                            LIFECYCLE.enqueueCommand(lifecycleGen, MPV_DESTROY_POOL,
+                                    () -> handlePlaybackRestart(serial));
+                        }
                     }
                 }
             };
@@ -1221,7 +1239,9 @@ public final class MpvPlayer extends MoviePlayer {
                     resetSeekClockState();
                     mpvSeeking = false;
                     mpvPendingSeekGen = 0L;
-                    mpvSeekEventSeenForPending = false;
+                    requestedSeekSerial++;
+                    issuedSeekSerial = 0L;
+                    observedSeekSerial = 0L;
                     fileLoaded = false;
                     hasVideoTrack = null;
                     eofReached = false;
@@ -1310,23 +1330,27 @@ public final class MpvPlayer extends MoviePlayer {
                 });
     }
 
-    private void handlePlaybackRestart() {
-        if (released || !initialized) return;
+    private void handlePlaybackRestart(long serial) {
+        if (released || serial != requestedSeekSerial) return;
         Boolean stillSeeking = null;
         try {
             stillSeeking = MPVLib.getPropertyBoolean("seeking");
         } catch (Throwable ignored) {
         }
         if (Boolean.TRUE.equals(stillSeeking)) return;
-        mpvSeeking = false;
         Double actual = null;
         try {
             actual = MPVLib.getPropertyDouble("time-pos");
         } catch (Throwable ignored) {
         }
-        if (actual != null && actual >= 0.0) {
-            positionSec = actual;
-        }
+        final Double observed = actual;
+        main.post(() -> finishPlaybackRestart(serial, observed));
+    }
+
+    private void finishPlaybackRestart(long serial, Double observed) {
+        if (released || serial != requestedSeekSerial) return;
+        mpvSeeking = false;
+        if (observed != null && observed >= 0.0) positionSec = observed;
         long pendingGen = mpvPendingSeekGen;
         if (pendingGen > completedSeekGeneration()) {
             int actualMs = getCurrentPosition();
@@ -1337,7 +1361,7 @@ public final class MpvPlayer extends MoviePlayer {
                             && preMs >= 0
                             && Math.abs(targetMs - preMs) <= 250
                             && Math.abs(actualMs - targetMs) <= 250;
-            if (mpvSeekEventSeenForPending || zeroDistanceNoOpSeek) {
+            if (observedSeekSerial == serial || zeroDistanceNoOpSeek) {
                 confirmSeekCompleted(pendingGen);
                 observeSeekPosition(actualMs);
             }
@@ -1356,14 +1380,24 @@ public final class MpvPlayer extends MoviePlayer {
                     checkState();
                     int clamped = Math.max(0, ms);
                     int prePos = getCurrentPosition();
-                    mpvSeekEventSeenForPending = false;
                     mpvPendingSeekGen = beginSeek(clamped, prePos);
+                    final long serial = ++requestedSeekSerial;
                     double seconds = clamped / 1000.0;
-                    MPVLib.command(
-                            new String[] {
-                                "seek", String.format(Locale.ROOT, "%.3f", seconds), "absolute"
+                    LIFECYCLE.enqueueCommand(lifecycleGen, MPV_DESTROY_POOL, () -> {
+                        if (released || serial != requestedSeekSerial) return;
+                        issuedSeekSerial = serial;
+                        try {
+                            MPVLib.command(new String[] {
+                                    "seek", String.format(Locale.ROOT, "%.3f", seconds), "absolute"
                             });
-                    positionSec = seconds;
+                        } catch (RuntimeException e) {
+                            main.post(() -> {
+                                if (released || serial != requestedSeekSerial) return;
+                                lastError = "MPV_SEEK_FAILED";
+                                if (errorListener != null) errorListener.onError(this, -1, 0);
+                            });
+                        }
+                    });
                     return null;
                 });
     }
@@ -1685,8 +1719,32 @@ public final class MpvPlayer extends MoviePlayer {
             audio.abandonAudioFocus(focusChange);
             focusHeld = false;
         }
-        if (initialized) {
-            initialized = false;
+        final boolean wasInitialized = initialized;
+        final boolean hadSurface = surfaceAttached;
+        initialized = false;
+        surfaceAttached = false;
+        attachedSurface = null;
+        attachedSurfaceId = 0;
+        voConfigured = false;
+        voConfiguredSurfaceId = 0;
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
+        if (nativeCreated) {
+            nativeCreated = false;
+            // Pause and surface detachment can block just as long as destroy on a stalled stream.
+            pendingNativeDestroy =
+                    LIFECYCLE.scheduleDestroy(
+                            lifecycleGen,
+                            MPV_DESTROY_POOL,
+                            () -> destroyNativePlayer(wasInitialized, hadSurface));
+        } else {
+            LIFECYCLE.abortCreateLease(lifecycleGen);
+        }
+    }
+
+    private void destroyNativePlayer(boolean wasInitialized, boolean hadSurface) {
+        if (wasInitialized) {
             try {
                 MPVLib.removeObserver(observer);
             } catch (Throwable ignored) {
@@ -1695,43 +1753,18 @@ public final class MpvPlayer extends MoviePlayer {
                 MPVLib.setPropertyBoolean("pause", Boolean.TRUE);
             } catch (Throwable ignored) {
             }
-            if (surfaceAttached) {
-                surfaceAttached = false;
-                attachedSurface = null;
-                attachedSurfaceId = 0;
-                voConfigured = false;
-                voConfiguredSurfaceId = 0;
-                try {
-                    MPVLib.setPropertyString("vo", "null");
-                } catch (Throwable ignored) {
-                }
-                try {
-                    MPVLib.detachSurface();
-                } catch (Throwable ignored) {
-                }
+        }
+        if (hadSurface) {
+            try {
+                MPVLib.setPropertyString("vo", "null");
+            } catch (Throwable ignored) {
+            }
+            try {
+                MPVLib.detachSurface();
+            } catch (Throwable ignored) {
             }
         }
-        if (activeInstance == this) {
-            activeInstance = null;
-        }
-        if (nativeCreated) {
-            nativeCreated = false;
-            // Offload blocking native MPVLib.destroy() off the Android UI thread (prevents ANR
-            // when libmpv is waiting on a stalled demuxer socket), while serializing against the
-            // next MPVLib.create() via LIFECYCLE + MPV_NATIVE_LOCK + pendingNativeDestroy.
-            pendingNativeDestroy =
-                    LIFECYCLE.scheduleDestroy(
-                            lifecycleGen,
-                            MPV_DESTROY_POOL,
-                            () -> {
-                                try {
-                                    MPVLib.destroy();
-                                } catch (Throwable ignored) {
-                                }
-                            });
-        } else {
-            LIFECYCLE.abortCreateLease(lifecycleGen);
-        }
+        MPVLib.destroy();
     }
 
     private void checkState() {

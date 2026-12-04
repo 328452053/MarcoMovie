@@ -951,6 +951,10 @@ final class SettingsScreen {
             link("导入订阅", "手机扫码、遥控输入或本地包（首次使用请先导入配置源）", "settings-import", a::importDialog);
             link("管理订阅", "切换订阅、多源合并自动分组或管理线路", "settings-source-manager", a::chooseOrImport);
         }
+        if (!a.privateMode) {
+            link("片库视图", "浏览已连接的媒体库，或切换到订阅片源", "settings-library-view",
+                    () -> TvMediaLibraryPicker.chooseView(a));
+        }
         link("搜索源核验", "一键核验全部可搜索源，自动跳过异常和重复项", "settings-source-check",
                 () -> TvSourceCheckDialog.show(a));
         link(

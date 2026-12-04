@@ -250,6 +250,33 @@ public final class TvSearchAcceptanceChecks {
                 "one representative per matching imported endpoint remains searchable");
     }
 
+    private static void testOriginalSourceResults() throws Exception {
+        TvSearchMatcher.Mode mode = TvSearchMatcher.Mode.SOURCE;
+        List<String> terms = TvSearchMatcher.buildRecallTerms(mode, "  哥斯拉2  ", null);
+        check(terms.equals(Collections.singletonList("哥斯拉2")), "source search sends the literal query once");
+        Cms.Video original = new Cms.Video();
+        original.id = "raw";
+        original.title = "Godzilla: King of the Monsters";
+        Cms.Video exact = new Cms.Video();
+        exact.id = "local";
+        exact.title = "哥斯拉2";
+        List<Cms.Video> videos = SearchVariants.runVideos("哥斯拉2", terms,
+                TvSearchMatcher.videoPredicate(mode, "哥斯拉2", null),
+                term -> Arrays.asList(original, exact, original));
+        check(videos.equals(Arrays.asList(original, exact)), "source results preserve order, alternative titles and unique IDs");
+        Cms.Site a = site("first", "片源甲"), b = site("later", "片源乙");
+        GlobalSearchScreen.SourceResult first = new GlobalSearchScreen.SourceResult(a, videos, SearchCoordinator.Outcome.RESULT);
+        GlobalSearchScreen.SourceResult later = new GlobalSearchScreen.SourceResult(b, Collections.singletonList(exact), SearchCoordinator.Outcome.RESULT);
+        List<TvSearchMatcher.RankedHit> hits = TvSearchMatcher.collectAndRank(mode, "哥斯拉2", Arrays.asList(first, later), "", b.key, null);
+        check(hits.size() == 3 && hits.get(0).video == original && hits.get(1).site == a && hits.get(2).site == b,
+                "late sources append without reranking an earlier native result set");
+        check(GlobalSearchScreen.pendingSources(Arrays.asList(a, b), Collections.singletonMap(a.key, first)).equals(Collections.singletonList(b)),
+                "returning from details resumes only unfinished sites");
+        check(TvSearchMatcher.Mode.fromPref("source") == mode && TvSearchMatcher.Mode.fromPref(2) == mode
+                        && TvSearchMatcher.Mode.fromPref(1) == TvSearchMatcher.Mode.EXACT,
+                "legacy and original-source preferences round trip");
+    }
+
     private static void testSeriesDetailSearch() {
         TvSearchMatcher.Mode exact = TvSearchMatcher.Mode.EXACT;
         List<Cms.Video> candidates = new ArrayList<>();
@@ -280,6 +307,7 @@ public final class TvSearchAcceptanceChecks {
         sourceChecks();
         testAllMergedSitesAreProbed();
         testSeriesDetailSearch();
+        testOriginalSourceResults();
         Path repoRoot = Paths.get(args.length > 0 ? args[0] : ".");
         Path casesPath =
                 args.length > 1 && !args[1].isEmpty()
@@ -368,7 +396,8 @@ public final class TvSearchAcceptanceChecks {
                                 == TvSearchMatcher.Mode.EXACT,
                 "missing and malformed search preferences select exact search");
         for (TvSearchMatcher.Mode mode : TvSearchMatcher.Mode.values()) {
-            int remoteValue = mode == TvSearchMatcher.Mode.EXACT ? 1 : 0;
+            int remoteValue = mode == TvSearchMatcher.Mode.SOURCE ? 2
+                    : mode == TvSearchMatcher.Mode.EXACT ? 1 : 0;
             check(
                     mode.remoteValue == remoteValue
                             && TvSearchMatcher.Mode.fromPref(remoteValue) == mode
@@ -1862,7 +1891,7 @@ public final class TvSearchAcceptanceChecks {
 
         // 0.6.4 TV UX Fixes: Search header branding removal, unified search input focus capsule,
         // collapsible left search sidebar + reminder bubble + Menu/left-edge recall, and library
-        // triple-UP filter menu shortcut.
+        // triple-UP category shortcut.
         {
             Path tvSrcDir = repoRoot.resolve("android-tv/src/main/java/com/pilipala/marcomovie");
             String searchSrc =
@@ -1916,29 +1945,30 @@ public final class TvSearchAcceptanceChecks {
                             && mainSrc.contains("searchScreen.handleMenuKey(event)"),
                     "TV UX #2: collapsible sidebar wires reminder bubble, left-edge restore, and Menu key recall");
 
-            // Fix #4: Library triple-UP filter menu shortcut (discrete 3 taps within 1s, no hold)
+            // Fix #4: Library triple-UP category shortcut (discrete 3 taps within 1s, no hold)
             check(
-                    HomeScreen.isFilterTripleUpEligible("home-video:10", true, true)
-                            && HomeScreen.isFilterTripleUpEligible("home-more", true, true)
-                            && HomeScreen.isFilterTripleUpEligible("home-earlier", true, true)
-                            && !HomeScreen.isFilterTripleUpEligible("home-video:0", true, false)
-                            && !HomeScreen.isFilterTripleUpEligible("home-tab:1", true, true)
-                            && !HomeScreen.isFilterTripleUpEligible(
+                    HomeScreen.isCategoryReturnEligible("home-video:10", true, true)
+                            && HomeScreen.isCategoryReturnEligible("home-load-more", true, true)
+                            && HomeScreen.isCategoryReturnEligible("home-earlier", true, true)
+                            && !HomeScreen.isCategoryReturnEligible("home-video:0", true, false)
+                            && !HomeScreen.isCategoryReturnEligible("home-tab:1", true, true)
+                            && !HomeScreen.isCategoryReturnEligible(
                                     "home-filter:area:0", true, true)
-                            && !HomeScreen.isFilterTripleUpEligible("home-video:10", false, true),
-                    "TV UX #4: filter triple-UP eligibility matches scrolled library grid items only");
+                            && !HomeScreen.isCategoryReturnEligible("home-video:10", false, true),
+                    "TV UX #4: category shortcut eligibility matches scrolled library grid items only");
             HomeKeyTracker tracker = new HomeKeyTracker();
             check(
                     !tracker.up(1000L, 0) && !tracker.up(1300L, 0) && tracker.up(1600L, 0),
-                    "TV UX #4: 3 discrete UP taps within 1s trigger filter menu shortcut");
+                    "TV UX #4: 3 discrete UP taps within 1s return to the category row");
             check(
                     !tracker.up(2000L, 0) && !tracker.up(2200L, 1) && !tracker.up(2400L, 0),
                     "TV UX #4: holding UP (repeat>0) resets tracker and never triggers shortcut");
             check(
-                    mainSrc.contains("canTriggerFilterTripleUp()")
-                            && mainSrc.contains("jumpToFilterMenu()")
-                            && homeSrc.contains("boolean jumpToFilterMenu()"),
-                    "TV UX #4: MainActivity dispatches TV library triple-UP to HomeScreen.jumpToFilterMenu()");
+                    mainSrc.contains("canReturnToCategoriesOnUp()")
+                            && mainSrc.contains("returnLibraryToCategories()")
+                            && homeSrc.contains("boolean returnLibraryToCategories()")
+                            && !homeSrc.substring(homeSrc.indexOf("void addTab("), homeSrc.indexOf("void addTabView(")).contains("filtersExpanded"),
+                    "TV UX #4: MainActivity dispatches TV library triple-UP to HomeScreen.returnLibraryToCategories()");
         }
 
         JSONObject summary =

@@ -491,9 +491,12 @@ public final class TvAppleOverhaulChecks {
         check(
                 bubbleSrc.contains("final int bubbleSide = a.dp(204);")
                         && bubbleSrc.contains("card.setPadding(pad, pad, pad, pad);")
+                        && bubbleSrc.contains("card.addView(qrIv, new LinearLayout.LayoutParams(qrSize, qrSize))")
+                        && bubbleSrc.contains("card.addView(statusTv, captionLp)")
+                        && bubbleSrc.contains("captionLp.topMargin = captionGap")
                         && stylerSrc.contains("compactStandaloneQrDialogToSquare(")
                         && stylerSrc.contains("final int squareSide = a.dp(212);"),
-                "Netdisk QR popups enforce compact 1:1 square layout with equal four-side margins");
+                "Netdisk QR image stays square with the status in its own row below the code");
 
         // 9. Unified 10-drive first-class cards, pikpak routing, accurate detection & cleanup
         String accountSrc =

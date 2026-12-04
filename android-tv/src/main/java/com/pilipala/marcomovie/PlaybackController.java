@@ -2575,6 +2575,10 @@ final class PlaybackController {
                 });
     }
 
+    static boolean useAutomaticDecoderFallback(int decoderPreference, boolean fallbackRequested) {
+        return decoderPreference == 0 && fallbackRequested;
+    }
+
     static void playerPage(MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep) {
         ep.url = LocalProxy.rewrite(ep.url);
         final DanmuOwnership.RequestContext pageDanmuCtx =
@@ -2725,10 +2729,11 @@ final class PlaybackController {
         a.root.setFocusableInTouchMode(true);
         a.root.setTag("player-surface");
         a.scroll = null;
-        boolean softwareVideoActive =
-                a.prefs.getInt(Prefs.DECODER_MODE, 0) == 2
-                        || (ep.media.optBoolean("_softwareFallback")
-                                && ep.media.optInt("_fallbackMode", 2) == 2);
+        final int decoderPreference = a.prefs.getInt(Prefs.DECODER_MODE, 0);
+        final boolean useDecoderFallback = useAutomaticDecoderFallback(
+                decoderPreference, ep.media.optBoolean("_softwareFallback"));
+        boolean softwareVideoActive = decoderPreference == 2
+                || (useDecoderFallback && ep.media.optInt("_fallbackMode", 2) == 2);
         boolean useCompatibleOutput =
                 a.prefs.getInt(Prefs.VIDEO_OUTPUT, 0) == 1
                         || softwareVideoActive
@@ -2857,7 +2862,7 @@ final class PlaybackController {
                                                             "scheme", drmObj.optString("type", ""));
                                     boolean useMpv =
                                             !ep.media.optBoolean("_systemFallback")
-                                                    && !ep.media.optBoolean("_softwareFallback")
+                                                            && !useDecoderFallback
                                                     && !ep.media.optBoolean("_mpvFallback")
                                                     && drmScheme.isEmpty()
                                                     && engPref == 3
@@ -2906,7 +2911,7 @@ final class PlaybackController {
                                             }
                                             candidate = new MoviePlayer(a);
                                         }
-                                    } else if (ep.media.optBoolean("_softwareFallback")) {
+                                    } else if (useDecoderFallback) {
                                         candidate =
                                                 new MoviePlayer(
                                                         a,
@@ -3181,6 +3186,19 @@ final class PlaybackController {
                                                                             latestVideoWidth[0],
                                                                             latestVideoHeight[0],
                                                                             liveSuccessRecorded);
+                                                                }
+
+                                                                @Override
+                                                                public void onVideoDecoderStartupStalled(MoviePlayer mp) {
+                                                                    if (ticket != a.generation
+                                                                            || sessionId != a.playbackSessionId
+                                                                            || a.player != ready
+                                                                            || a.prepared || a.isFinishing()
+                                                                            || "live".equals(s.key)
+                                                                            || a.playerChrome == null) return;
+                                                                    a.playerChrome.setTerminalError(
+                                                                            "硬件解码启动失败，切换软解后仍未出画。请切换解码或换线。");
+                                                                    showControls(a, true);
                                                                 }
 
                                                                 @Override

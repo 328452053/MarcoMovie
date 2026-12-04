@@ -898,10 +898,22 @@ final class NetdiskQrBubble {
             final ActiveSession session,
             String initialStatus) {
         final int bubbleSide = a.dp(204);
-        final int bubbleW = bubbleSide;
-        final int bubbleH = bubbleSide;
         final int pad = a.dp(8);
-        final int qrSize = bubbleSide - pad * 2;
+        String hint = initialStatus != null && !initialStatus.trim().isEmpty()
+                ? initialStatus.trim() : session.driveLabel + " · 扫码登录";
+        TextView statusTv = a.text(hint, 10.5f, MainActivity.WHITE);
+        statusTv.setGravity(Gravity.CENTER);
+        statusTv.setSingleLine(true);
+        statusTv.setIncludeFontPadding(false);
+        statusTv.setEllipsize(TextUtils.TruncateAt.END);
+        android.graphics.Paint.FontMetrics font = statusTv.getPaint().getFontMetrics();
+        int captionHeight = (int) Math.ceil(font.descent - font.ascent) + a.dp(4);
+        int captionGap = a.dp(4);
+        int margin = a.dp(14);
+        final int bubbleW = Math.min(bubbleSide, Math.min(a.windowWidth() - 2 * margin,
+                a.windowHeight() - 2 * margin - captionHeight - captionGap));
+        final int qrSize = bubbleW - pad * 2;
+        final int bubbleH = bubbleW + captionHeight + captionGap;
 
         int[] loc = new int[2];
         anchor.getLocationInWindow(loc);
@@ -942,7 +954,6 @@ final class NetdiskQrBubble {
         titleTv.setVisibility(View.GONE);
         card.addView(titleTv, new LinearLayout.LayoutParams(0, 0));
 
-        FrameLayout qrStage = new FrameLayout(a);
         ImageView qrIv = new ImageView(a);
         qrIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
         GradientDrawable qrFrame = new GradientDrawable();
@@ -951,32 +962,10 @@ final class NetdiskQrBubble {
         qrIv.setBackground(qrFrame);
         int qrInnerPad = a.dp(5);
         qrIv.setPadding(qrInnerPad, qrInnerPad, qrInnerPad, qrInnerPad);
-        qrStage.addView(
-                qrIv,
-                new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        String compactHint =
-                (initialStatus != null && !initialStatus.trim().isEmpty())
-                        ? initialStatus.trim()
-                        : (session.driveLabel + " · 扫码登录");
-        TextView statusTv = a.text(compactHint, 10.5f, MainActivity.WHITE);
-        statusTv.setGravity(Gravity.CENTER);
-        statusTv.setSingleLine(true);
-        statusTv.setEllipsize(TextUtils.TruncateAt.END);
-        statusTv.setPadding(a.dp(8), a.dp(2), a.dp(8), a.dp(2));
-        GradientDrawable statusBg = new GradientDrawable();
-        statusBg.setColor(0xdc121620);
-        statusBg.setCornerRadius(a.dp(999));
-        statusTv.setBackground(statusBg);
-        FrameLayout.LayoutParams stLp = new FrameLayout.LayoutParams(-2, -2);
-        stLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        stLp.bottomMargin = a.dp(4);
-        stLp.leftMargin = a.dp(6);
-        stLp.rightMargin = a.dp(6);
-        qrStage.addView(statusTv, stLp);
-
-        card.addView(qrStage, new LinearLayout.LayoutParams(qrSize, qrSize));
+        card.addView(qrIv, new LinearLayout.LayoutParams(qrSize, qrSize));
+        LinearLayout.LayoutParams captionLp = new LinearLayout.LayoutParams(qrSize, captionHeight);
+        captionLp.topMargin = captionGap;
+        card.addView(statusTv, captionLp);
 
         final Button refreshBtn =
                 a.button(
@@ -1039,9 +1028,9 @@ final class NetdiskQrBubble {
         FrameLayout wrapper = new FrameLayout(a);
         wrapper.setTag("netdisk-qr-bubble");
         wrapper.setOnKeyListener(keyListener);
-        wrapper.addView(card, new FrameLayout.LayoutParams(bubbleSide, bubbleSide));
+        wrapper.addView(card, new FrameLayout.LayoutParams(bubbleW, bubbleH));
 
-        final PopupWindow pop = new PopupWindow(wrapper, bubbleSide, bubbleSide, true);
+        final PopupWindow pop = new PopupWindow(wrapper, bubbleW, bubbleH, true);
         pop.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         pop.setOutsideTouchable(!a.isTvDevice());
         pop.setTouchable(true);

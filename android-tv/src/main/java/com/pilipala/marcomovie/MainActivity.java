@@ -4369,9 +4369,9 @@ public final class MainActivity extends Activity {
             if (isTvDevice() && event.getAction() == KeyEvent.ACTION_DOWN) {
                 if (key == KeyEvent.KEYCODE_DPAD_UP
                         && current.retainedHome != null
-                        && current.retainedHome.canTriggerFilterTripleUp()) {
+                        && current.retainedHome.canReturnToCategoriesOnUp()) {
                     if (homeKeys.up(event.getEventTime(), event.getRepeatCount())) {
-                        if (current.retainedHome.jumpToFilterMenu()) {
+                        if (current.retainedHome.returnLibraryToCategories()) {
                             return true;
                         }
                     }

@@ -75,6 +75,7 @@ public final class R3HudChecks {
         testClassicPillLabelsAndHeaderTitle();
         testHudBadgeFusionAndResolutionGate();
         testHdrRedrawSuppression();
+        testRemovedDanmuToolbarAction();
         testStartSpecBannerMiniModeAndStagger();
         testHeadingBottomResolutionAndRelayoutOrder();
         testMiniDetailsScaleClearancesAndPinning();
@@ -447,12 +448,12 @@ public final class R3HudChecks {
                         && !PlayerChrome.shouldBringTopRightHudToFront(false, true, false, false),
                 "shouldBringTopRightHudToFront skips 1Hz bringToFront when HDR controls are hidden");
         check(
-                !PlayerChrome.shouldSkipHudProgressRedraw(true, "", false)
-                        && !PlayerChrome.shouldSkipHudProgressRedraw(true, "00:00/--:--", false)
-                        && PlayerChrome.shouldSkipHudProgressRedraw(true, "00:00/--:--", true)
-                        && PlayerChrome.shouldSkipHudProgressRedraw(true, "直播/", true)
-                        && !PlayerChrome.shouldSkipHudProgressRedraw(false, "00:00/--:--", true),
-                "shouldSkipHudProgressRedraw suppresses 1Hz redraws after initial populate even for /--:-- on HDR");
+                PlayerChrome.shouldRefreshHudText("00:00/--:--", "00:01/01:20", true)
+                        && PlayerChrome.shouldRefreshHudText("23:59", "00:00", true)
+                        && PlayerChrome.shouldRefreshHudText("12:10", "12:10", false)
+                        && !PlayerChrome.shouldRefreshHudText("12:10", "12:10", true)
+                        && !PlayerChrome.shouldRefreshHudText("LIVE/", "LIVE/", true),
+                "Top-right HUD advances elapsed time and wall minutes, and skips unchanged text");
 
         String chromeSrc = readJava("PlayerChrome.java");
         String controlsSrc = readJava("PlaybackControls.java");
@@ -467,13 +468,36 @@ public final class R3HudChecks {
                         "shouldSuppressLiveHudRedraws(true, hdrSurfaceActive, a.controlsVisible);");
         int bringIdx = syncClockBody.indexOf("tvTopRightHud.bringToFront()");
         check(
-                chromeSrc.contains("if (shouldSkipHudProgressRedraw(")
+                chromeSrc.contains("shouldRefreshHudText(lastHudProgressKey, key,")
+                        && syncClockBody.contains("shouldRefreshHudText(lastPersistentClockText, now,")
+                        && syncClockBody.contains("wasHudHidden || (hudProgressView")
                         && suppressIdx > 0
                         && bringIdx > suppressIdx
                         && syncClockBody.contains("shouldBringTopRightHudToFront(")
                         && chromeSrc.contains("if (showHud && !suppressLiveHud) {")
                         && controlsSrc.contains("shouldSuppressLiveHudRedraws("),
-                "PlayerChrome.updatePlaybackHud/syncClockViews evaluate shouldSuppressLiveHudRedraws before bringToFront and gate 1Hz redraws");
+                "Both visible labels use value changes on HDR and SDR, while layer reordering remains suppressed on HDR");
+    }
+
+    private static void testRemovedDanmuToolbarAction() throws Exception {
+        for (boolean modern : new boolean[] {false, true}) {
+            java.util.List<String> order = TvPlayerToolbarOrder.resolveOrder("", modern, false);
+            order.remove(TvPlayerToolbarOrder.KEY_DANMAKU);
+            String saved = TvPlayerToolbarOrder.mergeEditedOrder("", order, modern);
+            for (boolean multi : new boolean[] {false, true}) {
+                java.util.List<String> mounted =
+                        TvPlayerToolbarOrder.visibleOrderForSession(saved, modern, false, multi);
+                check(!mounted.contains(TvPlayerToolbarOrder.KEY_DANMAKU)
+                                && mounted.contains(TvPlayerToolbarOrder.KEY_MORE),
+                        "Removed danmu stays out of saved TV toolbar for modern=" + modern + ", multi=" + multi);
+            }
+        }
+        String controls = readJava("PlaybackControls.java");
+        check(!controls.contains("registerHiddenAction(TvPlayerToolbarOrder.KEY_DANMAKU")
+                        && controls.contains("!renderedTvToolbarOrder.equals(TvPlayerToolbarOrder.saved(")
+                        && controls.contains("buttons.get(key) != anchor")
+                        && controls.contains("actions.add(() -> danmaku(() -> more(danmuFallbackIdx)))"),
+                "Reopening the toolbar reconciles its saved arrangement and only current buttons own tooltips");
     }
 
     private static void testStartSpecBannerMiniModeAndStagger() throws Exception {

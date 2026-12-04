@@ -73,6 +73,7 @@ final class PlaybackControls {
     private TvFirstPlayGuideOverlay tvFirstPlayGuide;
     boolean currentMobileLandscape;
     final Map<String, Button> buttons = new LinkedHashMap<>();
+    private String renderedTvToolbarOrder;
     Button lastFocusedModernButton;
     String lastFocusedActionKey = "";
     private HorizontalScrollView classicDockScroller;
@@ -1192,6 +1193,7 @@ final class PlaybackControls {
 
     private void populateTvToolbarButtons(
             LinearLayout row, String savedToolbarOrder, boolean live) {
+        renderedTvToolbarOrder = savedToolbarOrder;
         List<String> keys = TvPlayerToolbarOrder.resolveOrder(savedToolbarOrder, modernTv, live);
         for (String actionKey : keys) {
             addTvToolbarAction(row, actionKey, live);
@@ -1205,9 +1207,7 @@ final class PlaybackControls {
         if (!buttons.containsKey(TvPlayerToolbarOrder.KEY_SUBTITLES)) {
             registerHiddenAction(TvPlayerToolbarOrder.KEY_SUBTITLES, this::subtitleQuickMenu);
         }
-        if (!buttons.containsKey(TvPlayerToolbarOrder.KEY_DANMAKU)) {
-            registerHiddenAction(TvPlayerToolbarOrder.KEY_DANMAKU, this::danmaku);
-        }
+        // The More menu invokes danmaku directly when it is absent from the dock.
     }
 
     /** Rebuilds the TV toolbar buttons in-place after custom order changes without interrupting playback. */
@@ -1453,7 +1453,7 @@ final class PlaybackControls {
                 || a.playerChrome == null
                 || a.playerChrome.overlay == null
                 || anchor == null
-                || key == null) {
+                || buttons.get(key) != anchor || !anchor.hasFocus()) {
             return;
         }
         if (!modernTv) {
@@ -7437,6 +7437,11 @@ final class PlaybackControls {
     }
 
     void visible(boolean visible) {
+        if (visible && a.isTvDevice() && a.playbackControls == this && !dialogOpen
+                && renderedTvToolbarOrder != null
+                && !renderedTvToolbarOrder.equals(TvPlayerToolbarOrder.saved(a.prefs, a.isLive()))) {
+            rebuildTvToolbarFromPrefs();
+        }
         if (visible
                 && a.player != null
                 && a.prepared

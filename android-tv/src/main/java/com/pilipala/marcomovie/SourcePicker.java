@@ -2409,6 +2409,16 @@ final class SourcePicker {
                                     }));
             topToolButtons.add(btnQrConsole);
             topToolPreviews.add("当前聚焦：📱 手机扫码管理  ·  按确认键扫码管理全部片源与设置  ·  ↓ 选择片源线路");
+            if (tv && !a.privateMode) {
+                Button mediaLibraries = createLightweightPillButton(
+                        a, "媒体库", "source-media-libraries", 13.5f, true, 15, 6, 36);
+                mediaLibraries.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    TvMediaLibraryPicker.show(a);
+                });
+                topToolButtons.add(mediaLibraries);
+                topToolPreviews.add("浏览此电视的 Emby、本地硬盘和 AList 网盘");
+            }
 
             final Button btnQuickVerify =
                     createLightweightPillButton(

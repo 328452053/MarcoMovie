@@ -52,6 +52,7 @@ final class HomeDock {
 
     final boolean bottomMode, topMode, horizontal, tvLeft, tvTopLabeled;
     final TvV17Navigation navigation = new TvV17Navigation();
+    final HorizontalPress horizontalPress = new HorizontalPress();
     boolean expanded;
     private int lastScrollY;
     private boolean topFocused;
@@ -239,6 +240,29 @@ final class HomeDock {
         if (count <= 0) return 0;
         int cur = ((current % count) + count) % count;
         return left ? ((cur - 1 + count) % count) : ((cur + 1) % count);
+    }
+
+    /** A distinct press may wrap. A held key traverses the remaining items at a readable pace. */
+    static final class HorizontalPress {
+        private static final long REPEAT_INTERVAL_MS = 200;
+        private long started = -1;
+        private long lastMove;
+        private int direction;
+
+        int target(int index, int count, boolean left, int repeat, long downTime, long now) {
+            int step = left ? -1 : 1;
+            if (repeat == 0) {
+                started = downTime;
+                lastMove = now;
+                direction = step;
+                return wrapHorizontalIndex(index, count, left);
+            }
+            if (downTime != started || step != direction || now - lastMove < REPEAT_INTERVAL_MS)
+                return index;
+            lastMove = now;
+            int next = index + step;
+            return next >= 0 && next < count ? next : index;
+        }
     }
 
     HomeDock(MainActivity host) {
@@ -1175,9 +1199,10 @@ final class HomeDock {
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
                 int index = 0;
                 while (index < items.length - 1 && items[index] != focused) index++;
-                int next =
-                        wrapHorizontalIndex(index, items.length, key == KeyEvent.KEYCODE_DPAD_LEFT);
-                items[next].requestFocus();
+                int next = horizontalPress.target(index, items.length,
+                        key == KeyEvent.KEYCODE_DPAD_LEFT, event.getRepeatCount(),
+                        event.getDownTime(), android.os.SystemClock.uptimeMillis());
+                if (next != index) items[next].requestFocus();
             }
             return true;
         }

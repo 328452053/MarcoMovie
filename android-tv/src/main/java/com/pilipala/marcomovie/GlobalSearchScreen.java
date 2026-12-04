@@ -867,6 +867,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                     a.tvInitialFocus = input;
                 }
             }
+            resumePendingSources();
             return;
         }
         retainedRoot = null;
@@ -1041,6 +1042,34 @@ public final class GlobalSearchScreen implements AutoCloseable {
         } else {
             buildLegacyLayout(reuse, restored, searchAgain, restoredCandidatePage);
         }
+        if (reuse) resumePendingSources();
+    }
+
+    static List<Cms.Site> pendingSources(List<Cms.Site> sites, Map<String, SourceResult> completed) {
+        List<Cms.Site> pending = new ArrayList<>();
+        for (Cms.Site site : sites) {
+            if (site != null && !completed.containsKey(site.key)) pending.add(site);
+        }
+        return pending;
+    }
+
+    private void resumePendingSources() {
+        if (!current() || coordinator != null || submitted.isEmpty() || finished >= sourceCount) return;
+        List<Cms.Site> pending = new ArrayList<>();
+        for (Cms.Site site : pendingSources(searchSites, results)) {
+            if (a.isSiteEnabledInMultiSource(site.key)) {
+                pending.add(site);
+            } else {
+                results.put(site.key, new SourceResult(site, Collections.emptyList(), SearchCoordinator.Outcome.BUSY));
+            }
+        }
+        recount();
+        if (!pending.isEmpty()) {
+            List<String> terms = searchVariants.isEmpty()
+                    ? TvSearchMatcher.buildRecallTerms(matchMode, submitted, a.phonetic) : searchVariants;
+            startSources(pending, submitted, terms, searchSerial, matchMode);
+        }
+        updateStatus(sourceCount);
     }
 
     private void buildTvAppleStyleLayout(
@@ -1218,7 +1247,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         inputRowLp.bottomMargin = a.dp(leftMetrics.inputGapDp);
         left.addView(inputRow, inputRowLp);
 
-        // 2. Match Mode Segmented Control: "精准搜索" | "模糊搜索" (Confirm ONLY switches mode!)
+        // Match modes switch only on confirmation, so moving focus cannot restart a search.
         int matchTrackPadDp = 3;
         LinearLayout matchSegRow = a.row();
         matchSegRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1234,6 +1263,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         segTrackBg.setCornerRadius(a.dp(10));
         matchSegRow.setBackground(segTrackBg);
         int segBtnH = a.dp(Math.max(22, leftMetrics.matchRowHDp - matchTrackPadDp * 2));
+        addMatchModeButton(matchSegRow, TvSearchMatcher.Mode.SOURCE, 0, segBtnH);
         addMatchModeButton(matchSegRow, TvSearchMatcher.Mode.EXACT, 0, segBtnH);
         addMatchModeButton(matchSegRow, TvSearchMatcher.Mode.FUZZY, 0, segBtnH);
         LinearLayout.LayoutParams matchRowLp =
@@ -1832,6 +1862,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         left.addView(input, new LinearLayout.LayoutParams(-1, a.dp(46)));
         a.gap(left, 6);
         LinearLayout matchSegRow = a.row();
+        addMatchModeButton(matchSegRow, TvSearchMatcher.Mode.SOURCE, 0, a.dp(34));
         addMatchModeButton(matchSegRow, TvSearchMatcher.Mode.EXACT, 0, a.dp(34));
         addMatchModeButton(matchSegRow, TvSearchMatcher.Mode.FUZZY, 0, a.dp(34));
         left.addView(matchSegRow, new LinearLayout.LayoutParams(-1, a.dp(38)));
@@ -2296,7 +2327,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
         if (query.isEmpty()) {
             if (status != null) {
                 status.setText(
-                        matchMode == TvSearchMatcher.Mode.EXACT
+                        matchMode == TvSearchMatcher.Mode.SOURCE
+                                ? "原站搜索 · 使用输入的关键词，按各片源返回的顺序展示"
+                                : matchMode == TvSearchMatcher.Mode.EXACT
                                 ? "已切到精准搜索 · 仅保留完整片名或明确别名匹配"
                                 : "已切到模糊搜索 · 支持前缀、包含与拼音首字母匹配");
             }
@@ -4483,7 +4516,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
             updateResultHeader();
             if (status != null) {
                 status.setText(
-                        matchMode == TvSearchMatcher.Mode.EXACT
+                        matchMode == TvSearchMatcher.Mode.SOURCE
+                                ? "原站搜索 · 使用输入的关键词，按各片源返回的顺序展示"
+                                : matchMode == TvSearchMatcher.Mode.EXACT
                                 ? "默认精准搜索完整片名 · 可按需切到模糊搜索"
                                 : "当前模糊搜索 · 支持片名片段、拼音与首字母");
             }
@@ -4661,6 +4696,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         a.isTvDevice(), remember, focusFirstOnResult, true);
         focusNewResults = focusFirstOnResult || autoCollapseLeft;
         submitted = query;
+        searchVariants = Collections.emptyList();
         PluginDialogStyler.watch(a);
         final TvSearchMatcher.Mode requestMode = matchMode;
         resultConfig = a.config;
@@ -4758,10 +4794,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
         userMovedRightPaneFocus = false;
 
-        if (requestMode == TvSearchMatcher.Mode.EXACT) {
-            // EXACT mode never needs phonetic dictionary expansion — launch immediately!
-            List<String> exactTerms = TvSearchMatcher.buildRecallTerms(requestMode, query, null);
-            startSources(sources, query, exactTerms, serial, requestMode);
+        if (requestMode == TvSearchMatcher.Mode.EXACT || requestMode == TvSearchMatcher.Mode.SOURCE) {
+            List<String> terms = TvSearchMatcher.buildRecallTerms(requestMode, query, null);
+            startSources(sources, query, terms, serial, requestMode);
             return;
         }
         try {
@@ -4825,7 +4860,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         final TvSearchBudget.BatchHandoff batches = new TvSearchBudget.BatchHandoff();
         if (activeBatchHandoff != null) activeBatchHandoff.close();
         activeBatchHandoff = batches;
-        final int total = sources.size();
+        final int total = sourceCount;
         searchVariants = variants;
         if (requestMode == TvSearchMatcher.Mode.FUZZY && variants.size() > 1 && status != null) {
             String joined =
@@ -4868,7 +4903,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         : variants;
         long effectiveSessionMs =
                 SearchCoordinator.computeSessionTimeoutMs(
-                        total, effectiveSearchTimeoutMs, effectiveThreads);
+                        sources.size(), effectiveSearchTimeoutMs, effectiveThreads);
         final SearchCoordinator[] sessionOwner = new SearchCoordinator[1];
         sessionOwner[0] =
                 new SearchCoordinator(
@@ -5751,7 +5786,17 @@ public final class GlobalSearchScreen implements AutoCloseable {
         int addedNow = 0;
         final int maxPerPass = a.isTvDevice() ? 16 : Integer.MAX_VALUE;
         boolean moreFiltersPending = false;
+        boolean original = matchMode == TvSearchMatcher.Mode.SOURCE;
+        if (original && !activeFilter.isEmpty() && !filterButtons.containsKey(activeFilter)) {
+            for (Cms.Site site : searchSites) {
+                if (activeFilter.equals(site.key)) {
+                    addFilter(clean(site.name), site.key);
+                    break;
+                }
+            }
+        }
         for (SourceResult source : results.values()) {
+            if (original && (source.videos == null || source.videos.isEmpty())) continue;
             if (!filterButtons.containsKey(source.site.key)) {
                 if (addedNow >= maxPerPass || (a.isTvDevice() && filterButtons.size() >= visibleSourceLimit)) {
                     moreFiltersPending = true;
@@ -5761,7 +5806,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 addedNow++;
             }
         }
-        if (!moreFiltersPending && !searchSites.isEmpty()) {
+        if (!original && !moreFiltersPending && !searchSites.isEmpty()) {
             for (Cms.Site site : searchSites) {
                 if (!filterButtons.containsKey(site.key)) {
                     if (addedNow >= maxPerPass || (a.isTvDevice() && filterButtons.size() >= visibleSourceLimit)) {
@@ -6145,6 +6190,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
     }
 
     private List<SourceResult> orderedSourceResults() {
+        if (matchMode == TvSearchMatcher.Mode.SOURCE) return new ArrayList<>(results.values());
         List<SourceResult> ordered = new ArrayList<>(results.size());
         Set<String> seen = new HashSet<>();
         for (Cms.Site site : searchSites) {
@@ -8396,24 +8442,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         boolean hadPendingRender = pendingRender != null;
         searchSerial++;
         cancelWork();
-        boolean markedAnyBusy = false;
-        if (contextMatches()
-                && !submitted.isEmpty()
-                && resultConfig == a.config
-                && resultPrivateMode == a.privateMode) {
-            for (Cms.Site site : searchSites)
-                if (!results.containsKey(site.key)) {
-                    results.put(
-                            site.key,
-                            new SourceResult(
-                                    site, Collections.emptyList(), SearchCoordinator.Outcome.BUSY));
-                    finished++;
-                    busy++;
-                    markedAnyBusy = true;
-                }
-        }
         boolean unrendered = hasUnrenderedResults();
-        resumeSyncNeeded = hadPendingRender || markedAnyBusy || unrendered;
+        resumeSyncNeeded = hadPendingRender || unrendered;
         resumeResultsSyncNeeded = hadPendingRender || unrendered;
         if (matched == 0 && busy > 0) {
             cache = null;

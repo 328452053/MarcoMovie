@@ -94,7 +94,7 @@ final class HomeScreen {
     /** Tag of the card that should take focus once drawn after "加载更多". */
     String pendingFocus;
 
-    boolean busy, buildingTabs, applyingFilters, switchedOnFocus;
+    boolean busy, buildingTabs, applyingFilters;
     Snapshot snapshot;
     State state;
     FrameLayout retainedRoot;
@@ -3568,11 +3568,11 @@ final class HomeScreen {
         styleFilterToggle(filterToggle.hasFocus());
     }
 
-    static boolean isFilterTripleUpEligible(
-            String focusTag, boolean filterableCategory, boolean scrolledOrPastFirstRow) {
-        if (!filterableCategory || !scrolledOrPastFirstRow || focusTag == null) return false;
+    static boolean isCategoryReturnEligible(
+            String focusTag, boolean inCategory, boolean scrolledOrPastFirstRow) {
+        if (!inCategory || !scrolledOrPastFirstRow || focusTag == null) return false;
         return focusTag.startsWith("home-video:")
-                || "home-more".equals(focusTag)
+                || "home-load-more".equals(focusTag)
                 || "home-earlier".equals(focusTag);
     }
 
@@ -3580,7 +3580,7 @@ final class HomeScreen {
         if (!active() || a.root == null || a.scroll == null) return false;
         View focus = a.getCurrentFocus();
         String tag = focus == null ? "" : String.valueOf(focus.getTag());
-        if (!tag.startsWith("home-video:") && !"home-more".equals(tag) && !"home-earlier".equals(tag)) return false;
+        if (!tag.startsWith("home-video:") && !"home-load-more".equals(tag) && !"home-earlier".equals(tag)) return false;
         View category = selectedTab();
         if (category == null || !category.isShown() || !category.requestFocus()) return false;
         if (a.current != null && category.getTag() != null) a.current.focus = String.valueOf(category.getTag());
@@ -3588,11 +3588,8 @@ final class HomeScreen {
         return true;
     }
 
-    boolean canTriggerFilterTripleUp() {
-        if (!active()
-                || !a.isTvDevice()
-                || inlineFilters == null
-                || !inlineFilters.canShowForCurrentCategory()) {
+    boolean canReturnToCategoriesOnUp() {
+        if (!active() || !a.isTvDevice() || state == null || state.category.isEmpty()) {
             return false;
         }
         View focus = a.getCurrentFocus();
@@ -3606,68 +3603,10 @@ final class HomeScreen {
                 pastFirstRow = idx >= Math.max(1, COLUMNS);
             } catch (NumberFormatException ignored) {
             }
-        } else if ("home-more".equals(tag)) {
+        } else if ("home-load-more".equals(tag)) {
             pastFirstRow = true;
         }
-        return isFilterTripleUpEligible(tag, true, scrolled || pastFirstRow);
-    }
-
-    private int computeFilterMenuScrollY() {
-        if (a.scroll == null) return 0;
-        View anchor =
-                (filters != null && filters.getVisibility() == View.VISIBLE)
-                        ? filters
-                        : inlineFilters;
-        if (anchor == null) return 0;
-        int y = 0;
-        View cursor = anchor;
-        while (cursor != null && cursor != a.scroll) {
-            y += cursor.getTop();
-            android.view.ViewParent p = cursor.getParent();
-            cursor = p instanceof View ? (View) p : null;
-        }
-        if (cursor != a.scroll) return 0;
-        return Math.max(0, y - a.dp(18));
-    }
-
-    boolean jumpToFilterMenu() {
-        if (!active()
-                || !a.isTvDevice()
-                || inlineFilters == null
-                || !inlineFilters.canShowForCurrentCategory()) {
-            return false;
-        }
-        if (pendingTabSwitch != null) {
-            a.ui.removeCallbacks(pendingTabSwitch);
-            pendingTabSwitch = null;
-        }
-        boolean wasApplying = applyingFilters;
-        applyingFilters = true;
-        try {
-            state.filtersExpanded = true;
-            inlineFilters.render();
-            updateTabs();
-            wireNavigation();
-            View target = inlineFilters.firstSelectedChip();
-            if (target == null) target = inlineFilters.entryChip(0);
-            if (target == null && filterToggle != null && filterToggle.isShown()) {
-                target = filterToggle;
-            }
-            if (target == null) target = selectedTab();
-            if (target != null) {
-                target.requestFocus();
-                if (a.current != null && target.getTag() != null) {
-                    a.current.focus = String.valueOf(target.getTag());
-                }
-            }
-            int targetScrollY = computeFilterMenuScrollY();
-            if (a.current != null) a.current.scroll = targetScrollY;
-            a.smoothHomeScroll(targetScrollY);
-        } finally {
-            applyingFilters = wasApplying;
-        }
-        a.toast("已回到筛选菜单");
-        return true;
+        return isCategoryReturnEligible(tag, true, scrolled || pastFirstRow);
     }
 
     void showFilters() {
@@ -3768,18 +3707,6 @@ final class HomeScreen {
                                 a.ui.removeCallbacks(pendingTabSwitch);
                                 pendingTabSwitch = null;
                             }
-                            if (a.isTvDevice()
-                                    && !switchedOnFocus
-                                    && id.equals(state.category)
-                                    && !id.isEmpty()
-                                    && !SourceController.isConfigOrNetdiskSite(site)
-                                    && (state.ready || busy)) {
-                                state.filtersExpanded = !state.filtersExpanded;
-                                inlineFilters.render();
-                                updateTabs();
-                                wireNavigation();
-                                return;
-                            }
                             choose(id, true);
                         });
         tabIds.put(button, id);
@@ -3797,8 +3724,6 @@ final class HomeScreen {
                     }
                     if (!id.equals(state.category)) {
                         if (a.reduced) {
-                            switchedOnFocus = true;
-                            v.post(() -> switchedOnFocus = false);
                             choose(id, true);
                         } else {
                             pendingTabSwitch =
@@ -3807,8 +3732,6 @@ final class HomeScreen {
                                         if (button.hasFocus()
                                                 && active()
                                                 && !id.equals(state.category)) {
-                                            switchedOnFocus = true;
-                                            v.post(() -> switchedOnFocus = false);
                                             choose(id, true);
                                         }
                                     };
@@ -3836,19 +3759,7 @@ final class HomeScreen {
         String id = tabIds.get(b);
         boolean selected = state.category.equals(id);
         styleCategory(b, selected);
-        if (selected
-                && a.isTvDevice()
-                && id != null
-                && !id.isEmpty()
-                && !SourceController.isConfigOrNetdiskSite(site)) {
-            b.setCompoundDrawablePadding(a.dp(5));
-            b.setCompoundDrawables(null, null, new FilterChevron(a, state.filtersExpanded), null);
-            b.setContentDescription(
-                    b.getText() + "，按确认键" + (state.filtersExpanded ? "收起筛选" : "展开筛选"));
-        } else {
-            b.setCompoundDrawables(null, null, null, null);
-            b.setContentDescription(b.getText());
-        }
+        b.setContentDescription(b.getText());
     }
 
     void styleCategory(TextView b, boolean selected) {
@@ -3877,6 +3788,8 @@ final class HomeScreen {
         categoryScroll.post(
                 () -> {
                     if (categoryScroll == null || !tab.isAttachedToWindow()) return;
+                    View focus = a.getCurrentFocus();
+                    if (tabs.contains(focus) ? focus != tab : !tab.isSelected()) return;
                     int vw = categoryScroll.getWidth();
                     if (vw <= 0) return;
                     int maxScroll = Math.max(0, filters.getWidth() - vw);
@@ -5829,50 +5742,6 @@ final class HomeScreen {
             path.moveTo(b.left + b.width() * .15f, b.top + b.height() * .35f);
             path.lineTo(b.exactCenterX(), b.top + b.height() * .65f);
             path.lineTo(b.left + b.width() * .85f, b.top + b.height() * .35f);
-        }
-
-        public void draw(android.graphics.Canvas canvas) {
-            canvas.drawPath(path, paint);
-        }
-
-        public void setAlpha(int value) {
-            paint.setAlpha(value);
-        }
-
-        public void setColorFilter(android.graphics.ColorFilter value) {
-            paint.setColorFilter(value);
-        }
-
-        public int getOpacity() {
-            return android.graphics.PixelFormat.TRANSLUCENT;
-        }
-    }
-
-    static final class FilterChevron extends android.graphics.drawable.Drawable {
-        final android.graphics.Paint paint = new android.graphics.Paint(3);
-        final android.graphics.Path path = new android.graphics.Path();
-        final MainActivity a;
-        final boolean expanded;
-
-        FilterChevron(MainActivity a, boolean expanded) {
-            this.a = a;
-            this.expanded = expanded;
-            paint.setColor(0xffe8eef6);
-            paint.setStyle(android.graphics.Paint.Style.STROKE);
-            paint.setStrokeWidth(a.dp(1.35f));
-            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
-            paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
-            setBounds(0, 0, a.dp(9), a.dp(9));
-        }
-
-        @Override
-        protected void onBoundsChange(android.graphics.Rect b) {
-            path.rewind();
-            float yEdge = b.top + b.height() * (expanded ? .66f : .34f);
-            float yTip = b.top + b.height() * (expanded ? .34f : .66f);
-            path.moveTo(b.left + b.width() * .15f, yEdge);
-            path.lineTo(b.exactCenterX(), yTip);
-            path.lineTo(b.left + b.width() * .85f, yEdge);
         }
 
         public void draw(android.graphics.Canvas canvas) {

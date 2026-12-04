@@ -20,7 +20,8 @@ import java.util.regex.Pattern;
 final class TvSearchMatcher {
     enum Mode {
         EXACT("exact", "精准搜索", 1),
-        FUZZY("fuzzy", "模糊搜索", 0);
+        FUZZY("fuzzy", "模糊搜索", 0),
+        SOURCE("source", "原站搜索", 2);
 
         final String prefValue;
         final String label;
@@ -35,9 +36,11 @@ final class TvSearchMatcher {
         static Mode fromPref(Object raw) {
             // Older remote settings saved their numeric selector directly to SharedPreferences.
             if (raw instanceof Integer && ((Integer) raw) == FUZZY.remoteValue) return FUZZY;
+            if (raw instanceof Integer && ((Integer) raw) == SOURCE.remoteValue) return SOURCE;
             if (raw instanceof String) {
                 String value = ((String) raw).trim();
                 if (FUZZY.prefValue.equalsIgnoreCase(value) || "0".equals(value)) return FUZZY;
+                if (SOURCE.prefValue.equalsIgnoreCase(value) || "2".equals(value)) return SOURCE;
             }
             return EXACT;
         }
@@ -95,6 +98,7 @@ final class TvSearchMatcher {
     static List<String> buildRecallTerms(Mode mode, String rawQuery, PhoneticSearchIndex phonetic) {
         if (isBlankQuery(rawQuery)) return Collections.emptyList();
         String trimmed = rawQuery.trim();
+        if (mode == Mode.SOURCE) return Collections.singletonList(trimmed);
         Mode effective = mode == null ? Mode.EXACT : mode;
         LinkedHashSet<String> terms = new LinkedHashSet<>();
         String nfkc =
@@ -153,6 +157,7 @@ final class TvSearchMatcher {
         Mode effective = mode == null ? Mode.EXACT : mode;
 
         String normTitle = normalizeStrict(rawTitle);
+        if (effective == Mode.SOURCE) return normTitle.isEmpty() ? TIER_NONE : TIER_CONTAINS;
         boolean exactTitle = !normTitle.isEmpty() && normTitle.equals(normQ);
         boolean exactAlias = false;
         if (!exactTitle && explicitAliases != null && !explicitAliases.isEmpty()) {
@@ -307,7 +312,7 @@ final class TvSearchMatcher {
             List<Cms.Video> videos,
             final String siteName,
             final PhoneticSearchIndex phonetic) {
-        if (videos == null || videos.size() <= 1) return;
+        if (mode == Mode.SOURCE || videos == null || videos.size() <= 1) return;
         final boolean allowComic = SearchVariants.wantsComicOrShortDrama(rawQuery);
         final int n = videos.size();
         final List<Cms.Video> copy = new ArrayList<>(videos);
@@ -539,6 +544,10 @@ final class TvSearchMatcher {
                 if (tier == TIER_NONE) continue;
                 HitId dedupId = new HitId(sr.site.key, v.id);
                 if (!seenIds.add(dedupId)) continue;
+                if (mode == Mode.SOURCE) {
+                    out.add(new RankedHit(sr.site, v, tier, false, false, false, sIdx, i));
+                    continue;
+                }
                 boolean exactTitle = tier == TIER_EXACT && normalizeStrict(v.title).equals(normQ);
                 boolean comic =
                         !allowComic
@@ -547,6 +556,7 @@ final class TvSearchMatcher {
                 out.add(new RankedHit(sr.site, v, tier, exactTitle, comic, pref, sIdx, i));
             }
         }
+        if (mode == Mode.SOURCE) return out;
         Collections.sort(
                 out,
                 new Comparator<RankedHit>() {

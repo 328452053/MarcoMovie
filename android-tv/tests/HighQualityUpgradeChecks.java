@@ -35,12 +35,56 @@ public final class HighQualityUpgradeChecks {
 
     public static void main(String[] args) throws Exception {
         testPrefsAndPlayerHeuristics();
+        testDemandingMovieBuffer();
         testWebResolverAndCmsRules();
         testHlsSyncAndPlaylistRewrite();
         testHlsLoopbackIntegration();
         testMediaDiskCacheIntegration();
+        testCappedRemuxRanges();
         testSourceEngineEligibility();
+        testPrivateLibraryPicker();
         System.out.println("PASS HighQualityUpgradeChecks (" + passed + " checks)");
+    }
+
+    private static void testDemandingMovieBuffer() {
+        int mib = 1024 * 1024;
+        check(TvExoLoadControl.isDemandingVideo(3840, 1608, -1)
+                        && TvExoLoadControl.isDemandingVideo(1920, 1080, 65_000_000)
+                        && !TvExoLoadControl.isDemandingVideo(1920, 1080, -1),
+                "UHD crops and measured high bitrate trigger movie read-ahead");
+        check(TvExoLoadControl.targetBytes(32 * mib, true, 256, false, 210L * mib) == 64 * mib
+                        && TvExoLoadControl.targetBytes(64 * mib, true, 512, false, 350L * mib) == 96 * mib,
+                "demanding VOD receives a bounded increase when heap headroom permits");
+        check(TvExoLoadControl.targetBytes(16 * mib, true, 128, false, 128L * mib) == 16 * mib
+                        && TvExoLoadControl.targetBytes(16 * mib, true, 256, true, 256L * mib) == 16 * mib
+                        && TvExoLoadControl.targetBytes(32 * mib, true, 256, false, 30L * mib) == 32 * mib
+                        && TvExoLoadControl.targetBytes(32 * mib, false, 256, false, 210L * mib) == 32 * mib,
+                "small heaps, low headroom and ordinary playbacks retain their limits");
+        check(!TvExoLoadControl.canResumeMovie(1_000_000L, 12 * mib, 64 * mib)
+                        && TvExoLoadControl.canResumeMovie(2_500_000L, 31 * mib, 64 * mib)
+                        && TvExoLoadControl.canResumeMovie(900_000L, 16 * mib, 16 * mib),
+                "after starvation demanding VOD waits for a reserve or the safe byte ceiling");
+    }
+
+    private static void testPrivateLibraryPicker() {
+        Cms.Site saved = new Cms.Site();
+        saved.api = "emby://account/first";
+        saved.name = "家里的 Emby";
+        Cms.Site needsLogin = new Cms.Site();
+        needsLogin.api = "emby://account/second";
+        Cms.Site subscribed = new Cms.Site();
+        subscribed.api = "csp_Subscription";
+        java.util.Set<String> keys = new java.util.HashSet<>(
+                Arrays.asList("device", saved.api, "emby://account/third", "emby://account/"));
+        List<Cms.Site> libraries = TvMediaLibraryPicker.embySites(
+                Arrays.asList(subscribed, saved, saved, needsLogin), keys);
+        check(libraries.size() == 3 && libraries.get(0) == saved && libraries.get(1) == needsLogin,
+                "media view deduplicates Emby accounts and retains known labels and login references");
+        check("emby://account/third".equals(libraries.get(2).api)
+                        && !libraries.get(2).name.contains("third"),
+                "locally connected Emby account remains visible outside its subscription");
+        check(TvMediaLibraryPicker.embySites(Collections.emptyList(), keys).size() == 2,
+                "media view works without a subscription and ignores non-account preference keys");
     }
 
     private static void testPrefsAndPlayerHeuristics() {
@@ -509,6 +553,74 @@ public final class HighQualityUpgradeChecks {
         } finally {
             upstream.stop(0);
             deleteRecursive(tempRoot);
+        }
+    }
+
+    /** Represents a 71.6 GB origin without storing the entire file. */
+    private static void testCappedRemuxRanges() throws Exception {
+        long total = 71_600_000_000L;
+        int cap = 96 * 1024;
+        List<Long> starts = Collections.synchronizedList(new java.util.ArrayList<>());
+        HttpServer origin = HttpServer.create(
+                new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        origin.createContext("/capped.mkv", exchange -> {
+            try {
+                long[] range = MediaDiskCache.parseRangeHeader(
+                        exchange.getRequestHeaders().getFirst("Range"), total);
+                long from = range[0];
+                long to = Math.min(range[1], from + cap - 1);
+                starts.add(from);
+                byte[] body = new byte[(int) (to - from + 1)];
+                for (int i = 0; i < body.length; i++) body[i] = (byte) ((from + i) % 251);
+                exchange.getResponseHeaders().add("Content-Range", "bytes " + from + "-" + to + "/" + total);
+                exchange.sendResponseHeaders(206, body.length);
+                exchange.getResponseBody().write(body);
+            } finally {
+                exchange.close();
+            }
+        });
+        origin.start();
+        File cacheRoot = Files.createTempDirectory("mm-capped-remux").toFile();
+        try {
+            MediaDiskCache cache = new MediaDiskCache(cacheRoot, 32L * 1024 * 1024);
+            MediaDiskCache.Session session = new MediaDiskCache.Session(
+                    "capped", "http://127.0.0.1:" + origin.getAddress().getPort() + "/capped.mkv",
+                    Collections.emptyMap(), "entry");
+            verifyRemuxSlice(cache, session, 0, 570_123);
+            verifyRemuxSlice(cache, session, total - 600_001, 570_123);
+            check(starts.size() <= 13, "limited HTTP ranges advance without retrying old offsets");
+
+            // Existing installs may have both an incomplete 256 KiB cache block and a legacy
+            // meta.json which declares range support but says nothing about the origin cap.
+            File entry = new File(cacheRoot, session.cacheKey);
+            Files.write(new File(entry, "b_0.bin").toPath(), new byte[cap]);
+            String legacyMeta = "{\"contentLength\":" + total + ",\"rangeSupported\":true}";
+            Files.write(new File(entry, "meta.json").toPath(), legacyMeta.getBytes(StandardCharsets.UTF_8));
+            int previousRequests = starts.size();
+            verifyRemuxSlice(cache, session, 200_000, 1024);
+            check(starts.subList(previousRequests, starts.size()).equals(Arrays.asList(0L, 200_000L)),
+                    "legacy metadata and short cache block retry once at the exact offset");
+        } finally {
+            origin.stop(0);
+            deleteRecursive(cacheRoot);
+        }
+    }
+
+    private static void verifyRemuxSlice(MediaDiskCache cache, MediaDiskCache.Session session,
+            long offset, int length) throws Exception {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        long started = System.nanoTime();
+        cache.serveSession(session, "GET", "bytes=" + offset + "-" + (offset + length - 1), output);
+        byte[] response = output.toByteArray();
+        int body = findHttpBodyOffset(response);
+        int received = response.length - body;
+        System.out.println("Capped remux Range offset=" + offset + " expected=" + length
+                + " received=" + received + " elapsedMs=" + (System.nanoTime() - started) / 1_000_000);
+        check(received == length, "all bytes arrive from the capped 71.6 GB origin");
+        for (int i = 0; i < length; i++) {
+            if (response[body + i] != (byte) ((offset + i) % 251)) {
+                throw new AssertionError("Unexpected remux byte at " + (offset + i));
+            }
         }
     }
 
