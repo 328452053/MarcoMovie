@@ -6,6 +6,7 @@ import android.app.Dialog;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Outline;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -103,6 +104,14 @@ final class TvDetailAllSourceSearchDialog {
         int posterH = Math.min(Math.round(rawPosterW * 1.44f), maxPosterH);
         int posterW = Math.min(rawPosterW, Math.max(Math.round(64f * density), Math.round(posterH / 1.38f)));
         return new int[] {posterW, posterH};
+    }
+
+    // The grid owns the unused space. The focus outline and touch target wrap the
+    // poster and its two caption lines, including the same narrow inset on either side.
+    static int cardOuterGapPx(int contentWidth, int columns, int posterWidth,
+            int innerInset, int minimumMargin) {
+        int spanWidth = contentWidth / Math.max(1, columns);
+        return Math.max(minimumMargin * 2, spanWidth - posterWidth - innerInset * 2);
     }
 
     static String formatPopupStatus(
@@ -397,6 +406,16 @@ final class TvDetailAllSourceSearchDialog {
             recycler.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(10));
             gridLayout = new GridLayoutManager(a, columns);
             recycler.setLayoutManager(gridLayout);
+            final int fallbackGridWidth = dialogW - innerPadPx * 2;
+            final int cardInset = a.dp(4);
+            recycler.addItemDecoration(new RecyclerView.ItemDecoration() {
+                @Override public void getItemOffsets(Rect out, View view, RecyclerView parent, RecyclerView.State state) {
+                    int gridWidth = parent.getWidth() > 0 ? parent.getWidth() : fallbackGridWidth;
+                    int contentWidth = gridWidth - parent.getPaddingLeft() - parent.getPaddingRight();
+                    int gap = cardOuterGapPx(contentWidth, columns, cardPosterW, cardInset, cardInset);
+                    out.set(gap / 2, 0, gap - gap / 2, 0);
+                }
+            });
             adapter = new CompactResultAdapter();
             recycler.setAdapter(adapter);
             recycler.setVisibility(View.GONE);
@@ -1101,14 +1120,17 @@ final class TvDetailAllSourceSearchDialog {
                 rbLp.setMargins(a.dp(4), 0, a.dp(4), a.dp(4));
                 posterFrame.addView(remarkBadge, rbLp);
 
-                card.addView(posterFrame, new LinearLayout.LayoutParams(cardPosterW, cardPosterH));
+                posterFrame.setTag("popup-result-art");
+                int contentWidth = ViewGroup.LayoutParams.MATCH_PARENT;
+                card.addView(posterFrame, new LinearLayout.LayoutParams(contentWidth, cardPosterH));
 
                 TextView titleTv = a.text("", 12f, 0xffe2e8f0);
                 titleTv.setTypeface(null, Typeface.BOLD);
                 titleTv.setSingleLine(true);
                 titleTv.setEllipsize(TextUtils.TruncateAt.END);
                 titleTv.setIncludeFontPadding(false);
-                LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(cardPosterW, -2);
+                titleTv.setTag("popup-result-title");
+                LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(contentWidth, -2);
                 tLp.topMargin = a.dp(4);
                 card.addView(titleTv, tLp);
 
@@ -1116,7 +1138,8 @@ final class TvDetailAllSourceSearchDialog {
                 metaTv.setSingleLine(true);
                 metaTv.setEllipsize(TextUtils.TruncateAt.END);
                 metaTv.setIncludeFontPadding(false);
-                LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(cardPosterW, -2);
+                metaTv.setTag("popup-result-meta");
+                LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(contentWidth, -2);
                 mLp.topMargin = a.dp(2);
                 card.addView(metaTv, mLp);
 
@@ -1124,7 +1147,7 @@ final class TvDetailAllSourceSearchDialog {
                         new RecyclerView.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.WRAP_CONTENT);
-                cellLp.setMargins(a.dp(4), a.dp(2), a.dp(4), a.dp(4));
+                cellLp.setMargins(0, a.dp(2), 0, a.dp(4));
                 card.setLayoutParams(cellLp);
 
                 return new CompactCardHolder(

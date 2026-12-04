@@ -639,6 +639,26 @@ public final class TvOverhaulAcceptanceChecks {
                                         TvSearchMatcher.Mode.EXACT, 12, 20, 5, 18)
                                 .contains("12/20"),
                 "TvDetailAllSourceSearchDialog sizes near-fullscreen (93%x91%) and fits >= 2 rows x 4+ cols simultaneously");
+        // Check the measured horizontal span for common 720p/1080p/4K TV densities,
+        // including wide columns where two rows force a narrower poster.
+        for (int[] screen : new int[][] {{1280, 720, 160}, {1920, 1080, 320},
+                {1920, 1080, 240}, {3840, 2160, 640}}) {
+            float d = screen[2] / 160f;
+            int[] dialog = TvDetailAllSourceSearchDialog.computeDialogBoundsPx(screen[0], screen[1]);
+            int cols = TvDetailAllSourceSearchDialog.computePopupColumns(dialog[0] / d, 1.12f);
+            int inset = Math.round(4 * d);
+            int gridWidth = dialog[0] - 2 * Math.round(18 * d) - 2 * inset;
+            int span = gridWidth / cols;
+            int[] poster = TvDetailAllSourceSearchDialog.computeCardPosterSizePx(
+                    dialog[0], dialog[1], cols, Math.round(18 * d), d);
+            int gap = TvDetailAllSourceSearchDialog.cardOuterGapPx(gridWidth, cols, poster[0], inset, inset);
+            int focusWidth = span - gap;
+            check(focusWidth == Math.min(poster[0] + 2 * inset, span - 2 * inset)
+                            && Math.abs(gap / 2 - (gap - gap / 2)) <= 1,
+                    "Popup result focuses a centered poster-width card at " + screen[0] + "px / " + screen[2] + "dpi");
+        }
+        check(TvDetailAllSourceSearchDialog.cardOuterGapPx(333, 4, 100, 4, 4) == 8,
+                "Popup result preserves its minimum gutter when the actual grid is unusually narrow");
         String detailUiSrc = readTvSrc("TvV17DetailScreen.java");
         String detailHostSrc = readTvSrc("TvDetailHost.java");
         String detailScreenSrc = readTvSrc("DetailScreen.java");
