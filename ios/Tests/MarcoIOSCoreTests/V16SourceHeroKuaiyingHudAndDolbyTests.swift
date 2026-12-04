@@ -1092,10 +1092,13 @@ final class V16SourceHeroKuaiyingHudAndDolbyTests: XCTestCase {
             }
         }
 
-        // DV5 magenta/purple skin-tone reconstruction produces natural warm skin (R > G > B, in [0, 1])
+        // DV5 magenta/purple skin-tone reconstruction (P=+0.0645, T=+0.0779 looks purple in Rec.2020)
+        // produces natural warm skin (R > G > B, in [0, 1]), and green-tinted sky restores to blue (B > G > R)
         let purpleSkinInput = DolbyVisionProfile5ColorMath.encodeBt2020RgbFromIpt(
-            DolbyVisionProfile5ColorMath.IPT(i: 0.50, ct: -0.04, cp: 0.06)
+            DolbyVisionProfile5ColorMath.IPT(i: 0.4454, ct: 0.0645, cp: 0.0779)
         )
+        XCTAssertGreaterThan(purpleSkinInput.r, purpleSkinInput.g, "Unconverted DV5 skin looks magenta/purple (R > G)")
+        XCTAssertGreaterThan(purpleSkinInput.b, purpleSkinInput.g, "Unconverted DV5 skin looks magenta/purple (B > G)")
         let warmSkinP3 = DolbyVisionProfile5ColorMath.reconstructFromRaGlRgb(
             purpleSkinInput,
             colorLevels: .full,
@@ -1107,6 +1110,20 @@ final class V16SourceHeroKuaiyingHudAndDolbyTests: XCTestCase {
         XCTAssertGreaterThan(warmSkinP3.g, warmSkinP3.b, "Restored DV5 skin tone must not invert purple/blue (G > B), got \(warmSkinP3)")
         XCTAssertLessThanOrEqual(warmSkinP3.r, 1.0)
         XCTAssertGreaterThanOrEqual(warmSkinP3.b, 0.0)
+
+        let greenSkyInput = DolbyVisionProfile5ColorMath.encodeBt2020RgbFromIpt(
+            DolbyVisionProfile5ColorMath.IPT(i: 0.3427, ct: -0.1669, cp: -0.2718)
+        )
+        XCTAssertGreaterThan(greenSkyInput.g, greenSkyInput.b, "Unconverted DV5 blue sky looks green (G > B)")
+        let blueSkyP3 = DolbyVisionProfile5ColorMath.reconstructFromRaGlRgb(
+            greenSkyInput,
+            colorLevels: .full,
+            outputGamut: .displayP3,
+            edrHeadroom: 2.0,
+            gammaMode: .linear
+        )
+        XCTAssertGreaterThan(blueSkyP3.b, blueSkyP3.g, "Restored DV5 blue sky must recover blue (B > G), got \(blueSkyP3)")
+        XCTAssertGreaterThan(blueSkyP3.b, blueSkyP3.r, "Restored DV5 blue sky must recover blue (B > R), got \(blueSkyP3)")
 
         // Smooth highlight knee roll-off monotonicity without clipping/NaN
         let midPeak = DolbyVisionProfile5ColorMath.reconstructFromIpt(
@@ -1217,29 +1234,29 @@ final class V16SourceHeroKuaiyingHudAndDolbyTests: XCTestCase {
 
         // 6C. Full 9-key CatVodSpiderios pan.* credential schema in NetdiskCredentialSyncBridge
         let storage = try makeTempStorage(name: "v16_catvod_storage")
-        try storage.setNetdiskCredential("__pus=q1; __puus=q2", for: .quark)
-        try storage.setNetdiskCredential(#"{"cookie":"__pus=u1; __puus=u2","token":"uc_tok_1","refreshToken":"uc_rt_1","ut":"uc_ut_1"}"#, for: .uc)
-        try storage.setNetdiskCredential("BDUSS=bd_secret_1; STOKEN=st1", for: .baidu)
-        try storage.setNetdiskCredential("UID=115_u; CID=115_c; SEID=115_s", for: .drive115)
-        try storage.setNetdiskCredential("auth_123_secret", for: .pan123)
-        try storage.setNetdiskCredential("COOKIE_LOGIN_USER=ty189", for: .tianyi)
-        try storage.setNetdiskCredential("session_139_val", for: .yidong)
-        try storage.setNetdiskCredential("gy_token_val", for: .guangya)
-        try storage.setNetdiskCredential("xl_thunder_cfg", for: .xunlei)
+        try storage.setNetdiskCredential("__pus=q1_valid_token_01; __puus=q2_valid_token_01", for: .quark)
+        try storage.setNetdiskCredential(#"{"cookie":"__pus=u1_valid_token_01; __puus=u2_valid_token_01","token":"uc_tok_valid_0001","refreshToken":"uc_rt_valid_0001","ut":"uc_ut_valid_0001"}"#, for: .uc)
+        try storage.setNetdiskCredential("BDUSS=bd_secret_valid_0001; STOKEN=st1_valid_0001", for: .baidu)
+        try storage.setNetdiskCredential("UID=115_u_valid_01; CID=115_c_valid_01; SEID=115_s_valid_01", for: .drive115)
+        try storage.setNetdiskCredential("auth_123_secret_v16_token_01", for: .pan123)
+        try storage.setNetdiskCredential("COOKIE_LOGIN_USER=ty189_valid_session_01", for: .tianyi)
+        try storage.setNetdiskCredential("session_139_val_v16_token_01", for: .yidong)
+        try storage.setNetdiskCredential("gy_token_val_v16_token_01", for: .guangya)
+        try storage.setNetdiskCredential("xl_thunder_cfg_v16_token_01", for: .xunlei)
 
         let combinedCfg = NetdiskCredentialSyncBridge.buildCombinedConfigObject(isPrivate: false, storage: storage)
         let panObj = try XCTUnwrap(combinedCfg["pan"] as? [String: [String: String]])
         XCTAssertFalse((panObj["quark"]?["cookie"] ?? "").isEmpty)
-        XCTAssertEqual(panObj["uc"]?["token"], "uc_tok_1")
-        XCTAssertEqual(panObj["uc"]?["refreshToken"], "uc_rt_1")
-        XCTAssertEqual(panObj["uc"]?["ut"], "uc_ut_1")
+        XCTAssertEqual(panObj["uc"]?["token"], "uc_tok_valid_0001")
+        XCTAssertEqual(panObj["uc"]?["refreshToken"], "uc_rt_valid_0001")
+        XCTAssertEqual(panObj["uc"]?["ut"], "uc_ut_valid_0001")
         XCTAssertFalse((panObj["baidu"]?["cookie"] ?? "").isEmpty)
         XCTAssertFalse((panObj["pan115"]?["cookie"] ?? "").isEmpty)
-        XCTAssertEqual(panObj["pan123"]?["auth"], "auth_123_secret")
+        XCTAssertEqual(panObj["pan123"]?["auth"], "auth_123_secret_v16_token_01")
         XCTAssertFalse((panObj["pan189"]?["cookie"] ?? "").isEmpty)
-        XCTAssertEqual(panObj["new139"]?["session"], "session_139_val")
-        XCTAssertEqual(panObj["guangya"]?["token"], "gy_token_val")
-        XCTAssertEqual(panObj["thunder"]?["config"], "xl_thunder_cfg")
+        XCTAssertEqual(panObj["new139"]?["session"], "session_139_val_v16_token_01")
+        XCTAssertEqual(panObj["guangya"]?["token"], "gy_token_val_v16_token_01")
+        XCTAssertEqual(panObj["thunder"]?["config"], "xl_thunder_cfg_v16_token_01")
 
         // 6D. Durable catpaw://<hash> rewrite & /imageProxy unwrap + local proxy URL resolution
         let bundleHash = CatpawSourceHost.sha256Hex(catVodBundleData)

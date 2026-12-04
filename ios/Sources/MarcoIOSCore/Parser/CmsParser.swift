@@ -139,8 +139,23 @@ public enum CmsParser {
         if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
             return normalizeUrl(trimmed)
         }
-        if lower.hasPrefix("csp_") {
+        if lower.hasPrefix("csp_") || lower.hasPrefix("data:") {
             return trimmed
+        }
+        // Preserve any non-HTTP absolute URI scheme (e.g. catpaw://, mmpaw://, mmjs://, mmquark://, push://, clan://, file://, rtmp://)
+        if let schemeSep = trimmed.range(of: "://"), schemeSep.lowerBound > trimmed.startIndex {
+            let candidateScheme = trimmed[..<schemeSep.lowerBound]
+            if let first = candidateScheme.unicodeScalars.first,
+               (first >= "A" && first <= "Z") || (first >= "a" && first <= "z"),
+               candidateScheme.unicodeScalars.allSatisfy({
+                   ($0 >= "A" && $0 <= "Z")
+                       || ($0 >= "a" && $0 <= "z")
+                       || ($0 >= "0" && $0 <= "9")
+                       || $0 == "+" || $0 == "-" || $0 == "."
+               })
+            {
+                return trimmed
+            }
         }
         let cleanBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanBase.isEmpty else { return trimmed }
