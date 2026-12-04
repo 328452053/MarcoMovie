@@ -520,16 +520,27 @@ public final class TvEpisodeMetadataChecks {
                 "live and protected content excluded");
         TvEpisodeMetadata missing = TvEpisodeMetadata.fromSource(null);
         expect(
-                TvEpisodeFocusCard.collapseMissingArt(true, missing, true, false, false, false)
+                TvEpisodeFocusCard.collapseMissingArt(true, missing, true, false)
+                        && !TvEpisodeFocusCard.collapseMissingArt(false, missing, true, false)
+                        && !TvEpisodeFocusCard.collapseMissingArt(true, missing, true, true)
+                        && !TvEpisodeFocusCard.collapseMissingArt(true, missing, false, false)
                         && !TvEpisodeFocusCard.collapseMissingArt(
-                                false, missing, true, false, false, false)
-                        && !TvEpisodeFocusCard.collapseMissingArt(
-                                true, missing, true, false, false, true)
-                        && !TvEpisodeFocusCard.collapseMissingArt(
-                                true, missing, true, true, false, false)
-                        && !TvEpisodeFocusCard.collapseMissingArt(
-                                true, missing.fill("", "剧情", ""), true, false, false, false),
-                "only finished genuinely empty cards fold their image area");
+                                true, missing.fill("", "剧情", ""), true, false),
+                "a missing or failed last picture folds immediately once the request is finished");
+        String[] variants = {"第 1 集", "第一集", "EP01", "Episode 1", "1"};
+        for (String v : variants) {
+            expect(
+                    TvEpisodeFocusCard.distinctTitle("第01集", v).isEmpty()
+                            && TvEpisodeFocusCard.episodeHeading("第01集", v).equals("第01集"),
+                    "equivalent number used once for text and accessibility");
+        }
+        expect(
+                !TvEpisodeFocusCard.distinctTitle("第01集", "第一集的秘密").isEmpty()
+                        && !TvEpisodeFocusCard.distinctTitle("第21集", "1").isEmpty()
+                        && !TvEpisodeFocusCard.distinctTitle("S02E01", "S01E01").isEmpty()
+                        && !TvEpisodeFocusCard.distinctTitle("第01集", "S02E01").isEmpty()
+                        && TvEpisodeFocusCard.distinctTitle("第2季 · 第01集", "Episode 1").isEmpty(),
+                "preserve genuine titles and extra season information");
     }
 
     public static void main(String[] args) throws Exception {

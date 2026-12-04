@@ -21,6 +21,10 @@ final class HomeScreen {
     static final int MAX_RETAINED_CARDS = 360;
     static final long HERO_CROSSFADE_DURATION_MS = 360L;
     static final long HERO_FOCUS_DEBOUNCE_MS = 180L;
+    private static final long NAVIGATION_QUIET_MS = 160L;
+    private long navigationUntil;
+    private boolean navigationBusy, viewportPostersDeferred;
+    private Runnable deferredFocusWork;
     static final float[] BOTTOM_FEATHER_POSITIONS =
             HeroBackdropStageView.BOTTOM_FEATHER_POSITIONS;
     static final float[] BOTTOM_FEATHER_ALPHAS = HeroBackdropStageView.BOTTOM_FEATHER_ALPHAS;
@@ -145,6 +149,57 @@ final class HomeScreen {
                         a.prefs.getInt(Prefs.HOME_COLUMNS, 5),
                         a.formFactor,
                         a.isPortrait());
+    }
+
+    // A single trailing callback for a burst, not a posted task or a tree walk for every frame.
+    private final Runnable settleNavigation = new Runnable() {
+        @Override public void run() {
+            if (!navigationBusy) return;
+            long remaining = navigationUntil - android.os.SystemClock.uptimeMillis();
+            if (remaining > 0 && active()) {
+                a.ui.postDelayed(this, remaining);
+                return;
+            }
+            navigationBusy = false;
+            Runnable work = deferredFocusWork;
+            deferredFocusWork = null;
+            boolean scan = viewportPostersDeferred;
+            viewportPostersDeferred = false;
+            if (!active() || a.current == null || a.current.retainedHome != HomeScreen.this) return;
+            int sy = a.scroll == null ? 0 : a.scroll.getScrollY();
+            syncBackdropScrollState(sy);
+            if (ambient != null) {
+                ambient.setNavigationPaused(false);
+                ambient.setScrollReveal(HomeAmbient.computeScrollReveal(sy, curatedHeroHeightPx));
+                if (fullBleedTvHero && lastHeroAmbientC0 != 0
+                        && !shouldAllowCardAmbientFollow(true, sy, heroBackdropStageHeightPx)) {
+                    ambient.followHeroColors(lastHeroAmbientC0, lastHeroAmbientC1);
+                }
+            }
+            if (work != null) work.run();
+            if (scan && curatedHost != null) resumeVisibleMissingPosters(curatedHost);
+        }
+    };
+
+    boolean isNavigating() { return navigationBusy; }
+
+    private void beginNavigation() {
+        if (!a.isTvDevice() || !active()) return;
+        navigationUntil = android.os.SystemClock.uptimeMillis() + NAVIGATION_QUIET_MS;
+        if (navigationBusy) return;
+        navigationBusy = true;
+        if (ambient != null) ambient.setNavigationPaused(true);
+        a.ui.postDelayed(settleNavigation, NAVIGATION_QUIET_MS);
+    }
+
+    private void finishFocusedWork(View owner, Runnable work) {
+        if (!navigationBusy) {
+            if (active() && owner.hasFocus()) work.run();
+            return;
+        }
+        deferredFocusWork = () -> {
+            if (active() && owner.hasFocus() && owner.isShown()) work.run();
+        };
     }
 
     boolean active() {
@@ -463,22 +518,18 @@ final class HomeScreen {
         libraryParent.addView(footer);
         more.setVisibility(View.GONE);
         final int[] lastHomeScrollY = {Integer.MIN_VALUE};
-        final boolean[] posterScanQueued = {false};
-        final Runnable loadScrolledPosters =
-                () -> {
-                    posterScanQueued[0] = false;
-                    if (active() && curatedHost != null) resumeVisibleMissingPosters(curatedHost);
-                };
         final android.view.ViewTreeObserver.OnScrollChangedListener homeScrollListener =
                 () -> {
                     if (!active() || a.scroll == null) return;
                     int sy = a.scroll.getScrollY();
                     // Window-wide notifications include every horizontal shelf animation.
                     if (sy == lastHomeScrollY[0]) return;
+                    boolean scrolling = lastHomeScrollY[0] != Integer.MIN_VALUE;
                     lastHomeScrollY[0] = sy;
+                    if (scrolling) beginNavigation();
                     if (a.homeDock != null) a.homeDock.onScrollY(sy);
                     syncBackdropScrollState(sy);
-                    if (ambient != null) {
+                    if (ambient != null && !navigationBusy) {
                         ambient.setScrollReveal(
                                 HomeAmbient.computeScrollReveal(sy, curatedHeroHeightPx));
                         if (fullBleedTvHero
@@ -489,10 +540,7 @@ final class HomeScreen {
                             ambient.followHeroColors(lastHeroAmbientC0, lastHeroAmbientC1);
                         }
                     }
-                    if (curatedHost != null && !posterScanQueued[0]) {
-                        posterScanQueued[0] = true;
-                        curatedHost.postDelayed(loadScrolledPosters, 85L);
-                    }
+                    if (curatedHost != null && scrolling) viewportPostersDeferred = true;
                     if (sy <= 0) return;
                     View child = a.scroll.getChildAt(0);
                     if (child == null) return;
@@ -536,8 +584,10 @@ final class HomeScreen {
 
                     @Override
                     public void onViewDetachedFromWindow(View v) {
-                        if (curatedHost != null) curatedHost.removeCallbacks(loadScrolledPosters);
-                        posterScanQueued[0] = false;
+                        a.ui.removeCallbacks(settleNavigation);
+                        deferredFocusWork = null;
+                        navigationBusy = viewportPostersDeferred = false;
+                        if (ambient != null) ambient.setNavigationPaused(false);
                         lastHomeScrollY[0] = Integer.MIN_VALUE;
                         android.view.ViewTreeObserver scrollVto = v.getViewTreeObserver();
                         if (scrollVto != null && scrollVto.isAlive()) {
@@ -599,7 +649,7 @@ final class HomeScreen {
         if (saved != null
                 && (state.snapshot != null || System.currentTimeMillis() - saved.time < 300000)) {
             snapshot = saved;
-            renderSnapshot();
+            renderSnapshot(!deferred);
             if (deferred && needsLibraryRefresh(saved, true)) offerSourceLibrary();
             return;
         }
@@ -608,7 +658,7 @@ final class HomeScreen {
             if (disk != null && !disk.videos.isEmpty()) {
                 snapshot = disk;
                 a.homeData.put(site.key, disk);
-                renderSnapshot();
+                renderSnapshot(!deferred);
                 if (needsLibraryRefresh(disk, a.isTvDevice())) {
                     if (deferred) offerSourceLibrary();
                     else refreshHomeSilently();
@@ -654,7 +704,7 @@ final class HomeScreen {
                 restoreFocus();
             }
         }
-        libraryAction.setText(snapshot == null ? "打开片库" : "刷新片库");
+        libraryAction.setText(snapshot == null || !state.ready ? "打开片库" : "刷新片库");
         libraryAction.setVisibility(View.VISIBLE);
         wireNavigation();
     }
@@ -666,7 +716,8 @@ final class HomeScreen {
         filterToggle.setVisibility(
                 SourceController.isConfigOrNetdiskSite(site) ? View.GONE : View.VISIBLE);
         wireNavigation();
-        if (snapshot == null) loadHome();
+        if (snapshot == null || snapshot.recommendationsPending) loadHome();
+        else if (!state.ready && !state.category.isEmpty()) loadCategory(true);
         else refreshHomeSilently();
     }
 
@@ -1099,7 +1150,10 @@ final class HomeScreen {
     boolean resume() {
         if (retainedRoot == null
                 || state == null
-                || !state.ready
+                || (!state.ready
+                        && !(snapshot == null
+                                && libraryAction != null
+                                && libraryAction.getVisibility() == View.VISIBLE))
                 || busy
                 || retainedWidth != a.windowWidth()
                 || retainedHeight != a.windowHeight()
@@ -1119,7 +1173,10 @@ final class HomeScreen {
         a.scroll = retainedScroll;
         a.homeDock = retainedDock;
         a.homeAmbient = ambient;
-        if (ambient != null) ambient.setStagePaused(false);
+        if (ambient != null) {
+            ambient.setStagePaused(false);
+            if (!navigationBusy) ambient.setNavigationPaused(false);
+        }
         boolean alreadyAttached = retainedRoot.isAttachedToWindow();
         a.presentRoot(retainedRoot, false);
         historySection();
@@ -1213,6 +1270,10 @@ final class HomeScreen {
 
     private void resumeVisibleMissingPosters(View rootView) {
         if (rootView == null) return;
+        if (navigationBusy) {
+            viewportPostersDeferred = true;
+            return;
+        }
         android.graphics.Rect vis = new android.graphics.Rect();
         resumeVisibleMissingPostersWalk(rootView, vis);
     }
@@ -1847,8 +1908,8 @@ final class HomeScreen {
                                     heroBackdropStageHeightPx > 0
                                             ? heroBackdropStageHeightPx
                                             : a.dp(360);
-                            ImmersivePoster.prewarmArtworkAndLogo(
-                                    a, histStub, a.windowWidth(), targetH);
+                            finishFocusedWork(v, () -> ImmersivePoster.prewarmArtworkAndLogo(
+                                    a, histStub, a.windowWidth(), targetH));
                             String histBadge = formatCuratedHistoryBadge(entry);
                             String histEyebrow =
                                     histBadge.isEmpty()
@@ -1862,7 +1923,7 @@ final class HomeScreen {
                             Runnable task =
                                     () -> {
                                         pendingPrefetch[0] = null;
-                                        if (v.hasFocus() && active()) {
+                                        if (v.hasFocus() && active() && !navigationBusy) {
                                             CatalogScreen.prefetchHistoryEntry(a, entry);
                                         }
                                     };
@@ -1940,8 +2001,15 @@ final class HomeScreen {
         if (heroBackdropStage == null) return;
         float alpha = computeBackdropScrollAlpha(scrollY, heroBackdropStageHeightPx);
         float parallaxY = computeBackdropParallaxY(scrollY, heroBackdropStageHeightPx);
-        heroBackdropStage.setTranslationY(parallaxY);
-        heroBackdropStage.setAlpha(alpha);
+        // Group alpha on the large layered hero allocates a full offscreen target on older HWUI.
+        // During travel draw its normal opaque composition or cull it; restore exact art on idle.
+        if (navigationBusy && android.os.Build.VERSION.SDK_INT <= 28) {
+            alpha = alpha >= 0.5f ? 1f : 0f;
+            parallaxY = 0f;
+        }
+        if (alpha > 0.005f && heroBackdropStage.getTranslationY() != parallaxY)
+            heroBackdropStage.setTranslationY(parallaxY);
+        if (heroBackdropStage.getAlpha() != alpha) heroBackdropStage.setAlpha(alpha);
         int desiredVis = alpha <= 0.005f ? View.INVISIBLE : View.VISIBLE;
         if (heroBackdropStage.getVisibility() != desiredVis) {
             heroBackdropStage.setVisibility(desiredVis);
@@ -2114,8 +2182,8 @@ final class HomeScreen {
         heroPreviewAnchorView = anchorView;
         final int previewTicket = ticket;
         final int token = heroPreviewToken[0];
-        Runnable task =
-                () -> {
+        Runnable task = new Runnable() {
+            @Override public void run() {
                     pendingHeroPreview = null;
                     if (!active()
                             || previewTicket != ticket
@@ -2128,6 +2196,12 @@ final class HomeScreen {
                     if (anchorView != null && !anchorView.hasFocus()) {
                         return;
                     }
+                    if (navigationBusy) {
+                        pendingHeroPreview = this;
+                        a.ui.postDelayed(this, Math.max(16L,
+                                navigationUntil - android.os.SystemClock.uptimeMillis()));
+                        return;
+                    }
                     if (requireTopLibraryScrollZone) {
                         int sy = a.scroll != null ? a.scroll.getScrollY() : 0;
                         if (sy >= heroBackdropStageHeightPx * 0.55f) {
@@ -2135,7 +2209,8 @@ final class HomeScreen {
                         }
                     }
                     bindHeroDisplay(item, eyebrowLabel, true, true, 1, null, -1);
-                };
+            }
+        };
         pendingHeroPreview = task;
         a.ui.postDelayed(task, HERO_FOCUS_DEBOUNCE_MS);
     }
@@ -2830,6 +2905,7 @@ final class HomeScreen {
                         super.onScrollChanged(l, t, oldl, oldt);
                         LinearLayout s = stripRef[0];
                         if (l == oldl || s == null || getWidth() <= 0) return;
+                        beginNavigation();
                         int visLeft = l - shelfOverscanPx;
                         int visRight = l + getWidth() + shelfOverscanPx;
                         int first = -1, last = -1;
@@ -2969,7 +3045,8 @@ final class HomeScreen {
                             art.requestFocusedCuratedArt();
                             maybeFollowCardAmbient(art);
                             scheduleHeroPreview(v, item, headingText, false);
-                            v.postDelayed(prewarmNearby, HERO_FOCUS_DEBOUNCE_MS);
+                            if (navigationBusy) finishFocusedWork(v, prewarmNearby);
+                            else v.postDelayed(prewarmNearby, HERO_FOCUS_DEBOUNCE_MS);
                         } else if (heroPreviewAnchorView == v) {
                             cancelHeroPreview();
                         }
@@ -3192,6 +3269,10 @@ final class HomeScreen {
     }
 
     void renderSnapshot() {
+        renderSnapshot(true);
+    }
+
+    private void renderSnapshot(boolean allowSourceRequest) {
         if (site != null && a.loadingGuard.releaseIfSiteMatches(site.key, ticket)) {
             a.prefs.edit().putString(Prefs.LOADING_SITE, "").apply();
         }
@@ -3236,6 +3317,9 @@ final class HomeScreen {
             } else {
                 restoreFocus();
             }
+        } else if (!allowSourceRequest && !canRenderCachedCategory(state, snapshot)) {
+            status.setVisibility(View.GONE);
+            offerSourceLibrary();
         } else {
             choose(state.category, false);
             if (switchAnchorActive) {
@@ -3243,6 +3327,13 @@ final class HomeScreen {
                         snapshot != null && !snapshot.recommendationsPending && state.ready);
             }
         }
+    }
+
+    static boolean canRenderCachedCategory(State state, Snapshot snapshot) {
+        return state.category.isEmpty()
+                ? !snapshot.recommendationsPending
+                : state.selectedFilters.isEmpty()
+                        && state.categoryCache.containsKey(state.category);
     }
 
     void reloadCurrentCategory() {
@@ -4389,8 +4480,8 @@ final class HomeScreen {
                         maybeFollowCardAmbient(art);
                         collapseFiltersForBrowsing();
                         if (showDoubanBadge && state != null) {
-                            prewarmFocusNeighborhood(
-                                    state.videos, index, true, index + Math.max(1, COLUMNS));
+                            finishFocusedWork(v, () -> prewarmFocusNeighborhood(
+                                    state.videos, index, true, index + Math.max(1, COLUMNS)));
                         }
                         boolean isFirstLibRow = !rows.isEmpty() && rows.get(0).contains(v);
                         int sy = a.scroll != null ? a.scroll.getScrollY() : 0;
@@ -4420,7 +4511,7 @@ final class HomeScreen {
                             Runnable task =
                                     () -> {
                                         pendingCardPrefetch[0] = null;
-                                        if (v.hasFocus() && active()) {
+                                        if (v.hasFocus() && active() && !navigationBusy) {
                                             SourceController.prefetchDetail(a, site, video);
                                         }
                                     };
@@ -4911,6 +5002,8 @@ final class HomeScreen {
         android.view.ViewParent parent = focus.getParent();
         while (parent != null && parent != a.scroll) parent = parent.getParent();
         if (parent != a.scroll) return false;
+        if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && a.current != null
+                && a.current.retainedHome != null) a.current.retainedHome.beginNavigation();
         int id =
                 key == android.view.KeyEvent.KEYCODE_DPAD_UP
                         ? focus.getNextFocusUpId()
@@ -4931,13 +5024,10 @@ final class HomeScreen {
         }
         target.requestFocus();
         String tag = String.valueOf(target.getTag());
-        boolean hasCuratedTop =
-                a.root != null && a.root.findViewWithTag("home-curated-hero-play") != null;
         if (key == android.view.KeyEvent.KEYCODE_DPAD_UP
                 && (tag.equals("home-curated-hero-play")
-                        || (!hasCuratedTop
-                                && (tag.startsWith("home-history:")
-                                        || tag.equals("home-history-all")))
+                        || ((tag.startsWith("home-history:") || tag.equals("home-history-all"))
+                                && a.root.findViewWithTag("home-curated-hero-play") == null)
                         || (target == focus && a.scroll.getScrollY() < a.dp(120)))) {
             a.smoothHomeScroll(0);
         } else if (!(a.scroll instanceof TvScrollView))

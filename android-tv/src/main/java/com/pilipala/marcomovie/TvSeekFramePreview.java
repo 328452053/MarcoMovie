@@ -45,6 +45,7 @@ final class TvSeekFramePreview {
     private final boolean network;
     private final TvSeekStoryboard storyboard;
     private final TvHlsFramePreview hls;
+    private final TvSeekPerf perf;
     private final int width, height;
     private final LruCache<Integer, Bitmap> cache = new LruCache<>(12);
     private final Runnable dispatch = this::startLatest;
@@ -67,20 +68,32 @@ final class TvSeekFramePreview {
                 || !host.isTvDevice()
                 || episode == null
                 || episode.media == null
-                || site == null
-                || "live".equals(site.key)
+                || site == null) {
+            TvSeekPerf.rejected("no_session");
+            return null;
+        }
+        if ("live".equals(site.key)
                 || episode.media.optBoolean("live")
                 || episode.media.has("drm")
                 || !episode.media.optString("drmLicenseUrl").isEmpty()
-                || !episode.media.optString("drmScheme").isEmpty()) return null;
+                || !episode.media.optString("drmScheme").isEmpty()) {
+            TvSeekPerf.rejected("live_or_protected");
+            return null;
+        }
         String address = episode.url;
-        if (address == null || address.isEmpty()) return null;
+        if (address == null || address.isEmpty()) {
+            TvSeekPerf.rejected("no_media");
+            return null;
+        }
         Uri uri = Uri.parse(address);
         boolean local =
                 "file".equalsIgnoreCase(uri.getScheme())
                         || "content".equalsIgnoreCase(uri.getScheme())
                         || (uri.getScheme() == null && address.startsWith("/"));
-        if (host.privateMode && !local) return null;
+        if (host.privateMode && !local) {
+            TvSeekPerf.rejected("private_network");
+            return null;
+        }
         String vtt = "";
         org.json.JSONArray qualities = episode.media.optJSONArray("qualities");
         if (qualities == null || qualities.length() <= 1) {
@@ -110,7 +123,25 @@ final class TvSeekFramePreview {
             Map<String, String> headers = Cms.inheritedHeaders(site.api, address, site.headers);
             Cms.mergeHeaders(headers, episode.headers);
             hls = TvHlsFramePreview.from(address, headers);
-            if (hls == null && !TvPreviewRangeFile.isPublicFile(address, headers)) return null;
+            if (hls == null && !TvPreviewRangeFile.isPublicFile(address, headers)) {
+                String path = uri.getPath();
+                String reason =
+                        uri.getEncodedQuery() != null
+                                ? "query_policy"
+                                : path != null
+                                                && (path.contains("/proxy/")
+                                                        || path.contains("/stream/"))
+                                        ? "proxy_path"
+                                        : "media_policy";
+                for (String name : headers.keySet()) {
+                    if (!"User-Agent".equalsIgnoreCase(name) && !"Accept".equalsIgnoreCase(name)) {
+                        reason = "headers_policy";
+                        break;
+                    }
+                }
+                TvSeekPerf.rejected(reason);
+                return null;
+            }
         }
         return new TvSeekFramePreview(host, address, !local, track, hls, anchor);
     }
@@ -129,9 +160,13 @@ final class TvSeekFramePreview {
         this.network = network;
         this.storyboard = track;
         this.hls = hls;
+        perf =
+                new TvSeekPerf(
+                        track != null ? "vtt" : hls != null ? "hls" : network ? "mp4" : "local");
         readMs = network ? 400 : 100;
         width = PlayerChrome.vp(host, 192);
         height = PlayerChrome.vp(host, 108);
+        perf.report(TvSeekPerf.Event.CREATED, "eligible", 0, 0, 0L, width, height);
     }
 
     void request(int positionMs, int durationMs) {
@@ -164,9 +199,31 @@ final class TvSeekFramePreview {
         duration = durationMs;
         target = Math.max(0, Math.min(positionMs, durationMs - 1));
         wanted = keyAt(target);
-        if (budget == null)
+        if (budget == null) {
             budget = new TvPreviewRangeFile.Budget(hls == null ? null : hls.userAgent);
+            perf.report(
+                    TvSeekPerf.Event.REQUEST,
+                    remoteGesture == null ? "touch" : "remote",
+                    target,
+                    duration,
+                    0L,
+                    0,
+                    0);
+        }
         if (wanted < 0) {
+            if (hls != null && hls.ready()) {
+                boolean mismatch = !hls.matchesDuration(duration);
+                perf.report(
+                        TvSeekPerf.Event.FAILURE,
+                        mismatch ? "duration_mismatch" : "segment_gap",
+                        target,
+                        mismatch ? hls.durationMs() : duration,
+                        0L,
+                        0,
+                        0);
+            } else if (storyboard != null) {
+                perf.report(TvSeekPerf.Event.FAILURE, "cue_gap", target, duration, 0L, 0, 0);
+            }
             hide();
             return;
         }
@@ -202,8 +259,18 @@ final class TvSeekFramePreview {
                 || busy
                 || wanted < 0
                 || budget == null
-                || !budget.active()
                 || SystemClock.uptimeMillis() < retryAfter) return;
+        if (!budget.active()) {
+            perf.report(
+                    TvSeekPerf.Event.FAILURE,
+                    budget.cancelled() ? "cancelled" : "byte_budget",
+                    target,
+                    duration,
+                    0L,
+                    0,
+                    0);
+            return;
+        }
         final int token = gesture;
         long now = SystemClock.uptimeMillis();
         int requested =
@@ -222,7 +289,15 @@ final class TvSeekFramePreview {
                                 if (hls != null) hls.prepare(currentBudget);
                                 else parsed = storyboard.load(currentBudget);
                             }
-                        } catch (Exception ignored) {
+                        } catch (Exception unavailable) {
+                            perf.report(
+                                    TvSeekPerf.Event.FAILURE,
+                                    TvSeekPerf.failure(unavailable),
+                                    key,
+                                    0,
+                                    now,
+                                    0,
+                                    0);
                         }
                         final List<TvSeekStoryboard.Cue> cues = parsed;
                         ui.post(
@@ -235,6 +310,14 @@ final class TvSeekFramePreview {
                                             return;
                                         }
                                         if (cues != null) storyboard.install(cues);
+                                        perf.report(
+                                                TvSeekPerf.Event.INDEX,
+                                                "ready",
+                                                hls == null ? 0 : hls.durationMs(),
+                                                duration,
+                                                now,
+                                                0,
+                                                0);
                                         wanted = -1;
                                     }
                                     update(target, duration);
@@ -256,6 +339,23 @@ final class TvSeekFramePreview {
                                     if (result != null) {
                                         cache.put(key, result);
                                         lastReady = key;
+                                        perf.report(
+                                                TvSeekPerf.Event.DECODED,
+                                                "ready",
+                                                sampleTime(key),
+                                                target,
+                                                started,
+                                                result.getWidth(),
+                                                result.getHeight());
+                                        if (key != wanted && !near(key, SystemClock.uptimeMillis()))
+                                            perf.report(
+                                                    TvSeekPerf.Event.DROPPED,
+                                                    "outside_cursor",
+                                                    sampleTime(key),
+                                                    target,
+                                                    started,
+                                                    0,
+                                                    0);
                                         readMs =
                                                 Math.min(
                                                         1500L,
@@ -267,6 +367,15 @@ final class TvSeekFramePreview {
                                     } else {
                                         missing.put(key, true);
                                     }
+                                } else if (result != null) {
+                                    perf.report(
+                                            TvSeekPerf.Event.DROPPED,
+                                            "gesture_ended",
+                                            sampleTime(key),
+                                            target,
+                                            started,
+                                            0,
+                                            0);
                                 }
                                 if (!closed && wanted >= 0) update(target, duration);
                             });
@@ -274,11 +383,25 @@ final class TvSeekFramePreview {
     }
 
     private Bitmap extract(int position, TvPreviewRangeFile.Budget currentBudget) {
-        if (storyboard != null) return TvStoryboardImage.decode(storyboard, storyboard.cue(position), currentBudget);
+        long started = SystemClock.uptimeMillis();
+        if (storyboard != null) {
+            Bitmap picture =
+                    TvStoryboardImage.decode(storyboard, storyboard.cue(position), currentBudget);
+            if (picture == null)
+                perf.report(
+                        TvSeekPerf.Event.FAILURE,
+                        "cue_image",
+                        sampleTime(position),
+                        0,
+                        started,
+                        0,
+                        0);
+            return picture;
+        }
         MediaMetadataRetriever retriever = null;
         MediaDataSource remote = null;
         try {
-            if (hls != null) return hls.frame(position, currentBudget);
+            if (hls != null) return hls.frame(position, currentBudget, perf);
             retriever = new MediaMetadataRetriever();
             if (network) {
                 TvPreviewRangeFile file = new TvPreviewRangeFile(new URL(address), currentBudget);
@@ -308,8 +431,19 @@ final class TvSeekFramePreview {
                     retriever.setDataSource(uri.getPath());
                 else retriever.setDataSource(app, uri);
             }
-            return decodeStill(retriever, position * 1000L);
+            Bitmap result = decodeStill(retriever, position * 1000L);
+            if (result == null)
+                perf.report(TvSeekPerf.Event.FAILURE, "decoder_frame", position, 0, started, 0, 0);
+            return result;
         } catch (Exception | OutOfMemoryError unreadable) {
+            perf.report(
+                    TvSeekPerf.Event.FAILURE,
+                    TvSeekPerf.failure(unreadable),
+                    position,
+                    0,
+                    started,
+                    0,
+                    0);
             return null;
         } finally {
             try {
@@ -353,7 +487,26 @@ final class TvSeekFramePreview {
     private void show(int key, Bitmap frame) {
         if (panel == null) {
             Context context = layer.getContext();
-            panel = new LinearLayout(context);
+            panel =
+                    new LinearLayout(context) {
+                        private int lastDrawn = -1;
+
+                        @Override
+                        protected void dispatchDraw(android.graphics.Canvas canvas) {
+                            super.dispatchDraw(canvas);
+                            if (shown >= 0 && shown != lastDrawn) {
+                                lastDrawn = shown;
+                                perf.report(
+                                        TvSeekPerf.Event.SHOWN,
+                                        "drawn",
+                                        sampleTime(shown),
+                                        target,
+                                        0L,
+                                        getWidth(),
+                                        getHeight());
+                            }
+                        }
+                    };
             panel.setTag("tv-seek-frame-preview");
             panel.setOrientation(LinearLayout.VERTICAL);
             panel.setGravity(Gravity.CENTER_HORIZONTAL);

@@ -30,6 +30,13 @@ public final class R3HudChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        check("http_416".equals(TvSeekPerf.failure(new TvSeekStoryboard.HttpFailure(416))),
+                "Seek diagnostics carry only the numeric rejected HTTP status");
+        check("unavailable".equals(TvSeekPerf.failure(new java.io.IOException("https://example.test/private?secret=fixture"))),
+                "Seek diagnostics redact external error messages");
+        check("network_timeout".equals(TvSeekPerf.failure(new java.net.SocketTimeoutException()))
+                        && "decoder_frame".equals(TvSeekPerf.failure(new java.io.IOException("Preview decoder frame"))),
+                "Seek diagnostics distinguish network and Android decoder failures");
         testSeekPreviewPreference();
         testDualStyleFramelessContracts();
         testClassicPillLabelsAndHeaderTitle();

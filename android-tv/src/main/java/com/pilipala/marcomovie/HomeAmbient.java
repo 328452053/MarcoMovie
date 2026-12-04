@@ -69,7 +69,8 @@ final class HomeAmbient extends View {
     private boolean shadersDirty = true;
     private int lastBaseW = -1, lastBaseH = -1;
     boolean loopRunning;
-    private boolean stagePaused;
+    private boolean stagePaused, navigationPaused, hasDeferredColors;
+    private int deferredLeft, deferredRight;
     private float scrollReveal = 1f;
 
     static float computeScrollReveal(int scrollY, int heroHeightPx) {
@@ -282,7 +283,7 @@ final class HomeAmbient extends View {
     }
 
     void posterReady(ImageView image) {
-        if (!adaptivePosterMode || image != wanted) return;
+        if (navigationPaused || !adaptivePosterMode || image != wanted) return;
         if (pending != null) removeCallbacks(pending);
         pending =
                 () -> {
@@ -500,6 +501,12 @@ final class HomeAmbient extends View {
     }
 
     void transition(int first, int second) {
+        if (navigationPaused) {
+            deferredLeft = first;
+            deferredRight = second;
+            hasDeferredColors = true;
+            return;
+        }
         if (left == first && right == second) return;
         applied++;
         startLeft = curLeft;
@@ -678,7 +685,7 @@ final class HomeAmbient extends View {
     }
 
     private boolean shouldAnimate() {
-        if (stagePaused
+        if (navigationPaused || stagePaused
                 || !isAttachedToWindow()
                 || getVisibility() != View.VISIBLE
                 || getWindowVisibility() != View.VISIBLE
@@ -692,6 +699,29 @@ final class HomeAmbient extends View {
             return morphProgress < 1f;
         }
         return true;
+    }
+
+    void setNavigationPaused(boolean paused) {
+        if (navigationPaused == paused) return;
+        navigationPaused = paused;
+        if (paused) {
+            if (pending != null) removeCallbacks(pending);
+            pending = null;
+            // The TV renderer now draws a single existing texture instead of compositing two.
+            if (morphProgress < 1f) {
+                morphProgress = 1f;
+                curLeft = left;
+                curRight = right;
+                curMid = targetMid;
+                cachedPrevBitmap = null;
+                invalidate();
+            }
+        } else if (!stagePaused && isAttachedToWindow()) {
+            if (wanted != null) posterReady(wanted);
+            else if (hasDeferredColors) transition(deferredLeft, deferredRight);
+        }
+        hasDeferredColors = false;
+        syncMotionLoop();
     }
 
     /**

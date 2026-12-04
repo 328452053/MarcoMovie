@@ -4013,7 +4013,12 @@ final class SourcePicker {
                     });
             return;
         }
-        commitSelectedSiteForCrashGuard(a, site.key);
+        if (HomeScreen.deferPluginLibrary(a.isTvDevice() && !a.privateMode, false, site)) {
+            // Cached listings need no crash marker. The loader claims one before calling the plugin.
+            saveSelectedSiteOnly(a, site.key);
+        } else {
+            commitSelectedSiteForCrashGuard(a, site.key);
+        }
         handingOff[0] = true;
         if (a.activePickerOrigin == origin) a.activePickerOrigin = null;
         dialog.dismiss();

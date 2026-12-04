@@ -146,11 +146,11 @@ final class TvV17PosterCard {
             this.rim = rim;
         }
 
-        void update(boolean focused, boolean reduced, float maxTy, float liftedTz) {
+        void update(boolean focused, boolean reduced, boolean immediate, float maxTy, float liftedTz) {
             this.maxTyPx = maxTy;
             this.liftedTzPx = liftedTz;
             float targetP = (!reduced && focused) ? 1f : 0f;
-            if (reduced || !artSurface.isAttachedToWindow()) {
+            if (immediate || reduced || !artSurface.isAttachedToWindow()) {
                 stop();
                 progress.snap(targetP);
                 apply(targetP);
@@ -417,6 +417,8 @@ final class TvV17PosterCard {
             }
             card.setTag(TAG_LIFT_CTRL, ctrl);
         }
-        ctrl.update(focused, reduced, a.dp(4.5f), a.dp(4));
+        boolean immediate = Build.VERSION.SDK_INT <= 28 && a.current != null && a.current.home
+                && a.current.retainedHome != null && a.current.retainedHome.isNavigating();
+        ctrl.update(focused, reduced, immediate, a.dp(4.5f), a.dp(4));
     }
 }

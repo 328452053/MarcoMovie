@@ -18,15 +18,13 @@ final class TvScrollView extends ScrollView {
         private final int overscanPx;
         private int lastFirst = Integer.MIN_VALUE;
         private int lastLast = Integer.MIN_VALUE;
+        private int previousBottom, firstBottom, lastTop, nextTop;
 
         ViewportLinearLayout(MainActivity host, TvScrollView viewport) {
             super(host);
             setOrientation(VERTICAL);
             this.viewport = viewport;
             this.overscanPx = host != null ? host.dp(48) : 96;
-            if (viewport != null) {
-                viewport.registerCullingGroup(this);
-            }
         }
 
         private int computeOffsetYInViewport() {
@@ -40,28 +38,59 @@ final class TvScrollView extends ScrollView {
             return p == viewport ? offsetY : Integer.MIN_VALUE;
         }
 
-        void syncViewportRange() {
-            if (viewport == null || viewport.getHeight() <= 0 || getOrientation() != VERTICAL) {
-                return;
-            }
-            int offsetY = computeOffsetYInViewport();
-            if (offsetY == Integer.MIN_VALUE) return;
-            int visTop = viewport.getScrollY() - offsetY - overscanPx;
-            int visBottom = viewport.getScrollY() + viewport.getHeight() - offsetY + overscanPx;
-            int first = -1;
-            int last = -1;
+        // All rows are vertically ordered. Between two edge crossings, their retained display
+        // list is identical; checking four boundaries avoids walking every row for each pixel.
+        static boolean sameRange(int top, int bottom, int previousBottom, int firstBottom,
+                int lastTop, int nextTop) {
+            return previousBottom < top && top <= firstBottom && lastTop <= bottom && bottom < nextTop;
+        }
+
+        private void updateRange(int top, int bottom, boolean invalidateChanged) {
+            if (lastFirst >= 0 && sameRange(top, bottom, previousBottom, firstBottom, lastTop, nextTop)) return;
+            if (lastFirst == -1 && previousBottom < top && bottom < nextTop) return;
+            int first = -1, last = -1;
+            previousBottom = Integer.MIN_VALUE;
+            nextTop = Integer.MAX_VALUE;
             for (int i = 0, count = getChildCount(); i < count; i++) {
                 View child = getChildAt(i);
                 if (child.getVisibility() == GONE) continue;
-                if (child.getBottom() < visTop || child.getTop() > visBottom) continue;
-                if (first < 0) first = i;
+                if (child.getBottom() < top) {
+                    previousBottom = child.getBottom();
+                    continue;
+                }
+                if (child.getTop() > bottom) {
+                    nextTop = child.getTop();
+                    break;
+                }
+                if (first < 0) {
+                    first = i;
+                    firstBottom = child.getBottom();
+                }
                 last = i;
+                lastTop = child.getTop();
             }
-            if (first != lastFirst || last != lastLast) {
-                lastFirst = first;
-                lastLast = last;
-                invalidate();
-            }
+            boolean changed = first != lastFirst || last != lastLast;
+            lastFirst = first;
+            lastLast = last;
+            if (changed && invalidateChanged) invalidate();
+        }
+
+        void syncViewportRange() {
+            if (viewport == null || viewport.getHeight() <= 0 || getOrientation() != VERTICAL) return;
+            int offset = computeOffsetYInViewport();
+            if (offset == Integer.MIN_VALUE) return;
+            int top = viewport.getScrollY() - offset;
+            updateRange(top - overscanPx, top + viewport.getHeight() + overscanPx, true);
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            if (viewport != null) viewport.registerCullingGroup(this);
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (viewport != null) viewport.cullingGroups.remove(this);
+            super.onDetachedFromWindow();
         }
 
         @Override
@@ -85,18 +114,11 @@ final class TvScrollView extends ScrollView {
             int visTop = viewport.getScrollY() - offsetY - overscanPx;
             int visBottom = viewport.getScrollY() + viewport.getHeight() - offsetY + overscanPx;
             long drawTime = getDrawingTime();
-            int first = -1;
-            int last = -1;
-            for (int i = 0, count = getChildCount(); i < count; i++) {
+            updateRange(visTop, visBottom, false);
+            for (int i = lastFirst; i >= 0 && i <= lastLast; i++) {
                 View child = getChildAt(i);
-                if (child.getVisibility() == GONE) continue;
-                if (child.getBottom() < visTop || child.getTop() > visBottom) continue;
-                if (first < 0) first = i;
-                last = i;
-                drawChild(canvas, child, drawTime);
+                if (child.getVisibility() != GONE) drawChild(canvas, child, drawTime);
             }
-            lastFirst = first;
-            lastLast = last;
         }
     }
 

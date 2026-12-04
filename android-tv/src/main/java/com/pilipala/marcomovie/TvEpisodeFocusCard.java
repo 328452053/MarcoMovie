@@ -456,7 +456,8 @@ final class TvEpisodeFocusCard extends LinearLayout {
         String official = info.title;
         if (official.isEmpty() && scraped != null) official = scraped.episodeTitle;
         if (official.isEmpty() && !label.equals(displayNumber)) official = label;
-        boolean distinct = !official.isEmpty() && !displayNumber.contains(official);
+        official = distinctTitle(displayNumber, official);
+        boolean distinct = !official.isEmpty();
         number.setText(displayNumber);
         title.setText(distinct ? official : "");
         title.setVisibility(distinct ? VISIBLE : GONE);
@@ -498,10 +499,10 @@ final class TvEpisodeFocusCard extends LinearLayout {
                         lookedUp,
                         info,
                         frameUnavailable,
-                        frameReadFailed,
-                        !failedImages.isEmpty(),
                         frameJob != null || !requestedImage.isEmpty());
-        applyMissingLayout(compact);
+        // A retry can replace a failed picture in this cell. Keep the settled compact layout
+        // until real artwork or an overview is available, so focus and scroll do not jump twice.
+        applyMissingLayout(compact || media.getVisibility() == GONE && info.overview.isEmpty());
         String text;
         if (!requestedImage.isEmpty() || frameJob != null || !lookedUp) text = "正在加载本集画面…";
         else if (frameReadFailed || !failedImages.isEmpty()) text = "本集画面加载失败";
@@ -512,24 +513,23 @@ final class TvEpisodeFocusCard extends LinearLayout {
     static boolean collapseMissingArt(
             boolean resolved,
             TvEpisodeMetadata metadata,
-            boolean noFrame,
-            boolean frameFailed,
-            boolean imageFailed,
-            boolean loading) {
+            boolean frameSourcesFinished,
+            boolean imageRequestInFlight) {
         return resolved
                 && metadata != null
                 && metadata.overview.isEmpty()
-                && !metadata.temporarilyUnavailable
-                && noFrame
-                && !frameFailed
-                && !imageFailed
-                && !loading;
+                && frameSourcesFinished
+                && !imageRequestInFlight;
     }
 
     private void applyMissingLayout(boolean compact) {
         int visibility = compact ? GONE : VISIBLE;
         if (media.getVisibility() != visibility) media.setVisibility(visibility);
-        boolean noText = compact && info.broadcastFacts.isEmpty();
+        boolean noText =
+                compact
+                        && lookedUp
+                        && !info.temporarilyUnavailable
+                        && info.broadcastFacts.isEmpty();
         summary.setVisibility(noText ? GONE : VISIBLE);
         int minHeight = compact ? host.dp(42) : 0;
         if (getMinimumHeight() != minHeight) setMinimumHeight(minHeight);
@@ -555,11 +555,46 @@ final class TvEpisodeFocusCard extends LinearLayout {
         return label;
     }
 
+    private static final String ORDINAL = "([0-9]{1,4}|[零〇一二两三四五六七八九十百千]{1,7})";
+    private static final java.util.regex.Pattern NUMBER_ONLY =
+            java.util.regex.Pattern.compile(
+                    "(?i)^(?:(?:第"
+                            + ORDINAL
+                            + "季|s([0-9]{1,3}))[·:：.-]?)?"
+                            + "(?:第"
+                            + ORDINAL
+                            + "[集话話]|(?:episode|ep|e)?([0-9]{1,4}))$");
+
+    private static int ordinal(String raw) {
+        if (raw == null) return -1;
+        if (raw.charAt(0) >= '0' && raw.charAt(0) <= '9') return Integer.parseInt(raw);
+        return TvSeriesScraper.parseChineseNumeral(raw);
+    }
+
+    /** Match only a whole ordinal. A real title containing an episode number is retained. */
+    private static int[] bareNumber(String text) {
+        java.util.regex.Matcher found = NUMBER_ONLY.matcher(text.replaceAll("[\\s　]+", ""));
+        if (!found.matches()) return null;
+        int season = ordinal(found.group(1) != null ? found.group(1) : found.group(2));
+        int episode = ordinal(found.group(3) != null ? found.group(3) : found.group(4));
+        return episode > 0 ? new int[] {season, episode} : null;
+    }
+
+    static String distinctTitle(String label, String official) {
+        String extra = official == null ? "" : official.trim();
+        if (extra.isEmpty() || label.equals(extra)) return "";
+        int[] number = bareNumber(label), other = bareNumber(extra);
+        if (number != null && other != null) {
+            boolean same = number[1] == other[1] && (other[0] == -1 || number[0] == other[0]);
+            return same ? "" : extra;
+        }
+        return label.contains(extra) ? "" : extra;
+    }
+
     static String episodeHeading(String label, String officialTitle) {
         String name = label == null ? "" : label.trim();
-        String extra = officialTitle == null ? "" : officialTitle.trim();
-        if (name.isEmpty()) return extra;
-        return extra.isEmpty() || name.contains(extra) ? name : name + " · " + extra;
+        String extra = distinctTitle(name, officialTitle);
+        return name.isEmpty() ? extra : extra.isEmpty() ? name : name + " · " + extra;
     }
 
     /** Select a single picture. Extra URLs are fallback candidates only when a request fails. */
@@ -641,6 +676,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
             ImageLoader.unbindBitmapTarget(host, stillOwner);
             bindStill(id);
             startLookup();
+            updateArtHint();
         }
     }
 

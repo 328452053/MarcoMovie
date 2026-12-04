@@ -71,6 +71,23 @@ public final class HomeRefreshChecks {
                 !HomeScreen.needsLibraryRefresh(cache, true),
                 "Complete fresh cache requires no action");
         cache.time -= 1800001;
+        HomeScreen.State restored = new HomeScreen.State("plugin");
+        cache.recommendationsPending = true;
+        check(
+                !HomeScreen.canRenderCachedCategory(restored, cache),
+                "Returning during an unfinished recommendations fetch waits for confirmation");
+        cache.recommendationsPending = false;
+        check(
+                HomeScreen.canRenderCachedCategory(restored, cache),
+                "A complete recommendation list redraws offline");
+        restored.category = "drama";
+        check(
+                !HomeScreen.canRenderCachedCategory(restored, cache),
+                "An unfinished category cannot restart the plugin on return");
+        restored.categoryCache.put("drama", new Cms.Listing());
+        check(
+                HomeScreen.canRenderCachedCategory(restored, cache),
+                "A finished category redraws offline");
         check(HomeScreen.needsLibraryRefresh(cache, true), "Expired cache can refresh on request");
         for (float density : new float[] {1f, 1.5f, 2f, 3f}) {
             int minimum = Math.round(4 * density);

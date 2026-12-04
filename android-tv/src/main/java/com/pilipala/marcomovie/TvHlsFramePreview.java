@@ -49,18 +49,33 @@ final class TvHlsFramePreview {
         return s == null ? -1 : s.start;
     }
 
+    int durationMs() {
+        return index.segments.get(index.segments.size() - 1).end;
+    }
+
+    boolean matchesDuration(int duration) {
+        return index.matchesPlaybackDuration(duration);
+    }
+
     Bitmap frame(long ms, TvPreviewRangeFile.Budget budget) throws IOException {
+        return frame(ms, budget, null);
+    }
+
+    Bitmap frame(long ms, TvPreviewRangeFile.Budget budget, TvSeekPerf perf) throws IOException {
         prepare(budget);
         if (ms < 0) ms = Math.min(45000, index.segments.get(index.segments.size() - 1).end / 12);
         TvPreviewHlsIndex.Segment part = index.at(ms);
         if (part == null) return null;
+        long started = android.os.SystemClock.uptimeMillis();
         byte[] bytes = TvSeekStoryboard.download(part.uri, MAX_PREFIX, budget, true);
+        if (budget.cancelled()) throw new IOException("Preview cancelled");
         int first = HlsStreamProxy.findTsSyncOffset(bytes, bytes.length);
         if (bytes.length - first < 3 * 188
                 || bytes[first] != 0x47
                 || bytes[first + 188] != 0x47
-                || bytes[first + 376] != 0x47
-                || budget.cancelled()) return null;
+                || bytes[first + 376] != 0x47) throw new IOException("HLS segment format");
+        if (perf != null)
+            perf.report(TvSeekPerf.Event.SEGMENT, "ts_ready", part.start, part.end, started, 0, 0);
         final int size = (bytes.length - first) / 188 * 188;
         MediaDataSource source =
                 new MediaDataSource() {
@@ -82,8 +97,18 @@ final class TvHlsFramePreview {
                 };
         MediaMetadataRetriever r = new MediaMetadataRetriever();
         try {
-            r.setDataSource(source);
-            return TvSeekFramePreview.decodeStill(r, 0);
+            try {
+                r.setDataSource(source);
+            } catch (RuntimeException invalid) {
+                throw new IOException("Preview decoder source", invalid);
+            }
+            try {
+                Bitmap frame = TvSeekFramePreview.decodeStill(r, 0);
+                if (frame == null) throw new IOException("Preview decoder frame");
+                return frame;
+            } catch (RuntimeException invalid) {
+                throw new IOException("Preview decoder frame", invalid);
+            }
         } finally {
             try {
                 r.release();

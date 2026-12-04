@@ -183,6 +183,15 @@ final class TvSeekStoryboard {
         return download(uri, maxBytes, budget, false);
     }
 
+    static final class HttpFailure extends IOException {
+        final int status;
+
+        HttpFailure(int status) {
+            super("Preview unavailable");
+            this.status = status;
+        }
+    }
+
     static byte[] download(URI uri, int maxBytes, TvPreviewRangeFile.Budget budget, boolean prefix)
             throws IOException {
         if (!budget.active()) throw new IOException("Preview cancelled");
@@ -198,8 +207,7 @@ final class TvSeekStoryboard {
             if (budget.userAgent != null)
                 connection.setRequestProperty("User-Agent", budget.userAgent);
             int status = connection.getResponseCode();
-            if (status != 200 && !(prefix && status == 206))
-                throw new IOException("Preview unavailable");
+            if (status != 200 && !(prefix && status == 206)) throw new HttpFailure(status);
             int length = connection.getContentLength();
             if (status == 206) {
                 String range = connection.getHeaderField("Content-Range");
