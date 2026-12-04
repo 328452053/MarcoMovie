@@ -9,6 +9,8 @@ import Foundation
 /// playable 4K/1080P media streams backed by `NetdiskRangeProxyServer` or `LocalHeaderProxyServer`
 /// with origin-isolated credentials.
 public final class NetdiskShareResolver: @unchecked Sendable {
+    public static let shared = NetdiskShareResolver()
+
     private let session: URLSession
     private let cloudShareClient: CloudShareClient
     private let upstreamFlightLock = NSLock()

@@ -5804,7 +5804,7 @@ public final class CmsClient: @unchecked Sendable {
     public func resolveExternalSubtitleTrack(
         _ track: ExternalSubtitleTrack,
         storage: IOSStorageManager? = nil,
-        netdiskResolver: NetdiskShareResolver = .shared
+        netdiskResolver: NetdiskShareResolver? = nil
     ) async -> ExternalSubtitleTrack? {
         let rawUrl = track.url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawUrl.isEmpty else { return nil }
@@ -5835,7 +5835,8 @@ public final class CmsClient: @unchecked Sendable {
         if Self.isMarcoNativeNetdiskUri(rawUrl)
             || NetdiskShareResolver.isSharePageOrCustomScheme(rawUrl)
         {
-            guard var resolved = try? await netdiskResolver.resolveSubtitleTrack(
+            let activeResolver = netdiskResolver ?? self.netdiskResolver
+            guard var resolved = try? await activeResolver.resolveSubtitleTrack(
                 rawUrl: rawUrl,
                 titleHint: track.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : track.title,
                 storage: storage
