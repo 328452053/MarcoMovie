@@ -814,6 +814,7 @@ final class TvV17DetailScreen {
                                 TvDetailAllSourceSearchDialog.show(
                                         host,
                                         this.video.title,
+                                    isSeriesForSourceSearch(),
                                         (s, v) -> host.openListing(s, v));
                             }
                         });
@@ -1465,6 +1466,11 @@ final class TvV17DetailScreen {
                     headerLogoUrl);
         } catch (Throwable ignored) {
         }
+    }
+
+    boolean isSeriesForSourceSearch() {
+        return (officialDetails != null && officialDetails.episodesCount > 1)
+                || ImmersivePoster.likelySeries(video);
     }
 
     private static String extractTitleSubtitle(Cms.Video video) {

@@ -250,9 +250,36 @@ public final class TvSearchAcceptanceChecks {
                 "one representative per matching imported endpoint remains searchable");
     }
 
+    private static void testSeriesDetailSearch() {
+        TvSearchMatcher.Mode exact = TvSearchMatcher.Mode.EXACT;
+        List<Cms.Video> candidates = new ArrayList<>();
+        for (String name : Arrays.asList("顶楼", "顶楼 第一季", "顶楼 第二季", "顶楼 第三季", "顶楼俱乐部")) {
+            Cms.Video v = new Cms.Video();
+            v.id = name;
+            v.title = name;
+            candidates.add(v);
+        }
+        Cms.Site site = site("sample", "片源");
+        List<GlobalSearchScreen.SourceResult> rows = Collections.singletonList(
+                new GlobalSearchScreen.SourceResult(site, candidates, SearchCoordinator.Outcome.RESULT, null));
+        List<TvSearchMatcher.RankedHit> hits = TvSearchMatcher.collectAndRank(
+                exact, "顶楼", rows, site.key, "", null, true);
+        check(hits.size() == 2 && hits.get(0).video == candidates.get(0)
+                        && hits.get(1).video == candidates.get(1),
+                "series detail keeps the first season with its original site and ID");
+        check(TvSearchMatcher.collectAndRank(exact, "顶楼", rows, "", "", null).size() == 1,
+                "ordinary exact search remains literal");
+        check(TvSearchMatcher.collectAndRank(exact, "顶楼 第二季", rows, "", "", null, true).size() == 1,
+                "later seasons do not inherit the unnumbered series");
+        check(TvSearchMatcher.matchTier(exact, "顶楼 S01", candidates.get(1), null, true)
+                        == TvSearchMatcher.TIER_EXACT,
+                "first season spellings agree within series details");
+    }
+
     public static void main(String[] args) throws Exception {
         sourceChecks();
         testAllMergedSitesAreProbed();
+        testSeriesDetailSearch();
         Path repoRoot = Paths.get(args.length > 0 ? args[0] : ".");
         Path casesPath =
                 args.length > 1 && !args[1].isEmpty()

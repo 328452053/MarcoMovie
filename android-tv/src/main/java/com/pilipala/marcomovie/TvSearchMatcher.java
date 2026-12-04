@@ -52,6 +52,8 @@ final class TvSearchMatcher {
     static final int TIER_NONE = 99;
 
     private static final Pattern MULTI_SPACE = Pattern.compile("\\s+");
+    private static final Pattern FIRST_SEASON_SUFFIX =
+            Pattern.compile("(?:\\s*第\\s*(?:一|0?1)\\s*季|(?:\\s+|(?<=[\u3400-\u9fff]))(?:season\\s*0?1|s0?1))$");
     private static final Pattern LATIN_OR_DIGIT_QUERY = Pattern.compile("^[a-z0-9' -]+$");
     private static final Pattern ALPHA_ONLY_OR_PINYIN = Pattern.compile("^[a-z' -]+$");
 
@@ -120,6 +122,20 @@ final class TvSearchMatcher {
             Mode mode, String rawQuery, Cms.Video video, PhoneticSearchIndex phonetic) {
         if (video == null) return TIER_NONE;
         return matchTier(mode, rawQuery, video.title, video.aliases, phonetic);
+    }
+
+    // Some catalogs omit the first-season suffix on a series details page.
+    // Keep ordinary exact search literal, and compare only the complete work title.
+    static int matchTier(Mode mode, String rawQuery, Cms.Video video,
+            PhoneticSearchIndex phonetic, boolean seriesDetail) {
+        int tier = matchTier(mode, rawQuery, video, phonetic);
+        if (!seriesDetail || mode != Mode.EXACT || tier != TIER_NONE || video == null) return tier;
+        String query = normalizeStrict(rawQuery);
+        String title = normalizeStrict(video.title);
+        if (query.isEmpty() || title.isEmpty()) return TIER_NONE;
+        String baseQuery = FIRST_SEASON_SUFFIX.matcher(query).replaceFirst("").trim();
+        String baseTitle = FIRST_SEASON_SUFFIX.matcher(title).replaceFirst("").trim();
+        return !baseQuery.isEmpty() && baseQuery.equals(baseTitle) ? TIER_EXACT : TIER_NONE;
     }
 
     /**
@@ -489,6 +505,12 @@ final class TvSearchMatcher {
             String activeFilter,
             String preferredSiteKey,
             PhoneticSearchIndex phonetic) {
+        return collectAndRank(mode, rawQuery, sources, activeFilter, preferredSiteKey, phonetic, false);
+    }
+
+    static List<RankedHit> collectAndRank(Mode mode, String rawQuery,
+            List<GlobalSearchScreen.SourceResult> sources, String activeFilter,
+            String preferredSiteKey, PhoneticSearchIndex phonetic, boolean seriesDetail) {
         String normQ = normalizeStrict(rawQuery);
         if (normQ.isEmpty() || sources == null || sources.isEmpty()) {
             return Collections.emptyList();
@@ -513,7 +535,7 @@ final class TvSearchMatcher {
                 if (v == null || v.id == null || v.id.isEmpty() || v.id.startsWith("msearch:")) {
                     continue;
                 }
-                int tier = matchTier(mode, rawQuery, v, phonetic);
+                int tier = matchTier(mode, rawQuery, v, phonetic, seriesDetail);
                 if (tier == TIER_NONE) continue;
                 HitId dedupId = new HitId(sr.site.key, v.id);
                 if (!seenIds.add(dedupId)) continue;

@@ -142,6 +142,7 @@ final class TvDetailAllSourceSearchDialog {
     static Dialog show(
             final MainActivity a,
             final String rawTitle,
+            final boolean seriesDetail,
             final OnResultSelected callback) {
         if (a == null || a.isFinishing()) return null;
         final String query = cleanPopupSearchQuery(rawTitle);
@@ -149,13 +150,14 @@ final class TvDetailAllSourceSearchDialog {
             a.toast("缺少片名，无法发起全源搜索");
             return null;
         }
-        final PopupSession session = new PopupSession(a, query, callback);
+        final PopupSession session = new PopupSession(a, query, seriesDetail, callback);
         return session.show();
     }
 
     private static final class PopupSession {
         final MainActivity a;
         final String query;
+        final boolean seriesDetail;
         final OnResultSelected callback;
         final int pageTicket;
         final TvSearchContext searchContext;
@@ -202,9 +204,10 @@ final class TvDetailAllSourceSearchDialog {
         GridLayoutManager gridLayout;
         CompactResultAdapter adapter;
 
-        PopupSession(MainActivity a, String query, OnResultSelected callback) {
+        PopupSession(MainActivity a, String query, boolean seriesDetail, OnResultSelected callback) {
             this.a = a;
             this.query = query;
+            this.seriesDetail = seriesDetail;
             this.callback = callback;
             this.pageTicket = a.generation;
             this.searchContext = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
@@ -720,7 +723,7 @@ final class TvDetailAllSourceSearchDialog {
                         if (v == null || v.id == null || v.id.isEmpty()) continue;
                         if (v.id.startsWith("msearch:")) continue;
                         if (seen.containsKey(v.id)) continue;
-                        int tier = TvSearchMatcher.matchTier(reqMode, query, v, a.phonetic);
+                        int tier = TvSearchMatcher.matchTier(reqMode, query, v, a.phonetic, seriesDetail);
                         if (tier == TvSearchMatcher.TIER_NONE) continue;
                         seen.put(v.id, Boolean.TRUE);
                         out.add(v);
@@ -752,7 +755,7 @@ final class TvDetailAllSourceSearchDialog {
             }
             String prefKey = a.prefs.getString(Prefs.SELECTED_SITE, "");
             return TvSearchMatcher.collectAndRank(
-                    matchMode, query, ordered, filterKey, prefKey, a.phonetic);
+                    matchMode, query, ordered, filterKey, prefKey, a.phonetic, seriesDetail);
         }
 
         private void renderFilters() {
