@@ -1,5 +1,5 @@
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
   <item android:drawable="@color/window_background" />
-  <item android:drawable="@drawable/mm_tv_foreground" android:gravity="center"
-      android:width="@dimen/tv_start_mark_size" android:height="@dimen/tv_start_mark_size" />
+  <item android:drawable="@drawable/tv_start_brand" android:gravity="center"
+      android:width="@dimen/tv_start_brand_width" android:height="@dimen/tv_start_brand_height" />
 </layer-list>

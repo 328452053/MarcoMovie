@@ -872,6 +872,13 @@ public final class TvOverhaulAcceptanceChecks {
                         && Files.isRegularFile(tvRes.resolve("drawable-xhdpi/mm_tv_banner.png"))
                         && Files.isRegularFile(tvRes.resolve("drawable-xhdpi/mm_tv_foreground.png")),
                 "TV launcher resources exist for legacy and adaptive-icon generations");
+        java.awt.image.BufferedImage launchArt =
+                ImageIO.read(tvRes.resolve("drawable-xhdpi/tv_start_brand.png").toFile());
+        check(launchArt.getWidth() == 576 && launchArt.getHeight() == 396
+                        && launchArt.getColorModel().hasAlpha()
+                        && Files.isRegularFile(tvRes.resolve("drawable-xxxhdpi/tv_start_brand.xml"))
+                        && Files.isRegularFile(tvRes.resolve("drawable/tv_start_wordmark.xml")),
+                "TV launch lockup has a native xhdpi frame and high-density mark with vector lettering");
         java.awt.image.BufferedImage tvBanner = ImageIO.read(tvRes.resolve("drawable-xhdpi/mm_tv_banner.png").toFile());
         check(tvBanner != null && tvBanner.getWidth() * 9 == tvBanner.getHeight() * 16,
                 "TV launcher banner decodes at 16:9");
