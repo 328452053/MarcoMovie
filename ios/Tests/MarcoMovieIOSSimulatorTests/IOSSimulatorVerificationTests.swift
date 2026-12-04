@@ -5269,6 +5269,13 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 accuracy: 16.0,
                 "iPad MarcoPadTopTabBarView must be centered horizontally within ±16pt of window.bounds.midX (frame=\(padNavFrame), midX=\(window.bounds.midX))"
             )
+            assertSingleLayerConcentricPadTopTabBar(
+                padNav,
+                expectedBarHeight: MarcoPadTopTabBarView.standardHeight,
+                expectedInset: MarcoPadTopTabBarView.standardConcentricInset,
+                activeSection: .home,
+                context: "Live iPad Home MarcoPadTopTabBarView"
+            )
 
             // Tapping Settings button inside MarcoPadTopTabBarView opens centered .formSheet Settings without leaving .home
             let settingsBtn = try XCTUnwrap(
@@ -5761,6 +5768,12 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             duoOuterSnapshot.topRightCameraReservedRect.maxY - 2.0,
             "Vertical dock top action capsule must clear top-right camera/Dynamic Island reserved region"
         )
+        assertSingleLayerVerticalSideDock(
+            duoVerticalDock,
+            activeSection: duoVerticalDock.selectedSectionForTesting,
+            expectFavorited: duoVerticalDock.isFavorited,
+            context: "Live Duo Outer MarcoVerticalSideDockView"
+        )
         if let outerNav = duoCoordinator.currentActiveNavigationController() {
             XCTAssertEqual(
                 outerNav.additionalSafeAreaInsets.left,
@@ -5909,6 +5922,13 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             duoPadNavFrame.maxX,
             duoBookSnapshot.hingeOcclusionRect.minX + 4.0,
             "Duo Book top capsule (\(duoPadNavFrame)) must stay strictly inside leading pane (hinge minX=\(duoBookSnapshot.hingeOcclusionRect.minX))"
+        )
+        assertSingleLayerConcentricPadTopTabBar(
+            duoPadNav,
+            expectedBarHeight: duoPadNav.isCompactDuoLayout ? MarcoPadTopTabBarView.compactDuoHeight : MarcoPadTopTabBarView.standardHeight,
+            expectedInset: duoPadNav.concentricInset,
+            activeSection: duoPadNav.selectedSection,
+            context: "Live Duo Book MarcoPadTopTabBarView"
         )
 
         let duoHomeVC = try XCTUnwrap(
@@ -6131,6 +6151,270 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Duo Outer -> Inner Landscape -> Inner Portrait -> Book -> Tabletop -> Compact transition must preserve the exact same UITabBarController instance (0 state loss)"
         )
         NSLog("[SIM16] DONE")
+    }
+
+    // MARK: - Sim Test 17: Single-Layer Concentric Selection Capsule for iPad Top Nav & Duo Vertical Dock
+
+    private func assertTransparentButtonWithoutSystemSelectionPlate(
+        _ button: UIButton,
+        expectSelectedTrait: Bool,
+        context: String
+    ) {
+        XCTAssertFalse(
+            button.isSelected,
+            "\(context): UIControl.isSelected must remain false so UIKit never synthesizes a second inner selection background plate"
+        )
+        XCTAssertEqual(
+            button.accessibilityTraits.contains(.selected),
+            expectSelectedTrait,
+            "\(context): accessibilityTraits .selected mismatch (expected=\(expectSelectedTrait))"
+        )
+        XCTAssertEqual(
+            button.backgroundColor,
+            .clear,
+            "\(context): UIButton.backgroundColor must remain .clear"
+        )
+        if #available(iOS 15.0, *) {
+            XCTAssertFalse(
+                button.automaticallyUpdatesConfiguration,
+                "\(context): automaticallyUpdatesConfiguration must be false to block UIKit selection state background overrides"
+            )
+            let bg = button.configuration?.background
+            XCTAssertNotNil(bg, "\(context): UIButton.Configuration.background must be explicitly configured")
+            XCTAssertEqual(
+                bg?.backgroundColor,
+                .clear,
+                "\(context): configuration.background.backgroundColor must be strictly .clear"
+            )
+            XCTAssertEqual(
+                bg?.strokeWidth ?? -1,
+                0,
+                accuracy: 0.001,
+                "\(context): configuration.background.strokeWidth must be 0"
+            )
+            XCTAssertEqual(
+                bg?.strokeColor,
+                .clear,
+                "\(context): configuration.background.strokeColor must be .clear"
+            )
+            XCTAssertEqual(
+                bg?.resolvedBackgroundColor(for: .systemBlue),
+                .clear,
+                "\(context): backgroundColorTransformer must resolve to .clear regardless of tint color"
+            )
+        }
+    }
+
+    private func assertSingleLayerConcentricPadTopTabBar(
+        _ padNav: MarcoPadTopTabBarView,
+        expectedBarHeight: CGFloat,
+        expectedInset: CGFloat,
+        activeSection: AppSection,
+        context: String
+    ) {
+        let capsuleBounds = padNav.tabCapsuleContentBoundsForTesting
+        let stackFrame = padNav.tabsStackFrameInCapsuleForTesting
+        XCTAssertEqual(
+            capsuleBounds.height,
+            expectedBarHeight,
+            accuracy: 0.5,
+            "\(context): tabCapsule height mismatch (\(capsuleBounds))"
+        )
+
+        // Four-way equidistant concentric margins of tabsStackView inside tabCapsuleSurface.contentView
+        XCTAssertEqual(stackFrame.minY, expectedInset, accuracy: 0.5, "\(context): top inset must equal \(expectedInset)pt")
+        XCTAssertEqual(
+            capsuleBounds.height - stackFrame.maxY,
+            expectedInset,
+            accuracy: 0.5,
+            "\(context): bottom inset must equal \(expectedInset)pt"
+        )
+        XCTAssertEqual(stackFrame.minX, expectedInset, accuracy: 0.5, "\(context): leading inset must equal \(expectedInset)pt")
+        XCTAssertEqual(
+            capsuleBounds.width - stackFrame.maxX,
+            expectedInset,
+            accuracy: 0.5,
+            "\(context): trailing inset must equal \(expectedInset)pt"
+        )
+
+        let expectedIndicatorHeight = expectedBarHeight - 2.0 * expectedInset
+        let expectedIndicatorRadius = expectedIndicatorHeight * 0.5
+
+        for (section, button) in padNav.tabButtonsForTesting {
+            let expectSelected = (activeSection != .search) && (section == activeSection || (activeSection == .discover && section == .home))
+            assertTransparentButtonWithoutSystemSelectionPlate(
+                button,
+                expectSelectedTrait: expectSelected,
+                context: "\(context) tab[\(section)]"
+            )
+        }
+        assertTransparentButtonWithoutSystemSelectionPlate(
+            padNav.searchButtonForTesting,
+            expectSelectedTrait: activeSection == .search,
+            context: "\(context) searchButton"
+        )
+
+        let indicator = padNav.selectionIndicatorViewForTesting
+        let searchIndicator = padNav.searchSelectionIndicatorViewForTesting
+        XCTAssertEqual(indicator.layer.cornerCurve, .continuous, "\(context): indicator cornerCurve must be .continuous")
+        XCTAssertTrue(indicator.layer.masksToBounds, "\(context): indicator masksToBounds must be true")
+        XCTAssertGreaterThan(indicator.layer.borderWidth, 0.0, "\(context): indicator must draw 1px hairline border on same layer")
+
+        if activeSection == .search {
+            XCTAssertLessThan(indicator.alpha, 0.05, "\(context): tab indicator must hide when search is active")
+            XCTAssertGreaterThan(searchIndicator.alpha, 0.95, "\(context): search concentric indicator must be visible when search is active")
+            let sFrame = searchIndicator.frame
+            let sBounds = padNav.searchCapsuleContentBoundsForTesting
+            XCTAssertEqual(sFrame.height, expectedIndicatorHeight, accuracy: 0.5, "\(context): search indicator height must equal \(expectedIndicatorHeight)pt")
+            XCTAssertEqual(searchIndicator.layer.cornerRadius, expectedIndicatorRadius, accuracy: 0.5, "\(context): search indicator cornerRadius must equal \(expectedIndicatorRadius)pt")
+            XCTAssertEqual(sFrame.minX, expectedInset, accuracy: 0.5, "\(context): search indicator leading inset")
+            XCTAssertEqual(sBounds.width - sFrame.maxX, expectedInset, accuracy: 0.5, "\(context): search indicator trailing inset")
+            XCTAssertEqual(sFrame.minY, expectedInset, accuracy: 0.5, "\(context): search indicator top inset")
+            XCTAssertEqual(sBounds.height - sFrame.maxY, expectedInset, accuracy: 0.5, "\(context): search indicator bottom inset")
+            XCTAssertEqual(searchIndicator.layer.cornerCurve, .continuous)
+            XCTAssertTrue(searchIndicator.layer.masksToBounds)
+            XCTAssertGreaterThan(searchIndicator.layer.borderWidth, 0.0)
+        } else {
+            XCTAssertGreaterThan(indicator.alpha, 0.95, "\(context): tab indicator must be visible for \(activeSection)")
+            XCTAssertLessThan(searchIndicator.alpha, 0.05, "\(context): search indicator must hide when tab \(activeSection) is active")
+            let frame = indicator.frame
+            XCTAssertEqual(frame.height, expectedIndicatorHeight, accuracy: 0.5, "\(context): indicator height must equal barHeight - 2*inset (\(expectedIndicatorHeight)pt)")
+            XCTAssertEqual(indicator.layer.cornerRadius, expectedIndicatorRadius, accuracy: 0.5, "\(context): indicator cornerRadius must equal half height (\(expectedIndicatorRadius)pt)")
+            XCTAssertEqual(frame.minY, expectedInset, accuracy: 0.5, "\(context): indicator top inset must equal \(expectedInset)pt")
+            XCTAssertEqual(capsuleBounds.height - frame.maxY, expectedInset, accuracy: 0.5, "\(context): indicator bottom inset must equal \(expectedInset)pt")
+            if activeSection == .home {
+                XCTAssertEqual(frame.minX, expectedInset, accuracy: 0.5, "\(context): first tab indicator leading inset must equal \(expectedInset)pt")
+            } else if activeSection == .settings {
+                XCTAssertEqual(capsuleBounds.width - frame.maxX, expectedInset, accuracy: 0.5, "\(context): last tab indicator trailing inset must equal \(expectedInset)pt")
+            }
+        }
+    }
+
+    private func assertSingleLayerVerticalSideDock(
+        _ dock: MarcoVerticalSideDockView,
+        activeSection: AppSection,
+        expectFavorited: Bool,
+        context: String
+    ) {
+        for (section, button) in dock.tabButtonsForTesting {
+            let expectSelected = (activeSection != .search) && (section == activeSection || (activeSection == .discover && section == .home))
+            assertTransparentButtonWithoutSystemSelectionPlate(
+                button,
+                expectSelectedTrait: expectSelected,
+                context: "\(context) verticalTab[\(section)]"
+            )
+        }
+        assertTransparentButtonWithoutSystemSelectionPlate(
+            dock.favoriteButtonForTesting,
+            expectSelectedTrait: expectFavorited,
+            context: "\(context) favoriteButton"
+        )
+        let indicator = dock.selectionIndicatorViewForTesting
+        XCTAssertEqual(indicator.layer.cornerCurve, .continuous, "\(context): vertical indicator cornerCurve must be .continuous")
+        XCTAssertTrue(indicator.layer.masksToBounds, "\(context): vertical indicator masksToBounds must be true")
+        XCTAssertGreaterThan(indicator.layer.borderWidth, 0.0, "\(context): vertical indicator must draw 1px hairline border")
+        if activeSection != .search {
+            let frame = indicator.frame
+            XCTAssertGreaterThan(frame.width, 20.0)
+            XCTAssertGreaterThan(frame.height, 20.0)
+            XCTAssertEqual(
+                indicator.layer.cornerRadius,
+                min(frame.width, frame.height) * 0.5,
+                accuracy: 0.5,
+                "\(context): vertical indicator cornerRadius must equal half diameter"
+            )
+        }
+    }
+
+    func testSim17_PadTopTabBarAndVerticalDockSingleLayerConcentricSelection() async throws {
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+
+        let container = UIView(frame: window.bounds)
+        container.backgroundColor = .clear
+        window.addSubview(container)
+        defer { container.removeFromSuperview() }
+
+        // 1. Standard iPad MarcoPadTopTabBarView (46pt bar, 4.0pt equidistant concentric inset -> 38pt/r19 indicator)
+        let standardBar = MarcoPadTopTabBarView()
+        standardBar.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(standardBar)
+        NSLayoutConstraint.activate([
+            standardBar.topAnchor.constraint(equalTo: container.topAnchor, constant: 40.0),
+            standardBar.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            standardBar.widthAnchor.constraint(equalToConstant: 404.0),
+            standardBar.heightAnchor.constraint(equalToConstant: MarcoPadTopTabBarView.standardHeight),
+        ])
+        container.setNeedsLayout()
+        container.layoutIfNeeded()
+
+        for section: AppSection in [.home, .live, .library, .settings, .search, .home] {
+            standardBar.setSelectedSection(section, animated: false)
+            standardBar.setNeedsLayout()
+            standardBar.layoutIfNeeded()
+            assertSingleLayerConcentricPadTopTabBar(
+                standardBar,
+                expectedBarHeight: MarcoPadTopTabBarView.standardHeight,
+                expectedInset: MarcoPadTopTabBarView.standardConcentricInset,
+                activeSection: section,
+                context: "StandardPad[\(section)]"
+            )
+        }
+
+        // 2. Compact Duo MarcoPadTopTabBarView (42pt bar, 3.0pt equidistant concentric inset -> 36pt/r18 indicator)
+        let compactBar = MarcoPadTopTabBarView()
+        compactBar.isCompactDuoLayout = true
+        compactBar.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(compactBar)
+        NSLayoutConstraint.activate([
+            compactBar.topAnchor.constraint(equalTo: standardBar.bottomAnchor, constant: 24.0),
+            compactBar.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            compactBar.widthAnchor.constraint(equalToConstant: 296.0),
+            compactBar.heightAnchor.constraint(equalToConstant: MarcoPadTopTabBarView.compactDuoHeight),
+        ])
+        container.setNeedsLayout()
+        container.layoutIfNeeded()
+
+        for section: AppSection in [.home, .live, .library, .settings, .search, .library] {
+            compactBar.setSelectedSection(section, animated: false)
+            compactBar.setNeedsLayout()
+            compactBar.layoutIfNeeded()
+            assertSingleLayerConcentricPadTopTabBar(
+                compactBar,
+                expectedBarHeight: MarcoPadTopTabBarView.compactDuoHeight,
+                expectedInset: MarcoPadTopTabBarView.compactDuoConcentricInset,
+                activeSection: section,
+                context: "CompactDuo[\(section)]"
+            )
+        }
+
+        // 3. Duo MarcoVerticalSideDockView (all vertical tabs + favoriteButton toggled on/off)
+        let verticalDock = MarcoVerticalSideDockView()
+        verticalDock.translatesAutoresizingMaskIntoConstraints = false
+        verticalDock.showsFavoriteButton = true
+        container.addSubview(verticalDock)
+        NSLayoutConstraint.activate([
+            verticalDock.topAnchor.constraint(equalTo: container.topAnchor, constant: 40.0),
+            verticalDock.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10.0),
+            verticalDock.widthAnchor.constraint(equalToConstant: MarcoVerticalSideDockView.dockWidth),
+            verticalDock.heightAnchor.constraint(equalToConstant: 460.0),
+        ])
+        container.setNeedsLayout()
+        container.layoutIfNeeded()
+
+        for (idx, section) in [AppSection.home, .live, .library, .settings].enumerated() {
+            let fav = (idx % 2 == 1)
+            verticalDock.isFavorited = fav
+            verticalDock.setSelectedSection(section, animated: false)
+            verticalDock.setNeedsLayout()
+            verticalDock.layoutIfNeeded()
+            assertSingleLayerVerticalSideDock(
+                verticalDock,
+                activeSection: section,
+                expectFavorited: fav,
+                context: "VerticalDock[\(section),fav=\(fav)]"
+            )
+        }
     }
 }
 #endif

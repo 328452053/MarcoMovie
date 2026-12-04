@@ -186,6 +186,10 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         selectionIndicatorView.frame
     }
 
+    public var selectionIndicatorViewForTesting: UIView {
+        selectionIndicatorView
+    }
+
     // MARK: - Subviews & Constraints
 
     private let glassContainerView = MarcoGlassContainerView(spacing: 10.0)
@@ -307,7 +311,7 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         selectionIndicatorView.isUserInteractionEnabled = false
         selectionIndicatorView.backgroundColor = Self.indicatorFillColor
         selectionIndicatorView.layer.cornerCurve = .continuous
-        selectionIndicatorView.clipsToBounds = true
+        selectionIndicatorView.layer.masksToBounds = true
         navCapsuleSurface.contentView.addSubview(selectionIndicatorView)
 
         navStackView.translatesAutoresizingMaskIntoConstraints = false
@@ -323,7 +327,12 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
             button.tag = spec.section.rawValue
             button.accessibilityIdentifier = spec.accessibilityIdentifier
             button.accessibilityLabel = spec.title
+            button.isSelected = false
+            button.backgroundColor = .clear
             button.adjustsImageWhenHighlighted = false
+            if #available(iOS 15.0, *) {
+                button.automaticallyUpdatesConfiguration = false
+            }
             button.addTarget(self, action: #selector(handleTabTap(_:)), for: .touchUpInside)
             button.addInteraction(UIPointerInteraction(delegate: self))
             NSLayoutConstraint.activate([
@@ -416,7 +425,12 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         button.translatesAutoresizingMaskIntoConstraints = false
         button.accessibilityIdentifier = accessibilityIdentifier
         button.accessibilityLabel = accessibilityLabel
+        button.isSelected = false
+        button.backgroundColor = .clear
         button.adjustsImageWhenHighlighted = false
+        if #available(iOS 15.0, *) {
+            button.automaticallyUpdatesConfiguration = false
+        }
         button.addTarget(self, action: action, for: .touchUpInside)
         button.addInteraction(UIPointerInteraction(delegate: self))
         NSLayoutConstraint.activate([
@@ -429,7 +443,12 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         moreButton.translatesAutoresizingMaskIntoConstraints = false
         moreButton.accessibilityIdentifier = "marco.vertical_dock.more"
         moreButton.accessibilityLabel = "更多操作"
+        moreButton.isSelected = false
+        moreButton.backgroundColor = .clear
         moreButton.adjustsImageWhenHighlighted = false
+        if #available(iOS 15.0, *) {
+            moreButton.automaticallyUpdatesConfiguration = false
+        }
         moreButton.showsMenuAsPrimaryAction = true
         moreButton.addInteraction(UIPointerInteraction(delegate: self))
         NSLayoutConstraint.activate([
@@ -537,14 +556,24 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         if window != nil {
             refreshIndicatorBorder()
             recomputeVerticalClearance()
+            if !isAnimatingSelectionIndicator {
+                applySelectionIndicatorFrameImmediately()
+            }
         }
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            refreshAllButtonStyles()
+        let styleChanged = previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle
+        let scaleChanged = previousTraitCollection?.displayScale != traitCollection.displayScale
+        if styleChanged || scaleChanged {
+            if styleChanged {
+                refreshAllButtonStyles()
+            }
             refreshIndicatorBorder()
+            if !isAnimatingSelectionIndicator {
+                applySelectionIndicatorFrameImmediately()
+            }
         }
     }
 
@@ -695,7 +724,7 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
     private func configureFavoriteButton() {
         let symbolName = isFavorited ? "heart.fill" : "heart"
         let foreground = isFavorited ? Self.favoritedForegroundColor : MarcoColors.primaryText
-        favoriteButton.isSelected = isFavorited
+        favoriteButton.isSelected = false
         favoriteButton.accessibilityLabel = isFavorited ? "取消收藏" : "收藏"
         favoriteButton.accessibilityTraits = isFavorited ? [.button, .selected] : [.button]
         applyIconStyle(
@@ -713,7 +742,7 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
             guard let button = tabButtons[spec.section] else { continue }
             let isSelected = (spec.section == highlighted)
             let foreground = isSelected ? Self.activeForegroundColor : MarcoColors.secondaryText
-            button.isSelected = isSelected
+            button.isSelected = false
             button.accessibilityTraits = isSelected ? [.button, .selected] : [.button]
             applyIconStyle(
                 to: button,
@@ -725,6 +754,16 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         }
     }
 
+    @available(iOS 15.0, *)
+    private static func makeTransparentButtonBackground() -> UIBackgroundConfiguration {
+        var bg = UIBackgroundConfiguration.clear()
+        bg.backgroundColor = .clear
+        bg.strokeWidth = 0
+        bg.strokeColor = .clear
+        bg.backgroundColorTransformer = UIConfigurationColorTransformer { _ in .clear }
+        return bg
+    }
+
     private func applyIconStyle(
         to button: UIButton,
         symbolName: String,
@@ -733,10 +772,14 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         foreground: UIColor
     ) {
         let symbol = MarcoSymbols.image(symbolName, pointSize: pointSize, weight: weight)
+        button.isSelected = false
+        button.backgroundColor = .clear
         if #available(iOS 15.0, *) {
+            button.automaticallyUpdatesConfiguration = false
             var cfg = UIButton.Configuration.plain()
             cfg.image = symbol
             cfg.baseForegroundColor = foreground
+            cfg.background = Self.makeTransparentButtonBackground()
             cfg.contentInsets = .zero
             button.configuration = cfg
         } else {
@@ -749,8 +792,34 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         }
     }
 
+    private var currentDisplayScale: CGFloat {
+        if let screenScale = window?.screen.scale, screenScale > 0 {
+            return screenScale
+        }
+        if traitCollection.displayScale > 0 {
+            return traitCollection.displayScale
+        }
+        return max(UIScreen.main.scale, 1.0)
+    }
+
+    private static func pixelAligned(_ rect: CGRect, scale: CGFloat) -> CGRect {
+        guard scale > 0, rect.minX.isFinite, rect.minY.isFinite, rect.width.isFinite, rect.height.isFinite else {
+            return rect
+        }
+        let minX = (rect.minX * scale).rounded() / scale
+        let minY = (rect.minY * scale).rounded() / scale
+        let maxX = (rect.maxX * scale).rounded() / scale
+        let maxY = (rect.maxY * scale).rounded() / scale
+        return CGRect(
+            x: minX,
+            y: minY,
+            width: max(0.0, maxX - minX),
+            height: max(0.0, maxY - minY)
+        )
+    }
+
     private func refreshIndicatorBorder() {
-        let scale = window?.screen.scale ?? UIScreen.main.scale
+        let scale = currentDisplayScale
         selectionIndicatorView.layer.borderWidth = 1.0 / max(scale, 1.0)
         selectionIndicatorView.layer.borderColor = Self.indicatorBorderColor
             .resolvedColor(with: traitCollection)
@@ -775,11 +844,15 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
               let button = tabButtons[highlighted] else {
             return (selectionIndicatorView.frame, 0.0)
         }
-        let frame = button.convert(button.bounds, to: navCapsuleSurface.contentView)
-        return (frame, frame.width > 1.0 && frame.height > 1.0 ? 1.0 : 0.0)
+        let rawFrame = button.convert(button.bounds, to: navCapsuleSurface.contentView)
+        let aligned = Self.pixelAligned(rawFrame, scale: currentDisplayScale)
+        return (aligned, aligned.width > 1.0 && aligned.height > 1.0 ? 1.0 : 0.0)
     }
 
     private func applySelectionIndicatorFrameImmediately() {
+        if bounds.width > 1.0 && bounds.height > 1.0 {
+            navCapsuleSurface.layoutIfNeeded()
+        }
         let target = targetIndicatorFrame()
         selectionIndicatorView.frame = target.frame
         selectionIndicatorView.layer.cornerRadius = min(target.frame.width, target.frame.height) * 0.5
@@ -829,7 +902,7 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         guard let targetView = interaction.view else { return nil }
         let params = UIPreviewParameters()
         params.backgroundColor = .clear
-        let radius = min(targetView.bounds.width, targetView.bounds.height) * 0.5
+        let radius = targetView.bounds.height * 0.5
         params.visiblePath = UIBezierPath(roundedRect: targetView.bounds, cornerRadius: radius)
         let preview = UITargetedPreview(view: targetView, parameters: params)
         return UIPointerStyle(effect: .highlight(preview))

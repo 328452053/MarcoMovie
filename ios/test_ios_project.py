@@ -1961,6 +1961,41 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertIn("lrcproxy", prep_src)
         self.assertIn("collectConfigSites", prep_src)
 
+        # Single-layer concentric capsule selection guardrails for MarcoPadTopTabBarView & MarcoVerticalSideDockView
+        pad_tab_bar_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoPadTopTabBarView.swift"
+        ).read_text(encoding="utf-8")
+        vertical_dock_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoVerticalSideDockView.swift"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("button.isSelected = isSelected", pad_tab_bar_src)
+        self.assertNotIn("searchButton.isSelected = isSelected", pad_tab_bar_src)
+        self.assertNotIn("button.isSelected = isSelected", vertical_dock_src)
+        self.assertNotIn("favoriteButton.isSelected = isFavorited", vertical_dock_src)
+        for token in (
+            "standardConcentricInset: CGFloat = 4.0",
+            "compactDuoConcentricInset: CGFloat = 3.0",
+            "automaticallyUpdatesConfiguration = false",
+            "UIBackgroundConfiguration.clear()",
+            "UIConfigurationColorTransformer",
+            "searchSelectionIndicatorView",
+            "pixelAligned(",
+            "targetView.bounds.height * 0.5",
+        ):
+            self.assertIn(token, pad_tab_bar_src, f"MarcoPadTopTabBarView.swift missing {token}")
+        for token in (
+            "automaticallyUpdatesConfiguration = false",
+            "UIBackgroundConfiguration.clear()",
+            "UIConfigurationColorTransformer",
+            "pixelAligned(",
+            "targetView.bounds.height * 0.5",
+        ):
+            self.assertIn(token, vertical_dock_src, f"MarcoVerticalSideDockView.swift missing {token}")
+        sim_tests_src = (
+            IOS_DIR / "Tests" / "MarcoMovieIOSSimulatorTests" / "IOSSimulatorVerificationTests.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("testSim17_PadTopTabBarAndVerticalDockSingleLayerConcentricSelection", sim_tests_src)
+
 
 if __name__ == "__main__":
     unittest.main()
