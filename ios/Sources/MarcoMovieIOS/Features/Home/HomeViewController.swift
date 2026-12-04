@@ -1602,7 +1602,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         let snapshot = resolvedPostureSnapshot()
         let isPad = snapshot.isPad || UIDevice.current.userInterfaceIdiom == .pad
         let heroMaxPixelDim: CGFloat = isPad ? 2800 : 2600
-        let preferPortrait = currentPreferPortrait
+        let preferPortrait = currentPreferPortrait ?? (bounds.width <= bounds.height)
         let expectedId = video.id
 
         if !hasAppliedTextlessKeyArt && (hasEnrichedLookupSignal || !hasLoadedRealImage) {

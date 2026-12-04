@@ -1840,7 +1840,8 @@ public final class MarcoMpvMetalView: UIView {
         }
         // Heuristic pre-activation before Range probe returns (or on non-Range servers):
         // 10-bit HEVC + VUI unspecified (bt.709) + explicit Dolby Vision title/URL tag without HDR10 BL.
-        if (probeResult == nil || probeResult?.source == .none) && dolbyVisionProfile == 0 {
+        let hasAuthoritativeProbeResult = probeResult.map { $0.source != DolbyVisionProbeResult.Source.none } ?? false
+        if !hasAuthoritativeProbeResult && dolbyVisionProfile == 0 {
             if DolbyVisionStreamProbe.shouldPreActivateHeuristicProfile5(
                 videoCodec: "\(trackVideoCodec) \(videoCodec)",
                 videoFormat: videoFormat,
