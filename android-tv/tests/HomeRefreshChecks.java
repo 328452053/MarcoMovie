@@ -62,6 +62,25 @@ public final class HomeRefreshChecks {
         check(
                 !HomeScreen.canRestoreDeferredLibrary(true, sources, "cms", "cms"),
                 "Eager HTTP source retains ordinary recovery");
+        check(HomeScreen.deferStartupMovieShelf(true, true, 610, 540, null),
+                "Cold hero can draw before building the movie shelf below the first row");
+        check(!HomeScreen.deferStartupMovieShelf(false, true, 610, 540, null)
+                        && !HomeScreen.deferStartupMovieShelf(true, true, 610, 800, null)
+                        && !HomeScreen.deferStartupMovieShelf(true, false, 610, 540, null)
+                        && !HomeScreen.deferStartupMovieShelf(true, true, 610, 540, "home-curated-movie:4"),
+                "Warm, visible and restored-focus shelves retain their immediate navigation");
+        java.util.concurrent.ThreadPoolExecutor artworkPool = new java.util.concurrent.ThreadPoolExecutor(
+                10, 10, 1L, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<Runnable>());
+        try {
+            MainActivity.resizeStartupArtworkPool(artworkPool, 12);
+            check(artworkPool.getCorePoolSize() == 12 && artworkPool.getMaximumPoolSize() == 12,
+                    "Regular TV can raise the startup artwork pool before initializing its disk indexes");
+            MainActivity.resizeStartupArtworkPool(artworkPool, 8);
+            check(artworkPool.getCorePoolSize() == 8 && artworkPool.getMaximumPoolSize() == 8,
+                    "Low-memory TV can lower the pool while preserving valid executor limits");
+        } finally {
+            artworkPool.shutdownNow();
+        }
         HomeScreen.Snapshot cache = sample();
         check(
                 HomeScreen.needsLibraryRefresh(cache, true),

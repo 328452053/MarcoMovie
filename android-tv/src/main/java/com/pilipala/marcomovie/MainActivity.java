@@ -361,7 +361,10 @@ public final class MainActivity extends Activity {
     final Map<View, Boolean> savedOnboardingViewFocusable = new IdentityHashMap<>();
     StartupIntro startupIntro;
     long startupCreatedAt, startupFirstFrameAt, startupReadMs, startupNavigationAt, startupContentAt;
+    long startupCacheWaitMs, startupBuildMs;
+    HomeScreen.StartupCache startupHomeCache;
     private Runnable pendingStartupHome;
+    private Thread startupSourceThread;
     private boolean startupResumed;
     private int attachedScalePercent;
     HomeAmbient homeAmbient;
@@ -1311,7 +1314,17 @@ public final class MainActivity extends Activity {
                             recreate();
                             return;
                         }
-                        worker.execute(() -> loadStartupSources(priorBootCrashes));
+                        // Resolving enabled sources gates every actionable home entry. The
+                        // general worker pool runs at background priority alongside cache jobs.
+                        startupSourceThread = new Thread(() -> {
+                            try {
+                                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT);
+                            } catch (SecurityException ignored) {
+                                // Some vendor builds keep the priority inherited from the UI thread.
+                            }
+                            loadStartupSources(priorBootCrashes);
+                        }, "tv-startup-sources");
+                        startupSourceThread.start();
                     }
                 });
     }
@@ -1331,6 +1344,16 @@ public final class MainActivity extends Activity {
         final boolean priorLoadingCrash = !prefs.getString(Prefs.LOADING_SITE, "").isEmpty();
         if (priorBootCrashes >= 1 || priorLoadingCrash) {
             purgeVolatileCrashCaches(getCacheDir());
+        }
+        // The public recommendation and history caches are independent of subscription parsing.
+        // Start after transaction recovery, so restored preferences take precedence.
+        final String cachedSite = prefs.getString(Prefs.SELECTED_SITE, "");
+        Future<HomeScreen.StartupCache> homeCache = null;
+        if (isTvDevice() && !privateMode && !cachedSite.isEmpty()) {
+            homeCache = worker.submit(() -> {
+                prewarmWatchHistoryCacheAsync();
+                return HomeScreen.readStartupCache(this, cachedSite);
+            });
         }
         String configOrigin = prefs.getString("origin", "");
         Cms.Config config = null;
@@ -1400,9 +1423,25 @@ public final class MainActivity extends Activity {
         final String origin = configOrigin;
         final boolean applyDefault = restoreDefault;
         final long readElapsed = SystemClock.elapsedRealtime() - start;
+        HomeScreen.StartupCache prepared = null;
+        long waitStart = SystemClock.elapsedRealtime();
+        if (homeCache != null && loaded != null && !loaded.sites.isEmpty()) {
+            try {
+                prepared = homeCache.get();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (ExecutionException | CancellationException unavailable) {
+                // The normal home still reads local data if preloading failed.
+            }
+        }
+        final HomeScreen.StartupCache localCache = prepared;
+        final long waited = SystemClock.elapsedRealtime() - waitStart;
         ui.post(() -> {
             if (isFinishing() || isDestroyed()) return;
             startupReadMs = readElapsed;
+            startupCacheWaitMs = waited;
+            startupHomeCache = localCache;
             pendingStartupHome = () -> {
                 // A restore interrupted while committing preferences may replay a different UI scale.
                 if (!privateMode && prefs.getInt(Prefs.UI_SCALE_PERCENT, 100) != attachedScalePercent) {
@@ -1425,6 +1464,12 @@ public final class MainActivity extends Activity {
         ready.run();
     }
 
+    static void resizeStartupArtworkPool(ThreadPoolExecutor pool, int cap) {
+        if (cap > pool.getMaximumPoolSize()) pool.setMaximumPoolSize(cap);
+        pool.setCorePoolSize(cap);
+        if (cap < pool.getMaximumPoolSize()) pool.setMaximumPoolSize(cap);
+    }
+
     private void finishStartup(int priorBootCrashes) {
         if (isTvDevice() && !prefs.getBoolean("tv_top_nav_default_v1", false)) {
             prefs.edit()
@@ -1436,8 +1481,6 @@ public final class MainActivity extends Activity {
         WatchHistory.historyCorrupted = prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false);
         if (WatchHistory.historyCorrupted) {
             ui.post(() -> toast("检测到观看历史数据损坏，已自动备份至本地。为保护数据，已暂停历史更新与云端覆盖。"));
-        } else if (!privateMode && isTvDevice()) {
-            worker.execute(this::prewarmWatchHistoryCacheAsync);
         }
         reduced = prefs.getBoolean(Prefs.REDUCED, false);
         try {
@@ -1454,8 +1497,7 @@ public final class MainActivity extends Activity {
                                     Runtime.getRuntime().maxMemory());
                     int cap = lowRam ? 8 : 12;
                     ThreadPoolExecutor artPool = (ThreadPoolExecutor) artwork;
-                    artPool.setCorePoolSize(cap);
-                    artPool.setMaximumPoolSize(cap);
+                    resizeStartupArtworkPool(artPool, cap);
                 }
             }
             if (isTvDevice()) {
@@ -1502,7 +1544,10 @@ public final class MainActivity extends Activity {
                 }
             }
         }
+        long buildStart = SystemClock.elapsedRealtime();
         open(new Screen(() -> home()), false);
+        startupBuildMs = SystemClock.elapsedRealtime() - buildStart;
+        startupHomeCache = null;
         layoutReady = true;
         ui.postDelayed(
                 () -> clearStartupBootGuard(getCacheDir()), 3500);
@@ -1594,7 +1639,8 @@ public final class MainActivity extends Activity {
                             "first_frame_ms=" + (startupFirstFrameAt - startupCreatedAt)
                             + " nav_ms=" + (startupNavigationAt - startupCreatedAt)
                             + " home_ms=" + (startupContentAt - startupCreatedAt)
-                            + " source_read_ms=" + startupReadMs);
+                            + " source_read_ms=" + startupReadMs
+                            + " cache_wait_ms=" + startupCacheWaitMs + " home_build_ms=" + startupBuildMs);
                 }
                 reportFullyDrawn();
                 return true;
@@ -4591,6 +4637,7 @@ public final class MainActivity extends Activity {
         cancelArtwork();
         cancelPageRequests();
         details.shutdownNow();
+        if (startupSourceThread != null) startupSourceThread.interrupt();
         worker.shutdownNow();
         artwork.shutdownNow();
         phoneticWork.shutdownNow();

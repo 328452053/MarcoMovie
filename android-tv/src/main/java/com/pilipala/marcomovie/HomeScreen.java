@@ -68,6 +68,7 @@ final class HomeScreen {
     final int[] heroImageToken = new int[1];
     private Runnable pendingHeroLoad;
     private Runnable pendingHeroPrewarm;
+    private Runnable pendingColdMovieShelf;
     int tvContentLeftPadPx, tvContentRightPadPx;
     boolean fullBleedTvHero;
     static final String CURATED_HISTORY_SHELF_TITLE = "未完待续";
@@ -206,7 +207,24 @@ final class HomeScreen {
         return ticket == a.generation && !a.isFinishing();
     }
 
+    static final class StartupCache {
+        final String siteKey;
+        final TvCuratedHome.Catalog curated;
+        final Snapshot library;
+
+        StartupCache(String siteKey, TvCuratedHome.Catalog curated, Snapshot library) {
+            this.siteKey = siteKey;
+            this.curated = curated;
+            this.library = library;
+        }
+    }
+
+    static StartupCache readStartupCache(MainActivity activity, String siteKey) {
+        return new StartupCache(siteKey, TvCuratedHome.peekOrSeed(activity), readDiskSnapshot(activity, siteKey));
+    }
+
     void show() {
+        final StartupCache startupCache = a.startupHomeCache;
         if (a.isTvDevice()) {
             PlaybackControls.resetTvSessionSpeed();
         }
@@ -286,7 +304,7 @@ final class HomeScreen {
             curatedHost.setClipChildren(false);
             curatedHost.setClipToPadding(false);
             a.body.addView(curatedHost, new LinearLayout.LayoutParams(-1, -2));
-            curatedCatalog = TvCuratedHome.peekOrSeed(a);
+            curatedCatalog = startupCache != null ? startupCache.curated : TvCuratedHome.peekOrSeed(a);
             renderCuratedSection(curatedCatalog);
             final int curatedTicket = ticket;
             if (!curatedCatalog.live || curatedCatalog.stale) {
@@ -654,7 +672,8 @@ final class HomeScreen {
             return;
         }
         if ((!a.reduced || deferred) && (site.api == null || !site.api.contains("fixture.test"))) {
-            Snapshot disk = readDiskSnapshot(a, site.key);
+            Snapshot disk = startupCache != null && site.key.equals(startupCache.siteKey)
+                    ? startupCache.library : readDiskSnapshot(a, site.key);
             if (disk != null && !disk.videos.isEmpty()) {
                 snapshot = disk;
                 a.homeData.put(site.key, disk);
@@ -1179,6 +1198,7 @@ final class HomeScreen {
         }
         boolean alreadyAttached = retainedRoot.isAttachedToWindow();
         a.presentRoot(retainedRoot, false);
+        completeColdMovieShelf();
         historySection();
         boolean curatedFirstShelfRebuilt = false;
         if (a.isTvDevice()
@@ -1598,6 +1618,7 @@ final class HomeScreen {
     private void renderCuratedSection(final TvCuratedHome.Catalog catalog) {
         if (curatedHost == null || catalog == null) return;
         cancelHeroPreview();
+        pendingColdMovieShelf = null;
         curatedHost.removeAllViews();
         curatedHeroBtn = null;
         curatedHeroHeightPx = 0;
@@ -1623,7 +1644,7 @@ final class HomeScreen {
                 curatedHeroIndex = 0;
             }
             View heroView = buildCuratedHeroCard(catalog.hero);
-            int heroH = curatedHeroHeightPx > 0 ? curatedHeroHeightPx : a.dp(256);
+            int heroH = heroItemHeightPx();
             curatedHost.addView(heroView, new LinearLayout.LayoutParams(-1, heroH));
             a.gap(curatedHost, fullBleedTvHero ? 4 : 20);
         } else {
@@ -1640,13 +1661,42 @@ final class HomeScreen {
             a.gap(curatedHost, 18);
         }
         if (!catalog.hotMovies.isEmpty()) {
-            buildCuratedShelf(
-                    curatedHost,
-                    "热门电影",
-                    "home-curated-movie",
-                    catalog.hotMovies,
-                    curatedMovieCards,
-                    false);
+            // The regular hero and the first playable shelf are fully wired on the initial frame.
+            // Hold only a physically below-fold row. Reserve its space; a fast Down key
+            // installs the actual focus targets synchronously before following the remote link.
+            int minAbovePx = heroItemHeightPx() + a.dp(Math.max(122, Math.min(156, posterWidth)) * 1.46f);
+            boolean defer = deferStartupMovieShelf(a.startupContentAt == 0 && !a.layoutReady,
+                    curatedHeroBtn != null && !curatedDramaCards.isEmpty(), minAbovePx,
+                    a.windowHeight(), a.current == null ? null : a.current.focus);
+            if (defer) {
+                LinearLayout slot = a.vertical();
+                slot.setClipChildren(false);
+                slot.setClipToPadding(false);
+                slot.setMinimumHeight(a.dp(Math.max(122, Math.min(156, posterWidth)) * 1.46f + 84));
+                curatedHost.addView(slot, new LinearLayout.LayoutParams(-1, -2));
+                Runnable fill = () -> {
+                    slot.setMinimumHeight(0);
+                    buildCuratedShelf(slot, "热门电影", "home-curated-movie",
+                            catalog.hotMovies, curatedMovieCards, false);
+                    wireNavigation();
+                };
+                pendingColdMovieShelf = fill;
+                slot.getViewTreeObserver().addOnDrawListener(new android.view.ViewTreeObserver.OnDrawListener() {
+                    boolean posted;
+                    @Override public void onDraw() {
+                        if (posted) return;
+                        posted = true;
+                        android.view.ViewTreeObserver observer = slot.getViewTreeObserver();
+                        a.ui.post(() -> {
+                            if (observer.isAlive()) observer.removeOnDrawListener(this);
+                            if (pendingColdMovieShelf == fill) completeColdMovieShelf();
+                        });
+                    }
+                });
+            } else {
+                buildCuratedShelf(curatedHost, "热门电影", "home-curated-movie",
+                        catalog.hotMovies, curatedMovieCards, false);
+            }
             a.gap(curatedHost, 22);
         }
         int sy = a.scroll != null ? a.scroll.getScrollY() : 0;
@@ -1654,6 +1704,24 @@ final class HomeScreen {
         if (ambient != null) {
             ambient.setScrollReveal(HomeAmbient.computeScrollReveal(sy, curatedHeroHeightPx));
         }
+    }
+
+    static boolean deferStartupMovieShelf(boolean cold, boolean firstRowPresent, int abovePx,
+            int viewportHeight, String savedFocus) {
+        return cold && firstRowPresent && viewportHeight > 0 && abovePx >= viewportHeight
+                && (savedFocus == null || savedFocus.equals("home-curated-hero-play"));
+    }
+
+    private int heroItemHeightPx() {
+        return curatedHeroHeightPx > 0 ? curatedHeroHeightPx : a.dp(256);
+    }
+
+    private void completeColdMovieShelf() {
+        if (pendingColdMovieShelf == null || !active() || a.current == null
+                || a.current.retainedHome != this || !a.current.home) return;
+        Runnable fill = pendingColdMovieShelf;
+        pendingColdMovieShelf = null;
+        fill.run();
     }
 
     static List<WatchHistory.Entry> selectCuratedRecentHistory(
@@ -4989,7 +5057,14 @@ final class HomeScreen {
         while (parent != null && parent != a.scroll) parent = parent.getParent();
         if (parent != a.scroll) return false;
         if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && a.current != null
-                && a.current.retainedHome != null) a.current.retainedHome.beginNavigation();
+                && a.current.retainedHome != null) {
+            HomeScreen home = a.current.retainedHome;
+            // A fast remote can move two rows before the post-draw task executes.
+            if (key == android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                    && (home.curatedDramaCards.contains(focus) || home.curatedHistoryCards.contains(focus)))
+                home.completeColdMovieShelf();
+            home.beginNavigation();
+        }
         int id =
                 key == android.view.KeyEvent.KEYCODE_DPAD_UP
                         ? focus.getNextFocusUpId()
