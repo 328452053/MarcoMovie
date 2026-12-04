@@ -779,6 +779,18 @@ public final class R4DetailWorkbenchChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        long[] times = new long[3];
+        TvEpisodeFirstPaint.fromClick(() -> {
+            times[0] = android.os.SystemClock.uptimeMillis();
+            times[1] = TvEpisodeFirstPaint.start();
+            times[2] = TvEpisodeFirstPaint.start();
+        });
+        check(times[1] < times[0] && times[0] < times[2],
+                "Detail consumes its actual click time once, before artwork and route preparation");
+        TvEpisodeFirstPaint.fromClick(() -> {});
+        long afterOtherClick = android.os.SystemClock.uptimeMillis();
+        check(TvEpisodeFirstPaint.start() > afterOtherClick,
+                "A click that never opened a detail cannot time an unrelated refresh");
         testEpisodeFocusAfterAsyncRefresh();
         File storeDir =
                 args != null && args.length > 0

@@ -72,6 +72,7 @@ public class TrafficStats {
     "android/util/Log.java": """package android.util;
 
 public final class Log {
+    public static boolean isLoggable(String tag, int priority) { return true; }
     public static int d(String t, String m) { return 0; }
     public static int i(String t, String m) { return 0; }
     public static int w(String t, String m) { return 0; }
@@ -121,6 +122,13 @@ def verify_source_contracts() -> None:
     assert "a.resumeAt = 0;" not in render_body[: render_body.index("orderRow")], "DetailScreen.renderEpisodes line switch must not reset detail-play resumeAt"
 
     detail_host = (TV_SRC / "TvDetailHost.java").read_text(encoding="utf-8")
+    # Home recommendations auto-match sources in a different V17 render path from normal sites.
+    assert "mountDetail(a, ui, paintStart, false);" in detail_host[detail_host.index("private static void showCurated("):]
+    assert "mountDetail(a, ui, paintStart, initiallyPlayable);" in detail_host
+    assert detail_host.count("TvEpisodeFirstPaint.attach(") == 1
+    home = (TV_SRC / "HomeScreen.java").read_text(encoding="utf-8")
+    assert "openCuratedCard(heroList.get(idx));" in home[home.index("playBtn.setOnClickListener("):]
+    assert "card.setOnClickListener(v -> openCuratedCard(item))" in home
     assert ".openSearch(" not in detail_host, "TvDetailHost must never call .openSearch("
     assert "CURATED_MAX_SOURCES = 4;" in detail_host
     assert "CURATED_MAX_CONCURRENCY = 1;" in detail_host
