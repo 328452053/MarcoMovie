@@ -184,6 +184,9 @@ final class TvDetailAllSourceSearchDialog {
         final List<Cms.Site> searchSites = new ArrayList<>();
         final Map<String, GlobalSearchScreen.SourceResult> results = new LinkedHashMap<>();
         final Map<String, Button> filterButtons = new LinkedHashMap<>();
+        final Map<String, List<TvSearchMatcher.RankedHit>> rankedBySite = new LinkedHashMap<>();
+        List<TvSearchMatcher.RankedHit> rankedResults;
+        String renderedFilter;
 
         SearchCoordinator coordinator;
         Runnable pendingRender;
@@ -619,6 +622,7 @@ final class TvDetailAllSourceSearchDialog {
             final int serial = ++searchSerial;
             final TvSearchMatcher.Mode reqMode = matchMode;
             results.clear();
+            rankedResults = null;
             filterButtons.clear();
             if (filterRow != null) filterRow.removeAllViews();
             activeFilter = "";
@@ -631,8 +635,7 @@ final class TvDetailAllSourceSearchDialog {
             searchSites.addAll(
                     GlobalSearchScreen.filterSitesByGroup(allAvailableSites, activeSearchGroup));
             sourceCount = searchSites.size();
-            renderFilters();
-            renderResults();
+            renderSearch();
 
             if (sourceCount == 0) {
                 statusView.setText(formatPopupStatus(reqMode, 0, 0, 0, 0));
@@ -679,6 +682,7 @@ final class TvDetailAllSourceSearchDialog {
                                                                 ? Collections.emptyList()
                                                                 : new ArrayList<>(videos);
                                                 if (!retained.isEmpty()) {
+                                                    rankedResults = null;
                                                     TvSearchMatcher.rankSourceVideos(
                                                             reqMode,
                                                             query,
@@ -741,26 +745,40 @@ final class TvDetailAllSourceSearchDialog {
                     () -> {
                         pendingRender = null;
                         if (!alive() || serial != searchSerial || reqMode != matchMode) return;
-                        renderFilters();
-                        renderResults();
+                        renderSearch();
                     };
             a.ui.postDelayed(pendingRender, 100L);
         }
 
-        private List<TvSearchMatcher.RankedHit> collectHits(String filterKey) {
-            List<GlobalSearchScreen.SourceResult> ordered = new ArrayList<>();
-            for (Cms.Site s : searchSites) {
-                GlobalSearchScreen.SourceResult r = results.get(s.key);
-                if (r != null) ordered.add(r);
+        private void renderSearch() {
+            boolean newResults = rankedResults == null;
+            if (newResults) {
+                List<GlobalSearchScreen.SourceResult> ordered = new ArrayList<>();
+                for (Cms.Site s : searchSites) {
+                    GlobalSearchScreen.SourceResult r = results.get(s.key);
+                    if (r != null && !r.videos.isEmpty()) ordered.add(r);
+                }
+                String prefKey = a.prefs.getString(Prefs.SELECTED_SITE, "");
+                rankedResults = TvSearchMatcher.collectAndRank(
+                        matchMode, query, ordered, "", prefKey, a.phonetic, seriesDetail);
+                rankedBySite.clear();
+                for (TvSearchMatcher.RankedHit hit : rankedResults) {
+                    List<TvSearchMatcher.RankedHit> group = rankedBySite.get(hit.site.key);
+                    if (group == null) {
+                        group = new ArrayList<>();
+                        rankedBySite.put(hit.site.key, group);
+                    }
+                    group.add(hit);
+                }
             }
-            String prefKey = a.prefs.getString(Prefs.SELECTED_SITE, "");
-            return TvSearchMatcher.collectAndRank(
-                    matchMode, query, ordered, filterKey, prefKey, a.phonetic, seriesDetail);
+            if (newResults || !activeFilter.equals(renderedFilter)) renderFilters();
+            renderedFilter = activeFilter;
+            renderResults();
         }
 
         private void renderFilters() {
             if (filterRow == null) return;
-            int allCount = collectHits("").size();
+            int allCount = rankedResults.size();
             Button allBtn = filterButtons.get("");
             if (allBtn == null) {
                 allBtn = addFilterPill("", "全部 (" + allCount + ")");
@@ -771,10 +789,9 @@ final class TvDetailAllSourceSearchDialog {
             stylePill(allBtn, allBtn.hasFocus(), allBtn.isSelected());
 
             for (Cms.Site site : searchSites) {
-                GlobalSearchScreen.SourceResult sr = results.get(site.key);
-                if (sr == null || sr.videos == null || sr.videos.isEmpty()) continue;
-                int count = collectHits(site.key).size();
-                if (count <= 0) continue;
+                List<TvSearchMatcher.RankedHit> group = rankedBySite.get(site.key);
+                if (group == null) continue;
+                int count = group.size();
                 String baseName =
                         site.name == null || site.name.trim().isEmpty()
                                 ? site.key
@@ -822,8 +839,7 @@ final class TvDetailAllSourceSearchDialog {
                         if (!alive()) return;
                         if (!key.equals(activeFilter)) {
                             activeFilter = key;
-                            renderFilters();
-                            renderResults();
+                            renderSearch();
                         }
                     });
             b.setOnFocusChangeListener(
@@ -914,8 +930,10 @@ final class TvDetailAllSourceSearchDialog {
         }
 
         private void renderResults() {
-            List<TvSearchMatcher.RankedHit> hits = collectHits(activeFilter);
-            int allHitsCount = activeFilter.isEmpty() ? hits.size() : collectHits("").size();
+            List<TvSearchMatcher.RankedHit> hits = activeFilter.isEmpty()
+                    ? rankedResults : rankedBySite.get(activeFilter);
+            if (hits == null) hits = Collections.emptyList();
+            int allHitsCount = rankedResults.size();
             statusView.setText(
                     formatPopupStatus(matchMode, finished, sourceCount, matched, allHitsCount));
             headerMeta.setText(
@@ -1042,11 +1060,11 @@ final class TvDetailAllSourceSearchDialog {
 
         private final class CompactResultAdapter
                 extends RecyclerView.Adapter<CompactCardHolder> {
-            final List<TvSearchMatcher.RankedHit> items = new ArrayList<>();
+            List<TvSearchMatcher.RankedHit> items = Collections.emptyList();
 
             void setItems(List<TvSearchMatcher.RankedHit> next) {
-                items.clear();
-                if (next != null) items.addAll(next);
+                if (items == next) return;
+                items = next;
                 notifyDataSetChanged();
             }
 
