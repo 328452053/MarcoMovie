@@ -1405,36 +1405,72 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
         XCTAssertTrue(staleTokReqs[1].query.contains("fr=h5"))
         XCTAssertTrue(staleTokReqs[1].ua.contains("iPhone"))
 
-        // 3E. PlaybackStreamPrewarmer: failing background prewarm resolves cleanly, leaves 0 cached entries, increments swallowedFailureCount
+        // 3E. PlaybackStreamPrewarmer:
+        // (1) Netdisk transfer streams (`mmquark://...`) must be blocked from speculative prewarming (0 network, 0 failures)
+        // (2) Non-netdisk failing background prewarm resolves cleanly, leaves 0 cached entries, increments swallowedFailureCount
         let prewarmer = PlaybackStreamPrewarmer()
         defer { prewarmer.invalidateAll() }
         XCTAssertEqual(prewarmer.swallowedFailureCount(), 0)
 
         let emptyStorage = try makeTempStorage(name: "prewarmer_empty_storage")
         let prewarmCms = CmsClient(session: quarkSession)
-        let prewarmSite = CmsSite(
+        let quarkPrewarmSite = CmsSite(
             key: "v17_prewarm_site",
             name: "预热测试站",
             type: 1,
             api: "https://cdn.marco.test/api.php/provide/vod/"
         )
-        let failingEpisode = CmsEpisode(
+        let netdiskEpisode = CmsEpisode(
             name: "未登录夸克源",
             url: "mmquark://play?pwd_id=qkv17share001&fid=qkv17fid001"
         )
-        let prewarmLine = CmsLine(id: "line_quark", name: "夸克网盘", episodes: [failingEpisode])
-
+        let netdiskLine = CmsLine(id: "line_quark", name: "夸克网盘", episodes: [netdiskEpisode])
+        XCTAssertTrue(
+            PlaybackStreamPrewarmer.isNetdiskTransferStream(url: netdiskEpisode.url, lineName: netdiskLine.name),
+            "Netdisk transfer stream must be flagged to avoid speculative prewarming"
+        )
         prewarmer.prewarm(
-            site: prewarmSite,
-            line: prewarmLine,
-            episode: failingEpisode,
+            site: quarkPrewarmSite,
+            line: netdiskLine,
+            episode: netdiskEpisode,
+            cmsClient: prewarmCms,
+            storage: emptyStorage
+        )
+        let skippedNetdisk = await prewarmer.takeOrAwaitPrewarmed(
+            siteKey: quarkPrewarmSite.key,
+            lineId: netdiskLine.id,
+            episodeUrl: netdiskEpisode.url,
+            timeoutSeconds: 1.0
+        )
+        XCTAssertNil(skippedNetdisk)
+        XCTAssertEqual(prewarmer.cachedEntryCount(), 0)
+        XCTAssertEqual(prewarmer.swallowedFailureCount(), 0, "Blocked netdisk prewarm must not invoke resolver or record failure")
+
+        let failingDirectSite = CmsSite(
+            key: "v17_prewarm_t4_fail",
+            name: "直链预热失败测试站",
+            type: 4,
+            api: "https://cdn.marco.test/t4/v17_prewarm_broken"
+        )
+        let failingDirectEpisode = CmsEpisode(
+            name: "失效直链测试",
+            url: "v17_broken_direct_ep_id"
+        )
+        let failingDirectLine = CmsLine(id: "line_direct", name: "极速直链", episodes: [failingDirectEpisode])
+        XCTAssertFalse(
+            PlaybackStreamPrewarmer.isNetdiskTransferStream(url: failingDirectEpisode.url, lineName: failingDirectLine.name)
+        )
+        prewarmer.prewarm(
+            site: failingDirectSite,
+            line: failingDirectLine,
+            episode: failingDirectEpisode,
             cmsClient: prewarmCms,
             storage: emptyStorage
         )
         let prewarmed = await prewarmer.takeOrAwaitPrewarmed(
-            siteKey: prewarmSite.key,
-            lineId: prewarmLine.id,
-            episodeUrl: failingEpisode.url,
+            siteKey: failingDirectSite.key,
+            lineId: failingDirectLine.id,
+            episodeUrl: failingDirectEpisode.url,
             timeoutSeconds: 2.0
         )
         XCTAssertNil(prewarmed, "Failing background prewarm must swallow error and resolve to nil")

@@ -973,9 +973,25 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
       for (const p of IOS_ALL_PAN_DRIVES) {
         const cur = mergedPan[p] && typeof mergedPan[p] === 'object' ? mergedPan[p] : {};
         const fallbackVal = String(topFallbacks[p] || '');
-        const ck = String(cur.cookie || cur.token || fallbackVal || '');
-        const tk = String(cur.token || cur.cookie || fallbackVal || '');
-        mergedPan[p] = { ...cur, cookie: ck, token: tk };
+        if (p === 'uc') {
+          const ucCookie = String(cur.cookie || fallbackVal || '');
+          const ucRefresh = String(cur.refreshToken || incoming.uc_refresh_token || '');
+          const ucAccess = String(cur.accessToken || '');
+          const ucDeviceId = String(cur.deviceId || incoming.Wex_ucpan_device_id || '');
+          const ucToken = String(cur.token || ucRefresh || incoming.Wex_ucpan_token || incoming.uc_token || ucCookie || '');
+          mergedPan[p] = {
+            ...cur,
+            cookie: ucCookie,
+            token: ucToken,
+            refreshToken: ucRefresh,
+            accessToken: ucAccess,
+            deviceId: ucDeviceId,
+          };
+        } else {
+          const ck = String(cur.cookie || cur.token || fallbackVal || '');
+          const tk = String(cur.token || cur.cookie || fallbackVal || '');
+          mergedPan[p] = { ...cur, cookie: ck, token: tk };
+        }
       }
       const dstFile = path.join(stateDir, 'wexfnwconfig.json');
       let existing = {};
@@ -988,12 +1004,41 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
           existing.pan[k] = { ...(existing.pan[k] || {}), ...v };
         }
       }
+      for (const topKey of ['Wex_ucpan_token', 'Wex_ucpan_device_id', 'uc_token', 'uc_cookie']) {
+        if (typeof incoming[topKey] === 'string') {
+          existing[topKey] = incoming[topKey];
+        }
+      }
+      if (mergedPan.uc && typeof mergedPan.uc === 'object') {
+        if (typeof existing.uc_cookie !== 'string' || !existing.uc_cookie) {
+          existing.uc_cookie = String(mergedPan.uc.cookie || '');
+        }
+        if (typeof existing.uc_token !== 'string' || !existing.uc_token) {
+          existing.uc_token = String(mergedPan.uc.token || mergedPan.uc.refreshToken || '');
+        }
+        if (typeof existing.Wex_ucpan_token !== 'string' || !existing.Wex_ucpan_token) {
+          existing.Wex_ucpan_token = String(mergedPan.uc.refreshToken || mergedPan.uc.token || '');
+        }
+        if (typeof existing.Wex_ucpan_device_id !== 'string' || !existing.Wex_ucpan_device_id) {
+          existing.Wex_ucpan_device_id = String(mergedPan.uc.deviceId || '');
+        }
+      }
       fs.writeFileSync(dstFile, JSON.stringify(existing, null, 2) + '\\n', 'utf8');
       for (const mirrorName of ['tokenm.json', 'token.json', 'tokentemplate.json', 'config_center.json']) {
         try {
           const srcMirror = path.join(root, mirrorName);
           if (fs.existsSync(srcMirror)) {
             fs.copyFileSync(srcMirror, path.join(stateDir, mirrorName));
+          }
+        } catch (_) {}
+      }
+      for (const txtName of ['uc_token.txt', 'uc_cookie.txt']) {
+        try {
+          const srcPrimary = path.join(root, txtName);
+          const srcTvbox = path.join(root, 'TVBox', txtName);
+          const srcChosen = fs.existsSync(srcPrimary) ? srcPrimary : (fs.existsSync(srcTvbox) ? srcTvbox : null);
+          if (srcChosen) {
+            fs.copyFileSync(srcChosen, path.join(stateDir, txtName));
           }
         } catch (_) {}
       }
@@ -1007,6 +1052,15 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
     if (!backend || !pan || typeof pan !== 'object') return;
     for (const p of IOS_ALL_PAN_DRIVES) {
       const entry = pan[p] && typeof pan[p] === 'object' ? pan[p] : {};
+      if (p === 'uc') {
+        const ucCk = String(entry.cookie || '');
+        await requestBackend(backend, 'PUT', `/website/api/credential/uc/cookie`, { value: ucCk }).catch(() => {});
+        const ucTk = String(entry.refreshToken || entry.token || '');
+        if (ucTk) {
+          await requestBackend(backend, 'PUT', `/website/api/credential/uc/token`, { value: ucTk }).catch(() => {});
+        }
+        continue;
+      }
       const ck = String(entry.cookie || entry.token || '');
       await requestBackend(backend, 'PUT', `/website/api/credential/${p}/cookie`, { value: ck }).catch(() => {});
       if (p === 'ali' || p === 'pikpak') {
@@ -6188,6 +6242,12 @@ def generate_info_plist(min_ios: str = DEFAULT_MIN_IOS, runner_dir: Path = RUNNE
         ],
         "NSAppTransportSecurity": {
             "NSAllowsArbitraryLoads": True,
+            "NSExceptionDomains": {
+                "api.extscreen.com": {
+                    "NSExceptionAllowsInsecureHTTPLoads": True,
+                    "NSIncludesSubdomains": False,
+                },
+            },
         },
     }
     plist_path = runner_dir / "Info.plist"

@@ -122,6 +122,34 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     return YES;
 }
 
++ (nullable NSString *)resolvedSystemSubtitleFontsDirectory {
+    static NSArray<NSString *> *kCandidateDirs = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        kCandidateDirs = @[
+            @"/System/Library/Fonts/LanguageSupport",
+            @"/System/Library/Fonts/CoreUI",
+            @"/System/Library/Fonts/Core",
+            @"/System/Library/Fonts",
+        ];
+    });
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *firstExistingDir = nil;
+    for (NSString *dir in kCandidateDirs) {
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:dir isDirectory:&isDir] && isDir) {
+            if (!firstExistingDir) {
+                firstExistingDir = dir;
+            }
+            NSString *pingFangPath = [dir stringByAppendingPathComponent:@"PingFang.ttc"];
+            if ([fm fileExistsAtPath:pingFangPath]) {
+                return dir;
+            }
+        }
+    }
+    return firstExistingDir;
+}
+
 - (BOOL)isHalfFloatFboActive {
     return _halfFloatFboActive.load() ? YES : NO;
 }
@@ -243,6 +271,19 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     mpv_set_option_string(_mpv, "audio-client-name", "Marco Movie");
     mpv_set_option_string(_mpv, "video-timing-offset", "0");
 
+    NSString *systemFontsDir = [MMMpvNativeBridge resolvedSystemSubtitleFontsDirectory];
+    if (systemFontsDir.length > 0 && systemFontsDir.UTF8String != NULL) {
+        const char *fontDirUtf8 = systemFontsDir.UTF8String;
+        mpv_set_option_string(_mpv, "sub-fonts-dir", fontDirUtf8);
+        mpv_set_option_string(_mpv, "osd-fonts-dir", fontDirUtf8);
+    }
+    mpv_set_option_string(_mpv, "sub-font", "PingFang SC");
+    mpv_set_option_string(_mpv, "sub-auto", "fuzzy");
+    mpv_set_option_string(_mpv, "sub-ass", "yes");
+    mpv_set_option_string(_mpv, "sub-ass-override", "scale");
+    mpv_set_option_string(_mpv, "sub-visibility", "yes");
+    mpv_set_option_string(_mpv, "sub-codepage", "utf8:gb18030");
+
     if (mpv_initialize(_mpv) < 0) {
         return NO;
     }
@@ -278,6 +319,8 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     mpv_observe_property(_mpv, 29, "video-out-params/colormatrix", MPV_FORMAT_STRING);
     mpv_observe_property(_mpv, 30, "video-out-params/gamma", MPV_FORMAT_STRING);
     mpv_observe_property(_mpv, 31, "video-out-params/primaries", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 32, "sub-text", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 33, "sub-visibility", MPV_FORMAT_FLAG);
 
     __block int rcStatus = -1;
     dispatch_sync(_renderQueue, ^{
@@ -614,13 +657,22 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
                                         case MPV_FORMAT_OSD_STRING: {
                                             const char *strVal = *(const char * const *)prop->data;
                                             if (strVal) {
-                                                payload[@"value"] = [NSString stringWithUTF8String:strVal];
+                                                payload[@"value"] = [NSString stringWithUTF8String:strVal] ?: @"";
+                                            } else if ([propName isEqualToString:@"sub-text"]) {
+                                                payload[@"value"] = @"";
                                             }
                                             break;
                                         }
+                                        case MPV_FORMAT_NONE:
+                                            if ([propName isEqualToString:@"sub-text"]) {
+                                                payload[@"value"] = @"";
+                                            }
+                                            break;
                                         default:
                                             break;
                                     }
+                                } else if (prop->format == MPV_FORMAT_NONE && [propName isEqualToString:@"sub-text"]) {
+                                    payload[@"value"] = @"";
                                 }
                                 [self emitEvent:@"property-change" payload:payload];
                             }
@@ -892,6 +944,30 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 
 + (BOOL)isRuntimeAvailable {
     return NO;
+}
+
++ (nullable NSString *)resolvedSystemSubtitleFontsDirectory {
+    NSArray<NSString *> *candidateDirs = @[
+        @"/System/Library/Fonts/LanguageSupport",
+        @"/System/Library/Fonts/CoreUI",
+        @"/System/Library/Fonts/Core",
+        @"/System/Library/Fonts",
+    ];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *firstExistingDir = nil;
+    for (NSString *dir in candidateDirs) {
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:dir isDirectory:&isDir] && isDir) {
+            if (!firstExistingDir) {
+                firstExistingDir = dir;
+            }
+            NSString *pingFangPath = [dir stringByAppendingPathComponent:@"PingFang.ttc"];
+            if ([fm fileExistsAtPath:pingFangPath]) {
+                return dir;
+            }
+        }
+    }
+    return firstExistingDir;
 }
 
 - (BOOL)isHalfFloatFboActive {

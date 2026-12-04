@@ -10,6 +10,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface MMMpvNativeBridge : NSObject
 
 + (BOOL)isRuntimeAvailable;
++ (nullable NSString *)resolvedSystemSubtitleFontsDirectory;
 
 @property (nonatomic, readonly) BOOL isHalfFloatFboActive;
 @property (nonatomic, readonly) BOOL isNativeGpuNextActive;

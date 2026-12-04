@@ -334,6 +334,18 @@ public final class NetdiskShareResolver: @unchecked Sendable {
         return cloudShareClient.toEpisodes(listing)
     }
 
+    public func resolveSubtitleTrack(
+        rawUrl: String,
+        titleHint: String? = nil,
+        storage: IOSStorageManager?
+    ) async throws -> ExternalSubtitleTrack? {
+        try await cloudShareClient.resolveSubtitleDownload(
+            rawUrl: rawUrl,
+            titleHint: titleHint,
+            storage: storage
+        )
+    }
+
     // MARK: - Main Playback Resolution Entrypoint
 
     public func resolvePlayback(
@@ -457,6 +469,9 @@ public final class NetdiskShareResolver: @unchecked Sendable {
             if !up.isEmpty { return up }
             return containerHint.trimmingCharacters(in: .whitespacesAndNewlines)
         }()
+        let normalizedEffectiveHint = effectiveContainerHint
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n"))
+            .lowercased()
 
         let inferredMedia = NetdiskRangeProxyServer.inferMediaContentTypeAndExtension(
             contentTypeHint: effectiveContainerHint.isEmpty ? nil : effectiveContainerHint,
@@ -466,8 +481,7 @@ public final class NetdiskShareResolver: @unchecked Sendable {
             originalFileName: effectiveFileName.isEmpty ? nil : effectiveFileName
         )
         let inferredMime = inferredMedia.mimeType
-        let inferredContainer = inferredMedia.fileExtension
-            ?? effectiveContainerHint.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n")).lowercased()
+        let inferredContainer = inferredMedia.fileExtension ?? normalizedEffectiveHint
 
         let lowerPath = resolvedTarget.streamUrl.path.lowercased()
         let lowerAbs = resolvedTarget.streamUrl.absoluteString.lowercased()
@@ -475,10 +489,12 @@ public final class NetdiskShareResolver: @unchecked Sendable {
         let isHls = lowerPath.hasSuffix(".m3u8")
             || lowerAbs.contains(".m3u8")
             || lowerPath.contains("/m3u8")
+            || lowerQuery.contains("type=m3u8_auto_4k")
             || lowerQuery.contains("type=m3u8")
             || lowerQuery.contains("format=m3u8")
             || lowerQuery.contains("type=hls")
             || lowerQuery.contains("format=hls")
+            || normalizedEffectiveHint == "m3u8"
             || inferredContainer == "m3u8"
 
         if isHls, let headerProxy = headerProxy {

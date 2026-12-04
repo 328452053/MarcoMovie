@@ -11,6 +11,7 @@ import Foundation
 import MarcoIOSCore
 import MediaPlayer
 import UIKit
+import UniformTypeIdentifiers
 
 #if canImport(MarcoNativeBridges)
 import MarcoNativeBridges
@@ -105,7 +106,8 @@ public final class CinemaPlayerViewController: UIViewController,
     MarcoAvPlayerEngineDelegate,
     MarcoMpvMetalViewDelegate,
     UIGestureRecognizerDelegate,
-    UIPopoverPresentationControllerDelegate
+    UIPopoverPresentationControllerDelegate,
+    UIDocumentPickerDelegate
 {
     // MARK: Dependencies & Context
 
@@ -198,6 +200,13 @@ public final class CinemaPlayerViewController: UIViewController,
     private var danmuSettings = DanmuSettings()
     private var audioTracks: [MarcoMediaTrack] = []
     private var subtitleTracks: [MarcoMediaTrack] = []
+    private var availableExternalSubtitles: [ExternalSubtitleTrack] = []
+    private var locallyImportedExternalSubtitles: [ExternalSubtitleTrack] = []
+    private var parsedExternalCuesByKey: [String: [SubtitleCueItem]] = [:]
+    private var rawExternalTextByKey: [String: String] = [:]
+    private var localUtf8FileUrlByKey: [String: URL] = [:]
+    private var activeExternalSubtitleKey: String?
+    private var activeMpvSubText: String = ""
     private var isSubtitleVisible = true
     private var lastSelectedSubtitleTrackId: String?
     private lazy var aiSubtitleRefiner = AiSubtitleRefinementService(aiService: AppStateStore.shared.aiService)
@@ -211,6 +220,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private var aiSubtitleDisplayStyle: AiSubtitleDisplayStyle = .bilingualZhTop
     private var recentLiveSubtitleLines: [String] = []
     private var activeLiveCueRawKey: String = ""
+    private var externalSubtitleFetchTask: Task<Void, Never>?
     private var aiSubtitleTask: Task<Void, Never>?
     private var liveCueRefineTask: Task<Void, Never>?
     private var activeAiRefinedSrtTempUrl: URL?
@@ -1001,6 +1011,8 @@ public final class CinemaPlayerViewController: UIViewController,
         playbackSession.isBuffering = liveBuffering
 
         demoBackdropView.isHidden = true
+        subtitleBackdropView.alpha = 1.0
+        portraitSubtitleDanmakuDeck.alpha = 1.0
         setBufferingOverlay(
             visible: liveBuffering,
             text: liveBuffering ? (activeEngineMode == .mpv ? "libmpv 正在缓冲..." : "正在缓冲...") : nil
@@ -1017,6 +1029,9 @@ public final class CinemaPlayerViewController: UIViewController,
             mpvMetalView.requestRender()
         }
 
+        if !context.isLive && !context.demoPreviewMode {
+            fetchEpisodeExternalSubtitlesIfNeeded()
+        }
         if !context.isLive && danmuSettings.enabled {
             fetchDanmakuForCurrentEpisode()
         }
@@ -1384,6 +1399,7 @@ public final class CinemaPlayerViewController: UIViewController,
             portraitAmbientGlowView.isHidden = false
             portraitAmbientGlowView.alpha = 1.0
             portraitSubtitleDanmakuDeck.isHidden = false
+            portraitSubtitleDanmakuDeck.alpha = 1.0
             portraitToLandscapeButton.isHidden = false
             portraitToLandscapeButton.alpha = 1.0
             stageContainer.layer.borderWidth = 0.5
@@ -1578,6 +1594,10 @@ public final class CinemaPlayerViewController: UIViewController,
             }
         } else if !isPortraitHorizontalStage {
             subtitleBottomConstraint?.constant = -safeBottomOffset
+        }
+        subtitleBackdropView.alpha = 1.0
+        if isPortraitHorizontalStage {
+            portraitSubtitleDanmakuDeck.alpha = 1.0
         }
     }
 
@@ -3024,22 +3044,27 @@ public final class CinemaPlayerViewController: UIViewController,
             MarcoHaptics.selection()
 
         case .toggleSubtitle:
-            if !subtitleTracks.isEmpty {
-                if let currentSelected = subtitleTracks.first(where: { $0.isSelected }) {
-                    lastSelectedSubtitleTrackId = currentSelected.id
-                    selectSubtitleTrack(nil, showBannerToast: false)
-                } else {
+            if !isSubtitleVisible {
+                if let extKey = activeExternalSubtitleKey,
+                   let idx = availableExternalSubtitles.firstIndex(where: { Self.externalSubtitleKey(for: $0) == extKey })
+                {
+                    selectExternalSubtitleTrack(availableExternalSubtitles[idx], displayIndex: idx, showBannerToast: false)
+                } else if !subtitleTracks.isEmpty {
                     let targetId = lastSelectedSubtitleTrackId.flatMap { savedId in
                         subtitleTracks.first(where: { $0.id == savedId })?.id
                     } ?? subtitleTracks.first?.id
                     selectSubtitleTrack(targetId, showBannerToast: false)
+                } else if let firstExt = availableExternalSubtitles.first {
+                    selectExternalSubtitleTrack(firstExt, displayIndex: 0, showBannerToast: false)
+                } else {
+                    isSubtitleVisible = true
+                    renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
                 }
             } else {
-                isSubtitleVisible.toggle()
-                if !isSubtitleVisible {
-                    subtitleBackdropView.isHidden = true
-                    subtitleLabel.text = nil
+                if let currentSelected = subtitleTracks.first(where: { $0.isSelected }) {
+                    lastSelectedSubtitleTrackId = currentSelected.id
                 }
+                selectSubtitleTrack(nil, showBannerToast: false)
             }
             showTemporaryGesturePill(
                 symbol: isSubtitleVisible ? "captions.bubble.fill" : "captions.bubble",
@@ -3229,8 +3254,11 @@ public final class CinemaPlayerViewController: UIViewController,
     private func openCurrentEpisode(startPositionMs: Int64) {
         resolveTask?.cancel()
         danmuTask?.cancel()
+        externalSubtitleFetchTask?.cancel()
+        externalSubtitleFetchTask = nil
         aiSubtitleTask?.cancel()
         liveCueRefineTask?.cancel()
+        cleanupExternalSubtitleTempFiles()
         dismissSkipBanner()
         errorOverlaySurface.isHidden = true
         errorAuthActionButton.isHidden = true
@@ -3248,6 +3276,13 @@ public final class CinemaPlayerViewController: UIViewController,
         currentTrackSpec = MediaTrackSpec()
         audioTracks = []
         subtitleTracks = []
+        availableExternalSubtitles = []
+        locallyImportedExternalSubtitles = []
+        parsedExternalCuesByKey = [:]
+        rawExternalTextByKey = [:]
+        localUtf8FileUrlByKey = [:]
+        activeExternalSubtitleKey = nil
+        activeMpvSubText = ""
         lastSelectedSubtitleTrackId = nil
         isSubtitleVisible = true
         originalExternalSubtitleRaw = ""
@@ -3264,6 +3299,8 @@ public final class CinemaPlayerViewController: UIViewController,
         if aiCfg.enabled && aiCfg.subtitleTranslateEnabled && aiCfg.subtitleRefinementMode == .alwaysRefine && !context.isPrivate {
             isUsingAiRefinedSubtitle = true
         }
+        subtitleBackdropView.alpha = 1.0
+        portraitSubtitleDanmakuDeck.alpha = 1.0
         subtitleBackdropView.isHidden = true
         subtitleLabel.text = nil
         currentPositionMs = max(0, startPositionMs)
@@ -3691,7 +3728,9 @@ public final class CinemaPlayerViewController: UIViewController,
                 headers: headers,
                 startPositionMs: startPositionMs
             )
-            if let resolved = resolvedPlayback, (!resolved.externalSubtitles.isEmpty || !resolved.subtitleUrls.isEmpty) {
+            if (resolvedPlayback.map { !$0.externalSubtitles.isEmpty || !$0.subtitleUrls.isEmpty } ?? false)
+                || !self.resolvedExternalSubtitlesForCurrentEpisode().isEmpty
+            {
                 self.fetchEpisodeExternalSubtitlesIfNeeded()
             }
         }
@@ -4109,27 +4148,74 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func resolvedExternalSubtitlesForCurrentEpisode() -> [ExternalSubtitleTrack] {
-        if let resolved = playbackSession.currentResolvedPlayback, !resolved.externalSubtitles.isEmpty {
-            return resolved.externalSubtitles
+        var merged: [ExternalSubtitleTrack] = []
+        var seenUrls = Set<String>()
+
+        func appendTrack(_ track: ExternalSubtitleTrack) {
+            let trimmedUrl = track.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedUrl.isEmpty else { return }
+            guard seenUrls.insert(trimmedUrl).inserted else { return }
+            var copy = track
+            copy.url = trimmedUrl
+            merged.append(copy)
         }
-        if let ep = currentEpisode() {
-            if !ep.externalSubtitles.isEmpty {
-                return ep.externalSubtitles
-            }
-            if !ep.subtitleUrls.isEmpty {
-                return ep.subtitleUrls.enumerated().map { idx, u in
+
+        func appendRawUrls(
+            _ urls: [String],
+            headers: [String: String],
+            allowInvalidCert: Bool
+        ) {
+            for (idx, raw) in urls.enumerated() {
+                let trimmedUrl = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmedUrl.isEmpty else { continue }
+                guard seenUrls.insert(trimmedUrl).inserted else { continue }
+                let cleanPath = trimmedUrl.components(separatedBy: "?").first ?? trimmedUrl
+                let ext = (cleanPath as NSString).pathExtension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let title = Self.inferSubtitleTitle(from: trimmedUrl, index: merged.count + idx)
+                merged.append(
                     ExternalSubtitleTrack(
-                        title: "外挂字幕 \(idx + 1)",
-                        format: (u as NSString).pathExtension.lowercased(),
-                        url: u,
-                        headers: ep.headers,
-                        isDefault: idx == 0,
-                        allowInvalidCert: ep.allowInvalidCert
+                        title: title,
+                        language: "",
+                        format: ext,
+                        url: trimmedUrl,
+                        headers: headers,
+                        isDefault: merged.isEmpty && idx == 0,
+                        allowInvalidCert: allowInvalidCert
                     )
-                }
+                )
             }
         }
-        return []
+
+        // 1. User-imported local subtitles (highest priority)
+        for track in locallyImportedExternalSubtitles {
+            appendTrack(track)
+        }
+
+        // 2 & 3. Resolved playback externalSubtitles + subtitleUrls
+        if let resolved = playbackSession.currentResolvedPlayback {
+            for track in resolved.externalSubtitles {
+                appendTrack(track)
+            }
+            appendRawUrls(
+                resolved.subtitleUrls,
+                headers: resolved.headers,
+                allowInvalidCert: resolved.allowInvalidCert
+            )
+        }
+
+        // 4 & 5. Episode-attached externalSubtitles + subtitleUrls
+        if let ep = currentEpisode() {
+            for track in ep.externalSubtitles {
+                appendTrack(track)
+            }
+            appendRawUrls(
+                ep.subtitleUrls,
+                headers: ep.headers,
+                allowInvalidCert: ep.allowInvalidCert
+            )
+        }
+
+        return merged
     }
 
     private func startPlayback(
@@ -4152,8 +4238,11 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         updateEngineBadge(animated: false)
         setBufferingOverlay(visible: true, text: engine == .mpv ? "libmpv 正在缓冲..." : "正在缓冲...")
+        subtitleBackdropView.alpha = 1.0
+        portraitSubtitleDanmakuDeck.alpha = 1.0
         subtitleBackdropView.isHidden = true
         subtitleLabel.text = nil
+        activeMpvSubText = ""
 
         switch engine {
         case .avplayer:
@@ -4161,7 +4250,10 @@ public final class CinemaPlayerViewController: UIViewController,
             avLayerView.setAspectMode(aspectMode)
             avEngine.setRate(currentRate)
             avEngine.setVocalLoudness(vocalLoudness)
-            avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: true)
+            let hasActiveExternalCues = isSubtitleVisible
+                && ((activeExternalSubtitleKey != nil && !originalSubtitleCues.isEmpty)
+                    || (isUsingAiRefinedSubtitle && !aiRefinedSubtitleCues.isEmpty))
+            avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: !hasActiveExternalCues)
             avEngine.open(
                 url: url,
                 headers: headers,
@@ -4173,6 +4265,9 @@ public final class CinemaPlayerViewController: UIViewController,
                 autoPlay: true,
                 preferredForwardBufferDuration: plan.avPreferredForwardBufferSeconds
             )
+            if hasActiveExternalCues {
+                renderTimeSyncedExternalOrAiSubtitle(at: startPositionMs)
+            }
 
         case .mpv:
             avEngine.stop()
@@ -4182,18 +4277,30 @@ public final class CinemaPlayerViewController: UIViewController,
             mpvMetalView.setVocalLoudness(vocalLoudness)
             mpvMetalView.setHdrToneMapping(plan.effectiveToneMapping)
             mpvMetalView.setAnime4kEnabled(anime4kEnabled)
+            let mergedExternal = resolvedExternalSubtitlesForCurrentEpisode()
+            availableExternalSubtitles = mergedExternal
+            let mpvReadyExternalSubs: [ExternalSubtitleTrack] = mergedExternal.enumerated().compactMap { idx, track in
+                let key = Self.externalSubtitleKey(for: track)
+                guard let localUtf8 = localUtf8FileUrlByKey[key] else { return nil }
+                var copy = track
+                copy.url = localUtf8.path
+                copy.title = Self.externalSubtitleDisplayTitle(for: track, index: idx)
+                copy.isDefault = (activeExternalSubtitleKey == key)
+                    || (activeExternalSubtitleKey == nil && track.isDefault)
+                return copy
+            }
             mpvMetalView.open(
                 url: url,
                 headers: headers,
                 startPositionMs: startPositionMs,
                 isLive: context.isLive,
                 adaptivePlan: plan,
-                externalSubtitles: resolvedExternalSubtitlesForCurrentEpisode()
+                externalSubtitles: mpvReadyExternalSubs
             )
         }
         syncStateToSharedSession()
         refreshHudButtonLabelsOnly()
-        scheduleLegacyMenuUpdateIfNeeded([.decoderTier, .more])
+        scheduleLegacyMenuUpdateIfNeeded([.decoderTier, .danmuSubtitle, .more])
     }
 
     /// Silent zero-toast escalation along the 4-tier ladder (< 80ms transition, NEVER emits user toast).
@@ -5511,23 +5618,90 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func makeSubtitleTrackMenu() -> UIMenu {
+        let mergedExternal = resolvedExternalSubtitlesForCurrentEpisode()
+        if mergedExternal != availableExternalSubtitles {
+            availableExternalSubtitles = mergedExternal
+        }
+
+        let managedTempPaths: Set<String> = {
+            var paths = Set(localUtf8FileUrlByKey.values.map { $0.standardizedFileURL.path })
+            if let aiUrl = activeAiRefinedSrtTempUrl {
+                paths.insert(aiUrl.standardizedFileURL.path)
+            }
+            return paths
+        }()
+
+        let visibleEmbeddedTracks = subtitleTracks.filter { track in
+            guard track.isExternal, !track.externalFilename.isEmpty else { return true }
+            let normPath: String
+            if track.externalFilename.lowercased().hasPrefix("file://"),
+               let fileUrl = URL(string: track.externalFilename)
+            {
+                normPath = fileUrl.standardizedFileURL.path
+            } else if track.externalFilename.hasPrefix("/") {
+                normPath = URL(fileURLWithPath: track.externalFilename).standardizedFileURL.path
+            } else {
+                normPath = track.externalFilename
+            }
+            return !managedTempPaths.contains(normPath)
+        }
+
+        let hasActiveEmbedded = activeExternalSubtitleKey == nil
+            && visibleEmbeddedTracks.contains(where: { $0.isSelected })
+        let hasActiveExternal = activeExternalSubtitleKey != nil
+        let isOffState = !isSubtitleVisible
+            || (!hasActiveEmbedded && !hasActiveExternal && !isUsingAiRefinedSubtitle && originalSubtitleCues.isEmpty && aiRefinedSubtitleCues.isEmpty)
+
         var subActions: [UIMenuElement] = [
             UIAction(
                 title: "关闭字幕",
-                state: (!isSubtitleVisible || (subtitleTracks.allSatisfy({ !$0.isSelected }) && originalSubtitleCues.isEmpty && aiRefinedSubtitleCues.isEmpty)) ? .on : .off
+                state: isOffState ? .on : .off
             ) { [weak self] _ in
                 self?.selectSubtitleTrack(nil)
             },
         ]
-        for track in subtitleTracks {
+
+        for track in visibleEmbeddedTracks {
+            let isSelected = isSubtitleVisible
+                && activeExternalSubtitleKey == nil
+                && !isUsingAiRefinedSubtitle
+                && track.isSelected
             subActions.append(
-                UIAction(title: track.displayLabel, state: (track.isSelected && !isUsingAiRefinedSubtitle) ? .on : .off) { [weak self] _ in
+                UIAction(title: track.displayLabel, state: isSelected ? .on : .off) { [weak self] _ in
                     self?.isUsingAiRefinedSubtitle = false
                     self?.isAiSubtitleOverwritingIncomplete = false
                     self?.selectSubtitleTrack(track.id)
                 }
             )
         }
+
+        for (idx, extTrack) in mergedExternal.enumerated() {
+            let key = Self.externalSubtitleKey(for: extTrack)
+            let label = Self.externalSubtitleDisplayTitle(for: extTrack, index: idx)
+            let isSelected = isSubtitleVisible
+                && !isUsingAiRefinedSubtitle
+                && activeExternalSubtitleKey == key
+            subActions.append(
+                UIAction(
+                    title: "外挂 · \(label)",
+                    state: isSelected ? .on : .off
+                ) { [weak self] _ in
+                    self?.selectExternalSubtitleTrack(extTrack, displayIndex: idx, showBannerToast: true)
+                }
+            )
+        }
+
+        if !context.isLive {
+            subActions.append(
+                UIAction(
+                    title: "导入本地字幕…",
+                    image: MarcoSymbols.image("doc.badge.plus", pointSize: 14)
+                ) { [weak self] _ in
+                    self?.presentLocalSubtitleDocumentPicker()
+                }
+            )
+        }
+
         return UIMenu(title: "字幕轨", options: .displayInline, children: subActions)
     }
 
@@ -5843,10 +6017,99 @@ public final class CinemaPlayerViewController: UIViewController,
         showToast("已切换音轨")
     }
 
+    private func ensureSubtitleOverlayVisible() {
+        subtitleBackdropView.alpha = 1.0
+        subtitleBackdropView.isHidden = false
+        if isUsingPortraitHorizontalDeck || subtitleBackdropView.superview === portraitSubtitleDanmakuDeck {
+            portraitSubtitleDanmakuDeck.alpha = 1.0
+            portraitSubtitleDanmakuDeck.isHidden = false
+        }
+    }
+
+    private func cleanupExternalSubtitleTempFiles() {
+        for url in localUtf8FileUrlByKey.values {
+            try? FileManager.default.removeItem(at: url)
+        }
+        localUtf8FileUrlByKey.removeAll()
+    }
+
+    private static func externalSubtitleKey(for track: ExternalSubtitleTrack) -> String {
+        track.url.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func inferSubtitleTitle(from rawUrl: String, index: Int) -> String {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let withoutQuery = trimmed.components(separatedBy: "?").first ?? trimmed
+        let withoutFrag = withoutQuery.components(separatedBy: "#").first ?? withoutQuery
+        let lastComp = (withoutFrag as NSString).lastPathComponent
+        let decoded = lastComp.removingPercentEncoding ?? lastComp
+        let clean = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clean.isEmpty && clean != "/" && !clean.contains("://") {
+            return clean
+        }
+        let ext = (withoutFrag as NSString).pathExtension.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if !ext.isEmpty && ext.count <= 5 {
+            return "外挂字幕 \(index + 1) (\(ext))"
+        }
+        return "外挂字幕 \(index + 1)"
+    }
+
+    private static func externalSubtitleDisplayTitle(for track: ExternalSubtitleTrack, index: Int) -> String {
+        let trimmedTitle = track.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedLang = track.language.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base: String
+        if !trimmedTitle.isEmpty {
+            base = trimmedTitle
+        } else if !trimmedLang.isEmpty {
+            base = trimmedLang
+        } else {
+            base = inferSubtitleTitle(from: track.url, index: index)
+        }
+        if !trimmedLang.isEmpty && !base.lowercased().contains(trimmedLang.lowercased()) {
+            return "\(base) (\(trimmedLang))"
+        }
+        return base
+    }
+
+    private static func inferSubtitleExtension(for track: ExternalSubtitleTrack, rawText: String = "") -> String {
+        let fmt = track.format
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: ".", with: "")
+        if ["srt", "ass", "ssa", "vtt", "sub", "lrc"].contains(fmt) {
+            return fmt
+        }
+        let withoutQuery = track.url.components(separatedBy: "?").first ?? track.url
+        let withoutFrag = withoutQuery.components(separatedBy: "#").first ?? withoutQuery
+        let urlExt = (withoutFrag as NSString).pathExtension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ["srt", "ass", "ssa", "vtt", "sub", "lrc"].contains(urlExt) {
+            return urlExt
+        }
+        let titleExt = (track.title as NSString).pathExtension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ["srt", "ass", "ssa", "vtt", "sub", "lrc"].contains(titleExt) {
+            return titleExt
+        }
+        if rawText.contains("[Script Info]") || rawText.contains("[Events]") || rawText.contains("Dialogue:") {
+            return "ass"
+        }
+        if rawText.trimmingCharacters(in: .whitespacesAndNewlines).uppercased().hasPrefix("WEBVTT") {
+            return "vtt"
+        }
+        return "srt"
+    }
+
     private func selectSubtitleTrack(_ id: String?, showBannerToast: Bool = true) {
+        activeExternalSubtitleKey = nil
+        isUsingAiRefinedSubtitle = false
+        isAiSubtitleOverwritingIncomplete = false
+        activeMpvSubText = ""
         if let id = id {
             lastSelectedSubtitleTrackId = id
             isSubtitleVisible = true
+            subtitleBackdropView.alpha = 1.0
+            portraitSubtitleDanmakuDeck.alpha = 1.0
+            subtitleBackdropView.isHidden = true
+            subtitleLabel.text = nil
         } else {
             isSubtitleVisible = false
             subtitleBackdropView.isHidden = true
@@ -5861,15 +6124,19 @@ public final class CinemaPlayerViewController: UIViewController,
                     language: track.language,
                     isSelected: (id != nil && track.id == id),
                     isBitmapSubtitle: track.isBitmapSubtitle,
-                    codec: track.codec
+                    codec: track.codec,
+                    isExternal: track.isExternal,
+                    externalFilename: track.externalFilename
                 )
             }
             playbackSession.subtitleTracks = subtitleTracks
         }
 
         if activeEngineMode == .avplayer {
+            avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: true)
             avEngine.selectSubtitleTrack(id)
         } else {
+            mpvMetalView.setSubtitleVisibility(id != nil)
             mpvMetalView.selectSubtitleTrack(id: id)
         }
         refreshHudButtonLabelsOnly()
@@ -5877,6 +6144,290 @@ public final class CinemaPlayerViewController: UIViewController,
         if showBannerToast {
             showToast(id == nil ? "已关闭字幕" : "已切换字幕")
         }
+    }
+
+    private func selectExternalSubtitleTrack(
+        _ track: ExternalSubtitleTrack,
+        displayIndex: Int,
+        showBannerToast: Bool = true
+    ) {
+        let key = Self.externalSubtitleKey(for: track)
+        guard !key.isEmpty else { return }
+        isUsingAiRefinedSubtitle = false
+        isAiSubtitleOverwritingIncomplete = false
+        isSubtitleVisible = true
+        activeExternalSubtitleKey = key
+        activeMpvSubText = ""
+
+        if !subtitleTracks.isEmpty {
+            subtitleTracks = subtitleTracks.map { embedded in
+                MarcoMediaTrack(
+                    id: embedded.id,
+                    title: embedded.title,
+                    language: embedded.language,
+                    isSelected: false,
+                    isBitmapSubtitle: embedded.isBitmapSubtitle,
+                    codec: embedded.codec,
+                    isExternal: embedded.isExternal,
+                    externalFilename: embedded.externalFilename
+                )
+            }
+            playbackSession.subtitleTracks = subtitleTracks
+        }
+
+        if let cachedCues = parsedExternalCuesByKey[key],
+           let cachedRaw = rawExternalTextByKey[key],
+           let cachedTempUrl = localUtf8FileUrlByKey[key]
+        {
+            activateCachedExternalSubtitle(
+                track: track,
+                displayIndex: displayIndex,
+                key: key,
+                rawText: cachedRaw,
+                cues: cachedCues,
+                tempFileUrl: cachedTempUrl,
+                showToastMessage: showBannerToast
+            )
+            return
+        }
+
+        if showBannerToast {
+            showToast("正在加载字幕…")
+        }
+        let fallbackHeaders = playbackSession.currentResolvedHeaders.isEmpty
+            ? (currentEpisode()?.headers ?? [:])
+            : playbackSession.currentResolvedHeaders
+        Task { [weak self] in
+            guard let self = self else { return }
+            let loaded = await self.loadAndCacheExternalSubtitle(track: track, fallbackHeaders: fallbackHeaders)
+            await MainActor.run {
+                guard !self.isDismissing, self.activeExternalSubtitleKey == key else { return }
+                guard let loaded = loaded else {
+                    self.activeExternalSubtitleKey = nil
+                    self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+                    if showBannerToast {
+                        self.showToast("字幕加载失败，请重试或导入本地字幕")
+                    }
+                    return
+                }
+                self.activateCachedExternalSubtitle(
+                    track: track,
+                    displayIndex: displayIndex,
+                    key: loaded.key,
+                    rawText: loaded.rawText,
+                    cues: loaded.cues,
+                    tempFileUrl: loaded.tempFileUrl,
+                    showToastMessage: showBannerToast
+                )
+            }
+        }
+    }
+
+    private func activateCachedExternalSubtitle(
+        track: ExternalSubtitleTrack,
+        displayIndex: Int,
+        key: String,
+        rawText: String,
+        cues: [SubtitleCueItem],
+        tempFileUrl: URL,
+        showToastMessage: Bool
+    ) {
+        activeExternalSubtitleKey = key
+        isSubtitleVisible = true
+        originalExternalSubtitleRaw = rawText
+        originalSubtitleCues = cues
+        activeSubtitleReport = AiSubtitleRefinementService.analyzeCompleteness(
+            cues: cues,
+            videoDurationMs: currentDurationMs
+        )
+        let title = Self.externalSubtitleDisplayTitle(for: track, index: displayIndex)
+
+        if activeEngineMode == .avplayer {
+            avEngine.selectSubtitleTrack(nil)
+            avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: false)
+            renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
+        } else {
+            mpvMetalView.addExternalSubtitle(path: tempFileUrl.path, title: title, select: true)
+            mpvMetalView.setSubtitleVisibility(true)
+            #if canImport(MarcoNativeBridges)
+            if MMMpvNativeBridge.resolvedSystemSubtitleFontsDirectory() != nil && MarcoMpvMetalView.isRuntimeAvailable {
+                subtitleBackdropView.isHidden = true
+                subtitleLabel.text = nil
+            } else {
+                renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
+            }
+            #else
+            renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
+            #endif
+        }
+
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+        if showToastMessage {
+            showToast("已切换字幕：\(title)")
+        }
+    }
+
+    private func presentLocalSubtitleDocumentPicker() {
+        let subtitleTypes: [UTType] = [
+            UTType(filenameExtension: "srt"),
+            UTType(filenameExtension: "ass"),
+            UTType(filenameExtension: "ssa"),
+            UTType(filenameExtension: "vtt"),
+            .plainText,
+        ].compactMap { $0 }
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: subtitleTypes.isEmpty ? [.plainText] : subtitleTypes,
+            asCopy: false
+        )
+        picker.delegate = self
+        picker.allowsMultipleSelection = false
+        present(picker, animated: true)
+    }
+
+    public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let pickedUrl = urls.first else { return }
+        let secured = pickedUrl.startAccessingSecurityScopedResource()
+        defer {
+            if secured {
+                pickedUrl.stopAccessingSecurityScopedResource()
+            }
+        }
+        guard let rawData = try? Data(contentsOf: pickedUrl), !rawData.isEmpty else {
+            showToast("无法读取所选字幕文件")
+            return
+        }
+        let decodedText = SubtitleDocumentCodec.decodeSubtitleData(rawData)
+        let cues = SubtitleDocumentCodec.parse(decodedText)
+        guard !cues.isEmpty else {
+            showToast("字幕格式无法解析，支持 SRT / ASS / SSA / VTT")
+            return
+        }
+        let fileName = pickedUrl.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayTitle = fileName.isEmpty ? "本地字幕" : fileName
+        let probeTrack = ExternalSubtitleTrack(
+            title: displayTitle,
+            format: pickedUrl.pathExtension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            url: pickedUrl.path
+        )
+        let ext = Self.inferSubtitleExtension(for: probeTrack, rawText: decodedText)
+        let tempUrl = FileManager.default.temporaryDirectory
+            .appendingPathComponent("marco_local_sub_\(UUID().uuidString.prefix(12)).\(ext)")
+        do {
+            try Data(decodedText.utf8).write(to: tempUrl, options: [.atomic])
+        } catch {
+            showToast("保存本地字幕副本失败")
+            return
+        }
+
+        let importedTrack = ExternalSubtitleTrack(
+            title: displayTitle,
+            language: "",
+            format: ext,
+            url: tempUrl.absoluteString,
+            headers: [:],
+            isDefault: true
+        )
+        let key = Self.externalSubtitleKey(for: importedTrack)
+        parsedExternalCuesByKey[key] = cues
+        rawExternalTextByKey[key] = decodedText
+        localUtf8FileUrlByKey[key] = tempUrl
+        locallyImportedExternalSubtitles.removeAll { Self.externalSubtitleKey(for: $0) == key }
+        locallyImportedExternalSubtitles.insert(importedTrack, at: 0)
+        availableExternalSubtitles = resolvedExternalSubtitlesForCurrentEpisode()
+        isUsingAiRefinedSubtitle = false
+        isAiSubtitleOverwritingIncomplete = false
+        activateCachedExternalSubtitle(
+            track: importedTrack,
+            displayIndex: 0,
+            key: key,
+            rawText: decodedText,
+            cues: cues,
+            tempFileUrl: tempUrl,
+            showToastMessage: false
+        )
+        showToast("已导入并启用字幕：\(displayTitle)")
+    }
+
+    private func loadAndCacheExternalSubtitle(
+        track: ExternalSubtitleTrack,
+        fallbackHeaders: [String: String]
+    ) async -> (key: String, rawText: String, cues: [SubtitleCueItem], tempFileUrl: URL)? {
+        let key = Self.externalSubtitleKey(for: track)
+        guard !key.isEmpty else { return nil }
+
+        let existingCached: (String, [SubtitleCueItem], URL)? = await MainActor.run {
+            if let raw = self.rawExternalTextByKey[key],
+               let cues = self.parsedExternalCuesByKey[key],
+               let tempUrl = self.localUtf8FileUrlByKey[key],
+               FileManager.default.fileExists(atPath: tempUrl.path)
+            {
+                return (raw, cues, tempUrl)
+            }
+            return nil
+        }
+        if let hit = existingCached {
+            return (key: key, rawText: hit.0, cues: hit.1, tempFileUrl: hit.2)
+        }
+
+        guard let resolved = await cmsClient.resolveExternalSubtitleTrack(track, storage: storage) else {
+            return nil
+        }
+        if Task.isCancelled { return nil }
+
+        let resolvedUrlStr = resolved.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !resolvedUrlStr.isEmpty else { return nil }
+
+        let rawData: Data
+        if resolvedUrlStr.lowercased().hasPrefix("file://"), let fileUrl = URL(string: resolvedUrlStr) {
+            guard let fileData = try? Data(contentsOf: fileUrl), !fileData.isEmpty else { return nil }
+            rawData = fileData
+        } else if resolvedUrlStr.hasPrefix("/") {
+            guard let fileData = try? Data(contentsOf: URL(fileURLWithPath: resolvedUrlStr)), !fileData.isEmpty else { return nil }
+            rawData = fileData
+        } else if let url = URL(string: resolvedUrlStr),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https"
+        {
+            let subSession = ExternalMediaLibraryDispatcher.sessionFor(allowInvalidCert: resolved.allowInvalidCert)
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            req.httpMethod = "GET"
+            let effectiveHeaders = resolved.headers.isEmpty ? fallbackHeaders : resolved.headers
+            for (k, v) in effectiveHeaders {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+            guard let (fetchedData, resp) = try? await subSession.marcoData(for: req),
+                  let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  !fetchedData.isEmpty
+            else { return nil }
+            rawData = fetchedData
+        } else {
+            return nil
+        }
+
+        if Task.isCancelled { return nil }
+        let decodedText = SubtitleDocumentCodec.decodeSubtitleData(rawData)
+        let cues = SubtitleDocumentCodec.parse(decodedText)
+        guard !cues.isEmpty else { return nil }
+
+        let ext = Self.inferSubtitleExtension(for: resolved, rawText: decodedText)
+        let tempUrl = FileManager.default.temporaryDirectory
+            .appendingPathComponent("marco_ext_sub_\(UUID().uuidString.prefix(12)).\(ext)")
+        do {
+            try Data(decodedText.utf8).write(to: tempUrl, options: [.atomic])
+        } catch {
+            return nil
+        }
+
+        await MainActor.run {
+            if let oldUrl = self.localUtf8FileUrlByKey[key], oldUrl != tempUrl {
+                try? FileManager.default.removeItem(at: oldUrl)
+            }
+            self.parsedExternalCuesByKey[key] = cues
+            self.rawExternalTextByKey[key] = decodedText
+            self.localUtf8FileUrlByKey[key] = tempUrl
+        }
+        return (key: key, rawText: decodedText, cues: cues, tempFileUrl: tempUrl)
     }
 
     // MARK: - AI Precision Subtitle Refinement & Incomplete-Subtitle Direct Overwrite (AI 精译)
@@ -5914,71 +6465,93 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func fetchEpisodeExternalSubtitlesIfNeeded() {
-        guard !context.isLive else { return }
+        guard !context.isLive && !context.demoPreviewMode else { return }
         let tracks = resolvedExternalSubtitlesForCurrentEpisode()
+        availableExternalSubtitles = tracks
+        scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
         guard !tracks.isEmpty else { return }
+
         let fallbackHeaders = playbackSession.currentResolvedHeaders.isEmpty
             ? (currentEpisode()?.headers ?? [:])
             : playbackSession.currentResolvedHeaders
         let durationHint = currentDurationMs
-        aiSubtitleTask?.cancel()
-        aiSubtitleTask = Task { [weak self] in
+
+        let prioritized: [(index: Int, track: ExternalSubtitleTrack)] = {
+            let defaults = tracks.enumerated().filter { $0.element.isDefault }.map { (index: $0.offset, track: $0.element) }
+            let others = tracks.enumerated().filter { !$0.element.isDefault }.map { (index: $0.offset, track: $0.element) }
+            return defaults + others
+        }()
+
+        externalSubtitleFetchTask?.cancel()
+        externalSubtitleFetchTask = Task { [weak self] in
             guard let self = self else { return }
+            var didAutoActivatePrimary = false
 
-            for track in tracks {
+            for item in prioritized {
                 if Task.isCancelled { return }
-                let rawUrl = track.url.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !rawUrl.isEmpty else { continue }
-                let data: Data
-                if rawUrl.lowercased().hasPrefix("file://"), let fileUrl = URL(string: rawUrl) {
-                    guard let fileData = try? Data(contentsOf: fileUrl), !fileData.isEmpty else { continue }
-                    data = fileData
-                } else if rawUrl.hasPrefix("/") {
-                    guard let fileData = try? Data(contentsOf: URL(fileURLWithPath: rawUrl)), !fileData.isEmpty else { continue }
-                    data = fileData
-                } else if let url = URL(string: rawUrl) {
-                    let subSession = ExternalMediaLibraryDispatcher.sessionFor(allowInvalidCert: track.allowInvalidCert)
-                    var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-                    req.httpMethod = "GET"
-                    let effectiveHeaders = track.headers.isEmpty ? fallbackHeaders : track.headers
-                    for (k, v) in effectiveHeaders {
-                        req.setValue(v, forHTTPHeaderField: k)
+                guard let loaded = await self.loadAndCacheExternalSubtitle(
+                    track: item.track,
+                    fallbackHeaders: fallbackHeaders
+                ) else { continue }
+                if Task.isCancelled { return }
+
+                await MainActor.run {
+                    guard !self.isDismissing else { return }
+                    let shouldAutoMountPrimary = !didAutoActivatePrimary
+                        && self.isSubtitleVisible
+                        && (self.activeExternalSubtitleKey == nil || self.activeExternalSubtitleKey == loaded.key)
+                    if shouldAutoMountPrimary {
+                        didAutoActivatePrimary = true
+                        let report = AiSubtitleRefinementService.analyzeCompleteness(
+                            cues: loaded.cues,
+                            videoDurationMs: max(durationHint, self.currentDurationMs)
+                        )
+                        if self.activeEngineMode == .mpv {
+                            let shouldSelectOnMpv = (self.activeExternalSubtitleKey == loaded.key)
+                                || (self.activeExternalSubtitleKey == nil
+                                    && (item.track.isDefault || self.subtitleTracks.allSatisfy({ !$0.isSelected })))
+                            let title = Self.externalSubtitleDisplayTitle(for: item.track, index: item.index)
+                            self.mpvMetalView.addExternalSubtitle(
+                                path: loaded.tempFileUrl.path,
+                                title: title,
+                                select: shouldSelectOnMpv
+                            )
+                            if shouldSelectOnMpv {
+                                self.activeExternalSubtitleKey = loaded.key
+                                self.originalExternalSubtitleRaw = loaded.rawText
+                                self.originalSubtitleCues = loaded.cues
+                                self.activeSubtitleReport = report
+                                self.mpvMetalView.setSubtitleVisibility(true)
+                            }
+                        } else if self.subtitleTracks.allSatisfy({ !$0.isSelected })
+                            || self.activeExternalSubtitleKey == loaded.key
+                        {
+                            self.activeExternalSubtitleKey = loaded.key
+                            self.originalExternalSubtitleRaw = loaded.rawText
+                            self.originalSubtitleCues = loaded.cues
+                            self.activeSubtitleReport = report
+                            self.avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: false)
+                            self.renderTimeSyncedExternalOrAiSubtitle(at: self.currentPositionMs)
+                        }
+
+                        self.refreshHudButtonLabelsOnly()
+                        self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+
+                        let aiCfg = self.storage.aiConfig()
+                        if aiCfg.enabled && aiCfg.subtitleTranslateEnabled && !self.context.isPrivate
+                            && self.activeExternalSubtitleKey == loaded.key
+                        {
+                            if report.isIncomplete && aiCfg.autoOverwriteIncompleteSubtitles {
+                                self.showToast("检测到残缺字幕，已自动启动 AI 精译覆盖")
+                                self.triggerAiSubtitleRefinement(mode: .overwriteIncomplete, showIntroToast: false)
+                            } else if aiCfg.subtitleRefinementMode == .alwaysRefine {
+                                self.triggerAiSubtitleRefinement(mode: .alwaysRefine, showIntroToast: false)
+                            }
+                        }
+                    } else {
+                        self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
                     }
-                    guard let (fetchedData, resp) = try? await subSession.marcoData(for: req),
-                          let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                          !fetchedData.isEmpty
-                    else { continue }
-                    data = fetchedData
-                } else {
-                    continue
                 }
-
-                let text = String(data: data, encoding: .utf8)
-                    ?? String(decoding: data, as: UTF8.self)
-                let cues = SubtitleDocumentCodec.parse(text)
-                guard !cues.isEmpty else { continue }
-                if Task.isCancelled { return }
-
-                let report = AiSubtitleRefinementService.analyzeCompleteness(
-                    cues: cues,
-                    videoDurationMs: max(durationHint, self.currentDurationMs)
-                )
-                self.originalExternalSubtitleRaw = text
-                self.originalSubtitleCues = cues
-                self.activeSubtitleReport = report
-                self.refreshHudButtonLabelsOnly()
-                self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
-                self.renderTimeSyncedExternalOrAiSubtitle(at: self.currentPositionMs)
-
-                let aiCfg = self.storage.aiConfig()
-                guard aiCfg.enabled && aiCfg.subtitleTranslateEnabled && !self.context.isPrivate else { return }
-                if report.isIncomplete && aiCfg.autoOverwriteIncompleteSubtitles {
-                    self.showToast("检测到残缺字幕，已自动启动 AI 精译覆盖")
-                    self.triggerAiSubtitleRefinement(mode: .overwriteIncomplete, showIntroToast: false)
-                } else if aiCfg.subtitleRefinementMode == .alwaysRefine {
-                    self.triggerAiSubtitleRefinement(mode: .alwaysRefine, showIntroToast: false)
-                }
-                return
             }
         }
     }
@@ -6079,8 +6652,36 @@ public final class CinemaPlayerViewController: UIViewController,
         isUsingAiRefinedSubtitle = false
         isAiSubtitleOverwritingIncomplete = false
         isSubtitleVisible = true
-        if activeEngineMode == .mpv, let savedId = lastSelectedSubtitleTrackId {
-            mpvMetalView.selectSubtitleTrack(id: savedId)
+        if let extKey = activeExternalSubtitleKey,
+           let idx = availableExternalSubtitles.firstIndex(where: { Self.externalSubtitleKey(for: $0) == extKey }),
+           let cues = parsedExternalCuesByKey[extKey],
+           let rawText = rawExternalTextByKey[extKey],
+           let tempUrl = localUtf8FileUrlByKey[extKey]
+        {
+            activateCachedExternalSubtitle(
+                track: availableExternalSubtitles[idx],
+                displayIndex: idx,
+                key: extKey,
+                rawText: rawText,
+                cues: cues,
+                tempFileUrl: tempUrl,
+                showToastMessage: false
+            )
+        } else if activeEngineMode == .mpv {
+            if let savedId = lastSelectedSubtitleTrackId {
+                mpvMetalView.selectSubtitleTrack(id: savedId)
+            } else {
+                mpvMetalView.setSubtitleVisibility(true)
+            }
+        } else if activeEngineMode == .avplayer {
+            if let savedId = lastSelectedSubtitleTrackId {
+                avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: true)
+                avEngine.selectSubtitleTrack(savedId)
+            } else if !originalSubtitleCues.isEmpty {
+                avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: false)
+            } else {
+                avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: true)
+            }
         }
         refreshHudButtonLabelsOnly()
         scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
@@ -6121,24 +6722,42 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func renderTimeSyncedExternalOrAiSubtitle(at positionMs: Int64) {
-        guard isSubtitleVisible else { return }
+        guard isSubtitleVisible else {
+            subtitleBackdropView.isHidden = true
+            subtitleLabel.text = nil
+            return
+        }
         let activeCues: [SubtitleCueItem]
         if isUsingAiRefinedSubtitle && !aiRefinedSubtitleCues.isEmpty {
             activeCues = aiRefinedSubtitleCues
-        } else if !originalSubtitleCues.isEmpty {
+        } else if activeExternalSubtitleKey != nil && !originalSubtitleCues.isEmpty {
+            activeCues = originalSubtitleCues
+        } else if !originalSubtitleCues.isEmpty && subtitleTracks.allSatisfy({ !$0.isSelected }) {
             activeCues = originalSubtitleCues
         } else {
             return
         }
-        // When libmpv renders the injected SRT natively, avoid double-rendering on AVPlayer pill
-        if activeEngineMode == .mpv && activeAiRefinedSrtTempUrl != nil && isUsingAiRefinedSubtitle {
-            return
+        // When libmpv renders the mounted external/AI subtitle natively, avoid double-rendering on the UIKit pill.
+        if activeEngineMode == .mpv {
+            if activeAiRefinedSrtTempUrl != nil && isUsingAiRefinedSubtitle {
+                return
+            }
+            if !isUsingAiRefinedSubtitle,
+               let extKey = activeExternalSubtitleKey,
+               localUtf8FileUrlByKey[extKey] != nil
+            {
+                #if canImport(MarcoNativeBridges)
+                if MMMpvNativeBridge.resolvedSystemSubtitleFontsDirectory() != nil && MarcoMpvMetalView.isRuntimeAvailable {
+                    return
+                }
+                #endif
+            }
         }
         if let cue = SubtitleDocumentCodec.activeCue(in: activeCues, at: positionMs) {
             let text = isUsingAiRefinedSubtitle ? cue.renderedText(style: aiSubtitleDisplayStyle) : cue.text
             if !text.isEmpty {
                 subtitleLabel.text = text
-                subtitleBackdropView.isHidden = false
+                ensureSubtitleOverlayVisible()
                 return
             }
         }
@@ -7820,8 +8439,17 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onSubtitleCue lines: [String], hasNativeSamples: Bool) {
         guard activeEngineMode == .avplayer else { return }
-        // If full external AI-refined SRT cues are driving the overlay, let time-synced cues take priority
+        // If active external or full AI-refined cues are driving the overlay, never let embedded cues overwrite or hide them.
+        if activeExternalSubtitleKey != nil && !originalSubtitleCues.isEmpty {
+            return
+        }
         if isUsingAiRefinedSubtitle && !aiRefinedSubtitleCues.isEmpty {
+            return
+        }
+        if hasNativeSamples && !isUsingAiRefinedSubtitle {
+            activeLiveCueRawKey = ""
+            subtitleBackdropView.isHidden = true
+            subtitleLabel.text = nil
             return
         }
         if lines.isEmpty || !isSubtitleVisible {
@@ -7847,13 +8475,13 @@ public final class CinemaPlayerViewController: UIViewController,
         if shouldRefineLive {
             if let cached = aiSubtitleRefiner.cachedLiveRefinement(for: lines, style: aiSubtitleDisplayStyle) {
                 subtitleLabel.text = cached.joined(separator: "\n")
-                subtitleBackdropView.isHidden = false
+                ensureSubtitleOverlayVisible()
                 return
             }
             // Show original immediately (unless corrupted/garbled) while async live AI 精译 overwrites in place
             if !AiSubtitleRefinementService.isCueCorruptedOrIncomplete(rawJoined) {
                 subtitleLabel.text = rawJoined
-                subtitleBackdropView.isHidden = false
+                ensureSubtitleOverlayVisible()
             }
             let workTitle = context.video.title
             let style = aiSubtitleDisplayStyle
@@ -7870,7 +8498,7 @@ public final class CinemaPlayerViewController: UIViewController,
                     isPrivateSpace: isPriv
                 ), !Task.isCancelled, self.activeLiveCueRawKey == rawJoined, self.isSubtitleVisible {
                     self.subtitleLabel.text = refined.joined(separator: "\n")
-                    self.subtitleBackdropView.isHidden = false
+                    self.ensureSubtitleOverlayVisible()
                     self.recentLiveSubtitleLines.append(rawJoined)
                     if self.recentLiveSubtitleLines.count > 6 {
                         self.recentLiveSubtitleLines.removeFirst(self.recentLiveSubtitleLines.count - 6)
@@ -7879,7 +8507,7 @@ public final class CinemaPlayerViewController: UIViewController,
             }
         } else {
             subtitleLabel.text = rawJoined
-            subtitleBackdropView.isHidden = false
+            ensureSubtitleOverlayVisible()
         }
     }
 
@@ -7994,13 +8622,76 @@ public final class CinemaPlayerViewController: UIViewController,
         audioTracks = snapshot.audioTracks
         subtitleTracks = snapshot.subtitleTracks
         if let activeSub = snapshot.subtitleTracks.first(where: { $0.isSelected }) {
-            lastSelectedSubtitleTrackId = activeSub.id
+            if !activeSub.isExternal || activeExternalSubtitleKey == nil {
+                lastSelectedSubtitleTrackId = activeSub.id
+            }
             isSubtitleVisible = true
         }
         playbackSession.audioTracks = snapshot.audioTracks
         playbackSession.subtitleTracks = snapshot.subtitleTracks
         refreshHudButtonLabelsOnly()
         scheduleLegacyMenuUpdateIfNeeded([.audio, .danmuSubtitle, .more])
+    }
+
+    public func mpvMetalView(_ view: MarcoMpvMetalView, onSubtitleTextChanged text: String) {
+        guard activeEngineMode == .mpv else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        activeMpvSubText = trimmed
+        guard isSubtitleVisible else {
+            subtitleBackdropView.isHidden = true
+            subtitleLabel.text = nil
+            return
+        }
+        if isUsingAiRefinedSubtitle && !aiRefinedSubtitleCues.isEmpty && activeAiRefinedSrtTempUrl != nil {
+            return
+        }
+        #if canImport(MarcoNativeBridges)
+        let hasNativeBurnIn = (MMMpvNativeBridge.resolvedSystemSubtitleFontsDirectory() != nil)
+            && MarcoMpvMetalView.isRuntimeAvailable
+        #else
+        let hasNativeBurnIn = false
+        #endif
+        let shouldDriveLiveAiOverlay = isUsingAiRefinedSubtitle && activeAiRefinedSrtTempUrl == nil
+        guard !hasNativeBurnIn || shouldDriveLiveAiOverlay else {
+            return
+        }
+        if trimmed.isEmpty {
+            subtitleBackdropView.isHidden = true
+            subtitleLabel.text = nil
+            return
+        }
+        if shouldDriveLiveAiOverlay {
+            let lines = trimmed.components(separatedBy: "\n").filter { !$0.isEmpty }
+            if let cached = aiSubtitleRefiner.cachedLiveRefinement(for: lines, style: aiSubtitleDisplayStyle) {
+                subtitleLabel.text = cached.joined(separator: "\n")
+                ensureSubtitleOverlayVisible()
+                return
+            }
+            subtitleLabel.text = trimmed
+            ensureSubtitleOverlayVisible()
+            let workTitle = context.video.title
+            let style = aiSubtitleDisplayStyle
+            let historySnap = recentLiveSubtitleLines
+            let isPriv = context.isPrivate
+            activeLiveCueRawKey = trimmed
+            liveCueRefineTask?.cancel()
+            liveCueRefineTask = Task { [weak self] in
+                guard let self = self else { return }
+                if let refined = try? await self.aiSubtitleRefiner.refineLiveCueLines(
+                    lines,
+                    workTitle: workTitle,
+                    contextHistory: historySnap,
+                    style: style,
+                    isPrivateSpace: isPriv
+                ), !Task.isCancelled, self.activeLiveCueRawKey == trimmed, self.isSubtitleVisible {
+                    self.subtitleLabel.text = refined.joined(separator: "\n")
+                    self.ensureSubtitleOverlayVisible()
+                }
+            }
+            return
+        }
+        subtitleLabel.text = trimmed
+        ensureSubtitleOverlayVisible()
     }
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onTrackSpecUpdated spec: MediaTrackSpec) {
@@ -8065,6 +8756,8 @@ public final class CinemaPlayerViewController: UIViewController,
         resolveTask = nil
         danmuTask?.cancel()
         danmuTask = nil
+        externalSubtitleFetchTask?.cancel()
+        externalSubtitleFetchTask = nil
         liveEpgTask?.cancel()
         liveEpgTask = nil
         posterImageToken?.cancel()
@@ -8096,6 +8789,9 @@ public final class CinemaPlayerViewController: UIViewController,
 
         livePulseBadgeView.stopPulse()
         danmakuView.clear()
+        // Restore AVPlayer native subtitle rendering when returning to Stage-2 mini-player
+        // so embedded subtitles are never left suppressed after fullscreen dismissal.
+        avEngine.setSuppressNativeSubtitleRendering(false, allowNonText: true)
 
         if avEngine.delegate === self {
             avEngine.delegate = nil
@@ -8106,12 +8802,15 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func teardownAllResources() {
+        externalSubtitleFetchTask?.cancel()
+        externalSubtitleFetchTask = nil
         aiSubtitleTask?.cancel()
         liveCueRefineTask?.cancel()
         if let tempUrl = activeAiRefinedSrtTempUrl {
             try? FileManager.default.removeItem(at: tempUrl)
             activeAiRefinedSrtTempUrl = nil
         }
+        cleanupExternalSubtitleTempFiles()
         cleanupLocalChromeWithoutStoppingSession()
         playbackSession.teardown()
     }

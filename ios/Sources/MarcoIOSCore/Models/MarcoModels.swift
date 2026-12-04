@@ -4252,6 +4252,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         "audio", "skip_intro_outro", "loudness", "anime4k", "sleep_timer", "pip", "more",
     ]
     public static let defaultHomeSectionOrder: [String] = [
+        "mounted_libraries",
         "watch_history",
         "disc_widescreen_radar",
         "disc_editorial_picks",
@@ -4307,6 +4308,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public var showHeroBanner: Bool
     public var showContinueWatching: Bool
     public var showCuratedDiscovery: Bool
+    public var showMountedLibraries: Bool
     public var homeSectionOrder: [String]
     public var homeSectionHidden: [String]
     public var iosPlayerToolbarItems: [String]
@@ -4360,7 +4362,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         case appThemeMode, ambientGlowEnabled, ambientTheme, ambientIntensity, ambientPosterSync
         case hlsAdStripEnabled, diskCacheMaxMb, defaultAspectMode, playerAlwaysShowClock
         case gridDensity, cardSubtitleMode
-        case showHeroBanner, showContinueWatching, showCuratedDiscovery
+        case showHeroBanner, showContinueWatching, showCuratedDiscovery, showMountedLibraries
         case homeSectionOrder, homeSectionHidden, iosPlayerToolbarItems
         case netdiskDriveOrder, prioritizeLoggedInDrives, liveAutoCategorize, liveHideUnreachable
         case doubleTapLeftAction, doubleTapCenterAction, doubleTapRightAction
@@ -4399,6 +4401,71 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         return out
     }
 
+    /// Returns the effective ordered section IDs for rendering on Home without mutating `homeSectionOrder`.
+    /// Preserves user ordering and inserts `"mounted_libraries"` at its default slot (before `"watch_history"`
+    /// or index 0) when upgrading from a legacy saved order that omitted it.
+    public func effectiveHomeSectionOrder() -> [String] {
+        let base = homeSectionOrder.isEmpty ? Self.defaultHomeSectionOrder : homeSectionOrder
+        var result: [String] = []
+        var seen = Set<String>()
+        for id in base where seen.insert(id).inserted {
+            result.append(id)
+        }
+        if !seen.contains("mounted_libraries") {
+            if let watchIdx = result.firstIndex(of: "watch_history") {
+                result.insert("mounted_libraries", at: watchIdx)
+            } else {
+                result.insert("mounted_libraries", at: 0)
+            }
+            seen.insert("mounted_libraries")
+        }
+        return result
+    }
+
+    /// Returns a normalized full list of all known Home section IDs for the reorder editor UI,
+    /// placing missing `"mounted_libraries"` before `"watch_history"` (or index 0) and appending
+    /// any other missing default section IDs at the end.
+    public func normalizedHomeSectionOrderForEditor() -> [String] {
+        let defaults = Self.defaultHomeSectionOrder
+        let defaultSet = Set(defaults)
+        var merged: [String] = []
+        var seen = Set<String>()
+        for id in homeSectionOrder where defaultSet.contains(id) && seen.insert(id).inserted {
+            merged.append(id)
+        }
+        if !seen.contains("mounted_libraries") {
+            if let watchIdx = merged.firstIndex(of: "watch_history") {
+                merged.insert("mounted_libraries", at: watchIdx)
+            } else {
+                merged.insert("mounted_libraries", at: 0)
+            }
+            seen.insert("mounted_libraries")
+        }
+        for id in defaults where seen.insert(id).inserted {
+            merged.append(id)
+        }
+        return merged
+    }
+
+    /// Unified Home visibility check for `"mounted_libraries"`, honoring both `showMountedLibraries`
+    /// and `homeSectionHidden`.
+    public var isMountedLibrariesVisibleOnHome: Bool {
+        showMountedLibraries && !homeSectionHidden.contains("mounted_libraries")
+    }
+
+    /// Symmetrically updates both `showMountedLibraries` and `homeSectionHidden` so the Settings switch,
+    /// Home section header menu, and `HomeSectionsOrderViewController` remain strictly synchronized.
+    public mutating func setMountedLibrariesVisibleOnHome(_ visible: Bool) {
+        showMountedLibraries = visible
+        var hidden = Set(homeSectionHidden)
+        if visible {
+            hidden.remove("mounted_libraries")
+        } else {
+            hidden.insert("mounted_libraries")
+        }
+        homeSectionHidden = hidden.sorted()
+    }
+
     public init(
         skipIntroSec: Int = 0,
         skipOutroSec: Int = 0,
@@ -4427,6 +4494,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         showHeroBanner: Bool = true,
         showContinueWatching: Bool = true,
         showCuratedDiscovery: Bool = true,
+        showMountedLibraries: Bool = true,
         homeSectionOrder: [String] = PlaybackPreferences.defaultHomeSectionOrder,
         homeSectionHidden: [String] = [],
         iosPlayerToolbarItems: [String] = PlaybackPreferences.defaultToolbarItems,
@@ -4491,6 +4559,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         self.showHeroBanner = showHeroBanner
         self.showContinueWatching = showContinueWatching
         self.showCuratedDiscovery = showCuratedDiscovery
+        self.showMountedLibraries = showMountedLibraries
         self.homeSectionOrder = homeSectionOrder.isEmpty ? Self.defaultHomeSectionOrder : homeSectionOrder
         self.homeSectionHidden = homeSectionHidden
         self.iosPlayerToolbarItems = Self.normalizeToolbarItems(iosPlayerToolbarItems)
@@ -4546,6 +4615,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
             showHeroBanner: try c.decodeIfPresent(Bool.self, forKey: .showHeroBanner) ?? true,
             showContinueWatching: try c.decodeIfPresent(Bool.self, forKey: .showContinueWatching) ?? true,
             showCuratedDiscovery: try c.decodeIfPresent(Bool.self, forKey: .showCuratedDiscovery) ?? true,
+            showMountedLibraries: try c.decodeIfPresent(Bool.self, forKey: .showMountedLibraries) ?? true,
             homeSectionOrder: try c.decodeIfPresent([String].self, forKey: .homeSectionOrder) ?? Self.defaultHomeSectionOrder,
             homeSectionHidden: try c.decodeIfPresent([String].self, forKey: .homeSectionHidden) ?? [],
             iosPlayerToolbarItems: try c.decodeIfPresent([String].self, forKey: .iosPlayerToolbarItems) ?? Self.defaultToolbarItems,

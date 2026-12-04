@@ -476,7 +476,7 @@ public enum LogoScriptVerifier {
         fastRequest.recognitionLevel = .fast
         fastRequest.usesLanguageCorrection = false
         fastRequest.recognitionLanguages = ["en-US"]
-        #if targetEnvironment(simulator)
+        #if targetEnvironment(simulator) || os(macOS)
         fastRequest.usesCPUOnly = true
         #endif
 
@@ -504,7 +504,7 @@ public enum LogoScriptVerifier {
         accurateRequest.recognitionLevel = .accurate
         accurateRequest.usesLanguageCorrection = false
         accurateRequest.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
-        #if targetEnvironment(simulator)
+        #if targetEnvironment(simulator) || os(macOS)
         accurateRequest.usesCPUOnly = true
         #endif
 
@@ -4128,20 +4128,18 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 }
 
                 // 100% OCR title consistency enforced across ALL TMDB logo language tags (no exemption).
+                // Run LogoTitleContentVerifier FIRST on the authoritative Vision queue and validate
+                // Chinese script directly on its recognizedText to eliminate double-Vision-OCR latency.
                 let needsVision = true
-                let trimmed = await self.runLogoValidationOffPool(needsVision: needsVision) { () -> (data: Data, width: Int, height: Int)? in
+                let trimmed = await self.runLogoValidationOffPool(
+                    needsVision: needsVision,
+                    isAuthoritative: true
+                ) { () -> (data: Data, width: Int, height: Int)? in
                     guard let valid = TransparentLogoValidator.validateTrimAndEncodePngWithSize(
                         imageData: data,
                         strict: false
                     ) else {
                         return nil
-                    }
-                    if requireChineseScript {
-                        let outcome = LogoScriptVerifier.verify(
-                            imageData: valid.data,
-                            expectsChineseScript: true
-                        )
-                        guard outcome.accepted else { return nil }
                     }
                     let titleOutcome = LogoTitleContentVerifier.verify(
                         imageData: valid.data,
@@ -4149,6 +4147,13 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         originalTitle: originalTitleForOcr
                     )
                     guard titleOutcome.accepted else { return nil }
+                    if requireChineseScript {
+                        let scriptOutcome = LogoScriptVerifier.evaluateRecognizedText(
+                            titleOutcome.recognizedText,
+                            expectsChineseScript: true
+                        )
+                        guard scriptOutcome.accepted else { return nil }
+                    }
                     return valid
                 }
                 if let trimmed = trimmed {
@@ -4612,6 +4617,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         requireTitleContentMatch: true,
                         targetTitle: effectiveTitle,
                         originalTitle: cleanedOriginal,
+                        isAuthoritative: true,
                         session: session
                     )
                 }
@@ -4734,6 +4740,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                             requireTitleContentMatch: true,
                             targetTitle: cleanedTitle,
                             originalTitle: originalTitle,
+                            isAuthoritative: false,
                             session: session
                         )
                     }
@@ -4843,6 +4850,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         requireTitleContentMatch: true,
                         targetTitle: cleanedTitle,
                         originalTitle: originalTitle,
+                        isAuthoritative: true,
                         session: session
                     )
                 }
@@ -4923,6 +4931,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         requireTitleContentMatch: true,
                         targetTitle: cleanedTitle,
                         originalTitle: originalTitle,
+                        isAuthoritative: true,
                         session: session
                     )
                 }
@@ -5015,6 +5024,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         requireTitleContentMatch: true,
                         targetTitle: cleanedTitle,
                         originalTitle: originalTitle,
+                        isAuthoritative: true,
                         session: session
                     )
                 }
@@ -5248,9 +5258,13 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
     }
 
-    private let visionValidationQueue = DispatchQueue(
-        label: "com.pilipala.marcomovie.clearlogo.vision",
+    private let authoritativeVisionQueue = DispatchQueue(
+        label: "com.pilipala.marcomovie.clearlogo.vision.authoritative",
         qos: .userInitiated
+    )
+    private let fallbackVisionQueue = DispatchQueue(
+        label: "com.pilipala.marcomovie.clearlogo.vision.fallback",
+        qos: .utility
     )
     private let pixelValidationQueue = DispatchQueue(
         label: "com.pilipala.marcomovie.clearlogo.pixel",
@@ -5260,11 +5274,17 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
     private func runLogoValidationOffPool<T: Sendable>(
         needsVision: Bool = true,
+        isAuthoritative: Bool = true,
         _ work: @escaping @Sendable () -> T?
     ) async -> T? {
         if Task.isCancelled { return nil }
         let flag = VisionCancelFlag()
-        let queue = needsVision ? visionValidationQueue : pixelValidationQueue
+        let queue: DispatchQueue
+        if needsVision {
+            queue = isAuthoritative ? authoritativeVisionQueue : fallbackVisionQueue
+        } else {
+            queue = pixelValidationQueue
+        }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
                 queue.async {
@@ -5289,6 +5309,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         requireTitleContentMatch: Bool = false,
         targetTitle: String = "",
         originalTitle: String? = nil,
+        isAuthoritative: Bool = true,
         session: URLSession
     ) async -> StylizedLogoResolved? {
         if Task.isCancelled { return nil }
@@ -5327,19 +5348,15 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
         if Task.isCancelled { return nil }
         let needsVision = expectsChineseScript || requireTitleContentMatch
-        let trimmed = await self.runLogoValidationOffPool(needsVision: needsVision) { () -> (data: Data, width: Int, height: Int)? in
+        let trimmed = await self.runLogoValidationOffPool(
+            needsVision: needsVision,
+            isAuthoritative: isAuthoritative
+        ) { () -> (data: Data, width: Int, height: Int)? in
             guard let valid = TransparentLogoValidator.validateTrimAndEncodePngWithSize(
                 imageData: data,
                 strict: strict
             ) else {
                 return nil
-            }
-            if expectsChineseScript {
-                let outcome = LogoScriptVerifier.verify(
-                    imageData: valid.data,
-                    expectsChineseScript: true
-                )
-                guard outcome.accepted else { return nil }
             }
             if requireTitleContentMatch {
                 let titleOutcome = LogoTitleContentVerifier.verify(
@@ -5348,6 +5365,19 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                     originalTitle: originalTitle
                 )
                 guard titleOutcome.accepted else { return nil }
+                if expectsChineseScript {
+                    let scriptOutcome = LogoScriptVerifier.evaluateRecognizedText(
+                        titleOutcome.recognizedText,
+                        expectsChineseScript: true
+                    )
+                    guard scriptOutcome.accepted else { return nil }
+                }
+            } else if expectsChineseScript {
+                let outcome = LogoScriptVerifier.verify(
+                    imageData: valid.data,
+                    expectsChineseScript: true
+                )
+                guard outcome.accepted else { return nil }
             }
             return valid
         }

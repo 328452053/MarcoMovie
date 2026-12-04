@@ -5055,6 +5055,7 @@ public final class IOSStorageManager: @unchecked Sendable {
             next.showHeroBanner = preferencesCache.showHeroBanner
             next.showContinueWatching = preferencesCache.showContinueWatching
             next.showCuratedDiscovery = preferencesCache.showCuratedDiscovery
+            next.showMountedLibraries = preferencesCache.showMountedLibraries
             next.homeSectionOrder = preferencesCache.homeSectionOrder
             next.homeSectionHidden = preferencesCache.homeSectionHidden
             privatePreferencesCache = next

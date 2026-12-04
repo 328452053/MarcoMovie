@@ -3294,6 +3294,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
               !isPlaceholderShareEpisode(ep),
               !ep.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return }
+        if PlaybackStreamPrewarmer.isNetdiskTransferStream(url: ep.url, lineName: line.name) {
+            return
+        }
 
         PlaybackStreamPrewarmer.shared.prewarm(
             site: activeSite,
@@ -3879,7 +3882,14 @@ public final class SplitMiniPlayerViewController: UIViewController,
             session.mpvMetalView.setAnime4kEnabled(prefs.anime4kLightweight)
             session.mpvMetalView.setVolume(isMiniMuted ? 0.0 : 1.0)
             session.mpvMetalView.applyDecoderTier(tier)
-            let extSubs = session.currentResolvedPlayback?.externalSubtitles ?? []
+            let extSubs = (session.currentResolvedPlayback?.externalSubtitles ?? []).filter { track in
+                let trimmed = track.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                let lower = trimmed.lowercased()
+                return lower.hasPrefix("http://")
+                    || lower.hasPrefix("https://")
+                    || lower.hasPrefix("file://")
+                    || trimmed.hasPrefix("/")
+            }
             session.mpvMetalView.open(
                 url: url,
                 headers: headers,

@@ -6042,14 +6042,43 @@ public final class HomeViewController: UIViewController,
             switch sections[indexPath.section] {
             case .mountedLibraries:
                 let count = self.store.mountedMediaLibraries().count
+                let manageAction = UIAction(
+                    title: "管理资源库",
+                    image: UIImage(systemName: "folder.badge.plus")
+                ) { [weak self] _ in
+                    guard let self = self else { return }
+                    MarcoHaptics.selection()
+                    AddResourceLibraryViewController.presentSheet(from: self, store: self.store)
+                }
+                let reorderAction = UIAction(
+                    title: "调整首页板块顺序",
+                    image: UIImage(systemName: "arrow.up.arrow.down")
+                ) { [weak self] _ in
+                    guard let self = self else { return }
+                    MarcoHaptics.selection()
+                    let orderVC = HomeSectionsOrderViewController(store: self.store)
+                    if let nav = self.navigationController {
+                        nav.pushViewController(orderVC, animated: true)
+                    } else {
+                        HomeSectionsOrderViewController.presentSheet(from: self, store: self.store)
+                    }
+                }
+                let hideAction = UIAction(
+                    title: "在首页隐藏此板块",
+                    image: UIImage(systemName: "eye.slash"),
+                    attributes: .destructive
+                ) { [weak self] _ in
+                    guard let self = self else { return }
+                    MarcoHaptics.warning()
+                    self.store.savePlaybackPreferences { $0.setMountedLibrariesVisibleOnHome(false) }
+                }
+                let menu = UIMenu(title: "", children: [manageAction, reorderAction, hideAction])
                 header.configure(
                     title: "我的资源库",
                     subtitle: "已挂载 \(count) 个媒体服务器 / NAS / 网盘",
-                    actionTitle: "管理"
-                ) { [weak self] in
-                    guard let self = self else { return }
-                    AddResourceLibraryViewController.presentSheet(from: self, store: self.store)
-                }
+                    actionTitle: "管理",
+                    menu: menu
+                )
             case .continueWatching:
                 header.configure(title: "继续观看", subtitle: "从上次中断的位置无缝续播", actionTitle: "我的") { [weak self] in
                     self?.marcoRootCoordinator?.selectSection(.library)
@@ -7357,23 +7386,22 @@ public final class HomeViewController: UIViewController,
         }
 
         let mountedEntries = store.mountedMediaLibraries()
-        if !mountedEntries.isEmpty {
-            snapshot.appendSections([.mountedLibraries])
-            var mountedItems = mountedEntries.map { HomeItem.mountedLibrary($0) }
-            mountedItems.append(.addMountedLibraryTrigger)
-            snapshot.appendItems(mountedItems, toSection: .mountedLibraries)
-        }
 
-        // Dynamic ordered sections driven by prefs.homeSectionOrder & prefs.homeSectionHidden
-        let orderedKeys = prefs.homeSectionOrder.isEmpty
-            ? PlaybackPreferences.defaultHomeSectionOrder
-            : prefs.homeSectionOrder
+        // Dynamic ordered sections driven by prefs.effectiveHomeSectionOrder() & prefs.homeSectionHidden
+        let orderedKeys = prefs.effectiveHomeSectionOrder()
         let isViewingAllCategory = (selectedCategoryId.isEmpty || selectedCategoryId == "all") && activeFilters.isEmpty
         var emittedKeys = Set<String>()
 
         func appendSection(for key: String) {
             guard emittedKeys.insert(key).inserted, !hidden.contains(key) else { return }
             switch key {
+            case "mounted_libraries":
+                guard prefs.isMountedLibrariesVisibleOnHome && !mountedEntries.isEmpty else { return }
+                snapshot.appendSections([.mountedLibraries])
+                var mountedItems = mountedEntries.map { HomeItem.mountedLibrary($0) }
+                mountedItems.append(.addMountedLibraryTrigger)
+                snapshot.appendItems(mountedItems, toSection: .mountedLibraries)
+
             case "watch_history":
                 guard prefs.showContinueWatching && !watchHistory.isEmpty else { return }
                 var seenHist = Set<String>()

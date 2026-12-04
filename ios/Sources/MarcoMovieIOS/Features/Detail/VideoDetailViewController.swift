@@ -3739,6 +3739,9 @@ public final class VideoDetailViewController: UIViewController,
               !ep.name.contains("正在展开"),
               !ep.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return }
+        if PlaybackStreamPrewarmer.isNetdiskTransferStream(url: ep.url, lineName: line.name) {
+            return
+        }
 
         PlaybackStreamPrewarmer.shared.prewarm(
             site: activeSite,

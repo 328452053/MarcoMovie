@@ -39,6 +39,7 @@ public protocol MarcoMpvMetalViewDelegate: AnyObject {
     func mpvMetalView(_ view: MarcoMpvMetalView, onTracksUpdated snapshot: MarcoMpvTracksSnapshot)
     func mpvMetalView(_ view: MarcoMpvMetalView, onVideoSizeChanged size: CGSize)
     func mpvMetalView(_ view: MarcoMpvMetalView, onTrackSpecUpdated spec: MediaTrackSpec)
+    func mpvMetalView(_ view: MarcoMpvMetalView, onSubtitleTextChanged text: String)
     func mpvMetalViewDidLoadFile(_ view: MarcoMpvMetalView)
     func mpvMetalViewDidRenderFirstFrame(_ view: MarcoMpvMetalView)
     func mpvMetalViewDidComplete(_ view: MarcoMpvMetalView)
@@ -49,6 +50,7 @@ public protocol MarcoMpvMetalViewDelegate: AnyObject {
 public extension MarcoMpvMetalViewDelegate {
     func mpvMetalView(_ view: MarcoMpvMetalView, onVideoSizeChanged size: CGSize) {}
     func mpvMetalView(_ view: MarcoMpvMetalView, onTrackSpecUpdated spec: MediaTrackSpec) {}
+    func mpvMetalView(_ view: MarcoMpvMetalView, onSubtitleTextChanged text: String) {}
     func mpvMetalViewDidLoadFile(_ view: MarcoMpvMetalView) {}
     func mpvMetalViewDidRenderFirstFrame(_ view: MarcoMpvMetalView) {}
 }
@@ -1022,8 +1024,11 @@ public final class MarcoMpvMetalView: UIView {
         target.setPropertyString("demuxer-max-back-bytes", value: maxBackBytes)
 
         // Styled ASS / SRT subtitle defaults for Chinese + international cinema fonts.
+        target.setPropertyString("sub-ass", value: "yes")
         target.setPropertyString("sub-ass-override", value: "scale")
         target.setPropertyString("sub-auto", value: "fuzzy")
+        target.setPropertyString("sub-visibility", value: "yes")
+        target.setPropertyString("sub-codepage", value: "utf8:gb18030")
         target.setPropertyString("sub-font", value: "PingFang SC")
         target.setPropertyString("sub-font-size", value: "44")
         target.setPropertyString("sub-border-size", value: "2.2")
@@ -1222,7 +1227,19 @@ public final class MarcoMpvMetalView: UIView {
     }
 
     private var pendingExternalSubtitles: [ExternalSubtitleTrack] = []
+    private var mountedExternalSubtitlePaths: Set<String> = []
     private var hasLoadedCurrentFile = false
+
+    private static func normalizedExternalSubtitlePath(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("file://"), let url = URL(string: trimmed) {
+            return url.standardizedFileURL.path
+        }
+        if trimmed.hasPrefix("/") {
+            return URL(fileURLWithPath: trimmed).standardizedFileURL.path
+        }
+        return trimmed
+    }
 
     public func open(
         url: URL,
@@ -1245,6 +1262,7 @@ public final class MarcoMpvMetalView: UIView {
         lockedHasRenderedFirstFrame = false
         latestPixelBuffer = nil
         stateLock.unlock()
+        mountedExternalSubtitlePaths.removeAll()
         pendingExternalSubtitles = externalSubtitles
         guard Self.isRuntimeAvailable else {
             DispatchQueue.main.async { [weak self] in
@@ -1441,9 +1459,19 @@ public final class MarcoMpvMetalView: UIView {
         #endif
     }
 
+    public func setSubtitleVisibility(_ visible: Bool) {
+        #if canImport(MarcoNativeBridges)
+        bridge?.setPropertyString("sub-visibility", value: visible ? "yes" : "no")
+        #endif
+    }
+
     public func selectSubtitleTrack(id: String?) {
         #if canImport(MarcoNativeBridges)
-        let val = (id == nil || id == "off" || id == "no") ? "no" : id!
+        let isOff = (id == nil || id == "off" || id == "no")
+        let val = isOff ? "no" : id!
+        if !isOff {
+            bridge?.setPropertyString("sub-visibility", value: "yes")
+        }
         bridge?.setPropertyString("sid", value: val)
         refreshTracksSnapshotFromBridge()
         #endif
@@ -1452,15 +1480,58 @@ public final class MarcoMpvMetalView: UIView {
     public func addExternalSubtitle(path: String, title: String = "AI 精译字幕", select: Bool = true) {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        let normalizedPath = Self.normalizedExternalSubtitlePath(trimmed)
         if !hasLoadedCurrentFile {
+            if let existingIdx = pendingExternalSubtitles.firstIndex(where: {
+                Self.normalizedExternalSubtitlePath($0.url) == normalizedPath
+            }) {
+                if select {
+                    pendingExternalSubtitles[existingIdx].isDefault = true
+                }
+                return
+            }
             pendingExternalSubtitles.append(
                 ExternalSubtitleTrack(title: title, url: trimmed, isDefault: select)
             )
             return
         }
         #if canImport(MarcoNativeBridges)
+        if mountedExternalSubtitlePaths.contains(normalizedPath) {
+            if select {
+                let latestTracksSnapshot = tracksSnapshot()
+                if let matched = latestTracksSnapshot.subtitleTracks.first(where: {
+                    !($0.externalFilename.isEmpty)
+                        && Self.normalizedExternalSubtitlePath($0.externalFilename) == normalizedPath
+                }) ?? latestTracksSnapshot.subtitleTracks.first(where: {
+                    $0.isExternal && $0.title == title
+                }) ?? latestTracksSnapshot.subtitleTracks.first(where: {
+                    $0.title == title
+                }) {
+                    selectSubtitleTrack(id: matched.id)
+                } else {
+                    setSubtitleVisibility(true)
+                    refreshTracksSnapshotFromBridge()
+                }
+            }
+            return
+        }
+        mountedExternalSubtitlePaths.insert(normalizedPath)
+        stateLock.lock()
+        let loadToken = currentLoadToken
+        stateLock.unlock()
         bridge?.command(["sub-add", trimmed, select ? "select" : "auto", title])
+        if select {
+            bridge?.setPropertyString("sub-visibility", value: "yes")
+        }
         refreshTracksSnapshotFromBridge()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self = self else { return }
+            self.stateLock.lock()
+            let stillValid = !self.isDestroyed && self.currentLoadToken == loadToken
+            self.stateLock.unlock()
+            guard stillValid else { return }
+            self.refreshTracksSnapshotFromBridge()
+        }
         #endif
     }
 
@@ -1477,6 +1548,7 @@ public final class MarcoMpvMetalView: UIView {
         hasLoadedCurrentFile = false
         hasRenderedFirstFrame = false
         pendingExternalSubtitles.removeAll()
+        mountedExternalSubtitlePaths.removeAll()
         #if canImport(MarcoNativeBridges)
         bridge?.command(["stop"])
         #endif
@@ -1780,6 +1852,7 @@ public final class MarcoMpvMetalView: UIView {
             hasLoadedCurrentFile = true
             isBuffering = false
             delegate?.mpvMetalView(self, onBufferingChanged: false)
+            var didMountPendingSub = false
             if !pendingExternalSubtitles.isEmpty {
                 let queued = pendingExternalSubtitles
                 pendingExternalSubtitles.removeAll()
@@ -1787,13 +1860,32 @@ public final class MarcoMpvMetalView: UIView {
                 for (idx, sub) in queued.enumerated() {
                     let cleanUrl = sub.url.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !cleanUrl.isEmpty else { continue }
+                    let normPath = Self.normalizedExternalSubtitlePath(cleanUrl)
+                    guard mountedExternalSubtitlePaths.insert(normPath).inserted else { continue }
                     let shouldSelect = !hasSelectedDefault && (sub.isDefault || idx == 0)
                     if shouldSelect { hasSelectedDefault = true }
                     let title = sub.title.isEmpty ? "外挂字幕 \(idx + 1)" : sub.title
                     bridge?.command(["sub-add", cleanUrl, shouldSelect ? "select" : "auto", title])
+                    if shouldSelect {
+                        bridge?.setPropertyString("sub-visibility", value: "yes")
+                    }
+                    didMountPendingSub = true
                 }
             }
             refreshTracksSnapshotFromBridge()
+            if didMountPendingSub {
+                stateLock.lock()
+                let loadToken = currentLoadToken
+                stateLock.unlock()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                    guard let self = self else { return }
+                    self.stateLock.lock()
+                    let stillValid = !self.isDestroyed && self.currentLoadToken == loadToken
+                    self.stateLock.unlock()
+                    guard stillValid else { return }
+                    self.refreshTracksSnapshotFromBridge()
+                }
+            }
             syncTrackSpecPropertiesFromBridge()
             if anime4kEnabled {
                 setAnime4kEnabled(true)
@@ -2061,6 +2153,17 @@ public final class MarcoMpvMetalView: UIView {
             refreshTracksSnapshotFromBridge()
             syncTrackSpecPropertiesFromBridge()
 
+        case "sub-text":
+            let text = (value as? String) ?? ""
+            if Thread.isMainThread {
+                delegate?.mpvMetalView(self, onSubtitleTextChanged: text)
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    self.delegate?.mpvMetalView(self, onSubtitleTextChanged: text)
+                }
+            }
+
         default:
             break
         }
@@ -2317,15 +2420,23 @@ public final class MarcoMpvMetalView: UIView {
             let lang = (item["lang"] as? String) ?? ""
             let codec = (item["codec"] as? String) ?? ""
             let selected = (item["selected"] as? NSNumber)?.boolValue ?? false
+            let isExternal = (item["external"] as? NSNumber)?.boolValue ?? false
+            let externalFilename = (item["external-filename"] as? String) ?? ""
             let lowerCodec = codec.lowercased()
-            let isBitmap = lowerCodec.contains("pgs") || lowerCodec.contains("dvd_subtitle") || lowerCodec.contains("dvb")
+            let isBitmap = lowerCodec.contains("pgs")
+                || lowerCodec.contains("dvd_subtitle")
+                || lowerCodec.contains("dvb")
+                || lowerCodec.contains("vobsub")
+                || lowerCodec.contains("xsub")
             let track = MarcoMediaTrack(
                 id: idVal,
                 title: title.isEmpty ? (codec.isEmpty ? "轨道 #\(idVal)" : codec.uppercased()) : title,
                 language: lang,
                 isSelected: selected,
                 isBitmapSubtitle: isBitmap,
-                codec: codec
+                codec: codec,
+                isExternal: isExternal,
+                externalFilename: externalFilename
             )
             if kind == "audio" {
                 audio.append(track)

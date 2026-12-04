@@ -2147,6 +2147,194 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "IOSSimulatorVerificationTests.swift missing testSim18_V17PadStatusBarClearanceResponsiveCardsStage2RotationAndMiniReturn",
         )
 
+    def test_v18_uc_dual_qr_subtitles_library_toggle_and_netdisk_parity_guardrails(self) -> None:
+        """V18 regression guardrails for UC Dual QR, subtitle pipeline, mounted libraries toggle, and Quark/Baidu 0.7.12 parity."""
+        # Version & Bundle ID invariance
+        ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
+        self.assertEqual(ed["ios"]["versionName"], "0.8.0")
+        self.assertEqual(ed["ios"]["buildNumber"], 107)
+
+        pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
+        pbx = plistlib.loads(pbx_path.read_bytes())
+        referenced_paths = {
+            obj.get("path")
+            for obj in pbx["objects"].values()
+            if isinstance(obj, dict) and obj.get("isa") == "PBXFileReference"
+        }
+
+        # 1. Single-domain ATS exception for api.extscreen.com in generated Info.plist
+        info_plist_path = IOS_DIR / "RunnerProject" / "Info.plist"
+        self.assertTrue(info_plist_path.is_file(), "RunnerProject/Info.plist must exist")
+        info_plist = plistlib.loads(info_plist_path.read_bytes())
+        self.assertEqual(info_plist.get("CFBundleIdentifier"), "com.pilipala.marcoMovie")
+        ats = info_plist.get("NSAppTransportSecurity") or {}
+        exc_domains = ats.get("NSExceptionDomains") or {}
+        extscreen_exc = exc_domains.get("api.extscreen.com") or {}
+        self.assertTrue(
+            extscreen_exc.get("NSExceptionAllowsInsecureHTTPLoads"),
+            "Info.plist must allow insecure HTTP loads specifically for api.extscreen.com",
+        )
+        self.assertFalse(
+            extscreen_exc.get("NSIncludesSubdomains", True),
+            "Info.plist ATS exception for api.extscreen.com must keep NSIncludesSubdomains = False",
+        )
+
+        # 1B. UC Dual QR (PC Cookie + TV OpenAPI Token) & credential sync
+        netdisk_svc_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "NetdiskService.swift").read_text(encoding="utf-8")
+        for token in (
+            "struct UcDualCredential",
+            "func parseUcDualCredential(",
+            "func mergeUcDualCredential(",
+            "func buildUcTvSignedHeaders(",
+            "func startUcTvQrSession(",
+            "func pollUcTvQrSession(",
+            "func refreshUcTvToken(",
+            'ucTvOpenApiHost = "open-api-drive.uc.cn"',
+            'ucTvTokenExchangeHost = "api.extscreen.com"',
+        ):
+            self.assertIn(token, netdisk_svc_src, f"NetdiskService.swift missing {token}")
+
+        config_vc_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "ConfigCenterViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "marco.config.uc.qr_cookie",
+            "marco.config.uc.qr_tv_token",
+            "mergeUcDualCredential",
+            "startUcTvQrSession",
+            "pollUcTvQrSession",
+        ):
+            self.assertIn(token, config_vc_src, f"ConfigCenterViewController.swift missing {token}")
+
+        cred_bridge_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "NetdiskCredentialSyncBridge.swift"
+        ).read_text(encoding="utf-8")
+        catpaw_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Runtimes" / "CatpawSourceHost.swift"
+        ).read_text(encoding="utf-8")
+        for token in ("Wex_ucpan_token", "Wex_ucpan_device_id", "uc_token", "uc_cookie"):
+            self.assertIn(token, cred_bridge_src, f"NetdiskCredentialSyncBridge.swift missing {token}")
+            self.assertIn(token, catpaw_src, f"CatpawSourceHost.swift missing {token}")
+        self.assertIn("uc_token.txt", catpaw_src, "CatpawSourceHost.swift must write uc_token.txt")
+
+        # 2. Subtitle selection, PingFang fonts, overlay visibility, charset decoding & netdisk companion subtitles
+        mpv_hdr_src = (IOS_DIR / "Sources" / "MarcoNativeBridges" / "include" / "MMMpvNativeBridge.h").read_text(encoding="utf-8")
+        mpv_mm_src = (IOS_DIR / "Sources" / "MarcoNativeBridges" / "MMMpvNativeBridge.mm").read_text(encoding="utf-8")
+        self.assertIn("resolvedSystemSubtitleFontsDirectory", mpv_hdr_src)
+        for token in (
+            "resolvedSystemSubtitleFontsDirectory",
+            "PingFang.ttc",
+            '"sub-fonts-dir"',
+            '"osd-fonts-dir"',
+            '"sub-text"',
+        ):
+            self.assertIn(token, mpv_mm_src, f"MMMpvNativeBridge.mm missing {token}")
+
+        mpv_view_src = (IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoMpvMetalView.swift").read_text(encoding="utf-8")
+        for token in ("onSubtitleTextChanged", "func setSubtitleVisibility("):
+            self.assertIn(token, mpv_view_src, f"MarcoMpvMetalView.swift missing {token}")
+
+        av_engine_src = (IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoAvPlayerEngine.swift").read_text(encoding="utf-8")
+        for token in (
+            "pendingSubtitleSelectionId",
+            "legibleTrackConfirmedText && !legibleTrackConfirmedNonText",
+        ):
+            self.assertIn(token, av_engine_src, f"MarcoAvPlayerEngine.swift missing {token}")
+        self.assertNotIn("0x73747070", av_engine_src, "MarcoAvPlayerEngine must not classify stpp as static textSubTypes")
+
+        cinema_src = (IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "CinemaPlayerViewController.swift").read_text(encoding="utf-8")
+        for token in (
+            "func ensureSubtitleOverlayVisible()",
+            "UIDocumentPickerViewController",
+            "SubtitleDocumentCodec.decodeSubtitleData",
+            "resolveExternalSubtitleTrack",
+            "setSuppressNativeSubtitleRendering(false",
+            "onSubtitleTextChanged",
+        ):
+            self.assertIn(token, cinema_src, f"CinemaPlayerViewController.swift missing {token}")
+
+        ai_svc_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiService.swift").read_text(encoding="utf-8")
+        for token in ("func decodeSubtitleData(", "GB_18030_2000", "CFStringEncodings.big5"):
+            self.assertIn(token, ai_svc_src, f"AiService.swift missing {token}")
+
+        cms_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "CmsClient.swift").read_text(encoding="utf-8")
+        self.assertIn("func resolveExternalSubtitleTrack(", cms_src)
+        resolver_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "NetdiskShareResolver.swift").read_text(encoding="utf-8")
+        self.assertIn("func resolveSubtitleTrack(", resolver_src)
+
+        # 3. "我的资源库" home visibility toggle & section ordering
+        models_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift").read_text(encoding="utf-8")
+        for token in (
+            "var showMountedLibraries: Bool",
+            '"mounted_libraries"',
+            "func effectiveHomeSectionOrder()",
+            "func normalizedHomeSectionOrderForEditor()",
+            "func setMountedLibrariesVisibleOnHome(",
+        ):
+            self.assertIn(token, models_src, f"MarcoModels.swift missing {token}")
+
+        storage_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Storage" / "IOSStorageManager.swift").read_text(encoding="utf-8")
+        self.assertIn("next.showMountedLibraries = preferencesCache.showMountedLibraries", storage_src)
+
+        settings_detail_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("marco.settings.home.show_mounted_libraries", settings_detail_src)
+        self.assertIn("首页显示「我的资源库」", settings_detail_src)
+
+        home_order_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "HomeSectionsOrderViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn('"mounted_libraries"', home_order_src)
+        self.assertIn("prefs.showMountedLibraries", home_order_src)
+
+        home_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "HomeViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in ("effectiveHomeSectionOrder()", "isMountedLibrariesVisibleOnHome", "setMountedLibrariesVisibleOnHome(false)"):
+            self.assertIn(token, home_src, f"HomeViewController.swift missing {token}")
+
+        # 4. Quark & Baidu 0.7.12 parity + PlaybackStreamPrewarmer netdisk transfer guard
+        quark_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "QuarkDriveClient.swift").read_text(encoding="utf-8")
+        for token in (
+            "shareFileTokenCache",
+            "validatedSessionCache",
+            "tempDirFidCache",
+            "func clearCaches()",
+            "func resolveSubtitleDownload(",
+        ):
+            self.assertIn(token, quark_src, f"QuarkDriveClient.swift missing {token}")
+
+        cloud_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "CloudShareClient.swift").read_text(encoding="utf-8")
+        for token in (
+            "tryResolveUcTvOpenApi",
+            "resolveBaiduOfficialTransferFallback",
+            "/api/filemetas",
+            "M3U8_AUTO_4K",
+            "func resolveSubtitleDownload(",
+            "func clearCaches()",
+        ):
+            self.assertIn(token, cloud_src, f"CloudShareClient.swift missing {token}")
+
+        prewarmer_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "PlaybackStreamPrewarmer.swift").read_text(encoding="utf-8")
+        self.assertIn("func isNetdiskTransferStream(", prewarmer_src)
+
+        for detail_rel in (
+            "Sources/MarcoMovieIOS/Features/Detail/SplitMiniPlayerViewController.swift",
+            "Sources/MarcoMovieIOS/Features/Detail/VideoDetailViewController.swift",
+        ):
+            detail_src = (IOS_DIR / detail_rel).read_text(encoding="utf-8")
+            self.assertIn("isNetdiskTransferStream", detail_src, f"{detail_rel} must guard prewarmer against netdisk streams")
+
+        # 5. V18 Swift unit test presence & project.pbxproj registration
+        v18_test_path = IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "V18UcSubtitlesLibraryAndNetdiskParityTests.swift"
+        self.assertTrue(v18_test_path.is_file(), "V18UcSubtitlesLibraryAndNetdiskParityTests.swift must exist")
+        self.assertIn(
+            f"../{v18_test_path.relative_to(IOS_DIR).as_posix()}",
+            referenced_paths,
+            "V18UcSubtitlesLibraryAndNetdiskParityTests.swift must be referenced in project.pbxproj",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

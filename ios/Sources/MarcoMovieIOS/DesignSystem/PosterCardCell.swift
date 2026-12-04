@@ -1105,6 +1105,8 @@ public final class ShelfHeaderReusableView: UICollectionReusableView, UIPointerI
         titleLabel.textColor = MarcoColors.primaryText
         subtitleLabel.textColor = MarcoColors.secondaryText
         actionHandler = nil
+        actionButton.menu = nil
+        actionButton.showsMenuAsPrimaryAction = false
         clearActionButtonContent()
         actionButton.isHidden = true
     }
@@ -1113,6 +1115,7 @@ public final class ShelfHeaderReusableView: UICollectionReusableView, UIPointerI
         title: String,
         subtitle: String? = nil,
         actionTitle: String = "查看全部",
+        menu: UIMenu? = nil,
         onAction: (() -> Void)? = nil
     ) {
         titleLabel.text = title
@@ -1127,9 +1130,16 @@ public final class ShelfHeaderReusableView: UICollectionReusableView, UIPointerI
         }
 
         actionHandler = onAction
-        actionButton.isHidden = (onAction == nil)
-        if onAction != nil {
+        actionButton.menu = nil
+        actionButton.showsMenuAsPrimaryAction = false
+        let hasAction = (menu != nil) || (onAction != nil)
+        actionButton.isHidden = !hasAction
+        if hasAction {
             configureActionButton(title: actionTitle)
+            if let menu = menu {
+                actionButton.menu = menu
+                actionButton.showsMenuAsPrimaryAction = true
+            }
             if let secondary = currentBackdropSecondaryInk {
                 applyActionButtonInk(secondary)
             }

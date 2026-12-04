@@ -2403,7 +2403,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
         case 0: return 3
-        case 1: return 3
+        case 1: return 4
         case 2: return 3
         case 3: return 1
         default: return 0
@@ -2426,9 +2426,30 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         case 1:
             switch indexPath.row {
             case 0:
-                let visibleCount = max(0, prefs.homeSectionOrder.count - prefs.homeSectionHidden.count)
+                let hidden = Set(prefs.homeSectionHidden)
+                let visibleCount = prefs.effectiveHomeSectionOrder().filter { key in
+                    if hidden.contains(key) { return false }
+                    if key == "mounted_libraries" && !prefs.isMountedLibrariesVisibleOnHome { return false }
+                    return true
+                }.count
                 return makeValueCell(title: "首页板块开关与顺序", detail: "已显示 \(visibleCount) 项", accessory: .disclosureIndicator)
             case 1:
+                let cell = makeToggleCell(
+                    title: "首页显示「我的资源库」",
+                    subtitle: "关闭后仍可在底部「我的」标签访问已挂载媒体库",
+                    isOn: prefs.isMountedLibrariesVisibleOnHome
+                ) { [weak self] isOn in
+                    guard let self = self else { return }
+                    self.store.savePlaybackPreferences { $0.setMountedLibrariesVisibleOnHome(isOn) }
+                    if self.tableView.window != nil {
+                        self.tableView.reloadRows(at: [IndexPath(row: 0, section: 1)], with: .none)
+                    } else {
+                        self.tableView.reloadData()
+                    }
+                }
+                cell.accessibilityIdentifier = "marco.settings.home.show_mounted_libraries"
+                return cell
+            case 2:
                 let label = Self.gridDensityLabels.first(where: { $0.id == prefs.gridDensity })?.title ?? "标准（推荐）"
                 return makeValueCell(title: "海报网格密度", detail: label, accessory: .disclosureIndicator)
             default:
@@ -2491,6 +2512,9 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             navigationController?.pushViewController(orderVC, animated: true)
 
         case (1, 1):
+            break
+
+        case (1, 2):
             let sheet = UIAlertController(title: "选择海报网格密度", message: nil, preferredStyle: .actionSheet)
             anchorActionSheet(sheet, to: tappedCell)
             for item in Self.gridDensityLabels {
@@ -2504,7 +2528,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
             present(sheet, animated: true)
 
-        case (1, 2):
+        case (1, 3):
             let sheet = UIAlertController(title: "选择卡片副标题模式", message: nil, preferredStyle: .actionSheet)
             anchorActionSheet(sheet, to: tappedCell)
             for item in Self.cardSubtitleLabels {

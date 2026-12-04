@@ -620,7 +620,24 @@ public actor CatpawSourceHost {
         }
 
         let quarkCookie = resolveCleanCredential(provider: .quark, aliases: ["quark", "quark_cookie"])
-        let ucCookie = resolveCleanCredential(provider: .uc, aliases: ["uc", "uc_cookie"])
+        let rawUcForFields: String = {
+            for key in ["uc", "uc_cookie"] {
+                let raw = storage.netdiskCredential(for: key)
+                if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return raw
+                }
+            }
+            return resolveCleanCredential(provider: .uc, aliases: ["uc", "uc_cookie"])
+        }()
+        let ucDual = NetdiskCredentialSyncBridge.extractUcDualSyncFields(rawUcForFields)
+        let ucCookie = ucDual.cookie
+        let wexUcPanToken: String = {
+            if !ucDual.rawTvToken.isEmpty { return ucDual.rawTvToken }
+            if !ucDual.refreshToken.isEmpty { return ucDual.refreshToken }
+            return ucDual.accessToken
+        }()
+        let ucTokenFileValue = !wexUcPanToken.isEmpty ? wexUcPanToken : ucCookie
+        let effectiveUcToken = ucDual.token.isEmpty ? ucCookie : ucDual.token
         let aliToken = resolveCleanCredential(provider: .ali, aliases: ["ali", "alipan", "aliyundrive", "ali_token"], isAli: true)
         let baiduCookie = resolveCleanCredential(provider: .baidu, aliases: ["baidu", "baidu_cookie"])
         let drive115Cookie = resolveCleanCredential(provider: .drive115, aliases: ["115", "drive115", "115_cookie"])
@@ -644,6 +661,7 @@ public actor CatpawSourceHost {
         let compatFiles: [(String, String)] = [
             ("quark_cookie.txt", quarkCookie),
             ("uc_cookie.txt", ucCookie),
+            ("uc_token.txt", ucTokenFileValue),
             ("ali_token.txt", aliToken),
             ("token.txt", aliToken),
             ("baidu_cookie.txt", baiduCookie),
@@ -661,7 +679,7 @@ public actor CatpawSourceHost {
         ]
 
         let allCredValues = [
-            quarkCookie, ucCookie, aliToken, baiduCookie, drive115Cookie,
+            quarkCookie, ucCookie, ucTokenFileValue, aliToken, baiduCookie, drive115Cookie,
             xunleiCookie, guangyaCookie, tianyiCookie, yidongCookie, pan123Cookie, pikpakToken,
         ]
         let hasAnyCred = allCredValues.contains(where: { !$0.isEmpty }) || !activeMap.isEmpty
@@ -677,19 +695,6 @@ public actor CatpawSourceHost {
         }
         try? fm.createDirectory(at: tvboxDirectory, withIntermediateDirectories: true)
 
-        let rawUcForFields: String = {
-            for key in ["uc", "uc_cookie"] {
-                let raw = storage.netdiskCredential(for: key)
-                if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return raw
-                }
-            }
-            return ucCookie
-        }()
-        let ucFields = NetdiskCredentialSyncBridge.extractUcCredentialFields(rawUcForFields)
-        let effectiveUcCookie = ucCookie.isEmpty ? ucFields.cookie : ucCookie
-        let effectiveUcToken = ucFields.token.isEmpty ? effectiveUcCookie : ucFields.token
-
         var payload = NetdiskCredentialSyncBridge.buildCombinedConfigObject(storage: storage)
         var panObj = (payload["pan"] as? [String: Any]) ?? [:]
         func mergePan(_ key: String, entries: [String: String]) {
@@ -701,10 +706,12 @@ public actor CatpawSourceHost {
         }
         mergePan("quark", entries: ["cookie": quarkCookie, "token": quarkCookie])
         mergePan("uc", entries: [
-            "cookie": effectiveUcCookie,
+            "cookie": ucCookie,
             "token": effectiveUcToken,
-            "refreshToken": ucFields.refreshToken,
-            "ut": ucFields.ut,
+            "refreshToken": ucDual.refreshToken,
+            "accessToken": ucDual.accessToken,
+            "deviceId": ucDual.deviceId,
+            "ut": ucDual.ut,
         ])
         mergePan("baidu", entries: ["cookie": baiduCookie, "token": baiduCookie])
         mergePan("ali", entries: ["token": aliToken, "cookie": aliToken])
@@ -723,6 +730,11 @@ public actor CatpawSourceHost {
         mergePan("pan123", entries: ["cookie": pan123Cookie, "token": pan123Cookie, "auth": pan123Cookie])
         mergePan("pikpak", entries: ["token": pikpakToken, "cookie": pikpakToken])
         payload["pan"] = panObj
+        payload["uc_cookie"] = ucCookie
+        payload["ucCookie"] = ucCookie
+        payload["uc_token"] = effectiveUcToken
+        payload["Wex_ucpan_token"] = wexUcPanToken
+        payload["Wex_ucpan_device_id"] = ucDual.deviceId
         payload["order"] = order
         payload["panOrder"] = order.joined(separator: ",")
 

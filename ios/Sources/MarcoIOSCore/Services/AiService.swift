@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 
+import CoreFoundation
 import CryptoKit
 import Foundation
 
@@ -1663,16 +1664,218 @@ public struct AiSubtitleRefinementResult: Equatable, Sendable {
 }
 
 public enum SubtitleDocumentCodec {
+    private enum CandidateCharsetKind {
+        case gb18030
+        case big5
+        case shiftJis
+        case eucKr
+        case latin
+    }
+
+    private static let commonSimplifiedChars: Set<Character> = Set(
+        "的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本去把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题党程展五果料象员革位入常文总次品式活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期根论运农指几九区强放决西被干做必战先回则任取据处队南给色光门即保治北造百规热领七海口东导器压志世金增争济阶油思术极交受联什认六共权收证改清己美再采转更单风切打白教速花带安场身车例真务具万每目至达走积示议声报斗完类八离华名确才科张信马节话米整空元况今集温传土许步群广石记需段研界拉林律叫且究观越织装影算低持音众书布复容儿须际商非验连断深难近矿千周委素技备半办青省列习响约支般史感劳便团往酸历市克何除消构府称太准精值号率族维划选标写存候毛亲快效斯院查江型眼王按格养易置派层片始却专状育厂京识适属圆包火住调满县局照参红细引听该铁价严字幕电影视频欢迎测试编码语言翻译"
+    )
+
+    private static let commonTraditionalChars: Set<Character> = Set(
+        "這為個國來們時會發動過說產種面對現開還應從與關點樣經進著體機當實學後無義氣條結問意變無軍情最立題程展總設特長頭邊流級圖統接知較組見計別論運農指區強決幹戰先回則任據處隊給色門保治北導壓誌世金增爭濟階思術極交受聯認權收證改清己美採轉單風切打白教速花帶安場身車例真務具萬每目達積議聲報鬥完類離華名確張信馬節話米整空況集溫傳土許步群廣石記需段研界拉林律叫且究觀越織裝影算低持音眾書布復容兒須際商非驗連斷深難近礦週委素技備辦省列響約支般史感勞便團往酸歷市克除消構府稱準精值號率族維劃選標寫候親快效院查型眼按格養易置層片始卻專狀廠識適屬圓包調滿縣局照參紅細引聽該鐵價嚴字幕電影視歡迎測試編碼語言翻譯"
+    )
+
+    private static let commonCjkChars: Set<Character> = commonSimplifiedChars.union(commonTraditionalChars)
+    private static let commonCjkPunctuation: Set<Character> = Set("，。？！：；、“”‘’（）【】《》—…·「」『』")
+
+    /// Decodes raw subtitle file bytes into a clean UTF-8 `String` supporting:
+    /// UTF-8 (with/without BOM), UTF-16LE/UTF-16BE (with BOM and BOM-less zero-byte heuristic),
+    /// GB18030/GBK, BIG5/BIG5-HKSCS, Shift-JIS, EUC-KR, and Windows-1252/ISO-Latin-1.
+    public static func decodeSubtitleData(_ data: Data) -> String {
+        guard !data.isEmpty else { return "" }
+        let bytes = [UInt8](data)
+
+        // 1. Explicit BOM checks (UTF-8 / UTF-16LE / UTF-16BE)
+        if bytes.count >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+            let payload = data.dropFirst(3)
+            if let decoded = String(data: payload, encoding: .utf8), !decoded.contains("\u{FFFD}") {
+                return stripLeadingBom(decoded)
+            }
+        }
+        if bytes.count >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+            if let decoded = String(data: data.dropFirst(2), encoding: .utf16LittleEndian) {
+                return stripLeadingBom(decoded)
+            }
+        }
+        if bytes.count >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
+            if let decoded = String(data: data.dropFirst(2), encoding: .utf16BigEndian) {
+                return stripLeadingBom(decoded)
+            }
+        }
+
+        // 2. Heuristic BOM-less UTF-16LE / UTF-16BE detection
+        let sampleLen = min(bytes.count, 512)
+        if sampleLen >= 4 {
+            var evenZeros = 0
+            var oddZeros = 0
+            var evenCount = 0
+            var oddCount = 0
+            for idx in 0..<sampleLen {
+                if (idx & 1) == 0 {
+                    evenCount += 1
+                    if bytes[idx] == 0 { evenZeros += 1 }
+                } else {
+                    oddCount += 1
+                    if bytes[idx] == 0 { oddZeros += 1 }
+                }
+            }
+            let evenRatio = Double(evenZeros) / Double(max(1, evenCount))
+            let oddRatio = Double(oddZeros) / Double(max(1, oddCount))
+            if oddRatio > 0.25 && evenRatio < 0.05,
+               let decoded = String(data: data, encoding: .utf16LittleEndian)
+            {
+                return stripLeadingBom(decoded)
+            }
+            if evenRatio > 0.25 && oddRatio < 0.05,
+               let decoded = String(data: data, encoding: .utf16BigEndian)
+            {
+                return stripLeadingBom(decoded)
+            }
+        }
+
+        // 3. Strict UTF-8 without replacement characters
+        if let strictUtf8 = String(data: data, encoding: .utf8), !strictUtf8.contains("\u{FFFD}") {
+            return stripLeadingBom(strictUtf8)
+        }
+
+        // 4. Legacy CJK & Latin charsets via CoreFoundation + heuristic scoring
+        let gb18030Enc = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+            )
+        )
+        let big5HkscsEnc = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.big5_HKSCS_1999.rawValue)
+            )
+        )
+        let big5Enc = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.big5.rawValue)
+            )
+        )
+        let eucKrEnc = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.EUC_KR.rawValue)
+            )
+        )
+
+        let candidates: [(encoding: String.Encoding, kind: CandidateCharsetKind)] = [
+            (gb18030Enc, .gb18030),
+            (big5HkscsEnc, .big5),
+            (big5Enc, .big5),
+            (.shiftJIS, .shiftJis),
+            (eucKrEnc, .eucKr),
+            (.windowsCP1252, .latin),
+            (.isoLatin1, .latin),
+        ]
+
+        var bestText: String?
+        var bestScore = Int.min
+        for candidate in candidates {
+            guard let decoded = String(data: data, encoding: candidate.encoding),
+                  !decoded.contains("\u{FFFD}")
+            else { continue }
+            let score = scoreDecodedSubtitleCandidate(decoded, kind: candidate.kind)
+            if score > bestScore {
+                bestScore = score
+                bestText = decoded
+            }
+        }
+
+        if let winner = bestText {
+            return stripLeadingBom(winner)
+        }
+        return stripLeadingBom(String(decoding: data, as: UTF8.self))
+    }
+
+    private static func stripLeadingBom(_ text: String) -> String {
+        if text.hasPrefix("\u{FEFF}") {
+            return String(text.dropFirst())
+        }
+        return text
+    }
+
+    private static func scoreDecodedSubtitleCandidate(_ text: String, kind: CandidateCharsetKind) -> Int {
+        var score = 0
+        if text.contains("-->") { score += 25 }
+        if text.contains("[Script Info]") { score += 25 }
+        if text.contains("[Events]") { score += 25 }
+        if text.contains("Dialogue:") { score += 25 }
+        if text.contains("WEBVTT") { score += 20 }
+
+        var prevHighLatin = false
+        for ch in text {
+            guard let firstScalar = ch.unicodeScalars.first else {
+                prevHighLatin = false
+                continue
+            }
+            let cp = firstScalar.value
+            let isHighLatin = (0x00A0...0x024F).contains(cp)
+            if cp == 0xFFFD {
+                score -= 500
+            } else if (cp < 0x20 && cp != 0x09 && cp != 0x0A && cp != 0x0D)
+                || (0x7F...0x9F).contains(cp)
+                || (0xE000...0xF8FF).contains(cp)
+            {
+                score -= 40
+            } else if commonCjkPunctuation.contains(ch) {
+                score += 5
+            } else if commonCjkChars.contains(ch) {
+                score += 6
+                if kind == .gb18030 && commonSimplifiedChars.contains(ch) && !commonTraditionalChars.contains(ch) {
+                    score += 2
+                } else if kind == .big5 && commonTraditionalChars.contains(ch) && !commonSimplifiedChars.contains(ch) {
+                    score += 2
+                }
+            } else if (0x4E00...0x9FFF).contains(cp) {
+                score += (kind == .gb18030 || kind == .big5) ? 1 : -1
+            } else if (0x3400...0x4DBF).contains(cp) || (0xF900...0xFAFF).contains(cp) {
+                score -= 6
+            } else if (0x3040...0x30FF).contains(cp) {
+                score += (kind == .shiftJis) ? 7 : -5
+            } else if (0xAC00...0xD7AF).contains(cp) {
+                score += (kind == .eucKr) ? 7 : -5
+            } else if (0xFF61...0xFF9F).contains(cp) {
+                score -= 6
+            } else if isHighLatin {
+                if kind == .latin {
+                    score += prevHighLatin ? -6 : 4
+                } else {
+                    score -= 3
+                }
+            } else if (0x0400...0x04FF).contains(cp)
+                || (0x0370...0x03FF).contains(cp)
+                || (0x2500...0x259F).contains(cp)
+            {
+                score -= 8
+            }
+            prevHighLatin = isHighLatin
+        }
+        return score
+    }
+
     public static func parse(_ rawText: String) -> [SubtitleCueItem] {
         let normalized = rawText
             .replacingOccurrences(of: "\u{FEFF}", with: "")
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
+        if normalized.contains("[Script Info]")
+            || normalized.contains("[Events]")
+            || normalized.contains("Dialogue:")
+        {
+            let assCues = parseAss(normalized)
+            if !assCues.isEmpty {
+                return assCues
+            }
+        }
         if normalized.contains("-->") {
             return parseSrtOrVtt(normalized)
-        }
-        if normalized.contains("Dialogue:") {
-            return parseAss(normalized)
         }
         return []
     }
@@ -1702,16 +1905,25 @@ public enum SubtitleDocumentCodec {
 
     public static func activeCue(in cues: [SubtitleCueItem], at positionMs: Int64) -> SubtitleCueItem? {
         guard !cues.isEmpty else { return nil }
+        // Find the last cue whose startMs <= positionMs via binary search, then scan backward
+        // across overlapping cues (e.g. long ASS dialogue overlapping shorter on-screen signs).
         var low = 0
         var high = cues.count - 1
+        var lastStartedIdx = -1
         while low <= high {
             let mid = (low + high) >> 1
-            let cue = cues[mid]
-            if positionMs < cue.startMs {
-                high = mid - 1
-            } else if positionMs > cue.endMs {
+            if cues[mid].startMs <= positionMs {
+                lastStartedIdx = mid
                 low = mid + 1
             } else {
+                high = mid - 1
+            }
+        }
+        guard lastStartedIdx >= 0 else { return nil }
+        let scanFloor = max(0, lastStartedIdx - 64)
+        for idx in stride(from: lastStartedIdx, through: scanFloor, by: -1) {
+            let cue = cues[idx]
+            if positionMs >= cue.startMs && positionMs <= cue.endMs {
                 return cue
             }
         }
@@ -1725,6 +1937,16 @@ public enum SubtitleDocumentCodec {
         var cueSeq = 1
         while idx < lines.count {
             let line = lines[idx].trimmingCharacters(in: .whitespaces)
+            if line == "STYLE" || line == "REGION" || line == "NOTE"
+                || line.hasPrefix("NOTE ") || line.hasPrefix("NOTE\t")
+            {
+                idx += 1
+                while idx < lines.count && !lines[idx].trimmingCharacters(in: .whitespaces).isEmpty {
+                    idx += 1
+                }
+                idx += 1
+                continue
+            }
             if line.contains("-->") {
                 let parts = line.components(separatedBy: "-->")
                 if parts.count >= 2,
@@ -1747,12 +1969,17 @@ public enum SubtitleDocumentCodec {
                             idx -= 1
                             break
                         }
-                        bodyLines.append(stripMarkup(bodyLine))
+                        let stripped = stripMarkup(bodyLine)
+                        if !stripped.isEmpty {
+                            bodyLines.append(stripped)
+                        }
                         idx += 1
                     }
                     let joined = bodyLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                    items.append(SubtitleCueItem(index: cueSeq, startMs: start, endMs: max(start, end), text: joined))
-                    cueSeq += 1
+                    if !joined.isEmpty {
+                        items.append(SubtitleCueItem(index: cueSeq, startMs: start, endMs: max(start, end), text: joined))
+                        cueSeq += 1
+                    }
                 }
             }
             idx += 1
@@ -1777,7 +2004,9 @@ public enum SubtitleDocumentCodec {
                 String(fields[9])
                     .replacingOccurrences(of: "\\N", with: "\n")
                     .replacingOccurrences(of: "\\n", with: "\n")
+                    .replacingOccurrences(of: "\\h", with: " ")
             )
+            guard !dialogue.isEmpty else { continue }
             items.append(SubtitleCueItem(index: seq, startMs: start, endMs: max(start, end), text: dialogue))
             seq += 1
         }

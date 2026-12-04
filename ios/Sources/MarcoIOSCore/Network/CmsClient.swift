@@ -5031,15 +5031,52 @@ public final class CmsClient: @unchecked Sendable {
         var mergedHeaders = LiveCatalogParser.mergeHeaders([Self.effectiveHeaders(for: site), episode.headers])
         var forceParseOrSniff = false
         var spiderSubtitles: [String] = []
+        var spiderExternalSubtitles: [ExternalSubtitleTrack] = []
         var spiderContainerHint = ""
 
         func absorbSpiderSubs(_ subs: [[String: String]]) {
             for sub in subs {
-                guard let rawSubUrl = sub["url"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !rawSubUrl.isEmpty,
-                      !spiderSubtitles.contains(rawSubUrl)
+                guard let rawSubUrl = (sub["url"] ?? sub["src"] ?? sub["link"])?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !rawSubUrl.isEmpty
                 else { continue }
-                spiderSubtitles.append(rawSubUrl)
+                if !spiderSubtitles.contains(rawSubUrl) {
+                    spiderSubtitles.append(rawSubUrl)
+                }
+                if !spiderExternalSubtitles.contains(where: { $0.url == rawSubUrl }) {
+                    let rawTitle = (sub["name"] ?? sub["title"] ?? sub["label"] ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let rawLang = (sub["lang"] ?? sub["language"] ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let rawFormat = (sub["format"] ?? sub["type"] ?? sub["ext"] ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let cleanPath = rawSubUrl.components(separatedBy: "?").first ?? rawSubUrl
+                    let inferredFormat = rawFormat.isEmpty
+                        ? (cleanPath as NSString).pathExtension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        : rawFormat.lowercased()
+                    let effectiveTitle: String = {
+                        if !rawTitle.isEmpty { return rawTitle }
+                        if !rawLang.isEmpty { return rawLang }
+                        let lastName = (cleanPath as NSString).lastPathComponent.removingPercentEncoding
+                            ?? (cleanPath as NSString).lastPathComponent
+                        if !lastName.isEmpty && lastName != "/" && !lastName.contains("://") {
+                            return lastName
+                        }
+                        return "外挂字幕 \(spiderExternalSubtitles.count + 1)"
+                    }()
+                    let rawDef = (sub["default"] ?? sub["isDefault"] ?? "").lowercased()
+                    let isDefault = (rawDef == "1" || rawDef == "true" || rawDef == "yes")
+                        || spiderExternalSubtitles.isEmpty
+                    spiderExternalSubtitles.append(
+                        ExternalSubtitleTrack(
+                            title: effectiveTitle,
+                            language: rawLang,
+                            format: inferredFormat,
+                            url: rawSubUrl,
+                            headers: mergedHeaders,
+                            isDefault: isDefault
+                        )
+                    )
+                }
             }
         }
 
@@ -5052,6 +5089,7 @@ public final class CmsClient: @unchecked Sendable {
                 episode: episode,
                 extraHeaders: mergedHeaders,
                 extraSubtitles: spiderSubtitles,
+                extraExternalSubtitles: spiderExternalSubtitles,
                 extraContainerHint: spiderContainerHint,
                 storage: storage,
                 headerProxy: headerProxy,
@@ -5196,6 +5234,7 @@ public final class CmsClient: @unchecked Sendable {
                                 episode: episode,
                                 extraHeaders: mergedHeaders,
                                 extraSubtitles: spiderSubtitles,
+                                extraExternalSubtitles: spiderExternalSubtitles,
                                 extraContainerHint: spiderContainerHint,
                                 storage: storage,
                                 headerProxy: headerProxy,
@@ -5230,6 +5269,7 @@ public final class CmsClient: @unchecked Sendable {
                                     episode: episode,
                                     extraHeaders: mergedHeaders,
                                     extraSubtitles: spiderSubtitles,
+                                extraExternalSubtitles: spiderExternalSubtitles,
                                     extraContainerHint: spiderContainerHint,
                                     storage: storage,
                                     headerProxy: headerProxy,
@@ -5256,6 +5296,7 @@ public final class CmsClient: @unchecked Sendable {
                         episode: episode,
                         extraHeaders: mergedHeaders,
                         extraSubtitles: spiderSubtitles,
+                                extraExternalSubtitles: spiderExternalSubtitles,
                         extraContainerHint: spiderContainerHint,
                         storage: storage,
                         headerProxy: headerProxy,
@@ -5290,6 +5331,7 @@ public final class CmsClient: @unchecked Sendable {
                             episode: episode,
                             extraHeaders: mergedHeaders,
                             extraSubtitles: spiderSubtitles,
+                                extraExternalSubtitles: spiderExternalSubtitles,
                             extraContainerHint: spiderContainerHint,
                             storage: storage,
                             headerProxy: headerProxy,
@@ -5312,6 +5354,7 @@ public final class CmsClient: @unchecked Sendable {
                         episode: episode,
                         extraHeaders: mergedHeaders,
                         extraSubtitles: spiderSubtitles,
+                                extraExternalSubtitles: spiderExternalSubtitles,
                         extraContainerHint: spiderContainerHint,
                         storage: storage,
                         headerProxy: headerProxy,
@@ -5344,6 +5387,7 @@ public final class CmsClient: @unchecked Sendable {
                             episode: episode,
                             extraHeaders: mergedHeaders,
                             extraSubtitles: spiderSubtitles,
+                                extraExternalSubtitles: spiderExternalSubtitles,
                             extraContainerHint: spiderContainerHint,
                             storage: storage,
                             headerProxy: headerProxy,
@@ -5366,6 +5410,7 @@ public final class CmsClient: @unchecked Sendable {
                         episode: episode,
                         extraHeaders: mergedHeaders,
                         extraSubtitles: spiderSubtitles,
+                                extraExternalSubtitles: spiderExternalSubtitles,
                         extraContainerHint: spiderContainerHint,
                         storage: storage,
                         headerProxy: headerProxy,
@@ -5400,6 +5445,7 @@ public final class CmsClient: @unchecked Sendable {
                             episode: episode,
                             extraHeaders: mergedHeaders,
                             extraSubtitles: spiderSubtitles,
+                                extraExternalSubtitles: spiderExternalSubtitles,
                             extraContainerHint: spiderContainerHint,
                             storage: storage,
                             headerProxy: headerProxy,
@@ -5427,6 +5473,7 @@ public final class CmsClient: @unchecked Sendable {
                         episode: episode,
                         extraHeaders: mergedHeaders,
                         extraSubtitles: spiderSubtitles,
+                                extraExternalSubtitles: spiderExternalSubtitles,
                         extraContainerHint: spiderContainerHint,
                         storage: storage,
                         headerProxy: headerProxy,
@@ -5502,6 +5549,7 @@ public final class CmsClient: @unchecked Sendable {
                             episode: episode,
                             extraHeaders: mergedHeaders,
                             extraSubtitles: spiderSubtitles,
+                                extraExternalSubtitles: spiderExternalSubtitles,
                             extraContainerHint: spiderContainerHint,
                             storage: storage,
                             headerProxy: headerProxy,
@@ -5525,6 +5573,7 @@ public final class CmsClient: @unchecked Sendable {
                             episode: episode,
                             extraHeaders: mergedHeaders,
                             extraSubtitles: spiderSubtitles,
+                                extraExternalSubtitles: spiderExternalSubtitles,
                             extraContainerHint: spiderContainerHint,
                             storage: storage,
                             headerProxy: headerProxy,
@@ -5566,6 +5615,7 @@ public final class CmsClient: @unchecked Sendable {
                 episode: episode,
                 extraHeaders: mergedHeaders,
                 extraSubtitles: spiderSubtitles,
+                                extraExternalSubtitles: spiderExternalSubtitles,
                 extraContainerHint: spiderContainerHint,
                 storage: storage,
                 headerProxy: headerProxy,
@@ -5700,6 +5750,29 @@ public final class CmsClient: @unchecked Sendable {
                 combinedSubtitles.append(resolvedSub)
             }
         }
+
+        var combinedExternalSubtitles: [ExternalSubtitleTrack] = []
+        var seenExtSubUrls = Set<String>()
+        for var extTrack in episode.externalSubtitles + spiderExternalSubtitles {
+            var resolvedSub = extTrack.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !resolvedSub.isEmpty else { continue }
+            if let activeSubProxy = try? await catpawHost.resolveLocalProxyUrl(
+                resolvedSub,
+                defaultBundleHash: universalSiteBundleHash,
+                storage: storage,
+                subscriptionId: universalSubId,
+                bundleFetcher: universalHealFetcher
+            ) {
+                resolvedSub = activeSubProxy
+            }
+            extTrack.url = resolvedSub
+            if seenExtSubUrls.insert(resolvedSub).inserted {
+                combinedExternalSubtitles.append(extTrack)
+            }
+            if seenSubs.insert(resolvedSub).inserted {
+                combinedSubtitles.append(resolvedSub)
+            }
+        }
         let finalContainerHint = !spiderContainerHint.isEmpty ? spiderContainerHint : episode.containerHint
         let finalFileNameHint = episode.originalFileName.isEmpty ? episode.name : episode.originalFileName
 
@@ -5714,7 +5787,7 @@ public final class CmsClient: @unchecked Sendable {
             allowInvalidCert: false,
             preloadedAdHosts: cfg?.ads,
             subtitleUrls: combinedSubtitles,
-            externalSubtitles: episode.externalSubtitles,
+            externalSubtitles: combinedExternalSubtitles,
             containerHint: finalContainerHint,
             audioCodecHint: episode.audioCodecHint,
             forceProxyWhenHeadersPresent: didResolveViaWebSniffer,
@@ -5725,12 +5798,83 @@ public final class CmsClient: @unchecked Sendable {
         )
     }
 
+    /// Resolves a single companion/external subtitle track into a directly fetchable URL
+    /// (preserving `file://` / `/...` / `http(s)://`, rewriting `catpaw://` and relative CatPaw proxy paths,
+    /// and resolving netdisk custom schemes via `NetdiskShareResolver.resolveSubtitleTrack`).
+    public func resolveExternalSubtitleTrack(
+        _ track: ExternalSubtitleTrack,
+        storage: IOSStorageManager? = nil,
+        netdiskResolver: NetdiskShareResolver = .shared
+    ) async -> ExternalSubtitleTrack? {
+        let rawUrl = track.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawUrl.isEmpty else { return nil }
+        let lower = rawUrl.lowercased()
+
+        if lower.hasPrefix("file://") {
+            var copy = track
+            copy.url = rawUrl
+            return copy
+        }
+
+        if let rewritten = try? await catpawHost.resolveLocalProxyUrl(
+            rawUrl,
+            defaultBundleHash: nil,
+            storage: storage
+        ), !rewritten.isEmpty {
+            var copy = track
+            copy.url = rewritten
+            return copy
+        }
+
+        if rawUrl.hasPrefix("/") {
+            var copy = track
+            copy.url = rawUrl
+            return copy
+        }
+
+        if Self.isMarcoNativeNetdiskUri(rawUrl)
+            || NetdiskShareResolver.isSharePageOrCustomScheme(rawUrl)
+        {
+            guard var resolved = try? await netdiskResolver.resolveSubtitleTrack(
+                rawUrl: rawUrl,
+                titleHint: track.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : track.title,
+                storage: storage
+            ) else {
+                return nil
+            }
+            if resolved.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                resolved.title = track.title
+            }
+            if resolved.language.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                resolved.language = track.language
+            }
+            if resolved.format.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                resolved.format = track.format
+            }
+            if !track.headers.isEmpty {
+                resolved.headers = LiveCatalogParser.mergeHeaders([track.headers, resolved.headers])
+            }
+            resolved.isDefault = resolved.isDefault || track.isDefault
+            resolved.allowInvalidCert = resolved.allowInvalidCert || track.allowInvalidCert
+            return resolved
+        }
+
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            var copy = track
+            copy.url = rawUrl
+            return copy
+        }
+
+        return nil
+    }
+
     private func resolveViaNativeNetdisk(
         rawUrl: String,
         lineName: String,
         episode: CmsEpisode,
         extraHeaders: [String: String],
         extraSubtitles: [String] = [],
+        extraExternalSubtitles: [ExternalSubtitleTrack] = [],
         extraContainerHint: String = "",
         storage: IOSStorageManager?,
         headerProxy: LocalHeaderProxyServer?,
@@ -5768,9 +5912,14 @@ public final class CmsClient: @unchecked Sendable {
             mergedSubUrls.append(sub)
         }
         resolvedNetdisk.subtitleUrls = mergedSubUrls
-        if resolvedNetdisk.externalSubtitles.isEmpty && !episode.externalSubtitles.isEmpty {
-            resolvedNetdisk.externalSubtitles = episode.externalSubtitles
+        var mergedExtSubs = resolvedNetdisk.externalSubtitles
+        var seenExtUrls = Set(mergedExtSubs.map { $0.url.trimmingCharacters(in: .whitespacesAndNewlines) })
+        for extTrack in episode.externalSubtitles + extraExternalSubtitles {
+            let trimmed = extTrack.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seenExtUrls.insert(trimmed).inserted else { continue }
+            mergedExtSubs.append(extTrack)
         }
+        resolvedNetdisk.externalSubtitles = mergedExtSubs
         if resolvedNetdisk.containerHint.isEmpty && !effectiveContainerHint.isEmpty {
             resolvedNetdisk.containerHint = effectiveContainerHint
         }
@@ -6072,16 +6221,37 @@ public final class CmsClient: @unchecked Sendable {
         for rawSub in subtitleUrls {
             var cleanSub = rawSub.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleanSub.isEmpty else { continue }
-            if cleanSub.lowercased().hasPrefix("catpaw://"),
-               let resolvedSub = try? await catpawHost.resolveLocalProxyUrl(
-                   cleanSub,
-                   defaultBundleHash: defaultCatpawBundleHash,
-                   storage: storage,
-                   subscriptionId: subscriptionId,
-                   bundleFetcher: catpawBundleFetcher
-               )
-            {
+            if let resolvedSub = try? await catpawHost.resolveLocalProxyUrl(
+                cleanSub,
+                defaultBundleHash: defaultCatpawBundleHash,
+                storage: storage,
+                subscriptionId: subscriptionId,
+                bundleFetcher: catpawBundleFetcher
+            ) {
                 cleanSub = resolvedSub
+            }
+            if seenSubSet.insert(cleanSub).inserted {
+                effectiveSubtitles.append(cleanSub)
+            }
+        }
+
+        var effectiveExternalSubtitles: [ExternalSubtitleTrack] = []
+        var seenExtSubUrls = Set<String>()
+        for var extTrack in externalSubtitles {
+            var cleanSub = extTrack.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanSub.isEmpty else { continue }
+            if let resolvedSub = try? await catpawHost.resolveLocalProxyUrl(
+                cleanSub,
+                defaultBundleHash: defaultCatpawBundleHash,
+                storage: storage,
+                subscriptionId: subscriptionId,
+                bundleFetcher: catpawBundleFetcher
+            ) {
+                cleanSub = resolvedSub
+            }
+            extTrack.url = cleanSub
+            if seenExtSubUrls.insert(cleanSub).inserted {
+                effectiveExternalSubtitles.append(extTrack)
             }
             if seenSubSet.insert(cleanSub).inserted {
                 effectiveSubtitles.append(cleanSub)
@@ -6105,7 +6275,7 @@ public final class CmsClient: @unchecked Sendable {
                     kernelLabel: lease.playlistInfo.isDvdVob ? "DVD 原盘 ISO 代理" : "蓝光原盘 ISO 代理",
                     resolutionBadge: "ISO 原盘",
                     subtitleUrls: effectiveSubtitles,
-                    externalSubtitles: externalSubtitles,
+                    externalSubtitles: effectiveExternalSubtitles,
                     containerHint: "iso"
                 )
             }
@@ -6117,7 +6287,7 @@ public final class CmsClient: @unchecked Sendable {
                 kernelLabel: "本地离线直放",
                 resolutionBadge: NetdiskShareResolver.inferResolutionBadge(from: trimmed, fallbackQuality: "auto"),
                 subtitleUrls: effectiveSubtitles,
-                externalSubtitles: externalSubtitles,
+                externalSubtitles: effectiveExternalSubtitles,
                 containerHint: containerHint.isEmpty ? localUrl.pathExtension.lowercased() : containerHint,
                 audioCodecHint: audioCodecHint
             )
@@ -6147,7 +6317,7 @@ public final class CmsClient: @unchecked Sendable {
                 resolutionBadge: "ISO 原盘",
                 allowInvalidCert: allowInvalidCert,
                 subtitleUrls: effectiveSubtitles,
-                externalSubtitles: externalSubtitles,
+                externalSubtitles: effectiveExternalSubtitles,
                 containerHint: "iso",
                 audioCodecHint: audioCodecHint,
                 embyPlaybackSession: embyPlaybackSession
@@ -6194,7 +6364,7 @@ public final class CmsClient: @unchecked Sendable {
                 headerProxySessionId: sessionId,
                 allowInvalidCert: allowInvalidCert,
                 subtitleUrls: effectiveSubtitles,
-                externalSubtitles: externalSubtitles,
+                externalSubtitles: effectiveExternalSubtitles,
                 containerHint: containerHint.isEmpty ? finalUrl.pathExtension.lowercased() : containerHint,
                 audioCodecHint: audioCodecHint,
                 embyPlaybackSession: embyPlaybackSession
@@ -6210,7 +6380,7 @@ public final class CmsClient: @unchecked Sendable {
             resolutionBadge: NetdiskShareResolver.inferResolutionBadge(from: finalUrl.absoluteString, fallbackQuality: "auto"),
             allowInvalidCert: allowInvalidCert,
             subtitleUrls: effectiveSubtitles,
-            externalSubtitles: externalSubtitles,
+            externalSubtitles: effectiveExternalSubtitles,
             containerHint: containerHint.isEmpty ? finalUrl.pathExtension.lowercased() : containerHint,
             audioCodecHint: audioCodecHint,
             embyPlaybackSession: embyPlaybackSession
