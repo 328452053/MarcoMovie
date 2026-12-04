@@ -2670,7 +2670,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         var tmdbCompleted = !tmdbStarted
         var pendingBingWinner: StylizedLogoResolved?
         var didExtendForAuthoritativeOcr = false
-        let authoritativeOcrGraceSeconds: TimeInterval = 0.65
+        let authoritativeOcrGraceSeconds: TimeInterval = 1.25
 
         func scheduleGraceTimer(_ seconds: TimeInterval) {
             let graceNanos = UInt64(max(0.01, seconds) * 1_000_000_000)
@@ -5276,13 +5276,9 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
     }
 
-    private let authoritativeVisionQueue = DispatchQueue(
-        label: "com.pilipala.marcomovie.clearlogo.vision.authoritative",
+    private let visionValidationQueue = DispatchQueue(
+        label: "com.pilipala.marcomovie.clearlogo.vision",
         qos: .userInitiated
-    )
-    private let fallbackVisionQueue = DispatchQueue(
-        label: "com.pilipala.marcomovie.clearlogo.vision.fallback",
-        qos: .utility
     )
     private let pixelValidationQueue = DispatchQueue(
         label: "com.pilipala.marcomovie.clearlogo.pixel",
@@ -5290,19 +5286,65 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         attributes: .concurrent
     )
 
-    private let authoritativeValidationLock = NSLock()
+    private let visionSchedulerLock = NSLock()
     private var inFlightAuthoritativeValidationCount: Int = 0
+    private var visionWorkerActive: Bool = false
+    private var authoritativeVisionPending: [@Sendable () -> Void] = []
+    private var fallbackVisionPending: [@Sendable () -> Void] = []
 
     private func hasInFlightAuthoritativeValidation() -> Bool {
-        authoritativeValidationLock.lock()
-        defer { authoritativeValidationLock.unlock() }
+        visionSchedulerLock.lock()
+        defer { visionSchedulerLock.unlock() }
         return inFlightAuthoritativeValidationCount > 0
     }
 
     private func adjustInFlightAuthoritativeValidation(_ delta: Int) {
-        authoritativeValidationLock.lock()
+        visionSchedulerLock.lock()
         inFlightAuthoritativeValidationCount = max(0, inFlightAuthoritativeValidationCount + delta)
-        authoritativeValidationLock.unlock()
+        visionSchedulerLock.unlock()
+    }
+
+    private func enqueueSerializedVisionWork(
+        isAuthoritative: Bool,
+        _ job: @escaping @Sendable () -> Void
+    ) {
+        var shouldKickWorker = false
+        visionSchedulerLock.lock()
+        if isAuthoritative {
+            authoritativeVisionPending.append(job)
+        } else {
+            fallbackVisionPending.append(job)
+        }
+        if !visionWorkerActive {
+            visionWorkerActive = true
+            shouldKickWorker = true
+        }
+        visionSchedulerLock.unlock()
+
+        if shouldKickWorker {
+            visionValidationQueue.async { [weak self] in
+                self?.drainSerializedVisionQueue()
+            }
+        }
+    }
+
+    private func drainSerializedVisionQueue() {
+        while true {
+            let nextJob: (@Sendable () -> Void)?
+            visionSchedulerLock.lock()
+            if !authoritativeVisionPending.isEmpty {
+                nextJob = authoritativeVisionPending.removeFirst()
+            } else if !fallbackVisionPending.isEmpty {
+                nextJob = fallbackVisionPending.removeFirst()
+            } else {
+                visionWorkerActive = false
+                nextJob = nil
+            }
+            visionSchedulerLock.unlock()
+
+            guard let job = nextJob else { return }
+            job()
+        }
     }
 
     private func runLogoValidationOffPool<T: Sendable>(
@@ -5312,19 +5354,13 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     ) async -> T? {
         if Task.isCancelled { return nil }
         let flag = VisionCancelFlag()
-        let queue: DispatchQueue
         let trackAuthoritative = needsVision && isAuthoritative
-        if needsVision {
-            queue = isAuthoritative ? authoritativeVisionQueue : fallbackVisionQueue
-        } else {
-            queue = pixelValidationQueue
-        }
         if trackAuthoritative {
             adjustInFlightAuthoritativeValidation(1)
         }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
-                queue.async { [weak self] in
+                let executeJob: @Sendable () -> Void = { [weak self] in
                     defer {
                         if trackAuthoritative {
                             self?.adjustInFlightAuthoritativeValidation(-1)
@@ -5335,6 +5371,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         return
                     }
                     continuation.resume(returning: work())
+                }
+                if needsVision {
+                    self.enqueueSerializedVisionWork(isAuthoritative: isAuthoritative, executeJob)
+                } else {
+                    self.pixelValidationQueue.async(execute: executeJob)
                 }
             }
         } onCancel: {

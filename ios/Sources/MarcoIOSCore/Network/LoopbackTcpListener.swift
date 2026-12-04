@@ -739,9 +739,11 @@ public final class LoopbackTcpListener: @unchecked Sendable {
         guard case let .hostPort(host, _) = endpoint else { return false }
         switch host {
         case .ipv4(let addr):
+            if addr.isLoopback { return true }
             let bytes = [UInt8](addr.rawValue)
             return bytes.count == 4 && bytes[0] == 127 && bytes[1] == 0 && bytes[2] == 0 && bytes[3] == 1
         case .ipv6(let addr):
+            if addr.isLoopback { return true }
             let raw = [UInt8](addr.rawValue)
             guard raw.count == 16 else { return false }
             let isV6Loopback = raw[0..<15].allSatisfy { $0 == 0 } && raw[15] == 1
@@ -766,6 +768,17 @@ public final class LoopbackTcpListener: @unchecked Sendable {
         let handlerBox = ListenerConnectionHandlerBox(onConnection)
         if transportMode == .posixBsdOnly {
             return try startPosixBsd(queue: queue, loopbackOnly: loopbackOnly, handlerBox: handlerBox)
+        }
+
+        // For loopback-only proxies in `.automatic` mode, bind strictly via POSIX BSD `127.0.0.1:0`
+        // first: zero XNU `EINVAL(22)`, zero iOS `SO_NECP_LISTENUUID`/`ECONNRESET(54)`, zero LAN
+        // exposure, and zero iOS 14+ Local Network permission prompts, with `NWListener` fallback.
+        if loopbackOnly && transportMode == .automatic {
+            do {
+                return try startPosixBsd(queue: queue, loopbackOnly: true, handlerBox: handlerBox)
+            } catch {
+                return try await startNwListener(queue: queue, loopbackOnly: true, handlerBox: handlerBox)
+            }
         }
 
         do {
@@ -803,9 +816,15 @@ public final class LoopbackTcpListener: @unchecked Sendable {
         try Task.checkCancellation()
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
+        #if os(macOS)
+        // On iOS / iOS Simulator, `acceptLocalOnly = true` configures NECP link-local filtering
+        // (`SO_NECP_LISTENUUID`) which rejects/resets `127.0.0.1` loopback connections with
+        // `ECONNRESET(54)`. Keep `acceptLocalOnly = true` on macOS only and enforce strict
+        // loopback peer verification via `isLoopbackEndpoint(conn.endpoint)` on all platforms.
         if loopbackOnly {
             params.acceptLocalOnly = true
         }
+        #endif
 
         let nwListener = try NWListener(using: params, on: .any)
         nwListener.newConnectionHandler = { conn in
@@ -830,6 +849,10 @@ public final class LoopbackTcpListener: @unchecked Sendable {
                             nwListener.cancel()
                             continuation.resume(throwing: MarcoError.networkFailure("本地监听端口分配失败"))
                         }
+                    case .waiting(let err):
+                        guard once.tryClaim() else { return }
+                        nwListener.cancel()
+                        continuation.resume(throwing: MarcoError.networkFailure("本地监听等待失败：\(err)"))
                     case .failed(let err):
                         guard once.tryClaim() else { return }
                         nwListener.cancel()
@@ -853,6 +876,11 @@ public final class LoopbackTcpListener: @unchecked Sendable {
                         continuation.resume(throwing: CancellationError())
                     }
                     return
+                }
+                queue.asyncAfter(deadline: .now() + 3.0) {
+                    guard once.tryClaim() else { return }
+                    nwListener.cancel()
+                    continuation.resume(throwing: MarcoError.networkFailure("本地监听启动超时"))
                 }
                 nwListener.start(queue: queue)
             }
