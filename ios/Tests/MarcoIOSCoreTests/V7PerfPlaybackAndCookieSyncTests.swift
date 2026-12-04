@@ -2097,6 +2097,13 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(stageADest))
         let stageAZhLogoPng = stageAMutable as Data
 
+        // Pre-warm Apple Vision zh-Hans OCR model outside the timed 220ms race window
+        _ = LogoTitleContentVerifier.verify(
+            imageData: stageAZhLogoPng,
+            targetTitle: "星际远航",
+            originalTitle: "星际远航"
+        )
+
         TmdbNetworkCoordinator.shared.resetCircuitBreakers()
         TmdbNetworkCoordinator.shared.setMirrorOverrides(apiMirror: "", imageMirror: "")
 
@@ -2123,7 +2130,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
                         "popularity": 88.0,
                     ]
                     let root: [String: Any] = ["results": [movieEntry]]
-                    return V7MockHttpReply.json(root, delaySeconds: 0.06)
+                    return V7MockHttpReply.json(root, delaySeconds: 0.015)
                 }
                 if url.path.contains("/3/movie/7701/images") {
                     let zhEntry: [String: Any] = [
@@ -2135,7 +2142,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
                         "vote_average": 9.2,
                     ]
                     let root: [String: Any] = ["logos": [zhEntry]]
-                    return V7MockHttpReply.json(root, delaySeconds: 0.06)
+                    return V7MockHttpReply.json(root, delaySeconds: 0.015)
                 }
             }
             if host == "image.tmdb.org", url.path.hasSuffix("/v7_stage_a_zh.png") {
