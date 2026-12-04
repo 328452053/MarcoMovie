@@ -32,6 +32,8 @@ final class TvInPlayerSourceSwitcher {
 
     private static final AtomicInteger DIALOG_GENERATION = new AtomicInteger(0);
 
+    private static final AtomicInteger SOURCE_SELECTION = new AtomicInteger();
+
     private TvInPlayerSourceSwitcher() {}
 
     static TargetResolution resolveInPlaceSourceTarget(
@@ -46,28 +48,34 @@ final class TvInPlayerSourceSwitcher {
         if (targetVideo == null || targetVideo.lines == null || targetVideo.lines.isEmpty()) {
             return null;
         }
-        int lineIdx = SourcePreferences.matchPreferredLineIndex(targetVideo.lines, preferredLine);
-        if (lineIdx < 0) {
-            for (int i = 0; i < targetVideo.lines.size(); i++) {
-                Cms.Line cand = targetVideo.lines.get(i);
-                if (cand != null && cand.episodes != null && !cand.episodes.isEmpty()) {
-                    lineIdx = i;
-                    break;
-                }
-            }
+        int lineIdx = TvDetailHost.readyLineIndex(targetVideo.lines,
+                SourcePreferences.matchPreferredLineIndex(targetVideo.lines, preferredLine));
+        for (int offset = 0; offset < targetVideo.lines.size(); offset++) {
+            Cms.Line line = targetVideo.lines.get((lineIdx + offset) % targetVideo.lines.size());
+            Cms.Episode ep = matchingReadyEpisode(seriesTitle, line, targetOv, fromLine, fromEpisode, fromOv);
+            if (ep != null) return new TargetResolution(line, ep, Math.max(0, currentPosMs));
         }
-        if (lineIdx < 0) lineIdx = 0;
-        Cms.Line targetLine = targetVideo.lines.get(lineIdx);
-        if (targetLine == null || targetLine.episodes == null || targetLine.episodes.isEmpty()) {
-            return null;
-        }
-        Cms.Episode targetEp =
-                TvSeriesScraper.findMatchingEpisodeAcrossSources(
-                        seriesTitle, targetLine, targetOv, fromLine, fromEpisode, fromOv);
-        if (targetEp == null) {
-            targetEp = targetLine.episodes.get(0);
-        }
-        return new TargetResolution(targetLine, targetEp, Math.max(0, currentPosMs));
+        return null;
+    }
+
+    private static Cms.Episode matchingReadyEpisode(String title, Cms.Line line,
+            SeriesScrapeStore.OverrideRecord targetOv, Cms.Line fromLine, Cms.Episode from,
+            SeriesScrapeStore.OverrideRecord fromOv) {
+        if (line == null || Cms.pendingLine(line) || line.episodes.isEmpty()) return null;
+        Cms.Episode preferred = TvSeriesScraper.findMatchingEpisodeAcrossSources(
+                title, line, targetOv, fromLine, from, fromOv);
+        int expected = from == null ? -1 : TvSeriesScraper.extractEpisodeNumber(from.name);
+        int season = from == null ? -1 : TvSeriesScraper.extractSeasonNumber(from.name);
+        if (eligibleEpisode(preferred, expected, season)) return preferred;
+        for (Cms.Episode e : line.episodes) if (eligibleEpisode(e, expected, season)) return e;
+        return null;
+    }
+
+    private static boolean eligibleEpisode(Cms.Episode ep, int expected, int season) {
+        if (ep == null || Cms.pendingLinkNotice(ep.name) || !Cms.hasEpisodeTarget(ep.url)) return false;
+        if (expected > 0 && TvSeriesScraper.extractEpisodeNumber(ep.name) != expected) return false;
+        int targetSeason = TvSeriesScraper.extractSeasonNumber(ep.name);
+        return season <= 0 || targetSeason <= 0 || targetSeason == season;
     }
 
     static Button buildMiniSwitchButton(MainActivity a, PlaybackControls controls) {
@@ -120,10 +128,11 @@ final class TvInPlayerSourceSwitcher {
 
         List<TvDetailHost.SourceCandidate> altSources = new ArrayList<>();
         if (canCrossSource) {
+            Set<String> listedSites = new HashSet<>();
             String curSiteKey = site != null && site.key != null ? site.key : "";
             for (TvDetailHost.SourceCandidate c :
-                    TvDetailHost.getCachedAggregatedSources(a, video.title)) {
-                if (c != null && c.site != null && !Objects.equals(curSiteKey, c.site.key)) {
+                    TvDetailHost.getCachedAggregatedSources(a, video)) {
+                if (c != null && c.site != null && !Objects.equals(curSiteKey, c.site.key) && listedSites.add(c.site.key)) {
                     altSources.add(c);
                 }
             }
@@ -276,6 +285,7 @@ final class TvInPlayerSourceSwitcher {
                 rows,
                 initialFocus,
                 i -> {
+                    final int selection = SOURCE_SELECTION.incrementAndGet();
                     if (epgIndex >= 0 && i == epgIndex) {
                         LiveController.showEpgAndCatchupDialog(a);
                         return;
@@ -293,7 +303,7 @@ final class TvInPlayerSourceSwitcher {
                     }
                     if (altCount > 0 && i >= altStart && i < altStart + altCount) {
                         TvDetailHost.SourceCandidate picked = altSources.get(i - altStart);
-                        switchToSourceInPlace(a, controls, picked);
+                        switchToSourceInPlace(a, controls, picked, selection);
                         return;
                     }
                     if (finalVTrackMenuCount > 0
@@ -348,15 +358,10 @@ final class TvInPlayerSourceSwitcher {
                                             site != null ? site.key : "",
                                             video.id,
                                             video.title);
-                            Cms.Episode matched =
-                                    TvSeriesScraper.findMatchingEpisodeAcrossLines(
-                                            video.title, line, a.activeLine, prevEp, ov);
+                            Cms.Episode matched = matchingReadyEpisode(video.title, line, ov, a.activeLine, prevEp, ov);
                             if (matched == null) {
-                                int n =
-                                        Math.min(
-                                                Math.max(0, controls.episodeIndex()),
-                                                line.episodes.size() - 1);
-                                matched = line.episodes.get(n);
+                                a.toast("这条线路没有当前可播剧集，已保持当前播放");
+                                return;
                             }
                             String prevName =
                                     prevEp != null && prevEp.name != null ? prevEp.name.trim() : "";
@@ -427,105 +432,58 @@ final class TvInPlayerSourceSwitcher {
     private static void switchToSourceInPlace(
             final MainActivity a,
             final PlaybackControls controls,
-            final TvDetailHost.SourceCandidate cand) {
-        if (a == null || controls == null || cand == null || cand.site == null) return;
-        final int ticket = a.generation;
-        final int sessionId = a.playbackSessionId;
-        final int initialPos = currentResumePos(a, false, a.resumeAt);
-        final Cms.Site fromSite = controls.site;
+            final TvDetailHost.SourceCandidate picked, final int selection) {
+        if (a == null || controls == null || picked == null || picked.site == null) return;
+        List<TvDetailHost.SourceCandidate> attempts = new ArrayList<>();
+        attempts.add(picked);
+        for (TvDetailHost.SourceCandidate other : TvDetailHost.getCachedAggregatedSources(a, controls.video)) {
+            if (attempts.size() >= TvDetailHost.MAX_MATCHES_PER_SITE) break;
+            if (other.site.key.equals(picked.site.key) && !other.key().equals(picked.key())) attempts.add(other);
+        }
+        final int ticket = a.generation, session = a.playbackSessionId, epoch = a.engineEpoch;
+        final TvSearchContext context = new TvSearchContext(a.config, a.privateMode, epoch);
         final Cms.Video fromVideo = controls.video;
         final Cms.Line fromLine = a.activeLine;
-        final Cms.Episode fromEp =
-                a.activeEpisode != null ? a.activeEpisode : controls.resolved;
-        final String seriesTitle =
-                fromVideo != null && fromVideo.title != null ? fromVideo.title : "";
-        final SeriesScrapeStore.OverrideRecord fromOv =
-                fromSite != null && fromVideo != null
-                        ? SeriesScrapeStore.load(
-                                a, fromSite.key, fromVideo.id, fromVideo.title)
-                        : null;
-
-        final Runnable applyVideo =
-                () -> {
-                    if (ticket != a.generation
-                            || sessionId != a.playbackSessionId
-                            || a.isFinishing()
-                            || a.current == null
-                            || !a.current.player) {
-                        return;
-                    }
-                    Cms.Video targetVideo = cand.effectiveVideo();
-                    if (!TvDetailHost.hasPlayableLines(targetVideo)) {
-                        a.toast("「" + cand.site.name + "」暂无可播放线路，已保持当前播放");
-                        return;
-                    }
-                    TvDetailHost.mergeListingFallback(targetVideo, cand.listing);
-                    SeriesScrapeStore.OverrideRecord targetOv =
-                            SeriesScrapeStore.load(
-                                    a, cand.site.key, targetVideo.id, targetVideo.title);
-                    if (targetOv != null) {
-                        TvSeriesScrapeDialog.applyOverrideToVideo(targetVideo, targetOv);
-                    }
-                    TvDetailHost.markDetailResolved(a, seriesTitle, cand.site, targetVideo);
-
-                    String prefLine =
-                            a.prefs != null ? a.prefs.getString(Prefs.PREFERRED_LINE, "") : "";
-                    int liveResumePos = currentResumePos(a, false, initialPos);
-                    TargetResolution resolution =
-                            resolveInPlaceSourceTarget(
-                                    seriesTitle,
-                                    targetVideo,
-                                    prefLine,
-                                    fromLine,
-                                    fromEp,
-                                    targetOv,
-                                    fromOv,
-                                    liveResumePos);
-                    if (resolution == null) {
-                        a.toast("「" + cand.site.name + "」暂无可播放剧集，已保持当前播放");
-                        return;
-                    }
-                    PlaybackControls.markSleepTimerInPlaceSwitch();
-                    a.toast(
-                            "正在切至「"
-                                    + cand.site.name
-                                    + "」· "
-                                    + (resolution.episode != null ? resolution.episode.name : ""));
-                    a.changeEpisode(
-                            cand.site,
-                            targetVideo,
-                            resolution.line,
-                            resolution.episode,
-                            resolution.resumePosMs);
-                };
-
-        if (TvDetailHost.hasPlayableLines(cand.effectiveVideo())) {
-            applyVideo.run();
-            return;
-        }
-        if (cand.listing == null || cand.listing.id == null || cand.listing.id.isEmpty()) {
-            a.toast("「" + cand.site.name + "」缺少详情标识，已保持当前播放");
-            return;
-        }
-        a.toast("正在从「" + cand.site.name + "」加载线路并续播…");
-        final TvSearchContext ctx = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
-        a.details.execute(
-                () -> {
-                    Cms.Video loaded = null;
-                    try {
-                        SourceEngine eng = SourceController.engine(a, cand.site, ctx);
-                        Cms.Listing det = Cms.listing(eng.detail(cand.listing.id));
-                        if (det != null && det.videos != null && !det.videos.isEmpty()) {
-                            loaded = det.videos.get(0);
-                        }
-                    } catch (Throwable ignored) {
-                    }
-                    if (loaded != null) {
-                        TvDetailHost.mergeListingFallback(loaded, cand.listing);
-                        cand.resolvedDetail = loaded;
-                    }
-                    a.ui.post(applyVideo);
-                });
+        final Cms.Episode fromEpisode = a.activeEpisode != null ? a.activeEpisode : controls.resolved;
+        final Cms.Site fromSite = controls.site;
+        final String title = fromVideo.title;
+        final SeriesScrapeStore.OverrideRecord fromOv = fromSite == null ? null
+                : SeriesScrapeStore.load(a, fromSite.key, fromVideo.id, title);
+        final String preferred = a.prefs != null ? a.prefs.getString(Prefs.PREFERRED_LINE, "") : "";
+        final int position = currentResumePos(a, false, a.resumeAt);
+        new Object() {
+            int index;
+            boolean current() {
+                return selection == SOURCE_SELECTION.get() && ticket == a.generation && session == a.playbackSessionId
+                        && context.matches(a.config, a.privateMode, a.engineEpoch) && !a.isFinishing()
+                        && a.current != null && a.current.player;
+            }
+            void next() {
+                if (!current()) return;
+                if (index == attempts.size()) {
+                    a.toast("「" + picked.site.name + "」没有当前可播剧集，已保持当前播放");
+                    return;
+                }
+                TvDetailHost.SourceCandidate c = attempts.get(index++);
+                if (Cms.hasReadyLines(c.effectiveVideo())) accept(c, c.effectiveVideo());
+                else a.loadDetail(c.site, c.listing.id, detail -> accept(c, detail), ignored -> next());
+            }
+            void accept(TvDetailHost.SourceCandidate c, Cms.Video detail) {
+                if (!current()) return;
+                if (!TvDetailHost.detailMatchesCandidate(c, detail, attempts) || !TvDetailHost.sameEdition(fromVideo, detail)
+                        || !Cms.hasReadyLines(detail)) { next(); return; }
+                TvDetailHost.mergeListingFallback(detail, c.listing);
+                SeriesScrapeStore.OverrideRecord ov = SeriesScrapeStore.load(a, c.site.key, detail.id, detail.title);
+                if (ov != null) TvSeriesScrapeDialog.applyOverrideToVideo(detail, ov);
+                int pos = currentResumePos(a, false, position);
+                TargetResolution res = resolveInPlaceSourceTarget(title, detail, preferred, fromLine, fromEpisode, ov, fromOv, pos);
+                if (res == null) { next(); return; }
+                TvDetailHost.publishAggregatedSource(epoch, title, fromVideo, c.withResolvedDetail(detail, 0L));
+                PlaybackControls.markSleepTimerInPlaceSwitch();
+                a.toast("正在切至「" + c.site.name + "」· " + res.episode.name);
+                a.changeEpisode(c.site, detail, res.line, res.episode, res.resumePosMs);
+            }
+        }.next();
     }
 
     private static void warmSourcesInBackground(
@@ -536,7 +494,8 @@ final class TvInPlayerSourceSwitcher {
         if (a == null || targetVideo == null || targetVideo.title == null) return;
         final String query = targetVideo.title.trim();
         if (query.isEmpty()) return;
-        final TvSearchContext ctx = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
+        final int cacheEpoch = a.engineEpoch;
+        final TvSearchContext ctx = new TvSearchContext(a.config, a.privateMode, cacheEpoch);
         List<Cms.Site> all = TvDetailHost.collectUserSearchableSites(a);
         String excludeKey = currentSite != null ? currentSite.key : "";
         List<Cms.Site> sites =
@@ -549,7 +508,7 @@ final class TvInPlayerSourceSwitcher {
 
         final Set<String> initialSiteKeys = new HashSet<>();
         for (TvDetailHost.SourceCandidate existing :
-                TvDetailHost.getCachedAggregatedSources(a, query)) {
+                TvDetailHost.getCachedAggregatedSources(a, targetVideo)) {
             if (existing != null && existing.site != null && existing.site.key != null) {
                 initialSiteKeys.add(existing.site.key);
             }
@@ -566,31 +525,14 @@ final class TvInPlayerSourceSwitcher {
                                     Math.max(
                                             1L,
                                             TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0));
-                            if (res != null && !res.isEmpty()) {
-                                Cms.Video best = null;
-                                int bestScore = 39;
-                                for (Cms.Video v : res) {
-                                    int sc = TvCuratedHome.scoreSourceMatch(targetVideo, v);
-                                    if (sc > bestScore) {
-                                        bestScore = sc;
-                                        best = v;
-                                    }
-                                }
-                                if (best != null) {
-                                    TvDetailHost.publishAggregatedSource(
-                                            a,
-                                            query,
-                                            new TvDetailHost.SourceCandidate(
-                                                    s,
-                                                    best,
-                                                    TvDetailHost.hasPlayableLines(best)
-                                                            ? best
-                                                            : null,
-                                                    bestScore,
-                                                    ms));
-                                }
+                            List<Cms.Video> matches = TvDetailHost.rankedSiteMatches(s, targetVideo, res);
+                            if (!ctx.matches(a.config, a.privateMode, a.engineEpoch)) return Collections.emptyList();
+                            for (Cms.Video v : matches) {
+                                TvDetailHost.publishAggregatedSource(cacheEpoch, query, targetVideo, new TvDetailHost.SourceCandidate(
+                                        s, v, Cms.hasReadyLines(v) ? v : null,
+                                        Math.max(40, TvCuratedHome.scoreSourceMatch(targetVideo, v)), ms));
                             }
-                            return res;
+                            return matches;
                         },
                         (s, videos, outcome) ->
                                 a.ui.post(
@@ -607,7 +549,7 @@ final class TvInPlayerSourceSwitcher {
                                                 boolean gainedNew = false;
                                                 for (TvDetailHost.SourceCandidate cur :
                                                         TvDetailHost.getCachedAggregatedSources(
-                                                                a, query)) {
+                                                                a, targetVideo)) {
                                                     if (cur != null
                                                             && cur.site != null
                                                             && cur.site.key != null

@@ -804,7 +804,116 @@ public final class R4DetailWorkbenchChecks {
                 "An unidentified source item cannot start a retry");
     }
 
+    private static Cms.Video sourceItem(String id, String title, String year, Cms.Line... lines) {
+        Cms.Video video = new Cms.Video();
+        video.id = id;
+        video.title = title;
+        video.year = year;
+        video.lines.addAll(Arrays.asList(lines));
+        for (Cms.Line line : lines) if (Cms.pendingLine(line)) video.hasPendingLinkNotice = true;
+        return video;
+    }
+
+    private static void testStableSourceCandidates() {
+        Cms.Site site = site("provider", "测试", 1, "https://source.example/catalog");
+        String title = "顶楼 第一季";
+        Cms.Line pending = line("待补链", ep("待补链", "opaque-token"));
+        Cms.Line lineB = line("线路乙", ep("待补链", "opaque-token"), ep("第8集", "ready-eight"));
+        Cms.Line lineC = line("线路丙", ep("第8集", "alternative-eight"));
+        Cms.Video a = sourceItem("id-a", title, "2020", pending);
+        Cms.Video b = sourceItem("id-b", title, "2020", pending, lineB, lineC);
+        check(TvDetailHost.initialSelection(b, null, "", null, false)[0] == 1,
+                "A real line is selected even when a pending line with an opaque URL comes first");
+        EpisodeSelection saved = new EpisodeSelection();
+        saved.select(pending.name, 0, 1);
+        check(TvDetailHost.initialSelection(b, null, "线路丙", saved, false)[0] == 2,
+                "A pending saved choice cannot override the preferred ready line");
+        saved.select("线路乙", 0, 1);
+        check(TvDetailHost.initialSelection(b, null, "线路丙", saved, false)[0] == 1,
+                "An explicit ready saved line takes priority");
+        check(TvDetailHost.initialSelection(a, null, "", null, false)[0] == 0
+                        && TvDetailHost.hasPlayableLines(a) && !Cms.hasReadyLines(a),
+                "The pending-only opaque source stays accessible for direct manual inspection");
+        check(TvDetailHost.resolveActiveEpisode(lineB, null) == lineB.episodes.get(1),
+                "First episode playback skips embedded pending entries on a mixed line");
+        Cms.Video wrongYear = sourceItem("remake", title, "2021", lineC);
+        Cms.Video wrongSeason = sourceItem("second", "顶楼 第二季", "2020", lineC);
+        Cms.Video wrongWork = sourceItem("club", "顶楼俱乐部 第一季", "", lineC);
+        Cms.Video alias = sourceItem("alias", "The Penthouse S1", "2020", lineC);
+        alias.aliases.add("顶楼 第一季");
+        Cms.Video c = sourceItem("id-c", title, "", lineB);
+        List<Cms.Video> raw = new ArrayList<>();
+        raw.addAll(Arrays.asList(a, a, wrongYear, wrongSeason, wrongWork, null));
+        for (int i = 0; i < 9; i++) raw.add(sourceItem("other" + i, "无关电影", "2020"));
+        raw.add(b);
+        check(TvDetailHost.rankedSiteMatches(site, a, raw).equals(Arrays.asList(b, a)),
+                "Same-site matches reach beyond the coordinator's raw eight and deduplicate by provider ID");
+        check(!TvDetailHost.sameEdition(a, wrongYear) && !TvDetailHost.sameEdition(a, wrongSeason)
+                        && !TvDetailHost.sameEdition(a, wrongWork) && !TvDetailHost.detailMatchesListing(a, wrongWork),
+                "Known remakes, other seasons and prefix-only titles cannot bind from search or a detail response");
+        check(TvDetailHost.rankedSiteMatches(site, a, Arrays.asList(alias)).equals(Arrays.asList(alias)),
+                "An exact explicit source alias survives otherwise different title languages");
+        Cms.Video duplicateNowReady = sourceItem(a.id, title, "2020", lineB);
+        check(TvDetailHost.rankedSiteMatches(site, a, Arrays.asList(a, duplicateNowReady)).equals(Arrays.asList(duplicateNowReady)),
+                "The same provider ID with a usable row replaces its pending duplicate");
+        TvDetailHost.SourceCandidate ca = new TvDetailHost.SourceCandidate(site, a, a, 90, 250);
+        TvDetailHost.SourceCandidate cb = new TvDetailHost.SourceCandidate(site, b, null, 90, 0);
+        TvDetailHost.SourceCandidate cc = new TvDetailHost.SourceCandidate(site, c, null, 85, 0);
+        TvDetailHost.PreSearchSession session = new TvDetailHost.PreSearchSession(77);
+        session.failedBindKeys = new java.util.HashSet<>();
+        session.upsert(ca);
+        session.upsert(cb);
+        session.upsert(cc);
+        check(!session.accepts(ca, b) && session.accepts(ca, sourceItem("44712", title, "2020"))
+                        && session.accepts(ca, sourceItem("1", title, "2020")),
+                "A sibling row cannot supply another ID's detail; unseen canonical IDs and placeholder IDs remain supported");
+        session.upsert(ca);
+        check(session.candidates("").size() == 3 && session.snapshot("").size() == 1
+                        && session.snapshot("").get(0).effectiveVideo() == b,
+                "Distinct entries share one visible site and never inherit another provider ID's detail");
+        session.failedBindKeys.add(cb.key());
+        check(session.nextSameSite(cb).key().equals(cc.key()), "Same-site failure advances to the next ID");
+        session.failedBindKeys.add(cc.key());
+        session.failedBindKeys.add(ca.key());
+        check(session.nextSameSite(cc) == null && session.snapshot("").size() == 1,
+                "Exhausting all IDs terminates and leaves a single explicit retry");
+        List<Cms.Video> extra = new ArrayList<>();
+        for (int i = 0; i < 14; i++) extra.add(sourceItem("alt" + i, title, "2020", lineB));
+        check(TvDetailHost.rankedSiteMatches(site, a, extra).size() == 3,
+                "At most three distinct entries from one site can trigger details");
+        int epoch = 44999;
+        TvDetailHost.publishAggregatedSource(epoch, title, a, ca);
+        TvDetailHost.publishAggregatedSource(epoch, title, a, new TvDetailHost.SourceCandidate(site, a, null, 1000, 0));
+        TvDetailHost.publishAggregatedSource(epoch, title, a, cc);
+        TvDetailHost.publishAggregatedSource(epoch, title, wrongYear, new TvDetailHost.SourceCandidate(site, wrongYear, null, 90, 10));
+        List<TvDetailHost.SourceCandidate> cached = TvDetailHost.getCachedAggregatedSources(epoch, a);
+        check(cached.size() == 2 && cached.stream().anyMatch(k -> k.key().equals(ca.key()) && k.latencyMs == 250)
+                        && cached.stream().anyMatch(k -> k.key().equals(cc.key()) && k.effectiveVideo() == c),
+                "A local zero-ms rebind preserves the measured delay and an undated candidate stays in its query's year");
+        check(TvDetailHost.getCachedAggregatedSources(epoch, wrongYear).size() == 1
+                        && TvDetailHost.getCachedAggregatedSources(epoch, title).isEmpty(),
+                "Edition-specific lookups cannot leak candidates to a different remake");
+        Cms.Video undatedRemake = sourceItem("undated-other", title, "");
+        TvDetailHost.publishAggregatedSource(epoch, title, c, cc);
+        check(TvDetailHost.getCachedAggregatedSources(epoch, c).size() == 1
+                        && TvDetailHost.getCachedAggregatedSources(epoch, undatedRemake).isEmpty(),
+                "Independent undated same-title items cannot borrow each other's source cache");
+        check(TvDetailHost.compareCandidates(cb, new TvDetailHost.SourceCandidate(site, b, null, 90, 500)) > 0,
+                "An unmeasured candidate sorts after a comparable measured one");
+        Cms.Episode eighth = ep("S01E08", "source-eight");
+        Cms.Line from = line("原线", eighth);
+        Cms.Video shortCopy = sourceItem("short", title, "2020", pending, line("有效线", ep("第01集", "one"), ep("第04集", "four")));
+        check(TvInPlayerSourceSwitcher.resolveInPlaceSourceTarget(title, shortCopy, "", from, eighth, null, null, 999) == null
+                        && TvInPlayerSourceSwitcher.resolveInPlaceSourceTarget(title, a, "", from, eighth, null, null, 999) == null,
+                "Playback keeps episode 8 and its clock when the alternate has just episodes 1–4 or pending URLs");
+        TvInPlayerSourceSwitcher.TargetResolution res = TvInPlayerSourceSwitcher.resolveInPlaceSourceTarget(
+                title, b, pending.name, from, eighth, null, null, 999);
+        check(res != null && res.episode == lineB.episodes.get(1) && res.resumePosMs == 999,
+                "Playback skips pending URLs and preserves progress only on the same episode");
+    }
+
     public static void main(String[] args) throws Exception {
+        testStableSourceCandidates();
         testSourceFailureHero();
         long[] times = new long[3];
         TvEpisodeFirstPaint.fromClick(() -> {

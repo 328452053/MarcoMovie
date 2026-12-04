@@ -13,6 +13,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -37,6 +38,8 @@ final class TvDetailHost {
     interface Valid {
         boolean get();
     }
+
+    static final int MAX_MATCHES_PER_SITE = 3;
 
     static final class SourceCandidate {
         final Cms.Site site;
@@ -70,6 +73,16 @@ final class TvDetailHost {
                             eff != null ? eff.remarks : "",
                             repLine);
             this.deliveryTag = TvSeriesScraper.detectSourceDeliveryTag(site, repLine, eff);
+        }
+
+        boolean hasIdentity() {
+            Cms.Video v = listing != null ? listing : resolvedDetail;
+            return v != null && v.id != null && !v.id.trim().isEmpty();
+        }
+
+        String key() {
+            Cms.Video v = listing != null ? listing : resolvedDetail;
+            return TvSearchMatcher.stableKey(site.key, v != null ? v.id : "");
         }
 
         Cms.Video effectiveVideo() {
@@ -116,32 +129,57 @@ final class TvDetailHost {
     }
 
     static String buildSessionSourceKey(int engineEpoch, String title) {
-        String raw = title == null ? "" : title;
-        String cleaned = TvSeriesScraper.cleanWorkTitle(raw);
-        int season = TvSeriesScraper.extractSeasonNumber(cleaned);
-        String base = cleaned;
-        if (season > 0) {
-            String stripped =
-                    SESSION_SEASON_MARKER_PATTERN.matcher(cleaned).replaceAll(" ").trim();
-            if (!stripped.isEmpty()) {
-                base = stripped;
-            }
-        } else {
-            Matcher m = TRAILING_SEQUEL_NUMERAL_PATTERN.matcher(cleaned);
-            if (m.find()) {
-                String candidateBase = m.group(1).trim();
-                int num = Integer.parseInt(m.group(2));
-                if (!candidateBase.isEmpty() && num >= 1 && num <= 20) {
-                    base = candidateBase;
-                    season = num;
+        WorkTitle work = new WorkTitle(title);
+        return engineEpoch + "|" + work.core + "|S" + work.season;
+    }
+
+    private static final class WorkTitle {
+        final String core;
+        final int season;
+        WorkTitle(String title) {
+            String raw = title == null ? "" : title;
+            String cleaned = TvSeriesScraper.cleanWorkTitle(raw);
+            int season = TvSeriesScraper.extractSeasonNumber(cleaned);
+            String base = cleaned;
+            if (season > 0) {
+                String stripped =
+                        SESSION_SEASON_MARKER_PATTERN.matcher(cleaned).replaceAll(" ").trim();
+                if (!stripped.isEmpty()) {
+                    base = stripped;
+                }
+            } else {
+                Matcher m = TRAILING_SEQUEL_NUMERAL_PATTERN.matcher(cleaned);
+                if (m.find()) {
+                    String candidateBase = m.group(1).trim();
+                    int num = Integer.parseInt(m.group(2));
+                    if (!candidateBase.isEmpty() && num >= 1 && num <= 20) {
+                        base = candidateBase;
+                        season = num;
+                    }
                 }
             }
+            String core = TvSeriesScraper.normalizeCoreKey(base);
+            if (core.isEmpty()) {
+                core = TvSeriesScraper.normalizeCoreKey(cleaned);
+            }
+            this.core = core;
+            this.season = season;
         }
-        String core = TvSeriesScraper.normalizeCoreKey(base);
-        if (core.isEmpty()) {
-            core = TvSeriesScraper.normalizeCoreKey(cleaned);
+    }
+
+    // Without a year the same display title may identify two remakes. Keep the lookup
+    // within the original detail/player model instead of sharing a title-only bucket.
+    private static final Map<Cms.Video, Long> UNDATED_WORKS = new WeakHashMap<>();
+    private static long undatedWorkSerial;
+    private static String workCacheKey(int epoch, String title, Cms.Video work) {
+        String key = buildSessionSourceKey(epoch, title) + "|Y";
+        int year = TvCuratedHome.extractYearInt(work.year);
+        if (year > 0) return key + year;
+        synchronized (SESSION_CACHE_LOCK) {
+            Long serial = UNDATED_WORKS.get(work);
+            if (serial == null) UNDATED_WORKS.put(work, serial = ++undatedWorkSerial);
+            return key + "?" + serial;
         }
-        return engineEpoch + "|" + core + "|S" + season;
     }
 
     static void publishAggregatedSource(
@@ -151,74 +189,172 @@ final class TvDetailHost {
 
     static void publishAggregatedSource(
             int engineEpoch, String title, SourceCandidate candidate) {
-        if (candidate == null
+        publishAggregatedSource(engineEpoch, title, candidate != null ? candidate.effectiveVideo() : null, candidate);
+    }
+
+    static void publishAggregatedSource(int engineEpoch, String title, Cms.Video queryWork, SourceCandidate candidate) {
+        if (candidate == null || !candidate.hasIdentity()
                 || candidate.site == null
                 || candidate.site.key == null
                 || title == null
                 || title.trim().isEmpty()) {
             return;
         }
-        String cacheKey = buildSessionSourceKey(engineEpoch, title);
+        if (queryWork == null) return;
+        String cacheKey = workCacheKey(engineEpoch, title, queryWork);
         synchronized (SESSION_CACHE_LOCK) {
             List<SourceCandidate> list = SESSION_SOURCE_CACHE.get(cacheKey);
             if (list == null) {
                 list = new ArrayList<>();
                 SESSION_SOURCE_CACHE.put(cacheKey, list);
             }
-            int existingIdx = -1;
-            String siteKey = candidate.site.key;
-            String siteId = candidate.site.siteId();
+            int at = -1, count = 0;
             for (int i = 0; i < list.size(); i++) {
-                SourceCandidate cur = list.get(i);
-                if (cur != null && cur.site != null) {
-                    if (Objects.equals(cur.site.key, siteKey)
-                            || (!siteId.isEmpty() && siteId.equals(cur.site.siteId()))) {
-                        existingIdx = i;
-                        break;
-                    }
+                SourceCandidate old = list.get(i);
+                if (!old.site.key.equals(candidate.site.key)) {
+                    String alias = candidate.site.siteId();
+                    if (!alias.isEmpty() && alias.equals(old.site.siteId())) return;
+                    continue;
                 }
+                count++;
+                if (old.key().equals(candidate.key())) at = i;
             }
-            if (existingIdx >= 0) {
-                SourceCandidate prev = list.get(existingIdx);
-                Cms.Video mergedDetail =
-                        candidate.resolvedDetail != null
-                                ? candidate.resolvedDetail
-                                : prev.resolvedDetail;
-                long lat = candidate.latencyMs > 0 ? candidate.latencyMs : prev.latencyMs;
-                int score = Math.max(candidate.matchScore, prev.matchScore);
-                list.set(
-                        existingIdx,
-                        new SourceCandidate(
-                                candidate.site,
-                                candidate.listing != null ? candidate.listing : prev.listing,
-                                mergedDetail,
-                                score,
-                                lat));
-            } else {
-                list.add(candidate);
+            if (at >= 0) list.set(at, mergeSameCandidate(list.get(at), candidate));
+            else if (count < MAX_MATCHES_PER_SITE) list.add(candidate);
+            else {
+                // Reserve a slot for a newly confirmed direct user selection.
+                int worst = -1;
+                for (int i = 0; i < list.size(); i++) {
+                    SourceCandidate old = list.get(i);
+                    if (old.site.key.equals(candidate.site.key) && (worst < 0 || compareCandidates(old, list.get(worst)) > 0)) worst = i;
+                }
+                if (worst >= 0 && compareCandidates(candidate, list.get(worst)) < 0) list.set(worst, candidate);
             }
-            Collections.sort(
-                    list,
-                    (x, y) -> {
-                        int sc = Integer.compare(y.matchScore, x.matchScore);
-                        if (sc != 0) return sc;
-                        return Long.compare(x.latencyMs, y.latencyMs);
-                    });
+            Collections.sort(list, TvDetailHost::compareCandidates);
         }
     }
 
-    static List<SourceCandidate> getCachedAggregatedSources(MainActivity a, String title) {
-        return getCachedAggregatedSources(a != null ? a.engineEpoch : 0, title);
+    static List<SourceCandidate> getCachedAggregatedSources(MainActivity a, Cms.Video target) {
+        return getCachedAggregatedSources(a != null ? a.engineEpoch : 0, target);
     }
 
-    static List<SourceCandidate> getCachedAggregatedSources(int engineEpoch, String title) {
-        if (title == null || title.trim().isEmpty()) return Collections.emptyList();
-        String cacheKey = buildSessionSourceKey(engineEpoch, title);
+    static List<SourceCandidate> getCachedAggregatedSources(int epoch, Cms.Video target) {
+        if (target == null || target.title == null) return Collections.emptyList();
+        String key = workCacheKey(epoch, target.title, target);
         synchronized (SESSION_CACHE_LOCK) {
-            List<SourceCandidate> list = SESSION_SOURCE_CACHE.get(cacheKey);
-            if (list == null || list.isEmpty()) return Collections.emptyList();
-            return new ArrayList<>(list);
+            List<SourceCandidate> cached = SESSION_SOURCE_CACHE.get(key);
+            return cached == null ? Collections.emptyList() : new ArrayList<>(cached);
         }
+    }
+
+    static List<SourceCandidate> getCachedAggregatedSources(int epoch, String title) {
+        // Title-only diagnostic callers can reuse a single unambiguous edition.
+        String prefix = buildSessionSourceKey(epoch, title) + "|Y";
+        synchronized (SESSION_CACHE_LOCK) {
+            List<SourceCandidate> found = null;
+            for (Map.Entry<String, List<SourceCandidate>> e : SESSION_SOURCE_CACHE.entrySet()) {
+                if (!e.getKey().startsWith(prefix)) continue;
+                if (found != null) return Collections.emptyList();
+                found = e.getValue();
+            }
+            return found == null ? Collections.emptyList() : new ArrayList<>(found);
+        }
+    }
+
+    private static SourceCandidate mergeSameCandidate(SourceCandidate old, SourceCandidate fresh) {
+        SourceCandidate merged = new SourceCandidate(fresh.site, fresh.listing != null ? fresh.listing : old.listing,
+                fresh.resolvedDetail != null ? fresh.resolvedDetail : old.resolvedDetail,
+                Math.max(fresh.matchScore, old.matchScore), fresh.latencyMs > 0 ? fresh.latencyMs : old.latencyMs);
+        merged.detailLoading = fresh.detailLoading;
+        return merged;
+    }
+
+    static int compareCandidates(SourceCandidate a, SourceCandidate b) {
+        boolean aPending = a.effectiveVideo() != null && a.effectiveVideo().hasPendingLinkNotice
+                && !Cms.hasReadyLines(a.effectiveVideo());
+        boolean bPending = b.effectiveVideo() != null && b.effectiveVideo().hasPendingLinkNotice
+                && !Cms.hasReadyLines(b.effectiveVideo());
+        if (aPending != bPending) return aPending ? 1 : -1;
+        int score = Integer.compare(b.matchScore, a.matchScore);
+        if (score != 0) return score;
+        int ready = Boolean.compare(Cms.hasReadyLines(b.effectiveVideo()), Cms.hasReadyLines(a.effectiveVideo()));
+        if (ready != 0) return ready;
+        return Long.compare(a.latencyMs > 0 ? a.latencyMs : Long.MAX_VALUE,
+                b.latencyMs > 0 ? b.latencyMs : Long.MAX_VALUE);
+    }
+
+    static boolean sameEdition(Cms.Video target, Cms.Video candidate) {
+        if (target == null || candidate == null) return false;
+        int y1 = TvCuratedHome.extractYearInt(target.year), y2 = TvCuratedHome.extractYearInt(candidate.year);
+        if (y1 > 0 && y2 > 0 && y1 != y2) return false;
+        WorkTitle a = new WorkTitle(target.title), b = new WorkTitle(candidate.title);
+        if (a.season != b.season && (a.season > 1 || b.season > 1)) return false;
+        String[] x = {target.doubanId, target.tmdbSeriesId, target.imdbSeriesId, target.tvdbSeriesId, target.tvmazeSeriesId};
+        String[] y = {candidate.doubanId, candidate.tmdbSeriesId, candidate.imdbSeriesId, candidate.tvdbSeriesId, candidate.tvmazeSeriesId};
+        boolean sharedId = false;
+        for (int i = 0; i < x.length; i++) {
+            if (x[i] == null || x[i].isEmpty() || y[i] == null || y[i].isEmpty()) continue;
+            if (!x[i].equals(y[i])) return false;
+            sharedId = true;
+        }
+        if (sharedId || (!a.core.isEmpty() && a.core.equals(b.core))) return true;
+        return hasAliasKey(target.aliases, b) || hasAliasKey(candidate.aliases, a);
+    }
+
+    private static boolean hasAliasKey(List<String> aliases, WorkTitle other) {
+        if (other.core.isEmpty()) return false;
+        for (String alias : aliases) {
+            WorkTitle key = new WorkTitle(alias);
+            if (other.core.equals(key.core) && (key.season <= 1 || key.season == other.season)) return true;
+        }
+        return false;
+    }
+
+    static boolean detailMatchesCandidate(SourceCandidate request, Cms.Video detail, Iterable<SourceCandidate> siblings) {
+        if (request == null || request.listing == null || detail == null) return false;
+        // A provider may convert an opaque path to a canonical ID. A returned ID which
+        // identifies another observed row at this site belongs to that row.
+        if (detail.id != null && !detail.id.isEmpty() && !detail.id.equals(request.listing.id)) {
+            for (SourceCandidate sibling : siblings) {
+                if (sibling.site.key.equals(request.site.key) && sibling.listing != null
+                        && detail.id.equals(sibling.listing.id)) return false;
+            }
+        }
+        return detailMatchesListing(request.listing, detail);
+    }
+
+    static boolean detailMatchesListing(Cms.Video listing, Cms.Video detail) {
+        if (listing == null || detail == null) return false;
+        if (detail.title == null || detail.title.trim().isEmpty()) {
+            if (listing.id == null || listing.id.isEmpty() || (!listing.id.equals(detail.id) && !isGenericPlaceholderVodId(detail.id))) return false;
+            detail.title = listing.title;
+        }
+        return sameEdition(listing, detail);
+    }
+
+    static List<Cms.Video> rankedSiteMatches(Cms.Site site, Cms.Video target, List<Cms.Video> raw) {
+        List<SourceCandidate> top = new ArrayList<>();
+        if (raw == null) return Collections.emptyList();
+        for (Cms.Video v : raw) {
+            if (v == null || v.id == null || v.id.trim().isEmpty() || v.id.startsWith("msearch:")
+                    || !sameEdition(target, v)) continue;
+            if (ListingRoute.isRedirect(v.action, v.tag, v.id)) continue;
+            int score = Math.max(40, TvCuratedHome.scoreSourceMatch(target, v));
+            SourceCandidate candidate = new SourceCandidate(site, v, null, score, 0L);
+            int duplicate = -1;
+            for (int i = 0; i < top.size(); i++)
+                if (v.id.equals(top.get(i).listing.id)) duplicate = i;
+            if (duplicate >= 0) {
+                if (compareCandidates(candidate, top.get(duplicate)) >= 0) continue;
+                top.remove(duplicate);
+            }
+            top.add(candidate);
+            Collections.sort(top, TvDetailHost::compareCandidates);
+            if (top.size() > MAX_MATCHES_PER_SITE) top.remove(MAX_MATCHES_PER_SITE);
+        }
+        List<Cms.Video> result = new ArrayList<>();
+        for (SourceCandidate c : top) result.add(c.listing);
+        return result;
     }
 
     static void markDetailResolved(
@@ -230,16 +366,17 @@ final class TvDetailHost {
                         : (detail.title != null ? detail.title : "");
         if (effectiveTitle.trim().isEmpty()) return;
         publishAggregatedSource(
-                a, effectiveTitle, new SourceCandidate(site, detail, detail, 1000, 1L));
+                a, effectiveTitle, new SourceCandidate(site, detail, detail, 1000, 0L));
     }
 
     static final class PreSearchSession {
         final int sessionSerial;
         final AtomicBoolean cancelled = new AtomicBoolean(false);
         final LinkedHashMap<String, SourceCandidate> byKey = new LinkedHashMap<>();
-        final Set<String> seenSiteIds = new HashSet<>();
+        final Map<String, String> siteAliases = new LinkedHashMap<>();
         final ConcurrentHashMap<String, Long> latencyBySiteKey = new ConcurrentHashMap<>();
         volatile SearchCoordinator coordinator;
+        Cms.Video queryWork;
         int detailPrefetchedCount;
         int completedCount;
         int totalPlanned;
@@ -262,35 +399,57 @@ final class TvDetailHost {
         }
 
         synchronized boolean upsert(SourceCandidate cand) {
-            if (cand == null || cand.site == null || cand.site.key == null) return false;
-            String k = cand.site.key;
-            String sid = cand.site.siteId();
-            if (!byKey.containsKey(k) && !sid.isEmpty() && seenSiteIds.contains(sid)) {
-                return false;
+            if (cand == null || !cand.hasIdentity() || cand.site == null || cand.site.key == null) return false;
+            String k = cand.key();
+            String alias = cand.site.siteId();
+            if (!alias.isEmpty()) {
+                String owner = siteAliases.get(alias);
+                if (owner != null && !owner.equals(cand.site.key)) return false;
+                siteAliases.put(alias, cand.site.key);
             }
-            SourceCandidate prev = byKey.get(k);
-            if (prev != null) {
-                Cms.Video det =
-                        cand.resolvedDetail != null ? cand.resolvedDetail : prev.resolvedDetail;
-                long lat = cand.latencyMs > 0 ? cand.latencyMs : prev.latencyMs;
-                int score = Math.max(cand.matchScore, prev.matchScore);
-                SourceCandidate merged =
-                        new SourceCandidate(
-                                cand.site,
-                                cand.listing != null ? cand.listing : prev.listing,
-                                det,
-                                score,
-                                lat);
-                merged.detailLoading = cand.detailLoading;
-                byKey.put(k, merged);
-            } else {
-                byKey.put(k, cand);
-                if (!sid.isEmpty()) seenSiteIds.add(sid);
+            SourceCandidate old = byKey.get(k);
+            if (old == null) {
+                int count = 0;
+                SourceCandidate worst = null;
+                for (SourceCandidate existing : byKey.values()) {
+                    if (!existing.site.key.equals(cand.site.key)) continue;
+                    count++;
+                    if (worst == null || compareCandidates(existing, worst) > 0) worst = existing;
+                }
+                if (count >= MAX_MATCHES_PER_SITE) {
+                    if (compareCandidates(cand, worst) >= 0) return false;
+                    byKey.remove(worst.key());
+                }
             }
+            byKey.put(k, old == null ? cand : mergeSameCandidate(old, cand));
             return true;
         }
 
+        synchronized boolean accepts(SourceCandidate request, Cms.Video detail) {
+            return detailMatchesCandidate(request, detail, byKey.values());
+        }
+
+        synchronized SourceCandidate nextSameSite(SourceCandidate current) {
+            if (current == null || failedBindKeys == null) return null;
+            for (SourceCandidate c : candidates(current.site.key))
+                if (c.site.key.equals(current.site.key) && !c.key().equals(current.key())
+                        && !failedBindKeys.contains(c.key())) return c;
+            return null;
+        }
+
         synchronized List<SourceCandidate> snapshot(String activeSiteKey) {
+            List<SourceCandidate> result = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            List<SourceCandidate> sorted = candidates(activeSiteKey);
+            for (SourceCandidate c : sorted) {
+                if (failedBindKeys != null && failedBindKeys.contains(c.key())) continue;
+                if (seen.add(c.site.key)) result.add(c);
+            }
+            for (SourceCandidate c : sorted) if (seen.add(c.site.key)) result.add(c);
+            return result;
+        }
+
+        synchronized List<SourceCandidate> candidates(String activeSiteKey) {
             List<SourceCandidate> out = new ArrayList<>(byKey.values());
             Collections.sort(
                     out,
@@ -304,12 +463,25 @@ final class TvDetailHost {
                                         && !activeSiteKey.isEmpty()
                                         && activeSiteKey.equals(y.site.key);
                         if (xActive != yActive) return xActive ? -1 : 1;
-                        int sc = Integer.compare(y.matchScore, x.matchScore);
-                        if (sc != 0) return sc;
-                        return Long.compare(x.latencyMs, y.latencyMs);
+                        return compareCandidates(x, y);
                     });
             return out;
         }
+    }
+
+    static int readyLineIndex(List<Cms.Line> lines, int desired) {
+        if (lines == null || lines.isEmpty()) return 0;
+        int fallback = Math.max(0, Math.min(lines.size() - 1, desired));
+        if (readyLine(lines.get(fallback))) return fallback;
+        for (int i = 0; i < lines.size(); i++) if (readyLine(lines.get(i))) return i;
+        return fallback; // Keep manually accessible opaque targets when no ready line exists.
+    }
+
+    private static boolean readyLine(Cms.Line line) {
+        if (line == null || Cms.pendingLine(line)) return false;
+        for (Cms.Episode e : line.episodes)
+            if (e != null && !Cms.pendingLinkNotice(e.name) && Cms.hasEpisodeTarget(e.url)) return true;
+        return false;
     }
 
     static int[] initialSelection(
@@ -323,15 +495,15 @@ final class TvDetailHost {
             return new int[] {0, 0};
         }
         int matchedPref = SourcePreferences.matchPreferredLineIndex(video.lines, preferred);
-        if (matchedPref >= 0) {
-            line = matchedPref;
-        }
+        line = readyLineIndex(video.lines, matchedPref);
+        boolean preferReady = readyLine(video.lines.get(line));
         if (bookmark != null) {
             for (int i = 0; i < video.lines.size(); i++) {
                 Cms.Line candidate = video.lines.get(i);
                 if (candidate == null
                         || candidate.name == null
-                        || !candidate.name.equals(bookmark.line)) continue;
+                        || !candidate.name.equals(bookmark.line)
+                        || (preferReady && !readyLine(candidate))) continue;
                 line = i;
                 if (candidate.episodes != null) {
                     int foundIdx = -1;
@@ -367,7 +539,8 @@ final class TvDetailHost {
                 Cms.Line candidate = video.lines.get(i);
                 if (candidate != null
                         && candidate.name != null
-                        && candidate.name.equals(saved.line)) {
+                        && candidate.name.equals(saved.line)
+                        && (!preferReady || readyLine(candidate))) {
                     line = i;
                     int epCount = candidate.episodes == null ? 0 : candidate.episodes.size();
                     page = EpisodeSelection.boundPage(saved.page, epCount);
@@ -394,23 +567,27 @@ final class TvDetailHost {
         return "上次观看 · " + a.historyLabel(bookmark);
     }
 
-    private static Cms.Episode resolveActiveEpisode(Cms.Line line, WatchHistory.Entry bookmark) {
+    static Cms.Episode resolveActiveEpisode(Cms.Line line, WatchHistory.Entry bookmark) {
         if (line == null || line.episodes == null || line.episodes.isEmpty()) return null;
         if (bookmark != null
                 && Objects.equals(line.name, bookmark.line)
                 && bookmark.episode != null) {
             for (Cms.Episode ep : line.episodes) {
-                if (ep != null && bookmark.episode.equals(ep.name)) return ep;
+                if (ep != null && !Cms.pendingLinkNotice(ep.name) && Cms.hasEpisodeTarget(ep.url)
+                        && bookmark.episode.equals(ep.name)) return ep;
             }
             int bmNum = TvSeriesScraper.extractEpisodeNumber(bookmark.episode);
             if (bmNum > 0) {
                 for (Cms.Episode ep : line.episodes) {
-                    if (ep != null && TvSeriesScraper.extractEpisodeNumber(ep.name) == bmNum) {
+                    if (ep != null && !Cms.pendingLinkNotice(ep.name) && Cms.hasEpisodeTarget(ep.url)
+                            && TvSeriesScraper.extractEpisodeNumber(ep.name) == bmNum) {
                         return ep;
                     }
                 }
             }
         }
+        for (Cms.Episode ep : line.episodes)
+            if (ep != null && !Cms.pendingLinkNotice(ep.name) && Cms.hasEpisodeTarget(ep.url)) return ep;
         return line.episodes.get(0);
     }
 
@@ -466,9 +643,13 @@ final class TvDetailHost {
     }
 
     static void mergeListingFallback(Cms.Video target, Cms.Video fallback) {
+        mergeListingFallback(target, fallback, true);
+    }
+
+    static void mergeListingFallback(Cms.Video target, Cms.Video fallback, boolean sameSourceItem) {
         if (target == null || fallback == null) return;
         String fallbackId = fallback.id == null ? "" : fallback.id.trim();
-        if (!fallbackId.isEmpty()
+        if (sameSourceItem && !fallbackId.isEmpty()
                 && (isGenericPlaceholderVodId(target.id)
                         || (looksLikeNetdiskShareId(fallbackId)
                                 && !looksLikeNetdiskShareId(target.id)))) {
@@ -747,12 +928,12 @@ final class TvDetailHost {
             if (onFailedCallback != null) onFailedCallback.run();
             return;
         }
+        final int expectedSerial = ++activeSourceRequestSerial[0];
         if (Objects.equals(cand.site.key, activeSite[0].key) && Cms.hasReadyLines(activeVideo[0])
                 && cand.listing != null && Objects.equals(cand.listing.id, activeVideo[0].id)) {
             if (onBoundCallback != null) onBoundCallback.run();
             return;
         }
-        final int expectedSerial = ++activeSourceRequestSerial[0];
         final Cms.Video prevVideo = activeVideo[0];
         final Cms.Site prevSite = activeSite[0];
         final Cms.Line prevLine =
@@ -780,11 +961,15 @@ final class TvDetailHost {
                         return;
                     }
                     if (loaded != null) {
+                        if (!session.accepts(cand, loaded) || !sameEdition(prevVideo, loaded)) {
+                            if (onFailedCallback != null) onFailedCallback.run();
+                            return;
+                        }
                         mergeListingFallback(loaded, cand.listing);
-                        mergeListingFallback(loaded, prevVideo);
+                        mergeListingFallback(loaded, prevVideo, false);
                     }
                     if (loaded != null && loaded.hasPendingLinkNotice && !Cms.hasReadyLines(loaded)) {
-                        if (manualSelection) {
+                        if (manualSelection && session.nextSameSite(cand) == null) {
                             a.open(new MainActivity.Screen(() -> a.detail(cand.site, cand.listing, loaded)), true);
                         } else if (onFailedCallback != null) {
                             onFailedCallback.run();
@@ -792,7 +977,7 @@ final class TvDetailHost {
                         return;
                     }
                     if (!hasPlayableLines(loaded)) {
-                        a.toast("「" + cand.site.name + "」暂无可播放线路");
+                        if (manualSelection && session.nextSameSite(cand) == null) a.toast("「" + cand.site.name + "」暂无可播放线路");
                         ui.updateSourceCandidates(session.snapshot(activeSite[0].key));
                         if (onFailedCallback != null) onFailedCallback.run();
                         return;
@@ -804,26 +989,22 @@ final class TvDetailHost {
                         TvSeriesScrapeDialog.applyOverrideToVideo(loaded, targetOv);
                     }
                     cand.resolvedDetail = loaded;
-                    session.upsert(cand);
-                    markDetailResolved(a, loaded.title, cand.site, loaded);
-                    List<SourceCandidate> snapForCache = session.snapshot(cand.site.key);
+                    SourceCandidate selected = new SourceCandidate(cand.site, cand.listing, loaded, 1000, cand.latencyMs);
+                    session.upsert(selected);
+                    if (session.failedBindKeys != null) session.failedBindKeys.remove(cand.key());
+                    publishAggregatedSource(a.engineEpoch, loaded.title, loaded, selected);
+                    publishAggregatedSource(a.engineEpoch, sessionQuery, session.queryWork, selected);
+                    List<SourceCandidate> snapForCache = session.candidates(cand.site.key);
                     String loadedKey = buildSessionSourceKey(a, loaded.title);
                     String queryKey = buildSessionSourceKey(a, sessionQuery);
                     if (loaded.title != null
                             && !loaded.title.trim().isEmpty()
                             && !loadedKey.equals(queryKey)) {
                         for (SourceCandidate sc : snapForCache) {
-                            publishAggregatedSource(a, loaded.title, sc);
+                            publishAggregatedSource(a.engineEpoch, loaded.title, loaded, sc);
                         }
                     }
-                    if (sessionQuery != null
-                            && !sessionQuery.trim().isEmpty()
-                            && !loadedKey.equals(queryKey)) {
-                        publishAggregatedSource(
-                                a,
-                                sessionQuery,
-                                new SourceCandidate(cand.site, loaded, loaded, 1000, 1L));
-                    }
+
 
                     activeSite[0] = cand.site;
                     activeVideo[0] = loaded;
@@ -832,8 +1013,7 @@ final class TvDetailHost {
 
                     // Align line + episode cleanly with the previously selected line/episode
                     String prefLine = a.prefs.getString(Prefs.PREFERRED_LINE, "");
-                    int targetLineIdx = SourcePreferences.matchPreferredLineIndex(loaded.lines, prefLine);
-                    if (targetLineIdx < 0) targetLineIdx = 0;
+                    int targetLineIdx = readyLineIndex(loaded.lines, SourcePreferences.matchPreferredLineIndex(loaded.lines, prefLine));
                     boolean descending = a.prefs.getBoolean(Prefs.EPISODES_DESCENDING, false);
                     if (bm != null) {
                         int[] bmSel =
@@ -923,7 +1103,7 @@ final class TvDetailHost {
                         }
                         ui.setLoadingStatus("");
                         ui.updateSourceCandidates(session.snapshot(activeSite[0].key));
-                        a.toast("「" + cand.site.name + "」加载失败：" + a.message(err));
+                        if (manualSelection && session.nextSameSite(cand) == null) a.toast("「" + cand.site.name + "」加载失败：" + a.message(err));
                         if (onFailedCallback != null) onFailedCallback.run();
                     });
         }
@@ -952,6 +1132,8 @@ final class TvDetailHost {
                 || query.trim().isEmpty()) {
             return;
         }
+        session.queryWork = targetVideo;
+        final int cacheEpoch = a.engineEpoch;
         List<Cms.Site> allSources = collectUserSearchableSites(a);
         String activeKey =
                 activeSite[0] != null && !TvCuratedHome.isCuratedSite(activeSite[0])
@@ -1005,11 +1187,11 @@ final class TvDetailHost {
                             || !TvCuratedHome.isCuratedSite(activeSite[0])) {
                         return;
                     }
-                    List<SourceCandidate> snap = session.snapshot(activeSite[0].key);
+                    List<SourceCandidate> snap = session.candidates(activeSite[0].key);
                     SourceCandidate nextCand = null;
                     for (SourceCandidate c : snap) {
                         if (c == null || c.site == null || c.site.key == null) continue;
-                        if (failedBindKeys.contains(c.site.key)) continue;
+                        if (failedBindKeys.contains(c.key())) continue;
                         if (Cms.hasReadyLines(c.effectiveVideo())) {
                             nextCand = c;
                             break;
@@ -1045,7 +1227,7 @@ final class TvDetailHost {
                                         inFlightAutoBindSerial[0] = -1;
                                     }
                                     if (chosenCand.site != null && chosenCand.site.key != null) {
-                                        failedBindKeys.add(chosenCand.site.key);
+                                        failedBindKeys.add(chosenCand.key());
                                     }
                                     if (!valid.get()
                                             || session.cancelled.get()
@@ -1086,47 +1268,29 @@ final class TvDetailHost {
                             if (site != null && site.key != null) {
                                 session.latencyBySiteKey.put(site.key, elapsedMs);
                             }
-                            return res;
+                            return rankedSiteMatches(site, targetVideo, res);
                         },
                         (site, videos, outcome) ->
                                 a.ui.post(
                                         () -> {
-                                            if (!valid.get() || session.cancelled.get()) return;
+                                            if (!valid.get() || session.cancelled.get()
+                                                    || !context.matches(a.config, a.privateMode, a.engineEpoch)) return;
                                             session.completedCount++;
                                             if (videos != null && !videos.isEmpty()) {
-                                                Cms.Video bestCand = null;
-                                                int bestScore = 39;
-                                                for (Cms.Video cand : videos) {
-                                                    int sc =
-                                                            TvCuratedHome.scoreSourceMatch(
-                                                                    targetVideo, cand);
-                                                    if (sc > bestScore) {
-                                                        bestScore = sc;
-                                                        bestCand = cand;
+                                                Long measured = session.latencyBySiteKey.get(site.key);
+                                                long latencyMs = measured == null ? 0L : measured;
+                                                SourceCandidate candObj = null;
+                                                for (Cms.Video match : videos) {
+                                                    SourceCandidate candidate = new SourceCandidate(site, match,
+                                                            Cms.hasReadyLines(match) ? match : null,
+                                                            Math.max(40, TvCuratedHome.scoreSourceMatch(targetVideo, match)), latencyMs);
+                                                    if (session.upsert(candidate)) {
+                                                        publishAggregatedSource(cacheEpoch, query, targetVideo, candidate);
+                                                        if (candObj == null) candObj = candidate;
                                                     }
                                                 }
-                                                if (bestCand != null) {
-                                                    Long lat =
-                                                            site != null && site.key != null
-                                                                    ? session.latencyBySiteKey.get(
-                                                                            site.key)
-                                                                    : null;
-                                                    long latencyMs = lat != null ? lat : 0L;
-                                                    SourceCandidate candObj =
-                                                            new SourceCandidate(
-                                                                    site,
-                                                                    bestCand,
-                                                                    Cms.hasReadyLines(bestCand)
-                                                                            ? bestCand
-                                                                            : null,
-                                                                    bestScore,
-                                                                    latencyMs);
-                                                    if (session.upsert(candObj)) {
-                                                        publishAggregatedSource(a, query, candObj);
-                                                        ui.updateSourceCandidates(
-                                                                session.snapshot(
-                                                                        activeSite[0].key));
-                                                    }
+                                                if (candObj != null) {
+                                                    ui.updateSourceCandidates(session.snapshot(activeSite[0].key));
                                                     boolean autoBindInFlight =
                                                             inFlightAutoBindSerial[0] >= 0
                                                                     && activeSourceRequestSerial[0]
@@ -1145,10 +1309,9 @@ final class TvDetailHost {
                                                                     activeSite[0])
                                                             && (site == null
                                                                     || site.key == null
-                                                                    || !failedBindKeys.contains(
-                                                                            site.key))) {
+                                                                    || !failedBindKeys.contains(candObj.key()))) {
                                                         tryAutoBindNextRef[0].run();
-                                                    } else if (!Cms.hasReadyLines(bestCand)
+                                                    } else if (!Cms.hasReadyLines(candObj.effectiveVideo())
                                                             && session.detailPrefetchedCount
                                                                     < INLINE_DETAIL_PREFETCH_CAP) {
                                                         session.detailPrefetchedCount++;
@@ -1157,6 +1320,7 @@ final class TvDetailHost {
                                                                 ui,
                                                                 valid,
                                                                 context,
+                                                                cacheEpoch,
                                                                 query,
                                                                 session,
                                                                 candObj,
@@ -1202,36 +1366,23 @@ final class TvDetailHost {
             final TvV17DetailScreen ui,
             final Valid valid,
             final TvSearchContext context,
+            final int cacheEpoch,
             final String title,
             final PreSearchSession session,
             final SourceCandidate cand,
             final Cms.Site[] activeSite) {
         if (a == null || cand == null || cand.site == null || cand.listing == null) return;
-        a.details.execute(
-                () -> {
-                    if (session.cancelled.get() || !valid.get()) return;
-                    try {
-                        SourceEngine eng = SourceController.engine(a, cand.site, context);
-                        Cms.Listing det = Cms.listing(eng.detail(cand.listing.id));
-                        Cms.Video detail =
-                                det != null && det.videos != null && !det.videos.isEmpty()
-                                        ? det.videos.get(0)
-                                        : null;
-                        if (Cms.hasReadyLines(detail)) {
-                            mergeListingFallback(detail, cand.listing);
-                            cand.resolvedDetail = detail;
-                            session.upsert(cand);
-                            publishAggregatedSource(a, title, cand.withResolvedDetail(detail, 0L));
-                            a.ui.post(
-                                    () -> {
-                                        if (!valid.get() || session.cancelled.get()) return;
-                                        ui.updateSourceCandidates(
-                                                session.snapshot(activeSite[0].key));
-                                    });
-                        }
-                    } catch (Throwable ignored) {
-                    }
-                });
+        if (session.cancelled.get() || !valid.get() || !context.matches(a.config, a.privateMode, a.engineEpoch)) return;
+        a.loadDetail(cand.site, cand.listing.id, detail -> {
+            if (session.cancelled.get() || !valid.get() || !context.matches(a.config, a.privateMode, a.engineEpoch)
+                    || !Cms.hasReadyLines(detail) || !session.accepts(cand, detail)
+                    || !sameEdition(session.queryWork, detail)) return;
+            mergeListingFallback(detail, cand.listing);
+            SourceCandidate resolved = cand.withResolvedDetail(detail, 0L);
+            session.upsert(resolved);
+            publishAggregatedSource(cacheEpoch, title, session.queryWork, resolved);
+            ui.updateSourceCandidates(session.snapshot(activeSite[0].key));
+        }, ignored -> {});
     }
 
     private static void showWarehouseSwitcher(
@@ -1526,7 +1677,14 @@ final class TvDetailHost {
                                     && cand.site != null
                                     && cand.site.key != null
                                     && activeSess.failedBindKeys != null) {
-                                activeSess.failedBindKeys.add(cand.site.key);
+                                activeSess.failedBindKeys.add(cand.key());
+                                SourceCandidate next = activeSess.nextSameSite(cand);
+                                ui.updateSourceCandidates(activeSess.snapshot(activeSite[0].key));
+                                if (next != null) {
+                                    buildManualSourceSelectListener(a, ui, screen, valid, sessionRef, activeSite,
+                                            activeVideo, activeBookmark, activeSourceRequestSerial, query).onSelect(next);
+                                    return;
+                                }
                             }
                             if (activeSess.bindFirstPlayable
                                     && activeSess.detailBoundFlag != null
@@ -1670,19 +1828,12 @@ final class TvDetailHost {
                                                 screen.selection,
                                                 a.prefs.getBoolean(
                                                         Prefs.EPISODES_DESCENDING, false));
-                                if (bm != null
-                                        && (!screen.selection.selected
-                                                || Objects.equals(
-                                                        v.lines.get(sel[0]).name, bm.line))) {
-                                    a.playBookmark(s, v, bm);
-                                } else {
-                                    Cms.Line line = v.lines.get(sel[0]);
-                                    if (line != null
-                                            && line.episodes != null
-                                            && !line.episodes.isEmpty()) {
-                                        a.resolvePlayer(s, v, line, line.episodes.get(0));
-                                    }
-                                }
+                                Cms.Line line = v.lines.get(sel[0]);
+                                Cms.Episode ep = resolveActiveEpisode(line, bm);
+                                if (ep == null) return;
+                                HistoryResumeMatcher.EpisodeMatch match = bm == null ? null : HistoryResumeMatcher.matchEpisode(v, bm);
+                                if (match != null && match.line == line && match.episode == ep) a.playBookmark(s, v, bm);
+                                else a.resolvePlayer(s, v, line, ep);
                             }
 
                             public void episodes() {
@@ -1788,7 +1939,7 @@ final class TvDetailHost {
                             initialVideo,
                             initiallyPlayable ? initialVideo : null,
                             1000,
-                            1L);
+                            0L);
             sessionRef[0].upsert(primaryCand);
             if (initiallyPlayable) {
                 markDetailResolved(a, initialVideo.title, site, initialVideo);
@@ -1875,7 +2026,7 @@ final class TvDetailHost {
                     String histCap = formatHistoryCaption(a, bm, fileCap);
                     if (Cms.hasReadyLines(resolved)) {
                         sessionRef[0].upsert(
-                                new SourceCandidate(site, resolved, resolved, 1000, 1L));
+                                new SourceCandidate(site, resolved, resolved, 1000, 0L));
                         markDetailResolved(a, resolved.title, site, resolved);
                         List<SourceCandidate> snap = sessionRef[0].snapshot(site.key);
                         if (resolved.title != null
@@ -1883,7 +2034,7 @@ final class TvDetailHost {
                                 && !buildSessionSourceKey(a, resolved.title)
                                         .equals(buildSessionSourceKey(a, query))) {
                             for (SourceCandidate sc : snap) {
-                                publishAggregatedSource(a, resolved.title, sc);
+                                publishAggregatedSource(a.engineEpoch, resolved.title, resolved, sc);
                             }
                         }
                         ui.updateSourceCandidates(snap);
@@ -2398,19 +2549,12 @@ final class TvDetailHost {
                                                 screen.selection,
                                                 a.prefs.getBoolean(
                                                         Prefs.EPISODES_DESCENDING, false));
-                                if (bm != null
-                                        && (!screen.selection.selected
-                                                || Objects.equals(
-                                                        v.lines.get(sel[0]).name, bm.line))) {
-                                    a.playBookmark(s, v, bm);
-                                } else {
-                                    Cms.Line line = v.lines.get(sel[0]);
-                                    if (line != null
-                                            && line.episodes != null
-                                            && !line.episodes.isEmpty()) {
-                                        a.resolvePlayer(s, v, line, line.episodes.get(0));
-                                    }
-                                }
+                                Cms.Line line = v.lines.get(sel[0]);
+                                Cms.Episode ep = resolveActiveEpisode(line, bm);
+                                if (ep == null) return;
+                                HistoryResumeMatcher.EpisodeMatch match = bm == null ? null : HistoryResumeMatcher.matchEpisode(v, bm);
+                                if (match != null && match.line == line && match.episode == ep) a.playBookmark(s, v, bm);
+                                else a.resolvePlayer(s, v, line, ep);
                             }
 
                             public void episodes() {
