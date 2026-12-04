@@ -121,10 +121,14 @@ final class TvDetailAllSourceSearchDialog {
     }
 
     private static final java.util.regex.Pattern EPISODE_COUNT = java.util.regex.Pattern.compile(
-            "(?:更新至?|全|共|第)?\\s*\\d{1,4}(?:\\s*[-–~至]\\s*\\d{1,4})?\\s*[集期话話](?:全)?");
+            "(?<!\\d)(?:更新至?|全|共|第)?\\s*\\d{1,4}(?:\\s*[-–~至]\\s*\\d{1,4})?\\s*[集期话話](?:全)?");
+    private static final java.util.regex.Pattern DATE_NUMBER = java.util.regex.Pattern.compile(
+            "(?<!\\d)\\d{8}(?!\\d)");
 
     static String resultMeta(Cms.Video video) {
         String remarks = video.remarks == null ? "" : video.remarks.trim();
+        int year = TvCuratedHome.extractYearInt(video.year);
+        if (DATE_NUMBER.matcher(remarks).find()) return year > 0 ? Integer.toString(year) : "";
         java.util.regex.Matcher match = EPISODE_COUNT.matcher(remarks);
         String count = "";
         if (match.find()) count = match.group().trim();
@@ -136,7 +140,6 @@ final class TvDetailAllSourceSearchDialog {
             if (size > 1) count = size + "集";
             else if ("全集".equals(remarks) || "完结".equals(remarks) || "已完结".equals(remarks)) count = remarks;
         }
-        int year = TvCuratedHome.extractYearInt(video.year);
         if (year <= 0) return count;
         return count.isEmpty() ? Integer.toString(year) : count + " · " + year;
     }

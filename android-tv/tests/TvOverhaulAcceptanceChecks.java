@@ -672,6 +672,15 @@ public final class TvOverhaulAcceptanceChecks {
         check("备用站".equals(TvDetailAllSourceSearchDialog.resultSourceLabel(popupSite))
                         && "2020".equals(TvDetailAllSourceSearchDialog.resultMeta(popupVideo)),
                 "Missing source label keeps the station name and year is never repeated");
+        popupVideo.remarks = "20220907集全";
+        check("2020".equals(TvDetailAllSourceSearchDialog.resultMeta(popupVideo)),
+                "Eight-digit dated release retains the known year without a false episode count");
+        popupVideo.year = "";
+        check(TvDetailAllSourceSearchDialog.resultMeta(popupVideo).isEmpty(),
+                "A date alone does not supply an inferred year");
+        popupVideo.remarks = "12345集全";
+        check(TvDetailAllSourceSearchDialog.resultMeta(popupVideo).isEmpty(),
+                "Long numbers cannot match as truncated episode counts");
         String detailUiSrc = readTvSrc("TvV17DetailScreen.java");
         String detailHostSrc = readTvSrc("TvDetailHost.java");
         String detailScreenSrc = readTvSrc("DetailScreen.java");
