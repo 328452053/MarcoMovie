@@ -280,8 +280,11 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     mpv_set_option_string(_mpv, "sub-font", "PingFang SC");
     mpv_set_option_string(_mpv, "sub-auto", "fuzzy");
     mpv_set_option_string(_mpv, "sub-ass", "yes");
-    mpv_set_option_string(_mpv, "sub-ass-override", "scale");
+    mpv_set_option_string(_mpv, "sub-ass-override", "strip");
     mpv_set_option_string(_mpv, "sub-visibility", "yes");
+    mpv_set_option_string(_mpv, "sub-color", "#00000000");
+    mpv_set_option_string(_mpv, "sub-border-color", "#00000000");
+    mpv_set_option_string(_mpv, "sub-shadow-color", "#00000000");
     mpv_set_option_string(_mpv, "sub-codepage", "utf8:gb18030");
 
     if (mpv_initialize(_mpv) < 0) {

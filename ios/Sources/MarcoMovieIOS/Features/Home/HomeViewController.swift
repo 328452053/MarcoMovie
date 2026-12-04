@@ -1507,13 +1507,194 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         }
     }
 
-    func updateEnrichedMetadata(video: CmsVideo) {
+    static func mergeDoubanMetadataOverride(
+        base: SeriesScrapeOverride?,
+        doubanMeta: StylizedTitleLogoService.DoubanFastMetadataResult?
+    ) -> SeriesScrapeOverride? {
+        guard let meta = doubanMeta else { return base }
+        let canonical = meta.canonicalTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let year = meta.year.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hdPoster = meta.hdPosterUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !canonical.isEmpty || !year.isEmpty || !hdPoster.isEmpty else { return base }
+        if var existing = base {
+            if existing.matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !canonical.isEmpty {
+                existing.matchedTitle = canonical
+            }
+            if existing.matchedYear.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !year.isEmpty {
+                existing.matchedYear = year
+            }
+            if existing.subjectId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !meta.subjectId.isEmpty {
+                existing.subjectId = meta.subjectId
+                if existing.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    existing.source = "douban"
+                }
+            }
+            if existing.posterUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hdPoster.isEmpty {
+                existing.posterUrl = hdPoster
+            }
+            return existing
+        }
+        return SeriesScrapeOverride(
+            matchedTitle: canonical,
+            matchedYear: year,
+            source: "douban",
+            subjectId: meta.subjectId,
+            posterUrl: hdPoster
+        )
+    }
+
+    func updateEnrichedMetadata(
+        video: CmsVideo,
+        doubanMeta: StylizedTitleLogoService.DoubanFastMetadataResult? = nil
+    ) {
         guard currentVideoId == video.id else { return }
-        if var cfg = lastHeroConfig, cfg.video.id == video.id {
+        let previousCfg = lastHeroConfig
+        let effectiveOverride = Self.mergeDoubanMetadataOverride(
+            base: previousCfg?.override,
+            doubanMeta: doubanMeta
+        )
+        if var cfg = previousCfg, cfg.video.id == video.id {
             cfg.video = video
+            cfg.override = effectiveOverride
             lastHeroConfig = cfg
         }
         applyEditorialMetadata(video: video)
+
+        guard let cfg = lastHeroConfig, cfg.video.id == video.id, !cfg.isPrivate else { return }
+
+        let cleanedBaseTitle = CanonicalTitleCleaner.clean(video.title).trimmingCharacters(in: .whitespacesAndNewlines)
+        let canonicalTitle = doubanMeta?.canonicalTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let originalTitle = doubanMeta?.originalTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let prevYear = previousCfg?.video.year.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let prevArea = previousCfg?.video.area.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let newYear = video.year.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newArea = video.area.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hdPosterUrl = doubanMeta?.hdPosterUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        let canonicalChanged = !canonicalTitle.isEmpty && canonicalTitle != cleanedBaseTitle
+        let hasOriginalTitle = !originalTitle.isEmpty
+        let yearOrAreaUpdated = (!newYear.isEmpty && newYear != prevYear) || (!newArea.isEmpty && newArea != prevArea)
+        let hasEnrichedLookupSignal = canonicalChanged || hasOriginalTitle || yearOrAreaUpdated
+
+        // 1. Immediately re-trigger ClearLogo resolution with enriched canonical/original/year/area metadata
+        //    if ClearLogo has not yet displayed.
+        if !depthTitleView.isShowingClearLogo && hasEnrichedLookupSignal {
+            StylizedTitleLogoService.shared.clearMissCache(for: video, override: nil)
+            StylizedTitleLogoService.shared.clearMissCache(for: cfg.video, override: effectiveOverride)
+            let snapshot = resolvedPostureSnapshot()
+            let isPadSpatial = isPadSpatialHeroLayout(for: snapshot)
+            let titleSpec = titleDimensions(for: snapshot)
+            let titleAlignment: NSTextAlignment = isPadSpatial ? .left : .center
+            depthTitleView.configure(
+                video: cfg.video,
+                override: effectiveOverride,
+                headers: cfg.headers,
+                tmdbApiKey: cfg.tmdbApiKey,
+                isPrivate: cfg.isPrivate,
+                maxWidth: titleSpec.maxWidth,
+                maxHeight: titleSpec.maxHeight,
+                alignment: titleAlignment,
+                forceRetryWithEnrichedMetadata: true
+            )
+        }
+
+        // 2. Re-trigger clean textless key-art / HD poster upgrade when enriched canonical title or HD poster arrives.
+        let snapshot = resolvedPostureSnapshot()
+        let isPad = snapshot.isPad || UIDevice.current.userInterfaceIdiom == .pad
+        let heroMaxPixelDim: CGFloat = isPad ? 2800 : 2600
+        let preferPortrait = currentPreferPortrait
+        let expectedId = video.id
+
+        if !hasAppliedTextlessKeyArt && (hasEnrichedLookupSignal || !hasLoadedRealImage) {
+            let overrideTitle = effectiveOverride?.matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let lookupTitle = !overrideTitle.isEmpty ? overrideTitle : cleanedBaseTitle
+            let overrideYear = effectiveOverride?.matchedYear.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let lookupYear: String? = !overrideYear.isEmpty
+                ? overrideYear
+                : CanonicalTitleCleaner.extractYear(from: video.title, fallbackYear: video.year)
+            let wantMotionComic = SeriesScraperService.isMotionComic(video: video, override: effectiveOverride)
+
+            if !lookupTitle.isEmpty {
+                if let existingToken = textlessLoadToken {
+                    PosterImageLoader.shared.cancelTextlessKeyArtLoad(existingToken)
+                    textlessLoadToken = nil
+                }
+                textlessRequestGeneration &+= 1
+                let expectedTextlessGen = textlessRequestGeneration
+                let directBackdrop = video.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                let overrideBackdrop = effectiveOverride?.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let rawBackdrop = !directBackdrop.isEmpty ? directBackdrop : overrideBackdrop
+                let trimmedPoster = video.poster.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanBackdrop: String? = (!rawBackdrop.isEmpty && rawBackdrop != trimmedPoster) ? rawBackdrop : nil
+
+                let token = PosterImageLoader.shared.loadTextlessKeyArt(
+                    title: lookupTitle,
+                    year: lookupYear,
+                    preferPortrait: preferPortrait,
+                    tmdbApiKey: cfg.tmdbApiKey,
+                    maxPixelDimension: heroMaxPixelDim,
+                    videoId: video.id,
+                    videoBackdropUrl: cleanBackdrop,
+                    hasOriginalPoster: !trimmedPoster.isEmpty || !hdPosterUrl.isEmpty,
+                    wantMotionComic: wantMotionComic
+                ) { @MainActor [weak self] cleanImage in
+                    guard let self = self,
+                          self.currentVideoId == expectedId,
+                          self.textlessRequestGeneration == expectedTextlessGen,
+                          let cleanImage = cleanImage
+                    else { return }
+                    self.textlessLoadToken = nil
+                    self.hasAppliedTextlessKeyArt = true
+                    self.hasLoadedRealImage = true
+                    self.needsArtworkReload = false
+                    self.applyArtworkImage(cleanImage, animated: true, duration: 0.22, isPlaceholder: false)
+                    self.resolveCinemaBackdropColor(
+                        for: cleanImage,
+                        videoId: expectedId,
+                        posterUrl: video.poster,
+                        headers: cfg.headers,
+                        isPrivate: false,
+                        forceExtract: true
+                    )
+                }
+                if textlessRequestGeneration == expectedTextlessGen {
+                    textlessLoadToken = token
+                }
+            }
+        }
+
+        if !hasLoadedRealImage && !hdPosterUrl.isEmpty {
+            imageToken?.cancel()
+            imageToken = PosterImageLoader.shared.loadImage(
+                urlString: hdPosterUrl,
+                headers: [:],
+                isPrivate: false,
+                title: canonicalTitle.isEmpty ? video.title : canonicalTitle,
+                year: newYear.isEmpty ? nil : newYear,
+                preferHighRes: true,
+                maxPixelDimension: heroMaxPixelDim,
+                priority: .heroImmediate,
+                preferPortrait: preferPortrait,
+                completion: { [weak self] loaded in
+                    guard let self = self,
+                          self.currentVideoId == expectedId,
+                          !self.hasAppliedTextlessKeyArt,
+                          let loaded = loaded
+                    else { return }
+                    self.hasLoadedRealImage = true
+                    self.needsArtworkReload = false
+                    self.applyArtworkImage(loaded, animated: true, duration: 0.22, isPlaceholder: false)
+                    self.resolveCinemaBackdropColor(
+                        for: loaded,
+                        videoId: expectedId,
+                        posterUrl: hdPosterUrl,
+                        headers: [:],
+                        isPrivate: false,
+                        forceExtract: true
+                    )
+                }
+            )
+        }
     }
 
     private func applyEditorialMetadata(video: CmsVideo) {
@@ -3804,6 +3985,7 @@ public final class HomeViewController: UIViewController,
     private var studioLogoPrewarmTask: Task<Void, Never>?
     private var hasScheduledStudioLogoPrewarm = false
     private var enrichedHeroVideoKeys = Set<String>()
+    private var enrichedHeroDoubanMetaById: [String: StylizedTitleLogoService.DoubanFastMetadataResult] = [:]
     private var heroEnrichmentSession: URLSession = HomeViewController.makeHeroEnrichmentSession()
 
     private static func makeHeroEnrichmentSession() -> URLSession {
@@ -4241,6 +4423,12 @@ public final class HomeViewController: UIViewController,
     }
 
     public func refreshHomeContent() {
+        heroEnrichmentTask?.cancel()
+        studioLogoPrewarmTask?.cancel()
+        enrichedHeroVideoKeys.removeAll()
+        enrichedHeroDoubanMetaById.removeAll()
+        StylizedTitleLogoService.shared.resetTransientStateForSiteChangeOrRefresh()
+        PosterImageLoader.shared.clearTransientFailureCachesForRefresh()
         hydrateCuratedDiscovery(forceRefresh: true)
         if (!selectedCategoryId.isEmpty && selectedCategoryId != "all") || !activeFilters.isEmpty {
             loadCategory(categoryId: selectedCategoryId, filters: activeFilters, page: 1)
@@ -5718,16 +5906,22 @@ public final class HomeViewController: UIViewController,
                 let video = self.resolvedHeroVideo(at: slideIndex, fallback: snapshotVideo)
                 let slideIsCurated = self.heroSlidesAreCuratedFallback || video.id.hasPrefix("curated:")
                 let effectivePrivate = slideIsCurated ? false : isPrivate
-                let seriesOverride: SeriesScrapeOverride?
+                let userSeriesOverride: SeriesScrapeOverride?
                 if !slideIsCurated, !effectivePrivate, let site = self.store.activeSite {
-                    seriesOverride = SeriesScrapeSheetViewController.loadSeriesOverride(
+                    userSeriesOverride = SeriesScrapeSheetViewController.loadSeriesOverride(
                         storage: self.store.storage,
                         site: site,
                         video: video
                     )
                 } else {
-                    seriesOverride = nil
+                    userSeriesOverride = nil
                 }
+                let seriesOverride: SeriesScrapeOverride? = effectivePrivate
+                    ? userSeriesOverride
+                    : HomeHeroSlideCell.mergeDoubanMetadataOverride(
+                        base: userSeriesOverride,
+                        doubanMeta: self.enrichedHeroDoubanMetaById[video.id]
+                    )
                 let isFav = self.isHeroVideoFavorite(video, isCurated: slideIsCurated, isPrivate: effectivePrivate)
                 cell.configure(
                     video: video,
@@ -6499,7 +6693,7 @@ public final class HomeViewController: UIViewController,
         handleActiveHeroSlideChanged(index: index)
     }
 
-    // MARK: - Silent Background Hero Metadata Enrichment (Top 6 Slides)
+    // MARK: - Zero-Delay Concurrent Hero Douban Fast Metadata Enrichment (Top 6 Slides)
 
     private func enrichHeroSlidesMetadataIfNeeded() {
         guard !store.isSimulatorDemoMode, hasActiveHero, !heroSlides.isEmpty else { return }
@@ -6511,11 +6705,10 @@ public final class HomeViewController: UIViewController,
         }
 
         let scopePrefix = isCuratedFallback ? "curated" : (activeSite?.key ?? "curated")
+        // Enrich all top 6 Hero slides once per scope (even if CMS already filled year/area/actor)
+        // so alias titles (`被杀的那天` -> `诱拐之日`, `神之乐团` -> `神的乐团`) and foreign original
+        // titles (`后室` -> `Backrooms`) are resolved at t = 0ms for ClearLogo + HD poster matching.
         let candidates = Array(heroSlides.prefix(6)).filter { video in
-            let needsMeta = video.year.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                || video.area.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                || video.actor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            guard needsMeta else { return false }
             let dedupKey = "\(scopePrefix)|\(video.id)"
             return !enrichedHeroVideoKeys.contains(dedupKey)
         }
@@ -6526,38 +6719,67 @@ public final class HomeViewController: UIViewController,
         }
 
         let expectedSiteKey = activeSite?.key
+        let activeIsPrivate = activeSite?.isEffectivelyPrivate == true
+        let session = heroEnrichmentSession
 
         heroEnrichmentTask?.cancel()
         heroEnrichmentTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard !Task.isCancelled, let self = self else { return }
-            for slide in candidates {
-                guard !Task.isCancelled else { return }
-                let slideIsCurated = isCuratedFallback || slide.id.hasPrefix("curated:")
-                if !slideIsCurated && activeSite?.isEffectivelyPrivate == true {
-                    continue
-                }
-                var enriched = slide
-                let stillMissing = enriched.year.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    || enriched.area.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    || enriched.actor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                if stillMissing {
-                    if let doubanMeta = await self.fetchDoubanMetadataForHero(video: enriched) {
-                        enriched = Self.mergeEnrichedHeroVideo(base: enriched, enriched: doubanMeta)
-                    }
-                }
+            await withTaskGroup(of: Void.self) { group in
+                for slide in candidates {
+                    group.addTask { [weak self] in
+                        guard !Task.isCancelled, let self = self else { return }
+                        let slideIsCurated = isCuratedFallback || slide.id.hasPrefix("curated:")
+                        if !slideIsCurated && activeIsPrivate {
+                            return
+                        }
+                        var subjectIdHint: String?
+                        if slide.id.hasPrefix("curated:") {
+                            let tail = slide.id.components(separatedBy: ":").last ?? ""
+                            if !tail.isEmpty && tail.allSatisfy(\.isNumber) {
+                                subjectIdHint = tail
+                            }
+                        }
 
-                guard !Task.isCancelled, enriched != slide else { continue }
-                let updatedVideo = enriched
-                await MainActor.run { [weak self] in
-                    guard let self = self, self.store.activeSite?.key == expectedSiteKey else { return }
-                    self.applyEnrichedHeroVideoInPlace(updatedVideo)
+                        guard let doubanMeta = await StylizedTitleLogoService.resolveDoubanFastMetadata(
+                            title: slide.title,
+                            year: slide.year,
+                            subjectIdHint: subjectIdHint,
+                            session: session
+                        ), !Task.isCancelled else {
+                            return
+                        }
+
+                        let enrichedPatch = CmsVideo(
+                            id: slide.id,
+                            title: slide.title,
+                            poster: doubanMeta.hdPosterUrl,
+                            year: doubanMeta.year,
+                            area: doubanMeta.area,
+                            actor: doubanMeta.actors,
+                            director: doubanMeta.directors,
+                            description: doubanMeta.intro,
+                            tag: doubanMeta.genres,
+                            doubanScore: doubanMeta.rating
+                        )
+                        let updatedVideo = Self.mergeEnrichedHeroVideo(base: slide, enriched: enrichedPatch)
+                        await MainActor.run { [weak self] in
+                            guard let self = self, self.store.activeSite?.key == expectedSiteKey else { return }
+                            self.applyEnrichedHeroVideoInPlace(updatedVideo, doubanMeta: doubanMeta)
+                        }
+                    }
                 }
             }
         }
     }
 
-    private func applyEnrichedHeroVideoInPlace(_ updated: CmsVideo) {
+    private func applyEnrichedHeroVideoInPlace(
+        _ updated: CmsVideo,
+        doubanMeta: StylizedTitleLogoService.DoubanFastMetadataResult? = nil
+    ) {
+        if let meta = doubanMeta {
+            enrichedHeroDoubanMetaById[updated.id] = meta
+        }
         if let idx = heroSlides.firstIndex(where: { $0.id == updated.id }) {
             heroSlides[idx] = Self.mergeEnrichedHeroVideo(base: heroSlides[idx], enriched: updated)
         }
@@ -6570,13 +6792,18 @@ public final class HomeViewController: UIViewController,
         for cell in collectionView.visibleCells {
             if let heroCell = cell as? HomeHeroSlideCell, heroCell.currentHeroVideoId == updated.id {
                 let latest = heroSlides.first(where: { $0.id == updated.id }) ?? updated
-                heroCell.updateEnrichedMetadata(video: latest)
+                heroCell.updateEnrichedMetadata(video: latest, doubanMeta: doubanMeta)
             }
         }
     }
 
     private static func mergeEnrichedHeroVideo(base: CmsVideo, enriched: CmsVideo) -> CmsVideo {
         var merged = base
+        if merged.poster.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !enriched.poster.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            merged.poster = enriched.poster
+        }
         if merged.year.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            !enriched.year.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         {
@@ -6615,130 +6842,6 @@ public final class HomeViewController: UIViewController,
             merged.lines = enriched.lines
         }
         return merged
-    }
-
-    private func fetchDoubanMetadataForHero(video: CmsVideo) async -> CmsVideo? {
-        let cleanTitle = CanonicalTitleCleaner.clean(video.title)
-        guard !cleanTitle.isEmpty else { return nil }
-        let extractedYear = CanonicalTitleCleaner.extractYear(from: video.title, fallbackYear: video.year) ?? ""
-
-        let desktopUA =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-        let mobileUA =
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
-
-        var subjectId: String?
-        var suggestYear = extractedYear
-
-        if video.id.hasPrefix("curated:") {
-            let tail = video.id.components(separatedBy: ":").last ?? ""
-            if !tail.isEmpty && tail.allSatisfy(\.isNumber) {
-                subjectId = tail
-            }
-        }
-
-        if subjectId == nil,
-           let encoded = cleanTitle.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-           !encoded.isEmpty,
-           let suggestUrl = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(encoded)")
-        {
-            var req = URLRequest(url: suggestUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
-            req.httpMethod = "GET"
-            req.setValue(desktopUA, forHTTPHeaderField: "User-Agent")
-            req.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
-            req.setValue("application/json", forHTTPHeaderField: "Accept")
-
-            if let (data, resp) = try? await heroEnrichmentSession.marcoData(for: req),
-               let http = resp as? HTTPURLResponse,
-               (200...299).contains(http.statusCode),
-               let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
-            {
-                let targetYear = Int(extractedYear.prefix(4))
-                var bestScore = 0
-                var bestId: String?
-                var bestYear = ""
-
-                for item in list {
-                    let candTitle = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let candSub = (item["sub_title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let itemId = (item["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    guard !itemId.isEmpty else { continue }
-
-                    let tScore = CuratedDiscoveryService.titleMatchScore(targetTitle: cleanTitle, candidateTitle: candTitle)
-                    let sScore = candSub.isEmpty ? 0 : CuratedDiscoveryService.titleMatchScore(targetTitle: cleanTitle, candidateTitle: candSub)
-                    var score = max(tScore, sScore)
-                    guard score >= 60 else { continue }
-
-                    let cyStr = (item["year"] as? String) ?? (item["year"] as? NSNumber)?.stringValue ?? ""
-                    if let ty = targetYear, let cy = Int(cyStr.prefix(4)) {
-                        if ty == cy { score += 25 } else if abs(ty - cy) > 2 { score -= 15 }
-                    }
-                    if score > bestScore {
-                        bestScore = score
-                        bestId = itemId
-                        bestYear = cyStr
-                    }
-                }
-                if bestScore >= 60 {
-                    subjectId = bestId
-                    suggestYear = bestYear
-                }
-            }
-        }
-
-        guard !Task.isCancelled else { return nil }
-        guard let sid = subjectId, !sid.isEmpty else {
-            return suggestYear.isEmpty ? nil : CmsVideo(id: video.id, title: video.title, year: suggestYear)
-        }
-
-        for mediaKind in ["movie", "tv"] {
-            guard !Task.isCancelled else { return nil }
-            guard let detailUrl = URL(string: "https://m.douban.com/rexxar/api/v2/\(mediaKind)/\(sid)") else { continue }
-            var req = URLRequest(url: detailUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
-            req.httpMethod = "GET"
-            req.setValue(mobileUA, forHTTPHeaderField: "User-Agent")
-            req.setValue("https://m.douban.com/movie/subject/\(sid)/", forHTTPHeaderField: "Referer")
-            req.setValue("https://m.douban.com", forHTTPHeaderField: "Origin")
-            req.setValue("application/json", forHTTPHeaderField: "Accept")
-
-            guard let (data, resp) = try? await heroEnrichmentSession.marcoData(for: req),
-                  let http = resp as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode),
-                  let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            else {
-                continue
-            }
-
-            let yearStr = (dict["year"] as? String) ?? (dict["year"] as? NSNumber)?.stringValue ?? suggestYear
-            let countries = (dict["countries"] as? [String])?.prefix(2).joined(separator: " / ") ?? ""
-            let genres = (dict["genres"] as? [String])?.prefix(2).joined(separator: " / ") ?? ""
-            let directors = ((dict["directors"] as? [[String: Any]]) ?? [])
-                .compactMap { ($0["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .prefix(2)
-                .joined(separator: ", ")
-            let actors = ((dict["actors"] as? [[String: Any]]) ?? [])
-                .compactMap { ($0["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .prefix(4)
-                .joined(separator: ", ")
-            let intro = ((dict["intro"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let score = ((dict["rating"] as? [String: Any])?["value"] as? NSNumber)?.doubleValue
-
-            return CmsVideo(
-                id: video.id,
-                title: video.title,
-                year: yearStr,
-                area: countries,
-                actor: actors,
-                director: directors,
-                description: intro,
-                tag: genres,
-                doubanScore: (score ?? 0) > 0 ? score : nil
-            )
-        }
-
-        return suggestYear.isEmpty ? nil : CmsVideo(id: video.id, title: video.title, year: suggestYear)
     }
 
     // MARK: - Store Observation & Data Loading
@@ -6876,6 +6979,11 @@ public final class HomeViewController: UIViewController,
         }
         loadTask?.cancel()
         heroEnrichmentTask?.cancel()
+        studioLogoPrewarmTask?.cancel()
+        enrichedHeroVideoKeys.removeAll()
+        enrichedHeroDoubanMetaById.removeAll()
+        StylizedTitleLogoService.shared.resetTransientStateForSiteChangeOrRefresh()
+        PosterImageLoader.shared.clearTransientFailureCachesForRefresh()
         if !store.isSimulatorDemoMode {
             store.cmsClient.abortInFlightScriptHosts(resetRuntimePools: false)
         }

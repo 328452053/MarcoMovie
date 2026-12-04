@@ -398,6 +398,12 @@ public final class CinemaPlayerViewController: UIViewController,
     private let centerPlayPauseButton = CinemaCenterPlayButton()
     private let skipForwardButton = CinemaHudButton(symbolName: "goforward.15", pointSize: 22, diameter: 48)
     private let lockToggleButton = CinemaHudButton(symbolName: "lock.open", pointSize: 16, diameter: 44)
+    private let aiFloatingButton = CinemaHudButton(symbolName: "sparkles", pointSize: 16, diameter: 44)
+    private enum PendingAiQuickAction {
+        case startSubtitleRefinement(AiSubtitleRefinementMode)
+        case openCompanionPanel
+    }
+    private var pendingAiQuickAction: PendingAiQuickAction?
     private let bufferingContainer = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 20)
     private let bufferingIndicator = UIActivityIndicatorView(style: .medium)
     private let bufferingLabel = UILabel()
@@ -2017,12 +2023,30 @@ public final class CinemaPlayerViewController: UIViewController,
 
         // Lock button stays in `view` directly so it stays accessible even when `hudContainerView` is locked/hidden.
         lockToggleButton.translatesAutoresizingMaskIntoConstraints = false
+        lockToggleButton.accessibilityIdentifier = "marco.player.lock_toggle_button"
         lockToggleButton.addTarget(self, action: #selector(handleLockToggleTapped), for: .touchUpInside)
         view.addSubview(lockToggleButton)
         NSLayoutConstraint.activate([
             lockToggleButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
             lockToggleButton.centerYAnchor.constraint(equalTo: stageContainer.centerYAnchor),
         ])
+
+        // Right-side floating AI button: same 44pt circular liquid glass style, strictly aligned horizontally with lockToggleButton.
+        aiFloatingButton.translatesAutoresizingMaskIntoConstraints = false
+        aiFloatingButton.accessibilityIdentifier = "marco.player.ai_floating_button"
+        aiFloatingButton.accessibilityLabel = "AI 观影与字幕精译"
+        aiFloatingButton.setSymbol("sparkles", pointSize: 12)
+        aiFloatingButton.setTitle("AI", for: .normal)
+        aiFloatingButton.setTitleColor(.white, for: .normal)
+        aiFloatingButton.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .bold)
+        aiFloatingButton.isHidden = context.isLive
+        aiFloatingButton.addTarget(self, action: #selector(handleAiFloatingButtonTapped), for: .touchUpInside)
+        view.addSubview(aiFloatingButton)
+        NSLayoutConstraint.activate([
+            aiFloatingButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            aiFloatingButton.centerYAnchor.constraint(equalTo: lockToggleButton.centerYAnchor),
+        ])
+        refreshAiFloatingButtonAppearance()
 
         // Buffering glass pill
         bufferingContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -2598,7 +2622,7 @@ public final class CinemaPlayerViewController: UIViewController,
             initialTitle = activeDecoderTier.shortLabel
             initialSymbol = "play.rectangle.fill"
         case "danmu_subtitle":
-            initialTitle = danmakuView.isDanmakuEnabled ? "弹幕/字幕" : "弹幕关"
+            initialTitle = "字幕/弹幕"
             initialSymbol = "captions.bubble.fill"
         case "aspect":
             initialTitle = aspectMode.displayTitle
@@ -3292,6 +3316,7 @@ public final class CinemaPlayerViewController: UIViewController,
         isUsingAiRefinedSubtitle = false
         isAiSubtitleOverwritingIncomplete = false
         isRefiningSubtitles = false
+        clearActiveAiRefinedTempSrt()
         recentLiveSubtitleLines = []
         activeLiveCueRawKey = ""
         let aiCfg = storage.aiConfig()
@@ -4056,7 +4081,13 @@ public final class CinemaPlayerViewController: UIViewController,
         if alwaysShowClock != prefs.playerAlwaysShowClock {
             startClockTimerIfNeeded()
         }
+        aiSubtitleDisplayStyle = storage.aiConfig().subtitleDisplayStyle
         refreshFavoriteButtonAppearance()
+        refreshAiFloatingButtonAppearance()
+        if let pending = pendingAiQuickAction, presentedViewController == nil, hasUsableAiCredentials() {
+            pendingAiQuickAction = nil
+            executePendingAiQuickAction(pending)
+        }
 
         if let issue = pendingNetdiskAuthIssue, !errorOverlaySurface.isHidden {
             let latestCredential = storage.netdiskCredential(for: issue.driveKey)
@@ -4289,13 +4320,21 @@ public final class CinemaPlayerViewController: UIViewController,
                     || (activeExternalSubtitleKey == nil && track.isDefault)
                 return copy
             }
+            let dvRemarksHint = [
+                context.video.remarks,
+                currentEpisode()?.name ?? "",
+                currentLine()?.name ?? "",
+            ].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: " ")
             mpvMetalView.open(
                 url: url,
                 headers: headers,
                 startPositionMs: startPositionMs,
                 isLive: context.isLive,
                 adaptivePlan: plan,
-                externalSubtitles: mpvReadyExternalSubs
+                externalSubtitles: mpvReadyExternalSubs,
+                title: effectiveDisplayTitle(),
+                originalUrl: URL(string: currentOriginalStreamURL),
+                videoRemarks: dvRemarksHint
             )
         }
         syncStateToSharedSession()
@@ -5262,7 +5301,7 @@ public final class CinemaPlayerViewController: UIViewController,
             }
         }
         if let danmuSubBtn = vodToolbarButtonsById["danmu_subtitle"] {
-            danmuSubBtn.menu = makeLazyDeferredMenu(title: "弹幕与字幕") { [weak self] in
+            danmuSubBtn.menu = makeLazyDeferredMenu(title: "字幕/弹幕") { [weak self] in
                 self?.makeDanmuSubtitleMenu().children ?? []
             }
         }
@@ -5341,12 +5380,12 @@ public final class CinemaPlayerViewController: UIViewController,
         }
 
         if let danmuSubBtn = vodToolbarButtonsById["danmu_subtitle"] {
-            let on = danmakuView.isDanmakuEnabled
             danmuSubBtn.setContent(
-                title: on ? "弹幕/字幕" : "弹幕关",
+                title: "字幕/弹幕",
                 symbolName: "captions.bubble.fill"
             )
         }
+        refreshAiFloatingButtonAppearance()
 
         if let aspectBtn = vodToolbarButtonsById["aspect"] {
             aspectBtn.setContent(title: aspectMode.displayTitle, symbolName: "slider.horizontal.3")
@@ -5760,6 +5799,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func makeDanmuSubtitleMenu() -> UIMenu {
+        let subtitleSection = makeSubtitleTrackMenu()
         let danmuOn = danmakuView.isDanmakuEnabled
         let toggleAction = UIAction(
             title: danmuOn ? "关闭弹幕" : "开启弹幕",
@@ -5775,12 +5815,11 @@ public final class CinemaPlayerViewController: UIViewController,
             self?.handleDanmakuSettingsTapped()
         }
         let danmuSection = UIMenu(title: "弹幕", options: .displayInline, children: [toggleAction, settingsAction])
-        let subtitleSection = makeSubtitleTrackMenu()
         if context.isLive {
-            return UIMenu(title: "弹幕与字幕", children: [danmuSection, subtitleSection])
+            return UIMenu(title: "字幕/弹幕", children: [subtitleSection, danmuSection])
         }
         let aiSubSection = makeAiSubtitleRefinementMenu()
-        return UIMenu(title: "弹幕与字幕", children: [danmuSection, subtitleSection, aiSubSection])
+        return UIMenu(title: "字幕/弹幕", children: [subtitleSection, danmuSection, aiSubSection])
     }
 
     private func makeAspectMenu() -> UIMenu {
@@ -6098,10 +6137,18 @@ public final class CinemaPlayerViewController: UIViewController,
         return "srt"
     }
 
+    private func clearActiveAiRefinedTempSrt() {
+        if let old = activeAiRefinedSrtTempUrl {
+            try? FileManager.default.removeItem(at: old)
+            activeAiRefinedSrtTempUrl = nil
+        }
+    }
+
     private func selectSubtitleTrack(_ id: String?, showBannerToast: Bool = true) {
         activeExternalSubtitleKey = nil
         isUsingAiRefinedSubtitle = false
         isAiSubtitleOverwritingIncomplete = false
+        clearActiveAiRefinedTempSrt()
         activeMpvSubText = ""
         if let id = id {
             lastSelectedSubtitleTrackId = id
@@ -6140,6 +6187,7 @@ public final class CinemaPlayerViewController: UIViewController,
             mpvMetalView.selectSubtitleTrack(id: id)
         }
         refreshHudButtonLabelsOnly()
+        refreshAiFloatingButtonAppearance()
         scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
         if showBannerToast {
             showToast(id == nil ? "已关闭字幕" : "已切换字幕")
@@ -6155,6 +6203,7 @@ public final class CinemaPlayerViewController: UIViewController,
         guard !key.isEmpty else { return }
         isUsingAiRefinedSubtitle = false
         isAiSubtitleOverwritingIncomplete = false
+        clearActiveAiRefinedTempSrt()
         isSubtitleVisible = true
         activeExternalSubtitleKey = key
         activeMpvSubText = ""
@@ -6245,23 +6294,16 @@ public final class CinemaPlayerViewController: UIViewController,
         if activeEngineMode == .avplayer {
             avEngine.selectSubtitleTrack(nil)
             avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: false)
-            renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
         } else {
             mpvMetalView.addExternalSubtitle(path: tempFileUrl.path, title: title, select: true)
             mpvMetalView.setSubtitleVisibility(true)
-            #if canImport(MarcoNativeBridges)
-            if MMMpvNativeBridge.resolvedSystemSubtitleFontsDirectory() != nil && MarcoMpvMetalView.isRuntimeAvailable {
-                subtitleBackdropView.isHidden = true
-                subtitleLabel.text = nil
-            } else {
-                renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
-            }
-            #else
-            renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
-            #endif
         }
+        // Always render external text subtitles through native CoreText/UIKit `subtitleBackdropView`
+        // across both MPV and AVPlayer (mpv text burn-in is transparent with sub-ass-override="strip").
+        renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
 
         refreshHudButtonLabelsOnly()
+        refreshAiFloatingButtonAppearance()
         scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
         if showToastMessage {
             showToast("已切换字幕：\(title)")
@@ -6522,6 +6564,7 @@ public final class CinemaPlayerViewController: UIViewController,
                                 self.originalSubtitleCues = loaded.cues
                                 self.activeSubtitleReport = report
                                 self.mpvMetalView.setSubtitleVisibility(true)
+                                self.renderTimeSyncedExternalOrAiSubtitle(at: self.currentPositionMs)
                             }
                         } else if self.subtitleTracks.allSatisfy({ !$0.isSelected })
                             || self.activeExternalSubtitleKey == loaded.key
@@ -6540,6 +6583,7 @@ public final class CinemaPlayerViewController: UIViewController,
                         let aiCfg = self.storage.aiConfig()
                         if aiCfg.enabled && aiCfg.subtitleTranslateEnabled && !self.context.isPrivate
                             && self.activeExternalSubtitleKey == loaded.key
+                            && self.hasUsableAiCredentials()
                         {
                             if report.isIncomplete && aiCfg.autoOverwriteIncompleteSubtitles {
                                 self.showToast("检测到残缺字幕，已自动启动 AI 精译覆盖")
@@ -6556,37 +6600,88 @@ public final class CinemaPlayerViewController: UIViewController,
         }
     }
 
+    private func hasUsableAiCredentials() -> Bool {
+        let cfg = storage.aiConfig()
+        let activeProfile = storage.aiProfiles().first(where: { $0.id == cfg.activeProfileId })
+        let authMode = activeProfile?.authMode ?? cfg.authMode
+        let baseUrl = (activeProfile?.baseUrl.isEmpty == false ? activeProfile?.baseUrl : nil) ?? cfg.baseUrl
+        let model = (activeProfile?.model.isEmpty == false ? activeProfile?.model : nil) ?? cfg.model
+        let key = storage.aiSecret(forProfileId: activeProfile?.id).trimmingCharacters(in: .whitespacesAndNewlines)
+        let isLocal = (authMode == .localNoAuth) || AiService.isLoopbackBaseUrl(baseUrl)
+        if !key.isEmpty {
+            return true
+        }
+        return isLocal && !baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func ensureAiSubtitleConfigEnabledIfCredsReady() -> AiConfig {
+        var cfg = storage.aiConfig()
+        let key = storage.aiSecret().trimmingCharacters(in: .whitespacesAndNewlines)
+        if !key.isEmpty || cfg.authMode == .localNoAuth || AiService.isLoopbackBaseUrl(cfg.baseUrl) {
+            var changed = false
+            if !cfg.enabled {
+                cfg.enabled = true
+                changed = true
+            }
+            if !cfg.subtitleTranslateEnabled {
+                cfg.subtitleTranslateEnabled = true
+                changed = true
+            }
+            if !key.isEmpty && (cfg.baseUrl.isEmpty || cfg.model.isEmpty),
+               let defaultPreset = AiService.presets.first(where: { $0.id == "deepseek" }) ?? AiService.presets.first
+            {
+                if cfg.baseUrl.isEmpty { cfg.baseUrl = defaultPreset.defaultBaseUrl }
+                if cfg.model.isEmpty { cfg.model = defaultPreset.defaultModel }
+                if cfg.fastModel.isEmpty { cfg.fastModel = defaultPreset.defaultFastModel }
+                cfg.protocolType = defaultPreset.protocolType
+                cfg.authMode = defaultPreset.authMode
+                changed = true
+            }
+            if changed {
+                storage.saveAiConfig(cfg)
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
+            }
+        }
+        return cfg
+    }
+
     private func triggerAiSubtitleRefinement(mode: AiSubtitleRefinementMode, showIntroToast: Bool = true) {
         guard !context.isLive else { return }
         if context.isPrivate {
             showToast("隐私空间已硬性禁用外部 AI 精译请求")
             return
         }
-        let aiCfg = storage.aiConfig()
-        guard aiCfg.enabled && aiCfg.subtitleTranslateEnabled else {
-            showToast("请先在「设置 → 弹幕与字幕 / AI 观影实验室」启用 AI 字幕精译")
+        guard hasUsableAiCredentials() else {
+            showToast("请先配置 AI 模型与 API Key，保存后即刻生效")
+            presentAiLabSettingsInPlayer(pendingAction: .startSubtitleRefinement(mode))
             return
         }
+        let aiCfg = ensureAiSubtitleConfigEnabledIfCredsReady()
 
         let isOverwrite = (mode == .overwriteIncomplete)
+        clearActiveAiRefinedTempSrt()
         isSubtitleVisible = true
         isUsingAiRefinedSubtitle = true
         isAiSubtitleOverwritingIncomplete = isOverwrite
         aiSubtitleDisplayStyle = aiCfg.subtitleDisplayStyle
 
-        // If external SRT/VTT/ASS cues are loaded, run full-document batch AI 精译 & direct overwrite
+        // External SRT/VTT/ASS cues: run currentPositionMs-prioritized sliding-window batch AI 精译
+        // and immediately refresh native `subtitleBackdropView` on every completed batch.
         if !originalExternalSubtitleRaw.isEmpty && !originalSubtitleCues.isEmpty {
             isRefiningSubtitles = true
             refreshHudButtonLabelsOnly()
+            refreshAiFloatingButtonAppearance()
             scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
             if showIntroToast {
-                showToast(isOverwrite ? "AI 精译正在覆盖残缺字幕…" : "AI 精译正在生成替换字幕…")
+                showToast(isOverwrite ? "AI 精译正在覆盖残缺字幕…" : "AI 精译正在优先精译当前片段…")
             }
             let rawText = originalExternalSubtitleRaw
             let workTitle = context.video.title
             let epName = currentEpisode()?.name ?? ""
             let style = aiSubtitleDisplayStyle
             let durMs = currentDurationMs
+            let priorityPosMs = currentPositionMs
             let isPriv = context.isPrivate
             aiSubtitleTask?.cancel()
             aiSubtitleTask = Task { [weak self] in
@@ -6599,15 +6694,13 @@ public final class CinemaPlayerViewController: UIViewController,
                         mode: mode,
                         style: style,
                         videoDurationMs: durMs,
+                        priorityPositionMs: priorityPosMs,
                         isPrivateSpace: isPriv,
-                        onBatchProgress: { [weak self] (done: Int, total: Int, partialCues: [SubtitleCueItem]) in
+                        onBatchProgress: { [weak self] (_: Int, _: Int, partialCues: [SubtitleCueItem]) in
                             Task { @MainActor [weak self] in
                                 guard let self = self, self.isUsingAiRefinedSubtitle else { return }
                                 self.aiRefinedSubtitleCues = partialCues
                                 self.renderTimeSyncedExternalOrAiSubtitle(at: self.currentPositionMs)
-                                if done == 1 && total > 1 {
-                                    self.applyAiRefinedSrtToMpvIfActive(cues: partialCues)
-                                }
                             }
                         }
                     )
@@ -6616,9 +6709,9 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.activeSubtitleReport = result.report
                     self.isRefiningSubtitles = false
                     self.refreshHudButtonLabelsOnly()
+                    self.refreshAiFloatingButtonAppearance()
                     self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
                     self.renderTimeSyncedExternalOrAiSubtitle(at: self.currentPositionMs)
-                    self.applyAiRefinedSrtToMpvIfActive(cues: result.cues)
                     if result.overwroteIncomplete {
                         self.showToast("AI 精译已直接覆盖 \(result.refinedCount) 条残缺/未译字幕")
                     } else if result.replacedOriginal {
@@ -6629,7 +6722,12 @@ public final class CinemaPlayerViewController: UIViewController,
                 } catch {
                     if Task.isCancelled { return }
                     self.isRefiningSubtitles = false
+                    if self.aiRefinedSubtitleCues.isEmpty {
+                        self.isUsingAiRefinedSubtitle = false
+                        self.isAiSubtitleOverwritingIncomplete = false
+                    }
                     self.refreshHudButtonLabelsOnly()
+                    self.refreshAiFloatingButtonAppearance()
                     self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
                     self.showToast("AI 精译失败：\(error.localizedDescription)")
                 }
@@ -6638,10 +6736,64 @@ public final class CinemaPlayerViewController: UIViewController,
         }
 
         // Embedded / live-streamed subtitle track mode: activate real-time AI 精译 overlay replacement
+        // and immediately refine any currently visible `activeMpvSubText` first sentence onto screen!
         refreshHudButtonLabelsOnly()
+        refreshAiFloatingButtonAppearance()
         scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+        if !activeMpvSubText.isEmpty {
+            refineCurrentEmbeddedSubtitleImmediately(activeMpvSubText)
+        }
         if showIntroToast {
-            showToast(isOverwrite ? "已开启 AI 残缺字幕实时覆盖" : "已切换至 AI 实时精译替换模式")
+            showToast(isOverwrite ? "已开启 AI 残缺字幕实时覆盖" : "已开启 AI 实时字幕精译")
+        }
+    }
+
+    private func refineCurrentEmbeddedSubtitleImmediately(_ cleanedText: String) {
+        let trimmed = SubtitleDocumentCodec.stripMarkup(cleanedText)
+        guard !trimmed.isEmpty, isUsingAiRefinedSubtitle, isSubtitleVisible, !context.isPrivate else { return }
+        let lines = trimmed.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return }
+
+        if let cached = aiSubtitleRefiner.cachedLiveRefinement(for: lines, style: aiSubtitleDisplayStyle) {
+            subtitleLabel.text = cached.joined(separator: "\n")
+            ensureSubtitleOverlayVisible()
+            return
+        }
+
+        subtitleLabel.text = trimmed
+        ensureSubtitleOverlayVisible()
+        let workTitle = context.video.title
+        let style = aiSubtitleDisplayStyle
+        let historySnap = recentLiveSubtitleLines
+        let isPriv = context.isPrivate
+        activeLiveCueRawKey = trimmed
+        liveCueRefineTask?.cancel()
+        liveCueRefineTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let refined = try await self.aiSubtitleRefiner.refineLiveCueLines(
+                    lines,
+                    workTitle: workTitle,
+                    contextHistory: historySnap,
+                    style: style,
+                    isPrivateSpace: isPriv
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self = self,
+                          self.activeLiveCueRawKey == trimmed,
+                          self.isSubtitleVisible,
+                          self.isUsingAiRefinedSubtitle
+                    else { return }
+                    let rendered = refined.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !rendered.isEmpty {
+                        self.subtitleLabel.text = rendered
+                        self.ensureSubtitleOverlayVisible()
+                    }
+                }
+            } catch {
+                // Keep original subtitle text visible on transient network failure.
+            }
         }
     }
 
@@ -6651,6 +6803,7 @@ public final class CinemaPlayerViewController: UIViewController,
         isRefiningSubtitles = false
         isUsingAiRefinedSubtitle = false
         isAiSubtitleOverwritingIncomplete = false
+        clearActiveAiRefinedTempSrt()
         isSubtitleVisible = true
         if let extKey = activeExternalSubtitleKey,
            let idx = availableExternalSubtitles.firstIndex(where: { Self.externalSubtitleKey(for: $0) == extKey }),
@@ -6673,6 +6826,10 @@ public final class CinemaPlayerViewController: UIViewController,
             } else {
                 mpvMetalView.setSubtitleVisibility(true)
             }
+            if !activeMpvSubText.isEmpty {
+                subtitleLabel.text = activeMpvSubText
+                ensureSubtitleOverlayVisible()
+            }
         } else if activeEngineMode == .avplayer {
             if let savedId = lastSelectedSubtitleTrackId {
                 avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: true)
@@ -6684,6 +6841,7 @@ public final class CinemaPlayerViewController: UIViewController,
             }
         }
         refreshHudButtonLabelsOnly()
+        refreshAiFloatingButtonAppearance()
         scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
         renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
         showToast("已恢复原始匹配字幕")
@@ -6696,29 +6854,14 @@ public final class CinemaPlayerViewController: UIViewController,
         storage.saveAiConfig(next)
         NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
         refreshHudButtonLabelsOnly()
+        refreshAiFloatingButtonAppearance()
         scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
-        if isUsingAiRefinedSubtitle && !aiRefinedSubtitleCues.isEmpty {
-            applyAiRefinedSrtToMpvIfActive(cues: aiRefinedSubtitleCues)
+        if isUsingAiRefinedSubtitle && aiRefinedSubtitleCues.isEmpty && !activeMpvSubText.isEmpty {
+            refineCurrentEmbeddedSubtitleImmediately(activeMpvSubText)
+        } else {
+            renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
         }
-        renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
         showToast("精译样式：\(style.title)")
-    }
-
-    private func applyAiRefinedSrtToMpvIfActive(cues: [SubtitleCueItem]) {
-        guard activeEngineMode == .mpv, !cues.isEmpty else { return }
-        let srtContent = SubtitleDocumentCodec.serializeSrt(cues, style: aiSubtitleDisplayStyle)
-        guard !srtContent.isEmpty else { return }
-        let tempUrl = FileManager.default.temporaryDirectory
-            .appendingPathComponent("marco_ai_refined_\(UUID().uuidString.prefix(8)).srt")
-        do {
-            try Data(srtContent.utf8).write(to: tempUrl, options: [.atomic])
-            if let old = activeAiRefinedSrtTempUrl {
-                try? FileManager.default.removeItem(at: old)
-            }
-            activeAiRefinedSrtTempUrl = tempUrl
-            let title = isAiSubtitleOverwritingIncomplete ? "AI 精译（残缺覆盖版）" : "AI 精译版"
-            mpvMetalView.addExternalSubtitle(path: tempUrl.path, title: title, select: true)
-        } catch {}
     }
 
     private func renderTimeSyncedExternalOrAiSubtitle(at positionMs: Int64) {
@@ -6737,32 +6880,165 @@ public final class CinemaPlayerViewController: UIViewController,
         } else {
             return
         }
-        // When libmpv renders the mounted external/AI subtitle natively, avoid double-rendering on the UIKit pill.
-        if activeEngineMode == .mpv {
-            if activeAiRefinedSrtTempUrl != nil && isUsingAiRefinedSubtitle {
-                return
-            }
-            if !isUsingAiRefinedSubtitle,
-               let extKey = activeExternalSubtitleKey,
-               localUtf8FileUrlByKey[extKey] != nil
-            {
-                #if canImport(MarcoNativeBridges)
-                if MMMpvNativeBridge.resolvedSystemSubtitleFontsDirectory() != nil && MarcoMpvMetalView.isRuntimeAvailable {
-                    return
-                }
-                #endif
-            }
-        }
         if let cue = SubtitleDocumentCodec.activeCue(in: activeCues, at: positionMs) {
-            let text = isUsingAiRefinedSubtitle ? cue.renderedText(style: aiSubtitleDisplayStyle) : cue.text
-            if !text.isEmpty {
-                subtitleLabel.text = text
+            let rawRendered = isUsingAiRefinedSubtitle ? cue.renderedText(style: aiSubtitleDisplayStyle) : cue.text
+            let cleaned = SubtitleDocumentCodec.stripMarkup(rawRendered)
+            if !cleaned.isEmpty {
+                subtitleLabel.text = cleaned
                 ensureSubtitleOverlayVisible()
                 return
             }
         }
         subtitleBackdropView.isHidden = true
         subtitleLabel.text = nil
+    }
+
+    // MARK: - Floating AI Button Hub, Quick Settings & Plot Companion
+
+    private func refreshAiFloatingButtonAppearance() {
+        let active = isUsingAiRefinedSubtitle || isRefiningSubtitles
+        if active {
+            aiFloatingButton.tintColor = MarcoColors.accentTint
+            aiFloatingButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+            aiFloatingButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.24)
+            aiFloatingButton.layer.borderColor = MarcoColors.accentTint.withAlphaComponent(0.85).cgColor
+            aiFloatingButton.layer.borderWidth = 1.2
+        } else {
+            aiFloatingButton.tintColor = .white
+            aiFloatingButton.setTitleColor(.white, for: .normal)
+            aiFloatingButton.backgroundColor = UIColor.white.withAlphaComponent(0.10)
+            aiFloatingButton.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
+            aiFloatingButton.layer.borderWidth = 0.5
+        }
+    }
+
+    @objc private func handleAiFloatingButtonTapped() {
+        guard !context.isLive, !isScreenLocked else { return }
+        MarcoHaptics.selection()
+        if context.isPrivate {
+            showToast("隐私空间已硬性禁用外部 AI 联网请求")
+            return
+        }
+        cancelHudAutoHide()
+        let sheet = UIAlertController(
+            title: "AI 观影与字幕精译",
+            message: isUsingAiRefinedSubtitle
+                ? "AI 实时字幕精译已开启（\(aiSubtitleDisplayStyle.title)）"
+                : "一键开启 AI 字幕精译、无剧透剧情导览与观影问答",
+            preferredStyle: .actionSheet
+        )
+        if isUsingAiRefinedSubtitle {
+            sheet.addAction(UIAlertAction(title: "关闭 AI 实时字幕精译（恢复原字幕）", style: .destructive) { [weak self] _ in
+                self?.restoreOriginalMatchedSubtitle()
+                self?.scheduleHudAutoHide()
+            })
+        } else {
+            sheet.addAction(UIAlertAction(title: "一键开启 AI 实时字幕精译", style: .default) { [weak self] _ in
+                self?.triggerAiSubtitleRefinement(mode: .replaceMatched, showIntroToast: true)
+                self?.scheduleHudAutoHide()
+            })
+        }
+        let nextStyle: AiSubtitleDisplayStyle = (aiSubtitleDisplayStyle == .chineseOnly)
+            ? .bilingualZhTop
+            : .chineseOnly
+        let styleToggleTitle = (nextStyle == .chineseOnly)
+            ? "切换字幕样式：仅中文精译（当前：双语）"
+            : "切换字幕样式：中英双语（当前：仅中文）"
+        sheet.addAction(UIAlertAction(title: styleToggleTitle, style: .default) { [weak self] _ in
+            self?.applyAiSubtitleDisplayStyle(nextStyle)
+            self?.scheduleHudAutoHide()
+        })
+        sheet.addAction(UIAlertAction(title: "AI 剧情导览与观影问答", style: .default) { [weak self] _ in
+            self?.presentAiCompanionSheet()
+        })
+        let hasCreds = hasUsableAiCredentials()
+        sheet.addAction(UIAlertAction(
+            title: hasCreds ? "AI 模型与 API Key 配置" : "配置 AI 模型 / API Key（未填写）",
+            style: .default
+        ) { [weak self] _ in
+            self?.presentAiLabSettingsInPlayer(pendingAction: nil)
+        })
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
+            self?.scheduleHudAutoHide()
+        })
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = aiFloatingButton
+            pop.sourceRect = aiFloatingButton.bounds
+            pop.permittedArrowDirections = [.right, .up, .down]
+        }
+        present(sheet, animated: true)
+    }
+
+    private func presentAiLabSettingsInPlayer(pendingAction: PendingAiQuickAction?) {
+        pendingAiQuickAction = pendingAction
+        cancelHudAutoHide()
+        let vc = AiLabSettingsViewController(
+            store: AppStateStore.shared,
+            autoUnlockQuickConfig: true
+        ) { [weak self] in
+            guard let self = self else { return }
+            self.handlePresentedModalDidDismiss()
+            self.refreshAiFloatingButtonAppearance()
+            if let pending = self.pendingAiQuickAction, self.hasUsableAiCredentials() {
+                self.pendingAiQuickAction = nil
+                self.executePendingAiQuickAction(pending)
+            } else {
+                self.pendingAiQuickAction = nil
+            }
+        }
+        let options = makePostureAwareModalOptions(
+            style: .mediumLargeSheet,
+            wrapInNavigationController: true,
+            sourceView: aiFloatingButton
+        )
+        MarcoModalPresenter.present(vc, from: self, options: options)
+        attachExternalModalDismissDelegateIfNeeded()
+    }
+
+    private func executePendingAiQuickAction(_ action: PendingAiQuickAction) {
+        switch action {
+        case .startSubtitleRefinement(let mode):
+            triggerAiSubtitleRefinement(mode: mode, showIntroToast: true)
+        case .openCompanionPanel:
+            presentAiCompanionSheet()
+        }
+    }
+
+    private func presentAiCompanionSheet() {
+        guard !context.isLive else { return }
+        if context.isPrivate {
+            showToast("隐私空间已硬性禁用外部 AI 联网请求")
+            return
+        }
+        guard hasUsableAiCredentials() else {
+            showToast("请先填写 API Key，保存后自动打开 AI 剧情导览")
+            presentAiLabSettingsInPlayer(pendingAction: .openCompanionPanel)
+            return
+        }
+        _ = ensureAiSubtitleConfigEnabledIfCredsReady()
+        cancelHudAutoHide()
+        let epName = currentEpisode()?.name ?? ""
+        let epNumber = currentEpisodeIndex + 1
+        let companion = CinemaAiCompanionSheetViewController(
+            aiService: AppStateStore.shared.aiService,
+            video: context.video,
+            episodeName: epName,
+            episodeNumber: epNumber,
+            isPrivateSpace: context.isPrivate,
+            onOpenSettings: { [weak self] in
+                self?.presentAiLabSettingsInPlayer(pendingAction: nil)
+            },
+            onDismissed: { [weak self] in
+                self?.handlePresentedModalDidDismiss()
+            }
+        )
+        let options = makePostureAwareModalOptions(
+            style: .mediumLargeSheet,
+            wrapInNavigationController: true,
+            sourceView: aiFloatingButton
+        )
+        MarcoModalPresenter.present(companion, from: self, options: options)
+        attachExternalModalDismissDelegateIfNeeded()
     }
 
     // MARK: - Live TV Channel Switching & EPG Deck
@@ -7902,6 +8178,10 @@ public final class CinemaPlayerViewController: UIViewController,
         }
 
         lockToggleButton.alpha = (visible || isScreenLocked) ? (isScreenLocked ? 0.65 : 1.0) : 0.0
+        let showAiFloating = visible && !isScreenLocked && !context.isLive
+        aiFloatingButton.isHidden = context.isLive
+        aiFloatingButton.alpha = showAiFloating ? 1.0 : 0.0
+        aiFloatingButton.isUserInteractionEnabled = showAiFloating
         alwaysClockSurface.alpha = (alwaysShowClock && !visible) ? 0.82 : 0.0
     }
 
@@ -7972,6 +8252,13 @@ public final class CinemaPlayerViewController: UIViewController,
     private func handlePresentedModalDidDismiss() {
         DispatchQueue.main.async { [weak self] in
             guard let self = self, !self.isDismissing else { return }
+            self.refreshAiFloatingButtonAppearance()
+            if let pending = self.pendingAiQuickAction, self.presentedViewController == nil {
+                self.pendingAiQuickAction = nil
+                if self.hasUsableAiCredentials() {
+                    self.executePendingAiQuickAction(pending)
+                }
+            }
             if self.isHudVisible && !self.isHudAutoHideSuspended {
                 self.scheduleHudAutoHide()
             }
@@ -8306,9 +8593,8 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func refreshDanmakuButtonAppearance() {
-        let on = danmakuView.isDanmakuEnabled
         vodToolbarButtonsById["danmu_subtitle"]?.setContent(
-            title: on ? "弹幕/字幕" : "弹幕关",
+            title: "字幕/弹幕",
             symbolName: "captions.bubble.fill"
         )
     }
@@ -8635,62 +8921,36 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onSubtitleTextChanged text: String) {
         guard activeEngineMode == .mpv else { return }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        activeMpvSubText = trimmed
+        let cleaned = SubtitleDocumentCodec.stripMarkup(text)
+        activeMpvSubText = cleaned
         guard isSubtitleVisible else {
             subtitleBackdropView.isHidden = true
             subtitleLabel.text = nil
             return
         }
-        if isUsingAiRefinedSubtitle && !aiRefinedSubtitleCues.isEmpty && activeAiRefinedSrtTempUrl != nil {
+        // When a parsed external or AI batch cue document owns the screen, keep time-synced cues
+        // in charge at 12.5Hz so raw mpv `sub-text` never clobbers AI-refined text or causes flicker.
+        if (isUsingAiRefinedSubtitle && !aiRefinedSubtitleCues.isEmpty)
+            || (activeExternalSubtitleKey != nil && !originalSubtitleCues.isEmpty)
+        {
             return
         }
-        #if canImport(MarcoNativeBridges)
-        let hasNativeBurnIn = (MMMpvNativeBridge.resolvedSystemSubtitleFontsDirectory() != nil)
-            && MarcoMpvMetalView.isRuntimeAvailable
-        #else
-        let hasNativeBurnIn = false
-        #endif
-        let shouldDriveLiveAiOverlay = isUsingAiRefinedSubtitle && activeAiRefinedSrtTempUrl == nil
-        guard !hasNativeBurnIn || shouldDriveLiveAiOverlay else {
-            return
-        }
-        if trimmed.isEmpty {
+        if cleaned.isEmpty {
             subtitleBackdropView.isHidden = true
             subtitleLabel.text = nil
             return
         }
-        if shouldDriveLiveAiOverlay {
-            let lines = trimmed.components(separatedBy: "\n").filter { !$0.isEmpty }
-            if let cached = aiSubtitleRefiner.cachedLiveRefinement(for: lines, style: aiSubtitleDisplayStyle) {
-                subtitleLabel.text = cached.joined(separator: "\n")
-                ensureSubtitleOverlayVisible()
-                return
-            }
-            subtitleLabel.text = trimmed
-            ensureSubtitleOverlayVisible()
-            let workTitle = context.video.title
-            let style = aiSubtitleDisplayStyle
-            let historySnap = recentLiveSubtitleLines
-            let isPriv = context.isPrivate
-            activeLiveCueRawKey = trimmed
-            liveCueRefineTask?.cancel()
-            liveCueRefineTask = Task { [weak self] in
-                guard let self = self else { return }
-                if let refined = try? await self.aiSubtitleRefiner.refineLiveCueLines(
-                    lines,
-                    workTitle: workTitle,
-                    contextHistory: historySnap,
-                    style: style,
-                    isPrivateSpace: isPriv
-                ), !Task.isCancelled, self.activeLiveCueRawKey == trimmed, self.isSubtitleVisible {
-                    self.subtitleLabel.text = refined.joined(separator: "\n")
-                    self.ensureSubtitleOverlayVisible()
+        if isUsingAiRefinedSubtitle {
+            if recentLiveSubtitleLines.last != cleaned {
+                recentLiveSubtitleLines.append(cleaned)
+                if recentLiveSubtitleLines.count > 6 {
+                    recentLiveSubtitleLines.removeFirst(recentLiveSubtitleLines.count - 6)
                 }
             }
+            refineCurrentEmbeddedSubtitleImmediately(cleaned)
             return
         }
-        subtitleLabel.text = trimmed
+        subtitleLabel.text = cleaned
         ensureSubtitleOverlayVisible()
     }
 
@@ -10452,4 +10712,331 @@ private final class CinemaLiveEpgSheetController: UITableViewController {
         return cell
     }
 }
+
+// MARK: - In-Player AI Plot Guide & Interactive Watch Q&A Sheet
+
+private final class CinemaAiCompanionSheetViewController: UIViewController, UITextFieldDelegate {
+    private let aiService: AiService
+    private let video: CmsVideo
+    private let episodeName: String
+    private let episodeNumber: Int
+    private let isPrivateSpace: Bool
+    private let onOpenSettings: () -> Void
+    private let onDismissed: () -> Void
+
+    private let scrollView = UIScrollView()
+    private let contentStack = UIStackView()
+    private let segmentedControl = UISegmentedControl(items: ["无剧透导览", "本集伴看", "AI 观影问答"])
+    private let outputTextView = UITextView()
+    private let loadingIndicator = UIActivityIndicatorView(style: .medium)
+    private let qaInputContainer = UIView()
+    private let qaTextField = UITextField()
+    private let qaSendButton = UIButton(type: .system)
+    private let quickPromptStack = UIStackView()
+    private var activeTask: Task<Void, Never>?
+
+    init(
+        aiService: AiService,
+        video: CmsVideo,
+        episodeName: String,
+        episodeNumber: Int,
+        isPrivateSpace: Bool,
+        onOpenSettings: @escaping () -> Void,
+        onDismissed: @escaping () -> Void
+    ) {
+        self.aiService = aiService
+        self.video = video
+        self.episodeName = episodeName
+        self.episodeNumber = max(1, episodeNumber)
+        self.isPrivateSpace = isPrivateSpace
+        self.onOpenSettings = onOpenSettings
+        self.onDismissed = onDismissed
+        super.init(nibName: nil, bundle: nil)
+        title = "AI 剧情导览与观影问答"
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        activeTask?.cancel()
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = MarcoColors.canvasBackground
+
+        navigationItem.leftBarButtonItem = UIBarButtonItem(
+            title: "模型配置",
+            style: .plain,
+            target: self,
+            action: #selector(handleSettingsTapped)
+        )
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "完成",
+            style: .done,
+            target: self,
+            action: #selector(handleDoneTapped)
+        )
+
+        setupLayout()
+        segmentedControl.selectedSegmentIndex = 0
+        loadSelectedTabContent()
+    }
+
+    private func setupLayout() {
+        segmentedControl.translatesAutoresizingMaskIntoConstraints = false
+        segmentedControl.addTarget(self, action: #selector(handleSegmentChanged), for: .valueChanged)
+        view.addSubview(segmentedControl)
+
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.keyboardDismissMode = .interactive
+        view.addSubview(scrollView)
+
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.axis = .vertical
+        contentStack.spacing = 12
+        scrollView.addSubview(contentStack)
+
+        let subtitleLbl = UILabel()
+        subtitleLbl.font = MarcoTypography.caption
+        subtitleLbl.textColor = MarcoColors.secondaryText
+        let epPart = episodeName.isEmpty ? "" : " · \(episodeName)"
+        subtitleLbl.text = "当前影片：《\(video.title)》\(epPart)"
+        subtitleLbl.numberOfLines = 2
+        contentStack.addArrangedSubview(subtitleLbl)
+
+        loadingIndicator.color = .white
+        loadingIndicator.hidesWhenStopped = true
+        contentStack.addArrangedSubview(loadingIndicator)
+
+        outputTextView.isEditable = false
+        outputTextView.isScrollEnabled = false
+        outputTextView.backgroundColor = MarcoColors.cardSurface
+        outputTextView.textColor = .white
+        outputTextView.font = MarcoTypography.body
+        outputTextView.layer.cornerRadius = 14
+        outputTextView.layer.cornerCurve = .continuous
+        outputTextView.textContainerInset = UIEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+        outputTextView.text = "正在生成 AI 观影导览…"
+        contentStack.addArrangedSubview(outputTextView)
+
+        quickPromptStack.axis = .horizontal
+        quickPromptStack.spacing = 8
+        quickPromptStack.distribution = .fillEqually
+        quickPromptStack.isHidden = true
+        for prompt in ["梳理人物关系", "无剧透解释伏笔", "幕后看点解析"] {
+            let chip = UIButton(type: .system)
+            chip.setTitle(prompt, for: .normal)
+            chip.setTitleColor(.white, for: .normal)
+            chip.titleLabel?.font = MarcoTypography.caption
+            chip.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+            chip.layer.cornerRadius = 10
+            chip.layer.cornerCurve = .continuous
+            chip.contentEdgeInsets = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+            chip.addTarget(self, action: #selector(handleQuickChipTapped(_:)), for: .touchUpInside)
+            quickPromptStack.addArrangedSubview(chip)
+        }
+        contentStack.addArrangedSubview(quickPromptStack)
+
+        qaInputContainer.translatesAutoresizingMaskIntoConstraints = false
+        qaInputContainer.backgroundColor = MarcoColors.cardSurface
+        qaInputContainer.layer.cornerRadius = 14
+        qaInputContainer.layer.cornerCurve = .continuous
+        qaInputContainer.isHidden = true
+        view.addSubview(qaInputContainer)
+
+        qaTextField.translatesAutoresizingMaskIntoConstraints = false
+        qaTextField.textColor = .white
+        qaTextField.font = MarcoTypography.body
+        qaTextField.attributedPlaceholder = NSAttributedString(
+            string: "输入你想问的剧情、角色或设定（严禁剧透）…",
+            attributes: [.foregroundColor: MarcoColors.secondaryText]
+        )
+        qaTextField.returnKeyType = .send
+        qaTextField.delegate = self
+        qaInputContainer.addSubview(qaTextField)
+
+        qaSendButton.translatesAutoresizingMaskIntoConstraints = false
+        qaSendButton.setTitle("提问", for: .normal)
+        qaSendButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+        qaSendButton.titleLabel?.font = MarcoTypography.bodySemibold
+        qaSendButton.addTarget(self, action: #selector(handleSendQuestion), for: .touchUpInside)
+        qaInputContainer.addSubview(qaSendButton)
+
+        NSLayoutConstraint.activate([
+            segmentedControl.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            segmentedControl.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            segmentedControl.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+
+            qaInputContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            qaInputContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            qaInputContainer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            qaInputContainer.heightAnchor.constraint(equalToConstant: 46),
+
+            qaTextField.leadingAnchor.constraint(equalTo: qaInputContainer.leadingAnchor, constant: 12),
+            qaTextField.centerYAnchor.constraint(equalTo: qaInputContainer.centerYAnchor),
+            qaTextField.trailingAnchor.constraint(equalTo: qaSendButton.leadingAnchor, constant: -8),
+
+            qaSendButton.trailingAnchor.constraint(equalTo: qaInputContainer.trailingAnchor, constant: -12),
+            qaSendButton.centerYAnchor.constraint(equalTo: qaInputContainer.centerYAnchor),
+            qaSendButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+
+            scrollView.topAnchor.constraint(equalTo: segmentedControl.bottomAnchor, constant: 12),
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: qaInputContainer.topAnchor, constant: -10),
+
+            contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 4),
+            contentStack.leadingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.leadingAnchor, constant: 16),
+            contentStack.trailingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.trailingAnchor, constant: -16),
+            contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -16),
+        ])
+    }
+
+    @objc private func handleSegmentChanged() {
+        loadSelectedTabContent()
+    }
+
+    @objc private func handleDoneTapped() {
+        activeTask?.cancel()
+        let cb = onDismissed
+        dismiss(animated: true) { cb() }
+    }
+
+    @objc private func handleSettingsTapped() {
+        activeTask?.cancel()
+        let openSettings = onOpenSettings
+        dismiss(animated: true) { openSettings() }
+    }
+
+    @objc private func handleQuickChipTapped(_ sender: UIButton) {
+        guard let prompt = sender.title(for: .normal), !prompt.isEmpty else { return }
+        qaTextField.text = prompt
+        handleSendQuestion()
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        handleSendQuestion()
+        return true
+    }
+
+    private func loadSelectedTabContent() {
+        activeTask?.cancel()
+        let idx = segmentedControl.selectedSegmentIndex
+        let isQa = (idx == 2)
+        qaInputContainer.isHidden = !isQa
+        quickPromptStack.isHidden = !isQa
+        if isQa {
+            loadingIndicator.stopAnimating()
+            outputTextView.text = "点击上方快捷问题或在底部输入你想了解的剧情、人物关系、背景设定，AI 将在不剧透后续结局的前提下为你解答。"
+            return
+        }
+
+        loadingIndicator.startAnimating()
+        outputTextView.text = idx == 0 ? "正在生成《\(video.title)》无剧透导览…" : "正在生成第 \(episodeNumber) 集伴看笔记…"
+        let svc = aiService
+        let v = video
+        let epNum = episodeNumber
+        let isPriv = isPrivateSpace
+
+        activeTask = Task { [weak self] in
+            do {
+                let formatted: String
+                if idx == 0 {
+                    let brief = try await svc.generateWatchBrief(
+                        title: v.title,
+                        year: v.year,
+                        area: v.area,
+                        actors: v.actor,
+                        genreOrRemarks: v.tag.isEmpty ? v.remarks : v.tag,
+                        overview: v.description,
+                        isPrivateSpace: isPriv
+                    )
+                    var lines: [String] = []
+                    if !brief.oneLineHook.isEmpty { lines.append("【一句话看点】\n\(brief.oneLineHook)") }
+                    if !brief.highlights.isEmpty {
+                        lines.append("【核心看点】\n" + brief.highlights.map { "• \($0)" }.joined(separator: "\n"))
+                    }
+                    if !brief.backgroundContext.isEmpty {
+                        lines.append("【背景科普】\n" + brief.backgroundContext.map { "• \($0)" }.joined(separator: "\n"))
+                    }
+                    if !brief.viewingNote.isEmpty { lines.append("【观赏建议】\n\(brief.viewingNote)") }
+                    formatted = lines.joined(separator: "\n\n")
+                } else {
+                    let comp = try await svc.generateEpisodeCompanion(
+                        title: v.title,
+                        year: v.year,
+                        currentEpisodeNumber: epNum,
+                        overview: v.description,
+                        includeCurrentEpisodePostWatch: false,
+                        isPrivateSpace: isPriv
+                    )
+                    var lines: [String] = ["【防剧透边界】\n\(comp.boundaryLabel)"]
+                    if !comp.recap.isEmpty { lines.append("【前情提要】\n\(comp.recap)") }
+                    if !comp.characters.isEmpty {
+                        let chars = comp.characters.map { "• \($0.name)（\($0.factionOrRole)）：\($0.summary)" }.joined(separator: "\n")
+                        lines.append("【登场人物速览】\n\(chars)")
+                    }
+                    if !comp.trivia.isEmpty { lines.append("【细节彩蛋】\n\(comp.trivia)") }
+                    formatted = lines.joined(separator: "\n\n")
+                }
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    self?.loadingIndicator.stopAnimating()
+                    self?.outputTextView.text = formatted.isEmpty ? "暂无返回内容" : formatted
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    self?.loadingIndicator.stopAnimating()
+                    self?.outputTextView.text = "生成失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    @objc private func handleSendQuestion() {
+        let question = qaTextField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !question.isEmpty else { return }
+        qaTextField.resignFirstResponder()
+        activeTask?.cancel()
+        loadingIndicator.startAnimating()
+        outputTextView.text = "正在思考：「\(question)」…"
+
+        let svc = aiService
+        let v = video
+        let epName = episodeName
+        let epNum = episodeNumber
+        let isPriv = isPrivateSpace
+
+        activeTask = Task { [weak self] in
+            do {
+                let sys = "你是专业影院观影伴侣。结合影片与当前集数，用简洁、自然、零后续剧透的简体中文回答观众问题；严禁输出任何网址或推广内容。"
+                let user = "影片：《\(v.title)》\(v.year.isEmpty ? "" : " (\(v.year))")\n当前进度：\(epName.isEmpty ? "第 \(epNum) 集" : epName)\n地区/类型：\(v.area) \(v.tag)\n简介：\(v.description)\n\n观众提问：\(question)"
+                let res = try await svc.complete(
+                    systemPrompt: sys,
+                    userPrompt: user,
+                    preferFastModel: false,
+                    isPrivateSpace: isPriv
+                )
+                guard !Task.isCancelled else { return }
+                let clean = res.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                await MainActor.run { [weak self] in
+                    self?.loadingIndicator.stopAnimating()
+                    self?.outputTextView.text = clean.isEmpty ? "未获得有效回答，请换个方式提问。" : clean
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    self?.loadingIndicator.stopAnimating()
+                    self?.outputTextView.text = "问答失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+}
+
 

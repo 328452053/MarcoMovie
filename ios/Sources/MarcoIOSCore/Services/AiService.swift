@@ -2013,8 +2013,12 @@ public enum SubtitleDocumentCodec {
         return items.sorted { $0.startMs < $1.startMs }
     }
 
-    private static func stripMarkup(_ raw: String) -> String {
-        var cleaned = raw.replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
+    public static func stripMarkup(_ raw: String) -> String {
+        var cleaned = raw
+            .replacingOccurrences(of: "\\N", with: "\n")
+            .replacingOccurrences(of: "\\n", with: "\n")
+            .replacingOccurrences(of: "\\h", with: " ")
+        cleaned = cleaned.replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
         cleaned = cleaned.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
         return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -2152,6 +2156,51 @@ public final class AiSubtitleRefinementService: @unchecked Sendable {
         )
     }
 
+    /// Computes a forward-first sliding-window batch order centered on `priorityPositionMs`
+    /// so the subtitle cues at the user's current playback timestamp are refined on the very first batch.
+    public static func prioritizedBatchSlices(
+        targetIndices: [Int],
+        cues: [SubtitleCueItem],
+        batchSize: Int,
+        priorityPositionMs: Int64
+    ) -> [[Int]] {
+        let safeBatch = max(4, min(batchSize, 40))
+        let totalBatches = (targetIndices.count + safeBatch - 1) / safeBatch
+        guard totalBatches > 0 else { return [] }
+        var batches: [[Int]] = []
+        batches.reserveCapacity(totalBatches)
+        for batchIdx in 0..<totalBatches {
+            let start = batchIdx * safeBatch
+            let end = min(start + safeBatch, targetIndices.count)
+            batches.append(Array(targetIndices[start..<end]))
+        }
+        guard priorityPositionMs > 0, totalBatches > 1 else {
+            return batches
+        }
+        let anchorBatch: Int = {
+            for (bIdx, slice) in batches.enumerated() {
+                if let lastIdx = slice.last, cues.indices.contains(lastIdx),
+                   cues[lastIdx].endMs >= priorityPositionMs
+                {
+                    return bIdx
+                }
+            }
+            return totalBatches - 1
+        }()
+        if anchorBatch == 0 {
+            return batches
+        }
+        var ordered: [[Int]] = []
+        ordered.reserveCapacity(totalBatches)
+        for bIdx in anchorBatch..<totalBatches {
+            ordered.append(batches[bIdx])
+        }
+        for bIdx in stride(from: anchorBatch - 1, through: 0, by: -1) {
+            ordered.append(batches[bIdx])
+        }
+        return ordered
+    }
+
     public func refineSubtitleDocument(
         rawSubtitle: String,
         workTitle: String,
@@ -2160,6 +2209,7 @@ public final class AiSubtitleRefinementService: @unchecked Sendable {
         style: AiSubtitleDisplayStyle,
         videoDurationMs: Int64 = 0,
         batchSize: Int = 24,
+        priorityPositionMs: Int64 = 0,
         isPrivateSpace: Bool = false,
         onBatchProgress: (@Sendable (Int, Int, [SubtitleCueItem]) -> Void)? = nil
     ) async throws -> AiSubtitleRefinementResult {
@@ -2209,15 +2259,17 @@ public final class AiSubtitleRefinementService: @unchecked Sendable {
             )
         }
 
-        let safeBatch = max(4, min(batchSize, 40))
-        let totalBatches = (targetIndices.count + safeBatch - 1) / safeBatch
+        let orderedBatches = Self.prioritizedBatchSlices(
+            targetIndices: targetIndices,
+            cues: working,
+            batchSize: batchSize,
+            priorityPositionMs: priorityPositionMs
+        )
+        let totalBatches = orderedBatches.count
         var refinedCount = 0
 
-        for batchIdx in 0..<totalBatches {
+        for (stepIdx, batchSlice) in orderedBatches.enumerated() {
             try Task.checkCancellation()
-            let start = batchIdx * safeBatch
-            let end = min(start + safeBatch, targetIndices.count)
-            let batchSlice = Array(targetIndices[start..<end])
             let payloadItems: [[String: Any]] = batchSlice.map { idx in
                 ["i": idx, "t": working[idx].text]
             }
@@ -2230,7 +2282,7 @@ public final class AiSubtitleRefinementService: @unchecked Sendable {
             2) 保留专有名词一致性，对白简练符合银幕阅读节奏；
             3) 严格仅输出 JSON 对象：{"items":[{"i":原索引,"t":"精译中文"}]}，严禁输出任何网址或解释。
             """
-            let userPrompt = "影片：\(workTitle) \(episodeName)\n字幕批次(\(batchIdx + 1)/\(totalBatches))：\n\(payloadJson)"
+            let userPrompt = "影片：\(workTitle) \(episodeName)\n字幕批次(\(stepIdx + 1)/\(totalBatches))：\n\(payloadJson)"
             let completion = try await aiService.complete(
                 systemPrompt: sysPrompt,
                 userPrompt: userPrompt,
@@ -2247,7 +2299,7 @@ public final class AiSubtitleRefinementService: @unchecked Sendable {
                     refinedCount += 1
                 }
             }
-            onBatchProgress?(batchIdx + 1, totalBatches, working)
+            onBatchProgress?(stepIdx + 1, totalBatches, working)
         }
 
         let srt = SubtitleDocumentCodec.serializeSrt(working, style: style)

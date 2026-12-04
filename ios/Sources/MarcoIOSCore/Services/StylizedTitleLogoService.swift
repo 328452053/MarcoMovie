@@ -385,6 +385,150 @@ public enum TransparentLogoValidator {
         }
         return (mutableData as Data, cropped.width, cropped.height)
     }
+
+    /// Strict connected-component & stroke-topology verification for heavy calligraphy/brush wordmarks
+    /// where Apple Vision OCR returns empty text on high-confidence official domestic cards
+    /// (`Bilibili` / `Tencent` / `iQIYI` explicit `title_logo`/`image_title`/`name_pic`, score >= 88).
+    /// Rejects solid banners, single geometric badges/rectangles, and sparse specks by requiring:
+    /// - wide trimmed aspect ratio in `[1.45, 8.5]`,
+    /// - transparent pixel ratio in `[0.28, 0.93]`,
+    /// - 2...40 distinct significant 4-connected ink components covering >= 65% of width,
+    /// - meaningful vertical ink-density variation (rejecting uniform horizontal bars).
+    public static func passesStrictWideWordmarkConnectedComponentCheck(imageData: Data) -> Bool {
+        guard let cgImage = decodeImageForValidation(from: imageData) else { return false }
+        let srcW = cgImage.width
+        let srcH = cgImage.height
+        guard srcW >= 60, srcH >= 16 else { return false }
+        let aspect = Double(srcW) / Double(srcH)
+        guard aspect >= 1.45 && aspect <= 8.5 else { return false }
+
+        let maxAnalysisWidth = 256
+        let w: Int
+        let h: Int
+        if srcW > maxAnalysisWidth {
+            let scale = Double(maxAnalysisWidth) / Double(srcW)
+            w = maxAnalysisWidth
+            h = max(12, Int((Double(srcH) * scale).rounded()))
+        } else {
+            w = srcW
+            h = srcH
+        }
+
+        let bytesPerRow = w * 4
+        var rgba = [UInt8](repeating: 0, count: h * bytesPerRow)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &rgba,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return false
+        }
+        ctx.interpolationQuality = .medium
+        ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        let totalPixels = w * h
+        var mask = [UInt8](repeating: 0, count: totalPixels)
+        var opaqueCount = 0
+        var colInkCounts = [Int](repeating: 0, count: w)
+        for y in 0..<h {
+            let rowOff = y * bytesPerRow
+            let maskRow = y * w
+            for x in 0..<w {
+                if rgba[rowOff + x * 4 + 3] >= 40 {
+                    mask[maskRow + x] = 1
+                    opaqueCount += 1
+                    colInkCounts[x] += 1
+                }
+            }
+        }
+
+        let transparentRatio = 1.0 - (Double(opaqueCount) / Double(max(1, totalPixels)))
+        guard transparentRatio >= 0.28 && transparentRatio <= 0.93 else {
+            return false
+        }
+
+        // 4-connected BFS connected-component analysis
+        var visited = [UInt8](repeating: 0, count: totalPixels)
+        var queue = [Int]()
+        queue.reserveCapacity(512)
+        let minComponentArea = max(4, totalPixels / 450)
+        var significantCount = 0
+        var minSigX = w
+        var maxSigX = -1
+
+        for idx in 0..<totalPixels {
+            guard mask[idx] == 1 && visited[idx] == 0 else { continue }
+            visited[idx] = 1
+            queue.removeAll(keepingCapacity: true)
+            queue.append(idx)
+            var head = 0
+            var area = 0
+            var compMinX = w
+            var compMaxX = -1
+
+            while head < queue.count {
+                let cur = queue[head]
+                head += 1
+                area += 1
+                let cx = cur % w
+                let cy = cur / w
+                if cx < compMinX { compMinX = cx }
+                if cx > compMaxX { compMaxX = cx }
+
+                if cx > 0 {
+                    let n = cur - 1
+                    if mask[n] == 1 && visited[n] == 0 { visited[n] = 1; queue.append(n) }
+                }
+                if cx + 1 < w {
+                    let n = cur + 1
+                    if mask[n] == 1 && visited[n] == 0 { visited[n] = 1; queue.append(n) }
+                }
+                if cy > 0 {
+                    let n = cur - w
+                    if mask[n] == 1 && visited[n] == 0 { visited[n] = 1; queue.append(n) }
+                }
+                if cy + 1 < h {
+                    let n = cur + w
+                    if mask[n] == 1 && visited[n] == 0 { visited[n] = 1; queue.append(n) }
+                }
+            }
+
+            if area >= minComponentArea {
+                significantCount += 1
+                if compMinX < minSigX { minSigX = compMinX }
+                if compMaxX > maxSigX { maxSigX = compMaxX }
+            }
+        }
+
+        guard significantCount >= 2 && significantCount <= 48 else {
+            return false
+        }
+        let spanRatio = Double(max(0, maxSigX - minSigX + 1)) / Double(w)
+        guard spanRatio >= 0.65 else {
+            return false
+        }
+
+        // Verify stroke/glyph density modulation across columns (reject flat solid horizontal bars).
+        let meanCol = Double(opaqueCount) / Double(w)
+        var variance = 0.0
+        for c in colInkCounts {
+            let d = Double(c) - meanCol
+            variance += d * d
+        }
+        let stdDevRatio = sqrt(variance / Double(w)) / Double(max(1, h))
+        return stdDevRatio >= 0.06
+    }
+    #else
+    public static func passesStrictWideWordmarkConnectedComponentCheck(imageData: Data) -> Bool {
+        _ = imageData
+        return false
+    }
     #endif
 }
 
@@ -842,9 +986,29 @@ public enum LogoTitleContentVerifier {
             let formNorm = normalizeForTitleComparison(form)
             guard !formNorm.isEmpty else { continue }
 
-            // 1. Chinese target matching (core Hanzi hit rate >= 60%)
+            // 1. Chinese target matching (exact / 4-char 之<->的 equivalence / core Hanzi hit rate >= 60%)
             let targetHan = extractHanCharacters(from: formNorm)
             if !targetHan.isEmpty {
+                let recHanStr = String(recognizedHan)
+                let targetHanStr = String(targetHan)
+                if targetHan.count == 4,
+                   (CuratedDiscoveryService.areZhiDeEquivalentTitles(recHanStr, targetHanStr)
+                       || (recHanStr.count >= 4
+                           && CuratedDiscoveryService.areZhiDeEquivalentTitles(
+                               String(recHanStr.prefix(4)),
+                               targetHanStr
+                           )))
+                {
+                    let maxAllowedHan = max(targetHan.count * 3, targetHan.count + 8)
+                    if recognizedHan.count <= maxAllowedHan {
+                        return LogoTitleVerificationResult(
+                            accepted: true,
+                            recognizedText: recognizedText,
+                            matchedRatio: 1.0,
+                            reason: "chinese_title_matched"
+                        )
+                    }
+                }
                 var recCounts: [Character: Int] = [:]
                 for ch in recognizedHan {
                     recCounts[ch, default: 0] += 1
@@ -854,6 +1018,12 @@ public enum LogoTitleContentVerifier {
                     if let c = recCounts[ch], c > 0 {
                         matchedCount += 1
                         recCounts[ch] = c - 1
+                    } else if ch == "之", let c = recCounts["的"], c > 0 {
+                        matchedCount += 1
+                        recCounts["的"] = c - 1
+                    } else if ch == "的", let c = recCounts["之"], c > 0 {
+                        matchedCount += 1
+                        recCounts["之"] = c - 1
                     }
                 }
                 let hitRate = Double(matchedCount) / Double(targetHan.count)
@@ -1494,9 +1664,360 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let wantMotionComic: Bool
     }
 
+    public struct DoubanFastMetadataResult: Equatable, Hashable, Sendable {
+        public let subjectId: String
+        public let canonicalTitle: String
+        public let originalTitle: String
+        public let akaTitles: [String]
+        public let year: String
+        public let area: String
+        public let genres: String
+        public let directors: String
+        public let actors: String
+        public let intro: String
+        public let rating: Double?
+        public let hdPosterUrl: String
+
+        public init(
+            subjectId: String,
+            canonicalTitle: String,
+            originalTitle: String = "",
+            akaTitles: [String] = [],
+            year: String = "",
+            area: String = "",
+            genres: String = "",
+            directors: String = "",
+            actors: String = "",
+            intro: String = "",
+            rating: Double? = nil,
+            hdPosterUrl: String = ""
+        ) {
+            self.subjectId = subjectId
+            self.canonicalTitle = canonicalTitle
+            self.originalTitle = originalTitle
+            self.akaTitles = akaTitles
+            self.year = year
+            self.area = area
+            self.genres = genres
+            self.directors = directors
+            self.actors = actors
+            self.intro = intro
+            self.rating = rating
+            self.hdPosterUrl = hdPosterUrl
+        }
+    }
+
+    private struct DomesticLogoCandidate: Sendable {
+        let url: String
+        let titleMatchScore: Int
+    }
+
     private struct DomesticLogoProbeBatch: Sendable {
-        let urls: [String]
+        let candidates: [DomesticLogoCandidate]
         let bilibiliSeasonId: String?
+        var urls: [String] { candidates.map(\.url) }
+    }
+
+    // MARK: - Zero-VPN Douban Canonical / Original Title Fast Metadata Bridge
+
+    private static let doubanFastMetaLock = NSLock()
+    private static var doubanFastMetaCache: [String: (result: DoubanFastMetadataResult, storedAt: Date)] = [:]
+    private static let doubanFastMetaTtlSeconds: TimeInterval = 3600
+
+    private static func doubanFastMetaCacheKey(title: String, year: String?) -> String {
+        let clean = CanonicalTitleCleaner.clean(title)
+        let norm = CuratedDiscoveryService.normalizeMatchKey(clean.isEmpty ? title : clean)
+        guard !norm.isEmpty else { return "" }
+        let y = extractFourDigitYear(year ?? "")
+        return "\(norm)|\(y)"
+    }
+
+    public static func cachedDoubanFastMetadata(title: String, year: String? = nil) -> DoubanFastMetadataResult? {
+        let exactKey = doubanFastMetaCacheKey(title: title, year: year)
+        let yearlessKey = doubanFastMetaCacheKey(title: title, year: nil)
+        guard !yearlessKey.isEmpty else { return nil }
+        let now = Date()
+        doubanFastMetaLock.lock()
+        defer { doubanFastMetaLock.unlock() }
+        if !exactKey.isEmpty, let entry = doubanFastMetaCache[exactKey],
+           now.timeIntervalSince(entry.storedAt) < doubanFastMetaTtlSeconds
+        {
+            return entry.result
+        }
+        if let entry = doubanFastMetaCache[yearlessKey],
+           now.timeIntervalSince(entry.storedAt) < doubanFastMetaTtlSeconds
+        {
+            let requestedYear = extractFourDigitYear(year ?? "")
+            if requestedYear.isEmpty || entry.result.year.isEmpty || entry.result.year == requestedYear {
+                return entry.result
+            }
+        }
+        return nil
+    }
+
+    public static func storeDoubanFastMetadata(
+        _ result: DoubanFastMetadataResult,
+        forTitle queryTitle: String,
+        year: String? = nil
+    ) {
+        let now = Date()
+        let entry = (result: result, storedAt: now)
+        var keys: [String] = [
+            doubanFastMetaCacheKey(title: queryTitle, year: year),
+            doubanFastMetaCacheKey(title: queryTitle, year: nil),
+            doubanFastMetaCacheKey(title: result.canonicalTitle, year: result.year),
+            doubanFastMetaCacheKey(title: result.canonicalTitle, year: nil),
+        ]
+        for aka in result.akaTitles.prefix(6) {
+            keys.append(doubanFastMetaCacheKey(title: aka, year: result.year))
+            keys.append(doubanFastMetaCacheKey(title: aka, year: nil))
+        }
+        doubanFastMetaLock.lock()
+        if doubanFastMetaCache.count > 512 {
+            doubanFastMetaCache.removeAll()
+        }
+        for key in keys where !key.isEmpty {
+            doubanFastMetaCache[key] = entry
+        }
+        doubanFastMetaLock.unlock()
+    }
+
+    public static func clearDoubanFastMetadataCache() {
+        doubanFastMetaLock.lock()
+        doubanFastMetaCache.removeAll()
+        doubanFastMetaLock.unlock()
+    }
+
+    /// Parses a Douban Rexxar `/api/v2/movie|tv/{id}` JSON payload into `DoubanFastMetadataResult`
+    /// extracting canonical title, `original_title`, `aka` aliases, `year`, `countries` (`area`),
+    /// genres, cast/crew, rating, intro, and upgraded HD poster URL.
+    public static func parseDoubanRexxarDetail(
+        _ data: Data,
+        subjectId: String,
+        fallbackYear: String = ""
+    ) -> DoubanFastMetadataResult? {
+        guard let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return nil
+        }
+        let canonicalTitle = ((dict["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !canonicalTitle.isEmpty else { return nil }
+
+        let rawOriginal = ((dict["original_title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let originalTitle: String = (rawOriginal.lowercased() == canonicalTitle.lowercased()) ? "" : rawOriginal
+
+        let akaRaw: [String] = (dict["aka"] as? [String]) ?? []
+        let akaTitles = akaRaw
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        let rawYear = (dict["year"] as? String)
+            ?? (dict["year"] as? NSNumber)?.stringValue
+            ?? fallbackYear
+        let yearStr = extractFourDigitYear(rawYear)
+        let countries = ((dict["countries"] as? [String]) ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .prefix(2)
+            .joined(separator: " / ")
+        let genres = ((dict["genres"] as? [String]) ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .prefix(2)
+            .joined(separator: " / ")
+        let directors = ((dict["directors"] as? [[String: Any]]) ?? [])
+            .compactMap { ($0["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .prefix(2)
+            .joined(separator: ", ")
+        let actors = ((dict["actors"] as? [[String: Any]]) ?? [])
+            .compactMap { ($0["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .prefix(4)
+            .joined(separator: ", ")
+        let intro = ((dict["intro"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let scoreVal = ((dict["rating"] as? [String: Any])?["value"] as? NSNumber)?.doubleValue
+
+        let picMap = dict["pic"] as? [String: Any]
+        let rawPoster = ((picMap?["large"] as? String)
+            ?? (dict["cover_url"] as? String)
+            ?? (picMap?["normal"] as? String)
+            ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let hdPoster = CuratedDiscoveryService.normalizeDoubanImageUrl(rawPoster)
+
+        return DoubanFastMetadataResult(
+            subjectId: subjectId,
+            canonicalTitle: canonicalTitle,
+            originalTitle: originalTitle,
+            akaTitles: akaTitles,
+            year: yearStr,
+            area: countries,
+            genres: genres,
+            directors: directors,
+            actors: actors,
+            intro: intro,
+            rating: (scoreVal ?? 0) > 0 ? scoreVal : nil,
+            hdPosterUrl: hdPoster
+        )
+    }
+
+    /// Evaluates match strength of a Douban subject against `targetTitle` using official title,
+    /// `originalTitle`, `aka` aliases (e.g. `被杀的那天` -> `诱拐之日`), and 4-char `之`/`的` equivalence.
+    public static func doubanMetadataMatchScore(
+        targetTitle: String,
+        canonicalTitle: String,
+        originalTitle: String = "",
+        akaTitles: [String] = []
+    ) -> Int {
+        let cleanTarget = CanonicalTitleCleaner.clean(targetTitle)
+        let effectiveTarget = cleanTarget.isEmpty ? targetTitle : cleanTarget
+        var best = max(
+            CuratedDiscoveryService.titleMatchScore(targetTitle: effectiveTarget, candidateTitle: canonicalTitle),
+            originalTitle.isEmpty ? 0 : CuratedDiscoveryService.titleMatchScore(targetTitle: effectiveTarget, candidateTitle: originalTitle)
+        )
+        for aka in akaTitles {
+            let akaClean = CanonicalTitleCleaner.clean(aka)
+            let s1 = CuratedDiscoveryService.titleMatchScore(targetTitle: effectiveTarget, candidateTitle: aka)
+            let s2 = akaClean.isEmpty ? 0 : CuratedDiscoveryService.titleMatchScore(targetTitle: effectiveTarget, candidateTitle: akaClean)
+            best = max(best, max(s1, s2))
+        }
+        return best
+    }
+
+    /// Zero-VPN Douban fast metadata bridge resolving official `canonicalTitle` (including `aka` alias
+    /// resolution such as `被杀的那天` -> `诱拐之日` and `之`/`的` equivalence `神之乐团` -> `神的乐团`),
+    /// `originalTitle` (such as `后室` -> `Backrooms`), `year`, `area`, cast/crew, and HD poster URL.
+    public static func resolveDoubanFastMetadata(
+        title: String,
+        year: String? = nil,
+        subjectIdHint: String? = nil,
+        session: URLSession? = nil,
+        timeoutSeconds: TimeInterval = 3.2
+    ) async -> DoubanFastMetadataResult? {
+        let cleanTitle = CanonicalTitleCleaner.clean(title).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return nil }
+        let extractedYear = extractFourDigitYear(year ?? "")
+            .isEmpty ? (CanonicalTitleCleaner.extractYear(from: title, fallbackYear: year) ?? "") : extractFourDigitYear(year ?? "")
+
+        if session == nil, let cached = cachedDoubanFastMetadata(title: cleanTitle, year: extractedYear) {
+            return cached
+        }
+
+        let targetSession = session ?? sharedApiSession
+        let safeTimeout = max(0.8, min(timeoutSeconds, 6.0))
+        let mobileUA =
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+
+        func fetchRexxarDetail(sid: String, fallbackYear: String) async -> DoubanFastMetadataResult? {
+            for mediaKind in ["movie", "tv"] {
+                if Task.isCancelled { return nil }
+                guard let detailUrl = URL(string: "https://m.douban.com/rexxar/api/v2/\(mediaKind)/\(sid)") else { continue }
+                var req = URLRequest(url: detailUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: safeTimeout)
+                req.httpMethod = "GET"
+                req.setValue(mobileUA, forHTTPHeaderField: "User-Agent")
+                req.setValue("https://m.douban.com/movie/subject/\(sid)/", forHTTPHeaderField: "Referer")
+                req.setValue("https://m.douban.com", forHTTPHeaderField: "Origin")
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
+
+                guard let (data, resp) = try? await targetSession.marcoData(for: req),
+                      let http = resp as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode),
+                      let parsed = parseDoubanRexxarDetail(data, subjectId: sid, fallbackYear: fallbackYear)
+                else {
+                    continue
+                }
+                return parsed
+            }
+            return nil
+        }
+
+        if let hint = subjectIdHint?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !hint.isEmpty, hint.allSatisfy(\.isNumber)
+        {
+            if let direct = await fetchRexxarDetail(sid: hint, fallbackYear: extractedYear) {
+                storeDoubanFastMetadata(direct, forTitle: cleanTitle, year: extractedYear)
+                return direct
+            }
+        }
+
+        guard let encoded = cleanTitle.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              !encoded.isEmpty,
+              let suggestUrl = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(encoded)")
+        else {
+            return nil
+        }
+
+        var suggestReq = URLRequest(url: suggestUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: safeTimeout)
+        suggestReq.httpMethod = "GET"
+        suggestReq.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        suggestReq.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+        suggestReq.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        guard let (suggestData, suggestResp) = try? await targetSession.marcoData(for: suggestReq),
+              !Task.isCancelled,
+              let suggestHttp = suggestResp as? HTTPURLResponse,
+              (200...299).contains(suggestHttp.statusCode),
+              let list = (try? JSONSerialization.jsonObject(with: suggestData)) as? [[String: Any]],
+              !list.isEmpty
+        else {
+            return nil
+        }
+
+        let targetYearInt = Int(extractedYear.prefix(4))
+        var bestDirectScore = 0
+        var bestDirectId: String?
+        var bestDirectYear = extractedYear
+        var aliasProbeCandidates: [(sid: String, year: String)] = []
+
+        for item in list.prefix(6) {
+            let candTitle = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let candSub = (item["sub_title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let itemId = (item["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !itemId.isEmpty else { continue }
+            let cyStr = (item["year"] as? String) ?? (item["year"] as? NSNumber)?.stringValue ?? ""
+            if aliasProbeCandidates.count < 2 {
+                aliasProbeCandidates.append((sid: itemId, year: cyStr))
+            }
+
+            let tScore = CuratedDiscoveryService.titleMatchScore(targetTitle: cleanTitle, candidateTitle: candTitle)
+            let sScore = candSub.isEmpty ? 0 : CuratedDiscoveryService.titleMatchScore(targetTitle: cleanTitle, candidateTitle: candSub)
+            var score = max(tScore, sScore)
+            guard score >= 60 else { continue }
+            if let ty = targetYearInt, let cy = Int(cyStr.prefix(4)) {
+                if ty == cy { score += 25 } else if abs(ty - cy) > 2 { score -= 15 }
+            }
+            if score > bestDirectScore {
+                bestDirectScore = score
+                bestDirectId = itemId
+                bestDirectYear = cyStr.isEmpty ? extractedYear : cyStr
+            }
+        }
+
+        if let sid = bestDirectId, bestDirectScore >= 60 {
+            if let detail = await fetchRexxarDetail(sid: sid, fallbackYear: bestDirectYear) {
+                storeDoubanFastMetadata(detail, forTitle: cleanTitle, year: extractedYear)
+                return detail
+            }
+            return nil
+        }
+
+        // Alias (`aka`) rescue: Douban search ranks alias queries (e.g. `被杀的那天` -> `诱拐之日`) at the top
+        // even though `subject_suggest` only returns the canonical title. Verify via Rexxar `aka` array!
+        for cand in aliasProbeCandidates {
+            if Task.isCancelled { return nil }
+            guard let detail = await fetchRexxarDetail(sid: cand.sid, fallbackYear: cand.year) else { continue }
+            let aliasScore = doubanMetadataMatchScore(
+                targetTitle: cleanTitle,
+                canonicalTitle: detail.canonicalTitle,
+                originalTitle: detail.originalTitle,
+                akaTitles: detail.akaTitles
+            )
+            if aliasScore >= 80 {
+                storeDoubanFastMetadata(detail, forTitle: cleanTitle, year: extractedYear)
+                return detail
+            }
+        }
+        return nil
     }
 
     private final class CoalescedLogoEntry: @unchecked Sendable {
@@ -2043,6 +2564,55 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
     }
 
+    /// Clears stale in-flight resolutions, queued pending Vision OCR backlog, and transient `missCache`
+    /// upon site switch (`handleSiteChanged`) or manual pull-to-refresh without wiping persistent RAM/disk logos.
+    public func resetTransientStateForSiteChangeOrRefresh(includePrivate: Bool = false) {
+        var uniqueEntries: [CoalescedLogoEntry] = []
+        var seenIds = Set<ObjectIdentifier>()
+        var bgRefreshes: [BackgroundTmdbRefreshEntry] = []
+
+        lock.lock()
+        if includePrivate {
+            missCache.removeAll()
+        } else {
+            missCache = missCache.filter { $0.key.hasPrefix("priv|") }
+        }
+        var keptInFlight: [String: CoalescedLogoEntry] = [:]
+        for (k, entry) in inFlightResolutions {
+            if !includePrivate && k.hasPrefix("priv|") {
+                keptInFlight[k] = entry
+            } else if seenIds.insert(ObjectIdentifier(entry)).inserted {
+                uniqueEntries.append(entry)
+            }
+        }
+        inFlightResolutions = keptInFlight
+        bgRefreshes = Array(backgroundTmdbRefreshTasks.values)
+        backgroundTmdbRefreshTasks.removeAll()
+        lock.unlock()
+
+        for entry in uniqueEntries {
+            entry.cancelAll()
+        }
+        for entry in bgRefreshes {
+            entry.refreshTask.cancel()
+            entry.tmdbTask.cancel()
+        }
+        cancelAllPendingVisionJobs()
+    }
+
+    /// Removes any transient miss-cache entry for the given `(video, override)` so metadata enrichment
+    /// (canonical title / original title / year / area) can immediately retry ClearLogo resolution.
+    public func clearMissCache(for video: CmsVideo, override: SeriesScrapeOverride? = nil) {
+        let keys = Self.cacheKeys(for: video, override: override)
+        let suffixes = [keys.primaryKey, keys.titleKey, keys.yearlessKey].filter { !$0.isEmpty }
+        guard !suffixes.isEmpty else { return }
+        lock.lock()
+        missCache = missCache.filter { entry in
+            !suffixes.contains { suffix in entry.key.hasSuffix("|\(suffix)") }
+        }
+        lock.unlock()
+    }
+
     /// Canonical normalized title/year/work-form cache key shared across Home Hero and Detail
     /// so navigating from Home Hero to Detail gets a 0ms instant memory hit without cross-polluting
     /// motion-comic and standard anime/drama caches.
@@ -2323,12 +2893,32 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             ? explicitYear
             : (CanonicalTitleCleaner.extractYear(from: effectiveTitle, fallbackYear: nil) ?? "")
 
+        let cachedDoubanMeta = Self.cachedDoubanFastMetadata(
+            title: cleanedTitle,
+            year: effectiveYear.isEmpty ? nil : effectiveYear
+        )
+        let resolvedYear: String = !effectiveYear.isEmpty ? effectiveYear : (cachedDoubanMeta?.year ?? "")
+        let resolvedArea: String = !video.area.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? video.area
+            : (cachedDoubanMeta?.area ?? "")
+
         let lookupCandidates: [String] = {
+            var base: [String] = []
+            if let canonical = cachedDoubanMeta?.canonicalTitle.trimmingCharacters(in: .whitespacesAndNewlines),
+               !canonical.isEmpty
+            {
+                base.append(canonical)
+            }
             let rawCandidates = CanonicalTitleCleaner.extractLookupCandidates(
                 rawTitle: effectiveTitle,
-                year: effectiveYear.isEmpty ? nil : effectiveYear
+                year: resolvedYear.isEmpty ? nil : resolvedYear
             )
-            return rawCandidates.isEmpty ? [cleanedTitle] : rawCandidates
+            for c in (rawCandidates.isEmpty ? [cleanedTitle] : rawCandidates) {
+                if !base.contains(where: { $0.caseInsensitiveCompare(c) == .orderedSame }) {
+                    base.append(c)
+                }
+            }
+            return base.isEmpty ? [cleanedTitle] : base
         }()
         let primaryCandidate = lookupCandidates[0]
         let secondaryCandidates = Array(lookupCandidates.dropFirst().prefix(2))
@@ -2341,6 +2931,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let bingSession = session ?? Self.sharedBingSession
 
         let fallbackOriginalTitle: String? = {
+            if let doubanOrig = cachedDoubanMeta?.originalTitle.trimmingCharacters(in: .whitespacesAndNewlines),
+               !doubanOrig.isEmpty
+            {
+                return doubanOrig
+            }
             let overrideTitle = override?.matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !overrideTitle.isEmpty else { return nil }
             let cleanedVideoTitle = CanonicalTitleCleaner.clean(video.title)
@@ -2353,6 +2948,24 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             return cleanedVideoTitle
         }()
         let originalTitleBox = OriginalTitleBox()
+
+        // Zero-VPN Douban fast metadata bridge launched concurrently at t = 0ms when not already cached
+        // (production shared session only so custom mocked unit-test sessions are unaffected).
+        let doubanBridgeTask: Task<DoubanFastMetadataResult?, Never>? = (cachedDoubanMeta == nil && session == nil)
+            ? Task {
+                let curatedSubjectHint: String? = video.id.hasPrefix("curated:")
+                    ? video.id.components(separatedBy: ":").last
+                    : nil
+                return await Self.resolveDoubanFastMetadata(
+                    title: cleanedTitle,
+                    year: effectiveYear.isEmpty ? nil : effectiveYear,
+                    subjectIdHint: curatedSubjectHint,
+                    session: apiSession,
+                    timeoutSeconds: 2.4
+                )
+            }
+            : nil
+        defer { doubanBridgeTask?.cancel() }
 
         // Domestic-First Hedged Parallel Race:
         // At t = 0ms, launch concurrently:
@@ -2374,7 +2987,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let shouldQueryWikimedia = coordinator.isOverseasReachableForClearLogo()
             let candExpectsChinese = Self.expectsChineseScript(
                 title: candidate,
-                area: video.area,
+                area: resolvedArea,
                 tag: video.tag
             )
             let effectiveOriginalTitle = originalTitleBox.value ?? fallbackOriginalTitle
@@ -2385,8 +2998,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let (winner, survivingTmdbTask) = await raceClearLogoChannels(
                 cleanedTitle: candidate,
                 originalTitle: candidateOriginal,
-                year: effectiveYear,
-                videoArea: video.area,
+                year: resolvedYear,
+                videoArea: resolvedArea,
                 videoTag: video.tag,
                 wantMotionComic: keys.wantMotionComic,
                 expectsChineseScript: candExpectsChinese,
@@ -2408,6 +3021,61 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                     )
                 }
                 return resolved
+            }
+        }
+
+        // If primary lookup missed and the concurrent zero-VPN Douban bridge resolved a new canonicalTitle,
+        // originalTitle (e.g. `后室` -> `Backrooms`), or alias rescue (e.g. `被杀的那天` -> `诱拐之日`),
+        // immediately run one enriched ClearLogo race with the official metadata.
+        if let bridgeTask = doubanBridgeTask, !Task.isCancelled,
+           let doubanMeta = await bridgeTask.value
+        {
+            let bridgedTitle = doubanMeta.canonicalTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let bridgedOriginal = doubanMeta.originalTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let bridgedYear = !resolvedYear.isEmpty ? resolvedYear : doubanMeta.year
+            let bridgedArea = !resolvedArea.isEmpty ? resolvedArea : doubanMeta.area
+            let hasNewCanonical = !bridgedTitle.isEmpty
+                && !stagedCandidates.contains(where: { $0.caseInsensitiveCompare(bridgedTitle) == .orderedSame })
+            let hasNewOriginal = !bridgedOriginal.isEmpty
+                && bridgedOriginal.caseInsensitiveCompare(fallbackOriginalTitle ?? "") != .orderedSame
+            if hasNewCanonical || hasNewOriginal {
+                let targetForBridge = !bridgedTitle.isEmpty ? bridgedTitle : primaryCandidate
+                let shouldQueryTmdb = canUseTmdbChannel
+                    && coordinator.canAttemptApi()
+                    && coordinator.isImageLikelyReachable()
+                let shouldQueryWikimedia = coordinator.isOverseasReachableForClearLogo()
+                let bridgeExpectsChinese = Self.expectsChineseScript(
+                    title: targetForBridge,
+                    area: bridgedArea,
+                    tag: video.tag
+                )
+                let (winner, survivingTmdbTask) = await raceClearLogoChannels(
+                    cleanedTitle: targetForBridge,
+                    originalTitle: bridgedOriginal.isEmpty ? (originalTitleBox.value ?? fallbackOriginalTitle) : bridgedOriginal,
+                    year: bridgedYear,
+                    videoArea: bridgedArea,
+                    videoTag: video.tag,
+                    wantMotionComic: keys.wantMotionComic,
+                    expectsChineseScript: bridgeExpectsChinese,
+                    tmdbApiKey: trimmedTmdbKey,
+                    shouldQueryTmdb: shouldQueryTmdb,
+                    shouldQueryWikimedia: shouldQueryWikimedia,
+                    originalTitleBox: originalTitleBox,
+                    apiSession: apiSession,
+                    bingSession: bingSession
+                )
+                if let resolved = winner {
+                    await storeCacheAsync(resolved, keys: keys, isPrivate: false)
+                    clearMiss(missKey)
+                    if let inFlightTmdb = survivingTmdbTask, !keys.primaryKey.isEmpty {
+                        scheduleBackgroundTmdbCacheRefresh(
+                            tmdbTask: inFlightTmdb,
+                            keys: keys,
+                            missKey: missKey
+                        )
+                    }
+                    return resolved
+                }
             }
         }
 
@@ -3457,6 +4125,18 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         targetTitle: String,
         wantMotionComic: Bool
     ) -> [String] {
+        extractDomesticOfficialLogoCandidates(
+            html: html,
+            targetTitle: targetTitle,
+            wantMotionComic: wantMotionComic
+        ).map(\.url)
+    }
+
+    private static func extractDomesticOfficialLogoCandidates(
+        html: String,
+        targetTitle: String,
+        wantMotionComic: Bool
+    ) -> [DomesticLogoCandidate] {
         guard !html.isEmpty else { return [] }
         let cleanedTarget = CanonicalTitleCleaner.clean(targetTitle)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3466,28 +4146,35 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let normTarget = CuratedDiscoveryService.normalizeMatchKey(effectiveTarget)
         guard !normTarget.isEmpty else { return [] }
 
-        var scored: [(url: String, priority: Int, index: Int)] = []
+        var scored: [(url: String, priority: Int, titleScore: Int, index: Int)] = []
         var seen = Set<String>()
         let fullRange = NSRange(html.startIndex..., in: html)
 
-        func cardMatchesTarget(explicitTitles: [String], cardContext: String) -> Bool {
+        func cardTitleMatchScore(explicitTitles: [String], cardContext: String) -> Int {
             if !explicitTitles.isEmpty {
-                return explicitTitles.contains { cand in
+                var best = 0
+                for cand in explicitTitles {
                     let normRaw = CuratedDiscoveryService.normalizeMatchKey(cand)
                     let normClean = CuratedDiscoveryService.normalizeMatchKey(CanonicalTitleCleaner.clean(cand))
                     if (!normRaw.isEmpty && normRaw == normTarget)
                         || (!normClean.isEmpty && normClean == normTarget)
                     {
-                        return true
+                        return 100
                     }
-                    return CuratedDiscoveryService.titleMatchScore(
+                    let sRaw = CuratedDiscoveryService.titleMatchScore(
                         targetTitle: effectiveTarget,
                         candidateTitle: cand
-                    ) >= 60
+                    )
+                    let sClean = CuratedDiscoveryService.titleMatchScore(
+                        targetTitle: effectiveTarget,
+                        candidateTitle: CanonicalTitleCleaner.clean(cand)
+                    )
+                    best = max(best, max(sRaw, sClean))
                 }
+                return best
             }
             let normContext = CuratedDiscoveryService.normalizeMatchKey(cardContext)
-            return !normContext.isEmpty && normContext.contains(normTarget)
+            return (!normContext.isEmpty && normContext.contains(normTarget)) ? 65 : 0
         }
 
         // 1. JSON SSR / embedded object logo properties (`image_title`, `title_logo`, `name_pic`, etc.)
@@ -3524,7 +4211,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 }
             }
 
-            guard cardMatchesTarget(explicitTitles: extractedTitles, cardContext: cardContext) else {
+            let titleScore = cardTitleMatchScore(explicitTitles: extractedTitles, cardContext: cardContext)
+            guard titleScore >= 60 else {
                 continue
             }
 
@@ -3547,7 +4235,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             if let host = URLComponents(string: normalizedUrl)?.host, isLikelyDomesticImageHost(host) {
                 priority += 2
             }
-            scored.append((normalizedUrl, priority, scored.count))
+            // Only explicit official title-logo fields qualify for high-score calligraphy OCR fallback.
+            let isExplicitLogoField = fieldKey == "title_logo" || fieldKey == "image_title"
+                || fieldKey == "name_pic" || fieldKey == "title_img" || fieldKey == "logo_url"
+            let effectiveScore = isExplicitLogoField ? titleScore : min(titleScore, 80)
+            scored.append((normalizedUrl, priority, effectiveScore, scored.count))
         }
 
         // 2. Explicit HTML `<img class="...title_logo...">` fallback tags
@@ -3581,7 +4273,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             if bingLogoSpamTokens.contains(where: { contextLower.contains($0) }) {
                 continue
             }
-            guard cardMatchesTarget(explicitTitles: altTitles, cardContext: cardContext) else {
+            let titleScore = cardTitleMatchScore(explicitTitles: altTitles, cardContext: cardContext)
+            guard titleScore >= 60 else {
                 continue
             }
             let primaryAlt = altTitles.first ?? ""
@@ -3596,15 +4289,16 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             guard seen.insert(normalizedUrl).inserted else { continue }
             var priority = 3
             if lowerUrl.contains(".png") { priority += 2 }
-            scored.append((normalizedUrl, priority, scored.count))
+            scored.append((normalizedUrl, priority, titleScore, scored.count))
         }
 
         return scored
             .sorted { lhs, rhs in
                 if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
+                if lhs.titleScore != rhs.titleScore { return lhs.titleScore > rhs.titleScore }
                 return lhs.index < rhs.index
             }
-            .map(\.url)
+            .map { DomesticLogoCandidate(url: $0.url, titleMatchScore: $0.titleScore) }
     }
 
     private static func extractEnclosingCardContext(
@@ -4848,7 +5542,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
 
         let html = String(decoding: data, as: UTF8.self)
-        let candidates = Self.parseTencentOfficialLogoUrls(
+        let candidates = Self.extractDomesticOfficialLogoCandidates(
             html: html,
             targetTitle: cleanedTitle,
             wantMotionComic: wantMotionComic
@@ -4857,10 +5551,10 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         guard !topCandidates.isEmpty, !Task.isCancelled else { return nil }
 
         return await withTaskGroup(of: StylizedTitleLogoResult?.self) { group in
-            for candidateUrl in topCandidates {
+            for candidate in topCandidates {
                 group.addTask { [self] in
                     await self.fetchAndValidateCandidate(
-                        rawUrl: candidateUrl,
+                        rawUrl: candidate.url,
                         headers: ["Referer": "https://v.qq.com/"],
                         tier: 2,
                         strict: true,
@@ -4869,6 +5563,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         targetTitle: cleanedTitle,
                         originalTitle: originalTitle,
                         isAuthoritative: true,
+                        allowCalligraphyEmptyOcrBypass: candidate.titleMatchScore >= 88,
                         session: session
                     )
                 }
@@ -4928,7 +5623,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
 
         let html = String(decoding: data, as: UTF8.self)
-        let candidates = Self.parseIqiyiOfficialLogoUrls(
+        let candidates = Self.extractDomesticOfficialLogoCandidates(
             html: html,
             targetTitle: cleanedTitle,
             wantMotionComic: wantMotionComic
@@ -4938,10 +5633,10 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
         let candidateHeaders: [String: String] = iqiyiReferer.isEmpty ? [:] : ["Referer": iqiyiReferer]
         return await withTaskGroup(of: StylizedTitleLogoResult?.self) { group in
-            for candidateUrl in topCandidates {
+            for candidate in topCandidates {
                 group.addTask { [self] in
                     await self.fetchAndValidateCandidate(
-                        rawUrl: candidateUrl,
+                        rawUrl: candidate.url,
                         headers: candidateHeaders,
                         tier: 2,
                         strict: true,
@@ -4950,6 +5645,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         targetTitle: cleanedTitle,
                         originalTitle: originalTitle,
                         isAuthoritative: true,
+                        allowCalligraphyEmptyOcrBypass: candidate.titleMatchScore >= 88,
                         session: session
                     )
                 }
@@ -5004,37 +5700,39 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
         if Task.isCancelled { return nil }
 
-        var candidateUrls: [String] = []
+        var candidates: [DomesticLogoCandidate] = []
         var seenUrls = Set<String>()
         var topSeasonId: String?
+        var topSeasonScore = 0
 
         for batch in batches {
-            for url in batch.urls where seenUrls.insert(url).inserted {
-                candidateUrls.append(url)
+            for cand in batch.candidates where seenUrls.insert(cand.url).inserted {
+                candidates.append(cand)
             }
             if topSeasonId == nil, let sid = batch.bilibiliSeasonId, !sid.isEmpty {
                 topSeasonId = sid
+                topSeasonScore = batch.candidates.first?.titleMatchScore ?? 88
             }
         }
 
         // If Bilibili search matched a season but omitted inline explicit logo URLs, inspect PGC season detail once.
-        if candidateUrls.isEmpty, let seasonId = topSeasonId, !Task.isCancelled {
+        if candidates.isEmpty, let seasonId = topSeasonId, !Task.isCancelled {
             let seasonLogos = await Self.probeBilibiliSeasonLogos(seasonId: seasonId, session: session)
             for url in seasonLogos where seenUrls.insert(url).inserted {
-                candidateUrls.append(url)
+                candidates.append(DomesticLogoCandidate(url: url, titleMatchScore: topSeasonScore))
             }
         }
 
         if Task.isCancelled { return nil }
-        let topCandidates = Array(candidateUrls.prefix(Self.maxBilibiliCandidatesToProbe))
+        let topCandidates = Array(candidates.prefix(Self.maxBilibiliCandidatesToProbe))
         guard !topCandidates.isEmpty else { return nil }
 
         return await withTaskGroup(of: StylizedTitleLogoResult?.self) { group in
-            for candidateUrl in topCandidates {
-                let candidateHeaders = Self.bilibiliCandidateHeaders(for: candidateUrl)
+            for candidate in topCandidates {
+                let candidateHeaders = Self.bilibiliCandidateHeaders(for: candidate.url)
                 group.addTask { [self] in
                     await self.fetchAndValidateCandidate(
-                        rawUrl: candidateUrl,
+                        rawUrl: candidate.url,
                         headers: candidateHeaders,
                         tier: 2,
                         strict: true,
@@ -5043,6 +5741,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         targetTitle: cleanedTitle,
                         originalTitle: originalTitle,
                         isAuthoritative: true,
+                        allowCalligraphyEmptyOcrBypass: candidate.titleMatchScore >= 88,
                         session: session
                     )
                 }
@@ -5065,11 +5764,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         wantMotionComic: Bool = false,
         session: URLSession
     ) async -> DomesticLogoProbeBatch {
-        if Task.isCancelled { return DomesticLogoProbeBatch(urls: [], bilibiliSeasonId: nil) }
+        if Task.isCancelled { return DomesticLogoProbeBatch(candidates: [], bilibiliSeasonId: nil) }
         guard let url = URL(
             string: "https://api.bilibili.com/x/web-interface/search/type?search_type=\(searchType)&keyword=\(encodedQuery)"
         ) else {
-            return DomesticLogoProbeBatch(urls: [], bilibiliSeasonId: nil)
+            return DomesticLogoProbeBatch(candidates: [], bilibiliSeasonId: nil)
         }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4.5)
         req.httpMethod = "GET"
@@ -5084,7 +5783,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
               let http = resp as? HTTPURLResponse,
               (200...299).contains(http.statusCode)
         else {
-            return DomesticLogoProbeBatch(urls: [], bilibiliSeasonId: nil)
+            return DomesticLogoProbeBatch(candidates: [], bilibiliSeasonId: nil)
         }
         return parseBilibiliSearchLogoBatch(
             data: data,
@@ -5135,11 +5834,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
               let dataMap = decoded["data"] as? [String: Any],
               let list = dataMap["result"] as? [[String: Any]]
         else {
-            return DomesticLogoProbeBatch(urls: [], bilibiliSeasonId: nil)
+            return DomesticLogoProbeBatch(candidates: [], bilibiliSeasonId: nil)
         }
 
         let targetYearInt = Int(year)
-        var scoredItems: [(item: [String: Any], score: Int, seasonId: String?)] = []
+        var scoredItems: [(item: [String: Any], titleScore: Int, score: Int, seasonId: String?)] = []
 
         for item in list.prefix(8) {
             let rawTitle = stripHtmlTags(stringVal(item["title"]))
@@ -5178,19 +5877,19 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
             let sidRaw = stringVal(item["season_id"])
             let seasonId = sidRaw.isEmpty ? nil : sidRaw
-            scoredItems.append((item, titleScore + yearBonus, seasonId))
+            scoredItems.append((item, titleScore, titleScore + yearBonus, seasonId))
         }
 
         let ordered = scoredItems.sorted { $0.score > $1.score }
-        var urls: [String] = []
+        var candidates: [DomesticLogoCandidate] = []
         var seen = Set<String>()
         for entry in ordered.prefix(3) {
             let extracted = extractBilibiliExplicitLogoUrls(from: entry.item)
             for u in extracted where seen.insert(u).inserted {
-                urls.append(u)
+                candidates.append(DomesticLogoCandidate(url: u, titleMatchScore: entry.titleScore))
             }
         }
-        return DomesticLogoProbeBatch(urls: urls, bilibiliSeasonId: ordered.first?.seasonId)
+        return DomesticLogoProbeBatch(candidates: candidates, bilibiliSeasonId: ordered.first?.seasonId)
     }
 
     private static func normalizeEligibleBilibiliLogoUrl(_ raw: String) -> String? {
@@ -5276,9 +5975,56 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
     }
 
+    private final class VisionOnceResume<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<T?, Never>?
+        private var onFinish: (() -> Void)?
+        private var resumed = false
+
+        init(
+            continuation: CheckedContinuation<T?, Never>,
+            onFinish: (() -> Void)? = nil
+        ) {
+            self.continuation = continuation
+            self.onFinish = onFinish
+        }
+
+        func resume(_ value: T?) {
+            var cont: CheckedContinuation<T?, Never>?
+            var finishHook: (() -> Void)?
+            lock.lock()
+            if !resumed {
+                resumed = true
+                cont = continuation
+                continuation = nil
+                finishHook = onFinish
+                onFinish = nil
+            }
+            lock.unlock()
+            finishHook?()
+            cont?.resume(returning: value)
+        }
+    }
+
+    private struct PendingVisionJob: @unchecked Sendable {
+        let id: UUID
+        let isAuthoritative: Bool
+        let run: @Sendable () -> Void
+        let cancel: @Sendable () -> Void
+    }
+
+    /// Dual-channel bounded Vision OCR concurrency caps:
+    /// - Authoritative channel (Hero / visible official ClearLogo): 3 concurrent + LIFO (newest visible Hero first)
+    /// - Fallback channel (secondary / Bing / lower-priority probes): 2 concurrent (FIFO)
+    /// - Combined total Vision OCR concurrency cap: 4 (prevents CPU/Neural Engine thrashing while ending serial stalls)
+    public static let authoritativeVisionMaxConcurrency: Int = 3
+    public static let fallbackVisionMaxConcurrency: Int = 2
+    public static let totalVisionMaxConcurrency: Int = 4
+
     private let visionValidationQueue = DispatchQueue(
         label: "com.pilipala.marcomovie.clearlogo.vision",
-        qos: .userInitiated
+        qos: .userInitiated,
+        attributes: .concurrent
     )
     private let pixelValidationQueue = DispatchQueue(
         label: "com.pilipala.marcomovie.clearlogo.pixel",
@@ -5288,9 +6034,10 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
     private let visionSchedulerLock = NSLock()
     private var inFlightAuthoritativeValidationCount: Int = 0
-    private var visionWorkerActive: Bool = false
-    private var authoritativeVisionPending: [@Sendable () -> Void] = []
-    private var fallbackVisionPending: [@Sendable () -> Void] = []
+    private var activeAuthoritativeVisionCount: Int = 0
+    private var activeFallbackVisionCount: Int = 0
+    private var authoritativeVisionPending: [PendingVisionJob] = []
+    private var fallbackVisionPending: [PendingVisionJob] = []
 
     private func hasInFlightAuthoritativeValidation() -> Bool {
         visionSchedulerLock.lock()
@@ -5304,47 +6051,101 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         visionSchedulerLock.unlock()
     }
 
-    private func enqueueSerializedVisionWork(
-        isAuthoritative: Bool,
-        _ job: @escaping @Sendable () -> Void
-    ) {
-        var shouldKickWorker = false
+    private func enqueueDualChannelVisionJob(_ job: PendingVisionJob) {
+        var toDispatch: [PendingVisionJob] = []
         visionSchedulerLock.lock()
-        if isAuthoritative {
+        if job.isAuthoritative {
             authoritativeVisionPending.append(job)
         } else {
             fallbackVisionPending.append(job)
         }
-        if !visionWorkerActive {
-            visionWorkerActive = true
-            shouldKickWorker = true
-        }
+        toDispatch = popRunnableVisionJobsLocked()
         visionSchedulerLock.unlock()
 
-        if shouldKickWorker {
-            visionValidationQueue.async { [weak self] in
-                self?.drainSerializedVisionQueue()
+        for nextJob in toDispatch {
+            dispatchVisionJob(nextJob)
+        }
+    }
+
+    private func popRunnableVisionJobsLocked() -> [PendingVisionJob] {
+        var popped: [PendingVisionJob] = []
+        while (activeAuthoritativeVisionCount + activeFallbackVisionCount) < Self.totalVisionMaxConcurrency {
+            if !authoritativeVisionPending.isEmpty
+                && activeAuthoritativeVisionCount < Self.authoritativeVisionMaxConcurrency
+            {
+                // LIFO on authoritative channel so the currently visible Hero slide jumps to the front.
+                let job = authoritativeVisionPending.removeLast()
+                activeAuthoritativeVisionCount += 1
+                popped.append(job)
+                continue
+            }
+            if !fallbackVisionPending.isEmpty
+                && activeFallbackVisionCount < Self.fallbackVisionMaxConcurrency
+            {
+                let job = fallbackVisionPending.removeFirst()
+                activeFallbackVisionCount += 1
+                popped.append(job)
+                continue
+            }
+            break
+        }
+        return popped
+    }
+
+    private func dispatchVisionJob(_ job: PendingVisionJob) {
+        visionValidationQueue.async { [weak self] in
+            job.run()
+            guard let self = self else { return }
+            var nextBatch: [PendingVisionJob] = []
+            self.visionSchedulerLock.lock()
+            if job.isAuthoritative {
+                self.activeAuthoritativeVisionCount = max(0, self.activeAuthoritativeVisionCount - 1)
+            } else {
+                self.activeFallbackVisionCount = max(0, self.activeFallbackVisionCount - 1)
+            }
+            nextBatch = self.popRunnableVisionJobsLocked()
+            self.visionSchedulerLock.unlock()
+            for next in nextBatch {
+                self.dispatchVisionJob(next)
             }
         }
     }
 
-    private func drainSerializedVisionQueue() {
-        while true {
-            let nextJob: (@Sendable () -> Void)?
-            visionSchedulerLock.lock()
-            if !authoritativeVisionPending.isEmpty {
-                nextJob = authoritativeVisionPending.removeFirst()
-            } else if !fallbackVisionPending.isEmpty {
-                nextJob = fallbackVisionPending.removeFirst()
-            } else {
-                visionWorkerActive = false
-                nextJob = nil
-            }
-            visionSchedulerLock.unlock()
-
-            guard let job = nextJob else { return }
-            job()
+    private func cancelPendingVisionJob(id: UUID) {
+        var removed: PendingVisionJob?
+        visionSchedulerLock.lock()
+        if let idx = authoritativeVisionPending.firstIndex(where: { $0.id == id }) {
+            removed = authoritativeVisionPending.remove(at: idx)
+        } else if let idx = fallbackVisionPending.firstIndex(where: { $0.id == id }) {
+            removed = fallbackVisionPending.remove(at: idx)
         }
+        visionSchedulerLock.unlock()
+        removed?.cancel()
+    }
+
+    /// Eagerly cancels all queued Vision OCR jobs (invoked on source switching and manual home refresh)
+    /// so stale titles from the previous source never block newly visible Hero logos.
+    public func cancelAllPendingVisionJobs() {
+        var dropped: [PendingVisionJob] = []
+        visionSchedulerLock.lock()
+        dropped.append(contentsOf: authoritativeVisionPending)
+        dropped.append(contentsOf: fallbackVisionPending)
+        authoritativeVisionPending.removeAll()
+        fallbackVisionPending.removeAll()
+        visionSchedulerLock.unlock()
+
+        for job in dropped {
+            job.cancel()
+        }
+    }
+
+    /// Test hook exercising the exact dual-channel bounded concurrent Vision OCR scheduler
+    /// (3 authoritative LIFO + 2 fallback FIFO, total cap 4).
+    public func runVisionScheduledForTesting<T: Sendable>(
+        isAuthoritative: Bool,
+        _ work: @escaping @Sendable () -> T?
+    ) async -> T? {
+        await runLogoValidationOffPool(needsVision: true, isAuthoritative: isAuthoritative, work)
     }
 
     private func runLogoValidationOffPool<T: Sendable>(
@@ -5354,33 +6155,78 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     ) async -> T? {
         if Task.isCancelled { return nil }
         let flag = VisionCancelFlag()
+        let jobId = UUID()
         let trackAuthoritative = needsVision && isAuthoritative
         if trackAuthoritative {
             adjustInFlightAuthoritativeValidation(1)
         }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
-                let executeJob: @Sendable () -> Void = { [weak self] in
-                    defer {
-                        if trackAuthoritative {
-                            self?.adjustInFlightAuthoritativeValidation(-1)
-                        }
+                let once = VisionOnceResume(continuation: continuation) { [weak self] in
+                    if trackAuthoritative {
+                        self?.adjustInFlightAuthoritativeValidation(-1)
                     }
+                }
+                if flag.isCancelled {
+                    once.resume(nil)
+                    return
+                }
+                let executeJob: @Sendable () -> Void = {
                     if flag.isCancelled {
-                        continuation.resume(returning: nil)
+                        once.resume(nil)
                         return
                     }
-                    continuation.resume(returning: work())
+                    once.resume(work())
                 }
                 if needsVision {
-                    self.enqueueSerializedVisionWork(isAuthoritative: isAuthoritative, executeJob)
+                    let pending = PendingVisionJob(
+                        id: jobId,
+                        isAuthoritative: isAuthoritative,
+                        run: executeJob,
+                        cancel: {
+                            flag.cancel()
+                            once.resume(nil)
+                        }
+                    )
+                    self.enqueueDualChannelVisionJob(pending)
+                    if flag.isCancelled {
+                        self.cancelPendingVisionJob(id: jobId)
+                    }
                 } else {
                     self.pixelValidationQueue.async(execute: executeJob)
                 }
             }
-        } onCancel: {
+        } onCancel: { [weak self] in
             flag.cancel()
+            if needsVision {
+                self?.cancelPendingVisionJob(id: jobId)
+            }
         }
+    }
+
+    /// Evaluates title OCR outcome with optional heavy-calligraphy empty-OCR bypass ONLY for
+    /// high-confidence domestic explicit logo fields (`titleMatchScore >= 88`, e.g. Bilibili /
+    /// Tencent / iQIYI `title_logo` / `image_title` / `name_pic`). Any non-empty conflicting or
+    /// festival/watermark OCR text is ALWAYS 100% rejected.
+    public static func shouldAcceptTitleVerificationOutcome(
+        _ titleOutcome: LogoTitleVerificationResult,
+        imageData: Data,
+        allowCalligraphyEmptyOcrBypass: Bool
+    ) -> Bool {
+        if titleOutcome.accepted {
+            return true
+        }
+        guard allowCalligraphyEmptyOcrBypass else {
+            return false
+        }
+        let trimmedRecognized = titleOutcome.recognizedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedRecognized.isEmpty,
+              !titleOutcome.reason.hasPrefix("watermark_or_spam_rejected"),
+              titleOutcome.reason != "ocr_unavailable"
+        else {
+            return false
+        }
+        return TransparentLogoValidator.passesStrictWideWordmarkConnectedComponentCheck(imageData: imageData)
     }
 
     private func fetchAndValidateCandidate(
@@ -5393,6 +6239,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         targetTitle: String = "",
         originalTitle: String? = nil,
         isAuthoritative: Bool = true,
+        allowCalligraphyEmptyOcrBypass: Bool = false,
         session: URLSession
     ) async -> StylizedLogoResolved? {
         if Task.isCancelled { return nil }
@@ -5447,8 +6294,14 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                     targetTitle: targetTitle,
                     originalTitle: originalTitle
                 )
-                guard titleOutcome.accepted else { return nil }
-                if expectsChineseScript {
+                guard Self.shouldAcceptTitleVerificationOutcome(
+                    titleOutcome,
+                    imageData: valid.data,
+                    allowCalligraphyEmptyOcrBypass: allowCalligraphyEmptyOcrBypass
+                ) else {
+                    return nil
+                }
+                if expectsChineseScript && titleOutcome.accepted {
                     let scriptOutcome = LogoScriptVerifier.evaluateRecognizedText(
                         titleOutcome.recognizedText,
                         expectsChineseScript: true

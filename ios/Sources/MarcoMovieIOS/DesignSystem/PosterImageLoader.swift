@@ -57,7 +57,7 @@ public enum PosterResolutionBucket: String, Equatable, Sendable {
 }
 
 /// Thread-safe bounded 3-lane concurrency scheduler + overseas TMDB channel isolation:
-/// - Lane 0 (`.heroImmediate`, max concurrent = 4, FIFO): Home Hero, Stage 1 Detail, Stage 2 Mini-Stage main artwork.
+/// - Lane 0 (`.heroImmediate`, max concurrent = 6, LIFO): Home Hero, Stage 1 Detail, Stage 2 Mini-Stage main artwork.
 /// - Lane 1 (`.visibleCard`, max concurrent = 12, LIFO): visible grid/carousel cards (newest visible card wins during fast scroll).
 /// - Lane 2 (`.backgroundPrefetch`, max concurrent = 2, FIFO): background prefetch (never starves visible UI).
 /// - Overseas TMDB Cap (`tmdb.org` / `themoviedb.org`, max concurrent = 3, LIFO): guarantees slow overseas requests
@@ -77,7 +77,7 @@ internal final class PosterPriorityScheduler: @unchecked Sendable {
 
     private let lock = NSLock()
     private var lanes: [PosterImageLoader.LoadPriority: LaneState] = [
-        .heroImmediate: LaneState(maxConcurrent: 4, lifo: false),
+        .heroImmediate: LaneState(maxConcurrent: 6, lifo: true),
         .visibleCard: LaneState(maxConcurrent: 12, lifo: true),
         .backgroundPrefetch: LaneState(maxConcurrent: 2, lifo: false),
     ]
@@ -117,6 +117,12 @@ internal final class PosterPriorityScheduler: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return lanes[priority]?.maxConcurrent ?? 4
+    }
+
+    func isLifo(for priority: PosterImageLoader.LoadPriority) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return lanes[priority]?.lifo ?? false
     }
 
     var tmdbOverseasMaxConcurrency: Int {
@@ -964,6 +970,21 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
     }
 
+    /// Clears transient negative/miss poster caches on source switching and manual Home pull-to-refresh
+    /// so slow or temporarily failed Hero covers immediately retry on the new feed.
+    public func clearTransientFailureCachesForRefresh() {
+        textlessLock.lock()
+        textlessKeyArtMissUntil.removeAll()
+        textlessLock.unlock()
+
+        stateQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.backfillFailedAt.removeAll()
+            self.uhdUpgradeFailedAt.removeAll()
+        }
+        cancelAllPrefetches()
+    }
+
     /// One-time upgrade migration to poster enhancement cache schema v3 (`textless_v3|`, work-form isolated).
     /// Eagerly clears in-memory textless key-art caches, purges legacy disk files under `marco_ios_poster_cache`,
     /// resets the disk filename index, and clears `URLCache` so previously cached unisolated or low-authority posters are invalidated.
@@ -1099,6 +1120,17 @@ public final class PosterImageLoader: @unchecked Sendable {
             ObjectIdentifier(_privateSession),
             ObjectIdentifier(_privateInsecureSession),
         ]
+    }
+
+    public static let heroCmsAttemptTimeoutSeconds: TimeInterval = 1.6
+    public static let heroHedgeDelaySeconds: TimeInterval = 0.85
+
+    public var heroImmediateMaxConcurrencyForTesting: Int {
+        priorityScheduler.maxConcurrency(for: .heroImmediate)
+    }
+
+    public var heroImmediateIsLifoForTesting: Bool {
+        priorityScheduler.isLifo(for: .heroImmediate)
     }
 
     public var visibleCardMaxConcurrencyForTesting: Int {
@@ -1532,6 +1564,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                         preferHighRes: preferHighRes,
                         maxPixelDimension: maxPixelDimension,
                         bucket: bucket,
+                        priority: priority,
                         displayScale: displayScale,
                         primaryKey: primaryKey,
                         backfillKey: backfillKey,
@@ -2967,6 +3000,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         preferHighRes: Bool,
         maxPixelDimension: CGFloat,
         bucket: PosterResolutionBucket,
+        priority: LoadPriority = .visibleCard,
         displayScale: CGFloat,
         primaryKey: String,
         backfillKey: String?,
@@ -2981,6 +3015,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         let effectiveYear = parsedTitle.extractedYear ?? year
         let isPad = currentIsPadDevice()
         let maxPxInt = Int(maxPixelDimension)
+        let isHeroFetch = (priority == .heroImmediate || bucket == .heroUhd)
         let canAutoUpgradeUhd = (bucket == .heroUhd && !isPrivate && maxPixelDimension >= 1800 && !cleanTitle.isEmpty)
 
         // 1. Base64 Data URL (`data:image/...;base64,...`)
@@ -3198,6 +3233,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         // 4. Multi-stage HTTP(S) anti-hotlink fetch chain
         //    Priority 1: Direct HD/UHD fetch (automatically unwrapping CatPaw `/imageProxy?url=...`)
         //    Priority 2: Automatic local loopback CatPaw proxy fallback for failed `/imageProxy` or direct `catpaw://` URLs
+        //    Hero Fast-Load Hedge: For public Hero slides, tighten CMS `vod_pic` single-attempt timeout
+        //    to 1.6s and start concurrent Douban + Baidu Baike HD poster hedging at 0.85s if CMS has not returned.
         if !rawUrlString.isEmpty {
             let attempts = Self.buildFetchAttempts(
                 rawUrlString: rawUrlString,
@@ -3205,43 +3242,218 @@ public final class PosterImageLoader: @unchecked Sendable {
                 preferHighRes: preferHighRes,
                 maxPixelDimension: maxPixelDimension
             )
+            let cmsAttemptTimeout: TimeInterval = isHeroFetch ? Self.heroCmsAttemptTimeoutSeconds : 3.0
+            let catpawProxyTimeout: TimeInterval = isHeroFetch ? 2.4 : 5.0
             var fetchedResult: (image: UIImage, data: Data)?
-            if !attempts.isEmpty {
-                let policy = await resolveMediaServerPolicy(for: attempts[0].url)
-                fetchedResult = await executeFetchAttempts(
-                    attempts,
-                    isPrivate: isPrivate,
-                    policy: policy,
-                    maxPixelDimension: maxPixelDimension,
-                    displayScale: displayScale,
-                    autoCorrectSidewaysPortrait: maxPixelDimension >= 600,
-                    inFlightEntry: inFlightEntry
-                )
+            var hedgedResult: (image: UIImage, data: Data, resolvedUrl: String)?
+
+            let canHedgeHero: Bool
+            if isHeroFetch && !isPrivate && !cleanTitle.isEmpty {
+                let isDemo = await MainActor.run { AppStateStore.shared.isSimulatorDemoMode }
+                canHedgeHero = !isDemo
+            } else {
+                canHedgeHero = false
             }
 
-            if fetchedResult == nil, !Task.isCancelled, isCatpawProxyCandidate {
-                if let localProxyUrlStr = try? await CatpawSourceHost.shared.resolveLocalProxyUrl(rawProxySource),
-                   let localProxyUrl = Self.makeSafeURL(from: localProxyUrlStr)
-                {
-                    var proxyHeaders = Self.mergeHeaders(base: callerHeaders, override: rawExtracted.headers)
-                    if !Self.hasHeader("accept", in: proxyHeaders) {
-                        proxyHeaders["Accept"] = Self.genericAccept
+            if canHedgeHero {
+                enum HeroFetchRaceWinner: @unchecked Sendable {
+                    case primary(image: UIImage, data: Data)
+                    case hedged(image: UIImage, data: Data, resolvedUrl: String)
+                }
+
+                let winner: HeroFetchRaceWinner? = await withTaskGroup(of: HeroFetchRaceWinner?.self) { group in
+                    group.addTask { [weak self] in
+                        guard let self = self else { return nil }
+                        var localFetched: (image: UIImage, data: Data)?
+                        if !attempts.isEmpty {
+                            let policy = await self.resolveMediaServerPolicy(for: attempts[0].url)
+                            localFetched = await self.executeFetchAttempts(
+                                attempts,
+                                isPrivate: isPrivate,
+                                policy: policy,
+                                maxPixelDimension: maxPixelDimension,
+                                displayScale: displayScale,
+                                autoCorrectSidewaysPortrait: maxPixelDimension >= 600,
+                                inFlightEntry: inFlightEntry,
+                                attemptTimeoutSeconds: cmsAttemptTimeout
+                            )
+                        }
+                        if localFetched == nil, !Task.isCancelled, isCatpawProxyCandidate {
+                            if let localProxyUrlStr = try? await CatpawSourceHost.shared.resolveLocalProxyUrl(rawProxySource),
+                               let localProxyUrl = Self.makeSafeURL(from: localProxyUrlStr)
+                            {
+                                var proxyHeaders = Self.mergeHeaders(base: callerHeaders, override: rawExtracted.headers)
+                                if !Self.hasHeader("accept", in: proxyHeaders) {
+                                    proxyHeaders["Accept"] = Self.genericAccept
+                                }
+                                let proxyAttempt = PosterFetchAttempt(
+                                    url: localProxyUrl,
+                                    headers: Self.canonicalizeHeaders(proxyHeaders)
+                                )
+                                localFetched = await self.executeFetchAttempts(
+                                    [proxyAttempt],
+                                    isPrivate: isPrivate,
+                                    policy: nil,
+                                    maxPixelDimension: maxPixelDimension,
+                                    displayScale: displayScale,
+                                    autoCorrectSidewaysPortrait: maxPixelDimension >= 600,
+                                    inFlightEntry: inFlightEntry,
+                                    attemptTimeoutSeconds: catpawProxyTimeout
+                                )
+                            }
+                        }
+                        if let valid = localFetched {
+                            return .primary(image: valid.image, data: valid.data)
+                        }
+                        return nil
                     }
-                    let proxyAttempt = PosterFetchAttempt(
-                        url: localProxyUrl,
-                        headers: Self.canonicalizeHeaders(proxyHeaders)
-                    )
+
+                    group.addTask { [weak self] in
+                        let delayNs = UInt64(Self.heroHedgeDelaySeconds * 1_000_000_000)
+                        try? await Task.sleep(nanoseconds: delayNs)
+                        guard !Task.isCancelled, let self = self else { return nil }
+                        if let hedged = await self.resolveHeroHedgePosterByDoubanAndBaike(
+                            title: cleanTitle,
+                            year: effectiveYear,
+                            preferHighRes: preferHighRes,
+                            maxPixelDimension: maxPixelDimension,
+                            displayScale: displayScale,
+                            preferPortrait: preferPortrait,
+                            wantMotionComic: effectiveMotionComic
+                        ) {
+                            return .hedged(
+                                image: hedged.image,
+                                data: hedged.data,
+                                resolvedUrl: hedged.resolvedUrl
+                            )
+                        }
+                        return nil
+                    }
+
+                    var firstValid: HeroFetchRaceWinner?
+                    while let outcome = await group.next() {
+                        if let valid = outcome {
+                            firstValid = valid
+                            group.cancelAll()
+                            break
+                        }
+                    }
+                    return firstValid
+                }
+
+                if let winner = winner {
+                    switch winner {
+                    case .primary(let image, let data):
+                        fetchedResult = (image, data)
+                    case .hedged(let image, let data, let resolvedUrl):
+                        hedgedResult = (image, data, resolvedUrl)
+                    }
+                }
+            } else {
+                if !attempts.isEmpty {
+                    let policy = await resolveMediaServerPolicy(for: attempts[0].url)
                     fetchedResult = await executeFetchAttempts(
-                        [proxyAttempt],
+                        attempts,
                         isPrivate: isPrivate,
-                        policy: nil,
+                        policy: policy,
                         maxPixelDimension: maxPixelDimension,
                         displayScale: displayScale,
                         autoCorrectSidewaysPortrait: maxPixelDimension >= 600,
                         inFlightEntry: inFlightEntry,
-                        attemptTimeoutSeconds: 5.0
+                        attemptTimeoutSeconds: cmsAttemptTimeout
                     )
                 }
+
+                if fetchedResult == nil, !Task.isCancelled, isCatpawProxyCandidate {
+                    if let localProxyUrlStr = try? await CatpawSourceHost.shared.resolveLocalProxyUrl(rawProxySource),
+                       let localProxyUrl = Self.makeSafeURL(from: localProxyUrlStr)
+                    {
+                        var proxyHeaders = Self.mergeHeaders(base: callerHeaders, override: rawExtracted.headers)
+                        if !Self.hasHeader("accept", in: proxyHeaders) {
+                            proxyHeaders["Accept"] = Self.genericAccept
+                        }
+                        let proxyAttempt = PosterFetchAttempt(
+                            url: localProxyUrl,
+                            headers: Self.canonicalizeHeaders(proxyHeaders)
+                        )
+                        fetchedResult = await executeFetchAttempts(
+                            [proxyAttempt],
+                            isPrivate: isPrivate,
+                            policy: nil,
+                            maxPixelDimension: maxPixelDimension,
+                            displayScale: displayScale,
+                            autoCorrectSidewaysPortrait: maxPixelDimension >= 600,
+                            inFlightEntry: inFlightEntry,
+                            attemptTimeoutSeconds: catpawProxyTimeout
+                        )
+                    }
+                }
+            }
+
+            if let hedged = hedgedResult {
+                if canAutoUpgradeUhd && !Self.meetsUhdResolutionGate(
+                    image: hedged.image,
+                    isRegularOrPad: isPad,
+                    maxPixelDimension: maxPxInt,
+                    preferPortrait: preferPortrait
+                ) {
+                    let cardKey = Self.cacheKey(
+                        urlString: hedged.resolvedUrl,
+                        headers: [:],
+                        isPrivate: false,
+                        preferHighRes: false,
+                        bucket: .card
+                    )
+                    storeInMemory(hedged.image, keys: [cardKey], isPrivate: false)
+                    let plan = UhdUpgradePlan(
+                        primaryKey: primaryKey,
+                        rawUrlString: rawUrlString,
+                        callerHeaders: callerHeaders,
+                        title: cleanTitle,
+                        year: effectiveYear,
+                        backfillKey: backfillKey,
+                        maxPixelDimension: maxPixelDimension,
+                        displayScale: displayScale,
+                        preferPortrait: preferPortrait,
+                        wantMotionComic: effectiveMotionComic,
+                        hasQualifiedOriginalPortraitPoster: preferPortrait && Self.isQualifiedOriginalPortraitPoster(hedged.image),
+                        fallbackImage: hedged.image
+                    )
+                    return PipelineOutcome(image: hedged.image, uhdUpgradePlan: plan)
+                }
+
+                let resolvedUrlKey = Self.cacheKey(
+                    urlString: hedged.resolvedUrl,
+                    headers: [:],
+                    isPrivate: false,
+                    preferHighRes: preferHighRes,
+                    bucket: bucket,
+                    maxPixelDimension: maxPxInt
+                )
+                var memKeys = [primaryKey, resolvedUrlKey]
+                if let bKey = backfillKey { memKeys.append(bKey) }
+                if let yKey = yearlessBackfillKey, yKey != backfillKey { memKeys.append(yKey) }
+                storeInMemory(hedged.image, keys: memKeys, isPrivate: false)
+                let dataToSave = hedged.data
+                let resolvedDiskKey = Self.diskCacheKey(
+                    urlString: hedged.resolvedUrl,
+                    headers: [:],
+                    preferHighRes: preferHighRes,
+                    maxPixelDimension: maxPxInt
+                )
+                diskQueue.async { [weak self] in
+                    if let dKey = directDiskKey {
+                        self?.writeToDisk(data: dataToSave, cacheKey: dKey)
+                    }
+                    if let bDiskKey = backfillDiskKey {
+                        self?.writeToDisk(data: dataToSave, cacheKey: bDiskKey)
+                    }
+                    if let yDiskKey = yearlessBackfillDiskKey, yDiskKey != backfillDiskKey {
+                        self?.writeToDisk(data: dataToSave, cacheKey: yDiskKey)
+                    }
+                    self?.writeToDisk(data: dataToSave, cacheKey: resolvedDiskKey)
+                }
+                return PipelineOutcome(image: hedged.image, uhdUpgradePlan: nil)
             }
 
             if let fetched = fetchedResult {
@@ -3434,6 +3646,135 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
 
         return PipelineOutcome(image: nil, uhdUpgradePlan: nil)
+    }
+
+    /// Concurrent Douban + Baidu Baike HD poster hedge launched at 0.85s when a CMS Hero `vod_pic`
+    /// has not yet responded, eliminating blank Hero backgrounds on slow/dead source CDNs.
+    private func resolveHeroHedgePosterByDoubanAndBaike(
+        title: String,
+        year: String?,
+        preferHighRes: Bool,
+        maxPixelDimension: CGFloat,
+        displayScale: CGFloat,
+        preferPortrait: Bool,
+        wantMotionComic: Bool
+    ) async -> (image: UIImage, data: Data, resolvedUrl: String)? {
+        guard !Task.isCancelled else { return nil }
+        let cachedMeta = StylizedTitleLogoService.cachedDoubanFastMetadata(title: title, year: year)
+        let effectiveTitle = {
+            let canonical = cachedMeta?.canonicalTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return canonical.isEmpty ? title : canonical
+        }()
+        let effectiveYear = {
+            let metaYear = cachedMeta?.year.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return metaYear.isEmpty ? year : metaYear
+        }()
+        let cachedDoubanPoster = cachedMeta?.hdPosterUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let maxPxInt = Int(maxPixelDimension)
+
+        struct HedgeHit: @unchecked Sendable {
+            let image: UIImage
+            let data: Data
+            let resolvedUrl: String
+        }
+
+        let hit: HedgeHit? = await withTaskGroup(of: HedgeHit?.self) { group in
+            // Hedge Lane A: Douban HD poster (0ms fast-bridge cache hit or subject_suggest HD lookup)
+            group.addTask { [weak self] in
+                guard let self = self, !Task.isCancelled else { return nil }
+                let candidateUrl: String?
+                if !cachedDoubanPoster.isEmpty {
+                    candidateUrl = Self.upgradeUrlToHd(
+                        cachedDoubanPoster,
+                        preferHighRes: true,
+                        maxPixelDimension: maxPxInt
+                    )
+                } else {
+                    candidateUrl = await self.queryDoubanSuggestPosterSingle(
+                        candidate: effectiveTitle,
+                        year: effectiveYear,
+                        preferHighRes: true,
+                        maxPixelDimension: maxPxInt,
+                        originalTitle: title,
+                        wantMotionComic: wantMotionComic
+                    )
+                }
+                guard !Task.isCancelled, let rawUrl = candidateUrl, !rawUrl.isEmpty else { return nil }
+                let attempts = Self.buildFetchAttempts(
+                    rawUrlString: rawUrl,
+                    callerHeaders: [:],
+                    preferHighRes: true,
+                    maxPixelDimension: maxPixelDimension
+                )
+                guard !attempts.isEmpty,
+                      let fetched = await self.executeFetchAttempts(
+                          attempts,
+                          isPrivate: false,
+                          policy: nil,
+                          maxPixelDimension: maxPixelDimension,
+                          displayScale: displayScale,
+                          autoCorrectSidewaysPortrait: true,
+                          attemptTimeoutSeconds: 2.2
+                      )
+                else {
+                    return nil
+                }
+                let pw = Self.decodedPixelWidth(of: fetched.image)
+                let ph = Self.decodedPixelHeight(of: fetched.image)
+                guard min(pw, ph) >= 240, max(pw, ph) >= 360 else { return nil }
+                return HedgeHit(image: fetched.image, data: fetched.data, resolvedUrl: rawUrl)
+            }
+
+            // Hedge Lane B: Baidu Baike HD poster / key-art lookup
+            group.addTask { [weak self] in
+                guard let self = self, !Task.isCancelled else { return nil }
+                let urls = await self.queryBaiduBaikePosterUrls(
+                    title: effectiveTitle,
+                    year: effectiveYear,
+                    preferPortrait: preferPortrait,
+                    wantMotionComic: wantMotionComic
+                )
+                for candidateUrl in urls.prefix(2) {
+                    guard !Task.isCancelled else { return nil }
+                    let attempts = Self.buildFetchAttempts(
+                        rawUrlString: candidateUrl,
+                        callerHeaders: [:],
+                        preferHighRes: preferHighRes,
+                        maxPixelDimension: maxPixelDimension
+                    )
+                    guard !attempts.isEmpty else { continue }
+                    if let fetched = await self.executeFetchAttempts(
+                        attempts,
+                        isPrivate: false,
+                        policy: nil,
+                        maxPixelDimension: maxPixelDimension,
+                        displayScale: displayScale,
+                        autoCorrectSidewaysPortrait: true,
+                        attemptTimeoutSeconds: 2.2
+                    ) {
+                        let pw = Self.decodedPixelWidth(of: fetched.image)
+                        let ph = Self.decodedPixelHeight(of: fetched.image)
+                        if min(pw, ph) >= 240 && max(pw, ph) >= 360 {
+                            return HedgeHit(image: fetched.image, data: fetched.data, resolvedUrl: candidateUrl)
+                        }
+                    }
+                }
+                return nil
+            }
+
+            var first: HedgeHit?
+            while let result = await group.next() {
+                if let valid = result {
+                    first = valid
+                    group.cancelAll()
+                    break
+                }
+            }
+            return first
+        }
+
+        guard let hit = hit else { return nil }
+        return (hit.image, hit.data, hit.resolvedUrl)
     }
 
     private func executeFetchAttempts(

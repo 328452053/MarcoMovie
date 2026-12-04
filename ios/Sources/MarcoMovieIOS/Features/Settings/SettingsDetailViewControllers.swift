@@ -2016,9 +2016,29 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
 public final class AiLabSettingsViewController: MarcoBaseSettingsTableController {
     private var isTestingAi = false
     private var aiTestNote = "点击向当前配置的 AI 模型发送连通性探测请求"
+    private let autoUnlockQuickConfig: Bool
+    private let onDismissed: (() -> Void)?
 
-    public init(store: AppStateStore = .shared) {
+    public init(
+        store: AppStateStore = .shared,
+        autoUnlockQuickConfig: Bool = false,
+        onDismissed: (() -> Void)? = nil
+    ) {
+        self.autoUnlockQuickConfig = autoUnlockQuickConfig
+        self.onDismissed = onDismissed
         super.init(pageTitle: "AI 观影实验室", store: store)
+    }
+
+    private var isQuickConfigUnlocked: Bool {
+        if store.isAiLabUnlocked || autoUnlockQuickConfig {
+            return true
+        }
+        let key = store.storage.aiSecret().trimmingCharacters(in: .whitespacesAndNewlines)
+        if !key.isEmpty {
+            return true
+        }
+        let cfg = store.storage.aiConfig()
+        return cfg.authMode == .localNoAuth || AiService.isLoopbackBaseUrl(cfg.baseUrl)
     }
 
     deinit {
@@ -2033,6 +2053,21 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
             name: .marcoPrivacyDidChange,
             object: nil
         )
+        if presentingViewController != nil, navigationController?.viewControllers.first === self {
+            navigationItem.rightBarButtonItem = UIBarButtonItem(
+                title: "完成",
+                style: .done,
+                target: self,
+                action: #selector(handleModalDoneTapped)
+            )
+        }
+    }
+
+    @objc private func handleModalDoneTapped() {
+        let cb = onDismissed
+        dismiss(animated: true) {
+            cb?()
+        }
     }
 
     @objc private func handlePrivacyDidChange() {
@@ -2072,10 +2107,15 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
 
         switch indexPath.section {
         case 0:
-            let unlocked = store.isAiLabUnlocked
-            let sub = unlocked
-                ? "已解锁（\(store.cachedAiLabClaims?.subject ?? "AI Lab")）· 点击清除或更换"
-                : "输入 MMAILAB1 离线 Ed25519 口令以解锁全部实验特性"
+            let unlocked = isQuickConfigUnlocked
+            let sub: String
+            if store.isAiLabUnlocked {
+                sub = "已解锁（\(store.cachedAiLabClaims?.subject ?? "AI Lab")）· 点击清除或更换"
+            } else if autoUnlockQuickConfig || unlocked {
+                sub = "已自动解锁快捷配置 · 填写模型与 API Key 保存后立即生效"
+            } else {
+                sub = "输入 MMAILAB1 离线 Ed25519 口令或直接填写 API Key 启用"
+            }
             return makeSubtitleCell(
                 title: unlocked ? "AI 实验室已解锁" : "输入 Ed25519 口令解锁",
                 subtitle: sub,
@@ -2103,10 +2143,10 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
             }
 
         case 2:
-            let unlocked = store.isAiLabUnlocked
+            let unlocked = isQuickConfigUnlocked
             switch indexPath.row {
             case 0:
-                return makeToggleCell(title: "启用 AI 观影能力", subtitle: unlocked ? nil : "需先输入 Ed25519 口令解锁实验室", isOn: unlocked && cfg.enabled) { [weak self] on in
+                return makeToggleCell(title: "启用 AI 观影能力", subtitle: unlocked ? nil : "需先填写 API Key 或输入口令解锁实验室", isOn: unlocked && cfg.enabled) { [weak self] on in
                     self?.updateAiToggle(on) { $0.enabled = on }
                 }
             case 1:
@@ -2164,7 +2204,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
     }
 
     private func updateAiToggle(_ on: Bool, mutation: (inout AiConfig) -> Void) {
-        guard store.isAiLabUnlocked else {
+        guard isQuickConfigUnlocked else {
             tableView.reloadSections(IndexSet(integer: 2), with: .none)
             promptPasscodeUnlock()
             return
@@ -2299,7 +2339,12 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                 if !preset.defaultBaseUrl.isEmpty { cfg.baseUrl = preset.defaultBaseUrl }
                 if !preset.defaultModel.isEmpty { cfg.model = preset.defaultModel }
                 cfg.fastModel = preset.defaultFastModel
+                if preset.authMode == .localNoAuth {
+                    cfg.enabled = true
+                    cfg.subtitleTranslateEnabled = true
+                }
                 self.store.storage.saveAiConfig(cfg)
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
                 self.tableView.reloadData()
             })
         }
@@ -2315,6 +2360,22 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
             guard let self = self else { return }
             let key = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             try? self.store.storage.setAiSecret(key)
+            if !key.isEmpty {
+                var cfg = self.store.storage.aiConfig()
+                cfg.enabled = true
+                cfg.subtitleTranslateEnabled = true
+                if cfg.baseUrl.isEmpty || cfg.model.isEmpty,
+                   let defaultPreset = AiService.presets.first(where: { $0.id == "deepseek" }) ?? AiService.presets.first
+                {
+                    if cfg.baseUrl.isEmpty { cfg.baseUrl = defaultPreset.defaultBaseUrl }
+                    if cfg.model.isEmpty { cfg.model = defaultPreset.defaultModel }
+                    if cfg.fastModel.isEmpty { cfg.fastModel = defaultPreset.defaultFastModel }
+                    cfg.protocolType = defaultPreset.protocolType
+                    cfg.authMode = defaultPreset.authMode
+                }
+                self.store.storage.saveAiConfig(cfg)
+            }
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
             self.tableView.reloadData()
         })
         present(alert, animated: true)
@@ -2334,6 +2395,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
             next.model = f[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             next.fastModel = f[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             self.store.storage.saveAiConfig(next)
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
             self.tableView.reloadData()
         })
         present(alert, animated: true)

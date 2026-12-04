@@ -892,7 +892,8 @@ public final class CinemaDepthTitleView: UIView {
         isPrivate: Bool = false,
         maxWidth: CGFloat = 320,
         maxHeight: CGFloat = 78,
-        alignment: NSTextAlignment = .center
+        alignment: NSTextAlignment = .center,
+        forceRetryWithEnrichedMetadata: Bool = false
     ) {
         let cacheStore = CinemaDecodedLogoCacheStore.shared
         let keys = cacheStore.makeDecodedLogoKeys(for: video, override: override)
@@ -904,14 +905,16 @@ public final class CinemaDepthTitleView: UIView {
         let displayTitle = effectiveDisplayTitle.isEmpty ? video.title : effectiveDisplayTitle
 
         // No-self-cancel guard: when normalizedTitle, directLogoUrl & privacy scope are unchanged
-        // (e.g. async year/metadata backfill or geometry update), preserve active logo / in-flight task with zero flash!
+        // (e.g. geometry update), preserve active logo / in-flight task with zero flash!
+        // When `forceRetryWithEnrichedMetadata == true` and ClearLogo is NOT yet shown, allow re-triggering
+        // resolution with the newly discovered canonicalTitle / originalTitle / year / area.
         let hasValidIdentity = !keys.normalizedTitle.isEmpty || !keys.directLogoUrl.isEmpty
         if hasValidIdentity,
            keys.normalizedTitle == activeNormalizedTitleKey,
            keys.directLogoUrl == activeDirectLogoUrl,
            keys.wantMotionComic == activeWantMotionComic,
            isPrivate == activeIsPrivate,
-           (isShowingClearLogo || resolveTask != nil)
+           (isShowingClearLogo || (resolveTask != nil && !forceRetryWithEnrichedMetadata))
         {
             configuredMaxWidth = max(140, maxWidth)
             configuredMaxHeight = max(44, maxHeight)

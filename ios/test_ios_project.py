@@ -2335,6 +2335,180 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "V18UcSubtitlesLibraryAndNetdiskParityTests.swift must be referenced in project.pbxproj",
         )
 
+    def test_v19_dolby_vision_mkv_subtitles_ai_button_and_home_hero_clearlogo_guardrails(self) -> None:
+        """V19 regression guardrails covering all 5 real-device fixes across Dolby Vision, toolbar/AI button, subtitles, and Home Hero/ClearLogo."""
+        # Version & Bundle ID invariance
+        ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
+        self.assertEqual(ed["ios"]["versionName"], "0.8.0")
+        self.assertEqual(ed["ios"]["buildNumber"], 107)
+
+        pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
+        pbx = plistlib.loads(pbx_path.read_bytes())
+        referenced_paths = {
+            obj.get("path")
+            for obj in pbx["objects"].values()
+            if isinstance(obj, dict) and obj.get("isa") == "PBXFileReference"
+        }
+
+        # 1. Dolby Vision MKV/MP4 bitstream RPU probe & libplacebo-grade EDR color pipeline
+        dv_probe_path = IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "DolbyVisionStreamProbe.swift"
+        self.assertTrue(dv_probe_path.is_file(), "DolbyVisionStreamProbe.swift must exist")
+        self.assertIn(
+            f"../{dv_probe_path.relative_to(IOS_DIR).as_posix()}",
+            referenced_paths,
+            "DolbyVisionStreamProbe.swift must be registered in project.pbxproj",
+        )
+        dv_probe_src = dv_probe_path.read_text(encoding="utf-8")
+        for token in (
+            "struct DolbyVisionColorMatrices",
+            "libplaceboDoviLms2Rgb",
+            "profile5Default",
+            "computeLmsToBt2020Matrix",
+            "final class DolbyVisionStreamProbe",
+            "probeByteCount: Int = 393_216",
+            "probeMp4DvcC",
+            "probeMatroskaBlockAdditionDvcC",
+            "scanHevcRpuNals",
+            "removeEmulationPreventionBytes",
+            "parseHevcRpuNalPayload",
+            "shouldPreActivateHeuristicProfile5",
+        ):
+            self.assertIn(token, dv_probe_src, f"DolbyVisionStreamProbe.swift missing {token}")
+
+        mpv_view_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoMpvMetalView.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "MetalCspUniforms",
+            "inputRangeMode",
+            "yccToRgbMatrix",
+            "lmsToBt2020Matrix",
+            "DolbyVisionStreamProbe.shared.probe",
+            "DolbyVisionStreamProbe.shouldPreActivateHeuristicProfile5",
+            'setPropertyString("target-prim", value: "auto")',
+            'setPropertyString("target-trc", value: "auto")',
+            'setPropertyString("tone-mapping", value: "clip")',
+            "itur_2100_PQ",
+            "wantsExtendedDynamicRangeContent",
+            "0.08",
+        ):
+            self.assertIn(token, mpv_view_src, f"MarcoMpvMetalView.swift missing {token}")
+        self.assertNotIn(
+            'setPropertyString("target-prim", value: "bt.2020")',
+            mpv_view_src,
+            "MarcoMpvMetalView.swift must NEVER force target-prim=bt.2020 on DV5",
+        )
+        self.assertNotIn(
+            'setPropertyString("target-trc", value: "pq")',
+            mpv_view_src,
+            "MarcoMpvMetalView.swift must NEVER force target-trc=pq on DV5",
+        )
+
+        # 2. Toolbar "字幕/弹幕" rename + right-side floating AI button aligned with lock button
+        toolbar_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "PlayerToolbarCustomizerViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn('"字幕/弹幕"', toolbar_src, "PlayerToolbarCustomizerViewController must use fixed 字幕/弹幕 label")
+        self.assertNotIn('"弹幕 / 字幕"', toolbar_src, "PlayerToolbarCustomizerViewController must not retain old 弹幕 / 字幕 label")
+
+        cinema_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "CinemaPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            '"字幕/弹幕"',
+            "aiFloatingButton",
+            "marco.player.ai_floating_button",
+            "aiFloatingButton.centerYAnchor.constraint(equalTo: lockToggleButton.centerYAnchor)",
+            "CinemaAiCompanionSheetViewController",
+            "autoUnlockQuickConfig: true",
+            "SubtitleDocumentCodec.stripMarkup",
+            "priorityPositionMs: priorityPosMs",
+        ):
+            self.assertIn(token, cinema_src, f"CinemaPlayerViewController.swift missing {token}")
+        self.assertNotIn('"弹幕关"', cinema_src, "CinemaPlayerViewController must not render old 弹幕关 toolbar text")
+        self.assertNotIn('"弹幕/字幕"', cinema_src, "CinemaPlayerViewController must not retain old 弹幕/字幕 text")
+        self.assertNotIn(
+            "MMMpvNativeBridge.resolvedSystemSubtitleFontsDirectory() != nil",
+            cinema_src,
+            "CinemaPlayerViewController must not hide subtitleBackdropView based on resolvedSystemSubtitleFontsDirectory()",
+        )
+
+        # 3. Transparent libmpv text-sub burn-in + unified CoreText subtitle overlay & sliding-window AI refine
+        mpv_mm_src = (IOS_DIR / "Sources" / "MarcoNativeBridges" / "MMMpvNativeBridge.mm").read_text(encoding="utf-8")
+        for token in (
+            '"sub-ass-override"',
+            '"strip"',
+            '"sub-color"',
+            '"sub-border-color"',
+            '"sub-shadow-color"',
+            '"#00000000"',
+        ):
+            self.assertIn(token, mpv_mm_src, f"MMMpvNativeBridge.mm missing {token}")
+
+        ai_svc_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiService.swift").read_text(encoding="utf-8")
+        for token in (
+            "public static func stripMarkup(",
+            "public static func prioritizedBatchSlices(",
+            "priorityPositionMs: Int64 = 0",
+        ):
+            self.assertIn(token, ai_svc_src, f"AiService.swift missing {token}")
+
+        # 4. Home Hero poster fast-load + ClearLogo dual-channel concurrency & zero-VPN Douban fast bridge
+        logo_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "StylizedTitleLogoService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "authoritativeVisionMaxConcurrency: Int = 3",
+            "fallbackVisionMaxConcurrency: Int = 2",
+            "totalVisionMaxConcurrency: Int = 4",
+            "func cancelAllPendingVisionJobs()",
+            "func resetTransientStateForSiteChangeOrRefresh(",
+            "struct DoubanFastMetadataResult",
+            "func resolveDoubanFastMetadata(",
+            "func passesStrictWideWordmarkConnectedComponentCheck(",
+            "func shouldAcceptTitleVerificationOutcome(",
+            "allowCalligraphyEmptyOcrBypass",
+        ):
+            self.assertIn(token, logo_src, f"StylizedTitleLogoService.swift missing {token}")
+
+        home_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "HomeViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "StylizedTitleLogoService.shared.resetTransientStateForSiteChangeOrRefresh()",
+            "PosterImageLoader.shared.clearTransientFailureCachesForRefresh()",
+            "StylizedTitleLogoService.resolveDoubanFastMetadata(",
+            "forceRetryWithEnrichedMetadata: true",
+            "mergeDoubanMetadataOverride",
+        ):
+            self.assertIn(token, home_src, f"HomeViewController.swift missing {token}")
+        self.assertNotIn(
+            "Task.sleep(nanoseconds: 1_200_000_000)",
+            home_src,
+            "HomeViewController must remove the 1.2s artificial sleep before Hero Douban fast metadata enrichment",
+        )
+
+        poster_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "PosterImageLoader.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            ".heroImmediate: LaneState(maxConcurrent: 6, lifo: true)",
+            "heroCmsAttemptTimeoutSeconds: TimeInterval = 1.6",
+            "heroHedgeDelaySeconds: TimeInterval = 0.85",
+            "func clearTransientFailureCachesForRefresh()",
+            "resolveHeroHedgePosterByDoubanAndBaike",
+        ):
+            self.assertIn(token, poster_src, f"PosterImageLoader.swift missing {token}")
+
+        # 5. V19 Swift unit test presence & project.pbxproj registration
+        v19_test_path = IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "V19DolbyVisionSubtitlesAiButtonAndHeroClearLogoTests.swift"
+        self.assertTrue(v19_test_path.is_file(), "V19DolbyVisionSubtitlesAiButtonAndHeroClearLogoTests.swift must exist")
+        self.assertIn(
+            f"../{v19_test_path.relative_to(IOS_DIR).as_posix()}",
+            referenced_paths,
+            "V19DolbyVisionSubtitlesAiButtonAndHeroClearLogoTests.swift must be referenced in project.pbxproj",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
