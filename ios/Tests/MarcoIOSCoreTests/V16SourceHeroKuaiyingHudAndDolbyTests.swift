@@ -578,9 +578,14 @@ final class V16SourceHeroKuaiyingHudAndDolbyTests: XCTestCase {
         ])
 
         let fetchCount = V16LockedBox<Int>(0)
+        let configProbeCount = V16LockedBox<Int>(0)
         await host.setBundleFetcher { requestedUrl in
             if requestedUrl.hasSuffix(".md5") {
                 return Data("\(bundleMd5)\n".utf8)
+            }
+            if requestedUrl.hasSuffix("index.config.js") {
+                configProbeCount.withLock { $0 += 1 }
+                throw MarcoError.networkFailure("HTTP 404")
             }
             fetchCount.withLock { $0 += 1 }
             try await Task.sleep(nanoseconds: 60_000_000)
@@ -602,6 +607,7 @@ final class V16SourceHeroKuaiyingHudAndDolbyTests: XCTestCase {
             }
         }
         XCTAssertEqual(fetchCount.value, 1, "Single-flight deduplication must fetch missing bundle exactly once across concurrent callers")
+        XCTAssertEqual(configProbeCount.value, 1, "Single-flight deduplication must probe optional index.config.js at most once across concurrent callers")
         XCTAssertTrue(
             FileManager.default.fileExists(atPath: catpawRoot.appendingPathComponent("\(bundleHash)/index.cjs").path),
             "Self-healed bundle must be staged on disk"
