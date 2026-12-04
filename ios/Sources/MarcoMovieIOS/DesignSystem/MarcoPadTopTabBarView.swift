@@ -382,6 +382,7 @@ public final class MarcoPadTopTabBarView: UIView, UIPointerInteractionDelegate {
     public override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil {
+            refreshAllButtonStyles()
             refreshIndicatorBorder()
             if !isAnimatingSelectionIndicator {
                 applySelectionIndicatorFrameImmediately()
@@ -484,8 +485,23 @@ public final class MarcoPadTopTabBarView: UIView, UIPointerInteractionDelegate {
         return bg
     }
 
+    @available(iOS 15.0, *)
+    private static func applyLockedConfiguration(
+        _ cfg: UIButton.Configuration,
+        to button: UIButton
+    ) {
+        // Temporarily enable configuration updates so UIKit resolves title/image layout & tint
+        // cleanly for `.normal` state (`isSelected == false`), then immediately disable automatic
+        // updates so state transitions never synthesize a secondary selection plate.
+        button.automaticallyUpdatesConfiguration = true
+        button.configuration = cfg
+        button.updateConfiguration()
+        button.automaticallyUpdatesConfiguration = false
+    }
+
     private func configureTabButton(_ button: UIButton, spec: TabSpec, isSelected: Bool) {
-        let foreground: UIColor = isSelected ? Self.activeForegroundColor : MarcoColors.secondaryText
+        let foreground: UIColor = (isSelected ? Self.activeForegroundColor : MarcoColors.secondaryText)
+            .resolvedColor(with: traitCollection)
         let fontSize: CGFloat = isCompactDuoLayout ? 12.0 : 13.5
         let iconSize: CGFloat = isCompactDuoLayout ? 12.0 : 13.5
         let font = UIFont.systemFont(ofSize: fontSize, weight: isSelected ? .semibold : .medium)
@@ -501,18 +517,21 @@ public final class MarcoPadTopTabBarView: UIView, UIPointerInteractionDelegate {
         // rounded selection plate on top of `selectionIndicatorView`; expose semantics via a11y traits.
         button.isSelected = false
         button.backgroundColor = .clear
+        button.tintColor = foreground
         button.accessibilityTraits = isSelected ? [.button, .selected] : [.button]
 
         if #available(iOS 15.0, *) {
-            button.automaticallyUpdatesConfiguration = false
             var attrTitle = AttributedString(spec.title)
             attrTitle.font = font
+            attrTitle.foregroundColor = foreground
             var cfg = UIButton.Configuration.plain()
+            cfg.automaticallyUpdateForSelection = false
             cfg.attributedTitle = attrTitle
             cfg.titleLineBreakMode = .byClipping
             cfg.image = symbol
             cfg.imagePadding = imagePadding
             cfg.baseForegroundColor = foreground
+            cfg.imageColorTransformer = UIConfigurationColorTransformer { _ in foreground }
             cfg.background = Self.makeTransparentButtonBackground()
             cfg.contentInsets = NSDirectionalEdgeInsets(
                 top: 0.0,
@@ -520,7 +539,7 @@ public final class MarcoPadTopTabBarView: UIView, UIPointerInteractionDelegate {
                 bottom: 0.0,
                 trailing: horizontalInset
             )
-            button.configuration = cfg
+            Self.applyLockedConfiguration(cfg, to: button)
         } else {
             button.setTitle(spec.title, for: .normal)
             button.setTitleColor(foreground, for: .normal)
@@ -542,7 +561,8 @@ public final class MarcoPadTopTabBarView: UIView, UIPointerInteractionDelegate {
     }
 
     private func configureSearchButton(isSelected: Bool) {
-        let foreground: UIColor = isSelected ? Self.activeForegroundColor : MarcoColors.primaryText
+        let foreground: UIColor = (isSelected ? Self.activeForegroundColor : MarcoColors.primaryText)
+            .resolvedColor(with: traitCollection)
         let iconSize: CGFloat = isCompactDuoLayout ? 14.5 : 14.0
         let font = UIFont.systemFont(ofSize: 13.5, weight: isSelected ? .semibold : .medium)
         let symbol = MarcoSymbols.image(
@@ -554,14 +574,16 @@ public final class MarcoPadTopTabBarView: UIView, UIPointerInteractionDelegate {
 
         searchButton.isSelected = false
         searchButton.backgroundColor = .clear
+        searchButton.tintColor = foreground
         searchButton.accessibilityTraits = isSelected ? [.button, .selected] : [.button]
 
         if #available(iOS 15.0, *) {
-            searchButton.automaticallyUpdatesConfiguration = false
             var cfg = UIButton.Configuration.plain()
+            cfg.automaticallyUpdateForSelection = false
             if showTitle {
                 var attrTitle = AttributedString("搜索")
                 attrTitle.font = font
+                attrTitle.foregroundColor = foreground
                 cfg.attributedTitle = attrTitle
                 cfg.titleLineBreakMode = .byClipping
             } else {
@@ -570,11 +592,12 @@ public final class MarcoPadTopTabBarView: UIView, UIPointerInteractionDelegate {
             cfg.image = symbol
             cfg.imagePadding = showTitle ? 5.0 : 0.0
             cfg.baseForegroundColor = foreground
+            cfg.imageColorTransformer = UIConfigurationColorTransformer { _ in foreground }
             cfg.background = Self.makeTransparentButtonBackground()
             cfg.contentInsets = showTitle
                 ? NSDirectionalEdgeInsets(top: 0.0, leading: 14.0, bottom: 0.0, trailing: 14.0)
                 : .zero
-            searchButton.configuration = cfg
+            Self.applyLockedConfiguration(cfg, to: searchButton)
         } else {
             searchButton.setTitle(showTitle ? "搜索" : nil, for: .normal)
             searchButton.setTitleColor(foreground, for: .normal)

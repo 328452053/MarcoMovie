@@ -554,6 +554,7 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
     public override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil {
+            refreshAllButtonStyles()
             refreshIndicatorBorder()
             recomputeVerticalClearance()
             if !isAnimatingSelectionIndicator {
@@ -764,6 +765,17 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         return bg
     }
 
+    @available(iOS 15.0, *)
+    private static func applyLockedConfiguration(
+        _ cfg: UIButton.Configuration,
+        to button: UIButton
+    ) {
+        button.automaticallyUpdatesConfiguration = true
+        button.configuration = cfg
+        button.updateConfiguration()
+        button.automaticallyUpdatesConfiguration = false
+    }
+
     private func applyIconStyle(
         to button: UIButton,
         symbolName: String,
@@ -771,20 +783,23 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         weight: UIImage.SymbolWeight,
         foreground: UIColor
     ) {
+        let resolvedForeground = foreground.resolvedColor(with: traitCollection)
         let symbol = MarcoSymbols.image(symbolName, pointSize: pointSize, weight: weight)
         button.isSelected = false
         button.backgroundColor = .clear
+        button.tintColor = resolvedForeground
         if #available(iOS 15.0, *) {
-            button.automaticallyUpdatesConfiguration = false
             var cfg = UIButton.Configuration.plain()
+            cfg.automaticallyUpdateForSelection = false
             cfg.image = symbol
-            cfg.baseForegroundColor = foreground
+            cfg.baseForegroundColor = resolvedForeground
+            cfg.imageColorTransformer = UIConfigurationColorTransformer { _ in resolvedForeground }
             cfg.background = Self.makeTransparentButtonBackground()
             cfg.contentInsets = .zero
-            button.configuration = cfg
+            Self.applyLockedConfiguration(cfg, to: button)
         } else {
             button.setTitle(nil, for: .normal)
-            button.tintColor = foreground
+            button.tintColor = resolvedForeground
             button.setImage(symbol?.withRenderingMode(.alwaysTemplate), for: .normal)
             button.contentEdgeInsets = .zero
             button.imageEdgeInsets = .zero

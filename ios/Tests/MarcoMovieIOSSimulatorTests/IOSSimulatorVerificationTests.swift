@@ -6247,12 +6247,35 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 expectSelectedTrait: expectSelected,
                 context: "\(context) tab[\(section)]"
             )
+            button.layoutIfNeeded()
+            let renderedTitle = (button.titleLabel?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            XCTAssertFalse(
+                renderedTitle.isEmpty,
+                "\(context) tab[\(section)]: titleLabel text must remain visibly populated after locking configuration"
+            )
+            XCTAssertGreaterThan(
+                button.titleLabel?.bounds.width ?? 0.0,
+                8.0,
+                "\(context) tab[\(section)]: titleLabel width collapsed (title=\(renderedTitle))"
+            )
+            XCTAssertNotNil(button.imageView?.image, "\(context) tab[\(section)]: SF Symbol icon must remain rendered")
         }
         assertTransparentButtonWithoutSystemSelectionPlate(
             padNav.searchButtonForTesting,
             expectSelectedTrait: activeSection == .search,
             context: "\(context) searchButton"
         )
+        padNav.searchButtonForTesting.layoutIfNeeded()
+        XCTAssertNotNil(padNav.searchButtonForTesting.imageView?.image, "\(context) searchButton: magnifyingglass icon must render")
+        if !padNav.isCompactDuoLayout {
+            let searchTitle = (padNav.searchButtonForTesting.titleLabel?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            XCTAssertEqual(searchTitle, "搜索", "\(context) searchButton: standard iPad search title must render")
+            XCTAssertGreaterThan(
+                padNav.searchButtonForTesting.titleLabel?.bounds.width ?? 0.0,
+                8.0,
+                "\(context) searchButton: standard iPad search titleLabel width collapsed"
+            )
+        }
 
         let indicator = padNav.selectionIndicatorViewForTesting
         let searchIndicator = padNav.searchSelectionIndicatorViewForTesting
