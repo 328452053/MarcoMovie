@@ -672,6 +672,14 @@ public final class TvUxOptimizationChecks {
                 "MainActivity.shouldPrewarmSiteOnStartup excludes heavy CSP/CatPaw plugin"
                         + " runtimes");
 
+        check(MainActivity.startupHomeReady(false, true, true)
+                        && MainActivity.startupHomeReady(true, false, false),
+                "A visible actionable recommendation with an on-demand library is a ready TV home");
+        check(!MainActivity.startupHomeReady(false, false, true)
+                        && !MainActivity.startupHomeReady(false, true, false)
+                        && !MainActivity.startupHomeReady(false, false, false),
+                "Loading ordinary libraries and empty deferred homes still wait for actual content");
+
         // 3. Startup boot-guard crash-loop circuit breaker & volatile cache purge
         java.io.File tempDir =
                 java.nio.file.Files.createTempDirectory("marco-boot-guard-test-").toFile();

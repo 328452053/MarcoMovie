@@ -1548,8 +1548,28 @@ public final class MainActivity extends Activity {
         }
     }
 
+    static boolean startupHomeReady(boolean libraryReady, boolean libraryOnDemand,
+            boolean visibleRecommendation) {
+        return libraryReady || (libraryOnDemand && visibleRecommendation);
+    }
+
+    private static boolean visibleStartupAction(View action, Rect visible) {
+        return action != null && action.isClickable() && action.isFocusable() && action.isEnabled()
+                && action.isShown() && action.getGlobalVisibleRect(visible);
+    }
+
+    private static boolean visibleStartupRecommendation(HomeScreen home, Rect visible) {
+        if (visibleStartupAction(home.curatedHeroBtn, visible)) return true;
+        for (View poster : home.curatedDramaCards)
+            if (visibleStartupAction(poster, visible)) return true;
+        for (View poster : home.curatedMovieCards)
+            if (visibleStartupAction(poster, visible)) return true;
+        return false;
+    }
+
     private void observeStartupDraw() {
         View decor = getWindow().getDecorView();
+        final Rect visible = new Rect();
         decor.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
             @Override public boolean onPreDraw() {
                 if (startupFirstFrameAt == 0) startupFirstFrameAt = SystemClock.elapsedRealtime();
@@ -1559,8 +1579,14 @@ public final class MainActivity extends Activity {
                         || focus == null || !focus.isShown() || !focus.isFocusable()) return true;
                 if (startupNavigationAt == 0) startupNavigationAt = SystemClock.elapsedRealtime();
                 if (!current.home && activeOnboarding == null && !modal) return true;
-                if (current.homeState != null && !current.homeState.ready
-                        && activeOnboarding == null && !modal) return true;
+                if (current.homeState != null && activeOnboarding == null && !modal) {
+                    HomeScreen home = current.retainedHome;
+                    boolean libraryOnDemand = home != null && home.libraryAction != null
+                            && home.libraryAction.isShown() && home.libraryAction.isEnabled();
+                    if (!startupHomeReady(current.homeState.ready, libraryOnDemand,
+                            !current.homeState.ready && libraryOnDemand
+                                    && visibleStartupRecommendation(home, visible))) return true;
+                }
                 startupContentAt = SystemClock.elapsedRealtime();
                 decor.getViewTreeObserver().removeOnPreDrawListener(this);
                 if (android.util.Log.isLoggable("MarcoStartupPerf", android.util.Log.DEBUG)) {
