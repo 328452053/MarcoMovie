@@ -206,25 +206,18 @@ public final class CspEngine implements SourceEngine {
         site = selected;
         if (!eligible(selected)) throw new IOException("此来源不是实验 CSP JAR 接口支持的 csp_ 站点");
         try {
-            String primaryJar =
-                    selected.jar != null && !selected.jar.trim().isEmpty()
-                            ? selected.jar
-                            : config.spider;
+            String primaryJar = selected.primaryJar(config);
+            String ownerDefault = selected.defaultJar(config);
             String requestedJar = primaryJar;
             File artifact;
             try {
                 artifact = obtain(application, primaryJar);
             } catch (Exception firstError) {
-                if (selected.jar != null
-                        && !selected.jar.trim().isEmpty()
-                        && config.spider != null
-                        && !config.spider.trim().isEmpty()
-                        && !selected.jar.equals(config.spider)) {
-                    artifact = obtain(application, config.spider);
-                    primaryJar = config.spider;
-                } else {
+                if (ownerDefault.isEmpty() || ownerDefault.equals(primaryJar)) {
                     throw firstError;
                 }
+                artifact = obtain(application, ownerDefault);
+                primaryJar = ownerDefault;
             }
             String resolvedSha = verifiedShaForFile(artifact);
             if (resolvedSha == null) resolvedSha = digest(artifact, "SHA-256");

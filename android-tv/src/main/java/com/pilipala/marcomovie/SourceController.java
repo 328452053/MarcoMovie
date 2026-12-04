@@ -91,8 +91,7 @@ final class SourceController {
                 || s.supported()
                 || (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                         && ((CspEngine.eligible(s)
-                                        && ((s.jar != null && !s.jar.isEmpty())
-                                                || (cfg != null && !cfg.spider.isEmpty())))
+                                        && !s.primaryJar(cfg).isEmpty())
                                 || ((JsEngine.eligible(s) || DrpyEngine.eligible(s))
                                         && cfg != null)));
     }
@@ -103,9 +102,7 @@ final class SourceController {
                 && (CspEngine.eligible(s) || JsEngine.eligible(s) || DrpyEngine.eligible(s))) {
             return "该线路依赖扩展插件支持，请先在设置中开启“启用来源扩展”。";
         }
-        if (CspEngine.eligible(s)
-                && (s.jar == null || s.jar.isEmpty())
-                && (cfg == null || cfg.spider == null || cfg.spider.isEmpty())) {
+        if (CspEngine.eligible(s) && s.primaryJar(cfg).isEmpty()) {
             return "该线路缺少独立 JAR 或配置级 spider，暂时无法加载。";
         }
         return "该线路类型暂不支持或缺少运行依赖，可点击“编辑线路”检查配置。";

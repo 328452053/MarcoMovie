@@ -2282,6 +2282,11 @@ final class TvMultiSourceStore {
                 copy.put("searchable", site.searchable ? 1 : 0);
                 String effJar = (site.jar != null && !site.jar.isEmpty()) ? site.jar : ls.spider;
                 if (!effJar.isEmpty()) copy.put("jar", effJar);
+                copy.remove(Cms.Site.OWNER_SPIDER_FIELD);
+                if (multiSub && !ls.spider.isEmpty() && !ls.spider.equals(effJar)
+                        && CspEngine.eligible(site)) {
+                    copy.put(Cms.Site.OWNER_SPIDER_FIELD, ls.spider);
+                }
                 if (site.playUrl != null && !site.playUrl.isEmpty())
                     copy.put("playUrl", site.playUrl);
                 if (site.ext != null) copy.put("ext", site.ext);

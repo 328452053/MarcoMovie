@@ -539,6 +539,7 @@ public final class TvPlaybackMultiSourceChecks {
     }
 
     private static void testMultiSourceStoreContracts(File rootDir) throws Exception {
+        testWarehouseJarOwnership(new File(rootDir, "warehouse_jar_ownership"));
         // ---- Scenario 1: Two subscriptions A & B with IDENTICAL site key="same" and name="同名影视"
         // ----
         File s1Dir = new File(rootDir, "scenario1_conflict");
@@ -869,6 +870,41 @@ public final class TvPlaybackMultiSourceChecks {
                         + "+"
                         + countB
                         + ")");
+    }
+
+    private static void testWarehouseJarOwnership(File dir) throws Exception {
+        ConfigLibrary library = new ConfigLibrary(dir);
+        TvMultiSourceStore store = new TvMultiSourceStore(dir);
+        for (String name : new String[]{"one", "two", "none"}) {
+            org.json.JSONArray sites = new org.json.JSONArray();
+            for (String variant : new String[]{"override", "inherit"}) {
+                org.json.JSONObject row = new org.json.JSONObject().put("key", variant)
+                        .put("name", name + "-" + variant).put("type", 3).put("api", "csp_Test");
+                if ("override".equals(variant)) row.put("jar", "./site.jar");
+                sites.put(row);
+            }
+            org.json.JSONObject root = new org.json.JSONObject().put("sites", sites);
+            if (!"none".equals(name)) root.put("spider", "./default.jar");
+            String origin = "https://" + name + ".example/config.json";
+            Cms.Config standalone = Cms.parseConfig(root.toString(), origin);
+            check(standalone.sites.get(0).defaultJar(standalone).equals(standalone.spider),
+                    "A standalone site may fall back to its own subscription");
+            store.registerSubscription(library, root.toString(), origin, name, true, 1000L);
+        }
+        Cms.Config merged = store.buildEffectiveConfig(library, "", (cfg, site) -> true).config;
+        check(merged.sites.size() == 6, "Keep same-key plugin sites from all three warehouses");
+        for (Cms.Config cfg : new Cms.Config[]{merged, Cms.parseConfig(merged.raw, merged.origin)}) {
+            for (Cms.Site site : cfg.sites) {
+                String[] parts = site.name.split("-");
+                String base = "https://" + parts[0] + ".example/";
+                boolean ownDefault = !"none".equals(parts[0]);
+                boolean override = "override".equals(parts[1]);
+                String primary = override ? base + "site.jar" : ownDefault ? base + "default.jar" : "";
+                String alternate = override && ownDefault ? base + "default.jar" : "";
+                check(site.primaryJar(cfg).equals(primary) && site.defaultJar(cfg).equals(alternate),
+                        "A merged site must never obtain another warehouse's JAR: " + site.name);
+            }
+        }
     }
 
     private static void testPostReviewReworkCounterexamples(File rootDir) throws Exception {

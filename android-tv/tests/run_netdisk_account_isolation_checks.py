@@ -108,6 +108,7 @@ class Cms {
     static class Site {
         String key, name, api, jar;
         Object ext;
+        String primaryJar(Config config) { return jar == null || jar.isEmpty() ? config.spider : jar; }
     }
 }
 class JsEngine { static boolean eligible(Cms.Site site) { return site.api.endsWith(".js"); } }

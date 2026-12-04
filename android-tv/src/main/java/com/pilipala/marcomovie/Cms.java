@@ -135,6 +135,7 @@ public final class Cms {
     }
 
     public static final class Site {
+        static final String OWNER_SPIDER_FIELD = "_marco_owner_spider";
         public static final String STATUS_OK = "ok";
         public static final String STATUS_NEEDS_JAR = "needs-jar";
         public static final String STATUS_UNSUPPORTED_TYPE = "unsupported-type";
@@ -145,6 +146,8 @@ public final class Cms {
         public static final int MAX_EXT_SIZE = 128 * 1024;
 
         public String key = "", name = "", api = "", playUrl = "", jar = "";
+        // null for standalone configurations. An empty value for a merged site forbids a fallback.
+        private String ownerSpider;
         public String originalKey = "", originalApi = "", group = "默认分组";
         public int type;
         public final Map<String, String> headers = new LinkedHashMap<>();
@@ -152,6 +155,15 @@ public final class Cms {
         public boolean searchable = true;
         public Object ext;
         public boolean extTooLarge;
+
+        String defaultJar(Config config) {
+            if (ownerSpider != null) return ownerSpider;
+            return config == null || config.spider == null ? "" : config.spider;
+        }
+
+        String primaryJar(Config config) {
+            return jar == null || jar.trim().isEmpty() ? defaultJar(config) : jar;
+        }
 
         public String siteId() {
             return originalKey != null && !originalKey.isEmpty() ? originalKey : key;
@@ -1331,6 +1343,8 @@ public final class Cms {
                 lastResolvedJar = resolveConfigJar(origin, rawJar);
             }
             s.jar = rawJar.isEmpty() ? "" : lastResolvedJar;
+            s.ownerSpider = origin != null && origin.startsWith("marco-tv-multi://")
+                    ? optSafeString(j, Site.OWNER_SPIDER_FIELD, "") : null;
             if (s.type == -1
                     && isHttp(s.api)
                     && (s.jar == null || s.jar.isEmpty())

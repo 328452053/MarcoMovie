@@ -55,7 +55,7 @@ public final class TvNativeCheckService extends Service {
 
     static Bundle request(Cms.Config config, Cms.Site site) {
         Bundle b = new Bundle();
-        b.putString("spider", config.spider);
+        b.putString("spider", site.defaultJar(config));
         b.putString("origin", config.origin);
         b.putString("api", site.api);
         b.putString("jar", site.jar);
