@@ -1543,6 +1543,7 @@ final class TvDetailHost {
             Cms.Video ready,
             String verifiedBackdrop,
             String verifiedLogoUrl) {
+        final long paintStart = TvEpisodeFirstPaint.start();
         a.renderPage(listing.title == null ? "详情" : listing.title, "");
         final MainActivity.Screen screen = a.current;
         final int ticket = a.generation;
@@ -1790,6 +1791,7 @@ final class TvDetailHost {
         // Mount immediately so entering detail is instant
         a.root.removeView(a.scroll);
         a.root.addView(ui.view, new FrameLayout.LayoutParams(-1, -1));
+        TvEpisodeFirstPaint.attach(ui.view, paintStart, initiallyPlayable);
         a.scroll = ui.scroll;
         a.body = ui.content;
 

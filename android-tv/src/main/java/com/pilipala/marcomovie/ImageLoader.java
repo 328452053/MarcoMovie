@@ -630,6 +630,10 @@ final class ImageLoader {
         void onBitmap(Bitmap bitmap);
     }
 
+    interface BitmapFallbackCallback extends BitmapCallback {
+        void onUnavailable();
+    }
+
     /**
      * Lightweight off-thread poster loader for custom Canvas views (such as {@code
      * CatalogScreen.TvHistoryCardView} and {@code GlobalSearchScreen.TvSearchPosterArtView}) using
@@ -823,9 +827,7 @@ final class ImageLoader {
                                         });
                             } catch (Throwable ignored) {
                             } finally {
-                                synchronized (IN_FLIGHT) {
-                                    if (IN_FLIGHT.get(key) == owned) IN_FLIGHT.remove(key);
-                                }
+                                finishFailedArtwork(a, key, owned);
                             }
                         });
         boolean cancelImmediately = false;
@@ -844,6 +846,24 @@ final class ImageLoader {
             if (f.isDone() || f.isCancelled()) it.remove();
         }
         a.artworkRequests.add(request);
+    }
+
+    // Successful decodes already removed this entry. Report a failure only to still-bound
+    // callers that explicitly requested a fallback, including those sharing the same download.
+    private static void finishFailedArtwork(MainActivity a, String key, InFlightEntry owned) {
+        synchronized (IN_FLIGHT) {
+            if (IN_FLIGHT.get(key) != owned) return;
+            IN_FLIGHT.remove(key);
+        }
+        // After removal, new binds and cancellation can no longer mutate this entry's waiters.
+        for (Waiter waiter : owned.waiters) {
+            if (waiter.callback instanceof BitmapFallbackCallback) {
+                a.ui.post(() -> {
+                    if (!a.isFinishing() && isBitmapWaiterStillValid(waiter, a.generation))
+                        ((BitmapFallbackCallback) waiter.callback).onUnavailable();
+                });
+            }
+        }
     }
 
     static void poster(MainActivity a, String address, ImageView image, boolean detail) {
@@ -1087,9 +1107,7 @@ final class ImageLoader {
                                         });
                             } catch (Throwable ignored) {
                             } finally {
-                                synchronized (IN_FLIGHT) {
-                                    if (IN_FLIGHT.get(key) == owned) IN_FLIGHT.remove(key);
-                                }
+                                finishFailedArtwork(a, key, owned);
                             }
                         });
         boolean cancelImmediately = false;
@@ -1348,9 +1366,7 @@ final class ImageLoader {
                                 }
                             } catch (Throwable ignored) {
                             } finally {
-                                synchronized (IN_FLIGHT) {
-                                    if (IN_FLIGHT.get(key) == owned) IN_FLIGHT.remove(key);
-                                }
+                                finishFailedArtwork(a, key, owned);
                                 if (connection != null) {
                                     RequestScope.detach(connection);
                                     connection.disconnect();

@@ -829,18 +829,30 @@ public final class R4DetailWorkbenchChecks {
         check(partialRow.focusedEpisodeIndex == 5, "Down from card four reaches the last card of a partial row");
         partialRow.moveUp();
         check(partialRow.focusedEpisodeIndex == 1, "Up from a partial four-column row keeps the actual column");
-        java.util.List<String> alternatives = java.util.Arrays.asList("main", "frame1", "frame1", "frame2", "frame3");
+        check(TvEpisodeFocusCard.inWarmRow(2, 3) && !TvEpisodeFocusCard.inWarmRow(3, 3)
+                        && TvEpisodeFocusCard.inWarmRow(3, 4) && !TvEpisodeFocusCard.inWarmRow(4, 5)
+                        && !TvEpisodeFocusCard.inWarmRow(-1, 4),
+                "Only the first displayed row, capped at four, is eligible for image prefetch");
+        Cms.Episode withPictures = new Cms.Episode();
+        String mainStill = "https://images.test/main";
+        String frame1 = "https://images.test/one", frame2 = "https://images.test/two";
+        withPictures.details = new org.json.JSONObject()
+                .put("preview_frames", new org.json.JSONArray().put(frame1).put(frame1).put(frame2).put("https://images.test/three"));
         java.util.Set<String> attempted = new java.util.HashSet<>();
-        check("main".equals(TvEpisodeFocusCard.nextStillUrl("main", alternatives, attempted)),
+        check(frame1.equals(TvEpisodeFocusCard.nextStillUrl(TvEpisodeMetadata.fromSource(withPictures), attempted)),
+                "An episode's own frame is ready before optional remote metadata resolves");
+        withPictures.details.put("still_url", mainStill);
+        TvEpisodeMetadata mapped = TvEpisodeMetadata.fromSource(withPictures);
+        check(mainStill.equals(TvEpisodeFocusCard.nextStillUrl(mapped, attempted)),
                 "The episode's primary still comes before its frame list");
-        attempted.add("main");
-        check("frame1".equals(TvEpisodeFocusCard.nextStillUrl("main", alternatives, attempted)),
+        attempted.add(mainStill);
+        check(frame1.equals(TvEpisodeFocusCard.nextStillUrl(mapped, attempted)),
                 "A failed official still allows one representative frame");
-        attempted.add("frame1");
-        check("frame2".equals(TvEpisodeFocusCard.nextStillUrl("main", alternatives, attempted)),
+        attempted.add(frame1);
+        check(frame2.equals(TvEpisodeFocusCard.nextStillUrl(mapped, attempted)),
                 "Duplicate image addresses are skipped on fallback");
-        attempted.add("frame2");
-        check(TvEpisodeFocusCard.nextStillUrl("main", alternatives, attempted).isEmpty(),
+        attempted.add(frame2);
+        check(TvEpisodeFocusCard.nextStillUrl(mapped, attempted).isEmpty(),
                 "Each card tries at most two distinct backup images");
         check(!TvLocalEpisodeSample.candidate("/storage/emulated/0/My episode.mkv").isEmpty()
                         && !TvLocalEpisodeSample.candidate("file:///sdcard/demo.mp4").isEmpty()

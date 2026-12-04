@@ -2001,6 +2001,8 @@ final class TvV17DetailScreen {
                         lastFocusedEpisodeCard = v;
                         for (Button control : tier3ControlButtons) control.setNextFocusDownId(v.getId());
                     });
+            if (totalEpisodes > 1 && TvEpisodeFocusCard.inWarmRow(i - start, columns))
+                card.warmFirstRowArtwork();
             LinearLayout.LayoutParams cell =
                     new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             cell.setMargins(

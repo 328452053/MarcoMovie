@@ -131,7 +131,7 @@ final class TvArtworkLoaderChecks {
         boolean isFinishing() { return false; }
     }
 
-    interface BitmapCallback { void onBitmap(Bitmap bitmap); }
+    /* PRODUCTION_CALLBACKS */
 
     static final HeldExecutor DISK_DECODE_POOL = new HeldExecutor();
     static void ensureArtworkPoolCapacity(ExecutorService pool) {}
@@ -147,7 +147,7 @@ final class TvArtworkLoaderChecks {
         fetched.add(name);
         Runnable hook = onFetchHooks.remove(name);
         if (hook != null) hook.run();
-        return name.getBytes();
+        return name.equals("missing") ? null : name.getBytes();
     }
     static Bitmap downscaleTvCardPosterIfOversized(MainActivity a, Bitmap b, int w, int h) { return b; }
     static void putCachedBitmap(MainActivity a, String normalized, String key, Bitmap b) {}
@@ -279,9 +279,36 @@ final class TvArtworkLoaderChecks {
         a6.artwork.drain();
         check(fetched.size() == 2 && paints6.size() == 2, "both specs fetched & painted");
 
+        // 7. A failed shared request immediately advances each current fallback without waiting
+        // for its watchdog. Rebinding before queued UI delivery silences the old callback.
+        resetState();
+        MainActivity a7 = new MainActivity();
+        a7.ui.defer = true;
+        List<String> errors = new ArrayList<>();
+        Object removed = new Object(), visible = new Object();
+        for (Object token : new Object[] {removed, visible}) {
+            loadPosterBitmap(a7, "https://fixture.invalid/missing", 320, 180, a7.generation, 0, token,
+                    new BitmapFallbackCallback() {
+                        public void onBitmap(Bitmap bitmap) { throw new AssertionError("unexpected image"); }
+                        public void onUnavailable() {
+                            errors.add(token == visible ? "visible" : "removed");
+                            loadPosterBitmap(a7, "https://fixture.invalid/backup-frame", 320, 180, a7.generation, 0, token,
+                                    b -> errors.add(b.label));
+                        }
+                    });
+        }
+        a7.artwork.drain();
+        unbindBitmapTarget(a7, removed);
+        a7.ui.flush();
+        a7.artwork.drain();
+        a7.ui.flush();
+        check(fetched.equals(Arrays.asList("missing","backup-frame")) &&
+                errors.equals(Arrays.asList("visible","backup-frame")),
+                "only the current card immediately recovers from a failed shared image: " + errors);
+
         System.out.println("{"
                 + "\"ok\":true,"
-                + "\"scenarios\":6,"
+                + "\"scenarios\":7,"
                 + "\"same_url_6cards_fetches\":1,"
                 + "\"rapid_query_old_cancelled_before_start\":true,"
                 + "\"rapid_query_fetches\":[\"new\"],"
@@ -321,6 +348,8 @@ def main():
         extract_slice(loader_src, "static void loadPosterBitmap(", "static void poster(MainActivity a"),
     ]
     java_src = FIXTURE_TEMPLATE.replace("/* PRODUCTION_METHODS */", "\n\n".join(pieces))
+    java_src = java_src.replace("/* PRODUCTION_CALLBACKS */",
+        extract_slice(loader_src, "interface BitmapCallback {", "    /**"))
 
     jdk = Path(os.environ.get("MARCOMOVIE_JDK", os.environ.get("JAVA_HOME", "")))
     exe = ".exe" if os.name == "nt" else ""
@@ -355,7 +384,7 @@ def main():
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"ALL PASS (6 TV artwork loader cancellation & coalescing scenarios): {json.dumps(data)}")
+    print(f"ALL PASS ({data['scenarios']} TV artwork loader scenarios): {json.dumps(data)}")
 
 
 if __name__ == "__main__":
