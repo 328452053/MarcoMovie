@@ -45,7 +45,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     private static let recentApiSuccessWindowSeconds: TimeInterval = 300.0
     private static let sharedImagesCacheLimit = 64
     private static let sharedImagesCacheTtlSeconds: TimeInterval = 900.0
-    private static let sharedIncludeImageLanguage = "zh,cn,null,en,ja"
+    public static let sharedIncludeImageLanguage = "zh,cn,null,en,ja"
     private static let officialApiBaseUrl = "https://api.themoviedb.org"
     private static let officialApiBackupHost = "api.tmdb.org"
     private static let officialImageBaseUrl = "https://image.tmdb.org"
