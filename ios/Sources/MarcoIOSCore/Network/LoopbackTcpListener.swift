@@ -99,9 +99,7 @@ private final class BsdSocketConnection: @unchecked Sendable {
     private var hasDisconnected: Bool = false
 
     private var readSource: DispatchSourceRead?
-    private var readSuspended: Bool = false
     private var writeSource: DispatchSourceWrite?
-    private var writeSuspended: Bool = false
     private var pendingReceives: [PendingReceive] = []
     private var pendingWrites: [PendingWrite] = []
     private var isClosedOnIo: Bool = false
@@ -119,22 +117,10 @@ private final class BsdSocketConnection: @unchecked Sendable {
     }
 
     deinit {
-        if let rs = readSource {
-            if readSuspended {
-                rs.resume()
-                readSuspended = false
-            }
-            rs.cancel()
-            readSource = nil
-        }
-        if let ws = writeSource {
-            if writeSuspended {
-                ws.resume()
-                writeSuspended = false
-            }
-            ws.cancel()
-            writeSource = nil
-        }
+        readSource?.cancel()
+        readSource = nil
+        writeSource?.cancel()
+        writeSource = nil
         fdCoord.requestClose()
     }
 
@@ -221,8 +207,8 @@ private final class BsdSocketConnection: @unchecked Sendable {
 
     func cancel() {
         notifyDisconnectedIfNeeded()
-        ioQueue.async { [weak self] in
-            self?.closeOnIo(error: POSIXError(.ECANCELED), fireDisconnect: true)
+        ioQueue.async {
+            self.closeOnIo(error: POSIXError(.ECANCELED), fireDisconnect: true)
         }
     }
 
@@ -252,13 +238,7 @@ private final class BsdSocketConnection: @unchecked Sendable {
 
     private func ensureReadSourceActiveOnIo() {
         guard !isClosedOnIo else { return }
-        if let existing = readSource {
-            if readSuspended {
-                readSuspended = false
-                existing.resume()
-            }
-            return
-        }
+        if readSource != nil { return }
         guard let activeFd = fdCoord.registerSource() else { return }
         let src = DispatchSource.makeReadSource(fileDescriptor: activeFd, queue: ioQueue)
         src.setEventHandler { [weak self] in
@@ -269,25 +249,18 @@ private final class BsdSocketConnection: @unchecked Sendable {
             coord.releaseSource()
         }
         readSource = src
-        readSuspended = false
         src.resume()
     }
 
     private func suspendReadSourceIfIdleOnIo() {
-        guard let existing = readSource, !readSuspended else { return }
-        readSuspended = true
-        existing.suspend()
+        guard let existing = readSource else { return }
+        readSource = nil
+        existing.cancel()
     }
 
     private func ensureWriteSourceActiveOnIo() {
         guard !isClosedOnIo else { return }
-        if let existing = writeSource {
-            if writeSuspended {
-                writeSuspended = false
-                existing.resume()
-            }
-            return
-        }
+        if writeSource != nil { return }
         guard let activeFd = fdCoord.registerSource() else { return }
         let src = DispatchSource.makeWriteSource(fileDescriptor: activeFd, queue: ioQueue)
         src.setEventHandler { [weak self] in
@@ -298,14 +271,13 @@ private final class BsdSocketConnection: @unchecked Sendable {
             coord.releaseSource()
         }
         writeSource = src
-        writeSuspended = false
         src.resume()
     }
 
     private func suspendWriteSourceIfIdleOnIo() {
-        guard let existing = writeSource, !writeSuspended else { return }
-        writeSuspended = true
-        existing.suspend()
+        guard let existing = writeSource else { return }
+        writeSource = nil
+        existing.cancel()
     }
 
     private func drainReceivesOnIo() {
@@ -458,20 +430,12 @@ private final class BsdSocketConnection: @unchecked Sendable {
         isClosedOnIo = true
 
         if let rs = readSource {
-            if readSuspended {
-                rs.resume()
-                readSuspended = false
-            }
-            rs.cancel()
             readSource = nil
+            rs.cancel()
         }
         if let ws = writeSource {
-            if writeSuspended {
-                ws.resume()
-                writeSuspended = false
-            }
-            ws.cancel()
             writeSource = nil
+            ws.cancel()
         }
 
         fdCoord.requestClose()
