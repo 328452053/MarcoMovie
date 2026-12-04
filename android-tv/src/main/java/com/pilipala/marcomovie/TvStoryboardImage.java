@@ -11,7 +11,10 @@ import android.graphics.Rect;
 final class TvStoryboardImage {
     private TvStoryboardImage() {}
 
-    static Bitmap decode(TvSeekStoryboard storyboard, TvSeekStoryboard.Cue cue, TvPreviewRangeFile.Budget currentBudget) {
+    static Bitmap decode(
+            TvSeekStoryboard storyboard,
+            TvSeekStoryboard.Cue cue,
+            TvPreviewRangeFile.Budget currentBudget) {
         BitmapRegionDecoder decoder = null;
         try {
             byte[] bytes = storyboard.sheet(cue, currentBudget);

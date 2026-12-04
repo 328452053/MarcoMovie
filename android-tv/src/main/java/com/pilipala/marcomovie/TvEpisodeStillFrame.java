@@ -23,13 +23,20 @@ import org.json.JSONObject;
 
 /** A one-shot, read-only decoder for metadata explicitly attached to the current episode. */
 final class TvEpisodeStillFrame {
-    // A vendor codec can ignore interruption. Never queue other cards or grow the native thread count.
-    private static final ThreadPoolExecutor DECODER = new ThreadPoolExecutor(
-            0, 1, 15, TimeUnit.SECONDS, new SynchronousQueue<>(), r -> {
-                Thread thread = new Thread(r, "tv-episode-still-decoder");
-                thread.setDaemon(true);
-                return thread;
-            });
+    // A vendor codec can ignore interruption. Never queue other cards or grow the native thread
+    // count.
+    private static final ThreadPoolExecutor DECODER =
+            new ThreadPoolExecutor(
+                    0,
+                    1,
+                    15,
+                    TimeUnit.SECONDS,
+                    new SynchronousQueue<>(),
+                    r -> {
+                        Thread thread = new Thread(r, "tv-episode-still-decoder");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
     private final Context app;
     private final Source source;
     private final TvPreviewRangeFile.Budget budget = new TvPreviewRangeFile.Budget();
@@ -49,22 +56,38 @@ final class TvEpisodeStillFrame {
         }
     }
 
-    static TvEpisodeStillFrame forEpisode(MainActivity host, Cms.Site site, Cms.Episode ep, String clipUrl) {
+    static TvEpisodeStillFrame forEpisode(
+            MainActivity host, Cms.Site site, Cms.Episode ep, String clipUrl) {
         if (host == null || host.switchingPrivacy) return null;
         Source source = sourceFor(site, ep, clipUrl, host.privateMode);
-        return source == null ? null : new TvEpisodeStillFrame(host.getApplicationContext(), source);
+        return source == null
+                ? null
+                : new TvEpisodeStillFrame(host.getApplicationContext(), source);
     }
 
     static Source sourceFor(Cms.Site site, Cms.Episode ep, String clipUrl, boolean privateMode) {
-        if (site == null || ep == null || ep.url == null || "live".equals(site.key)
-                || restricted(ep.media) || restricted(ep.details)) return null;
+        if (site == null
+                || ep == null
+                || ep.url == null
+                || "live".equals(site.key)
+                || restricted(ep.media)
+                || restricted(ep.details)) return null;
         String local = TvLocalEpisodeSample.candidate(ep.url);
         if (!local.isEmpty()) return new Source(local, true, null, null);
         // Never resolve a player/plugin or synthesize/forward private media headers for a card.
-        if (privateMode || site.requiresParser || site.isNetdiskSite()
-                || !site.headers.isEmpty() || !ep.headers.isEmpty()) return null;
+        if (privateMode
+                || site.requiresParser
+                || site.isNetdiskSite()
+                || "mydrive".equals(site.key)
+                || (site.api != null
+                        && (site.api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX)
+                                || site.api.startsWith(AlistEngine.PREFIX)))
+                || !site.headers.isEmpty()
+                || !ep.headers.isEmpty()) return null;
         Source fallback = null;
-        if (ep.details != null && clipUrl != null && !clipUrl.equals(ep.url)
+        if (ep.details != null
+                && clipUrl != null
+                && !clipUrl.equals(ep.url)
                 && clipUrl.equals(ep.details.optString("preview_clip_url"))
                 && TvPreviewRangeFile.isPublicFile(clipUrl, null))
             fallback = new Source(clipUrl, false, null, null);
@@ -78,7 +101,9 @@ final class TvEpisodeStillFrame {
                     TvSeekStoryboard track = TvSeekStoryboard.from(ep.url, vtt);
                     if (track != null) return new Source(ep.url, false, track, fallback);
                 }
-            } catch (IllegalArgumentException invalid) { /* Not a public media URL. */ }
+            } catch (IllegalArgumentException invalid) {
+                /* Not a public media URL. */
+            }
         }
         return fallback;
     }
@@ -90,16 +115,28 @@ final class TvEpisodeStillFrame {
     }
 
     private static boolean restrictedFields(JSONObject obj) {
-        return obj.optBoolean("live") || obj.optInt("live") != 0 || obj.optInt("parse") != 0
-                || obj.optInt("jx") != 0 || obj.has("drm") || !obj.optString("drmScheme").isEmpty()
-                || !obj.optString("drmLicenseUrl").isEmpty() || !obj.optString("licenseUrl").isEmpty()
-                || hasHeaders(obj, "header") || hasHeaders(obj, "headers");
+        return obj.optBoolean("live")
+                || obj.optInt("live") != 0
+                || obj.optBoolean("is_live")
+                || obj.optInt("is_live") != 0
+                || obj.optInt("parse") != 0
+                || obj.optBoolean("parse")
+                || obj.optInt("jx") != 0
+                || obj.optBoolean("jx")
+                || obj.has("drm")
+                || !obj.optString("drmScheme").isEmpty()
+                || !obj.optString("drmLicenseUrl").isEmpty()
+                || !obj.optString("licenseUrl").isEmpty()
+                || hasHeaders(obj, "header")
+                || hasHeaders(obj, "headers");
     }
 
     private static boolean hasHeaders(JSONObject obj, String key) {
         Object headers = obj.opt(key);
         if (headers == null || headers == JSONObject.NULL) return false;
-        return headers instanceof JSONObject ? ((JSONObject)headers).length() != 0 : !headers.toString().trim().isEmpty();
+        return headers instanceof JSONObject
+                ? ((JSONObject) headers).length() != 0
+                : !headers.toString().trim().isEmpty();
     }
 
     TvEpisodeStillFrame(Context app, Source source) {
@@ -116,7 +153,10 @@ final class TvEpisodeStillFrame {
         } catch (InterruptedException interrupted) {
             cancel();
             Thread.currentThread().interrupt();
-        } catch (TimeoutException | RejectedExecutionException | ExecutionException | CancellationException ignored) {
+        } catch (TimeoutException
+                | RejectedExecutionException
+                | ExecutionException
+                | CancellationException ignored) {
             cancel();
         }
         return null;
@@ -135,9 +175,10 @@ final class TvEpisodeStillFrame {
         for (Source item = source; item != null && budget.active(); item = item.fallback) {
             try {
                 Bitmap frame = decode(item);
-                if (frame != null) return frame;
+                if (frame != null) return compact(frame);
             } catch (Exception | LinkageError unavailable) {
-                // The declared source was unusable. Any fallback shares this request's budget/deadline.
+                // The declared source was unusable. Any fallback shares this request's
+                // budget/deadline.
             }
         }
         return null;
@@ -148,8 +189,8 @@ final class TvEpisodeStillFrame {
             List<TvSeekStoryboard.Cue> cues = source.track.load(budget);
             if (cues.isEmpty() || !budget.active()) return null;
             source.track.install(cues);
-            int cue = source.track.find((int) sampleMs(cues.get(cues.size()-1).end));
-            return TvStoryboardImage.decode(source.track,cues.get(Math.max(0,cue)),budget);
+            int cue = source.track.find((int) sampleMs(cues.get(cues.size() - 1).end));
+            return TvStoryboardImage.decode(source.track, cues.get(Math.max(0, cue)), budget);
         }
         MediaMetadataRetriever retriever = new MediaMetadataRetriever();
         MediaDataSource data = null;
@@ -157,39 +198,81 @@ final class TvEpisodeStillFrame {
             if (source.local) TvLocalEpisodeSample.setSource(app, source.address, retriever);
             else {
                 TvPreviewRangeFile file = new TvPreviewRangeFile(new URL(source.address), budget);
-                data = new MediaDataSource() {
-                    @Override public synchronized int readAt(long p, byte[] b, int off, int n) throws IOException {
-                        return file.read(p, b, off, n);
-                    }
-                    @Override public synchronized long getSize() throws IOException { return file.size(); }
-                    @Override public synchronized void close() { file.close(); }
-                };
+                data =
+                        new MediaDataSource() {
+                            @Override
+                            public synchronized int readAt(long p, byte[] b, int off, int n)
+                                    throws IOException {
+                                return file.read(p, b, off, n);
+                            }
+
+                            @Override
+                            public synchronized long getSize() throws IOException {
+                                return file.size();
+                            }
+
+                            @Override
+                            public synchronized void close() {
+                                file.close();
+                            }
+                        };
                 retriever.setDataSource(data);
             }
-            if (!budget.active() || !"yes".equalsIgnoreCase(retriever.extractMetadata(
-                    MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO))) return null;
-            int w = Integer.parseInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
-            int h = Integer.parseInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
-            long ms = sampleMs(Long.parseLong(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)));
+            if (!budget.active()
+                    || !"yes"
+                            .equalsIgnoreCase(
+                                    retriever.extractMetadata(
+                                            MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)))
+                return null;
+            int w =
+                    Integer.parseInt(
+                            retriever.extractMetadata(
+                                    MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+            int h =
+                    Integer.parseInt(
+                            retriever.extractMetadata(
+                                    MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+            long ms =
+                    sampleMs(
+                            Long.parseLong(
+                                    retriever.extractMetadata(
+                                            MediaMetadataRetriever.METADATA_KEY_DURATION)));
             if (ms < 0 || w <= 0 || h <= 0) return null;
             Bitmap frame;
             if (Build.VERSION.SDK_INT >= 27) {
-                frame = retriever.getScaledFrameAtTime(ms * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 180);
+                frame =
+                        retriever.getScaledFrameAtTime(
+                                ms * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 180);
             } else {
-                if ((long)w * h > 1920L * 1080) return null;
-                frame = retriever.getFrameAtTime(ms * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                if ((long) w * h > 1920L * 1080) return null;
+                frame =
+                        retriever.getFrameAtTime(
+                                ms * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
             }
-            if (frame == null) return null;
-            if (work.isCancelled()) { frame.recycle(); return null; }
-            float scale = Math.min(1f, Math.min(320f / frame.getWidth(), 180f / frame.getHeight()));
-            if (scale >= 1) return frame;
-            Bitmap compact = Bitmap.createScaledBitmap(frame, Math.max(1,Math.round(frame.getWidth()*scale)),
-                    Math.max(1,Math.round(frame.getHeight()*scale)), true);
-            if (compact != frame) frame.recycle();
-            return compact;
+            return frame;
         } finally {
-            try { retriever.release(); }
-            finally { if (data != null) data.close(); }
+            try {
+                retriever.release();
+            } finally {
+                if (data != null) data.close();
+            }
         }
+    }
+
+    private Bitmap compact(Bitmap frame) {
+        if (work.isCancelled()) {
+            frame.recycle();
+            return null;
+        }
+        float scale = Math.min(1f, Math.min(320f / frame.getWidth(), 180f / frame.getHeight()));
+        if (scale >= 1) return frame;
+        Bitmap compact =
+                Bitmap.createScaledBitmap(
+                        frame,
+                        Math.max(1, Math.round(frame.getWidth() * scale)),
+                        Math.max(1, Math.round(frame.getHeight() * scale)),
+                        true);
+        if (compact != frame) frame.recycle();
+        return compact;
     }
 }

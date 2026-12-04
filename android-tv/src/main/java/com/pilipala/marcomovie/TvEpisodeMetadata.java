@@ -105,6 +105,7 @@ final class TvEpisodeMetadata {
         if (still.isEmpty()) still = url(text(obj, "thumb"));
         List<String> frames = new ArrayList<>();
         JSONArray sequence = obj.optJSONArray("preview_frames");
+        if (sequence == null) sequence = obj.optJSONArray("frame_urls");
         if (sequence != null) {
             for (int i = 0; i < Math.min(12, sequence.length()); i++) {
                 String next = url(sequence.optString(i, ""));

@@ -83,6 +83,59 @@ public final class TvEpisodeMetadataChecks {
         }
         ep.url = "/sdcard/Movies/Film.mkv";
         expect(TvEpisodeStillFrame.sourceFor(site, ep, "", true).local,"existing regular local video is eligible");
+        cancelledStoryboardRead(site);
+    }
+
+    private static void cancelledStoryboardRead(Cms.Site site) throws Exception {
+        com.sun.net.httpserver.HttpServer server =
+                com.sun.net.httpserver.HttpServer.create(
+                        new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.concurrent.CountDownLatch opened = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger hits =
+                new java.util.concurrent.atomic.AtomicInteger();
+        server.createContext(
+                "/thumbs.vtt",
+                exchange -> {
+                    hits.incrementAndGet();
+                    opened.countDown();
+                    try {
+                        release.await(4, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        exchange.close();
+                    }
+                });
+        server.start();
+        java.util.concurrent.ExecutorService caller =
+                java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            Cms.Episode ep = new Cms.Episode();
+            ep.url = "http://127.0.0.1:" + server.getAddress().getPort() + "/series.m3u8";
+            ep.details = new JSONObject().put("previewVtt", "thumbs.vtt");
+            TvEpisodeStillFrame.Source source = TvEpisodeStillFrame.sourceFor(site, ep, "", false);
+            TvEpisodeStillFrame active = new TvEpisodeStillFrame(null, source);
+            java.util.concurrent.Future<android.graphics.Bitmap> result =
+                    caller.submit(active::read);
+            expect(
+                    opened.await(3, java.util.concurrent.TimeUnit.SECONDS),
+                    "background VTT access started");
+            long now = System.nanoTime();
+            expect(
+                    new TvEpisodeStillFrame(null, source).read() == null
+                            && System.nanoTime() - now < 1_000_000_000L
+                            && hits.get() == 1,
+                    "a busy decoder cannot queue other cards or open a second remote reader");
+            active.cancel();
+            expect(
+                    result.get(1, java.util.concurrent.TimeUnit.SECONDS) == null,
+                    "cancellation promptly frees the card worker");
+        } finally {
+            release.countDown();
+            server.stop(0);
+            caller.shutdownNow();
+        }
     }
 
     public static void main(String[] args) throws Exception {
