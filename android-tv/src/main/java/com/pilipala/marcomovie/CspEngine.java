@@ -1645,6 +1645,28 @@ public final class CspEngine implements SourceEngine {
         return true;
     }
 
+    /** Routing hint only. The selector is written after verification in obtain(); loading still verifies the JAR. */
+    static String selectedContentId(File filesDir, String declaration) {
+        try {
+            String address = declaration.split("(?i);md5;", 2)[0];
+            if (address.startsWith("file:")) {
+                File local = new File(URI.create(address)).getCanonicalFile();
+                return local.getPath().startsWith(filesDir.getCanonicalPath() + File.separator)
+                        ? verifiedShaForFile(local) : null;
+            }
+            if (!Cms.isHttp(address)) return null;
+            File folder = new File(filesDir, "csp");
+            File choice = new File(folder, "selection-" + hex(declaration.getBytes("UTF-8")) + ".txt");
+            if (!choice.isFile() || choice.length() != 64) return null;
+            try (InputStream input = new FileInputStream(choice)) {
+                String id = Cms.read(input, 64);
+                return id.matches("[0-9a-f]{64}") && new File(folder, id + ".jar").isFile() ? id : null;
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     static File obtain(Context app, String declaration) throws Exception {
         if (declaration == null || declaration.trim().isEmpty())
             throw new IOException("配置没有声明 spider 插件");

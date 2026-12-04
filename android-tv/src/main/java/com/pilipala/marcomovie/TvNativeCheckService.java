@@ -16,13 +16,19 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Runs one native search at a time, away from the TV UI and the other search engines. */
+/** Keeps native search outside the TV UI process. Health checks remain serial. */
 public final class TvNativeCheckService extends Service {
     static final int SEARCH = 1, STARTED = 2, RESULT = 3, SEARCH_PAGE = 4, CANCEL_PAGE = 5;
     private final ExecutorService engine = Executors.newSingleThreadExecutor();
+    private final ThreadPoolExecutor pageWorkers = new ThreadPoolExecutor(2, 2, 0L,
+            TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(16));
     private final ConcurrentHashMap<IBinder, FutureTask<Void>> pages = new ConcurrentHashMap<>();
     private LocalProxy proxy;
     private final Messenger inbox = new Messenger(new Handler(Looper.getMainLooper(), msg -> {
@@ -35,7 +41,10 @@ public final class TvNativeCheckService extends Service {
             enqueuePage(msg.replyTo.getBinder(), msg.getData());
         } else if (msg.what == CANCEL_PAGE && msg.replyTo != null) {
             FutureTask<Void> task = pages.remove(msg.replyTo.getBinder());
-            if (task != null) task.cancel(true);
+            if (task != null) {
+                task.cancel(true);
+                pageWorkers.remove(task);
+            }
         }
         return true;
     }));
@@ -109,8 +118,10 @@ public final class TvNativeCheckService extends Service {
         cfg.origin = data.getString("origin");
         cfg.spider = data.getString("spider");
         cfg.sites.add(site);
-        if (proxy == null) proxy = new LocalProxy(getApplication(), cfg);
-        else proxy.config = cfg;
+        synchronized (this) {
+            if (proxy == null) proxy = new LocalProxy(getApplication(), cfg);
+            else proxy.config = cfg;
+        }
         return GuardEngine.eligible(site)
                 ? GuardEngine.open(this, cfg, site, () -> new CspEngine(getApplication(), cfg, site))
                 : new CspEngine(getApplication(), cfg, site);
@@ -120,15 +131,19 @@ public final class TvNativeCheckService extends Service {
         ParcelFileDescriptor write = data.getParcelable("output");
         if (write == null) return;
         FutureTask<Void> task = new FutureTask<Void>(() -> {
+            long until = data.getLong("until");
+            if (!TvNativeSearchPage.canRun(until, android.os.SystemClock.elapsedRealtime())) return null;
             Cms.Site site = unpack(data);
-            if (!TvNativeSearchPage.affected(site.type, site.api)) return null;
+            if (!handles(site)) return null;
             if (android.util.Log.isLoggable("MarcoSearchIPC", android.util.Log.DEBUG))
                 android.util.Log.d("MarcoSearchIPC", "page started in source_check");
             SourceEngine source = open(site, data);
             try (ParcelFileDescriptor.AutoCloseOutputStream stream =
                             new ParcelFileDescriptor.AutoCloseOutputStream(write)) {
+                if (!TvNativeSearchPage.canRun(until, android.os.SystemClock.elapsedRealtime())) return null;
                 String raw = source.search(data.getString("term"), data.getInt("page"));
-                if (!Thread.currentThread().isInterrupted()) TvNativeSearchPage.write(raw, stream);
+                if (TvNativeSearchPage.canRun(until, android.os.SystemClock.elapsedRealtime()))
+                    TvNativeSearchPage.write(raw, stream);
             } finally {
                 source.close();
             }
@@ -140,8 +155,15 @@ public final class TvNativeCheckService extends Service {
             }
         };
         // Each bound client owns one page. Cancelling its work never calls into another plugin.
-        if (pages.putIfAbsent(owner, task) == null) engine.execute(task);
-        else task.cancel(false);
+        if (pages.putIfAbsent(owner, task) != null) {
+            task.cancel(false);
+            return;
+        }
+        try {
+            pageWorkers.execute(task);
+        } catch (RejectedExecutionException busy) {
+            task.cancel(false);
+        }
     }
 
     private void search(Bundle b, int id, Messenger target) {
@@ -167,6 +189,8 @@ public final class TvNativeCheckService extends Service {
     }
 
     @Override public void onDestroy() {
+        for (FutureTask<Void> task : pages.values()) task.cancel(true);
+        pageWorkers.shutdownNow();
         engine.shutdownNow();
         // A native plugin can ignore interruption. No other component lives in this private process.
         super.onDestroy();
