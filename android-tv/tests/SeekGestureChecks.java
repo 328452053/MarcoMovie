@@ -41,6 +41,33 @@ public final class SeekGestureChecks {
     public static void main(String[] args) {
         movingFrameChecks(1);
         movingFrameChecks(-1);
+        for (int direction : new int[] {1, -1}) {
+            SeekGesture hls = new SeekGesture();
+            hls.begin(direction, direction == 1 ? 56000 : 574000, 634584, 0);
+            int reads = 0;
+            long estimate = 1800;
+            int dispatch = 1000;
+            for (int cost : new int[] {1871, 1656}) {
+                hls.advance(dispatch);
+                int key = hls.frameReadPosition(dispatch, estimate + 60) / 10000 * 10000;
+                int firstPulse = ((dispatch + cost + 99) / 100) * 100;
+                boolean inRange = false;
+                for (int pulse = firstPulse; pulse <= firstPulse + 400; pulse += 100) {
+                    hls.advance(pulse);
+                    if (hls.nearFrame(key, pulse)) {
+                        inRange = true;
+                        break;
+                    }
+                }
+                if (inRange) reads++;
+                estimate = cost;
+                dispatch += cost + 100;
+            }
+            check(
+                    reads == 2,
+                    "Both measured 1.87s/1.66s HLS decodes reach the cursor with truthful 10s segment labels, direction "
+                            + direction);
+        }
         SeekGesture s = new SeekGesture();
         s.begin(1, 120000, 3600000, 1000);
         s.advance(1100);

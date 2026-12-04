@@ -25,6 +25,8 @@ final class TvSeekPreviewAnchor implements ViewTreeObserver.OnPreDrawListener {
     private final int[] origin = new int[2], decorOrigin = new int[2];
     private SeekBar lightRail;
     private LinearLayout picture;
+    private boolean pictureReady;
+    private String placement = "inactive";
     private boolean active;
     private int position, duration;
 
@@ -47,15 +49,25 @@ final class TvSeekPreviewAnchor implements ViewTreeObserver.OnPreDrawListener {
         place();
     }
 
-    void showPicture(LinearLayout panel) {
+    void preparePicture(LinearLayout panel) {
         picture = panel;
-        if (panel.getVisibility() == View.GONE) panel.setVisibility(View.INVISIBLE);
+        pictureReady = false;
+        panel.setVisibility(View.INVISIBLE);
         place();
     }
 
+    String showPicture(LinearLayout panel) {
+        picture = panel;
+        pictureReady = true;
+        if (panel.getVisibility() == View.GONE) panel.setVisibility(View.INVISIBLE);
+        place();
+        return placement;
+    }
+
     void clearPicture() {
-        if (picture != null) picture.setVisibility(View.GONE);
-        picture = null;
+        pictureReady = false;
+        if (picture != null) picture.setVisibility(active ? View.INVISIBLE : View.GONE);
+        if (!active) picture = null;
     }
 
     @Override
@@ -139,9 +151,13 @@ final class TvSeekPreviewAnchor implements ViewTreeObserver.OnPreDrawListener {
     }
 
     private void place() {
-        if (!active) return;
+        if (!active) {
+            placement = "inactive";
+            return;
+        }
         safeBounds();
         if (safe.isEmpty()) {
+            placement = "no_safe_area";
             if (picture != null) picture.setVisibility(View.INVISIBLE);
             if (lightRail != null) lightRail.setVisibility(View.GONE);
             return;
@@ -156,6 +172,7 @@ final class TvSeekPreviewAnchor implements ViewTreeObserver.OnPreDrawListener {
         if (picture == null) return;
         Drawable knob = rail.getThumb();
         if (knob == null || rail.getWidth() <= 0 || knob.getBounds().isEmpty()) {
+            placement = "no_thumb";
             picture.setVisibility(View.INVISIBLE);
             return;
         }
@@ -166,6 +183,7 @@ final class TvSeekPreviewAnchor implements ViewTreeObserver.OnPreDrawListener {
         for (View child = rail; child != layer; ) {
             ViewParent parent = child.getParent();
             if (!(parent instanceof View)) {
+                placement = "rail_detached";
                 picture.setVisibility(View.INVISIBLE);
                 return;
             }
@@ -191,6 +209,7 @@ final class TvSeekPreviewAnchor implements ViewTreeObserver.OnPreDrawListener {
                         gap,
                         caption.getMeasuredHeight());
         if (width <= 1) {
+            placement = "no_space";
             picture.setVisibility(View.INVISIBLE);
             return;
         }
@@ -208,6 +227,7 @@ final class TvSeekPreviewAnchor implements ViewTreeObserver.OnPreDrawListener {
         }
         int top = nodeTop - gap - picture.getHeight();
         if (picture.getWidth() != width || image.getHeight() != imageHeight || top < safe.top) {
+            placement = "await_layout";
             picture.setVisibility(View.INVISIBLE);
             return;
         }
@@ -215,7 +235,8 @@ final class TvSeekPreviewAnchor implements ViewTreeObserver.OnPreDrawListener {
                 TvSeekPreviewGeometry.left(
                         Math.round(thumb.centerX()), width, safe.left, safe.right));
         picture.setY(top);
-        picture.setVisibility(View.VISIBLE);
+        picture.setVisibility(pictureReady ? View.VISIBLE : View.INVISIBLE);
+        placement = "placed";
     }
 
     void end() {

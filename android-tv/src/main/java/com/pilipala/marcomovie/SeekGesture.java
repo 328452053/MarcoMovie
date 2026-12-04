@@ -89,7 +89,7 @@ final class SeekGesture {
     /** Sample where the remote cursor will be when a read of the measured duration completes. */
     int frameReadPosition(long now, long readMs) {
         if (!accelerated(now)) return target;
-        return positionAt(now + Math.max(0L, Math.min(1500L, readMs)));
+        return positionAt(now + Math.max(0L, Math.min(3000L, readMs)));
     }
 
     /** Only a moving remote cursor may briefly use a nearby, individually timestamped sample. */

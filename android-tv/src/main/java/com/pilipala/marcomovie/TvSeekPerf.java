@@ -14,6 +14,7 @@ final class TvSeekPerf {
         FAILURE,
         DECODED,
         DROPPED,
+        BOUND,
         SHOWN
     }
 

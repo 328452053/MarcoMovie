@@ -163,7 +163,8 @@ final class TvSeekFramePreview {
         perf =
                 new TvSeekPerf(
                         track != null ? "vtt" : hls != null ? "hls" : network ? "mp4" : "local");
-        readMs = network ? 400 : 100;
+        // HLS reads include a segment fetch and a cold TS decoder, unlike progressive Range reads.
+        readMs = hls != null ? 1800 : network ? 400 : 100;
         width = PlayerChrome.vp(host, 192);
         height = PlayerChrome.vp(host, 108);
         perf.report(TvSeekPerf.Event.CREATED, "eligible", 0, 0, 0L, width, height);
@@ -201,6 +202,8 @@ final class TvSeekFramePreview {
         wanted = keyAt(target);
         if (budget == null) {
             budget = new TvPreviewRangeFile.Budget(hls == null ? null : hls.userAgent);
+            ensurePanel();
+            anchor.preparePicture(panel);
             perf.report(
                     TvSeekPerf.Event.REQUEST,
                     remoteGesture == null ? "touch" : "remote",
@@ -273,8 +276,12 @@ final class TvSeekFramePreview {
         }
         final int token = gesture;
         long now = SystemClock.uptimeMillis();
+        // Aim half a remote pulse past decoder completion. The sample still has to match the
+        // current cursor before display, including if a fast decoder returns a future segment.
         int requested =
-                remoteGesture == null ? target : remoteGesture.frameReadPosition(now, readMs);
+                remoteGesture == null
+                        ? target
+                        : remoteGesture.frameReadPosition(now, readMs + (hls != null ? 60 : 0));
         int predicted = keyAt(Math.min(requested, duration - 1));
         final int key = predicted < 0 ? wanted : predicted;
         if (cache.get(key) != null || missing.get(key)) return;
@@ -358,7 +365,7 @@ final class TvSeekFramePreview {
                                                     0);
                                         readMs =
                                                 Math.min(
-                                                        1500L,
+                                                        3000L,
                                                         SystemClock.uptimeMillis() - started);
                                     } else if (network) {
                                         // One failure must not trigger a request storm on a server
@@ -484,7 +491,7 @@ final class TvSeekFramePreview {
         return small;
     }
 
-    private void show(int key, Bitmap frame) {
+    private void ensurePanel() {
         if (panel == null) {
             Context context = layer.getContext();
             panel =
@@ -527,26 +534,42 @@ final class TvSeekFramePreview {
             caption.setTextSize(13);
             caption.setTypeface(Typeface.MONOSPACE);
             caption.setSingleLine();
+            caption.setText("00:00");
             panel.addView(caption, new LinearLayout.LayoutParams(-1, -2));
             FrameLayout.LayoutParams lp =
                     new FrameLayout.LayoutParams(width, -2, Gravity.TOP | Gravity.LEFT);
             panel.setVisibility(View.INVISIBLE);
             layer.addView(panel, lp);
         }
-        if (shown != key) {
+    }
+
+    private void show(int key, Bitmap frame) {
+        boolean changed = shown != key;
+        if (changed) {
             image.setImageBitmap(frame);
             caption.setText(
                     (storyboard == null ? "约 " : "")
                             + PlaybackController.formatTime(sampleTime(key)));
         }
         shown = key;
-        anchor.showPicture(panel);
+        String placement = anchor.showPicture(panel);
+        if (changed) {
+            perf.report(
+                    TvSeekPerf.Event.BOUND,
+                    placement,
+                    sampleTime(key),
+                    target,
+                    0L,
+                    panel.getWidth(),
+                    panel.getHeight());
+            panel.postInvalidateOnAnimation();
+        }
     }
 
     private void hide() {
         anchor.clearPicture();
         if (panel != null) {
-            panel.setVisibility(View.GONE);
+            if (budget == null) panel.setVisibility(View.GONE);
             image.setImageDrawable(null);
         }
         shown = -1;
