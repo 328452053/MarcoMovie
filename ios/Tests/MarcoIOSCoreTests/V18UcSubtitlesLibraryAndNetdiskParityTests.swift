@@ -139,7 +139,7 @@ final class V18UcSubtitlesLibraryAndNetdiskParityTests: XCTestCase {
 
     private func makeTempStorage(name: String) throws -> IOSStorageManager {
         let dir = try makeTempDir(name)
-        return IOSStorageManager(baseDirectory: dir, keychain: InMemoryKeychainStore())
+        return IOSStorageManager(storageDirectory: dir, keychain: InMemoryKeychainStore())
     }
 
     private func makeMockSession() -> URLSession {
