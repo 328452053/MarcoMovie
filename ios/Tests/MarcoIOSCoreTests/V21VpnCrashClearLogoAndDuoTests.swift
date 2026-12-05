@@ -348,18 +348,18 @@ final class V21VpnCrashClearLogoAndDuoTests: XCTestCase {
         let avoidanceWithCamera = DuoPostureLayoutMath.duoTopRowTrailingAvoidance(for: innerLandscape)
         XCTAssertGreaterThanOrEqual(avoidanceWithCamera, (820.0 - cameraRect.minX) + 10.0 - 1e-6)
 
-        // Row-1 physical top aligns horizontally level with topRightCameraReservedRect.midY
+        // Row-1 physical top aligns horizontally level with V22 Inner Landscape system clock axis (centerY = 38pt)
         let row1Top = DuoPostureLayoutMath.duoTopRowPhysicalTop(
             for: innerLandscape,
             safeAreaTop: 32.0,
             controlHeight: 40.0
         )
-        XCTAssertEqual(row1Top + 20.0, cameraRect.midY, accuracy: 1.0)
+        XCTAssertEqual(row1Top + 20.0, 38.0, accuracy: 1.0)
 
-        // Flat unfolded Duo Inner Portrait: bottom dock (maxWidth 430pt), no top capsule, no vertical dock
+        // Flat unfolded Duo Inner Portrait: bottom dock (maxWidth 430pt), no top capsule, no vertical dock, 148pt right avoidance
         let innerPortrait = DuoPostureLayoutMath.resolvePosture(
-            boundsWidth: 740.0,
-            boundsHeight: 820.0,
+            boundsWidth: 678.0,
+            boundsHeight: 950.0,
             isPadIdiom: false,
             horizontalRegular: true,
             verticalCompact: false,
@@ -372,23 +372,23 @@ final class V21VpnCrashClearLogoAndDuoTests: XCTestCase {
         XCTAssertFalse(innerPortrait.usesTopGlassCapsuleNav)
         XCTAssertFalse(innerPortrait.isDuoUnfoldedDualCabin)
         let defaultAvoidance = DuoPostureLayoutMath.duoTopRowTrailingAvoidance(for: innerPortrait)
-        XCTAssertGreaterThanOrEqual(defaultAvoidance, 112.0)
-        XCTAssertLessThanOrEqual(defaultAvoidance, 132.0)
+        XCTAssertEqual(defaultAvoidance, 148.0, accuracy: 1e-6)
 
-        // Physical half-folded Book retains dual-cabin split ONLY when folded
+        // Physical half-folded Book retains dual-cabin split AND right 84pt vertical side dock
         let bookFolded = DuoPostureLayoutMath.resolvePosture(
-            boundsWidth: 780.0,
-            boundsHeight: 820.0,
+            boundsWidth: 951.0,
+            boundsHeight: 678.0,
             isPadIdiom: false,
             horizontalRegular: true,
             verticalCompact: false,
-            safeAreaTop: 28.0,
+            safeAreaTop: 0.0,
             safeAreaBottom: 20.0,
+            safeAreaRight: 84.0,
             simulatedOverride: .duoBookFolded
         )
         XCTAssertTrue(bookFolded.isDuoBook)
         XCTAssertTrue(bookFolded.isDuoUnfoldedDualCabin)
-        XCTAssertTrue(bookFolded.usesTopGlassCapsuleNav)
-        XCTAssertFalse(bookFolded.usesVerticalSideDock)
+        XCTAssertFalse(bookFolded.usesTopGlassCapsuleNav)
+        XCTAssertTrue(bookFolded.usesVerticalSideDock)
     }
 }

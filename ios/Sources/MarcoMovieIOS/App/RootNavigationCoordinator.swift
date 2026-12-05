@@ -188,15 +188,18 @@ public final class RootNavigationCoordinator: UIViewController,
     private var rootTabBarController: UITabBarController?
     private var sectionNavControllers: [AppSection: UINavigationController] = [:]
 
-    // Bottom floating dock (compact width & Duo Inner Portrait: `.compactPhone`, `.duoOuterCompact`, `.duoInnerPortrait`)
+    // Bottom floating dock (`.compactPhone`, `.duoInnerPortrait`, `.duoPartiallyFolded` Tabletop)
     private var floatingDockView: MarcoFloatingDockView?
     private var compactDockBottomConstraint: NSLayoutConstraint?
 
-    // Right-edge vertical Liquid Glass dock (`.duoInnerLandscape`, width 56pt, auto-hides on pushed detail/player)
+    // Dual-edge vertical Liquid Glass dock (`.duoOuterCompact`, `.duoOuterLandscape`, `.duoInnerLandscape`, Book)
+    // Center axis pinned at 48pt from physical edge (`trailing = -20pt` / `leading = +20pt` standard 56pt; `-22pt`/`+22pt` compact 52pt)
     private var verticalSideDockView: MarcoVerticalSideDockView?
+    private var verticalSideDockLeadingConstraint: NSLayoutConstraint?
     private var verticalSideDockTrailingConstraint: NSLayoutConstraint?
+    private var verticalSideDockWidthConstraint: NSLayoutConstraint?
 
-    // Top floating Liquid Glass capsule (`.padPortrait`, `.padLandscape`, `.duoPartiallyFolded`)
+    // Top floating Liquid Glass capsule (iPadOS `.padPortrait`, `.padLandscape`)
     private var padTopTabBarView: MarcoPadTopTabBarView?
     private var padTopBarCenterXConstraint: NSLayoutConstraint?
     private var padTopBarTopConstraint: NSLayoutConstraint?
@@ -204,7 +207,7 @@ public final class RootNavigationCoordinator: UIViewController,
     private var padTopBarHeightConstraint: NSLayoutConstraint?
     private var padTopBarTrailingGuardConstraint: NSLayoutConstraint?
 
-    // Presented Settings modal state (iPad `.formSheet`, partial-fold Book single-pane popover)
+    // Presented Settings modal state (iPad `.formSheet`)
     private weak var presentedSettingsNav: UINavigationController?
     private weak var presentedSettingsController: SettingsSplitViewController?
 
@@ -217,6 +220,8 @@ public final class RootNavigationCoordinator: UIViewController,
     private var lastAppliedTopBarHidden: Bool?
     private var lastAppliedVerticalDockHidden: Bool?
     private var lastAppliedPostureKey: String = ""
+    private var lastBroadcastPostureSnapshot: MarcoPostureSnapshot?
+    private var isHandlingPostureNotification = false
     private var hasScheduledTabPrewarm = false
 
     // Persistent cached root pages (NEVER wiped across posture or orientation transitions)
@@ -224,17 +229,17 @@ public final class RootNavigationCoordinator: UIViewController,
 
     // MARK: - Testing Hooks
 
-    /// Exposes active shell chrome posture across compact-width, Duo unfolded, iPad, and partial-fold form factors.
+    /// Exposes active shell chrome posture across compact-width, all 6 iPhone Duo postures, and iPadOS form factors.
     public var currentShellModeDescriptionForTesting: String {
         guard embeddedShellController != nil else { return "none" }
         let snapshot = resolveCurrentPostureSnapshot()
         switch snapshot.posture {
-        case .compactPhone, .duoOuterCompact, .duoInnerPortrait:
+        case .compactPhone, .duoInnerPortrait:
             return "compactDock"
-        case .duoInnerLandscape:
+        case .duoOuterCompact, .duoOuterLandscape, .duoInnerLandscape:
             return "duoVerticalSideDock"
         case .duoPartiallyFolded:
-            return snapshot.isDuoTabletop ? "duoTabletop" : "duoBookTopCapsule"
+            return snapshot.isDuoTabletop ? "duoTabletop" : "duoBookVerticalSideDock"
         case .padPortrait, .padLandscape:
             return "padTopCapsule"
         }
@@ -270,6 +275,19 @@ public final class RootNavigationCoordinator: UIViewController,
         super.viewDidLoad()
         view.backgroundColor = MarcoColors.canvasBackground
         installPersistentShellIfNeeded()
+        MarcoFormFactorPostureCoordinator.shared.attachLivePostureMonitoring(to: view)
+
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges(
+                [
+                    UITraitHorizontalSizeClass.self,
+                    UITraitVerticalSizeClass.self,
+                    UITraitUserInterfaceIdiom.self,
+                ]
+            ) { (self: RootNavigationCoordinator, _: UITraitCollection) in
+                self.applyPostureChrome(overrideSize: nil, traits: self.traitCollection, animated: false, force: true)
+            }
+        }
 
         NotificationCenter.default.addObserver(
             self,
@@ -282,6 +300,8 @@ public final class RootNavigationCoordinator: UIViewController,
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        MarcoFormFactorPostureCoordinator.shared.attachLivePostureMonitoring(to: view)
+        applyPostureChrome(overrideSize: nil, traits: traitCollection, animated: false, force: false)
         scheduleTabPrewarmIfNeeded()
         setNeedsStatusBarAppearanceUpdate()
     }
@@ -293,17 +313,13 @@ public final class RootNavigationCoordinator: UIViewController,
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        // Live re-query on every layout pass (never skips due to cached empty reservedRegions).
         applyPostureChrome(overrideSize: nil, traits: traitCollection, animated: false, force: false)
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
-            || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
-            || previousTraitCollection?.userInterfaceIdiom != traitCollection.userInterfaceIdiom
-        {
-            applyPostureChrome(overrideSize: nil, traits: traitCollection, animated: false, force: true)
-        }
+        applyPostureChrome(overrideSize: nil, traits: traitCollection, animated: false, force: true)
     }
 
     public override func willTransition(
@@ -335,7 +351,9 @@ public final class RootNavigationCoordinator: UIViewController,
     }
 
     @objc private func handleDevicePostureDidChange() {
-        guard isViewLoaded, view.window != nil else { return }
+        guard isViewLoaded, view.window != nil, !isHandlingPostureNotification else { return }
+        isHandlingPostureNotification = true
+        defer { isHandlingPostureNotification = false }
         applyPostureChrome(overrideSize: nil, traits: traitCollection, animated: false, force: true)
         view.setNeedsLayout()
     }
@@ -363,7 +381,7 @@ public final class RootNavigationCoordinator: UIViewController,
             return .all
         }
         let posture = resolveCurrentPostureSnapshot()
-        if posture.isDuoBook || posture.isDuoTabletop || posture.isDuoInnerLandscape || posture.isDuoInnerPortrait {
+        if posture.isAnyDuoPosture {
             return .all
         }
         return .portrait
@@ -842,7 +860,8 @@ public final class RootNavigationCoordinator: UIViewController,
             bottomC,
         ])
 
-        // 2. Mount iPhone Duo Inner Landscape Right-Edge Vertical Liquid Glass Dock (width 56pt, vertically centered below top-right status zone)
+        // 2. Mount Dual-Edge Vertical Liquid Glass Dock (center axis strictly aligned to 48pt from physical edge:
+        //    trailing = -20pt / leading = +20pt for standard 56pt; -22pt / +22pt for compact 52pt outer landscape)
         let verticalDock = MarcoVerticalSideDockView()
         verticalDock.translatesAutoresizingMaskIntoConstraints = false
         verticalDock.isHidden = true
@@ -857,19 +876,29 @@ public final class RootNavigationCoordinator: UIViewController,
         }
         tabController.view.addSubview(verticalDock)
 
+        let vDockLeading = verticalDock.leadingAnchor.constraint(
+            equalTo: tabController.view.leadingAnchor,
+            constant: MarcoVerticalSideDockView.trailingEdgeMargin
+        )
+        vDockLeading.isActive = false
         let vDockTrailing = verticalDock.trailingAnchor.constraint(
             equalTo: tabController.view.trailingAnchor,
             constant: -MarcoVerticalSideDockView.trailingEdgeMargin
         )
+        let vDockWidth = verticalDock.widthAnchor.constraint(
+            equalToConstant: MarcoVerticalSideDockView.dockWidth
+        )
+        verticalSideDockLeadingConstraint = vDockLeading
         verticalSideDockTrailingConstraint = vDockTrailing
+        verticalSideDockWidthConstraint = vDockWidth
         NSLayoutConstraint.activate([
             verticalDock.topAnchor.constraint(equalTo: tabController.view.topAnchor),
             verticalDock.bottomAnchor.constraint(equalTo: tabController.view.bottomAnchor),
             vDockTrailing,
-            verticalDock.widthAnchor.constraint(equalToConstant: MarcoVerticalSideDockView.dockWidth),
+            vDockWidth,
         ])
 
-        // 3. Mount iPad & Partial-Fold Duo Top Floating Liquid Glass Capsule Bar
+        // 3. Mount iPad Top Floating Liquid Glass Capsule Bar
         let topBar = MarcoPadTopTabBarView()
         topBar.translatesAutoresizingMaskIntoConstraints = false
         topBar.onSelectTab = { [weak self] section in
@@ -1012,13 +1041,18 @@ public final class RootNavigationCoordinator: UIViewController,
                 }
                 return UIScreen.main.bounds.size
             }()
+            let resolvedWindow = isViewLoaded ? view.window : nil
+            let resolvedScene = resolvedWindow?.windowScene
             let insets: UIEdgeInsets = isViewLoaded
-                ? (view.window?.safeAreaInsets ?? view.safeAreaInsets)
+                ? (resolvedWindow?.safeAreaInsets ?? view.safeAreaInsets)
                 : .zero
             return MarcoFormFactorPostureCoordinator.shared.snapshot(
                 for: resolvedSize,
                 traitCollection: traits,
-                safeAreaInsets: insets
+                safeAreaInsets: insets,
+                windowScene: resolvedScene,
+                window: resolvedWindow,
+                rootView: isViewLoaded ? view : nil
             )
         }
         return MarcoFormFactorPostureCoordinator.shared.snapshot(for: self, overrideSize: overrideSize)
@@ -1047,31 +1081,79 @@ public final class RootNavigationCoordinator: UIViewController,
         let physicalInsets = view.window?.safeAreaInsets ?? view.safeAreaInsets
         let safeTop = physicalInsets.top
         let safeBottom = physicalInsets.bottom
+        let safeLeft = physicalInsets.left
         let safeRight = physicalInsets.right
         let padClearance = resolvedPadStatusBarClearance()
         let capsuleMinY = CGFloat(DuoPostureLayoutMath.padTopCapsuleMinY(statusBarClearance: Double(padClearance)))
-        let postureKey = "\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(Int(boundsW.rounded()))x\(Int(boundsH.rounded()))|\(Int(safeTop.rounded()))|\(Int(padClearance.rounded()))|\(Int(safeBottom.rounded()))|\(Int(safeRight.rounded()))|\(traits.verticalSizeClass.rawValue)"
+        let hRect = snapshot.hingeOcclusionRect
+        let postureKey = "\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(snapshot.verticalBarEdge.rawValue)|\(snapshot.verticalSideDockCompactMode)|\(Int(boundsW.rounded()))x\(Int(boundsH.rounded()))|\(Int(safeTop.rounded()))|\(Int(padClearance.rounded()))|\(Int(safeBottom.rounded()))|\(Int(safeLeft.rounded()))|\(Int(safeRight.rounded()))|\(Int(hRect.minX.rounded())):\(Int(hRect.minY.rounded())):\(Int(hRect.width.rounded())):\(Int(hRect.height.rounded()))|\(traits.verticalSizeClass.rawValue)"
 
         if !force && postureKey == lastAppliedPostureKey {
             syncPostureAdditionalSafeAreaInsets(snapshot: snapshot, traits: traits)
             return
         }
+        let postureSnapshotChanged = (lastBroadcastPostureSnapshot != nil && lastBroadcastPostureSnapshot != snapshot)
         lastAppliedPostureKey = postureKey
+        lastBroadcastPostureSnapshot = snapshot
 
-        // Update compact / Duo portrait floating bottom dock geometry
-        dock.isCompactLandscape = isCompactLandscape(for: traits)
+        // Update centered bottom floating dock geometry (used only on `.compactPhone`, `.duoInnerPortrait`, and Tabletop)
+        dock.isCompactLandscape = (snapshot.posture == .compactPhone) && isCompactLandscape(for: traits)
         let dockMargin = dockBottomMarginForCurrentSafeArea(for: traits)
         if let bottomC = compactDockBottomConstraint, abs(bottomC.constant - (-dockMargin)) > 0.5 {
             bottomC.constant = -dockMargin
         }
 
-        // Native Apple UIKit posture routing without recreating persistent UITabBarController shell:
-        // - `.compactPhone`, `.duoOuterCompact`, `.duoInnerPortrait` -> centered bottom floating dock (maxWidth 430pt)
-        // - `.duoInnerLandscape` -> right-edge vertical Liquid Glass dock (56pt wide, vertically centered below status zone, auto-hides on detail/player)
-        // - `.padPortrait`, `.padLandscape` -> centered top floating Liquid Glass capsule
-        // - `.duoPartiallyFolded` (Book / Tabletop) -> crease/hinge-avoiding top/bottom capsule
-        switch snapshot.posture {
-        case .compactPhone, .duoOuterCompact, .duoInnerPortrait:
+        // V22 6-Posture Native Apple UIKit Chrome Routing (zero teardown of persistent UITabBarController):
+        // - Vertical Side Dock (`usesVerticalSideDock`: `.duoOuterCompact`, `.duoOuterLandscape`, `.duoInnerLandscape`, Book):
+        //   center axis strictly aligned to 48pt from `.leading`/`.trailing` physical edge (`±20pt` for 56pt / `±22pt` for 52pt),
+        //   NEVER subtracting `safeRight=84pt`, bottom floating dock HIDDEN (never collapses to floating circular Logo!).
+        // - Bottom Floating Dock (`usesBottomFloatingDock`: `.compactPhone`, `.duoInnerPortrait`, Tabletop):
+        //   centered bottom `MarcoFloatingDockView` (maxWidth 430pt), NEVER stuffing `MarcoPadTopTabBarView` under Tabletop crease!
+        // - Top Glass Capsule (`usesTopGlassCapsuleNav`: `.padPortrait`, `.padLandscape`):
+        //   centered iPad `MarcoPadTopTabBarView`.
+        if snapshot.usesVerticalSideDock {
+            dock.isHidden = true
+            dock.alpha = 0
+            dock.isUserInteractionEnabled = false
+            dock.applyScrollMorph(progress: 0)
+            lastAppliedDockHidden = true
+            topBar.isHidden = true
+            topBar.setHiddenForPushedContent(true, animated: false)
+            lastAppliedTopBarHidden = true
+
+            verticalDock.isHidden = false
+            verticalDock.applyPostureSnapshot(snapshot)
+            verticalDock.configureContext(showsBackButton: false, handler: nil)
+
+            let targetDockW: CGFloat = snapshot.verticalSideDockCompactMode
+                ? MarcoVerticalSideDockView.compactDockWidth
+                : MarcoVerticalSideDockView.dockWidth
+            // Center axis aligned strictly to 48pt from physical edge (`48 - 56/2 = 20pt`, `48 - 52/2 = 22pt`).
+            let edgeOffset = max(4.0, MarcoVerticalSideDockView.centerAxisFromPhysicalEdge - targetDockW * 0.5)
+            if let vWidth = verticalSideDockWidthConstraint, abs(vWidth.constant - targetDockW) > 0.5 {
+                vWidth.constant = targetDockW
+            }
+            if snapshot.verticalBarEdge == .leading {
+                verticalSideDockTrailingConstraint?.isActive = false
+                if let vLeading = verticalSideDockLeadingConstraint {
+                    if abs(vLeading.constant - edgeOffset) > 0.5 {
+                        vLeading.constant = edgeOffset
+                    }
+                    vLeading.isActive = true
+                }
+            } else {
+                verticalSideDockLeadingConstraint?.isActive = false
+                if let vTrailing = verticalSideDockTrailingConstraint {
+                    if abs(vTrailing.constant - (-edgeOffset)) > 0.5 {
+                        vTrailing.constant = -edgeOffset
+                    }
+                    vTrailing.isActive = true
+                }
+            }
+            if tabController.view.subviews.last !== verticalDock {
+                tabController.view.bringSubviewToFront(verticalDock)
+            }
+        } else if snapshot.usesBottomFloatingDock {
             dock.isHidden = false
             verticalDock.isHidden = true
             verticalDock.setHiddenForImmersiveContent(true, animated: false)
@@ -1082,28 +1164,8 @@ public final class RootNavigationCoordinator: UIViewController,
             if tabController.view.subviews.last !== dock {
                 tabController.view.bringSubviewToFront(dock)
             }
-
-        case .duoInnerLandscape:
-            dock.isHidden = true
-            dock.alpha = 0
-            dock.isUserInteractionEnabled = false
-            lastAppliedDockHidden = true
-            topBar.isHidden = true
-            topBar.setHiddenForPushedContent(true, animated: false)
-            lastAppliedTopBarHidden = true
-
-            verticalDock.isHidden = false
-            let trailingOffset = -max(safeRight, MarcoVerticalSideDockView.trailingEdgeMargin)
-            if let vTrailing = verticalSideDockTrailingConstraint, abs(vTrailing.constant - trailingOffset) > 0.5 {
-                vTrailing.constant = trailingOffset
-            }
-            verticalDock.applyPostureSnapshot(snapshot)
-            verticalDock.configureContext(showsBackButton: false, handler: nil)
-            if tabController.view.subviews.last !== verticalDock {
-                tabController.view.bringSubviewToFront(verticalDock)
-            }
-
-        case .padPortrait, .padLandscape:
+        } else {
+            // iPadOS `.padPortrait` / `.padLandscape`
             dock.isHidden = true
             dock.alpha = 0
             dock.isUserInteractionEnabled = false
@@ -1120,46 +1182,6 @@ public final class RootNavigationCoordinator: UIViewController,
             padTopBarCenterXConstraint?.constant = max(boundsW * 0.5, maxW * 0.5 + 8.0)
             padTopBarTopConstraint?.constant = capsuleMinY
             padTopBarTrailingGuardConstraint?.constant = max(boundsW - 8.0, 248.0)
-            if tabController.view.subviews.last !== topBar {
-                tabController.view.bringSubviewToFront(topBar)
-            }
-
-        case .duoPartiallyFolded:
-            dock.isHidden = true
-            dock.alpha = 0
-            dock.isUserInteractionEnabled = false
-            lastAppliedDockHidden = true
-            verticalDock.isHidden = true
-            verticalDock.setHiddenForImmersiveContent(true, animated: false)
-            lastAppliedVerticalDockHidden = true
-
-            topBar.isHidden = false
-            if snapshot.isDuoTabletop {
-                let bottomPane = snapshot.bottomDeckPaneRect
-                let useCompact = boundsW < 460.0
-                topBar.isCompactDuoLayout = useCompact
-                let maxW = max(180.0, min(440.0, max(bottomPane.width - 24.0, 180.0)))
-                let barHeight = useCompact ? MarcoPadTopTabBarView.compactDuoHeight : MarcoPadTopTabBarView.standardHeight
-                let topOffset = bottomPane.minY > 0 ? (bottomPane.minY + 10.0) : capsuleMinY
-                padTopBarHeightConstraint?.constant = barHeight
-                padTopBarMaxWidthConstraint?.constant = maxW
-                padTopBarCenterXConstraint?.constant = max(bottomPane.midX, boundsW * 0.5)
-                padTopBarTopConstraint?.constant = topOffset
-                padTopBarTrailingGuardConstraint?.constant = max(boundsW - 8.0, 188.0)
-            } else {
-                topBar.isCompactDuoLayout = true
-                // Strictly anchor inside leadingPaneRect so maxX <= hingeOcclusionRect.minX ALWAYS.
-                let leadingRect = snapshot.leadingPaneRect
-                let hingeMinX = snapshot.hingeOcclusionRect.minX > 0 ? snapshot.hingeOcclusionRect.minX : leadingRect.maxX
-                let maxAllowedRightX = max(120.0, hingeMinX - 8.0)
-                let maxW = max(112.0, min(leadingRect.width - 16.0, maxAllowedRightX - 8.0))
-                let targetCenterX = min(max(leadingRect.midX, maxW * 0.5 + 8.0), maxAllowedRightX - maxW * 0.5)
-                padTopBarHeightConstraint?.constant = MarcoPadTopTabBarView.compactDuoHeight
-                padTopBarMaxWidthConstraint?.constant = maxW
-                padTopBarCenterXConstraint?.constant = targetCenterX
-                padTopBarTopConstraint?.constant = capsuleMinY
-                padTopBarTrailingGuardConstraint?.constant = maxAllowedRightX
-            }
             if tabController.view.subviews.last !== topBar {
                 tabController.view.bringSubviewToFront(topBar)
             }
@@ -1182,6 +1204,12 @@ public final class RootNavigationCoordinator: UIViewController,
             applyChromeVisibility(for: snapshot, animated: animated)
         }
         syncPostureAdditionalSafeAreaInsets(snapshot: snapshot, traits: traits)
+
+        if postureSnapshotChanged && !isHandlingPostureNotification {
+            isHandlingPostureNotification = true
+            NotificationCenter.default.post(name: .marcoDevicePostureDidChange, object: self)
+            isHandlingPostureNotification = false
+        }
     }
 
     private func isCompactLandscape(for traits: UITraitCollection? = nil) -> Bool {

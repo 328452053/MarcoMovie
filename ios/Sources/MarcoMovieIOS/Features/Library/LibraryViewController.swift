@@ -3140,8 +3140,14 @@ public final class LibraryViewController: UIViewController,
     private let inlineHeaderView = MarcoInlinePageHeaderView(title: "我的")
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
 
+    private var compactHeaderConstraints: [NSLayoutConstraint] = []
+    private var duoHeaderCenterYConstraint: NSLayoutConstraint?
+    private var duoHeaderLeadingConstraint: NSLayoutConstraint?
+    private var duoHeaderTrailingConstraint: NSLayoutConstraint?
     private var compactTableTopConstraint: NSLayoutConstraint?
     private var regularTableTopConstraint: NSLayoutConstraint?
+    private var tableLeadingConstraint: NSLayoutConstraint?
+    private var tableTrailingConstraint: NSLayoutConstraint?
     private var isRegularHeaderLayoutActive: Bool?
 
     private var recentWatchHistory: [WatchHistoryItem] = []
@@ -3184,6 +3190,7 @@ public final class LibraryViewController: UIViewController,
     // MARK: - Init
 
     private var networkObserver: NSObjectProtocol?
+    private var postureObserver: NSObjectProtocol?
 
     public init(store: AppStateStore = .shared) {
         self.store = store
@@ -3197,6 +3204,9 @@ public final class LibraryViewController: UIViewController,
 
     deinit {
         if let observer = networkObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = postureObserver {
             NotificationCenter.default.removeObserver(observer)
         }
         NotificationCenter.default.removeObserver(self)
@@ -3265,6 +3275,7 @@ public final class LibraryViewController: UIViewController,
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        applyAdaptiveHeaderLayout(for: traitCollection)
         if needsDataRefresh || !hasLoadedInitialData {
             hasLoadedInitialData = true
             needsDataRefresh = false
@@ -3274,15 +3285,28 @@ public final class LibraryViewController: UIViewController,
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        applyAdaptiveHeaderLayout(for: traitCollection)
         if let pending = pendingShortcutSegment {
             pendingShortcutSegment = nil
             applySegmentShortcut(pending)
         }
     }
 
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        applyAdaptiveHeaderLayout(for: traitCollection)
+    }
+
+    public override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        applyAdaptiveHeaderLayout(for: traitCollection)
+    }
+
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
+        if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
+            || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
+        {
             applyAdaptiveHeaderLayout(for: traitCollection)
         }
     }
@@ -3312,13 +3336,27 @@ public final class LibraryViewController: UIViewController,
         compactTableTopConstraint = tableView.topAnchor.constraint(equalTo: inlineHeaderView.bottomAnchor, constant: 4)
         regularTableTopConstraint = tableView.topAnchor.constraint(equalTo: guide.topAnchor)
 
-        NSLayoutConstraint.activate([
+        compactHeaderConstraints = [
             inlineHeaderView.topAnchor.constraint(equalTo: guide.topAnchor, constant: 6),
             inlineHeaderView.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
             inlineHeaderView.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
+        ]
 
-            tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        let duoCY = inlineHeaderView.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 38.0)
+        let duoLead = inlineHeaderView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16.0)
+        let duoTrail = inlineHeaderView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -100.0)
+        duoHeaderCenterYConstraint = duoCY
+        duoHeaderLeadingConstraint = duoLead
+        duoHeaderTrailingConstraint = duoTrail
+
+        let tLead = tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        let tTrail = tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        tableLeadingConstraint = tLead
+        tableTrailingConstraint = tTrail
+
+        NSLayoutConstraint.activate(compactHeaderConstraints + [
+            tLead,
+            tTrail,
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
     }
@@ -3348,15 +3386,83 @@ public final class LibraryViewController: UIViewController,
     }
 
     private func applyAdaptiveHeaderLayout(for traits: UITraitCollection) {
-        let isRegular = traits.horizontalSizeClass == .regular
-        guard isRegular != isRegularHeaderLayoutActive else { return }
-        isRegularHeaderLayoutActive = isRegular
+        let snapshot = MarcoFormFactorPostureCoordinator.shared.snapshot(for: self)
+        let isPadRegularNav = snapshot.usesTopGlassCapsuleNav
+            || (!snapshot.isAnyDuoPosture && traits.horizontalSizeClass == .regular)
+        isRegularHeaderLayoutActive = isPadRegularNav
 
-        inlineHeaderView.isHidden = isRegular
-        compactTableTopConstraint?.isActive = !isRegular
-        regularTableTopConstraint?.isActive = isRegular
-        tableView.contentInset.bottom = isRegular ? 24 : 32
-        tableView.verticalScrollIndicatorInsets.bottom = isRegular ? 24 : 32
+        inlineHeaderView.isHidden = isPadRegularNav
+        compactTableTopConstraint?.isActive = !isPadRegularNav
+        regularTableTopConstraint?.isActive = isPadRegularNav
+
+        if snapshot.isAnyDuoPosture && !isPadRegularNav {
+            NSLayoutConstraint.deactivate(compactHeaderConstraints)
+            let row1CenterY = snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 38.0
+            let physSafeLeft = view.window?.safeAreaInsets.left ?? view.safeAreaInsets.left
+            let physSafeRight = view.window?.safeAreaInsets.right ?? view.safeAreaInsets.right
+            let dockBand = CGFloat(DuoPostureLayoutMath.defaultVerticalDockPhysicalBandWidth)
+            let dockGap = CGFloat(DuoPostureLayoutMath.defaultVerticalDockContentGap)
+
+            let leadAvoid: CGFloat
+            let trailAvoid: CGFloat
+            if snapshot.usesVerticalSideDock && snapshot.verticalBarEdge == .leading {
+                leadAvoid = max(max(physSafeLeft, dockBand) + dockGap, snapshot.topRowLeadingAvoidance)
+                trailAvoid = max(16.0, snapshot.topRowTrailingAvoidance)
+            } else if snapshot.usesVerticalSideDock {
+                leadAvoid = max(16.0, snapshot.topRowLeadingAvoidance)
+                trailAvoid = max(max(physSafeRight, dockBand) + dockGap, snapshot.topRowTrailingAvoidance)
+            } else {
+                leadAvoid = max(20.0, snapshot.topRowLeadingAvoidance)
+                trailAvoid = max(20.0, snapshot.topRowTrailingAvoidance)
+            }
+
+            if let cy = duoHeaderCenterYConstraint {
+                if abs(cy.constant - row1CenterY) > 0.5 { cy.constant = row1CenterY }
+                cy.isActive = true
+            }
+            if let lead = duoHeaderLeadingConstraint {
+                if abs(lead.constant - leadAvoid) > 0.5 { lead.constant = leadAvoid }
+                lead.isActive = true
+            }
+            if let trail = duoHeaderTrailingConstraint {
+                if abs(trail.constant - (-trailAvoid)) > 0.5 { trail.constant = -trailAvoid }
+                trail.isActive = true
+            }
+
+            // Guarantee non-double-indented clearance on the vertical dock edge (`max(physicalSafeEdge, 84pt) + 16pt`
+            // total because `.insetGrouped` adds 16pt inner horizontal margin when `insetsContentViewsToSafeArea = false`).
+            tableView.insetsContentViewsToSafeArea = false
+            let tableLead: CGFloat = (snapshot.usesVerticalSideDock && snapshot.verticalBarEdge == .leading)
+                ? max(physSafeLeft, dockBand)
+                : 0.0
+            let tableTrail: CGFloat = (snapshot.usesVerticalSideDock && snapshot.verticalBarEdge == .trailing)
+                ? -max(physSafeRight, dockBand)
+                : 0.0
+            if let tl = tableLeadingConstraint, abs(tl.constant - tableLead) > 0.5 {
+                tl.constant = tableLead
+            }
+            if let tt = tableTrailingConstraint, abs(tt.constant - tableTrail) > 0.5 {
+                tt.constant = tableTrail
+            }
+        } else {
+            duoHeaderCenterYConstraint?.isActive = false
+            duoHeaderLeadingConstraint?.isActive = false
+            duoHeaderTrailingConstraint?.isActive = false
+            NSLayoutConstraint.activate(compactHeaderConstraints)
+            tableView.insetsContentViewsToSafeArea = true
+            if let tl = tableLeadingConstraint, abs(tl.constant - 0.0) > 0.5 {
+                tl.constant = 0.0
+            }
+            if let tt = tableTrailingConstraint, abs(tt.constant - 0.0) > 0.5 {
+                tt.constant = 0.0
+            }
+        }
+
+        let bottomInset: CGFloat = snapshot.usesBottomFloatingDock ? 96.0 : (isPadRegularNav ? 24.0 : 32.0)
+        if abs(tableView.contentInset.bottom - bottomInset) > 0.5 {
+            tableView.contentInset.bottom = bottomInset
+            tableView.verticalScrollIndicatorInsets.bottom = bottomInset
+        }
     }
 
     // MARK: - Observation & Data Loading
@@ -3366,6 +3472,16 @@ public final class LibraryViewController: UIViewController,
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoStateDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoPrivacyDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoDownloadsDidChange, object: nil)
+        postureObserver = nc.addObserver(
+            forName: .marcoDevicePostureDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isViewLoaded else { return }
+                self.applyAdaptiveHeaderLayout(for: self.traitCollection)
+            }
+        }
         networkObserver = nc.addObserver(
             forName: .marcoNetworkEnvironmentDidChange,
             object: nil,

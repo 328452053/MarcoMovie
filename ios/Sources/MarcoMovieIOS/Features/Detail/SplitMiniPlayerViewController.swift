@@ -196,6 +196,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private var lowerScrollTopTabletopConstraint: NSLayoutConstraint?
     private var marginLeadingConstraints: [NSLayoutConstraint] = []
     private var marginTrailingConstraints: [NSLayoutConstraint] = []
+    private var floatingBackTopConstraint: NSLayoutConstraint?
+    private var floatingBackDuoCenterYConstraint: NSLayoutConstraint?
+    private var floatingBackLeadingConstraint: NSLayoutConstraint?
+    private var floatingBackDuoLeadingConstraint: NSLayoutConstraint?
 
     // Dual-Column Trailing Pane (Duo Book 50/50 & iPad Landscape 60/40 Cinema Split Drawer)
     private let duoRightScrollView = UIScrollView()
@@ -1036,9 +1040,11 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     private func resolvedHorizontalMargin(for snapshot: MarcoPostureSnapshot) -> CGFloat {
         switch snapshot.posture {
-        case .compactPhone, .duoOuterCompact:
+        case .compactPhone, .duoOuterCompact, .duoOuterLandscape:
             return 16.0
-        case .duoInnerLandscape, .duoInnerPortrait, .duoPartiallyFolded:
+        case .duoInnerLandscape:
+            return CGFloat(DuoPostureLayoutMath.duoDetailSymmetricalContentMargin)
+        case .duoInnerPortrait, .duoPartiallyFolded:
             return 20.0
         case .padPortrait:
             return 28.0
@@ -1054,7 +1060,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         if snapshot.isDuoTabletop {
             return max(140.0, snapshot.topCinemaPaneRect.height)
         }
-        if snapshot.isDuoUnfoldedDualCabin {
+        if snapshot.isDuoBook {
             let paneW = snapshot.leadingPaneRect.width > 1 ? snapshot.leadingPaneRect.width : max(240.0, w * 0.48)
             return min(max(round(paneW * 9.0 / 16.0), 176.0), round(h * 0.44))
         }
@@ -1072,7 +1078,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         if snapshot.isPad || UIDevice.current.userInterfaceIdiom == .pad {
             return max(220.0, min(round(w * 9.0 / 16.0), round(h * 0.40)))
         }
-        if traitCollection.verticalSizeClass == .compact {
+        if snapshot.isDuoOuterLandscape || traitCollection.verticalSizeClass == .compact {
             return min(max(round(h * 0.42), 148.0), 184.0)
         }
         return min(max(round(w * 9.0 / 16.0), 208.0), 252.0)
@@ -1129,9 +1135,12 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private func updateStillsCollectionLayout(for snapshot: MarcoPostureSnapshot, margin: CGFloat) {
         guard let stillsFlow = stillsFlowLayout, let stillsCV = stillsCollectionView else { return }
         let totalW = snapshot.bounds.width > 1 ? snapshot.bounds.width : max(view.bounds.width, 1.0)
-        if snapshot.isDuoUnfoldedDualCabin {
-            let trailingW = snapshot.trailingPaneRect.width > 1
-                ? snapshot.trailingPaneRect.width
+        if snapshot.isDuoBook {
+            let trailingRect = snapshot.detailTrailingPaneRect.width > 1
+                ? snapshot.detailTrailingPaneRect
+                : snapshot.trailingPaneRect
+            let trailingW = trailingRect.width > 1
+                ? trailingRect.width
                 : max(280.0, view.bounds.width * 0.48)
             let cardSize = duoBookEpisodeCardSize(paneWidth: trailingW, margin: margin)
             let targetInset = UIEdgeInsets(top: 4, left: margin, bottom: 12, right: margin)
@@ -1217,8 +1226,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
             if needsInvalidate {
                 stillsFlow.invalidateLayout()
             }
-        } else if snapshot.isPad || snapshot.isDuoInnerPortrait {
-            // iPad Portrait & Duo Inner Portrait: 2-column vertical episode still card grid directly below 34pt capsule jump bar
+        } else if snapshot.isPad || snapshot.isDuoInnerPortrait || snapshot.isDuoTabletop {
+            // iPad Portrait, Duo Inner Portrait & Duo Tabletop: 2-column vertical episode still card grid directly below 34pt capsule jump bar
             let cardSize = padPortraitEpisodeCardSize(containerWidth: max(totalW, 560.0), margin: margin)
             let targetInset = UIEdgeInsets(top: 4, left: margin, bottom: 16, right: margin)
             var needsInvalidate = false
@@ -1259,11 +1268,12 @@ public final class SplitMiniPlayerViewController: UIViewController,
         } else {
             let cardSize = CGSize(width: 220.0, height: 212.0)
             let targetH: CGFloat = currentPageEpisodeIndices.isEmpty ? 0.0 : 216.0
+            let rightSafeExtra: CGFloat = snapshot.isAnyDuoPosture ? 0.0 : view.safeAreaInsets.right
             let targetInset = UIEdgeInsets(
                 top: 0,
                 left: margin,
                 bottom: 0,
-                right: margin + view.safeAreaInsets.right
+                right: margin + rightSafeExtra
             )
             var needsInvalidate = false
             if stillsFlow.scrollDirection != .horizontal {
@@ -1351,7 +1361,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private func applyDuoPostureLayoutIfNeeded(for snapshot: MarcoPostureSnapshot) {
-        let wantDuoDualPane = snapshot.isDuoUnfoldedDualCabin
+        let wantDuoDualPane = snapshot.isDuoBook
         let wantTabletop = snapshot.isDuoTabletop
         let totalW = snapshot.bounds.width > 1 ? snapshot.bounds.width : max(view.bounds.width, 1.0)
         let wantPadLandscapeDualColumn = !wantDuoDualPane
@@ -1361,13 +1371,15 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
         if wantDuoDualPane {
             let leadingRect = snapshot.leadingPaneRect
-            let trailingRect = snapshot.trailingPaneRect
+            let trailingRect = snapshot.detailTrailingPaneRect.width > 1
+                ? snapshot.detailTrailingPaneRect
+                : snapshot.trailingPaneRect
             let leftTrailingConstant = -max(0.0, totalW - leadingRect.maxX)
             let rightTrailingConstant = -max(0.0, totalW - trailingRect.maxX)
 
             miniContainerTabletopHeightConstraint?.isActive = false
-            miniStageFlushTopConstraint?.isActive = false
-            miniStageSafeTopConstraint?.isActive = true
+            miniStageSafeTopConstraint?.isActive = false
+            miniStageFlushTopConstraint?.isActive = true
             miniStageHeightConstraint?.isActive = true
 
             lowerTopTabletopConstraint?.isActive = false
@@ -1527,6 +1539,27 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
         applyDuoPostureLayoutIfNeeded(for: snapshot)
 
+        // V22 Duo Row-1 floating `<` Back alignment (42pt on Tabletop/InnerPortrait, 38pt on Book/InnerLandscape, 34pt/32pt on Outer).
+        if snapshot.isDuoTabletop || snapshot.isDuoBook {
+            floatingBackTopConstraint?.isActive = false
+            floatingBackLeadingConstraint?.isActive = false
+            let row1CenterY = snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 38.0
+            let leadX = max(14.0, snapshot.isDuoBook ? 16.0 : margin)
+            if let cy = floatingBackDuoCenterYConstraint {
+                if abs(cy.constant - row1CenterY) > 0.5 { cy.constant = row1CenterY }
+                cy.isActive = true
+            }
+            if let dl = floatingBackDuoLeadingConstraint {
+                if abs(dl.constant - leadX) > 0.5 { dl.constant = leadX }
+                dl.isActive = true
+            }
+        } else {
+            floatingBackDuoCenterYConstraint?.isActive = false
+            floatingBackDuoLeadingConstraint?.isActive = false
+            floatingBackTopConstraint?.isActive = true
+            floatingBackLeadingConstraint?.isActive = true
+        }
+
         for leading in marginLeadingConstraints where abs(leading.constant - margin) > 0.5 {
             leading.constant = margin
         }
@@ -1534,9 +1567,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
             trailing.constant = -margin
         }
 
-        let horizontalScrollRightSafeInset: CGFloat = isDualColumnRightDrawerMounted
-            ? duoRightScrollView.safeAreaInsets.right
-            : view.safeAreaInsets.right
+        let horizontalScrollRightSafeInset: CGFloat = snapshot.isAnyDuoPosture
+            ? 0.0
+            : (isDualColumnRightDrawerMounted ? duoRightScrollView.safeAreaInsets.right : view.safeAreaInsets.right)
         if let pillsFlow = pillsFlowLayout {
             let targetPillInset = UIEdgeInsets(
                 top: 0,
@@ -1562,10 +1595,12 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let topPad: CGFloat = snapshot.isDuoTabletop ? 6.0 : 12.0
         if abs(scrollView.contentInset.top - topPad) > 0.5 || abs(scrollView.contentInset.bottom - bottomPad) > 0.5 {
             scrollView.contentInset = UIEdgeInsets(top: topPad, left: 0, bottom: bottomPad, right: 0)
-            scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: bottomPad, right: 0)
+            scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: topPad, left: 0, bottom: bottomPad, right: 0)
         }
 
-        let rightTopPad: CGFloat = view.safeAreaInsets.top + 12.0
+        let rightTopPad: CGFloat = snapshot.isDuoBook
+            ? 24.0
+            : (view.safeAreaInsets.top + 12.0)
         if abs(duoRightScrollView.contentInset.top - rightTopPad) > 0.5
             || abs(duoRightScrollView.contentInset.bottom - bottomPad) > 0.5
         {
@@ -1573,9 +1608,11 @@ public final class SplitMiniPlayerViewController: UIViewController,
             duoRightScrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: rightTopPad, left: 0, bottom: bottomPad, right: 0)
         }
 
-        let castInset = isDualColumnRightDrawerMounted
-            ? (margin + view.safeAreaInsets.left)
-            : (margin + max(view.safeAreaInsets.left, view.safeAreaInsets.right))
+        let castInset: CGFloat = snapshot.isAnyDuoPosture
+            ? margin
+            : (isDualColumnRightDrawerMounted
+                ? (margin + view.safeAreaInsets.left)
+                : (margin + max(view.safeAreaInsets.left, view.safeAreaInsets.right)))
         castSectionView.updateHorizontalInset(castInset)
     }
 
@@ -1974,6 +2011,14 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
         let backTop = floatingBackGlass.topAnchor.constraint(equalTo: miniPlayerOverlayControlsView.topAnchor, constant: 10)
         backTop.priority = .defaultHigh
+        let backLeading = floatingBackGlass.leadingAnchor.constraint(equalTo: miniPlayerOverlayControlsView.safeAreaLayoutGuide.leadingAnchor, constant: 12)
+        let backDuoCenterY = floatingBackGlass.centerYAnchor.constraint(equalTo: miniPlayerOverlayControlsView.topAnchor, constant: 38.0)
+        backDuoCenterY.priority = .defaultHigh
+        let backDuoLeading = floatingBackGlass.leadingAnchor.constraint(equalTo: miniPlayerOverlayControlsView.leadingAnchor, constant: 16.0)
+        floatingBackTopConstraint = backTop
+        floatingBackLeadingConstraint = backLeading
+        floatingBackDuoCenterYConstraint = backDuoCenterY
+        floatingBackDuoLeadingConstraint = backDuoLeading
         let backHeight = floatingBackGlass.heightAnchor.constraint(equalToConstant: 40)
         backHeight.priority = .defaultHigh
         let backWidth = floatingBackGlass.widthAnchor.constraint(equalToConstant: 40)
@@ -2057,7 +2102,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
             miniFailoverToastLabel.centerYAnchor.constraint(equalTo: miniFailoverToastView.centerYAnchor),
 
             backTop,
-            floatingBackGlass.leadingAnchor.constraint(equalTo: miniPlayerOverlayControlsView.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            backLeading,
             backWidth,
             backHeight,
 
@@ -6377,9 +6422,12 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 return max(view.bounds.width, 1.0)
             }()
             let totalW = snapshot.bounds.width > 1 ? snapshot.bounds.width : fallbackWidth
-            if snapshot.isDuoUnfoldedDualCabin {
-                let trailingW = snapshot.trailingPaneRect.width > 1
-                    ? snapshot.trailingPaneRect.width
+            if snapshot.isDuoBook {
+                let trailingRect = snapshot.detailTrailingPaneRect.width > 1
+                    ? snapshot.detailTrailingPaneRect
+                    : snapshot.trailingPaneRect
+                let trailingW = trailingRect.width > 1
+                    ? trailingRect.width
                     : max(280.0, totalW * 0.48)
                 return duoBookEpisodeCardSize(paneWidth: trailingW, margin: currentHorizontalMargin)
             }
@@ -6391,7 +6439,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 let rightW = max(280.0, totalW - leftW)
                 return padLandscapeDrawerEpisodeCardLayout(paneWidth: rightW, margin: currentHorizontalMargin).size
             }
-            if snapshot.isPad || snapshot.isDuoInnerPortrait {
+            if snapshot.isPad || snapshot.isDuoInnerPortrait || snapshot.isDuoTabletop {
                 return padPortraitEpisodeCardSize(containerWidth: max(totalW, 560.0), margin: currentHorizontalMargin)
             }
             return CGSize(width: 220, height: 212)

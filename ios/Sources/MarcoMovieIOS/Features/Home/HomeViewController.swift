@@ -17,6 +17,18 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
     private var heroSymbolColor: UIColor = .white
     private var currentSymbolName: String = ""
     private var currentShowsChevron: Bool = false
+    private var heightConstraint: NSLayoutConstraint?
+    private var leadingPadConstraint: NSLayoutConstraint?
+    private var trailingPadConstraint: NSLayoutConstraint?
+    private var iconWidthConstraint: NSLayoutConstraint?
+    private var iconHeightConstraint: NSLayoutConstraint?
+
+    var isCompactOuterMode: Bool = false {
+        didSet {
+            guard isCompactOuterMode != oldValue else { return }
+            applyDensityMetrics()
+        }
+    }
 
     var onTap: (() -> Void)?
     var menuProvider: (() -> UIMenu?)?
@@ -59,20 +71,31 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
         stack.addArrangedSubview(label)
         stack.addArrangedSubview(chevronView)
 
+        let hC = glassView.heightAnchor.constraint(equalToConstant: 34)
+        let lC = stack.leadingAnchor.constraint(equalTo: glassView.contentView.leadingAnchor, constant: 7)
+        let tC = stack.trailingAnchor.constraint(equalTo: glassView.contentView.trailingAnchor, constant: -7)
+        let iwC = iconView.widthAnchor.constraint(equalToConstant: 11.5)
+        let ihC = iconView.heightAnchor.constraint(equalToConstant: 11.5)
+        heightConstraint = hC
+        leadingPadConstraint = lC
+        trailingPadConstraint = tC
+        iconWidthConstraint = iwC
+        iconHeightConstraint = ihC
+
         NSLayoutConstraint.activate([
             glassView.topAnchor.constraint(equalTo: topAnchor),
             glassView.leadingAnchor.constraint(equalTo: leadingAnchor),
             glassView.trailingAnchor.constraint(equalTo: trailingAnchor),
             glassView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            glassView.heightAnchor.constraint(equalToConstant: 34),
+            hC,
 
-            stack.topAnchor.constraint(equalTo: glassView.contentView.topAnchor, constant: 5),
-            stack.bottomAnchor.constraint(equalTo: glassView.contentView.bottomAnchor, constant: -5),
-            stack.leadingAnchor.constraint(equalTo: glassView.contentView.leadingAnchor, constant: 7),
-            stack.trailingAnchor.constraint(equalTo: glassView.contentView.trailingAnchor, constant: -7),
+            stack.topAnchor.constraint(equalTo: glassView.contentView.topAnchor, constant: 4),
+            stack.bottomAnchor.constraint(equalTo: glassView.contentView.bottomAnchor, constant: -4),
+            lC,
+            tC,
 
-            iconView.widthAnchor.constraint(equalToConstant: 11.5),
-            iconView.heightAnchor.constraint(equalToConstant: 11.5),
+            iwC,
+            ihC,
             chevronView.widthAnchor.constraint(equalToConstant: 10),
             chevronView.heightAnchor.constraint(equalToConstant: 10),
         ])
@@ -83,6 +106,23 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
         addInteraction(UIPointerInteraction(delegate: self))
         isAccessibilityElement = true
         accessibilityTraits = .button
+    }
+
+    private func applyDensityMetrics() {
+        let compact = isCompactOuterMode
+        heightConstraint?.constant = compact ? 30.0 : 34.0
+        leadingPadConstraint?.constant = compact ? 5.0 : 7.0
+        trailingPadConstraint?.constant = compact ? -5.0 : -7.0
+        let iconSize: CGFloat = compact ? 10.5 : 11.5
+        iconWidthConstraint?.constant = iconSize
+        iconHeightConstraint?.constant = iconSize
+        stack.spacing = compact ? 2.5 : 3.5
+        label.font = UIFont.systemFont(ofSize: compact ? 10.5 : 11.5, weight: .semibold)
+        if !currentSymbolName.isEmpty {
+            iconView.image = MarcoSymbols.image(currentSymbolName, pointSize: iconSize, weight: .semibold)?
+                .withRenderingMode(.alwaysTemplate)
+        }
+        invalidateIntrinsicContentSize()
     }
 
     @available(*, unavailable)
@@ -103,9 +143,10 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
         self.heroSymbolColor = heroSymbolColor
         self.currentShowsChevron = showsChevron
 
+        let iconSize: CGFloat = isCompactOuterMode ? 10.5 : 11.5
         if currentSymbolName != symbol {
             currentSymbolName = symbol
-            iconView.image = MarcoSymbols.image(symbol, pointSize: 11.5, weight: .semibold)?
+            iconView.image = MarcoSymbols.image(symbol, pointSize: iconSize, weight: .semibold)?
                 .withRenderingMode(.alwaysTemplate)
         }
 
@@ -721,28 +762,54 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         return MarcoFormFactorPostureCoordinator.shared.snapshot(
             for: CGSize(width: probeW, height: probeH),
             traitCollection: traitCollection,
-            safeAreaInsets: physicalInsets
+            safeAreaInsets: physicalInsets,
+            windowScene: window?.windowScene,
+            window: window,
+            rootView: window?.rootViewController?.view
         )
     }
 
+    var isUsingWidescreenCompositeForTesting: Bool {
+        isUsingWidescreenComposite
+    }
+
     private func isDualCabinLayout(for snapshot: MarcoPostureSnapshot) -> Bool {
-        snapshot.isDuoUnfoldedDualCabin
+        // In V22 Book mode, Home mounts the Hero inside the dedicated leadingPaneRect split container (`0..455pt`),
+        // so the cell itself only splits when hosted inside a full-width canvas wider than trailingPaneRect.minX + 160.
+        let b = contentView.bounds
+        let effectiveW = b.width > 1 ? b.width : snapshot.bounds.width
+        return snapshot.isDuoUnfoldedDualCabin
             && snapshot.leadingPaneRect.width > 100
             && snapshot.trailingPaneRect.width > 100
+            && effectiveW >= snapshot.trailingPaneRect.minX + 160.0
     }
 
     private func isPadSpatialHeroLayout(for snapshot: MarcoPostureSnapshot) -> Bool {
         snapshot.posture == .padLandscape || snapshot.posture == .padPortrait
     }
 
+    private func effectiveLeadingDockClearance(for snapshot: MarcoPostureSnapshot) -> CGFloat {
+        guard snapshot.usesVerticalSideDock, snapshot.verticalBarEdge == .leading else { return 0.0 }
+        // If already hosted inside a split pane that excludes the dock edge, avoid double-insetting.
+        if snapshot.isDuoBook && contentView.bounds.width > 1 && contentView.bounds.width <= snapshot.leadingPaneRect.width + 2.0 {
+            return 0.0
+        }
+        return max(safeAreaInsets.left, snapshot.contentLeftInsetForVerticalDock)
+    }
+
     private func effectiveTrailingDockClearance(for snapshot: MarcoPostureSnapshot) -> CGFloat {
-        guard snapshot.usesVerticalSideDock else { return 0.0 }
+        guard snapshot.usesVerticalSideDock, snapshot.verticalBarEdge == .trailing else { return 0.0 }
+        if snapshot.isDuoBook && contentView.bounds.width > 1 && contentView.bounds.width <= snapshot.leadingPaneRect.width + 2.0 {
+            return 0.0
+        }
         return max(trailingDockClearanceOverride, safeAreaInsets.right, snapshot.contentRightInsetForVerticalDock)
     }
 
     private func titleDimensions(for snapshot: MarcoPostureSnapshot) -> (maxWidth: CGFloat, maxHeight: CGFloat, fallbackMaxFont: CGFloat) {
         let isCompactVertical = traitCollection.verticalSizeClass == .compact
         let w = contentView.bounds.width > 1 ? contentView.bounds.width : snapshot.bounds.width
+        let leftClearance = effectiveLeadingDockClearance(for: snapshot)
+        let rightClearance = effectiveTrailingDockClearance(for: snapshot)
         switch snapshot.posture {
         case .padLandscape:
             let availableWidth = max(280.0, w - 72.0)
@@ -753,27 +820,29 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             let maxW = min(540.0, availableWidth)
             return (maxW, 96.0, 38.0)
         case .duoInnerLandscape:
-            let rightClearance = effectiveTrailingDockClearance(for: snapshot)
-            let usableW = max(240.0, w - rightClearance)
+            let usableW = max(240.0, w - leftClearance - rightClearance)
             let titleMaxWidth = min(max(usableW - 48.0, 280.0), 540.0)
             let titleMaxHeight: CGFloat = isCompactVertical ? 56.0 : 94.0
             return (titleMaxWidth, titleMaxHeight, 38.0)
         case .duoPartiallyFolded:
             if snapshot.isDuoBook {
-                let trailingW = snapshot.trailingPaneRect.width
-                let pad: CGFloat = trailingW >= 300 ? 20.0 : 12.0
-                let paneMaxW = max(160.0, min(380.0, trailingW - pad * 2.0))
+                let paneW = isDualCabinLayout(for: snapshot) ? snapshot.trailingPaneRect.width : w
+                let pad: CGFloat = paneW >= 300 ? 20.0 : 12.0
+                let paneMaxW = max(160.0, min(380.0, paneW - pad * 2.0))
                 return (paneMaxW, 84.0, 34.0)
             }
-            let titleMaxWidth = min(max(w - 40.0, 260.0), 350.0)
-            let titleMaxHeight: CGFloat = isCompactVertical ? 48.0 : 74.0
-            return (titleMaxWidth, titleMaxHeight, 32.0)
+            let titleMaxWidth = min(max(w - 40.0, 240.0), 420.0)
+            let titleMaxHeight: CGFloat = 72.0
+            return (titleMaxWidth, titleMaxHeight, 34.0)
         case .duoOuterCompact:
-            let rightClearance = effectiveTrailingDockClearance(for: snapshot)
-            let usableW = max(180.0, w - rightClearance)
-            let titleMaxWidth = min(max(usableW - 36.0, 180.0), 340.0)
+            let usableW = max(180.0, w - leftClearance - rightClearance)
+            let titleMaxWidth = min(max(usableW - 32.0, 180.0), 340.0)
             let titleMaxHeight: CGFloat = isCompactVertical ? 48.0 : 74.0
             return (titleMaxWidth, titleMaxHeight, 30.0)
+        case .duoOuterLandscape:
+            let usableW = max(200.0, w - leftClearance - rightClearance)
+            let titleMaxWidth = min(max(usableW - 36.0, 200.0), 380.0)
+            return (titleMaxWidth, 58.0, 30.0)
         case .duoInnerPortrait:
             let titleMaxWidth = min(max(w - 40.0, 260.0), 480.0)
             let titleMaxHeight: CGFloat = isCompactVertical ? 48.0 : 88.0
@@ -920,7 +989,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
     private func updateTraitMetrics() {
         let snapshot = resolvedPostureSnapshot()
-        let isCompactVertical = traitCollection.verticalSizeClass == .compact
+        let isCompactVertical = traitCollection.verticalSizeClass == .compact || snapshot.isDuoOuterLandscape
         let isPadSpatial = isPadSpatialHeroLayout(for: snapshot)
         let targetTitleAlignment: NSTextAlignment = isPadSpatial ? .left : .center
         let targetTextAlignment: NSTextAlignment = isPadSpatial ? .left : .center
@@ -966,7 +1035,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             }
         }
 
-        if isDualCabinLayout(for: snapshot) && effectiveW >= snapshot.trailingPaneRect.minX + 160.0 {
+        if isDualCabinLayout(for: snapshot) {
             let trailing = snapshot.trailingPaneRect
             let pad: CGFloat = trailing.width >= 300 ? 20.0 : 12.0
             let availableInBounds = max(120.0, effectiveW - trailing.minX - pad * 2.0)
@@ -1056,9 +1125,10 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 c.constant = targetOverviewW
             }
         } else {
+            let leftClearance: CGFloat = snapshot.usesVerticalSideDock ? effectiveLeadingDockClearance(for: snapshot) : 0.0
             let rightClearance: CGFloat = snapshot.usesVerticalSideDock ? effectiveTrailingDockClearance(for: snapshot) : 0.0
             let horizontalPad: CGFloat = snapshot.isDuoOuter ? 16.0 : 20.0
-            let usableW = max(160.0, effectiveW - rightClearance)
+            let usableW = max(160.0, effectiveW - leftClearance - rightClearance)
 
             let targetStackMaxW: CGFloat
             let targetOverviewW: CGFloat
@@ -1069,12 +1139,12 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             case .duoInnerLandscape:
                 targetStackMaxW = max(220.0, min(560.0, usableW - horizontalPad * 2.0))
                 targetOverviewW = max(220.0, min(460.0, usableW - horizontalPad * 2.0))
-            case .duoOuterCompact:
+            case .duoOuterCompact, .duoOuterLandscape:
                 targetStackMaxW = max(160.0, min(540.0, usableW - horizontalPad * 2.0))
                 targetOverviewW = max(160.0, min(isCompactVertical ? 360.0 : 320.0, usableW - horizontalPad * 2.0))
             case .compactPhone, .duoPartiallyFolded, .padLandscape, .padPortrait:
-                targetStackMaxW = 540.0
-                targetOverviewW = isCompactVertical ? 420.0 : 330.0
+                targetStackMaxW = min(540.0, max(180.0, usableW - horizontalPad * 2.0))
+                targetOverviewW = min(isCompactVertical ? 420.0 : 330.0, max(180.0, usableW - horizontalPad * 2.0))
             }
 
             if editorialLeadingFixedConstraint?.isActive == true {
@@ -1086,7 +1156,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             if editorialDuoPreferredWidthConstraint?.isActive == true {
                 editorialDuoPreferredWidthConstraint?.isActive = false
             }
-            let preferredWidthDelta = -(rightClearance + horizontalPad * 2.0)
+            let preferredWidthDelta = -(leftClearance + rightClearance + horizontalPad * 2.0)
             if let c = editorialPreferredWidthConstraint, abs(c.constant - preferredWidthDelta) > 0.5 {
                 c.constant = preferredWidthDelta
             }
@@ -1096,12 +1166,13 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             if let c = editorialMaxWidthConstraint, abs(c.constant - targetStackMaxW) > 0.5 {
                 c.constant = targetStackMaxW
             }
-            let targetCenterX = usableW * 0.5
+            let targetCenterX = leftClearance + usableW * 0.5
             if let c = editorialCenterXConstraint, abs(c.constant - targetCenterX) > 0.5 {
                 c.constant = targetCenterX
             }
-            if let c = editorialLeadingConstraint, abs(c.constant - horizontalPad) > 0.5 {
-                c.constant = horizontalPad
+            let targetLeading = leftClearance + horizontalPad
+            if let c = editorialLeadingConstraint, abs(c.constant - targetLeading) > 0.5 {
+                c.constant = targetLeading
             }
             let targetTrailing = -(rightClearance + horizontalPad)
             if let c = editorialTrailingConstraint, abs(c.constant - targetTrailing) > 0.5 {
@@ -1366,12 +1437,16 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
         let snapshot = resolvedPostureSnapshot()
         let stageSize = currentArtworkStageSize(for: snapshot)
-        let isPadLandscape = (snapshot.posture == .padLandscape)
-        // Strictly disable vertical-poster-box widescreen compositing on iPad Landscape:
-        // iPad Landscape Hero is ALWAYS 100% full-bleed 16:9 (upper-third subject-framed crop during fallback).
+        let usesUpperThirdLandscapeCrop = (snapshot.posture == .padLandscape
+            || snapshot.posture == .duoInnerLandscape
+            || snapshot.posture == .duoOuterLandscape)
+        // V22 IMG_0008 fix: NEVER run 3-panel widescreen collage compositing on iPhone Duo
+        // (`.duoInnerPortrait` forces 2:3 HD portrait poster/textless key art with direct `.scaleAspectFill`,
+        // `.duoInnerLandscape`/`.duoOuterLandscape`/`.padLandscape` use full-bleed upper-third crop,
+        // and Tabletop/Book/OuterCompact render direct full-bleed `.scaleAspectFill`).
         let shouldComposite = !isPlaceholder
-            && !snapshot.isDuoUnfoldedDualCabin
-            && !isPadLandscape
+            && !snapshot.isAnyDuoPosture
+            && !usesUpperThirdLandscapeCrop
             && PosterImageLoader.shouldUseWidescreenCinemaComposite(
                 imageSize: rawImage.size,
                 stageSize: stageSize
@@ -1426,7 +1501,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             isUsingWidescreenComposite = false
             lastWidescreenStageSize = stageSize
             let applyCropAndMode = {
-                if isPadLandscape {
+                if usesUpperThirdLandscapeCrop {
                     PosterImageLoader.applyUpperThirdCinematicCrop(
                         to: self.artworkView,
                         image: rawImage,
@@ -1464,8 +1539,10 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         guard hasLoadedRealImage, let raw = rawArtworkImage else { return }
         let snapshot = resolvedPostureSnapshot()
         let stageSize = currentArtworkStageSize(for: snapshot)
-        let isPadLandscape = (snapshot.posture == .padLandscape)
-        if isPadLandscape {
+        let usesUpperThirdLandscapeCrop = (snapshot.posture == .padLandscape
+            || snapshot.posture == .duoInnerLandscape
+            || snapshot.posture == .duoOuterLandscape)
+        if usesUpperThirdLandscapeCrop {
             PosterImageLoader.applyUpperThirdCinematicCrop(
                 to: artworkView,
                 image: raw,
@@ -1476,11 +1553,16 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             }
             return
         }
-        let shouldCompositeNow = !snapshot.isDuoUnfoldedDualCabin
-            && PosterImageLoader.shouldUseWidescreenCinemaComposite(
-                imageSize: raw.size,
-                stageSize: stageSize
-            )
+        if snapshot.isAnyDuoPosture {
+            if isUsingWidescreenComposite {
+                applyArtworkImage(raw, animated: false, isPlaceholder: false)
+            }
+            return
+        }
+        let shouldCompositeNow = PosterImageLoader.shouldUseWidescreenCinemaComposite(
+            imageSize: raw.size,
+            stageSize: stageSize
+        )
         let sizeShifted = abs(stageSize.width - lastWidescreenStageSize.width) > 24.0
             || abs(stageSize.height - lastWidescreenStageSize.height) > 24.0
         if shouldCompositeNow != isUsingWidescreenComposite || (shouldCompositeNow && sizeShifted) {
@@ -3935,14 +4017,35 @@ public final class HomeViewController: UIViewController,
     private var rightPillsMinTopConstraint: NSLayoutConstraint?
     private var rightPillsTrailingConstraint: NSLayoutConstraint?
     private var headerMidGapConstraint: NSLayoutConstraint?
+    // V22 iPhone Duo Row-1 exact centerY + physical edge constraints & Book left/right split guards
+    private var leftHeaderDuoCenterYConstraint: NSLayoutConstraint?
+    private var rightPillsDuoCenterYConstraint: NSLayoutConstraint?
+    private var leftHeaderDuoLeadingConstraint: NSLayoutConstraint?
+    private var rightPillsDuoTrailingConstraint: NSLayoutConstraint?
+    private var duoBookLeftMaxXConstraint: NSLayoutConstraint?
+    private var duoBookRightMinXConstraint: NSLayoutConstraint?
 
     // Floating Pull-to-Refresh Pill
     private let pullRefreshPill = MarcoGlassSurfaceView(style: .capsule, isInteractive: false)
     private let pullRefreshSpinner = UIActivityIndicatorView(style: .medium)
     private let pullRefreshLabel = UILabel()
 
+    // V22 Hover Dual-Posture Split Hero Host (Tabletop 455pt top showcase / Book 0..455pt left Hero)
+    private let duoSplitHeroHostView = UIView()
+    private let duoSplitHeroSlideView = HomeHeroSlideCell(frame: .zero)
+    private let duoSplitHeroPageControl = UIPageControl()
+    private var duoSplitHeroTopConstraint: NSLayoutConstraint?
+    private var duoSplitHeroLeadingConstraint: NSLayoutConstraint?
+    private var duoSplitHeroWidthConstraint: NSLayoutConstraint?
+    private var duoSplitHeroHeightConstraint: NSLayoutConstraint?
+    private var isDuoSplitStageActive: Bool = false
+
     // CollectionView & Diffable DataSource
     private var collectionView: UICollectionView!
+    private var collectionViewTopConstraint: NSLayoutConstraint?
+    private var collectionViewLeadingConstraint: NSLayoutConstraint?
+    private var collectionViewTrailingConstraint: NSLayoutConstraint?
+    private var collectionViewBottomConstraint: NSLayoutConstraint?
     private var dataSource: UICollectionViewDiffableDataSource<SectionKind, HomeItem>!
     private weak var heroPageIndicatorView: HomeHeroPageIndicatorFooterView?
     private var lastBuiltHeroScrollingBehavior: UICollectionLayoutSectionOrthogonalScrollingBehavior = .groupPaging
@@ -4122,6 +4225,7 @@ public final class HomeViewController: UIViewController,
         topEdgeFeatherLayer.frame = topEdgeFeatherView.bounds
         CATransaction.commit()
 
+        applyDuoSplitStageLayoutIfNeeded(targetSize: nil)
         updateCollectionInsets()
         updateBrandTitleVisibility()
 
@@ -4164,6 +4268,7 @@ public final class HomeViewController: UIViewController,
             self.lastHeroPageWidth = size.width
             self.lastHeroHorizontalOffsetX = CGFloat(self.activeHeroSlideIndex) * size.width
             self.lastLayoutHeroHeight = self.heroHeight(forViewportSize: size)
+            self.applyDuoSplitStageLayoutIfNeeded(targetSize: size)
             self.updateBrandTitleVisibility(targetSize: size)
             self.updateCollectionInsets(targetSize: size)
             self.updateFloatingHeaderControls()
@@ -4181,6 +4286,7 @@ public final class HomeViewController: UIViewController,
             self.lastHeroPageWidth = finalWidth
             self.lastHeroHorizontalOffsetX = CGFloat(self.activeHeroSlideIndex) * finalWidth
             self.lastLayoutHeroHeight = self.heroHeight(forViewportSize: finalSize)
+            self.applyDuoSplitStageLayoutIfNeeded(targetSize: finalSize)
             self.updateBrandTitleVisibility(targetSize: finalSize)
             self.updateCollectionInsets(targetSize: finalSize)
             self.heroPageIndicatorView?.updateAlignment(
@@ -4194,6 +4300,10 @@ public final class HomeViewController: UIViewController,
 
     private func realignVisibleHeroCellsAfterWidthChange(targetWidth: CGFloat, scrollToActiveSlide: Bool) {
         guard let cv = collectionView, targetWidth > 1.0 else { return }
+        if isDuoSplitStageActive {
+            refreshDuoSplitHeroSlide()
+            return
+        }
         if scrollToActiveSlide,
            cv.window != nil,
            hasActiveHero,
@@ -4235,6 +4345,7 @@ public final class HomeViewController: UIViewController,
 
     public override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
+        applyDuoSplitStageLayoutIfNeeded(targetSize: nil)
         updateCollectionInsets()
         let topChanged = abs(view.safeAreaInsets.top - lastSafeAreaTop) > 0.5
         let rightChanged = abs(view.safeAreaInsets.right - lastSafeAreaRight) > 0.5
@@ -4260,8 +4371,10 @@ public final class HomeViewController: UIViewController,
             || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
         {
             lastLayoutHeroHeight = heroHeightForCurrentTraits
+            applyDuoSplitStageLayoutIfNeeded(targetSize: nil)
             collectionView.collectionViewLayout.invalidateLayout()
             updateCollectionInsets()
+            updateBrandTitleVisibility()
             updateFloatingHeaderControls()
             applySnapshot()
         }
@@ -4310,18 +4423,24 @@ public final class HomeViewController: UIViewController,
         traits: UITraitCollection? = nil
     ) -> MarcoPostureSnapshot {
         let physicalInsets = physicalSafeAreaInsets
+        let win = viewIfLoaded?.window
+        let scene = win?.windowScene
+        let rootV = win?.rootViewController?.view ?? (isViewLoaded ? view : nil)
         if let overrideSize, overrideSize.width > 1.0, overrideSize.height > 1.0 {
             return MarcoFormFactorPostureCoordinator.shared.snapshot(
                 for: overrideSize,
                 traitCollection: traits ?? traitCollection,
-                safeAreaInsets: physicalInsets
+                safeAreaInsets: physicalInsets,
+                windowScene: scene,
+                window: win,
+                rootView: rootV
             )
         }
         if let overrideWidth, overrideWidth > 1.0 {
             let h: CGFloat
             if view.bounds.height > 1.0 {
                 h = view.bounds.height
-            } else if let winH = view.window?.bounds.height, winH > 1.0 {
+            } else if let winH = win?.bounds.height, winH > 1.0 {
                 h = winH
             } else {
                 h = UIScreen.main.bounds.height
@@ -4329,10 +4448,133 @@ public final class HomeViewController: UIViewController,
             return MarcoFormFactorPostureCoordinator.shared.snapshot(
                 for: CGSize(width: overrideWidth, height: h),
                 traitCollection: traits ?? traitCollection,
-                safeAreaInsets: physicalInsets
+                safeAreaInsets: physicalInsets,
+                windowScene: scene,
+                window: win,
+                rootView: rootV
             )
         }
         return MarcoFormFactorPostureCoordinator.shared.snapshot(for: self)
+    }
+
+    // MARK: - V22 Hover Dual-Posture Split Stage (Tabletop 455pt Top Hero / Book Left Hero + Right Scroll List)
+
+    private func applyDuoSplitStageLayoutIfNeeded(targetSize: CGSize?) {
+        guard collectionView != nil else { return }
+        let snapshot = currentHomePostureSnapshot(overrideSize: targetSize)
+        let wantTabletop = snapshot.isDuoTabletop && snapshot.topCinemaPaneRect.height > 120.0 && snapshot.bottomDeckPaneRect.height > 120.0
+        let wantBook = snapshot.isDuoBook && snapshot.leadingPaneRect.width > 120.0 && snapshot.trailingPaneRect.width > 120.0
+        let wantSplit = (wantTabletop || wantBook) && hasActiveHero
+        let splitModeFlipped = (wantSplit != isDuoSplitStageActive)
+        isDuoSplitStageActive = wantSplit
+
+        if wantSplit {
+            duoSplitHeroHostView.isHidden = false
+            let heroRect = wantTabletop ? snapshot.topCinemaPaneRect : snapshot.leadingPaneRect
+            let listRect = wantTabletop ? snapshot.bottomDeckPaneRect : snapshot.trailingPaneRect
+            let totalW = max(targetSize?.width ?? view.bounds.width, snapshot.bounds.width)
+            let totalH = max(targetSize?.height ?? view.bounds.height, snapshot.bounds.height)
+
+            duoSplitHeroTopConstraint?.constant = heroRect.minY
+            duoSplitHeroLeadingConstraint?.constant = heroRect.minX
+            duoSplitHeroWidthConstraint?.constant = heroRect.width
+            duoSplitHeroHeightConstraint?.constant = heroRect.height
+
+            collectionViewTopConstraint?.constant = listRect.minY
+            collectionViewLeadingConstraint?.constant = listRect.minX
+            collectionViewTrailingConstraint?.constant = -(max(0.0, totalW - listRect.maxX))
+            collectionViewBottomConstraint?.constant = -(max(0.0, totalH - listRect.maxY))
+            collectionView.clipsToBounds = true
+            refreshDuoSplitHeroSlide()
+        } else {
+            duoSplitHeroHostView.isHidden = true
+            collectionViewTopConstraint?.constant = 0.0
+            collectionViewLeadingConstraint?.constant = 0.0
+            collectionViewTrailingConstraint?.constant = 0.0
+            collectionViewBottomConstraint?.constant = 0.0
+            collectionView.clipsToBounds = false
+        }
+
+        if splitModeFlipped, dataSource != nil {
+            applySnapshot()
+        }
+    }
+
+    private func refreshDuoSplitHeroSlide() {
+        guard isDuoSplitStageActive, !heroSlides.isEmpty else {
+            duoSplitHeroPageControl.numberOfPages = 0
+            duoSplitHeroPageControl.isHidden = true
+            return
+        }
+        let safeIdx = min(max(activeHeroSlideIndex, 0), heroSlides.count - 1)
+        activeHeroSlideIndex = safeIdx
+        let video = heroSlides[safeIdx]
+        let isPrivate = store.activeSite?.isEffectivelyPrivate ?? false
+        let activeHeaders = store.activeSite?.headers ?? [:]
+        let slideIsCurated = heroSlidesAreCuratedFallback || video.id.hasPrefix("curated:")
+        let effectivePrivate = slideIsCurated ? false : isPrivate
+        let userSeriesOverride: SeriesScrapeOverride?
+        if !slideIsCurated, !effectivePrivate, let site = store.activeSite {
+            userSeriesOverride = SeriesScrapeSheetViewController.loadSeriesOverride(
+                storage: store.storage,
+                site: site,
+                video: video
+            )
+        } else {
+            userSeriesOverride = nil
+        }
+        let seriesOverride: SeriesScrapeOverride? = effectivePrivate
+            ? userSeriesOverride
+            : HomeHeroSlideCell.mergeDoubanMetadataOverride(
+                base: userSeriesOverride,
+                doubanMeta: enrichedHeroDoubanMetaById[video.id]
+            )
+        let isFav = isHeroVideoFavorite(video, isCurated: slideIsCurated, isPrivate: effectivePrivate)
+        duoSplitHeroSlideView.configure(
+            video: video,
+            override: seriesOverride,
+            headers: slideIsCurated ? [:] : activeHeaders,
+            tmdbApiKey: cachedTmdbApiKey,
+            isPrivate: effectivePrivate,
+            preferPortrait: isPortraitHeroLayout,
+            trailingDockInset: 0.0,
+            isFavorite: isFav
+        )
+        duoSplitHeroSlideView.onDominantColorResolved = { [weak self] videoId, color in
+            self?.handleHeroSlideDominantColor(videoId: videoId, color: color)
+        }
+        duoSplitHeroSlideView.refreshForPostureChange()
+        duoSplitHeroPageControl.numberOfPages = heroSlides.count
+        duoSplitHeroPageControl.currentPage = safeIdx
+        duoSplitHeroPageControl.isHidden = heroSlides.count <= 1
+    }
+
+    @objc private func handleDuoSplitHeroTapped() {
+        guard isDuoSplitStageActive, !heroSlides.isEmpty else { return }
+        let idx = min(max(activeHeroSlideIndex, 0), heroSlides.count - 1)
+        let video = heroSlides[idx]
+        let slideIsCurated = heroSlidesAreCuratedFallback || video.id.hasPrefix("curated:")
+        if slideIsCurated {
+            openCuratedVideo(video)
+        } else {
+            openVideoDetail(video)
+        }
+    }
+
+    @objc private func handleDuoSplitHeroSwipeLeft() {
+        guard isDuoSplitStageActive, heroSlides.count > 1 else { return }
+        lastManualHeroSwipeAt = CACurrentMediaTime()
+        activeHeroSlideIndex = (activeHeroSlideIndex + 1) % heroSlides.count
+        refreshDuoSplitHeroSlide()
+        applyAmbientColorForHeroIndex(activeHeroSlideIndex)
+    }
+
+    @objc private func handleDuoSplitHeroSwipeRight() {
+        guard isDuoSplitStageActive, heroSlides.count > 1 else { return }
+        lastManualHeroSwipeAt = CACurrentMediaTime()
+        activeHeroSlideIndex = (activeHeroSlideIndex - 1 + heroSlides.count) % heroSlides.count
+        refreshDuoSplitHeroSlide()
+        applyAmbientColorForHeroIndex(activeHeroSlideIndex)
     }
 
     // MARK: - Public Controls (Called by Coordinator & Dock Long-Press Menus)
@@ -4353,8 +4595,8 @@ public final class HomeViewController: UIViewController,
             }
             return snapshot.bounds.width
         }()
+        let physicalInsets = physicalSafeAreaInsets
         let usesTopCapsuleShell = snapshot.isPad || snapshot.usesTopGlassCapsuleNav
-        let isDuoUnfoldedRow1 = snapshot.isDuoInnerPortrait || snapshot.isDuoInnerLandscape
         let statusBarClearance = resolvedPadStatusBarClearance()
         let currentSafeTop = view.safeAreaInsets.top
         let padHeaderLayout = DuoPostureLayoutMath.homeHeaderLayout(
@@ -4363,102 +4605,128 @@ public final class HomeViewController: UIViewController,
             statusBarClearance: Double(statusBarClearance)
         )
 
-        // In partial-fold Book posture, MarcoPadTopTabBarView sits inside leadingPaneRect top safe area;
-        // hide brandHeaderView (unless privacy unlocked) to prevent any horizontal overlap while
-        // rightPillsContainer remains cleanly anchored in trailingPaneRect top-right.
-        if snapshot.isDuoBook {
-            brandHeaderView.isHidden = !store.isPrivacySpaceUnlocked
-            brandHeaderView.compact = true
-            brandHeaderView.showsWordmark = false
-            let targetLeftPhysicalTop: CGFloat = store.isPrivacySpaceUnlocked
-                ? (statusBarClearance + 58.0)
-                : (statusBarClearance + 10.0)
-            let targetLeftSafeOffset = targetLeftPhysicalTop - currentSafeTop
-            if let minC = leftHeaderMinTopConstraint, abs(minC.constant - targetLeftPhysicalTop) > 0.5 {
-                minC.constant = targetLeftPhysicalTop
-            }
-            if let c = leftHeaderTopConstraint, abs(c.constant - targetLeftSafeOffset) > 0.5 {
-                c.constant = targetLeftSafeOffset
-            }
-        } else if isDuoUnfoldedRow1 {
-            // V21 iPhone Duo unfolded (`.duoInnerPortrait` / `.duoInnerLandscape`):
-            // Anchor left Brand Logo and right `[多仓][源管理][配置]` strictly horizontally level on Row 1
-            // alongside the system status clock (14:29), with right pills clearing the top-right time/ring-signal zone.
+        let compactOuterPills = snapshot.isDuoOuter
+        depotPill.isCompactOuterMode = compactOuterPills
+        sitePill.isCompactOuterMode = compactOuterPills
+        configPill.isCompactOuterMode = compactOuterPills
+
+        if snapshot.isAnyDuoPosture {
+            // V22 6-Posture pixel-exact Row-1 alignment with system status clock (`17:36`):
+            // - Inner Landscape & Book: centerY = 38pt, dock-side avoidance = max(safeEdge, 84) + 16 = 100pt
+            // - Inner Portrait & Tabletop: centerY = 42pt, right avoidance = 148pt
+            // - Outer Portrait: centerY = 34pt, compact brandHeaderView + compact pills inside left 382pt safe zone
+            // - Outer Landscape: centerY = 32pt, leading/trailing mirrored to `.leading`/`.trailing` vertical bar edge
             brandHeaderView.isHidden = false
-            brandHeaderView.compact = (effectiveW > 0 && effectiveW < 460)
-            brandHeaderView.showsWordmark = (effectiveW <= 0 || effectiveW >= 380)
-            let targetPhysicalTop = CGFloat(DuoPostureLayoutMath.duoTopRowPhysicalTop(
+            brandHeaderView.compact = snapshot.isDuoOuter || snapshot.isDuoBook || (effectiveW > 0 && effectiveW < 480)
+            brandHeaderView.showsWordmark = (effectiveW <= 0 || effectiveW >= 360)
+
+            let targetCenterY = CGFloat(DuoPostureLayoutMath.duoTopRowTargetCenterY(for: snapshot.metrics))
+            let targetLeading = CGFloat(DuoPostureLayoutMath.duoTopRowLeadingAvoidance(
                 for: snapshot.metrics,
-                safeAreaTop: Double(currentSafeTop),
-                controlHeight: 36.0
+                safeAreaLeft: Double(physicalInsets.left)
             ))
-            let topSafeConstant = targetPhysicalTop - currentSafeTop
-            if let minC = leftHeaderMinTopConstraint, abs(minC.constant - targetPhysicalTop) > 0.5 {
-                minC.constant = targetPhysicalTop
+            let targetTrailing = CGFloat(DuoPostureLayoutMath.duoTopRowTrailingAvoidance(
+                for: snapshot.metrics,
+                boundsWidth: Double(effectiveW),
+                safeAreaRight: Double(physicalInsets.right)
+            ))
+
+            leftHeaderTopConstraint?.isActive = false
+            leftHeaderMinTopConstraint?.isActive = false
+            rightPillsTopConstraint?.isActive = false
+            rightPillsMinTopConstraint?.isActive = false
+            leftHeaderLeadingConstraint?.isActive = false
+            rightPillsTrailingConstraint?.isActive = false
+
+            if let c = leftHeaderDuoCenterYConstraint {
+                if abs(c.constant - targetCenterY) > 0.25 { c.constant = targetCenterY }
+                c.isActive = true
+            }
+            if let c = rightPillsDuoCenterYConstraint {
+                if abs(c.constant - targetCenterY) > 0.25 { c.constant = targetCenterY }
+                c.isActive = true
+            }
+            if let c = leftHeaderDuoLeadingConstraint {
+                if abs(c.constant - targetLeading) > 0.25 { c.constant = targetLeading }
+                c.isActive = true
+            }
+            if let c = rightPillsDuoTrailingConstraint {
+                if abs(c.constant - (-targetTrailing)) > 0.25 { c.constant = -targetTrailing }
+                c.isActive = true
+            }
+
+            // Book mode splits top bar cleanly across left (`0..455pt`) and right (`495..867pt`) pages without crossing crease.
+            if snapshot.isDuoBook, snapshot.leadingPaneRect.width > 120.0, snapshot.trailingPaneRect.width > 120.0 {
+                let leftMaxX = max(120.0, snapshot.leadingPaneRect.maxX - 16.0)
+                let rightMinX = snapshot.trailingPaneRect.minX + 12.0
+                if let c = duoBookLeftMaxXConstraint {
+                    if abs(c.constant - leftMaxX) > 0.5 { c.constant = leftMaxX }
+                    c.isActive = true
+                }
+                if let c = duoBookRightMinXConstraint {
+                    if abs(c.constant - rightMinX) > 0.5 { c.constant = rightMinX }
+                    c.isActive = true
+                }
+            } else {
+                duoBookLeftMaxXConstraint?.isActive = false
+                duoBookRightMinXConstraint?.isActive = false
+            }
+
+            let pillGap: CGFloat = snapshot.isDuoOuter ? 4.0 : 6.0
+            let midGap: CGFloat = snapshot.isDuoOuter ? -6.0 : -10.0
+            if headerMidGapConstraint?.constant != midGap {
+                headerMidGapConstraint?.constant = midGap
+            }
+            if abs(rightPillsStack.spacing - pillGap) > 0.1 {
+                rightPillsStack.spacing = pillGap
+                rightPillsContainer.spacing = pillGap
+            }
+            brandHeaderView.refreshState()
+            return
+        }
+
+        // Standard iPhone & iPadOS header placement (restores standard safeArea top/edge constraints)
+        leftHeaderDuoCenterYConstraint?.isActive = false
+        rightPillsDuoCenterYConstraint?.isActive = false
+        leftHeaderDuoLeadingConstraint?.isActive = false
+        rightPillsDuoTrailingConstraint?.isActive = false
+        duoBookLeftMaxXConstraint?.isActive = false
+        duoBookRightMinXConstraint?.isActive = false
+        leftHeaderTopConstraint?.isActive = true
+        leftHeaderMinTopConstraint?.isActive = true
+        rightPillsTopConstraint?.isActive = true
+        rightPillsMinTopConstraint?.isActive = true
+        leftHeaderLeadingConstraint?.isActive = true
+        rightPillsTrailingConstraint?.isActive = true
+
+        brandHeaderView.isHidden = false
+        let isPadPortraitNarrow = snapshot.posture == .padPortrait
+        brandHeaderView.compact = (traitCollection.horizontalSizeClass == .compact
+            || traitCollection.verticalSizeClass == .compact
+            || isPadPortraitNarrow)
+        brandHeaderView.showsWordmark = (effectiveW <= 0 || effectiveW >= 380)
+        if usesTopCapsuleShell {
+            let targetTopFromPhysicalEdge = CGFloat(padHeaderLayout.topFromPhysicalEdge)
+            let topSafeConstant = targetTopFromPhysicalEdge - currentSafeTop
+            if let minC = leftHeaderMinTopConstraint, abs(minC.constant - targetTopFromPhysicalEdge) > 0.5 {
+                minC.constant = targetTopFromPhysicalEdge
             }
             if let c = leftHeaderTopConstraint, abs(c.constant - topSafeConstant) > 0.5 {
                 c.constant = topSafeConstant
             }
-        } else {
-            brandHeaderView.isHidden = false
-            let isPadPortraitNarrow = snapshot.posture == .padPortrait
-            brandHeaderView.compact = (traitCollection.horizontalSizeClass == .compact
-                || traitCollection.verticalSizeClass == .compact
-                || isPadPortraitNarrow
-                || snapshot.isDuoOuter)
-            brandHeaderView.showsWordmark = (effectiveW <= 0 || effectiveW >= 380)
-            if usesTopCapsuleShell {
-                let targetTopFromPhysicalEdge = CGFloat(padHeaderLayout.topFromPhysicalEdge)
-                let topSafeConstant = targetTopFromPhysicalEdge - currentSafeTop
-                if let minC = leftHeaderMinTopConstraint, abs(minC.constant - targetTopFromPhysicalEdge) > 0.5 {
-                    minC.constant = targetTopFromPhysicalEdge
-                }
-                if let c = leftHeaderTopConstraint, abs(c.constant - topSafeConstant) > 0.5 {
-                    c.constant = topSafeConstant
-                }
-            } else {
-                if let minC = leftHeaderMinTopConstraint, abs(minC.constant - 6.0) > 0.5 {
-                    minC.constant = 6.0
-                }
-                if let c = leftHeaderTopConstraint, abs(c.constant - (-2.0)) > 0.5 {
-                    c.constant = -2.0
-                }
-            }
-        }
-        brandHeaderView.refreshState()
-
-        if snapshot.isDuoBook {
-            let targetRightPhysicalTop = statusBarClearance + 10.0
-            let rightSafeOffset = targetRightPhysicalTop - currentSafeTop
-            if let minC = rightPillsMinTopConstraint, abs(minC.constant - targetRightPhysicalTop) > 0.5 {
-                minC.constant = targetRightPhysicalTop
-            }
-            if let c = rightPillsTopConstraint, abs(c.constant - rightSafeOffset) > 0.5 {
-                c.constant = rightSafeOffset
-            }
-        } else if isDuoUnfoldedRow1 {
-            let targetPhysicalTop = CGFloat(DuoPostureLayoutMath.duoTopRowPhysicalTop(
-                for: snapshot.metrics,
-                safeAreaTop: Double(currentSafeTop),
-                controlHeight: 36.0
-            ))
-            let rightSafeOffset = targetPhysicalTop - currentSafeTop
-            if let minC = rightPillsMinTopConstraint, abs(minC.constant - targetPhysicalTop) > 0.5 {
-                minC.constant = targetPhysicalTop
-            }
-            if let c = rightPillsTopConstraint, abs(c.constant - rightSafeOffset) > 0.5 {
-                c.constant = rightSafeOffset
-            }
-        } else if usesTopCapsuleShell {
-            let targetTopFromPhysicalEdge = CGFloat(padHeaderLayout.topFromPhysicalEdge)
-            let rightSafeOffset = targetTopFromPhysicalEdge - currentSafeTop
             if let minC = rightPillsMinTopConstraint, abs(minC.constant - targetTopFromPhysicalEdge) > 0.5 {
                 minC.constant = targetTopFromPhysicalEdge
             }
-            if let c = rightPillsTopConstraint, abs(c.constant - rightSafeOffset) > 0.5 {
-                c.constant = rightSafeOffset
+            if let c = rightPillsTopConstraint, abs(c.constant - topSafeConstant) > 0.5 {
+                c.constant = topSafeConstant
             }
         } else {
+            if let minC = leftHeaderMinTopConstraint, abs(minC.constant - 6.0) > 0.5 {
+                minC.constant = 6.0
+            }
+            if let c = leftHeaderTopConstraint, abs(c.constant - (-2.0)) > 0.5 {
+                c.constant = -2.0
+            }
             if let minC = rightPillsMinTopConstraint, abs(minC.constant - 6.0) > 0.5 {
                 minC.constant = 6.0
             }
@@ -4466,25 +4734,16 @@ public final class HomeViewController: UIViewController,
                 c.constant = -2.0
             }
         }
+        brandHeaderView.refreshState()
 
-        let leadingInset: CGFloat = isDuoUnfoldedRow1 ? 20 : ((isRegular || snapshot.isDuoBook) ? 16 : 10)
-        let trailingInset: CGFloat
-        if isDuoUnfoldedRow1 {
-            let targetTrailingFromEdge = CGFloat(DuoPostureLayoutMath.duoTopRowTrailingAvoidance(
-                for: snapshot.metrics,
-                boundsWidth: Double(effectiveW)
-            ))
-            trailingInset = max(leadingInset, targetTrailingFromEdge - view.safeAreaInsets.right)
-        } else {
-            trailingInset = leadingInset
-        }
-        let pillGap: CGFloat = (isRegular || isDuoUnfoldedRow1) ? 6 : 4
-        let midGap: CGFloat = (isRegular || isDuoUnfoldedRow1) ? -10 : -6
+        let leadingInset: CGFloat = isRegular ? 16 : 10
+        let pillGap: CGFloat = isRegular ? 6 : 4
+        let midGap: CGFloat = isRegular ? -10 : -6
         if leftHeaderLeadingConstraint?.constant != leadingInset {
             leftHeaderLeadingConstraint?.constant = leadingInset
         }
-        if rightPillsTrailingConstraint?.constant != -trailingInset {
-            rightPillsTrailingConstraint?.constant = -trailingInset
+        if rightPillsTrailingConstraint?.constant != -leadingInset {
+            rightPillsTrailingConstraint?.constant = -leadingInset
         }
         if headerMidGapConstraint?.constant != midGap {
             headerMidGapConstraint?.constant = midGap
@@ -4540,6 +4799,9 @@ public final class HomeViewController: UIViewController,
     /// QA verification accessors confirming centered Rex Hero on iPhone/Duo or valid Apple TV+ spatial Hero on iPad,
     /// zero bottom dissolve seam, uniform top-right pills, and borderless floating header.
     public var isHeroCenteredForTesting: Bool {
+        if isDuoSplitStageActive {
+            return duoSplitHeroSlideView.isEditorialCentered
+        }
         if let heroCell = collectionView?.visibleCells.compactMap({ $0 as? HomeHeroSlideCell }).first {
             return heroCell.isEditorialCentered || heroCell.isPadSpatialHeroActive
         }
@@ -4563,6 +4825,9 @@ public final class HomeViewController: UIViewController,
     }
 
     public var activeHeroSlideCellForTesting: UICollectionViewCell? {
+        if isDuoSplitStageActive {
+            return duoSplitHeroSlideView
+        }
         guard let cv = collectionView else { return nil }
         if let sections = dataSource?.snapshot().sectionIdentifiers,
            let heroSec = sections.firstIndex(of: .hero)
@@ -4573,6 +4838,34 @@ public final class HomeViewController: UIViewController,
             }
         }
         return cv.visibleCells.compactMap { $0 as? HomeHeroSlideCell }.first
+    }
+
+    public var isDuoTabletopSplitActiveForTesting: Bool {
+        isDuoSplitStageActive && currentHomePostureSnapshot().isDuoTabletop
+    }
+
+    public var isDuoBookSplitActiveForTesting: Bool {
+        isDuoSplitStageActive && currentHomePostureSnapshot().isDuoBook
+    }
+
+    public var duoSplitHeroFrameForTesting: CGRect {
+        duoSplitHeroHostView.frame
+    }
+
+    public var mainCollectionViewFrameForTesting: CGRect {
+        collectionView?.frame ?? .zero
+    }
+
+    public var leftHeaderStackFrameForTesting: CGRect {
+        leftHeaderStack.convert(leftHeaderStack.bounds, to: view)
+    }
+
+    public var rightPillsContainerFrameForTesting: CGRect {
+        rightPillsContainer.convert(rightPillsContainer.bounds, to: view)
+    }
+
+    public var isHeroUsingWidescreenCompositeForTesting: Bool {
+        (activeHeroSlideCellForTesting as? HomeHeroSlideCell)?.isUsingWidescreenCompositeForTesting ?? false
     }
 
     public var heroSectionUsesGroupPagingForTesting: Bool {
@@ -4754,6 +5047,43 @@ public final class HomeViewController: UIViewController,
         )
         view.addSubview(collectionView)
 
+        // Layer 1b (z = 10): V22 Hover Dual-Posture Split Hero Host (Tabletop 455pt top showcase / Book 0..455pt left Hero)
+        duoSplitHeroHostView.translatesAutoresizingMaskIntoConstraints = false
+        duoSplitHeroHostView.backgroundColor = .clear
+        duoSplitHeroHostView.clipsToBounds = true
+        duoSplitHeroHostView.isHidden = true
+        duoSplitHeroHostView.layer.zPosition = 10
+        duoSplitHeroHostView.accessibilityIdentifier = "marco.home.duo_split_hero_host"
+        view.addSubview(duoSplitHeroHostView)
+
+        duoSplitHeroSlideView.translatesAutoresizingMaskIntoConstraints = false
+        duoSplitHeroHostView.addSubview(duoSplitHeroSlideView)
+
+        duoSplitHeroPageControl.translatesAutoresizingMaskIntoConstraints = false
+        duoSplitHeroPageControl.hidesForSinglePage = true
+        duoSplitHeroPageControl.isUserInteractionEnabled = false
+        duoSplitHeroPageControl.currentPageIndicatorTintColor = .white
+        duoSplitHeroPageControl.pageIndicatorTintColor = UIColor.white.withAlphaComponent(0.36)
+        duoSplitHeroHostView.addSubview(duoSplitHeroPageControl)
+
+        let splitTap = UITapGestureRecognizer(target: self, action: #selector(handleDuoSplitHeroTapped))
+        duoSplitHeroHostView.addGestureRecognizer(splitTap)
+        let splitSwipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleDuoSplitHeroSwipeLeft))
+        splitSwipeLeft.direction = .left
+        duoSplitHeroHostView.addGestureRecognizer(splitSwipeLeft)
+        let splitSwipeRight = UISwipeGestureRecognizer(target: self, action: #selector(handleDuoSplitHeroSwipeRight))
+        splitSwipeRight.direction = .right
+        duoSplitHeroHostView.addGestureRecognizer(splitSwipeRight)
+
+        let splitTop = duoSplitHeroHostView.topAnchor.constraint(equalTo: view.topAnchor)
+        let splitLead = duoSplitHeroHostView.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        let splitWidth = duoSplitHeroHostView.widthAnchor.constraint(equalToConstant: 455.0)
+        let splitHeight = duoSplitHeroHostView.heightAnchor.constraint(equalToConstant: 455.0)
+        duoSplitHeroTopConstraint = splitTop
+        duoSplitHeroLeadingConstraint = splitLead
+        duoSplitHeroWidthConstraint = splitWidth
+        duoSplitHeroHeightConstraint = splitHeight
+
         // Layer 2 (z = 150): Progressive borderless frosted scrim shield (alpha 0 at Hero rest -> 1.0 on scroll; soft vertical feather mask)
         topHeaderBlurShieldView.translatesAutoresizingMaskIntoConstraints = false
         topHeaderBlurShieldView.isUserInteractionEnabled = false
@@ -4784,7 +5114,7 @@ public final class HomeViewController: UIViewController,
         topEdgeFeatherView.layer.zPosition = 160
         topEdgeFeatherLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
         topEdgeFeatherLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
-        topEdgeFeatherLayer.locations = [0.0, 0.32, 0.66, 1.0]
+        topEdgeFeatherLayer.locations = [0.0, 0.36, 0.70, 1.0]
         topEdgeFeatherView.layer.addSublayer(topEdgeFeatherLayer)
         view.addSubview(topEdgeFeatherView)
         updateTopEdgeFeatherColors(fadeProgress: 0.0, force: true)
@@ -4907,6 +5237,21 @@ public final class HomeViewController: UIViewController,
             lessThanOrEqualTo: rightPillsContainer.leadingAnchor,
             constant: -6
         )
+
+        // V22 iPhone Duo Row-1 exact centerY + physical edge constraints (inactive by default until Duo posture activates)
+        let duoLeftCenterY = leftHeaderStack.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 38.0)
+        duoLeftCenterY.isActive = false
+        let duoRightCenterY = rightPillsContainer.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 38.0)
+        duoRightCenterY.isActive = false
+        let duoLeftLeading = leftHeaderStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20.0)
+        duoLeftLeading.isActive = false
+        let duoRightTrailing = rightPillsContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -100.0)
+        duoRightTrailing.isActive = false
+        let bookLeftMaxX = leftHeaderStack.trailingAnchor.constraint(lessThanOrEqualTo: view.leadingAnchor, constant: 439.0)
+        bookLeftMaxX.isActive = false
+        let bookRightMinX = rightPillsContainer.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 507.0)
+        bookRightMinX.isActive = false
+
         leftHeaderTopConstraint = leftTop
         leftHeaderMinTopConstraint = leftMinTop
         leftHeaderLeadingConstraint = leftLeading
@@ -4914,6 +5259,21 @@ public final class HomeViewController: UIViewController,
         rightPillsMinTopConstraint = rightMinTop
         rightPillsTrailingConstraint = rightTrailing
         headerMidGapConstraint = midGap
+        leftHeaderDuoCenterYConstraint = duoLeftCenterY
+        rightPillsDuoCenterYConstraint = duoRightCenterY
+        leftHeaderDuoLeadingConstraint = duoLeftLeading
+        rightPillsDuoTrailingConstraint = duoRightTrailing
+        duoBookLeftMaxXConstraint = bookLeftMaxX
+        duoBookRightMinXConstraint = bookRightMinX
+
+        let cvTop = collectionView.topAnchor.constraint(equalTo: view.topAnchor)
+        let cvLead = collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        let cvTrail = collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        let cvBottom = collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        collectionViewTopConstraint = cvTop
+        collectionViewLeadingConstraint = cvLead
+        collectionViewTrailingConstraint = cvTrail
+        collectionViewBottomConstraint = cvBottom
 
         let headerBottomHug = floatingHeaderBar.bottomAnchor.constraint(
             equalTo: rightPillsContainer.bottomAnchor,
@@ -4927,20 +5287,33 @@ public final class HomeViewController: UIViewController,
             ambientGlowView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             ambientGlowView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            collectionView.topAnchor.constraint(equalTo: view.topAnchor),
-            collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            cvTop,
+            cvLead,
+            cvTrail,
+            cvBottom,
+
+            splitTop,
+            splitLead,
+            splitWidth,
+            splitHeight,
+
+            duoSplitHeroSlideView.topAnchor.constraint(equalTo: duoSplitHeroHostView.topAnchor),
+            duoSplitHeroSlideView.leadingAnchor.constraint(equalTo: duoSplitHeroHostView.leadingAnchor),
+            duoSplitHeroSlideView.trailingAnchor.constraint(equalTo: duoSplitHeroHostView.trailingAnchor),
+            duoSplitHeroSlideView.bottomAnchor.constraint(equalTo: duoSplitHeroHostView.bottomAnchor),
+
+            duoSplitHeroPageControl.centerXAnchor.constraint(equalTo: duoSplitHeroHostView.centerXAnchor),
+            duoSplitHeroPageControl.bottomAnchor.constraint(equalTo: duoSplitHeroHostView.bottomAnchor, constant: -6),
 
             topHeaderBlurShieldView.topAnchor.constraint(equalTo: view.topAnchor),
             topHeaderBlurShieldView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             topHeaderBlurShieldView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            topHeaderBlurShieldView.bottomAnchor.constraint(equalTo: floatingHeaderBar.bottomAnchor, constant: 26),
+            topHeaderBlurShieldView.bottomAnchor.constraint(equalTo: floatingHeaderBar.bottomAnchor, constant: 32),
 
             topEdgeFeatherView.topAnchor.constraint(equalTo: view.topAnchor),
             topEdgeFeatherView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             topEdgeFeatherView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            topEdgeFeatherView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 86),
+            topEdgeFeatherView.bottomAnchor.constraint(equalTo: floatingHeaderBar.bottomAnchor, constant: 42),
 
             floatingHeaderBar.topAnchor.constraint(equalTo: view.topAnchor),
             floatingHeaderBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -4982,9 +5355,9 @@ public final class HomeViewController: UIViewController,
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         topHeaderScrimGradientLayer.colors = [
-            base.withAlphaComponent(isDark ? 0.82 : 0.90).cgColor,
-            base.withAlphaComponent(isDark ? 0.58 : 0.72).cgColor,
-            base.withAlphaComponent(isDark ? 0.22 : 0.30).cgColor,
+            base.withAlphaComponent(isDark ? 0.90 : 0.94).cgColor,
+            base.withAlphaComponent(isDark ? 0.68 : 0.78).cgColor,
+            base.withAlphaComponent(isDark ? 0.30 : 0.36).cgColor,
             base.withAlphaComponent(0.0).cgColor,
         ]
         CATransaction.commit()
@@ -4998,18 +5371,18 @@ public final class HomeViewController: UIViewController,
         lastAppliedTopFeatherProgress = t
         let canvas = MarcoColors.canvasBackground.resolvedColor(with: traitCollection)
         let stop0 = AmbientGlowView.interpolateColor(
-            from: UIColor.black.withAlphaComponent(0.70),
-            to: canvas.withAlphaComponent(0.88),
+            from: UIColor.black.withAlphaComponent(0.76),
+            to: canvas.withAlphaComponent(0.94),
             progress: t
         )
         let stop1 = AmbientGlowView.interpolateColor(
-            from: UIColor.black.withAlphaComponent(0.46),
-            to: canvas.withAlphaComponent(0.56),
+            from: UIColor.black.withAlphaComponent(0.52),
+            to: canvas.withAlphaComponent(0.70),
             progress: t
         )
         let stop2 = AmbientGlowView.interpolateColor(
-            from: UIColor.black.withAlphaComponent(0.20),
-            to: canvas.withAlphaComponent(0.22),
+            from: UIColor.black.withAlphaComponent(0.24),
+            to: canvas.withAlphaComponent(0.32),
             progress: t
         )
         let stop3 = AmbientGlowView.interpolateColor(
@@ -5029,7 +5402,15 @@ public final class HomeViewController: UIViewController,
         let isCompact = snapshot.usesBottomFloatingDock
         let usesTopCapsuleShell = snapshot.isPad || snapshot.usesTopGlassCapsuleNav
         let topInset: CGFloat
-        if hasActiveHero {
+        if isDuoSplitStageActive {
+            if snapshot.isDuoBook {
+                // Right pane starts at y=0 beneath right-page Row-1 pills (centerY = 38pt, bottom ~56pt).
+                topInset = 68.0
+            } else {
+                // Tabletop lower pane starts directly below 40pt horizontal crease (y = 495pt).
+                topInset = 10.0
+            }
+        } else if hasActiveHero {
             topInset = 0
         } else if usesTopCapsuleShell {
             let clearance = resolvedPadStatusBarClearance()
@@ -5049,13 +5430,17 @@ public final class HomeViewController: UIViewController,
             )
             // Clears both single-row (landscape) and two-row (portrait / narrow split) iPad headers without overlap.
             topInset = CGFloat(headerLayout.topFromPhysicalEdge) + (headerLayout.isSingleRow ? 50.0 : 52.0)
+        } else if snapshot.isAnyDuoPosture {
+            topInset = max(snapshot.topRowCenterY + 26.0, 62.0)
         } else {
             topInset = max(view.safeAreaInsets.top, 20.0) + 58.0
         }
         let bottomInset: CGFloat = isCompact
             ? (112 + view.safeAreaInsets.bottom)
             : (36 + view.safeAreaInsets.bottom)
-        let extraRightIndicatorInset: CGFloat = 0.0
+        let extraRightIndicatorInset: CGFloat = (!isDuoSplitStageActive && snapshot.usesVerticalSideDock && snapshot.verticalBarEdge == .trailing)
+            ? max(0.0, snapshot.contentRightInsetForVerticalDock - 16.0)
+            : 0.0
         let oldTop = collectionView.contentInset.top
         let contentInsetsChanged = abs(oldTop - topInset) > 0.5
             || abs(collectionView.contentInset.bottom - bottomInset) > 0.5
@@ -5066,7 +5451,7 @@ public final class HomeViewController: UIViewController,
             if contentInsetsChanged {
                 collectionView.contentInset = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
             }
-            let indicatorTop = hasActiveHero
+            let indicatorTop = (hasActiveHero && !isDuoSplitStageActive)
                 ? (usesTopCapsuleShell ? (resolvedPadStatusBarClearance() + 56.0) : (view.safeAreaInsets.top + 56.0))
                 : topInset
             collectionView.verticalScrollIndicatorInsets = UIEdgeInsets(
@@ -5081,7 +5466,7 @@ public final class HomeViewController: UIViewController,
         }
     }
 
-    /// Immersive full-bleed Hero height (`290...360pt` iPhone landscape, `50%` / `420...560pt` iPad portrait, `70%` iPad landscape, `76%` / `630...710pt` iPhone portrait).
+    /// Immersive full-bleed Hero height per posture (Tabletop `455pt` upper pane, Book full left pane, iPad, Duo, iPhone).
     private var heroHeightForCurrentTraits: CGFloat {
         let size = view.bounds.height > 0 ? view.bounds.size : UIScreen.main.bounds.size
         return heroHeight(forViewportSize: size)
@@ -5092,6 +5477,18 @@ public final class HomeViewController: UIViewController,
         let w = size.width > 0 ? size.width : UIScreen.main.bounds.width
         let effectiveSize = CGSize(width: w, height: h)
         let snapshot = currentHomePostureSnapshot(overrideSize: effectiveSize)
+        if snapshot.isDuoTabletop, snapshot.topCinemaPaneRect.height > 120.0 {
+            return snapshot.topCinemaPaneRect.height
+        }
+        if snapshot.isDuoBook {
+            return h
+        }
+        if snapshot.isDuoOuterLandscape {
+            return min(max(floor(h * 0.78), 280), 380)
+        }
+        if snapshot.isDuoInnerPortrait {
+            return min(max(round(h * 0.72), 540.0), 700.0)
+        }
         if traitCollection.verticalSizeClass == .compact {
             return min(max(floor(h * 0.80), 290), 360)
         }
@@ -5101,7 +5498,7 @@ public final class HomeViewController: UIViewController,
         if snapshot.posture == .padLandscape {
             return round(h * 0.70)
         }
-        if traitCollection.horizontalSizeClass == .regular || snapshot.isDuoUnfoldedDualCabin {
+        if traitCollection.horizontalSizeClass == .regular || snapshot.isDuoInnerLandscape {
             return round(h * 0.70)
         }
         let target = floor(h * 0.76)
@@ -5118,14 +5515,14 @@ public final class HomeViewController: UIViewController,
     }
 
     /// Unified portrait/landscape key rule shared with Stage-1 Detail so Home -> Detail hits 0ms textless cache.
-    /// Only half-folded Duo Book (`isDuoBook`) displays a 2:3 UHD portrait poster in the leading pane;
-    /// flat unfolded `.duoInnerLandscape` and `.padLandscape` render 100% full-bleed 16:9 UHD widescreen key art.
+    /// V22: `.duoInnerPortrait`, `.duoBookFolded`, and `.duoOuterCompact` ALWAYS request 2:3 UHD vertical portrait
+    /// posters / textless key art (`scaleAspectFill` direct output, ZERO widescreen 3-panel collage strips).
     private var isPortraitHeroLayout: Bool {
         let snapshot = currentHomePostureSnapshot()
-        if snapshot.isDuoUnfoldedDualCabin {
+        if snapshot.isDuoInnerPortrait || snapshot.isDuoBook || snapshot.isDuoOuterCompact {
             return true
         }
-        if snapshot.posture == .padLandscape || snapshot.isDuoInnerLandscape {
+        if snapshot.posture == .padLandscape || snapshot.isDuoInnerLandscape || snapshot.isDuoOuterLandscape {
             return false
         }
         let size = view.bounds.size
@@ -5256,9 +5653,10 @@ public final class HomeViewController: UIViewController,
         header.applyBackdropInk(primary: primaryInk, secondary: secondaryInk)
     }
 
-    /// Drives progressive borderless header blur shield (`alpha 0` at Hero rest -> `1.0` across `12...76pt` scroll).
+    /// Drives progressive borderless header blur shield (`alpha 0` at Hero rest -> `1.0` across `4...56pt` scroll)
+    /// preventing Hero titles/badges from colliding visually with the floating top bar.
     private func updateTopHeaderBlurShield(forEffectiveOffsetY effectiveOffsetY: CGFloat) {
-        let blurProgress = min(max((effectiveOffsetY - 12.0) / (76.0 - 12.0), 0.0), 1.0)
+        let blurProgress = min(max((effectiveOffsetY - 4.0) / (56.0 - 4.0), 0.0), 1.0)
         let targetAlpha = AmbientGlowView.smoothstep(blurProgress)
         if abs(topHeaderBlurShieldView.alpha - targetAlpha) > 0.002 {
             topHeaderBlurShieldView.alpha = targetAlpha
@@ -5404,14 +5802,13 @@ public final class HomeViewController: UIViewController,
             let isRegular = env.traitCollection.horizontalSizeClass == .regular
             let rawMargin = MarcoSpacing.horizontalMargin(for: env.traitCollection)
             let containerSize = env.container.effectiveContentSize
-            let rawEffectiveWidth = containerSize.width
-            let fullWidth = max(rawEffectiveWidth, 1.0)
+            let physicalContainerWidth = env.container.contentSize.width
             let effectiveLayoutSize: CGSize = {
-                if containerSize.width > 1.0 && containerSize.height > 1.0 {
-                    return containerSize
-                }
                 if self.view.bounds.width > 1.0 && self.view.bounds.height > 1.0 {
                     return self.view.bounds.size
+                }
+                if containerSize.width > 1.0 && containerSize.height > 1.0 {
+                    return containerSize
                 }
                 return UIScreen.main.bounds.size
             }()
@@ -5420,19 +5817,39 @@ public final class HomeViewController: UIViewController,
                 overrideWidth: effectiveLayoutSize.width,
                 traits: env.traitCollection
             )
-            // NSCollectionLayoutSection defaults to `.safeArea` contentInsetsReference, which
-            // already accounts for horizontal safe areas.
+            let physicalInsets = self.physicalSafeAreaInsets
+            let usesPhysicalDuoInsets = posture.usesVerticalSideDock || posture.isDuoBook || posture.isDuoTabletop
+            let rawEffectiveWidth = usesPhysicalDuoInsets ? physicalContainerWidth : containerSize.width
+            let fullWidth = max(rawEffectiveWidth, 1.0)
             let margin: CGFloat
             let trailingMargin: CGFloat
             if rawEffectiveWidth < 120.0 {
                 margin = 0.0
                 trailingMargin = 0.0
+            } else if posture.isDuoBook && self.isDuoSplitStageActive {
+                // collectionView is pinned inside trailingPaneRect (`495..867pt`), clearing both 40pt crease and 84pt right dock.
+                margin = 16.0
+                trailingMargin = 16.0
+            } else if posture.usesVerticalSideDock {
+                let baseM = min(rawMargin, max(12.0, (rawEffectiveWidth - 100.0) * 0.25))
+                if posture.verticalBarEdge == .leading {
+                    margin = max(posture.contentLeftInsetForVerticalDock, max(physicalInsets.left, 84.0) + 16.0)
+                    trailingMargin = max(baseM, physicalInsets.right)
+                } else {
+                    margin = max(baseM, physicalInsets.left)
+                    trailingMargin = max(posture.contentRightInsetForVerticalDock, max(physicalInsets.right, 84.0) + 16.0)
+                }
+            } else if posture.isDuoTabletop {
+                let baseM = min(rawMargin, max(12.0, (rawEffectiveWidth - 100.0) * 0.25))
+                margin = max(baseM, physicalInsets.left)
+                trailingMargin = max(baseM, physicalInsets.right)
             } else {
                 margin = min(rawMargin, max(8.0, (rawEffectiveWidth - 100.0) * 0.25))
                 trailingMargin = margin
             }
 
-            switch kind {
+            let builtSection: NSCollectionLayoutSection = {
+                switch kind {
             case .hero:
                 let heroViewportSize = effectiveLayoutSize
                 let height = self.heroHeight(forViewportSize: heroViewportSize)
@@ -5729,6 +6146,7 @@ public final class HomeViewController: UIViewController,
                 let bookAvailableRowWidth = rawEffectiveWidth - bookOuterMargin * 2.0
 
                 if posture.isDuoBook,
+                   !self.isDuoSplitStageActive,
                    posture.leadingPaneRect.width > 120,
                    posture.trailingPaneRect.width > 120,
                    bookAvailableRowWidth >= 240.0
@@ -5803,7 +6221,7 @@ public final class HomeViewController: UIViewController,
                         sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
                     }
                     return sec
-                } else if posture.evenGridColumns == 4, rawSectionAvailableWidth >= 240.0 {
+                } else if posture.evenGridColumns == 4, !self.isDuoSplitStageActive, rawSectionAvailableWidth >= 240.0 {
                     // iPhone Duo Inner Landscape & Inner Portrait: even 4-column (2+2) crease-avoiding grid
                     // staying strictly clear of the right vertical dock on `.duoInnerLandscape`,
                     // and mathematically bounded so `outerRowWidth <= rawSectionAvailableWidth` ALWAYS.
@@ -5866,7 +6284,9 @@ public final class HomeViewController: UIViewController,
                 let useRegularCols = isRegular && containerWidth >= 480
                 let density = self.store.storage.preferences().gridDensity
                 let cols: Int
-                if posture.posture == .padLandscape {
+                if posture.isDuoBook && self.isDuoSplitStageActive {
+                    cols = 2
+                } else if posture.posture == .padLandscape {
                     switch density {
                     case "compact": cols = 7
                     case "comfortable": cols = 5
@@ -5914,6 +6334,11 @@ public final class HomeViewController: UIViewController,
                 }
                 return sec
             }
+            }()
+            if usesPhysicalDuoInsets && kind != .hero {
+                builtSection.contentInsetsReference = .none
+            }
+            return builtSection
         }
     }
 
@@ -6987,6 +7412,7 @@ public final class HomeViewController: UIViewController,
         lastLayoutHeroHeight = heroHeightForCurrentTraits
         lastHeroPageWidth = width
         lastHeroHorizontalOffsetX = CGFloat(activeHeroSlideIndex) * width
+        applyDuoSplitStageLayoutIfNeeded(targetSize: nil)
         updateCollectionInsets()
         updateBrandTitleVisibility()
         updateFloatingHeaderControls()
@@ -7591,18 +8017,33 @@ public final class HomeViewController: UIViewController,
         }
 
         if prefs.showHeroBanner && !heroSlides.isEmpty {
-            snapshot.appendSections([.hero])
-            snapshot.appendItems(
-                heroSlides.enumerated().map { .heroSlide(index: $0.offset, version: heroDataVersion, video: $0.element) },
-                toSection: .hero
-            )
+            if isDuoSplitStageActive {
+                refreshDuoSplitHeroSlide()
+            } else {
+                snapshot.appendSections([.hero])
+                snapshot.appendItems(
+                    heroSlides.enumerated().map { .heroSlide(index: $0.offset, version: heroDataVersion, video: $0.element) },
+                    toSection: .hero
+                )
+            }
             if !hasConfiguredSources {
                 snapshot.appendSections([.emptySource])
                 snapshot.appendItems([.emptySource(isPrivacySpace: isPrivacySpace)], toSection: .emptySource)
             }
-        } else if !hasConfiguredSources {
-            snapshot.appendSections([.emptySource])
-            snapshot.appendItems([.emptySource(isPrivacySpace: isPrivacySpace)], toSection: .emptySource)
+        } else {
+            if isDuoSplitStageActive {
+                isDuoSplitStageActive = false
+                duoSplitHeroHostView.isHidden = true
+                collectionViewTopConstraint?.constant = 0.0
+                collectionViewLeadingConstraint?.constant = 0.0
+                collectionViewTrailingConstraint?.constant = 0.0
+                collectionViewBottomConstraint?.constant = 0.0
+                collectionView.clipsToBounds = false
+            }
+            if !hasConfiguredSources {
+                snapshot.appendSections([.emptySource])
+                snapshot.appendItems([.emptySource(isPrivacySpace: isPrivacySpace)], toSection: .emptySource)
+            }
         }
 
         let mountedEntries = store.mountedMediaLibraries()

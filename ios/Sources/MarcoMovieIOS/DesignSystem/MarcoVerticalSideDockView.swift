@@ -41,11 +41,18 @@ public extension MarcoVerticalDockContextActionHandler {
 ///    Y-axis spring-animated Liquid Glass selection highlight capsule.
 public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelegate {
     public static let dockWidth: CGFloat = 56.0
-    public static let trailingEdgeMargin: CGFloat = 10.0
+    public static let compactDockWidth: CGFloat = 52.0
+    public static let centerAxisFromPhysicalEdge: CGFloat = 48.0
+    public static let trailingEdgeMargin: CGFloat = 20.0
+    public static let compactEdgeMargin: CGFloat = 22.0
+    public static let compactMaxTotalHeight: CGFloat = 310.0
 
     private static let buttonSize: CGFloat = 40.0
+    private static let compactButtonSize: CGFloat = 36.0
     private static let capsuleCornerRadius: CGFloat = 26.0
+    private static let compactCapsuleCornerRadius: CGFloat = 24.0
     private static let minimumCapsuleSpacing: CGFloat = 10.0
+    private static let compactCapsuleSpacing: CGFloat = 8.0
 
     private struct TabSpec {
         let section: AppSection
@@ -112,6 +119,16 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
     // MARK: - Public State
 
     public private(set) var selectedSection: AppSection = .home
+    public private(set) var dockEdge: DuoVerticalBarEdge = .trailing
+    public private(set) var isCompactDensity: Bool = false
+
+    public var currentDockWidth: CGFloat {
+        isCompactDensity ? Self.compactDockWidth : Self.dockWidth
+    }
+
+    public var currentEdgeMargin: CGFloat {
+        max(4.0, Self.centerAxisFromPhysicalEdge - currentDockWidth * 0.5)
+    }
 
     public var showsBackButton: Bool = false {
         didSet {
@@ -160,6 +177,14 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         selectedSection
     }
 
+    public var dockEdgeForTesting: DuoVerticalBarEdge {
+        dockEdge
+    }
+
+    public var isCompactDensityForTesting: Bool {
+        isCompactDensity
+    }
+
     public var isVisuallyHiddenForTesting: Bool {
         isHiddenForImmersiveContent || isHidden || alpha < 0.05
     }
@@ -174,6 +199,13 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
 
     public var navCapsuleSurfaceFrameInSelfForTesting: CGRect {
         navCapsuleSurface.convert(navCapsuleSurface.bounds, to: self)
+    }
+
+    public var totalClusterHeightForTesting: CGFloat {
+        let topRect = topActionSurfaceFrameInSelfForTesting
+        let navRect = navCapsuleSurfaceFrameInSelfForTesting
+        guard !topRect.isEmpty, !navRect.isEmpty else { return 0.0 }
+        return max(0.0, navRect.maxY - topRect.minY)
     }
 
     public var backButtonForTesting: UIButton { backButton }
@@ -218,6 +250,10 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
     private var topClearanceConstraint: NSLayoutConstraint?
     private var navBottomLimitConstraint: NSLayoutConstraint?
     private var navThumbZoneBottomConstraint: NSLayoutConstraint?
+    private var capsuleMinGapConstraint: NSLayoutConstraint?
+    private var capsulePreferredGapConstraint: NSLayoutConstraint?
+    private var buttonSizeConstraints: [NSLayoutConstraint] = []
+    private var stackInsetConstraints: [(constraint: NSLayoutConstraint, isNegative: Bool)] = []
 
     private weak var contextHandler: MarcoVerticalDockContextActionHandler?
     private var lastPostureSnapshot: MarcoPostureSnapshot?
@@ -336,10 +372,10 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
             }
             button.addTarget(self, action: #selector(handleTabTap(_:)), for: .touchUpInside)
             button.addInteraction(UIPointerInteraction(delegate: self))
-            NSLayoutConstraint.activate([
-                button.widthAnchor.constraint(equalToConstant: Self.buttonSize),
-                button.heightAnchor.constraint(equalToConstant: Self.buttonSize),
-            ])
+            let widthC = button.widthAnchor.constraint(equalToConstant: Self.buttonSize)
+            let heightC = button.heightAnchor.constraint(equalToConstant: Self.buttonSize)
+            buttonSizeConstraints.append(contentsOf: [widthC, heightC])
+            NSLayoutConstraint.activate([widthC, heightC])
             tabButtons[spec.section] = button
             navStackView.addArrangedSubview(button)
         }
@@ -351,7 +387,7 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
 
         let topClearance = availableBandGuide.topAnchor.constraint(
             equalTo: glassContainerView.contentView.topAnchor,
-            constant: 64.0
+            constant: CGFloat(DuoPostureLayoutMath.duoInnerLandscapeDockTopClearance)
         )
         let navBottomLimit = availableBandGuide.bottomAnchor.constraint(
             equalTo: glassContainerView.contentView.bottomAnchor,
@@ -361,6 +397,10 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
             equalTo: availableBandGuide.centerYAnchor
         )
         clusterCenterY.priority = .defaultHigh
+        let capsuleMinGap = navCapsuleSurface.topAnchor.constraint(
+            greaterThanOrEqualTo: topActionsSurface.bottomAnchor,
+            constant: Self.minimumCapsuleSpacing
+        )
         let capsuleGap = navCapsuleSurface.topAnchor.constraint(
             equalTo: topActionsSurface.bottomAnchor,
             constant: Self.minimumCapsuleSpacing
@@ -370,6 +410,28 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         topClearanceConstraint = topClearance
         navBottomLimitConstraint = navBottomLimit
         navThumbZoneBottomConstraint = clusterCenterY
+        capsuleMinGapConstraint = capsuleMinGap
+        capsulePreferredGapConstraint = capsuleGap
+
+        let topTopInset = topActionsStackView.topAnchor.constraint(equalTo: topActionsSurface.contentView.topAnchor, constant: 6.0)
+        let topBottomInset = topActionsStackView.bottomAnchor.constraint(equalTo: topActionsSurface.contentView.bottomAnchor, constant: -6.0)
+        let topLeadInset = topActionsStackView.leadingAnchor.constraint(equalTo: topActionsSurface.contentView.leadingAnchor, constant: 6.0)
+        let topTrailInset = topActionsStackView.trailingAnchor.constraint(equalTo: topActionsSurface.contentView.trailingAnchor, constant: -6.0)
+        let navTopInset = navStackView.topAnchor.constraint(equalTo: navCapsuleSurface.contentView.topAnchor, constant: 6.0)
+        let navBottomInset = navStackView.bottomAnchor.constraint(equalTo: navCapsuleSurface.contentView.bottomAnchor, constant: -6.0)
+        let navLeadInset = navStackView.leadingAnchor.constraint(equalTo: navCapsuleSurface.contentView.leadingAnchor, constant: 6.0)
+        let navTrailInset = navStackView.trailingAnchor.constraint(equalTo: navCapsuleSurface.contentView.trailingAnchor, constant: -6.0)
+
+        stackInsetConstraints = [
+            (topTopInset, false),
+            (topBottomInset, true),
+            (topLeadInset, false),
+            (topTrailInset, true),
+            (navTopInset, false),
+            (navBottomInset, true),
+            (navLeadInset, false),
+            (navTrailInset, true),
+        ]
 
         NSLayoutConstraint.activate([
             topClearance,
@@ -387,48 +449,21 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
             topActionsSurface.leadingAnchor.constraint(equalTo: glassContainerView.contentView.leadingAnchor),
             topActionsSurface.trailingAnchor.constraint(equalTo: glassContainerView.contentView.trailingAnchor),
 
-            topActionsStackView.topAnchor.constraint(
-                equalTo: topActionsSurface.contentView.topAnchor,
-                constant: 6.0
-            ),
-            topActionsStackView.bottomAnchor.constraint(
-                equalTo: topActionsSurface.contentView.bottomAnchor,
-                constant: -6.0
-            ),
-            topActionsStackView.leadingAnchor.constraint(
-                equalTo: topActionsSurface.contentView.leadingAnchor,
-                constant: 6.0
-            ),
-            topActionsStackView.trailingAnchor.constraint(
-                equalTo: topActionsSurface.contentView.trailingAnchor,
-                constant: -6.0
-            ),
+            topTopInset,
+            topBottomInset,
+            topLeadInset,
+            topTrailInset,
 
-            navCapsuleSurface.topAnchor.constraint(
-                greaterThanOrEqualTo: topActionsSurface.bottomAnchor,
-                constant: Self.minimumCapsuleSpacing
-            ),
+            capsuleMinGap,
             capsuleGap,
             navCapsuleSurface.leadingAnchor.constraint(equalTo: glassContainerView.contentView.leadingAnchor),
             navCapsuleSurface.trailingAnchor.constraint(equalTo: glassContainerView.contentView.trailingAnchor),
             navCapsuleSurface.bottomAnchor.constraint(lessThanOrEqualTo: availableBandGuide.bottomAnchor),
 
-            navStackView.topAnchor.constraint(
-                equalTo: navCapsuleSurface.contentView.topAnchor,
-                constant: 6.0
-            ),
-            navStackView.bottomAnchor.constraint(
-                equalTo: navCapsuleSurface.contentView.bottomAnchor,
-                constant: -6.0
-            ),
-            navStackView.leadingAnchor.constraint(
-                equalTo: navCapsuleSurface.contentView.leadingAnchor,
-                constant: 6.0
-            ),
-            navStackView.trailingAnchor.constraint(
-                equalTo: navCapsuleSurface.contentView.trailingAnchor,
-                constant: -6.0
-            ),
+            navTopInset,
+            navBottomInset,
+            navLeadInset,
+            navTrailInset,
         ])
 
         updateTopActionVisibility()
@@ -454,10 +489,10 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         }
         button.addTarget(self, action: action, for: .touchUpInside)
         button.addInteraction(UIPointerInteraction(delegate: self))
-        NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(equalToConstant: Self.buttonSize),
-            button.heightAnchor.constraint(equalToConstant: Self.buttonSize),
-        ])
+        let widthC = button.widthAnchor.constraint(equalToConstant: Self.buttonSize)
+        let heightC = button.heightAnchor.constraint(equalToConstant: Self.buttonSize)
+        buttonSizeConstraints.append(contentsOf: [widthC, heightC])
+        NSLayoutConstraint.activate([widthC, heightC])
     }
 
     private func configureOverflowButton() {
@@ -472,20 +507,58 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         }
         moreButton.showsMenuAsPrimaryAction = true
         moreButton.addInteraction(UIPointerInteraction(delegate: self))
-        NSLayoutConstraint.activate([
-            moreButton.widthAnchor.constraint(equalToConstant: Self.buttonSize),
-            moreButton.heightAnchor.constraint(equalToConstant: Self.buttonSize),
-        ])
+        let widthC = moreButton.widthAnchor.constraint(equalToConstant: Self.buttonSize)
+        let heightC = moreButton.heightAnchor.constraint(equalToConstant: Self.buttonSize)
+        buttonSizeConstraints.append(contentsOf: [widthC, heightC])
+        NSLayoutConstraint.activate([widthC, heightC])
     }
 
     // MARK: - Public API
 
-    /// Updates top and bottom clearance constraints so the top action capsule starts strictly
-    /// below `max(snapshot.topRightCameraReservedRect.maxY, safeAreaInsets.top) + 8.0`,
-    /// guaranteeing zero overlap with the top-right front camera or Dynamic Island.
+    /// Updates dock edge (`.leading`/`.trailing`), compact outer-landscape density mode (52pt width, 36pt buttons,
+    /// total height <= 310pt), and posture-specific top clearances (`182pt` outer portrait, `96pt` outer landscape,
+    /// `136pt` inner landscape & book).
     public func applyPostureSnapshot(_ snapshot: MarcoPostureSnapshot) {
         lastPostureSnapshot = snapshot
+        let resolvedEdge: DuoVerticalBarEdge = (snapshot.verticalBarEdge == .leading) ? .leading : .trailing
+        dockEdge = resolvedEdge
+        setCompactDensity(snapshot.verticalSideDockCompactMode)
         recomputeVerticalClearance()
+    }
+
+    /// Switches between standard 56pt / 40pt-button mode and compact outer-landscape 52pt / 36pt-button mode (`<= 310pt` height).
+    public func setCompactDensity(_ compact: Bool) {
+        guard isCompactDensity != compact else { return }
+        isCompactDensity = compact
+
+        let btnSize = compact ? Self.compactButtonSize : Self.buttonSize
+        for c in buttonSizeConstraints {
+            if abs(c.constant - btnSize) > 0.1 {
+                c.constant = btnSize
+            }
+        }
+        let stackPad: CGFloat = compact ? 5.0 : 6.0
+        for entry in stackInsetConstraints {
+            let target = entry.isNegative ? -stackPad : stackPad
+            if abs(entry.constraint.constant - target) > 0.1 {
+                entry.constraint.constant = target
+            }
+        }
+        let itemSpacing: CGFloat = compact ? 3.0 : 4.0
+        topActionsStackView.spacing = itemSpacing
+        navStackView.spacing = itemSpacing
+
+        let gap = compact ? Self.compactCapsuleSpacing : Self.minimumCapsuleSpacing
+        capsuleMinGapConstraint?.constant = gap
+        capsulePreferredGapConstraint?.constant = gap
+
+        let radius = compact ? Self.compactCapsuleCornerRadius : Self.capsuleCornerRadius
+        topActionsSurface.cornerRadius = radius
+        navCapsuleSurface.cornerRadius = radius
+
+        refreshAllButtonStyles()
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
     }
 
     /// Updates the active main section and smoothly springs the vertical highlight capsule along Y.
@@ -520,8 +593,8 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         overflowMenuActions = actions
     }
 
-    /// Smoothly hides or restores the vertical dock (sliding off the right edge + fading alpha to 0)
-    /// when immersive fullscreen playback or modal sheets take over.
+    /// Smoothly hides or restores the vertical dock (sliding off its attached `.leading` or `.trailing` edge + fading alpha to 0)
+    /// when immersive fullscreen playback, pushed Detail, or modal sheets take over.
     public func setHiddenForImmersiveContent(_ hidden: Bool, animated: Bool) {
         visibilityAnimator?.stopAnimation(true)
         visibilityAnimator = nil
@@ -530,7 +603,8 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         isUserInteractionEnabled = !hidden
         accessibilityElementsHidden = hidden
 
-        let travelX = Self.dockWidth + Self.trailingEdgeMargin + 24.0
+        let magnitude = currentDockWidth + currentEdgeMargin + 24.0
+        let travelX: CGFloat = (dockEdge == .leading) ? -magnitude : magnitude
         let targetTransform: CGAffineTransform = hidden
             ? CGAffineTransform(translationX: travelX, y: 0.0)
             : .identity
@@ -556,7 +630,7 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
     // MARK: - Layout, Safe Areas & Pass-Through Hit Testing
 
     public override var intrinsicContentSize: CGSize {
-        CGSize(width: Self.dockWidth, height: UIView.noIntrinsicMetric)
+        CGSize(width: currentDockWidth, height: UIView.noIntrinsicMetric)
     }
 
     public override func safeAreaInsetsDidChange() {
@@ -655,13 +729,30 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
 
     private func recomputeVerticalClearance() {
         let cameraMaxY = lastPostureSnapshot?.topRightCameraReservedRect.maxY ?? 0.0
-        let isDuoLandscape = lastPostureSnapshot?.posture == .duoInnerLandscape
-        let requiredWindowTopY: CGFloat
-        if isDuoLandscape {
-            requiredWindowTopY = max(cameraMaxY, max(safeAreaInsets.top, 28.0) + 24.0) + 12.0
+        let postureMinimumTop: CGFloat
+        if let snapshot = lastPostureSnapshot {
+            if snapshot.verticalSideDockTopClearance > 0.0 {
+                postureMinimumTop = snapshot.verticalSideDockTopClearance
+            } else {
+                switch snapshot.posture {
+                case .duoOuterCompact:
+                    postureMinimumTop = CGFloat(DuoPostureLayoutMath.duoOuterPortraitDockTopClearance)
+                case .duoOuterLandscape:
+                    postureMinimumTop = CGFloat(DuoPostureLayoutMath.duoOuterLandscapeDockTopClearance)
+                case .duoInnerLandscape, .duoPartiallyFolded:
+                    postureMinimumTop = CGFloat(DuoPostureLayoutMath.duoInnerLandscapeDockTopClearance)
+                default:
+                    postureMinimumTop = max(safeAreaInsets.top, 28.0) + 24.0
+                }
+            }
         } else {
-            requiredWindowTopY = max(cameraMaxY, safeAreaInsets.top) + 8.0
+            postureMinimumTop = CGFloat(DuoPostureLayoutMath.duoInnerLandscapeDockTopClearance)
         }
+        let cameraAvoidY: CGFloat = (cameraMaxY > 0.0 && cameraMaxY <= max(bounds.height * 0.45, 220.0))
+            ? (cameraMaxY + 12.0)
+            : 0.0
+        let requiredWindowTopY = max(postureMinimumTop, cameraAvoidY)
+
         // If mounted starting below y == 0 (e.g. framed directly at verticalSideDockRect),
         // avoid double-offsetting while still preserving >= 8pt clearance.
         let originOffsetY = (superview != nil && frame.minY > 0.5) ? frame.minY : 0.0
@@ -672,7 +763,9 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
             topConstraint.constant = localTopClearance
         }
 
-        let minBottomClearance = max(safeAreaInsets.bottom, 16.0) + 12.0
+        let minBottomClearance = isCompactDensity
+            ? (max(safeAreaInsets.bottom, 12.0) + 8.0)
+            : (max(safeAreaInsets.bottom, 16.0) + 12.0)
         if let bottomLimit = navBottomLimitConstraint,
            abs(bottomLimit.constant - (-minBottomClearance)) > 0.5 {
             bottomLimit.constant = -minBottomClearance
@@ -736,11 +829,13 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
     // MARK: - Styling (iOS 14–26 Safe)
 
     private func refreshAllButtonStyles() {
-        applyIconStyle(to: backButton, symbolName: "chevron.left", pointSize: 17.0, weight: .semibold, foreground: MarcoColors.primaryText)
-        applyIconStyle(to: searchButton, symbolName: "magnifyingglass", pointSize: 16.5, weight: .semibold, foreground: MarcoColors.primaryText)
+        let primarySize: CGFloat = isCompactDensity ? 15.5 : 17.0
+        let secondarySize: CGFloat = isCompactDensity ? 15.0 : 16.5
+        applyIconStyle(to: backButton, symbolName: "chevron.left", pointSize: primarySize, weight: .semibold, foreground: MarcoColors.primaryText)
+        applyIconStyle(to: searchButton, symbolName: "magnifyingglass", pointSize: secondarySize, weight: .semibold, foreground: MarcoColors.primaryText)
         configureFavoriteButton()
-        applyIconStyle(to: downloadButton, symbolName: "arrow.down.circle", pointSize: 17.0, weight: .medium, foreground: MarcoColors.primaryText)
-        applyIconStyle(to: moreButton, symbolName: "ellipsis", pointSize: 16.5, weight: .semibold, foreground: MarcoColors.primaryText)
+        applyIconStyle(to: downloadButton, symbolName: "arrow.down.circle", pointSize: primarySize, weight: .medium, foreground: MarcoColors.primaryText)
+        applyIconStyle(to: moreButton, symbolName: "ellipsis", pointSize: secondarySize, weight: .semibold, foreground: MarcoColors.primaryText)
         refreshTabButtonStyles()
     }
 
@@ -753,7 +848,7 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
         applyIconStyle(
             to: favoriteButton,
             symbolName: symbolName,
-            pointSize: 17.0,
+            pointSize: isCompactDensity ? 15.5 : 17.0,
             weight: isFavorited ? .semibold : .medium,
             foreground: foreground
         )
@@ -761,6 +856,7 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
 
     private func refreshTabButtonStyles() {
         let highlighted = effectiveHighlightedTabSection()
+        let iconSize: CGFloat = isCompactDensity ? 15.5 : 17.0
         for spec in Self.tabSpecs {
             guard let button = tabButtons[spec.section] else { continue }
             let isSelected = (spec.section == highlighted)
@@ -770,7 +866,7 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
             applyIconStyle(
                 to: button,
                 symbolName: spec.symbolName,
-                pointSize: 17.0,
+                pointSize: iconSize,
                 weight: isSelected ? .semibold : .medium,
                 foreground: foreground
             )

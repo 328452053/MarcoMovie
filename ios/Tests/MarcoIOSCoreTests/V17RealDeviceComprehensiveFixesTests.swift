@@ -1701,7 +1701,8 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(landscapeCardW, 236.0)
         XCTAssertLessThanOrEqual(landscapeCardW, 276.0)
 
-        // 5E. Posture matrix: V21 Duo Inner Landscape uses right vertical dock, Duo Inner Portrait uses bottom dock, iPad & Duo Book use top glass capsule
+        // 5E. Posture matrix: V22 6-posture iPhone Duo (outer portrait/landscape + inner landscape + book use vertical dock;
+        //     inner portrait + tabletop use bottom floating dock; iPad uses top glass capsule)
         let postureSamples: [(expected: MarcoDevicePosture, metrics: DuoPostureMetrics, expectVerticalDock: Bool, expectBottomDock: Bool, expectTopCapsule: Bool)] = [
             (
                 .compactPhone,
@@ -1715,26 +1716,36 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
             (
                 .duoOuterCompact,
                 DuoPostureLayoutMath.resolvePosture(
-                    boundsWidth: 460, boundsHeight: 680,
+                    boundsWidth: 482, boundsHeight: 678,
                     isPadIdiom: false, horizontalRegular: false, verticalCompact: false,
-                    safeAreaTop: 44, safeAreaBottom: 24,
+                    safeAreaTop: 0, safeAreaBottom: 20, safeAreaRight: 84,
                     detectedVerticalBarEdge: .trailing
                 ),
-                false, true, false
+                true, false, false
+            ),
+            (
+                .duoOuterLandscape,
+                DuoPostureLayoutMath.resolvePosture(
+                    boundsWidth: 678, boundsHeight: 482,
+                    isPadIdiom: false, horizontalRegular: false, verticalCompact: true,
+                    safeAreaTop: 0, safeAreaBottom: 20, safeAreaRight: 84,
+                    detectedVerticalBarEdge: .trailing
+                ),
+                true, false, false
             ),
             (
                 .duoInnerLandscape,
                 DuoPostureLayoutMath.resolvePosture(
-                    boundsWidth: 840, boundsHeight: 680,
+                    boundsWidth: 950, boundsHeight: 678,
                     isPadIdiom: false, horizontalRegular: true, verticalCompact: false,
-                    safeAreaTop: 0, safeAreaBottom: 20
+                    safeAreaTop: 0, safeAreaBottom: 20, safeAreaRight: 84
                 ),
                 true, false, false
             ),
             (
                 .duoInnerPortrait,
                 DuoPostureLayoutMath.resolvePosture(
-                    boundsWidth: 680, boundsHeight: 840,
+                    boundsWidth: 678, boundsHeight: 950,
                     isPadIdiom: false, horizontalRegular: true, verticalCompact: false,
                     safeAreaTop: 0, safeAreaBottom: 20
                 ),
@@ -1743,22 +1754,22 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
             (
                 .duoPartiallyFolded,
                 DuoPostureLayoutMath.resolvePosture(
-                    boundsWidth: 840, boundsHeight: 680,
+                    boundsWidth: 951, boundsHeight: 678,
                     isPadIdiom: false, horizontalRegular: true, verticalCompact: false,
-                    safeAreaTop: 24, safeAreaBottom: 20,
+                    safeAreaTop: 0, safeAreaBottom: 20, safeAreaRight: 84,
                     simulatedOverride: .duoBookFolded
                 ),
-                false, false, true
+                true, false, false
             ),
             (
                 .duoPartiallyFolded,
                 DuoPostureLayoutMath.resolvePosture(
-                    boundsWidth: 840, boundsHeight: 680,
+                    boundsWidth: 678, boundsHeight: 950,
                     isPadIdiom: false, horizontalRegular: true, verticalCompact: false,
                     safeAreaTop: 24, safeAreaBottom: 20,
                     simulatedOverride: .duoTabletop
                 ),
-                false, false, false
+                false, true, false
             ),
             (
                 .padPortrait,
@@ -1786,8 +1797,11 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
             XCTAssertEqual(m.usesVerticalSideDock, sample.expectVerticalDock, "Mismatch usesVerticalSideDock on posture \(m.posture)")
             if sample.expectVerticalDock {
                 XCTAssertEqual(m.verticalBarEdge, .trailing)
-                XCTAssertEqual(m.verticalSideDockRect.width, DuoPostureLayoutMath.defaultVerticalDockWidth, accuracy: 1e-6)
-                XCTAssertGreaterThan(m.contentRightInsetForVerticalDock, 60.0)
+                let expectedDockW = m.verticalSideDockCompactMode
+                    ? DuoPostureLayoutMath.compactOuterLandscapeVerticalDockWidth
+                    : DuoPostureLayoutMath.defaultVerticalDockWidth
+                XCTAssertEqual(m.verticalSideDockRect.width, expectedDockW, accuracy: 1e-6)
+                XCTAssertEqual(m.contentRightInsetForVerticalDock, 100.0, accuracy: 1e-6)
             } else {
                 XCTAssertEqual(m.verticalBarEdge, .none, "verticalBarEdge must be .none on posture \(m.posture)")
                 XCTAssertEqual(m.contentRightInsetForVerticalDock, 0.0, accuracy: 1e-6)

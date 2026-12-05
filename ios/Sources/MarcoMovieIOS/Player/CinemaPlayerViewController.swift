@@ -345,8 +345,14 @@ public final class CinemaPlayerViewController: UIViewController,
     private var topHudLeadingConstraint: NSLayoutConstraint?
     private var topHudTrailingConstraint: NSLayoutConstraint?
     private var specBadgeTopConstraint: NSLayoutConstraint?
+    private var topTitleBookMaxTrailingConstraint: NSLayoutConstraint?
+    private var specBadgeBookMaxTrailingConstraint: NSLayoutConstraint?
     private var centerTransportDefaultCenterYConstraint: NSLayoutConstraint?
     private var centerTransportTabletopCenterYConstraint: NSLayoutConstraint?
+    private var lockDefaultCenterYConstraint: NSLayoutConstraint?
+    private var lockTabletopCenterYConstraint: NSLayoutConstraint?
+    private var gestureHudDefaultCenterYConstraint: NSLayoutConstraint?
+    private var gestureHudTabletopCenterYConstraint: NSLayoutConstraint?
     private let bottomBarSurface = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 22, isInteractive: true)
     private var bottomBarLeadingConstraint: NSLayoutConstraint?
     private var bottomBarTrailingConstraint: NSLayoutConstraint?
@@ -688,6 +694,8 @@ public final class CinemaPlayerViewController: UIViewController,
                 || initialPosture == .duoTabletop
                 || initialPosture == .duoInnerLandscape
                 || initialPosture == .duoInnerPortrait
+                || initialPosture == .duoOuterCompact
+                || initialPosture == .duoOuterLandscape
         )
         if UIDevice.current.userInterfaceIdiom == .pad || isDuoUnfoldedOrTabletop {
             self.preferredOrientationMask = .all
@@ -700,11 +708,7 @@ public final class CinemaPlayerViewController: UIViewController,
         modalPresentationCapturesStatusBarAppearance = true
 
         let liveInitialSnapshot = resolvedPostureSnapshot()
-        if liveInitialSnapshot.isDuoTabletop
-            || liveInitialSnapshot.isDuoBook
-            || liveInitialSnapshot.isDuoInnerLandscape
-            || liveInitialSnapshot.isDuoInnerPortrait
-        {
+        if liveInitialSnapshot.isAnyDuoPosture {
             self.preferredOrientationMask = .all
         }
     }
@@ -1114,11 +1118,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         let idiom = UIDevice.current.userInterfaceIdiom
         let posture = activePostureSnapshot ?? resolvedPostureSnapshot()
-        let allowsFreePostureOrientation = idiom == .pad
-            || posture.isDuoBook
-            || posture.isDuoTabletop
-            || posture.isDuoInnerLandscape
-            || posture.isDuoInnerPortrait
+        let allowsFreePostureOrientation = idiom == .pad || posture.isAnyDuoPosture
         if allowsFreePostureOrientation {
             preferredOrientationMask = .all
         } else {
@@ -1143,12 +1143,7 @@ public final class CinemaPlayerViewController: UIViewController,
         pendingPortraitOrientationRequestUntil = 0
 
         let idiom = UIDevice.current.userInterfaceIdiom
-        let allowsFreePostureOrientation = idiom == .pad
-            || snapshot.isPad
-            || snapshot.isDuoBook
-            || snapshot.isDuoTabletop
-            || snapshot.isDuoInnerLandscape
-            || snapshot.isDuoInnerPortrait
+        let allowsFreePostureOrientation = idiom == .pad || snapshot.isPad || snapshot.isAnyDuoPosture
         preferredOrientationMask = allowsFreePostureOrientation ? .all : .landscape
 
         portraitAmbientGlowView.isHidden = true
@@ -1399,7 +1394,7 @@ public final class CinemaPlayerViewController: UIViewController,
         let safeTop = view.safeAreaInsets.top
         let safeBottom = view.safeAreaInsets.bottom
         let isDuoTabletop = snapshot.isDuoTabletop
-        let isDuoDualCabin = snapshot.isDuoUnfoldedDualCabin
+        let isDuoDualCabin = snapshot.isDuoBook
         let isPortraitMode = (presentationMode == .portraitCinema)
         let verticalVideo = isVerticalSourceVideo()
         let isViewportLandscape = effectiveSize.width > effectiveSize.height
@@ -1418,13 +1413,17 @@ public final class CinemaPlayerViewController: UIViewController,
         isUsingPortraitHorizontalDeck = usePortraitHorizontalDeck
 
         if isDuoTabletop {
-            // Top-Bottom Tabletop Cinema Mode: top screen is 100% pure unobstructed video strictly
-            // inside `snapshot.topCinemaPaneRect` (never touching horizontal fold crease).
+            // V22 Tabletop Cinema Mode (`y = 0..455pt`): pure unobstructed 16:9 stage centered strictly inside
+            // `snapshot.topCinemaPaneRect` (NEVER touching the 40pt horizontal crease `455..495pt`).
             NSLayoutConstraint.deactivate(portraitDeckConstraints)
             NSLayoutConstraint.deactivate(portraitBelowStageButtonConstraints)
             NSLayoutConstraint.activate(portraitOverlayButtonConstraints)
-            stageTopConstraint?.constant = snapshot.topCinemaPaneRect.minY
-            stageHeightConstraint?.constant = max(1.0, snapshot.topCinemaPaneRect.height)
+            let topPaneY = snapshot.topCinemaPaneRect.minY
+            let topPaneH = max(1.0, snapshot.topCinemaPaneRect.height)
+            let ideal16x9H = min(topPaneH, round(effectiveSize.width * 9.0 / 16.0))
+            let centeredStageTop = topPaneY + max(0.0, floor((topPaneH - ideal16x9H) * 0.5))
+            stageTopConstraint?.constant = centeredStageTop
+            stageHeightConstraint?.constant = max(1.0, ideal16x9H)
             portraitAmbientGlowView.isHidden = true
             portraitAmbientGlowView.alpha = 0
             portraitSubtitleDanmakuDeck.isHidden = true
@@ -1481,7 +1480,24 @@ public final class CinemaPlayerViewController: UIViewController,
         topHudTopConstraint?.constant = isDuoTabletop ? 4.0 : 8.0
         specBadgeTopConstraint?.constant = isDuoTabletop ? 3.0 : 6.0
 
-        // Dedicated bottom touch control console in Tabletop Mode (`top >= hingeOcclusionRect.maxY + 12`).
+        // V22 Book mode (`x = 455..495pt`): keep top-left title & spec badges strictly inside left pane (`<= 443pt`)
+        // while top-right glass capsule stays inside right pane (`>= 495pt`) so top HUD never spans the vertical crease.
+        if isDuoDualCabin && snapshot.leadingPaneRect.maxX > 1 {
+            let maxLeftX = max(120.0, snapshot.leadingPaneRect.maxX - 12.0)
+            if let tMax = topTitleBookMaxTrailingConstraint {
+                if abs(tMax.constant - maxLeftX) > 0.5 { tMax.constant = maxLeftX }
+                tMax.isActive = true
+            }
+            if let sMax = specBadgeBookMaxTrailingConstraint {
+                if abs(sMax.constant - maxLeftX) > 0.5 { sMax.constant = maxLeftX }
+                sMax.isActive = true
+            }
+        } else {
+            topTitleBookMaxTrailingConstraint?.isActive = false
+            specBadgeBookMaxTrailingConstraint?.isActive = false
+        }
+
+        // Dedicated bottom touch control console in Tabletop Mode (`top >= hingeOcclusionRect.maxY + 12`, ZERO controls in 455..495pt).
         if isDuoTabletop {
             let deckMinTop = max(snapshot.hingeOcclusionRect.maxY, snapshot.bottomDeckPaneRect.minY) + 12.0
             let accessoryBarHeight: CGFloat = 52.0
@@ -1499,16 +1515,23 @@ public final class CinemaPlayerViewController: UIViewController,
             let transportZoneTop = belowAccessoryMinTop + 4.0
             let transportZoneBottom = deckBottom - estimatedBottomBarH
             let transportZoneHeight = max(0.0, transportZoneBottom - transportZoneTop)
+            let lowerDeckCenterY = transportZoneHeight >= 58.0
+                ? (transportZoneTop + transportZoneHeight * 0.5)
+                : (transportZoneTop + 28.0)
+
             centerTransportDefaultCenterYConstraint?.isActive = false
-            if transportZoneHeight >= 58.0 {
-                centerTransportTabletopCenterYConstraint?.constant = transportZoneTop + transportZoneHeight * 0.5
-                centerTransportTabletopCenterYConstraint?.isActive = true
-                centerTransportStack.isHidden = false
-            } else {
-                centerTransportTabletopCenterYConstraint?.constant = transportZoneTop + 28.0
-                centerTransportTabletopCenterYConstraint?.isActive = true
-                centerTransportStack.isHidden = true
-            }
+            centerTransportTabletopCenterYConstraint?.constant = lowerDeckCenterY
+            centerTransportTabletopCenterYConstraint?.isActive = true
+            centerTransportStack.isHidden = transportZoneHeight < 58.0
+
+            // Move lockToggleButton (and aiFloatingButton which tracks its centerY) cleanly into lower console below 495pt.
+            lockDefaultCenterYConstraint?.isActive = false
+            lockTabletopCenterYConstraint?.constant = lowerDeckCenterY
+            lockTabletopCenterYConstraint?.isActive = true
+
+            // Keep gestureHudSurface centered on upper 16:9 stage (strictly <= 455pt, never overlapping crease).
+            gestureHudDefaultCenterYConstraint?.isActive = false
+            gestureHudTabletopCenterYConstraint?.isActive = true
         } else {
             duoTabletopDeckAccessoryBar.isHidden = true
             bottomBarTabletopMinTopConstraint?.isActive = false
@@ -1516,6 +1539,11 @@ public final class CinemaPlayerViewController: UIViewController,
             centerTransportTabletopCenterYConstraint?.isActive = false
             centerTransportDefaultCenterYConstraint?.isActive = true
             centerTransportStack.isHidden = false
+
+            lockTabletopCenterYConstraint?.isActive = false
+            lockDefaultCenterYConstraint?.isActive = true
+            gestureHudTabletopCenterYConstraint?.isActive = false
+            gestureHudDefaultCenterYConstraint?.isActive = true
         }
 
         // Hinge-safe error recovery card positioning in Duo Dual-Cabin (trailing pane) and Duo Tabletop (bottom deck).
@@ -1960,6 +1988,16 @@ public final class CinemaPlayerViewController: UIViewController,
         topHudTrailingConstraint = topHudTrailing
         specBadgeTopConstraint = specTop
 
+        let titleBookMax = topTitleRowStack.trailingAnchor.constraint(lessThanOrEqualTo: view.leadingAnchor, constant: 443.0)
+        titleBookMax.priority = .required
+        let specBookMax = specBadgeScrollView.trailingAnchor.constraint(lessThanOrEqualTo: view.leadingAnchor, constant: 443.0)
+        specBookMax.priority = .required
+        topTitleBookMaxTrailingConstraint = titleBookMax
+        specBadgeBookMaxTrailingConstraint = specBookMax
+
+        let specDefaultTrailing = specBadgeScrollView.trailingAnchor.constraint(equalTo: topHudContainer.trailingAnchor)
+        specDefaultTrailing.priority = .defaultHigh
+
         NSLayoutConstraint.activate([
             topHudTop,
             topHudLeading,
@@ -1995,7 +2033,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
             specTop,
             specBadgeScrollView.leadingAnchor.constraint(equalTo: topTitleRowStack.leadingAnchor),
-            specBadgeScrollView.trailingAnchor.constraint(equalTo: topHudContainer.trailingAnchor),
+            specDefaultTrailing,
             specBadgeScrollView.heightAnchor.constraint(equalToConstant: 24),
             specBadgeScrollView.bottomAnchor.constraint(equalTo: topHudContainer.bottomAnchor),
 
@@ -2070,9 +2108,14 @@ public final class CinemaPlayerViewController: UIViewController,
         lockToggleButton.applyLiquidGlassCircleAppearance(isAccent: false)
         lockToggleButton.addTarget(self, action: #selector(handleLockToggleTapped), for: .touchUpInside)
         view.addSubview(lockToggleButton)
+        let lockDefaultCY = lockToggleButton.centerYAnchor.constraint(equalTo: stageContainer.centerYAnchor)
+        let lockTabletopCY = lockToggleButton.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 620.0)
+        lockTabletopCY.priority = UILayoutPriority(999)
+        lockDefaultCenterYConstraint = lockDefaultCY
+        lockTabletopCenterYConstraint = lockTabletopCY
         NSLayoutConstraint.activate([
             lockToggleButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            lockToggleButton.centerYAnchor.constraint(equalTo: stageContainer.centerYAnchor),
+            lockDefaultCY,
         ])
 
         // Right-side floating AI button: same 44pt circular liquid glass style, strictly aligned horizontally with lockToggleButton.
@@ -2778,13 +2821,17 @@ public final class CinemaPlayerViewController: UIViewController,
         gestureStack.alignment = .center
         gestureStack.spacing = 10
         gestureHudSurface.contentView.addSubview(gestureStack)
+        let gestureDefaultCY = gestureHudSurface.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -72)
+        let gestureTabletopCY = gestureHudSurface.centerYAnchor.constraint(equalTo: stageContainer.centerYAnchor)
+        gestureHudDefaultCenterYConstraint = gestureDefaultCY
+        gestureHudTabletopCenterYConstraint = gestureTabletopCY
         NSLayoutConstraint.activate([
             gestureStack.topAnchor.constraint(equalTo: gestureHudSurface.contentView.topAnchor, constant: 10),
             gestureStack.bottomAnchor.constraint(equalTo: gestureHudSurface.contentView.bottomAnchor, constant: -10),
             gestureStack.leadingAnchor.constraint(equalTo: gestureHudSurface.contentView.leadingAnchor, constant: 16),
             gestureStack.trailingAnchor.constraint(equalTo: gestureHudSurface.contentView.trailingAnchor, constant: -16),
             gestureHudSurface.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            gestureHudSurface.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -72),
+            gestureDefaultCY,
         ])
 
         // 2. Long-Press 2.0x Pill
