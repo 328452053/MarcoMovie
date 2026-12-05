@@ -1210,6 +1210,19 @@ public final class HomeProbe extends Instrumentation {
                         .put("error_stack", android.util.Log.getStackTraceString(e));
             } catch (Exception ignored) {
             }
+            if (a != null) {
+                runOnMainSync(
+                        () -> {
+                            try {
+                                View focus = a.getCurrentFocus();
+                                result.put(
+                                        "failure_focus",
+                                        focus == null ? "none" : String.valueOf(focus.getTag()));
+                                result.put("failure_window_focused", a.hasWindowFocus());
+                            } catch (org.json.JSONException ignored) {
+                            }
+                        });
+            }
             if (activeSectionFixture != null) captureSectionFailure();
         } finally {
             if (a != null) {
@@ -1691,13 +1704,11 @@ public final class HomeProbe extends Instrumentation {
 
     void sectionPagingRegression() throws Exception {
         verifySectionPageContract();
-        // Keep every old right/top assertion above; add independent explicit layouts here.
-        for (int layout = 0; layout < 3; layout++) {
+        // Exercise both navigation positions offered on TV.
+        for (int layout = 0; layout < 2; layout++) {
             for (boolean wide : new boolean[] {false, true}) {
                 final int selectedLayout = layout;
-                String name =
-                        (layout == 0 ? "left" : layout == 1 ? "right" : "top")
-                                + (wide ? "-window" : "-page");
+                String name = (layout == 0 ? "left" : "top") + (wide ? "-window" : "-page");
                 SectionFixture engine = new SectionFixture(wide);
                 activeSectionFixture = engine;
                 sectionWait = "scenario-setup";
@@ -1711,7 +1722,6 @@ public final class HomeProbe extends Instrumentation {
                             a.prefs
                                     .edit()
                                     .putInt(Prefs.TV_NAVIGATION_MODE, selectedLayout == 0 ? 1 : 0)
-                                    .putInt(Prefs.TV_DOCK_POSITION, selectedLayout == 2 ? 1 : 0)
                                     .putInt(Prefs.NAV_SCALE_PERCENT, 100)
                                     .putInt(Prefs.HOME_COLUMNS, 5)
                                     .putString("watch_history", "[]")
@@ -1728,7 +1738,13 @@ public final class HomeProbe extends Instrumentation {
                             a.open(new MainActivity.Screen(a::home), false);
                         });
                 await(() -> tag("home-tab:1") != null && a.current.homeState.ready);
-                if (layout == 0) click("nav-library");
+                check(
+                        name + "_navigation_position",
+                        ui(
+                                () ->
+                                        selectedLayout == 0
+                                                ? a.homeDock.tvLeft
+                                                : a.homeDock.tvTopLabeled));
                 result.put("section_stage", name + "-first-page");
                 sectionWait = "await-first-page-ready";
                 click("home-tab:1");
@@ -1742,47 +1758,48 @@ public final class HomeProbe extends Instrumentation {
                                                         == (wide ? 500 : 40)));
                 if (wide) accumulateSectionWindow(name, engine);
                 result.put("section_stage", name + "-section-navigation");
+                // The featured shelves and source library share a scrollable page.
+                // Moving around the shelves must leave the library cursor and request count alone.
+                runOnMainSync(() -> tag("home-curated-hero-play").requestFocus());
+                final int beforeRequests = engine.requests.get();
+                final int[] beforeShelf = new int[3];
+                runOnMainSync(
+                        () -> {
+                            beforeShelf[0] = a.current.homeState.page;
+                            beforeShelf[1] = a.current.homeState.windowStart;
+                            beforeShelf[2] = a.current.homeState.videos.size();
+                        });
+                key(KeyEvent.KEYCODE_DPAD_DOWN);
+                check(
+                        name + "_featured_down_reaches_first_shelf",
+                        ui(() -> tag("home-curated-drama:0").hasFocus()));
+                key(KeyEvent.KEYCODE_DPAD_DOWN);
+                check(
+                        name + "_shelf_navigation_preserves_library",
+                        ui(
+                                () ->
+                                        a.current.retainedHome.curatedMovieCards.contains(
+                                                        a.getCurrentFocus())
+                                                && engine.requests.get() == beforeRequests
+                                                && a.current.homeState.page == beforeShelf[0]
+                                                && a.current.homeState.windowStart == beforeShelf[1]
+                                                && a.current.homeState.videos.size()
+                                                        == beforeShelf[2]));
                 if (layout == 0) {
-                    click("nav-home");
-                    await(() -> tag("home-preview:0") != null && tag("home-preview:0").isShown());
-                    runOnMainSync(() -> tag("home-preview:0").requestFocus());
-                    SystemClock.sleep(300);
-                    final int beforeRequests = engine.requests.get();
-                    final int[] before = new int[3];
-                    runOnMainSync(
-                            () -> {
-                                before[0] = a.current.homeState.page;
-                                before[1] = a.current.homeState.windowStart;
-                                before[2] = a.current.homeState.videos.size();
-                            });
-                    sectionState(name + "-before-down", engine, true);
-                    previewDownBurst();
-                    sectionState(name + "-after-down", engine, true);
-                    check(
-                            name + "_home_down_preserves_hidden_library",
-                            ui(
-                                    () ->
-                                            engine.requests.get() == beforeRequests
-                                                    && !retained().busy
-                                                    && a.current.homeState.page == before[0]
-                                                    && a.current.homeState.windowStart == before[1]
-                                                    && a.current.homeState.videos.size()
-                                                            == before[2]
-                                                    && tag("home-preview:0").hasFocus()));
+                    runOnMainSync(() -> tag("home-curated-movie:0").requestFocus());
                     key(KeyEvent.KEYCODE_DPAD_LEFT);
                     check(
                             name + "_left_recalls_dock",
                             ui(() -> a.homeDock.contains(a.getCurrentFocus())));
                     key(KeyEvent.KEYCODE_DPAD_RIGHT);
                     check(
-                            name + "_right_restores_preview",
-                            ui(() -> tag("home-preview:0").hasFocus()));
+                            name + "_right_restores_shelf",
+                            ui(() -> tag("home-curated-movie:0").hasFocus()));
                     key(KeyEvent.KEYCODE_DPAD_LEFT);
                     key(KeyEvent.KEYCODE_BACK);
                     check(
-                            name + "_back_restores_preview",
-                            ui(() -> tag("home-preview:0").hasFocus()));
-                    click("nav-library");
+                            name + "_back_restores_shelf",
+                            ui(() -> tag("home-curated-movie:0").hasFocus()));
                 }
                 final int beforeVisible = engine.requests.get();
                 if (!wide) {
@@ -1828,10 +1845,7 @@ public final class HomeProbe extends Instrumentation {
                         engine.hold = new CountDownLatch(1);
                         click("home-load-more");
                         await(() -> engine.requests.get() == beforeVisible + 2 && retained().busy);
-                        if (layout == 0) {
-                            click("nav-home");
-                            runOnMainSync(() -> tag("home-preview:0").requestFocus());
-                        }
+                        runOnMainSync(() -> tag("home-curated-hero-play").requestFocus());
                         engine.hold.countDown();
                         readySection();
                         check(
@@ -1841,8 +1855,7 @@ public final class HomeProbe extends Instrumentation {
                                                 a.current.homeState.page == 2
                                                         && a.current.homeState.videos.size()
                                                                 == 45));
-                        if (layout == 0) previewDownBurst();
-                        else lastCardDown();
+                        lastCardDown();
                         check(
                                 name + "_tail_does_not_request_extra",
                                 engine.requests.get() == beforeVisible + 2);
