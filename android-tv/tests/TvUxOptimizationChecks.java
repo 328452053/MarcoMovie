@@ -3405,11 +3405,13 @@ public final class TvUxOptimizationChecks {
         // 4. HomeScreen immediate hero & first-shelf eager loading policy (eliminates 3.2s/5s/6s
         // delays)
         check(
-                HomeScreen.curatedHeroLoadDelayMs(true, false) == 0L
-                        && HomeScreen.curatedHeroLoadDelayMs(false, true) == 0L
-                        && HomeScreen.curatedHeroLoadDelayMs(false, false) <= 100L,
-                "HomeScreen loads TV hero cover immediately on RAM/disk hit and within 100ms on"
-                        + " cold miss");
+                HomeScreen.carouselHandlesKey(android.view.KeyEvent.KEYCODE_DPAD_RIGHT, 6, 0, true)
+                        && HomeScreen.carouselHandlesKey(android.view.KeyEvent.KEYCODE_DPAD_LEFT, 6, 1, true)
+                        && HomeScreen.carouselHandlesKey(android.view.KeyEvent.KEYCODE_DPAD_LEFT, 6, 0, false)
+                        && !HomeScreen.carouselHandlesKey(android.view.KeyEvent.KEYCODE_DPAD_LEFT, 6, 0, true)
+                        && !HomeScreen.carouselHandlesKey(android.view.KeyEvent.KEYCODE_DPAD_DOWN, 6, 0, false)
+                        && !HomeScreen.carouselHandlesKey(android.view.KeyEvent.KEYCODE_DPAD_RIGHT, 1, 0, false),
+                "Carousel arrows bypass the shelf-scroll debounce only when they change the selected item");
         check(
                 HomeScreen.curatedCatalogRefreshDelayMs(false, false) <= 500L
                         && HomeScreen.curatedCatalogRefreshDelayMs(true, true) <= 500L

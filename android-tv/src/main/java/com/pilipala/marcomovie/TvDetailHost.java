@@ -1888,7 +1888,7 @@ final class TvDetailHost {
                                     ? activeVideo[0].title
                                     : initialVideo.title;
                     TvDetailAllSourceSearchDialog.show(
-                            a, q, ui.isSeriesForSourceSearch(), (pickedSite, pickedVideo) -> a.openListing(pickedSite, pickedVideo));
+                            a, q, (pickedSite, pickedVideo) -> a.openListing(pickedSite, pickedVideo));
                 });
 
         final String query =
@@ -2609,7 +2609,7 @@ final class TvDetailHost {
                                     ? activeVideo[0].title
                                     : curated.title;
                     TvDetailAllSourceSearchDialog.show(
-                            a, q, ui.isSeriesForSourceSearch(), (pickedSite, pickedVideo) -> a.openListing(pickedSite, pickedVideo));
+                            a, q, (pickedSite, pickedVideo) -> a.openListing(pickedSite, pickedVideo));
                 });
         ui.setWarehouseControl(
                 resolveCurrentWarehouseLabel(a),

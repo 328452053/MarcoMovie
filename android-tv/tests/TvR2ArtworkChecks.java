@@ -232,10 +232,12 @@ public final class TvR2ArtworkChecks {
         check(
                 HomeScreen.curatedCatalogRefreshDelayMs(false, false) == 0L
                         && HomeScreen.curatedCatalogRefreshDelayMs(true, true) == 0L
-                        && HomeScreen.curatedHeroLoadDelayMs(false, false) == 0L
+                        && HomeScreen.acceptHeroRepeat(0, 1)
+                        && !HomeScreen.acceptHeroRepeat(3, 1)
+                        && HomeScreen.acceptHeroRepeat(4, 140)
                         && HomeScreen.curatedShelfHydrateDelayMs(true) == 0L
                         && HomeScreen.curatedShelfHydrateDelayMs(false) == 0L,
-                "HomeScreen removes artificial curated catalog/hero/shelf delays (0L)");
+                "HomeScreen handles deliberate carousel presses immediately and paces held repeats");
 
         String homeSrc = readTvSrc("HomeScreen.java");
         String doubanRepoSrc = readTvSrc("DoubanScoreRepository.java");

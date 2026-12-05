@@ -1,5 +1,6 @@
 package com.pilipala.marcomovie;
 
+import android.graphics.Bitmap;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -166,6 +167,35 @@ public final class TvOverhaulAcceptanceChecks {
     }
 
     private static void testTask2KeyFreeArtworkAndClearLogo() throws Exception {
+        // Measured television frame and the first two stills served for the same series.
+        double first = ImmersivePoster.heroFitScore(1706, 1080, 1920, 988);
+        double alternate = ImmersivePoster.heroFitScore(1919, 1080, 1920, 988);
+        check(first < 0.86 && alternate >= 0.86 && alternate - first >= 0.07
+                        && ImmersivePoster.heroFitScore(960, 540, 1920, 988) < first,
+                "Hero considers both visible area and source pixels for the actual frame");
+        check(ImmersivePoster.wideDecodeWidth(1920, 1080, true) == 1152
+                        && ImmersivePoster.wideDecodeWidth(2304, 1296, false) == 1920
+                        && ImmersivePoster.wideDecodeWidth(1616, 1080, false) == 1616
+                        && ImmersivePoster.wideDecodeWidth(800, 450, false) == 800,
+                "HD hero decode keeps intermediate sizes sharp and never enlarges small sources");
+        String revisited = "return-to-the-same-curated-title";
+        ImmersivePoster.finishHeroPhotoReview(revisited, 1000, false);
+        check(!ImmersivePoster.recentlyReviewedHeroPhoto(revisited, 1520),
+                "Leaving a card during its photo request allows an immediate retry on return");
+        ImmersivePoster.finishHeroPhotoReview(revisited, 2000, true);
+        check(ImmersivePoster.recentlyReviewedHeroPhoto(revisited, 2520)
+                        && !ImmersivePoster.recentlyReviewedHeroPhoto(revisited, 302_000),
+                "A completed photo comparison suppresses duplicate requests for five minutes");
+        check(TvV17PosterCard.focusedArtPixels(312) == 332
+                        && TvV17PosterCard.focusedArtPixels(456) == 486
+                        && ImageDecodePolicy.targetWidth(312, false) == 312,
+                "Focused home shelf posters reserve the 1.064x display size without raising general targets");
+        String artEngine = readTvSrc("ImmersivePoster.java");
+        String review = artEngine.substring(artEngine.indexOf("private static void improveCuratedHeroAfterDisplay("),
+                artEngine.indexOf("private static byte[] readFileBytes"));
+        check(!review.contains("hasValidApiKey(") && review.contains("override.backdropUrl")
+                        && review.contains("originalFit >= 0.86"),
+                "TMDB credentials alone cannot suppress upgrades of a poor fallback; preserve manual and well-fit art");
         // 2a. TvCuratedHome extracts photos[0] into backdrop, upgrades /l/, rewrites img9 -> img3, persists in disk cache
         String rawImg9Photo =
                 "https://" + "img9" + ".doubanio.com/view/photo/m/public/p29100001.webp";
@@ -305,6 +335,16 @@ public final class TvOverhaulAcceptanceChecks {
         check(
                 darkQa.valid && darkQa.darkInk && TvClearLogoResolver.isDarkInkPixels(darkLogo, 260, 96),
                 "Dark-ink transparent logo passes QA and flags darkInk=true for outer glow backing");
+        Bitmap darkOriginal = Bitmap.createBitmap(darkLogo, 260, 96, Bitmap.Config.ARGB_8888);
+        Bitmap lightOriginal = Bitmap.createBitmap(validLogo, 260, 96, Bitmap.Config.ARGB_8888);
+        Bitmap darkTrusted = TvClearLogoResolver.trimTransparentMarginsIfNeeded(darkOriginal);
+        Bitmap darkValidated = TvClearLogoResolver.validateAndTrimClearLogo(darkOriginal);
+        Bitmap lightTrusted = TvClearLogoResolver.trimTransparentMarginsIfNeeded(lightOriginal);
+        check(darkTrusted != darkOriginal && darkValidated != null
+                        && TvClearLogoResolver.isDarkInkBitmap(darkTrusted)
+                        && TvClearLogoResolver.isDarkInkBitmap(darkValidated)
+                        && !TvClearLogoResolver.isDarkInkBitmap(lightTrusted),
+                "Both decoder paths carry ink contrast onto the cropped bitmap used by the title view");
 
         // Opaque white-background image -> REJECTED
         int[] whiteBg = new int[260 * 96];
@@ -400,8 +440,8 @@ public final class TvOverhaulAcceptanceChecks {
                         && m540.leftWidthDp <= 312
                         && m540.inputRowHDp == 40
                         && m540.inputGapDp == 8
-                        && m540.matchRowHDp == 36
-                        && m540.matchGapDp == 8
+                        && m540.keyboardTopOffsetDp() == m540.leftPadVDp + m540.inputRowHDp + m540.inputGapDp
+                                + m540.reservedSuggestZoneHDp + m540.reservedZoneGapDp
                         && m540.reservedSuggestZoneHDp == 74
                         && m540.suggestSlotHDp == 36
                         && m540.reservedInnerGapDp == 6
@@ -434,7 +474,8 @@ public final class TvOverhaulAcceptanceChecks {
                             && m.reservedSuggestZoneHDp
                                     == m.suggestSlotHDp + m.reservedInnerGapDp + m.pinyinSlotHDp
                             && m.totalHeightDp() <= vp[3]
-                            && m.keyboardTopOffsetDp() > 140,
+                            && m.keyboardTopOffsetDp() == m.leftPadVDp + m.inputRowHDp + m.inputGapDp
+                                    + m.reservedSuggestZoneHDp + m.reservedZoneGapDp,
                     "Adaptive search metrics fit splitHeightDp="
                             + vp[3]
                             + " (total="
@@ -632,7 +673,7 @@ public final class TvOverhaulAcceptanceChecks {
                         && bounds1080[0] >= Math.round(1920 * .9f)
                         && bounds1080[1] >= Math.round(1080 * .88f)
                         && TvDetailAllSourceSearchDialog.formatPopupStatus(
-                                TvSearchMatcher.Mode.EXACT, 12, 20, 5, 18).contains("12/20"),
+                                12, 20, 5, 18).contains("12/20"),
                 "Target Xiaomi 1080p has five columns; narrow/large-text uses four and wide uses six");
         for (int[] screen : new int[][] {{1280, 720, 160}, {1920, 1080, 320},
                 {1920, 1080, 240}, {3840, 2160, 640}, {1280, 720, 320}, {3840, 2160, 160}}) {

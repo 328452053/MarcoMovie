@@ -35,6 +35,10 @@ final class TvV17PosterCard {
         return Math.max(minimum, (int) Math.ceil(artSize * (FOCUS_SCALE - 1f) * 0.5f) + 1);
     }
 
+    static int focusedArtPixels(int restingPixels) {
+        return (int) Math.ceil(restingPixels * (double) FOCUS_SCALE);
+    }
+
     /** Keep the lifted bitmap inside the card's own compositing bounds while pressed. */
     static void padHomePoster(MainActivity a, View card, int artWidth, int artHeight) {
         int minimum = a.dp(4);

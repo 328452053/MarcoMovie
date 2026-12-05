@@ -111,13 +111,11 @@ public final class SearchCaseProbe extends Instrumentation {
 
     void checkLegacyMatchModes(SharedPreferences fixture) throws Exception {
         for (int value = 0; value <= 1; value++) {
-            TvSearchMatcher.Mode expected =
-                    value == 0 ? TvSearchMatcher.Mode.FUZZY : TvSearchMatcher.Mode.EXACT;
             check(
                     "fixture_saved_legacy_integer_" + value,
-                    fixture.edit().putInt(Prefs.SEARCH_MATCH_MODE, value).commit());
+                    fixture.edit().putInt("search_match_mode", value).commit());
             check(
-                    "open_search_with_legacy_integer_" + value + "_" + expected,
+                    "open_search_with_legacy_integer_" + value,
                     ui(
                             () -> {
                                 GlobalSearchScreen previous = a.searchScreen;
@@ -125,11 +123,12 @@ public final class SearchCaseProbe extends Instrumentation {
                                 return a.searchScreen != null
                                         && a.searchScreen != previous
                                         && a.searchScreen.keys != null
-                                        && a.searchScreen.matchMode == expected;
+                                        && a.getWindow().getDecorView().findViewWithTag("search-match:EXACT") == null
+                                        && a.getWindow().getDecorView().findViewWithTag("search-match:FUZZY") == null;
                             }));
         }
         check("all_search_keys_across_poster_columns", ui(() -> completeKeyboard(a.searchScreen)));
-        fixture.edit().remove(Prefs.SEARCH_MATCH_MODE).commit();
+        fixture.edit().remove("search_match_mode").commit();
     }
 
     @Override

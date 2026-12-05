@@ -86,7 +86,6 @@ final class Prefs {
     static final String FAVORITES = "favorites";
     static final String WATCH_HISTORY = "watch_history";
     static final String GLOBAL_SEARCH_HISTORY = "global_search_history";
-    static final String SEARCH_MATCH_MODE = "search_match_mode";
     static final String PHONETIC_TITLES = "phonetic_titles";
     // Leave the unversioned derived cache untouched for rollback; never import it into V2.
     static final String PHONETIC_PUBLIC_TITLES_V2 = "phonetic_public_titles_v2";

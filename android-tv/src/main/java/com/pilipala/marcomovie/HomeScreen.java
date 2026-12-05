@@ -2364,7 +2364,8 @@ final class HomeScreen {
             final List<Cms.Video> carouselForPrewarm,
             final int carouselIdx) {
         if (item == null || heroArt == null || heroArtisticTitle == null) return;
-        if (fullBleedTvHero && (navigationBusy || !heroVisibleForArtwork(false))) {
+        boolean carouselFocused = !isPreview && curatedHeroBtn != null && curatedHeroBtn.hasFocus();
+        if (fullBleedTvHero && ((navigationBusy && !carouselFocused) || !heroVisibleForArtwork(false))) {
             deferredHeroDisplay = () -> bindHeroDisplay(
                     item, eyebrowText, isPreview, animateText, slideDir, carouselForPrewarm, carouselIdx);
             return;
@@ -2388,7 +2389,7 @@ final class HomeScreen {
         heroPreviewActive = isPreview;
 
         String heroSub = TvArtisticTitleView.extractEnglishSubtitle(item);
-        ImmersivePoster.ArtworkBundle cachedArt = ImmersivePoster.peekResolvedArtwork(a, item);
+        ImmersivePoster.ArtworkBundle cachedArt = ImmersivePoster.peekMemoryArtwork(item);
         if (heroAmbientPlaceholder != null) {
             heroAmbientPlaceholder.setPaletteForTitle(item.title);
             if (cachedArt != null && cachedArt.leftColor != 0) {
@@ -2421,20 +2422,11 @@ final class HomeScreen {
         if (!isPreview) {
             if (heroSyncLeftEdge != null) heroSyncLeftEdge.run();
             if (heroDotsRow != null && activeHeroList != null) {
-                heroDotsRow.removeAllViews();
                 int activeDotIdx =
                         carouselIdx >= 0
                                 ? carouselIdx
                                 : Math.max(0, Math.min(activeHeroList.size() - 1, curatedHeroIndex));
-                for (int i = 0; i < activeHeroList.size(); i++) {
-                    View dot = new View(a);
-                    boolean activeDot = i == activeDotIdx;
-                    dot.setBackground(a.bg(activeDot ? 0xffffffff : 0x58ffffff, 999));
-                    LinearLayout.LayoutParams dlp =
-                            new LinearLayout.LayoutParams(a.dp(activeDot ? 20 : 6), a.dp(5));
-                    if (i > 0) dlp.leftMargin = a.dp(5);
-                    heroDotsRow.addView(dot, dlp);
-                }
+                updateHeroDots(activeDotIdx, activeHeroList.size());
                 heroDotsRow.setAlpha(1f);
             }
             if (heroSwipeHint != null) heroSwipeHint.setAlpha(1f);
@@ -2449,12 +2441,12 @@ final class HomeScreen {
             for (View tv : textViews) {
                 if (tv == null) continue;
                 tv.animate().cancel();
-                tv.setAlpha(0.35f);
+                tv.setAlpha(isPreview ? 0.35f : 1f);
                 tv.setTranslationX(offsetPx);
                 tv.animate()
                         .alpha(1f)
                         .translationX(0f)
-                        .setDuration(190L)
+                        .setDuration(isPreview ? 190L : 120L)
                         .setInterpolator(MotionTokens.createDecelerateInterpolator())
                         .start();
             }
@@ -2467,7 +2459,6 @@ final class HomeScreen {
                         : (curatedHeroHeightPx > 0 ? curatedHeroHeightPx : a.dp(256));
         final int heroTicket = ticket;
         final int reqToken = ++heroImageToken[0];
-        boolean hasMem = ImmersivePoster.hasWideBackdropInCache(item);
         if (pendingHeroLoad != null) {
             a.ui.removeCallbacks(pendingHeroLoad);
             pendingHeroLoad = null;
@@ -2549,17 +2540,13 @@ final class HomeScreen {
                                 }
                             });
                 };
-        boolean hasDisk = ImmersivePoster.hasDiskWideBackdrop(a, item);
-        long heroDelay = curatedHeroLoadDelayMs(hasMem, hasDisk);
-        if (hasMem || heroDelay <= 0L) {
-            loadHeroNow.run();
-        } else {
-            pendingHeroLoad = loadHeroNow;
-            a.ui.postDelayed(loadHeroNow, heroDelay);
-        }
+        // Paint the new title and indicator first. A newer input can supersede this lookup.
+        pendingHeroLoad = loadHeroNow;
+        a.ui.post(loadHeroNow);
         if (carouselForPrewarm != null && carouselForPrewarm.size() > 1 && carouselIdx >= 0) {
             final int size = carouselForPrewarm.size();
-            final Cms.Video nextHero = carouselForPrewarm.get((carouselIdx + 1) % size);
+            int direction = slideDir < 0 ? -1 : 1;
+            final Cms.Video nextHero = carouselForPrewarm.get((carouselIdx + direction + size) % size);
             pendingHeroPrewarm =
                     () -> {
                         if (!active()
@@ -2574,7 +2561,30 @@ final class HomeScreen {
                             ImmersivePoster.prewarmArtworkAndLogo(a, nextHero, heroTargetW, heroTargetH);
                         }
                     };
-            a.ui.postDelayed(pendingHeroPrewarm, 700L);
+            a.ui.postDelayed(pendingHeroPrewarm, 420L);
+        }
+    }
+
+    private void updateHeroDots(int index, int count) {
+        if (heroDotsRow.getChildCount() != count) {
+            heroDotsRow.removeAllViews();
+            for (int i = 0; i < count; i++) {
+                View dot = new View(a);
+                dot.setBackground(a.bg(0x58ffffff, 999));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(a.dp(6), a.dp(5));
+                if (i > 0) lp.leftMargin = a.dp(5);
+                heroDotsRow.addView(dot, lp);
+            }
+        }
+        for (int i = 0; i < count; i++) {
+            View dot = heroDotsRow.getChildAt(i);
+            boolean selected = i == index;
+            if (dot.isSelected() == selected) continue;
+            dot.setSelected(selected);
+            dot.setBackground(a.bg(selected ? 0xffffffff : 0x58ffffff, 999));
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) dot.getLayoutParams();
+            lp.width = a.dp(selected ? 20 : 6);
+            dot.setLayoutParams(lp);
         }
     }
 
@@ -2643,6 +2653,7 @@ final class HomeScreen {
         int textMaxH = fullBleedTvHero ? (compactHero ? 64 : 96) : 64;
         final TvArtisticTitleView artisticTitle = new TvArtisticTitleView(a);
         artisticTitle.setTag("home-hero-title");
+        artisticTitle.setAnimateLogoArrival(false);
         artisticTitle.setCompactMode(compactHero);
         artisticTitle.setBaseTextSizeSp(fullBleedTvHero ? (compactHero ? 30f : 38f) : 26f);
         artisticTitle.setMaxTextWidthPx(a.dp(580));
@@ -2749,6 +2760,7 @@ final class HomeScreen {
 
         final int[] lastBoundHeroIdx = new int[] {-1};
         final int[] lastSlideDir = new int[] {1};
+        final long[] lastHeroKeyTime = new long[1];
         final Runnable bindHero =
                 () -> {
                     if (heroList.isEmpty()) return;
@@ -2789,6 +2801,8 @@ final class HomeScreen {
                             && (keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT
                                     || keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT)) {
                         boolean tvLeftDock = a.homeDock != null && a.homeDock.tvLeft;
+                        long now = ev.getEventTime();
+                        if (!acceptHeroRepeat(ev.getRepeatCount(), now - lastHeroKeyTime[0])) return true;
                         if (keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT) {
                             int next =
                                     resolveCuratedHeroLeftIndex(
@@ -2801,6 +2815,7 @@ final class HomeScreen {
                             lastSlideDir[0] = 1;
                         }
                         cancelHeroPreview();
+                        lastHeroKeyTime[0] = now;
                         bindHero.run();
                         return true;
                     }
@@ -2923,8 +2938,15 @@ final class HomeScreen {
         return 0L;
     }
 
-    static long curatedHeroLoadDelayMs(boolean hasMemCache, boolean hasDiskCache) {
-        return 0L;
+    static boolean acceptHeroRepeat(int repeatCount, long elapsedMs) {
+        return repeatCount == 0 || elapsedMs >= 140L;
+    }
+
+    static boolean carouselHandlesKey(int key, int count, int index, boolean leftDock) {
+        if (count <= 1) return false;
+        return key == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                || (key == android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                    && resolveCuratedHeroLeftIndex(leftDock, index, count) >= 0);
     }
 
     static boolean shouldEagerLoadCuratedCard(
@@ -3128,7 +3150,8 @@ final class HomeScreen {
                             Cms.Video next = items.get(iNext);
                             if (next != null && next.poster != null)
                                 ImageLoader.preloadDiskCachedPoster(
-                                        a, next.poster, cardWPx, cardHPx);
+                                        a, next.poster, TvV17PosterCard.focusedArtPixels(cardWPx),
+                                        TvV17PosterCard.focusedArtPixels(cardHPx));
                         }
                     };
             card.setOnFocusChangeListener(
@@ -5147,6 +5170,12 @@ final class HomeScreen {
         if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && a.current != null
                 && a.current.retainedHome != null) {
             HomeScreen home = a.current.retainedHome;
+            if (focus == home.curatedHeroBtn && home.activeHeroList != null
+                    && carouselHandlesKey(key, home.activeHeroList.size(), home.curatedHeroIndex,
+                            a.homeDock != null && a.homeDock.tvLeft)) {
+                // This key changes a carousel item in place. Shelf-scroll settlement is unrelated.
+                return false;
+            }
             home.beginNavigation();
             if (home.moveBetweenShelves(focus, key)) return true;
         }
@@ -5662,7 +5691,10 @@ final class HomeScreen {
         }
     }
 
-    final class AmbientPoster extends ImageView {
+    final class AmbientPoster extends ImageView implements ImageLoader.FocusSizedPoster {
+        public boolean reservesFocusPixels() {
+            return curatedItem != null;
+        }
         Cms.Video curatedItem;
         private int requestedGeneration = Integer.MIN_VALUE;
         private long requestedAt;

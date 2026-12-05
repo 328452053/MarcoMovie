@@ -68,6 +68,8 @@ final class TvArtworkLoaderChecks {
         final String label;
         boolean recycled;
         Bitmap(String label) { this.label = label; }
+        int getWidth() { return 320; }
+        int getHeight() { return 480; }
         boolean isRecycled() { return recycled; }
         void recycle() { recycled = true; }
     }
@@ -133,13 +135,19 @@ final class TvArtworkLoaderChecks {
 
     /* PRODUCTION_CALLBACKS */
 
+    static class TvV17PosterCard {
+        /* PRODUCTION_FOCUS_SIZING */
+    }
+
     static final HeldExecutor DISK_DECODE_POOL = new HeldExecutor();
     static void ensureArtworkPoolCapacity(ExecutorService pool) {}
     static void ensurePosterDiskIndexAsync(Object ctx) {}
     static boolean hasFreshDiskCachedPoster(MainActivity a, String s, boolean detail) { return false; }
     static String normalizeArtworkAddress(String s) { return s; }
     static boolean isLocalArtworkAddress(String s) { return false; }
-    static Bitmap cachedPosterBitmap(MainActivity a, String s, int w, int h) { return null; }
+    static Bitmap cachedPosterBitmap(MainActivity a, String s, int w, int h) {
+        return s.endsWith("/focus-frame") ? new Bitmap("resting-size") : null;
+    }
     static String upgradePosterUrl(String s, boolean detail) { return s; }
     static byte[] readLocalArtworkBytes(MainActivity a, String s) { throw new AssertionError(); }
     static byte[] fetchPosterBytesWithFallback(MainActivity a, Cms.ImageRequest req, String url, String upgraded, boolean detail) {
@@ -306,9 +314,22 @@ final class TvArtworkLoaderChecks {
                 errors.equals(Arrays.asList("visible","backup-frame")),
                 "only the current card immediately recovers from a failed shared image: " + errors);
 
+        MainActivity a8 = new MainActivity();
+        String focusUrl = "https://fixture.invalid/focus-frame";
+        List<String> focusPaints = new ArrayList<>();
+        loadPosterBitmap(a8, focusUrl, 320, 480, a8.generation, 0, new Object(),
+                b -> focusPaints.add(b.label));
+        loadPosterBitmap(a8, focusUrl, 320, 480, a8.generation, 0, (FocusSizedPoster) () -> true,
+                b -> focusPaints.add(b.label));
+        check(IN_FLIGHT.containsKey(ImageDecodePolicy.cacheKey(focusUrl, 341, 511, true, false)),
+                "the curated poster requests focus-size pixels even with a resting-size cache hit");
+        a8.artwork.drain();
+        check(focusPaints.equals(Arrays.asList("resting-size", "focus-frame")),
+                "other callers reuse the resting image while the curated card receives the upgrade");
+
         System.out.println("{"
                 + "\"ok\":true,"
-                + "\"scenarios\":7,"
+                + "\"scenarios\":8,"
                 + "\"same_url_6cards_fetches\":1,"
                 + "\"rapid_query_old_cancelled_before_start\":true,"
                 + "\"rapid_query_fetches\":[\"new\"],"
@@ -348,6 +369,10 @@ def main():
         extract_slice(loader_src, "static void loadPosterBitmap(", "static void poster(MainActivity a"),
     ]
     java_src = FIXTURE_TEMPLATE.replace("/* PRODUCTION_METHODS */", "\n\n".join(pieces))
+    poster_src = (SRC_DIR / "TvV17PosterCard.java").read_text("utf-8")
+    java_src = java_src.replace("/* PRODUCTION_FOCUS_SIZING */",
+        extract_slice(poster_src, "static final float FOCUS_SCALE", "private static final int IDLE_TITLE_COLOR")
+        + extract_slice(poster_src, "static int focusedArtPixels(", "    /**"))
     java_src = java_src.replace("/* PRODUCTION_CALLBACKS */",
         extract_slice(loader_src, "interface BitmapCallback {", "    /**"))
 

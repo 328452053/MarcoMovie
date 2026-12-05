@@ -30,6 +30,8 @@ import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -145,19 +147,15 @@ final class TvDetailAllSourceSearchDialog {
     }
 
     static String formatPopupStatus(
-            TvSearchMatcher.Mode mode,
             int finished,
             int total,
             int matchedSources,
             int totalHits) {
-        String modeLabel = mode == null ? "精准搜索" : mode.label;
         if (total <= 0) {
             return "当前配置暂无可搜索来源，请先导入配置或切换仓库";
         }
         String progress = finished >= total ? "已完成" : "搜索中";
-        return modeLabel
-                + " · "
-                + progress
+        return progress
                 + " "
                 + finished
                 + "/"
@@ -172,7 +170,6 @@ final class TvDetailAllSourceSearchDialog {
     static Dialog show(
             final MainActivity a,
             final String rawTitle,
-            final boolean seriesDetail,
             final OnResultSelected callback) {
         if (a == null || a.isFinishing()) return null;
         final String query = cleanPopupSearchQuery(rawTitle);
@@ -180,14 +177,13 @@ final class TvDetailAllSourceSearchDialog {
             a.toast("缺少片名，无法发起全源搜索");
             return null;
         }
-        final PopupSession session = new PopupSession(a, query, seriesDetail, callback);
+        final PopupSession session = new PopupSession(a, query, callback);
         return session.show();
     }
 
     private static final class PopupSession {
         final MainActivity a;
         final String query;
-        final boolean seriesDetail;
         final OnResultSelected callback;
         final int pageTicket;
         final TvSearchContext searchContext;
@@ -195,7 +191,6 @@ final class TvDetailAllSourceSearchDialog {
 
         Dialog dialog;
         TvDialogFocusCoordinator.Token focusToken;
-        TvSearchMatcher.Mode matchMode = TvSearchMatcher.Mode.EXACT;
         String activeSearchGroup = "";
         String activeFilter = "";
         boolean closed = false;
@@ -213,8 +208,8 @@ final class TvDetailAllSourceSearchDialog {
         final List<Cms.Site> searchSites = new ArrayList<>();
         final Map<String, GlobalSearchScreen.SourceResult> results = new LinkedHashMap<>();
         final Map<String, Button> filterButtons = new LinkedHashMap<>();
-        final Map<String, List<TvSearchMatcher.RankedHit>> rankedBySite = new LinkedHashMap<>();
-        List<TvSearchMatcher.RankedHit> rankedResults;
+        final Map<String, List<TvSearchMatcher.Hit>> rankedBySite = new LinkedHashMap<>();
+        List<TvSearchMatcher.Hit> rankedResults;
         String renderedFilter;
 
         SearchCoordinator coordinator;
@@ -222,24 +217,20 @@ final class TvDetailAllSourceSearchDialog {
 
         TextView headerMeta;
         TextView statusView;
-        Button exactBtn;
-        Button fuzzyBtn;
         Button groupBtn;
         Button closeBtn;
         HorizontalScrollView filterScroll;
         LinearLayout filterRow;
         LinearLayout emptyBox;
         TextView emptyText;
-        Button switchFuzzyBtn;
         Button retryBtn;
         RecyclerView recycler;
         GridLayoutManager gridLayout;
         CompactResultAdapter adapter;
 
-        PopupSession(MainActivity a, String query, boolean seriesDetail, OnResultSelected callback) {
+        PopupSession(MainActivity a, String query, OnResultSelected callback) {
             this.a = a;
             this.query = query;
-            this.seriesDetail = seriesDetail;
             this.callback = callback;
             this.pageTicket = a.generation;
             this.searchContext = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
@@ -294,7 +285,7 @@ final class TvDetailAllSourceSearchDialog {
             rootBg.setStroke(Math.max(1, a.dp(1)), BORDER_DIALOG);
             root.setBackground(rootBg);
 
-            // 1. Compact Header Bar: [🔍 全源搜索 · 片名] [count] ... [精准] [模糊] [分组] [关闭]
+            // Header with title, result count, source group and close action.
             LinearLayout header = a.row();
             header.setGravity(Gravity.CENTER_VERTICAL);
             header.setClipChildren(false);
@@ -320,24 +311,6 @@ final class TvDetailAllSourceSearchDialog {
             metaLp.leftMargin = a.dp(8);
             metaLp.rightMargin = a.dp(10);
             header.addView(headerMeta, metaLp);
-
-            exactBtn =
-                    makeHeaderPill(
-                            "精准",
-                            "popup-search-exact",
-                            () -> switchMatchMode(TvSearchMatcher.Mode.EXACT));
-            LinearLayout.LayoutParams exLp = new LinearLayout.LayoutParams(-2, a.dp(32));
-            exLp.rightMargin = a.dp(6);
-            header.addView(exactBtn, exLp);
-
-            fuzzyBtn =
-                    makeHeaderPill(
-                            "模糊",
-                            "popup-search-fuzzy",
-                            () -> switchMatchMode(TvSearchMatcher.Mode.FUZZY));
-            LinearLayout.LayoutParams fzLp = new LinearLayout.LayoutParams(-2, a.dp(32));
-            fzLp.rightMargin = a.dp(6);
-            header.addView(fuzzyBtn, fzLp);
 
             groupBtn =
                     makeHeaderPill(
@@ -409,15 +382,6 @@ final class TvDetailAllSourceSearchDialog {
             eaLp.topMargin = a.dp(12);
             emptyBox.addView(emptyActions, eaLp);
 
-            switchFuzzyBtn =
-                    makeHeaderPill(
-                            "切换到模糊搜索",
-                            "popup-search-switch-fuzzy",
-                            () -> switchMatchMode(TvSearchMatcher.Mode.FUZZY));
-            switchFuzzyBtn.setVisibility(View.GONE);
-            LinearLayout.LayoutParams sfLp = new LinearLayout.LayoutParams(-2, a.dp(36));
-            sfLp.rightMargin = a.dp(10);
-            emptyActions.addView(switchFuzzyBtn, sfLp);
 
             retryBtn =
                     makeHeaderPill(
@@ -476,7 +440,6 @@ final class TvDetailAllSourceSearchDialog {
             allAvailableSites.clear();
             allAvailableSites.addAll(TvDetailHost.collectUserSearchableSites(a));
             refreshGroupButton();
-            updateModeButtons();
 
             focusToken =
                     TvDialogFocusCoordinator.captureAndRegister(
@@ -539,12 +502,12 @@ final class TvDetailAllSourceSearchDialog {
                     (v, keyCode, event) -> {
                         if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
                         if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-                            if (b == exactBtn || b == fuzzyBtn || b == groupBtn || b == closeBtn) {
+                            if (b == groupBtn || b == closeBtn) {
                                 return focusActiveFilterPill() || focusFirstGridCard();
                             }
                         }
                         if (keyCode == KeyEvent.KEYCODE_DPAD_UP
-                                && (b == switchFuzzyBtn || b == retryBtn)) {
+                                        && b == retryBtn) {
                             return focusActiveFilterPill();
                         }
                         return false;
@@ -568,17 +531,6 @@ final class TvDetailAllSourceSearchDialog {
                         selected ? BORDER_PILL_SELECTED : Color.TRANSPARENT);
                 b.setTextColor(TEXT_PRIMARY);
                 b.animate().scaleX(1f).scaleY(1f).setDuration(a.reduced ? 0 : 110).start();
-            }
-        }
-
-        private void updateModeButtons() {
-            if (exactBtn != null) {
-                exactBtn.setSelected(matchMode == TvSearchMatcher.Mode.EXACT);
-                stylePill(exactBtn, exactBtn.hasFocus(), exactBtn.isSelected());
-            }
-            if (fuzzyBtn != null) {
-                fuzzyBtn.setSelected(matchMode == TvSearchMatcher.Mode.FUZZY);
-                stylePill(fuzzyBtn, fuzzyBtn.hasFocus(), fuzzyBtn.isSelected());
             }
         }
 
@@ -633,18 +585,10 @@ final class TvDetailAllSourceSearchDialog {
                     .show();
         }
 
-        private void switchMatchMode(TvSearchMatcher.Mode nextMode) {
-            if (nextMode == null || nextMode == matchMode) return;
-            matchMode = nextMode;
-            updateModeButtons();
-            startSearch();
-        }
-
         private void startSearch() {
             if (!alive()) return;
             cancelInFlight();
             final int serial = ++searchSerial;
-            final TvSearchMatcher.Mode reqMode = matchMode;
             results.clear();
             rankedResults = null;
             filterButtons.clear();
@@ -662,19 +606,15 @@ final class TvDetailAllSourceSearchDialog {
             renderSearch();
 
             if (sourceCount == 0) {
-                statusView.setText(formatPopupStatus(reqMode, 0, 0, 0, 0));
+                statusView.setText(formatPopupStatus(0, 0, 0, 0));
                 headerMeta.setText("0 项");
                 emptyText.setText("当前仓库没有可搜索来源，请检查订阅配置。");
                 emptyBox.setVisibility(View.VISIBLE);
                 recycler.setVisibility(View.GONE);
-                switchFuzzyBtn.setVisibility(View.GONE);
                 retryBtn.setVisibility(View.GONE);
                 return;
             }
 
-            final List<String> recallTerms =
-                    TvSearchMatcher.buildRecallTerms(
-                            reqMode, query, reqMode == TvSearchMatcher.Mode.FUZZY ? a.phonetic : null);
             int threads =
                     GlobalSearchScreen.computeEffectiveSearchThreads(
                             a.prefs.getInt(Prefs.SEARCH_THREADS, 8), true, false);
@@ -692,13 +632,11 @@ final class TvDetailAllSourceSearchDialog {
 
             coordinator =
                     new SearchCoordinator(
-                            (site, kw) -> searchSingleSite(site, reqMode, recallTerms),
+                            (site, keyword) -> searchSingleSite(site, keyword),
                             (site, videos, outcome) ->
                                     a.ui.post(
                                             () -> {
-                                                if (!alive()
-                                                        || serial != searchSerial
-                                                        || reqMode != matchMode) {
+                                                        if (!alive() || serial != searchSerial) {
                                                     return;
                                                 }
                                                 List<Cms.Video> retained =
@@ -707,12 +645,6 @@ final class TvDetailAllSourceSearchDialog {
                                                                 : new ArrayList<>(videos);
                                                 if (!retained.isEmpty()) {
                                                     rankedResults = null;
-                                                    TvSearchMatcher.rankSourceVideos(
-                                                            reqMode,
-                                                            query,
-                                                            retained,
-                                                            site.name,
-                                                            a.phonetic);
                                                 }
                                                 SearchCoordinator.Outcome eff =
                                                         outcome == SearchCoordinator.Outcome.RESULT
@@ -728,7 +660,7 @@ final class TvDetailAllSourceSearchDialog {
                                                         && !retained.isEmpty()) {
                                                     matched++;
                                                 }
-                                                scheduleRender(serial, reqMode);
+                                                scheduleRender(serial);
                                             }),
                             perSourceMs,
                             sessionMs,
@@ -736,39 +668,24 @@ final class TvDetailAllSourceSearchDialog {
             coordinator.start(searchSites, query);
         }
 
-        private List<Cms.Video> searchSingleSite(
-                Cms.Site site, TvSearchMatcher.Mode reqMode, List<String> terms) throws Exception {
-            if (!alive()) return Collections.emptyList();
-            List<Cms.Video> out = new ArrayList<>();
-            Map<String, Boolean> seen = new LinkedHashMap<>();
-            int maxTerms = reqMode == TvSearchMatcher.Mode.EXACT ? 1 : Math.min(2, terms.size());
-            for (int t = 0; t < maxTerms; t++) {
-                if (Thread.currentThread().isInterrupted() || !alive()) break;
-                String kw = terms.get(t);
-                Cms.Listing list = TvNativeCheckClient.fetchPage(a, searchContext, site, kw, 1);
-                if (list != null && list.videos != null) {
-                    for (Cms.Video v : list.videos) {
-                        if (v == null || v.id == null || v.id.isEmpty()) continue;
-                        if (v.id.startsWith("msearch:")) continue;
-                        if (seen.containsKey(v.id)) continue;
-                        int tier = TvSearchMatcher.matchTier(reqMode, query, v, a.phonetic, seriesDetail);
-                        if (tier == TvSearchMatcher.TIER_NONE) continue;
-                        seen.put(v.id, Boolean.TRUE);
-                        out.add(v);
-                        if (out.size() >= 18) break;
-                    }
-                }
-                if (!out.isEmpty() && reqMode == TvSearchMatcher.Mode.EXACT) break;
+        private List<Cms.Video> searchSingleSite(Cms.Site site, String keyword) throws Exception {
+            if (Thread.currentThread().isInterrupted() || !alive()) return Collections.emptyList();
+            Cms.Listing listing = TvNativeCheckClient.fetchPage(a, searchContext, site, keyword, 1);
+            if (listing == null || listing.videos == null) return Collections.emptyList();
+            List<Cms.Video> videos = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            for (Cms.Video video : listing.videos) {
+                if (TvSearchMatcher.isSourceVideo(video) && seen.add(video.id)) videos.add(video);
             }
-            return out;
+            return videos;
         }
 
-        private void scheduleRender(final int serial, final TvSearchMatcher.Mode reqMode) {
+        private void scheduleRender(final int serial) {
             if (pendingRender != null) return;
             pendingRender =
                     () -> {
                         pendingRender = null;
-                        if (!alive() || serial != searchSerial || reqMode != matchMode) return;
+                        if (!alive() || serial != searchSerial) return;
                         renderSearch();
                     };
             a.ui.postDelayed(pendingRender, 100L);
@@ -777,17 +694,10 @@ final class TvDetailAllSourceSearchDialog {
         private void renderSearch() {
             boolean newResults = rankedResults == null;
             if (newResults) {
-                List<GlobalSearchScreen.SourceResult> ordered = new ArrayList<>();
-                for (Cms.Site s : searchSites) {
-                    GlobalSearchScreen.SourceResult r = results.get(s.key);
-                    if (r != null && !r.videos.isEmpty()) ordered.add(r);
-                }
-                String prefKey = a.prefs.getString(Prefs.SELECTED_SITE, "");
-                rankedResults = TvSearchMatcher.collectAndRank(
-                        matchMode, query, ordered, "", prefKey, a.phonetic, seriesDetail);
+                rankedResults = TvSearchMatcher.sourceHits(results.values(), "");
                 rankedBySite.clear();
-                for (TvSearchMatcher.RankedHit hit : rankedResults) {
-                    List<TvSearchMatcher.RankedHit> group = rankedBySite.get(hit.site.key);
+                for (TvSearchMatcher.Hit hit : rankedResults) {
+                    List<TvSearchMatcher.Hit> group = rankedBySite.get(hit.site.key);
                     if (group == null) {
                         group = new ArrayList<>();
                         rankedBySite.put(hit.site.key, group);
@@ -812,8 +722,9 @@ final class TvDetailAllSourceSearchDialog {
             allBtn.setSelected(activeFilter.isEmpty());
             stylePill(allBtn, allBtn.hasFocus(), allBtn.isSelected());
 
-            for (Cms.Site site : searchSites) {
-                List<TvSearchMatcher.RankedHit> group = rankedBySite.get(site.key);
+            for (GlobalSearchScreen.SourceResult source : results.values()) {
+                Cms.Site site = source.site;
+                List<TvSearchMatcher.Hit> group = rankedBySite.get(site.key);
                 if (group == null) continue;
                 int count = group.size();
                 String baseName =
@@ -878,17 +789,9 @@ final class TvDetailAllSourceSearchDialog {
                     (v, keyCode, event) -> {
                         if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
                         if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                            if (exactBtn != null) {
-                                exactBtn.requestFocus();
-                                return true;
-                            }
+                            return groupBtn.requestFocus() || closeBtn.requestFocus();
                         } else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
                             if (focusFirstGridCard()) return true;
-                            if (switchFuzzyBtn != null
-                                    && switchFuzzyBtn.getVisibility() == View.VISIBLE) {
-                                switchFuzzyBtn.requestFocus();
-                                return true;
-                            }
                             if (retryBtn != null && retryBtn.getVisibility() == View.VISIBLE) {
                                 retryBtn.requestFocus();
                                 return true;
@@ -954,12 +857,12 @@ final class TvDetailAllSourceSearchDialog {
         }
 
         private void renderResults() {
-            List<TvSearchMatcher.RankedHit> hits = activeFilter.isEmpty()
+            List<TvSearchMatcher.Hit> hits = activeFilter.isEmpty()
                     ? rankedResults : rankedBySite.get(activeFilter);
             if (hits == null) hits = Collections.emptyList();
             int allHitsCount = rankedResults.size();
             statusView.setText(
-                    formatPopupStatus(matchMode, finished, sourceCount, matched, allHitsCount));
+                    formatPopupStatus(finished, sourceCount, matched, allHitsCount));
             headerMeta.setText(
                     finished < sourceCount
                             ? (allHitsCount > 0 ? allHitsCount + " 项 · 搜索中" : "搜索中…")
@@ -970,8 +873,7 @@ final class TvDetailAllSourceSearchDialog {
                 emptyBox.setVisibility(View.VISIBLE);
                 if (finished < sourceCount) {
                     emptyText.setText(
-                            "正在"
-                                    + matchMode.label
+                            "正在搜索"
                                     + "「"
                                     + query
                                     + "」（已完成 "
@@ -979,17 +881,9 @@ final class TvDetailAllSourceSearchDialog {
                                     + "/"
                                     + sourceCount
                                     + " 个来源）…");
-                    switchFuzzyBtn.setVisibility(View.GONE);
                     retryBtn.setVisibility(View.GONE);
                 } else {
-                    emptyText.setText(
-                            matchMode == TvSearchMatcher.Mode.EXACT
-                                    ? "精准搜索未命中「"
-                                            + query
-                                            + "」，可一键切换「模糊搜索」扩大片源匹配范围。"
-                                    : "当前分组全部 " + sourceCount + " 个来源均未找到「" + query + "」。");
-                    switchFuzzyBtn.setVisibility(
-                            matchMode == TvSearchMatcher.Mode.EXACT ? View.VISIBLE : View.GONE);
+                    emptyText.setText("当前范围内没有片源返回「" + query + "」的结果。");
                     retryBtn.setVisibility(View.VISIBLE);
                 }
                 adapter.setItems(Collections.emptyList());
@@ -1081,9 +975,9 @@ final class TvDetailAllSourceSearchDialog {
 
         private final class CompactResultAdapter
                 extends RecyclerView.Adapter<CompactCardHolder> {
-            List<TvSearchMatcher.RankedHit> items = Collections.emptyList();
+            List<TvSearchMatcher.Hit> items = Collections.emptyList();
 
-            void setItems(List<TvSearchMatcher.RankedHit> next) {
+            void setItems(List<TvSearchMatcher.Hit> next) {
                 if (items == next) return;
                 items = next;
                 notifyDataSetChanged();
@@ -1176,7 +1070,7 @@ final class TvDetailAllSourceSearchDialog {
 
             @Override
             public void onBindViewHolder(final CompactCardHolder holder, int position) {
-                final TvSearchMatcher.RankedHit hit = items.get(position);
+                final TvSearchMatcher.Hit hit = items.get(position);
                 final Cms.Site site = hit.site;
                 final Cms.Video video = hit.video;
                 final int seq = ++holder.bindSeq;

@@ -56,6 +56,9 @@ final class TvClearLogoResolver {
     static final long NEGATIVE_TTL_MS = 5L * 60L * 1000L;
     private static final int MAX_LOGO_BYTES = 4 * 1024 * 1024;
     private static final int LOGO_BITMAP_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+    // Computed from the pixels already read by the decoder. Weak keys follow both bitmap caches.
+    private static final java.util.Map<Bitmap, Boolean> LOGO_DARK_INK =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
     private static final String DESKTOP_CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -758,17 +761,7 @@ final class TvClearLogoResolver {
     }
 
     static boolean isDarkInkBitmap(Bitmap bmp) {
-        if (bmp == null || bmp.isRecycled()) return false;
-        int w = bmp.getWidth();
-        int h = bmp.getHeight();
-        if (w <= 0 || h <= 0) return false;
-        try {
-            int[] pixels = new int[w * h];
-            bmp.getPixels(pixels, 0, w, 0, 0, w, h);
-            return isDarkInkPixels(pixels, w, h);
-        } catch (Throwable ignored) {
-            return false;
-        }
+        return bmp != null && Boolean.TRUE.equals(LOGO_DARK_INK.get(bmp));
     }
 
     static Bitmap validateAndTrimClearLogo(Bitmap decoded) {
@@ -781,11 +774,11 @@ final class TvClearLogoResolver {
             decoded.getPixels(pixels, 0, w, 0, 0, w, h);
             ClearLogoInspection qa = inspectClearLogoPixels(pixels, w, h);
             if (!qa.valid) return null;
-            if (qa.trimLeft == 0 && qa.trimTop == 0 && qa.contentWidth == w && qa.contentHeight == h) {
-                return decoded;
-            }
-            return Bitmap.createBitmap(
-                    decoded, qa.trimLeft, qa.trimTop, qa.contentWidth, qa.contentHeight);
+            Bitmap result = qa.contentWidth == w && qa.contentHeight == h
+                    ? decoded : Bitmap.createBitmap(
+                            decoded, qa.trimLeft, qa.trimTop, qa.contentWidth, qa.contentHeight);
+            LOGO_DARK_INK.put(result, qa.darkInk);
+            return result;
         } catch (Throwable ignored) {
             return null;
         }
@@ -799,10 +792,13 @@ final class TvClearLogoResolver {
         if (decoded == null || decoded.isRecycled()) return decoded;
         int w = decoded.getWidth();
         int h = decoded.getHeight();
-        if (w < 32 || h < 16 || w * h > 2_000_000) return decoded;
+        if (w <= 0 || h <= 0 || (long) w * h > 2_000_000) return decoded;
         try {
             int[] pixels = new int[w * h];
             decoded.getPixels(pixels, 0, w, 0, 0, w, h);
+            boolean darkInk = isDarkInkPixels(pixels, w, h);
+            LOGO_DARK_INK.put(decoded, darkInk);
+            if (w < 32 || h < 16) return decoded;
             int minX = w;
             int minY = h;
             int maxX = -1;
@@ -827,6 +823,7 @@ final class TvClearLogoResolver {
             if (trimPadX <= 4 && trimPadY <= 4) return decoded;
             Bitmap cropped = Bitmap.createBitmap(decoded, minX, minY, cw, ch);
             if (cropped != null && cropped != decoded) {
+                LOGO_DARK_INK.put(cropped, darkInk);
                 return cropped;
             }
             return decoded;
@@ -1127,7 +1124,8 @@ final class TvClearLogoResolver {
         if (!cached.isEmpty()) {
             if (peekCachedLogoBitmap(cached) == null) {
                 ImageLoader.loadTransparentArtworkBitmap(
-                        a, cached, a.dp(420), a.dp(96), a.generation, 0, null, bmp -> {});
+                        a, cached, a.dp(480), a.dp(96), a.generation, 0, null,
+                        bmp -> rememberCachedLogoBitmap(cached, bmp));
             }
             return;
         }

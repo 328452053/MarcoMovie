@@ -1163,6 +1163,18 @@ final class ImmersivePoster extends FrameLayout {
         return peekResolvedArtwork(context, "", item);
     }
 
+    static ArtworkBundle peekMemoryArtwork(Cms.Video item) {
+        if (item == null || item.title == null) return null;
+        String title = normalizeTitleForBackdrop(item.title);
+        return cachedArtworkBundle(title, extractFourDigitYear(item.year));
+    }
+
+    private static ArtworkBundle cachedArtworkBundle(String title, String year) {
+        ArtworkBundle bundle = ARTWORK_BUNDLE_CACHE.get(wideCacheKey(title, year));
+        return bundle == null && !year.isEmpty()
+                ? ARTWORK_BUNDLE_CACHE.get(wideCacheKey(title, "")) : bundle;
+    }
+
     static ArtworkBundle peekResolvedArtwork(
             android.content.Context context, String siteKey, Cms.Video item) {
         if (item == null || item.title == null) return null;
@@ -1170,10 +1182,7 @@ final class ImmersivePoster extends FrameLayout {
         if (cleanTitle.isEmpty()) return null;
         String cleanYear = extractFourDigitYear(item.year);
         String key = wideCacheKey(cleanTitle, cleanYear);
-        ArtworkBundle bundle = ARTWORK_BUNDLE_CACHE.get(key);
-        if (bundle == null && !cleanYear.isEmpty()) {
-            bundle = ARTWORK_BUNDLE_CACHE.get(wideCacheKey(cleanTitle, ""));
-        }
+        ArtworkBundle bundle = cachedArtworkBundle(cleanTitle, cleanYear);
         if (context != null) {
             SeriesScrapeStore.OverrideRecord ov =
                     SeriesScrapeStore.load(context, siteKey, item.id, item.title);
@@ -1282,7 +1291,8 @@ final class ImmersivePoster extends FrameLayout {
             ArtworkBundle b = peekResolvedArtwork(a, item);
             if (b != null && !b.logoUrl.isEmpty()) {
                 ImageLoader.loadTransparentArtworkBitmap(
-                        a, b.logoUrl, a.dp(420), a.dp(96), a.generation, 0, null, bmp -> {});
+                        a, b.logoUrl, a.dp(480), a.dp(96), a.generation, 0, null,
+                        bmp -> TvClearLogoResolver.rememberCachedLogoBitmap(b.logoUrl, bmp));
             } else if (!cleanTitle.isEmpty()) {
                 TvClearLogoResolver.prewarmClearLogoAsync(
                         a, "", item, cleanTitle, cleanYear, likelyTvSeries);
@@ -1438,6 +1448,8 @@ final class ImmersivePoster extends FrameLayout {
             }
             target.setTag(null);
             target.setImageBitmap(memWide);
+            improveCuratedHeroAfterDisplay(a, item, target, requestSeq, token, generation,
+                    viewWidthPx, viewHeightPx, memWide, cacheKey, colorsCallback);
             if (colorsCallback != null) {
                 int c0 =
                         memBundle != null && memBundle.leftColor != 0
@@ -1568,12 +1580,12 @@ final class ImmersivePoster extends FrameLayout {
                                 ImageLoader.loadTransparentArtworkBitmap(
                                         a,
                                         res.logoUrl,
-                                        a.dp(420),
+                                        a.dp(480),
                                         a.dp(96),
                                         generation,
                                         0,
                                         null,
-                                        bmp -> {});
+                                        bmp -> TvClearLogoResolver.rememberCachedLogoBitmap(res.logoUrl, bmp));
                             } else {
                                 TvClearLogoResolver.prewarmClearLogoAsync(
                                         a, "", item, cleanTitle, cleanYear, likelyTvSeries);
@@ -1597,6 +1609,9 @@ final class ImmersivePoster extends FrameLayout {
                                     }
                                     target.setTag(null);
                                     target.setImageBitmap(wideBmp);
+                                    improveCuratedHeroAfterDisplay(a, item, target, requestSeq, token,
+                                            generation, viewWidthPx, viewHeightPx, wideBmp, cacheKey,
+                                            colorsCallback);
                                     if (colorsCallback != null) {
                                         colorsCallback.onHeroColors(c0, c1);
                                     }
@@ -2654,22 +2669,122 @@ final class ImmersivePoster extends FrameLayout {
                 return null;
             }
             BitmapFactory.Options opts = new BitmapFactory.Options();
-            int targetW = lowRamDecodeBudget ? 1280 : 1920;
-            int targetH = lowRamDecodeBudget ? 720 : 1080;
+            boolean low = lowRamDecodeBudget;
+            int desiredW = wideDecodeWidth(bounds.outWidth, bounds.outHeight, low);
             int sample = 1;
-            while ((bounds.outWidth / (sample * 2)) >= targetW
-                    && (bounds.outHeight / (sample * 2)) >= targetH) {
+            long maxIntermediate = low ? 1920L * 1080 : 2560L * 1440;
+            while (bounds.outWidth / (2 * sample) >= desiredW
+                    || (long) (bounds.outWidth / sample) * (bounds.outHeight / sample) > maxIntermediate) {
                 sample *= 2;
             }
-            long pixelBudget = (long) targetW * targetH * 5 / 4;
-            while ((long) (bounds.outWidth / sample) * (bounds.outHeight / sample) > pixelBudget)
-                sample *= 2;
             opts.inSampleSize = sample;
+            int sampledW = 1 + (bounds.outWidth - 1) / sample;
+            if (sampledW > desiredW) {
+                // Apply the residual scale during decode instead of dropping a whole mip level.
+                opts.inScaled = true;
+                opts.inDensity = sampledW;
+                opts.inTargetDensity = desiredW;
+            }
             opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            Bitmap decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            if (decoded != null) decoded.setDensity(Bitmap.DENSITY_NONE);
+            return decoded;
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    static int wideDecodeWidth(int w, int h, boolean low) {
+        long maxPixels = low ? 768L * 1024 : 1920L * 1080 * 5 / 4;
+        double scale = Math.min(1.0, Math.sqrt(maxPixels / ((double) w * h)));
+        return Math.max(1, Math.min(low ? 1152 : 1920, (int) (w * scale)));
+    }
+
+    // The source photo may be sharp yet lose a quarter of the scene in a full-width hero.
+    static double heroFitScore(int w, int h, int frameW, int frameH) {
+        if (w <= 0 || h <= 0 || frameW <= 0 || frameH <= 0) return 0;
+        double fit = Math.min(w / (double) frameW, h / (double) frameH);
+        double fill = Math.max(w / (double) frameW, h / (double) frameH);
+        return (fit / fill) * Math.min(1.0, fit);
+    }
+
+    private static final LruCache<String, Long> HERO_PHOTO_REVIEW_MS = new LruCache<>(64);
+    private static final java.util.concurrent.ThreadPoolExecutor HERO_PHOTO_REVIEW_POOL =
+            newBoundedBackgroundPool(1, "curated-hero-quality");
+
+    static boolean recentlyReviewedHeroPhoto(String subjectId, long now) {
+        Long finishedAt = HERO_PHOTO_REVIEW_MS.get(subjectId);
+        return finishedAt != null && now - finishedAt < 5 * 60_000L;
+    }
+
+    static void finishHeroPhotoReview(String subjectId, long now, boolean stillCurrent) {
+        if (stillCurrent) HERO_PHOTO_REVIEW_MS.put(subjectId, now);
+    }
+
+    private static void improveCuratedHeroAfterDisplay(
+            MainActivity a, Cms.Video item, ImageView target, int[] seq, int token, int generation,
+            int frameW, int frameH, Bitmap displayed, String cacheKey, HeroColorsCallback colors) {
+        if (seq == null || frameW <= 0 || frameH <= 0 || a.privateMode
+                || item.id == null || !item.id.startsWith("curated:")) return;
+        int targetW = Math.min(frameW, lowRamDecodeBudget ? 1152 : 1920);
+        int targetH = Math.max(1, Math.round((float) frameH * targetW / frameW));
+        double originalFit = heroFitScore(displayed.getWidth(), displayed.getHeight(), targetW, targetH);
+        if (originalFit >= 0.86) return;
+        String subjectId = extractDirectDoubanId(item);
+        if (subjectId.isEmpty()) return;
+        // Let rapid DPAD repeats settle before spending bandwidth on a second photo.
+        a.ui.postDelayed(() -> {
+            if (seq[0] != token || generation != a.generation || a.privateMode
+                    || !target.isShown() || !target.isAttachedToWindow()) return;
+            if (recentlyReviewedHeroPhoto(subjectId, android.os.SystemClock.elapsedRealtime())) return;
+            // One reader may still be in a blocking HTTP call. Keep only the latest waiting card.
+            HERO_PHOTO_REVIEW_POOL.getQueue().clear();
+            HERO_PHOTO_REVIEW_POOL.execute(() -> {
+                if (seq[0] != token || generation != a.generation || a.privateMode) return;
+                if (recentlyReviewedHeroPhoto(subjectId, android.os.SystemClock.elapsedRealtime())) return;
+                // A configured key can still yield the listing's 3:2 fallback; compare the displayed bitmap.
+                SeriesScrapeStore.OverrideRecord override = SeriesScrapeStore.load(a, "", item.id, item.title);
+                if (override != null && !override.backdropUrl.isEmpty()) return;
+                String referer = "https://m.douban.com/movie/subject/" + subjectId + "/";
+                String url = "https://m.douban.com/rexxar/api/v2/"
+                        + ("电影".equals(item.tag) ? "movie/" : "tv/") + subjectId + "/photos?type=W&count=30";
+                java.util.List<String> ranked = extractBestDoubanLandscapeUrls(
+                        httpGetText(url, referer, true, 1600), "W");
+                for (int i = 0; i < Math.min(2, ranked.size()); i++) {
+                    if (seq[0] != token || generation != a.generation || a.privateMode) return;
+                    String candidate = ranked.get(i);
+                    if (candidate.equals(TvCuratedHome.normalizeDoubanImageUrl(item.backdrop, true))) continue;
+                    byte[] bytes = downloadImageBytes(a, candidate, 1800);
+                    Bitmap wide = decodeWideBytes(bytes);
+                    if (wide == null) continue;
+                    if (heroFitScore(wide.getWidth(), wide.getHeight(), targetW, targetH) < originalFit + 0.07) {
+                        wide.recycle();
+                        continue;
+                    }
+                    if (seq[0] != token || generation != a.generation || a.privateMode) return;
+                    override = SeriesScrapeStore.load(a, "", item.id, item.title);
+                    if (override != null && !override.backdropUrl.isEmpty()) return;
+                    int c0 = HomeAmbient.sample(wide, 0);
+                    int c1 = HomeAmbient.harmonizeSecondary(c0, HomeAmbient.sample(wide, 1));
+                    String fileName = wideDiskFileName(cacheKey);
+                    writeFileBytesAtomically(new File(a.getCacheDir(), fileName), bytes);
+                    WIDE_DISK_INDEX.put(fileName, true);
+                    WIDE_MEM_CACHE.put(cacheKey, wide);
+                    ArtworkBundle old = ARTWORK_BUNDLE_CACHE.get(cacheKey);
+                    ARTWORK_BUNDLE_CACHE.put(cacheKey, new ArtworkBundle(candidate,
+                            old == null ? "" : old.logoUrl, c0, c1, System.currentTimeMillis()));
+                    a.ui.post(() -> {
+                        if (seq[0] != token || generation != a.generation || a.privateMode
+                                || !target.isShown() || !target.isAttachedToWindow()) return;
+                        target.setImageBitmap(wide);
+                        if (colors != null) colors.onHeroColors(c0, c1);
+                    });
+                    break;
+                }
+                finishHeroPhotoReview(subjectId, android.os.SystemClock.elapsedRealtime(),
+                        seq[0] == token && generation == a.generation && !a.privateMode);
+            });
+        }, 500L);
     }
 
     private static byte[] readFileBytes(File f) {
