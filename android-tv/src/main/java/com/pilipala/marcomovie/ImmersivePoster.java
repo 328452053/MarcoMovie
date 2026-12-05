@@ -239,8 +239,10 @@ final class ImmersivePoster extends FrameLayout {
     }
 
     static void mergeResolvedLogoIntoBundle(String cleanTitle, String cleanYear, String logoUrl) {
-        if (cleanTitle == null || cleanTitle.trim().isEmpty()
-                || logoUrl == null || logoUrl.trim().isEmpty()) {
+        if (cleanTitle == null
+                || cleanTitle.trim().isEmpty()
+                || logoUrl == null
+                || logoUrl.trim().isEmpty()) {
             return;
         }
         String key = wideCacheKey(cleanTitle.trim(), extractFourDigitYear(cleanYear));
@@ -265,10 +267,7 @@ final class ImmersivePoster extends FrameLayout {
     }
 
     static void evictWideArtworkCache(
-            android.content.Context context,
-            String title,
-            String year,
-            String matchedTitle) {
+            android.content.Context context, String title, String year, String matchedTitle) {
         ARTWORK_BUNDLE_CACHE.evictAll();
         WIDE_MEM_CACHE.evictAll();
         TvClearLogoResolver.evictClearLogoCache(context, title, year, matchedTitle);
@@ -287,7 +286,9 @@ final class ImmersivePoster extends FrameLayout {
             String[] keys =
                     cleanYear.isEmpty()
                             ? new String[] {wideCacheKey(clean, "")}
-                            : new String[] {wideCacheKey(clean, cleanYear), wideCacheKey(clean, "")};
+                            : new String[] {
+                                wideCacheKey(clean, cleanYear), wideCacheKey(clean, "")
+                            };
             for (String key : keys) {
                 String fileName = wideDiskFileName(key);
                 WIDE_DISK_INDEX.remove(fileName);
@@ -930,8 +931,7 @@ final class ImmersivePoster extends FrameLayout {
         if (!m.matches()) return null;
         String prefix = m.group(1);
         return new String[] {
-            prefix + "Backdrop?maxWidth=1920" + fragment,
-            prefix + "Logo?maxWidth=800" + fragment
+            prefix + "Backdrop?maxWidth=1920" + fragment, prefix + "Logo?maxWidth=800" + fragment
         };
     }
 
@@ -943,36 +943,48 @@ final class ImmersivePoster extends FrameLayout {
         return "tv_wide_v5_" + Integer.toHexString(cacheKey.hashCode()) + ".img";
     }
 
-
     private static final java.util.concurrent.ExecutorService CURATED_PORTRAIT_POOL =
             newBoundedBackgroundPool(2, "curated-portrait");
 
-    static void loadCuratedPortrait(MainActivity a, Cms.Video item, ImageView target, int generation) {
+    static void loadCuratedPortrait(
+            MainActivity a, Cms.Video item, ImageView target, int generation) {
         String title = normalizeTitleForBackdrop(item.title);
         if (title.isEmpty()) return;
         String year = extractFourDigitYear(item.year);
-        CURATED_PORTRAIT_POOL.execute(() -> {
-            if (generation != a.generation || a.isFinishing() || a.privateMode) return;
-            String poster = TmdbArtwork.findPortrait(a, title, year, likelySeries(item));
-            if (poster.isEmpty()) {
-                for (DoubanCandidate candidate : findVerifiedDoubanSubjects(title, year)) {
-                    if (candidate.imgUrl.isEmpty()) continue;
-                    poster = candidate.imgUrl;
-                    break;
-                }
-            }
-            if (poster.isEmpty()) return;
-            String address = poster;
-            a.ui.post(() -> {
-                if (generation != a.generation || !target.isAttachedToWindow()
-                        || target.getDrawable() != null) return;
-                ImageLoader.loadPosterBitmap(a, address, target.getWidth(), target.getHeight(),
-                        generation, 0, target, bitmap -> {
-                            if (generation == a.generation && target.isAttachedToWindow()
-                                    && target.getDrawable() == null) target.setImageBitmap(bitmap);
-                        });
-            });
-        });
+        CURATED_PORTRAIT_POOL.execute(
+                () -> {
+                    if (generation != a.generation || a.isFinishing() || a.privateMode) return;
+                    String poster = TmdbArtwork.findPortrait(a, title, year, likelySeries(item));
+                    if (poster.isEmpty()) {
+                        for (DoubanCandidate candidate : findVerifiedDoubanSubjects(title, year)) {
+                            if (candidate.imgUrl.isEmpty()) continue;
+                            poster = candidate.imgUrl;
+                            break;
+                        }
+                    }
+                    if (poster.isEmpty()) return;
+                    String address = poster;
+                    a.ui.post(
+                            () -> {
+                                if (generation != a.generation
+                                        || !target.isAttachedToWindow()
+                                        || target.getDrawable() != null) return;
+                                ImageLoader.loadPosterBitmap(
+                                        a,
+                                        address,
+                                        target.getWidth(),
+                                        target.getHeight(),
+                                        generation,
+                                        0,
+                                        target,
+                                        bitmap -> {
+                                            if (generation == a.generation
+                                                    && target.isAttachedToWindow()
+                                                    && target.getDrawable() == null)
+                                                target.setImageBitmap(bitmap);
+                                        });
+                            });
+                });
     }
 
     static boolean likelySeries(Cms.Video item) {
@@ -1096,7 +1108,9 @@ final class ImmersivePoster extends FrameLayout {
 
     static java.util.List<String> collectArtworkAltTitles(Cms.Video v, SubjectDetails details) {
         java.util.Set<String> out = new java.util.LinkedHashSet<>();
-        if (details != null && details.originalTitle != null && !details.originalTitle.trim().isEmpty()) {
+        if (details != null
+                && details.originalTitle != null
+                && !details.originalTitle.trim().isEmpty()) {
             out.add(details.originalTitle.trim());
         }
         String fromFile = extractEnglishTitleFromVideo(v);
@@ -1123,9 +1137,7 @@ final class ImmersivePoster extends FrameLayout {
                 }
             }
         }
-        return out.isEmpty()
-                ? java.util.Collections.emptyList()
-                : new java.util.ArrayList<>(out);
+        return out.isEmpty() ? java.util.Collections.emptyList() : new java.util.ArrayList<>(out);
     }
 
     static boolean hasWideBackdropInCache(Cms.Video item) {
@@ -1172,7 +1184,8 @@ final class ImmersivePoster extends FrameLayout {
     private static ArtworkBundle cachedArtworkBundle(String title, String year) {
         ArtworkBundle bundle = ARTWORK_BUNDLE_CACHE.get(wideCacheKey(title, year));
         return bundle == null && !year.isEmpty()
-                ? ARTWORK_BUNDLE_CACHE.get(wideCacheKey(title, "")) : bundle;
+                ? ARTWORK_BUNDLE_CACHE.get(wideCacheKey(title, ""))
+                : bundle;
     }
 
     static ArtworkBundle peekResolvedArtwork(
@@ -1192,9 +1205,7 @@ final class ImmersivePoster extends FrameLayout {
                                 ? ov.backdropUrl
                                 : (bundle != null ? bundle.backdropUrl : "");
                 String effLogo =
-                        !ov.logoUrl.isEmpty()
-                                ? ov.logoUrl
-                                : (bundle != null ? bundle.logoUrl : "");
+                        !ov.logoUrl.isEmpty() ? ov.logoUrl : (bundle != null ? bundle.logoUrl : "");
                 if (bundle == null
                         || !effBackdrop.equals(bundle.backdropUrl)
                         || !effLogo.equals(bundle.logoUrl)) {
@@ -1202,21 +1213,17 @@ final class ImmersivePoster extends FrameLayout {
                             bundle != null && bundle.leftColor != 0
                                     ? bundle.leftColor
                                     : MobileDetailScreen.defaultAmbientForTitle(item.title);
-                    int right =
-                            bundle != null && bundle.rightColor != 0 ? bundle.rightColor : left;
+                    int right = bundle != null && bundle.rightColor != 0 ? bundle.rightColor : left;
                     bundle =
                             new ArtworkBundle(
-                                    effBackdrop,
-                                    effLogo,
-                                    left,
-                                    right,
-                                    System.currentTimeMillis());
+                                    effBackdrop, effLogo, left, right, System.currentTimeMillis());
                     ARTWORK_BUNDLE_CACHE.put(key, bundle);
                 }
             }
         }
         if (bundle == null || bundle.logoUrl.isEmpty()) {
-            String cachedLogo = TvClearLogoResolver.peekCachedLogoUrl(context, cleanTitle, cleanYear);
+            String cachedLogo =
+                    TvClearLogoResolver.peekCachedLogoUrl(context, cleanTitle, cleanYear);
             if (!cachedLogo.isEmpty()) {
                 int left =
                         bundle != null && bundle.leftColor != 0
@@ -1224,9 +1231,7 @@ final class ImmersivePoster extends FrameLayout {
                                 : MobileDetailScreen.defaultAmbientForTitle(item.title);
                 int right = bundle != null && bundle.rightColor != 0 ? bundle.rightColor : left;
                 String bd = bundle != null ? bundle.backdropUrl : "";
-                bundle =
-                        new ArtworkBundle(
-                                bd, cachedLogo, left, right, System.currentTimeMillis());
+                bundle = new ArtworkBundle(bd, cachedLogo, left, right, System.currentTimeMillis());
                 ARTWORK_BUNDLE_CACHE.put(key, bundle);
             }
         }
@@ -1291,7 +1296,13 @@ final class ImmersivePoster extends FrameLayout {
             ArtworkBundle b = peekResolvedArtwork(a, item);
             if (b != null && !b.logoUrl.isEmpty()) {
                 ImageLoader.loadTransparentArtworkBitmap(
-                        a, b.logoUrl, a.dp(480), a.dp(96), a.generation, 0, null,
+                        a,
+                        b.logoUrl,
+                        a.dp(480),
+                        a.dp(96),
+                        a.generation,
+                        0,
+                        null,
                         bmp -> TvClearLogoResolver.rememberCachedLogoBitmap(b.logoUrl, bmp));
             } else if (!cleanTitle.isEmpty()) {
                 TvClearLogoResolver.prewarmClearLogoAsync(
@@ -1448,8 +1459,18 @@ final class ImmersivePoster extends FrameLayout {
             }
             target.setTag(null);
             target.setImageBitmap(memWide);
-            improveCuratedHeroAfterDisplay(a, item, target, requestSeq, token, generation,
-                    viewWidthPx, viewHeightPx, memWide, cacheKey, colorsCallback);
+            improveCuratedHeroAfterDisplay(
+                    a,
+                    item,
+                    target,
+                    requestSeq,
+                    token,
+                    generation,
+                    viewWidthPx,
+                    viewHeightPx,
+                    memWide,
+                    cacheKey,
+                    colorsCallback);
             if (colorsCallback != null) {
                 int c0 =
                         memBundle != null && memBundle.leftColor != 0
@@ -1458,7 +1479,8 @@ final class ImmersivePoster extends FrameLayout {
                 int c1 =
                         memBundle != null && memBundle.rightColor != 0
                                 ? memBundle.rightColor
-                                : HomeAmbient.harmonizeSecondary(c0, HomeAmbient.sample(memWide, 1));
+                                : HomeAmbient.harmonizeSecondary(
+                                        c0, HomeAmbient.sample(memWide, 1));
                 colorsCallback.onHeroColors(c0, c1);
             }
             String memLogo = memBundle != null ? memBundle.logoUrl : "";
@@ -1500,7 +1522,8 @@ final class ImmersivePoster extends FrameLayout {
         if (!preCachedLogo.isEmpty() && artCb != null) {
             artCb.onHeroLogo(preCachedLogo);
         } else if (artCb != null && !TvTmdbArtworkClient.hasValidApiKey(a)) {
-            // Without TMDB key, start ClearLogo search in parallel instead of waiting for backdrop race!
+            // Without TMDB key, start ClearLogo search in parallel instead of waiting for backdrop
+            // race!
             launchAsyncClearLogoBackfill(
                     a,
                     item,
@@ -1524,8 +1547,7 @@ final class ImmersivePoster extends FrameLayout {
                                     () -> {
                                         if (generation == a.generation
                                                 && !a.isFinishing()
-                                                && (requestSeq == null
-                                                        || token == requestSeq[0])) {
+                                                && (requestSeq == null || token == requestSeq[0])) {
                                             artCb.onHeroLogo(earlyUrl);
                                         }
                                     });
@@ -1585,7 +1607,9 @@ final class ImmersivePoster extends FrameLayout {
                                         generation,
                                         0,
                                         null,
-                                        bmp -> TvClearLogoResolver.rememberCachedLogoBitmap(res.logoUrl, bmp));
+                                        bmp ->
+                                                TvClearLogoResolver.rememberCachedLogoBitmap(
+                                                        res.logoUrl, bmp));
                             } else {
                                 TvClearLogoResolver.prewarmClearLogoAsync(
                                         a, "", item, cleanTitle, cleanYear, likelyTvSeries);
@@ -1609,8 +1633,17 @@ final class ImmersivePoster extends FrameLayout {
                                     }
                                     target.setTag(null);
                                     target.setImageBitmap(wideBmp);
-                                    improveCuratedHeroAfterDisplay(a, item, target, requestSeq, token,
-                                            generation, viewWidthPx, viewHeightPx, wideBmp, cacheKey,
+                                    improveCuratedHeroAfterDisplay(
+                                            a,
+                                            item,
+                                            target,
+                                            requestSeq,
+                                            token,
+                                            generation,
+                                            viewWidthPx,
+                                            viewHeightPx,
+                                            wideBmp,
+                                            cacheKey,
                                             colorsCallback);
                                     if (colorsCallback != null) {
                                         colorsCallback.onHeroColors(c0, c1);
@@ -1692,9 +1725,12 @@ final class ImmersivePoster extends FrameLayout {
 
     static String wideFlightKey(
             String cleanTitle, String cleanYear, String embyKey, String overrideBackdrop) {
-        String base = wideCacheKey(cleanTitle == null ? "" : cleanTitle, cleanYear == null ? "" : cleanYear);
+        String base =
+                wideCacheKey(
+                        cleanTitle == null ? "" : cleanTitle, cleanYear == null ? "" : cleanYear);
         String emby = embyKey == null ? "" : embyKey.trim().toLowerCase(Locale.ROOT);
-        String ov = overrideBackdrop == null ? "" : overrideBackdrop.trim().toLowerCase(Locale.ROOT);
+        String ov =
+                overrideBackdrop == null ? "" : overrideBackdrop.trim().toLowerCase(Locale.ROOT);
         if (emby.isEmpty() && ov.isEmpty()) {
             return base;
         }
@@ -1717,7 +1753,10 @@ final class ImmersivePoster extends FrameLayout {
             byte[] ovBytes = overrideFetcher.fetch(ovBackdrop);
             B decoded = wideDecoder.decode(ovBytes);
             if (decoded != null) {
-                if (logo.isEmpty() && embyUrls != null && embyUrls.length > 1 && embyFetcher != null) {
+                if (logo.isEmpty()
+                        && embyUrls != null
+                        && embyUrls.length > 1
+                        && embyFetcher != null) {
                     byte[] lData = embyFetcher.fetch(embyUrls[1]);
                     if (logoValidator != null && logoValidator.isValid(lData)) {
                         logo = embyUrls[1];
@@ -1750,8 +1789,7 @@ final class ImmersivePoster extends FrameLayout {
             String cleanTitle,
             String cleanYear,
             boolean likelyTvSeries) {
-        return resolveWideBitmapAndBundle(
-                a, item, "", cleanTitle, cleanYear, likelyTvSeries, null);
+        return resolveWideBitmapAndBundle(a, item, "", cleanTitle, cleanYear, likelyTvSeries, null);
     }
 
     private static ResolvedWideResult resolveWideBitmapAndBundle(
@@ -1786,8 +1824,7 @@ final class ImmersivePoster extends FrameLayout {
             boolean likelyTvSeries,
             LogoListener earlyLogoListener,
             java.util.List<String> altTitles) {
-        final java.util.List<String> mergedAlts =
-                mergeArtworkAltTitles(item, altTitles);
+        final java.util.List<String> mergedAlts = mergeArtworkAltTitles(item, altTitles);
         final String cacheKey = wideCacheKey(cleanTitle, cleanYear);
         final String fileName = wideDiskFileName(cacheKey);
         final File diskFile = new File(a.getCacheDir(), fileName);
@@ -1828,7 +1865,8 @@ final class ImmersivePoster extends FrameLayout {
             }
         }
 
-        // Check ImageLoader disk cache ONLY for an explicit landscape backdropUrl (validated >= 1.45f)
+        // Check ImageLoader disk cache ONLY for an explicit landscape backdropUrl (validated >=
+        // 1.45f)
         String itemBackdropNorm =
                 item != null && item.backdrop != null
                         ? TvCuratedHome.normalizeDoubanImageUrl(item.backdrop, true)
@@ -1868,8 +1906,10 @@ final class ImmersivePoster extends FrameLayout {
                                 a, cleanTitle, cleanYear, likelyTvSeries, mergedAlts);
                 if (tmdb != null && tmdb.hasLogo()) {
                     resolvedLogo = tmdb.logoUrl;
-                    TvClearLogoResolver.rememberExternalLogoUrl(cleanTitle, cleanYear, resolvedLogo);
-                    TvClearLogoResolver.cacheExternalLogoAsync(a, cleanTitle, cleanYear, resolvedLogo);
+                    TvClearLogoResolver.rememberExternalLogoUrl(
+                            cleanTitle, cleanYear, resolvedLogo);
+                    TvClearLogoResolver.cacheExternalLogoAsync(
+                            a, cleanTitle, cleanYear, resolvedLogo);
                     if (earlyLogoListener != null) {
                         earlyLogoListener.onLogoResolved(resolvedLogo);
                     }
@@ -1934,9 +1974,7 @@ final class ImmersivePoster extends FrameLayout {
         }
         java.util.List<String> fromItem = collectArtworkAltTitles(item, null);
         if (!fromItem.isEmpty()) out.addAll(fromItem);
-        return out.isEmpty()
-                ? java.util.Collections.emptyList()
-                : new java.util.ArrayList<>(out);
+        return out.isEmpty() ? java.util.Collections.emptyList() : new java.util.ArrayList<>(out);
     }
 
     private static ResolvedWideResult resolveWideUncached(
@@ -1979,7 +2017,8 @@ final class ImmersivePoster extends FrameLayout {
             return new ResolvedWideResult(memRecheck, resolvedBackdrop, resolvedLogo, c0, c1);
         }
 
-        // Tier 0b (explicit override) BEFORE Tier 2 (Emby direct), preserving Emby /Images/Logo fallback
+        // Tier 0b (explicit override) BEFORE Tier 2 (Emby direct), preserving Emby /Images/Logo
+        // fallback
         PriorityArtworkSelection<Bitmap> directHit =
                 resolveOverrideOrEmby(
                         resolvedBackdrop,
@@ -2004,7 +2043,8 @@ final class ImmersivePoster extends FrameLayout {
                                 a, cleanTitle, cleanYear, likelyTvSeries, altTitles);
                 if (tmdb != null && tmdb.hasLogo()) {
                     resolvedLogo = tmdb.logoUrl;
-                    TvClearLogoResolver.rememberExternalLogoUrl(cleanTitle, cleanYear, resolvedLogo);
+                    TvClearLogoResolver.rememberExternalLogoUrl(
+                            cleanTitle, cleanYear, resolvedLogo);
                 }
             }
             int c0 = HomeAmbient.sample(directHit.wide, 0);
@@ -2016,7 +2056,8 @@ final class ImmersivePoster extends FrameLayout {
             return new ResolvedWideResult(directHit.wide, resolvedBackdrop, resolvedLogo, c0, c1);
         }
 
-        // Fast path: curated Douban Rexxar photos[0] or explicit item.backdrop (1-hop HD landscape).
+        // Fast path: curated Douban Rexxar photos[0] or explicit item.backdrop (1-hop HD
+        // landscape).
         // When a user TMDB Key is configured, let TMDB (clean textless 16:9 backdrop + official
         // PNG ClearLogo) race concurrently against item.backdrop instead of short-circuiting on a
         // text-stamped Douban poster.
@@ -2045,7 +2086,11 @@ final class ImmersivePoster extends FrameLayout {
                 ARTWORK_BUNDLE_CACHE.put(
                         cacheKey,
                         new ArtworkBundle(
-                                resolvedBackdrop, resolvedLogo, c0, c1, System.currentTimeMillis()));
+                                resolvedBackdrop,
+                                resolvedLogo,
+                                c0,
+                                c1,
+                                System.currentTimeMillis()));
                 return new ResolvedWideResult(bdBmp, resolvedBackdrop, resolvedLogo, c0, c1);
             }
         }
@@ -2066,7 +2111,11 @@ final class ImmersivePoster extends FrameLayout {
                             () -> {
                                 TvTmdbArtworkClient.ArtworkResult tmdb =
                                         TvTmdbArtworkClient.resolveArtwork(
-                                                a, cleanTitle, cleanYear, likelyTvSeries, altTitles);
+                                                a,
+                                                cleanTitle,
+                                                cleanYear,
+                                                likelyTvSeries,
+                                                altTitles);
                                 if (tmdb == null) return null;
                                 // Decouple JSON metadata ClearLogo from backdrop download so logo
                                 // is immediately delivered & cached to disk even while the 1280px
@@ -2159,7 +2208,8 @@ final class ImmersivePoster extends FrameLayout {
 
         long raceBudgetMs = hasTmdbKey ? 4200L : 2500L;
         long deadlineNs =
-                System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(raceBudgetMs);
+                System.nanoTime()
+                        + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(raceBudgetMs);
         CandidateWideHit bestWideHit = null;
         try {
             for (int i = 0; i < futures.size(); i++) {
@@ -2229,9 +2279,7 @@ final class ImmersivePoster extends FrameLayout {
             java.util.List<DoubanCandidate> dbCands =
                     findVerifiedDoubanSubjects(cleanTitle, cleanYear);
             for (DoubanCandidate cand : dbCands) {
-                if (cand != null
-                        && !cand.subTitle.isEmpty()
-                        && alreadyTried.add(cand.subTitle)) {
+                if (cand != null && !cand.subTitle.isEmpty() && alreadyTried.add(cand.subTitle)) {
                     doubanAlts.add(cand.subTitle);
                     if (doubanAlts.size() >= 2) break;
                 }
@@ -2266,7 +2314,8 @@ final class ImmersivePoster extends FrameLayout {
             }
         }
 
-        // Secondary fallback (Tier 3a): Douban clean 16:9 stills (type=S) ONLY if W/R & Bilibili yielded none
+        // Secondary fallback (Tier 3a): Douban clean 16:9 stills (type=S) ONLY if W/R & Bilibili
+        // yielded none
         if (bestWideHit == null && !Thread.currentThread().isInterrupted()) {
             Set<String> stillCands = new LinkedHashSet<>();
             if (!directDoubanId.isEmpty()) {
@@ -2286,7 +2335,8 @@ final class ImmersivePoster extends FrameLayout {
             }
         }
 
-        // Tier 3b fallback: Bing China key-free HD landscape stills ONLY after official Douban & Bilibili yielded none
+        // Tier 3b fallback: Bing China key-free HD landscape stills ONLY after official Douban &
+        // Bilibili yielded none
         if (bestWideHit == null && !Thread.currentThread().isInterrupted()) {
             Set<String> bingCands = new LinkedHashSet<>();
             collectBingLandscapeFallback(cleanTitle, cleanYear, bingCands);
@@ -2318,8 +2368,7 @@ final class ImmersivePoster extends FrameLayout {
                     cacheKey,
                     new ArtworkBundle(
                             resolvedBackdrop, resolvedLogo, c0, c1, System.currentTimeMillis()));
-            return new ResolvedWideResult(
-                    bestWideHit.wide, resolvedBackdrop, resolvedLogo, c0, c1);
+            return new ResolvedWideResult(bestWideHit.wide, resolvedBackdrop, resolvedLogo, c0, c1);
         }
 
         if (!resolvedLogo.isEmpty()) {
@@ -2371,7 +2420,13 @@ final class ImmersivePoster extends FrameLayout {
             String posterUrl,
             boolean likelyTvSeries) {
         resolveHdBackdrop(
-                rawTitle, rawYear, rawActor, rawDirector, posterUrl, likelyTvSeries, currentAltTitles);
+                rawTitle,
+                rawYear,
+                rawActor,
+                rawDirector,
+                posterUrl,
+                likelyTvSeries,
+                currentAltTitles);
     }
 
     void resolveHdBackdrop(
@@ -2522,7 +2577,8 @@ final class ImmersivePoster extends FrameLayout {
                                 SeriesScrapeStore.load(a, siteKeySnap, videoIdSnap, rawTitle);
                         boolean hasBackdropOverride =
                                 ovCheck != null && !ovCheck.backdropUrl.isEmpty();
-                        // Also check if posterUrl itself is an explicit landscape URL cached on disk
+                        // Also check if posterUrl itself is an explicit landscape URL cached on
+                        // disk
                         if (posterUrl != null
                                 && !posterUrl.isEmpty()
                                 && (!hasBackdropOverride
@@ -2674,7 +2730,8 @@ final class ImmersivePoster extends FrameLayout {
             int sample = 1;
             long maxIntermediate = low ? 1920L * 1080 : 2560L * 1440;
             while (bounds.outWidth / (2 * sample) >= desiredW
-                    || (long) (bounds.outWidth / sample) * (bounds.outHeight / sample) > maxIntermediate) {
+                    || (long) (bounds.outWidth / sample) * (bounds.outHeight / sample)
+                            > maxIntermediate) {
                 sample *= 2;
             }
             opts.inSampleSize = sample;
@@ -2722,69 +2779,129 @@ final class ImmersivePoster extends FrameLayout {
     }
 
     private static void improveCuratedHeroAfterDisplay(
-            MainActivity a, Cms.Video item, ImageView target, int[] seq, int token, int generation,
-            int frameW, int frameH, Bitmap displayed, String cacheKey, HeroColorsCallback colors) {
-        if (seq == null || frameW <= 0 || frameH <= 0 || a.privateMode
-                || item.id == null || !item.id.startsWith("curated:")) return;
+            MainActivity a,
+            Cms.Video item,
+            ImageView target,
+            int[] seq,
+            int token,
+            int generation,
+            int frameW,
+            int frameH,
+            Bitmap displayed,
+            String cacheKey,
+            HeroColorsCallback colors) {
+        if (seq == null
+                || frameW <= 0
+                || frameH <= 0
+                || a.privateMode
+                || item.id == null
+                || !item.id.startsWith("curated:")) return;
         int targetW = Math.min(frameW, lowRamDecodeBudget ? 1152 : 1920);
         int targetH = Math.max(1, Math.round((float) frameH * targetW / frameW));
-        double originalFit = heroFitScore(displayed.getWidth(), displayed.getHeight(), targetW, targetH);
+        double originalFit =
+                heroFitScore(displayed.getWidth(), displayed.getHeight(), targetW, targetH);
         if (originalFit >= 0.86) return;
         String subjectId = extractDirectDoubanId(item);
         if (subjectId.isEmpty()) return;
         // Let rapid DPAD repeats settle before spending bandwidth on a second photo.
-        a.ui.postDelayed(() -> {
-            if (seq[0] != token || generation != a.generation || a.privateMode
-                    || !target.isShown() || !target.isAttachedToWindow()) return;
-            if (recentlyReviewedHeroPhoto(subjectId, android.os.SystemClock.elapsedRealtime())) return;
-            // One reader may still be in a blocking HTTP call. Keep only the latest waiting card.
-            HERO_PHOTO_REVIEW_POOL.getQueue().clear();
-            HERO_PHOTO_REVIEW_POOL.execute(() -> {
-                if (seq[0] != token || generation != a.generation || a.privateMode) return;
-                if (recentlyReviewedHeroPhoto(subjectId, android.os.SystemClock.elapsedRealtime())) return;
-                // A configured key can still yield the listing's 3:2 fallback; compare the displayed bitmap.
-                SeriesScrapeStore.OverrideRecord override = SeriesScrapeStore.load(a, "", item.id, item.title);
-                if (override != null && !override.backdropUrl.isEmpty()) return;
-                String referer = "https://m.douban.com/movie/subject/" + subjectId + "/";
-                String url = "https://m.douban.com/rexxar/api/v2/"
-                        + ("电影".equals(item.tag) ? "movie/" : "tv/") + subjectId + "/photos?type=W&count=30";
-                java.util.List<String> ranked = extractBestDoubanLandscapeUrls(
-                        httpGetText(url, referer, true, 1600), "W");
-                for (int i = 0; i < Math.min(2, ranked.size()); i++) {
-                    if (seq[0] != token || generation != a.generation || a.privateMode) return;
-                    String candidate = ranked.get(i);
-                    if (candidate.equals(TvCuratedHome.normalizeDoubanImageUrl(item.backdrop, true))) continue;
-                    byte[] bytes = downloadImageBytes(a, candidate, 1800);
-                    Bitmap wide = decodeWideBytes(bytes);
-                    if (wide == null) continue;
-                    if (heroFitScore(wide.getWidth(), wide.getHeight(), targetW, targetH) < originalFit + 0.07) {
-                        wide.recycle();
-                        continue;
-                    }
-                    if (seq[0] != token || generation != a.generation || a.privateMode) return;
-                    override = SeriesScrapeStore.load(a, "", item.id, item.title);
-                    if (override != null && !override.backdropUrl.isEmpty()) return;
-                    int c0 = HomeAmbient.sample(wide, 0);
-                    int c1 = HomeAmbient.harmonizeSecondary(c0, HomeAmbient.sample(wide, 1));
-                    String fileName = wideDiskFileName(cacheKey);
-                    writeFileBytesAtomically(new File(a.getCacheDir(), fileName), bytes);
-                    WIDE_DISK_INDEX.put(fileName, true);
-                    WIDE_MEM_CACHE.put(cacheKey, wide);
-                    ArtworkBundle old = ARTWORK_BUNDLE_CACHE.get(cacheKey);
-                    ARTWORK_BUNDLE_CACHE.put(cacheKey, new ArtworkBundle(candidate,
-                            old == null ? "" : old.logoUrl, c0, c1, System.currentTimeMillis()));
-                    a.ui.post(() -> {
-                        if (seq[0] != token || generation != a.generation || a.privateMode
-                                || !target.isShown() || !target.isAttachedToWindow()) return;
-                        target.setImageBitmap(wide);
-                        if (colors != null) colors.onHeroColors(c0, c1);
-                    });
-                    break;
-                }
-                finishHeroPhotoReview(subjectId, android.os.SystemClock.elapsedRealtime(),
-                        seq[0] == token && generation == a.generation && !a.privateMode);
-            });
-        }, 500L);
+        a.ui.postDelayed(
+                () -> {
+                    if (seq[0] != token
+                            || generation != a.generation
+                            || a.privateMode
+                            || !target.isShown()
+                            || !target.isAttachedToWindow()) return;
+                    if (recentlyReviewedHeroPhoto(
+                            subjectId, android.os.SystemClock.elapsedRealtime())) return;
+                    // One reader may still be in a blocking HTTP call. Keep only the latest waiting
+                    // card.
+                    HERO_PHOTO_REVIEW_POOL.getQueue().clear();
+                    HERO_PHOTO_REVIEW_POOL.execute(
+                            () -> {
+                                if (seq[0] != token || generation != a.generation || a.privateMode)
+                                    return;
+                                if (recentlyReviewedHeroPhoto(
+                                        subjectId, android.os.SystemClock.elapsedRealtime()))
+                                    return;
+                                // A configured key can still yield the listing's 3:2 fallback;
+                                // compare the displayed bitmap.
+                                SeriesScrapeStore.OverrideRecord override =
+                                        SeriesScrapeStore.load(a, "", item.id, item.title);
+                                if (override != null && !override.backdropUrl.isEmpty()) return;
+                                String referer =
+                                        "https://m.douban.com/movie/subject/" + subjectId + "/";
+                                String url =
+                                        "https://m.douban.com/rexxar/api/v2/"
+                                                + ("电影".equals(item.tag) ? "movie/" : "tv/")
+                                                + subjectId
+                                                + "/photos?type=W&count=30";
+                                java.util.List<String> ranked =
+                                        extractBestDoubanLandscapeUrls(
+                                                httpGetText(url, referer, true, 1600), "W");
+                                for (int i = 0; i < Math.min(2, ranked.size()); i++) {
+                                    if (seq[0] != token
+                                            || generation != a.generation
+                                            || a.privateMode) return;
+                                    String candidate = ranked.get(i);
+                                    if (candidate.equals(
+                                            TvCuratedHome.normalizeDoubanImageUrl(
+                                                    item.backdrop, true))) continue;
+                                    byte[] bytes = downloadImageBytes(a, candidate, 1800);
+                                    Bitmap wide = decodeWideBytes(bytes);
+                                    if (wide == null) continue;
+                                    if (heroFitScore(
+                                                    wide.getWidth(),
+                                                    wide.getHeight(),
+                                                    targetW,
+                                                    targetH)
+                                            < originalFit + 0.07) {
+                                        wide.recycle();
+                                        continue;
+                                    }
+                                    if (seq[0] != token
+                                            || generation != a.generation
+                                            || a.privateMode) return;
+                                    override = SeriesScrapeStore.load(a, "", item.id, item.title);
+                                    if (override != null && !override.backdropUrl.isEmpty()) return;
+                                    int c0 = HomeAmbient.sample(wide, 0);
+                                    int c1 =
+                                            HomeAmbient.harmonizeSecondary(
+                                                    c0, HomeAmbient.sample(wide, 1));
+                                    String fileName = wideDiskFileName(cacheKey);
+                                    writeFileBytesAtomically(
+                                            new File(a.getCacheDir(), fileName), bytes);
+                                    WIDE_DISK_INDEX.put(fileName, true);
+                                    WIDE_MEM_CACHE.put(cacheKey, wide);
+                                    ArtworkBundle old = ARTWORK_BUNDLE_CACHE.get(cacheKey);
+                                    ARTWORK_BUNDLE_CACHE.put(
+                                            cacheKey,
+                                            new ArtworkBundle(
+                                                    candidate,
+                                                    old == null ? "" : old.logoUrl,
+                                                    c0,
+                                                    c1,
+                                                    System.currentTimeMillis()));
+                                    a.ui.post(
+                                            () -> {
+                                                if (seq[0] != token
+                                                        || generation != a.generation
+                                                        || a.privateMode
+                                                        || !target.isShown()
+                                                        || !target.isAttachedToWindow()) return;
+                                                target.setImageBitmap(wide);
+                                                if (colors != null) colors.onHeroColors(c0, c1);
+                                            });
+                                    break;
+                                }
+                                finishHeroPhotoReview(
+                                        subjectId,
+                                        android.os.SystemClock.elapsedRealtime(),
+                                        seq[0] == token
+                                                && generation == a.generation
+                                                && !a.privateMode);
+                            });
+                },
+                500L);
     }
 
     private static byte[] readFileBytes(File f) {
@@ -3590,10 +3707,7 @@ final class ImmersivePoster extends FrameLayout {
             new SingleFlight<>();
 
     private static DoubanSubjectBundle resolveDoubanSubjectShared(
-            String cleanTitle,
-            String cleanYear,
-            String directDoubanId,
-            boolean likelyTvSeries) {
+            String cleanTitle, String cleanYear, String directDoubanId, boolean likelyTvSeries) {
         String normTarget = normalizeForStrictCompare(cleanTitle);
         String bundleKey =
                 normTarget
@@ -3640,7 +3754,9 @@ final class ImmersivePoster extends FrameLayout {
                             }
                         }
                         SubjectDetails resolvedDetails = null;
-                        for (int i = 0; i < Math.min(2, cands.size()) && resolvedDetails == null; i++) {
+                        for (int i = 0;
+                                i < Math.min(2, cands.size()) && resolvedDetails == null;
+                                i++) {
                             DoubanCandidate cand = cands.get(i);
                             String[] kinds =
                                     (cand.isTv || likelyTvSeries)
@@ -3652,7 +3768,10 @@ final class ImmersivePoster extends FrameLayout {
                                     continue;
                                 }
                                 String base =
-                                        "https://m.douban.com/rexxar/api/v2/" + kind + "/" + cand.id;
+                                        "https://m.douban.com/rexxar/api/v2/"
+                                                + kind
+                                                + "/"
+                                                + cand.id;
                                 String referer =
                                         "https://m.douban.com/movie/subject/" + cand.id + "/";
                                 String creditsJson =
@@ -3675,7 +3794,8 @@ final class ImmersivePoster extends FrameLayout {
                                     } catch (Exception ignored) {
                                     }
                                 }
-                                if (parsed.originalTitle != null && !parsed.originalTitle.isEmpty()) {
+                                if (parsed.originalTitle != null
+                                        && !parsed.originalTitle.isEmpty()) {
                                     if (englishTitle.isEmpty()) {
                                         englishTitle = parsed.originalTitle;
                                     }
@@ -4562,7 +4682,8 @@ final class ImmersivePoster extends FrameLayout {
     private static void collectDoubanOfficialPhotosById(
             String subjectId, boolean likelyTvSeries, Set<String> out) {
         if (subjectId == null || subjectId.isEmpty()) return;
-        String[] kinds = likelyTvSeries ? new String[] {"tv", "movie"} : new String[] {"movie", "tv"};
+        String[] kinds =
+                likelyTvSeries ? new String[] {"tv", "movie"} : new String[] {"movie", "tv"};
         String[] officialTypes = {"W", "R"};
         String referer = "https://m.douban.com/movie/subject/" + subjectId + "/";
         for (String kind : kinds) {
@@ -4590,7 +4711,8 @@ final class ImmersivePoster extends FrameLayout {
     private static void collectDoubanStillsById(
             String subjectId, boolean likelyTvSeries, Set<String> out) {
         if (subjectId == null || subjectId.isEmpty()) return;
-        String[] kinds = likelyTvSeries ? new String[] {"tv", "movie"} : new String[] {"movie", "tv"};
+        String[] kinds =
+                likelyTvSeries ? new String[] {"tv", "movie"} : new String[] {"movie", "tv"};
         String referer = "https://m.douban.com/movie/subject/" + subjectId + "/";
         for (String kind : kinds) {
             if (Thread.currentThread().isInterrupted()) return;
@@ -4616,9 +4738,11 @@ final class ImmersivePoster extends FrameLayout {
             String director,
             boolean likelyTvSeries,
             Set<String> out) {
-        collectVerifiedDoubanOfficialLandscape(title, year, actor, director, likelyTvSeries, out, "W");
+        collectVerifiedDoubanOfficialLandscape(
+                title, year, actor, director, likelyTvSeries, out, "W");
         if (out.isEmpty()) {
-            collectVerifiedDoubanOfficialLandscape(title, year, actor, director, likelyTvSeries, out, "R");
+            collectVerifiedDoubanOfficialLandscape(
+                    title, year, actor, director, likelyTvSeries, out, "R");
         }
     }
 
@@ -4628,7 +4752,8 @@ final class ImmersivePoster extends FrameLayout {
             String actor,
             String director,
             boolean likelyTvSeries,
-            Set<String> out, String photoType) {
+            Set<String> out,
+            String photoType) {
         try {
             java.util.List<DoubanCandidate> cands = findVerifiedDoubanSubjects(title, year);
             if (cands.isEmpty()) return;
@@ -4802,8 +4927,7 @@ final class ImmersivePoster extends FrameLayout {
             Pattern.compile("&quot;murl&quot;\\s*:\\s*&quot;(https?://[^&\"']+)&quot;");
     private static final Pattern BING_WIDE_MURL_RAW =
             Pattern.compile("\"murl\"\\s*:\\s*\"(https?://[^\"'\\\\]+)\"");
-    private static final Pattern BING_WIDE_OIP =
-            Pattern.compile("OIP(?:-C)?\\.([A-Za-z0-9_-]+)");
+    private static final Pattern BING_WIDE_OIP = Pattern.compile("OIP(?:-C)?\\.([A-Za-z0-9_-]+)");
     private static final Pattern BING_PORTRAIT_OIP_SUFFIX =
             Pattern.compile("Ha[KNLMP][A-Za-z0-9]$");
     private static final Pattern BING_NON_ENTERTAINMENT_CAPTION =
@@ -4864,8 +4988,7 @@ final class ImmersivePoster extends FrameLayout {
                 rawMurl = ImageLoader.upgradePosterUrl(rawMurl, true, true);
             }
 
-            if (!matchesBingLandscapeCaption(
-                            rawCap, cleanTitle, yearInt, wantMotionComic, rawMurl)
+            if (!matchesBingLandscapeCaption(rawCap, cleanTitle, yearInt, wantMotionComic, rawMurl)
                     || BING_NON_ENTERTAINMENT_CAPTION.matcher(cardAttr).find()) {
                 continue;
             }
@@ -5068,16 +5191,8 @@ final class ImmersivePoster extends FrameLayout {
                             "\"" + cleanTitle + "\" 动态漫画 横版海报"
                         }
                         : new String[] {
-                            "\""
-                                    + cleanTitle
-                                    + "\" "
-                                    + yearHint
-                                    + "剧照 -动态漫画 -动态漫 -手游 -成语 -模板 -素材",
-                            "\""
-                                    + cleanTitle
-                                    + "\" "
-                                    + yearHint
-                                    + "横版海报 -动态漫画 -动态漫 -手游 -成语 -模板 -素材"
+                            "\"" + cleanTitle + "\" " + yearHint + "剧照 -动态漫画 -动态漫 -手游 -成语 -模板 -素材",
+                            "\"" + cleanTitle + "\" " + yearHint + "横版海报 -动态漫画 -动态漫 -手游 -成语 -模板 -素材"
                         };
         for (String qText : queries) {
             if (out.size() >= 6 || Thread.currentThread().isInterrupted()) break;
@@ -5537,8 +5652,7 @@ final class ImmersivePoster extends FrameLayout {
             c.restoreToCount(layer);
         }
 
-        private void drawDominantAmbientPlaceholder(
-                Canvas c, int w, int h, float winH, int bg) {
+        private void drawDominantAmbientPlaceholder(Canvas c, int w, int h, float winH, int bg) {
             int r = Color.red(bg);
             int g = Color.green(bg);
             int b = Color.blue(bg);
@@ -5567,9 +5681,9 @@ final class ImmersivePoster extends FrameLayout {
 
             // When only a vertical/square poster is available (either while 16:9 HD backdrop is
             // still resolving or for titles with zero 16:9 artwork), compose a non-stretched
-            // right-framed cinema showcase with smooth ambient edge feathering (never a blank void).
-            Bitmap portrait =
-                    rawBitmap != null && !rawBitmap.isRecycled() ? rawBitmap : null;
+            // right-framed cinema showcase with smooth ambient edge feathering (never a blank
+            // void).
+            Bitmap portrait = rawBitmap != null && !rawBitmap.isRecycled() ? rawBitmap : null;
             if (portrait != null && portrait.getWidth() > 0 && portrait.getHeight() > 0) {
                 int bw = portrait.getWidth();
                 int bh = portrait.getHeight();

@@ -157,7 +157,8 @@ final class TvV17PosterCard {
             this.rim = rim;
         }
 
-        void update(boolean focused, boolean reduced, boolean immediate, float maxTy, float liftedTz) {
+        void update(
+                boolean focused, boolean reduced, boolean immediate, float maxTy, float liftedTz) {
             this.maxTyPx = maxTy;
             this.liftedTzPx = liftedTz;
             reducedMotion = reduced;
@@ -237,8 +238,7 @@ final class TvV17PosterCard {
     static void artwork(MainActivity a, ImageView art) {
         art.setScaleType(ImageView.ScaleType.CENTER_CROP);
         art.setBackground(
-                TvV17Surface.rounded(
-                        TvV17Theme.CARD_PLACEHOLDER, a.dp(12), Color.TRANSPARENT, 0));
+                TvV17Surface.rounded(TvV17Theme.CARD_PLACEHOLDER, a.dp(12), Color.TRANSPARENT, 0));
         art.setClipToOutline(true);
     }
 
@@ -430,8 +430,12 @@ final class TvV17PosterCard {
             }
             card.setTag(TAG_LIFT_CTRL, ctrl);
         }
-        boolean immediate = Build.VERSION.SDK_INT <= 28 && a.current != null && a.current.home
-                && a.current.retainedHome != null && a.current.retainedHome.isNavigating();
+        boolean immediate =
+                Build.VERSION.SDK_INT <= 28
+                        && a.current != null
+                        && a.current.home
+                        && a.current.retainedHome != null
+                        && a.current.retainedHome.isNavigating();
         ctrl.update(focused, reduced, immediate, a.dp(4.5f), a.dp(4));
     }
 }

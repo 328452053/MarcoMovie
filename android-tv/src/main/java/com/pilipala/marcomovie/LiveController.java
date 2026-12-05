@@ -83,12 +83,17 @@ final class LiveController {
     }
 
     static void invalidateFeedCache() {
-        synchronized (CATALOG_CACHE) { CATALOG_CACHE.clear(); }
+        synchronized (CATALOG_CACHE) {
+            CATALOG_CACHE.clear();
+        }
     }
 
     static String liveFeedId(LiveCatalog.Source source) {
         String identity = source.origin + "\n" + source.name + "\n" + source.url;
-        return java.util.UUID.nameUUIDFromBytes(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+        return java.util
+                .UUID
+                .nameUUIDFromBytes(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                .toString();
     }
 
     static List<LiveCatalog.Source> rawSourcesFor(MainActivity a) {
@@ -105,8 +110,10 @@ final class LiveController {
                 new java.util.ArrayList<>(
                         LiveCatalog.sourcesFor(raw, origin, customJson, customUrl, customName));
         if (a.prefs != null && a.prefs.contains(Prefs.TV_DISABLED_LIVE_FEEDS)) {
-            java.util.Set<String> disabled = a.prefs.getStringSet(Prefs.TV_DISABLED_LIVE_FEEDS, java.util.Collections.emptySet());
-            for (java.util.Iterator<LiveCatalog.Source> it = out.iterator(); it.hasNext();) {
+            java.util.Set<String> disabled =
+                    a.prefs.getStringSet(
+                            Prefs.TV_DISABLED_LIVE_FEEDS, java.util.Collections.emptySet());
+            for (java.util.Iterator<LiveCatalog.Source> it = out.iterator(); it.hasNext(); ) {
                 if (disabled.contains(liveFeedId(it.next()))) it.remove();
             }
         }
@@ -341,18 +348,22 @@ final class LiveController {
             List<LiveCatalog.Source> all = rawSourcesFor(a);
             if (all.isEmpty()) throw new IOException("没有已启用的直播源");
             int concurrency = Math.min(all.size(), 6);
-            java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(
-                    concurrency, task -> {
-                        Thread worker = new Thread(task, "live-merge-worker");
-                        worker.setDaemon(true);
-                        return worker;
-                    });
+            java.util.concurrent.ExecutorService pool =
+                    java.util.concurrent.Executors.newFixedThreadPool(
+                            concurrency,
+                            task -> {
+                                Thread worker = new Thread(task, "live-merge-worker");
+                                worker.setDaemon(true);
+                                return worker;
+                            });
             List<java.util.concurrent.Callable<LiveCatalog.Catalog>> tasks = new ArrayList<>();
-            for (LiveCatalog.Source item : all) tasks.add(() -> {
-                LiveCatalog.Source bounded = item.copy();
-                bounded.timeoutMs = Math.min(bounded.timeoutMs, 8000);
-                return loadSingleCatalog(a, bounded);
-            });
+            for (LiveCatalog.Source item : all)
+                tasks.add(
+                        () -> {
+                            LiveCatalog.Source bounded = item.copy();
+                            bounded.timeoutMs = Math.min(bounded.timeoutMs, 8000);
+                            return loadSingleCatalog(a, bounded);
+                        });
             List<LiveQualityPolicy.NamedCatalog> loaded = new ArrayList<>();
             Exception firstFailure = null;
             try {
@@ -365,9 +376,12 @@ final class LiveController {
                         LiveCatalog.Catalog cat = completed.get(i).get();
                         LiveCatalog.Source feed = all.get(i);
                         if (cat != null && cat.channelCount() > 0)
-                            loaded.add(new LiveQualityPolicy.NamedCatalog(feed.owner + " · " + feed.name, cat));
+                            loaded.add(
+                                    new LiveQualityPolicy.NamedCatalog(
+                                            feed.owner + " · " + feed.name, cat));
                     } catch (java.util.concurrent.ExecutionException failure) {
-                        if (firstFailure == null) firstFailure = new IOException("读取直播源失败", failure.getCause());
+                        if (firstFailure == null)
+                            firstFailure = new IOException("读取直播源失败", failure.getCause());
                     }
                 }
             } finally {
@@ -437,8 +451,7 @@ final class LiveController {
                             if (prev != null && prev.catalog == session.catalog) {
                                 CATALOG_CACHE.put(
                                         cacheKey,
-                                        new CachedCatalog(
-                                                prev.catalog, guide, prev.loadedAtMs));
+                                        new CachedCatalog(prev.catalog, guide, prev.loadedAtMs));
                             }
                         }
                     }
@@ -1028,8 +1041,7 @@ final class LiveController {
                 || a.miniMode
                 || a.liveSession == null
                 || a.playbackControls.dialogOpen
-                || TvLiveChannelDrawer.isShowing())
-            return false;
+                || TvLiveChannelDrawer.isShowing()) return false;
         int key = event.getKeyCode();
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
         int digit =
@@ -1068,8 +1080,7 @@ final class LiveController {
             }
             return true;
         }
-        boolean confirm =
-                key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER;
+        boolean confirm = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER;
         boolean terminalErr =
                 a.playerChrome != null
                         && (a.playerChrome.terminalError
@@ -1092,9 +1103,7 @@ final class LiveController {
         }
         boolean up =
                 key == KeyEvent.KEYCODE_CHANNEL_UP
-                        || (!a.controlsVisible
-                                && !terminalErr
-                                && key == KeyEvent.KEYCODE_DPAD_UP);
+                        || (!a.controlsVisible && !terminalErr && key == KeyEvent.KEYCODE_DPAD_UP);
         boolean lower =
                 key == KeyEvent.KEYCODE_CHANNEL_DOWN
                         || (!a.controlsVisible

@@ -672,10 +672,12 @@ public final class TvUxOptimizationChecks {
                 "MainActivity.shouldPrewarmSiteOnStartup excludes heavy CSP/CatPaw plugin"
                         + " runtimes");
 
-        check(MainActivity.startupHomeReady(false, true, true)
+        check(
+                MainActivity.startupHomeReady(false, true, true)
                         && MainActivity.startupHomeReady(true, false, false),
                 "A visible actionable recommendation with an on-demand library is a ready TV home");
-        check(!MainActivity.startupHomeReady(false, false, true)
+        check(
+                !MainActivity.startupHomeReady(false, false, true)
                         && !MainActivity.startupHomeReady(false, true, false)
                         && !MainActivity.startupHomeReady(false, false, false),
                 "Loading ordinary libraries and empty deferred homes still wait for actual content");
@@ -3021,7 +3023,8 @@ public final class TvUxOptimizationChecks {
                         && resolvedClassic.contains(TvPlayerToolbarOrder.KEY_DANMAKU)
                         && resolvedClassic.contains(TvPlayerToolbarOrder.KEY_TRACKS)
                         && resolvedClassic.contains(TvPlayerToolbarOrder.KEY_ASPECT)
-                        && TvPlayerToolbarOrder.KEY_MORE.equals(resolvedClassic.get(resolvedClassic.size() - 1)),
+                        && TvPlayerToolbarOrder.KEY_MORE.equals(
+                                resolvedClassic.get(resolvedClassic.size() - 1)),
                 "Classic TV toolbar inherits shared custom order without play-pause");
         String resetMerged =
                 TvPlayerToolbarOrder.mergeEditedOrder(
@@ -3406,11 +3409,16 @@ public final class TvUxOptimizationChecks {
         // delays)
         check(
                 HomeScreen.carouselHandlesKey(android.view.KeyEvent.KEYCODE_DPAD_RIGHT, 6, 0, true)
-                        && HomeScreen.carouselHandlesKey(android.view.KeyEvent.KEYCODE_DPAD_LEFT, 6, 1, true)
-                        && HomeScreen.carouselHandlesKey(android.view.KeyEvent.KEYCODE_DPAD_LEFT, 6, 0, false)
-                        && !HomeScreen.carouselHandlesKey(android.view.KeyEvent.KEYCODE_DPAD_LEFT, 6, 0, true)
-                        && !HomeScreen.carouselHandlesKey(android.view.KeyEvent.KEYCODE_DPAD_DOWN, 6, 0, false)
-                        && !HomeScreen.carouselHandlesKey(android.view.KeyEvent.KEYCODE_DPAD_RIGHT, 1, 0, false),
+                        && HomeScreen.carouselHandlesKey(
+                                android.view.KeyEvent.KEYCODE_DPAD_LEFT, 6, 1, true)
+                        && HomeScreen.carouselHandlesKey(
+                                android.view.KeyEvent.KEYCODE_DPAD_LEFT, 6, 0, false)
+                        && !HomeScreen.carouselHandlesKey(
+                                android.view.KeyEvent.KEYCODE_DPAD_LEFT, 6, 0, true)
+                        && !HomeScreen.carouselHandlesKey(
+                                android.view.KeyEvent.KEYCODE_DPAD_DOWN, 6, 0, false)
+                        && !HomeScreen.carouselHandlesKey(
+                                android.view.KeyEvent.KEYCODE_DPAD_RIGHT, 1, 0, false),
                 "Carousel arrows bypass the shelf-scroll debounce only when they change the selected item");
         check(
                 HomeScreen.curatedCatalogRefreshDelayMs(false, false) <= 500L
@@ -3431,11 +3439,14 @@ public final class TvUxOptimizationChecks {
                         && HomeScreen.curatedShelfHydrateDelayMs(false) <= 600L,
                 "HomeScreen hydrates deferred curated shelf cards within 600ms instead of 5000ms");
 
-        check(SourcePicker.adaptiveTvSiteColumns(720, 12, 132, 150f, 24) == 4,
+        check(
+                SourcePicker.adaptiveTvSiteColumns(720, 12, 132, 150f, 24) == 4,
                 "short TV source labels allow four columns");
-        check(SourcePicker.adaptiveTvSiteColumns(720, 12, 132, 216f, 24) == 3,
+        check(
+                SourcePicker.adaptiveTvSiteColumns(720, 12, 132, 216f, 24) == 3,
                 "medium TV source labels allow three columns");
-        check(SourcePicker.adaptiveTvSiteColumns(720, 12, 132, 310f, 24) == 2,
+        check(
+                SourcePicker.adaptiveTvSiteColumns(720, 12, 132, 310f, 24) == 2,
                 "long TV source labels stay in two columns");
         String imgSrc = readJavaSource("ImageLoader.java");
         String posterSrc = readJavaSource("ImmersivePoster.java");
@@ -3651,8 +3662,10 @@ public final class TvUxOptimizationChecks {
                 detailSrcTv.contains(
                                 "protected void onLayout(boolean changed, int l, int t, int r, int"
                                         + " b)")
-                        && detailSrcTv.contains("rich.bindEpisode(episode, scraped, parts[0], state);")
-                        && detailSrcTv.contains("compact.button(a, tag, episode.name, parts, bookmarked, play)"),
+                        && detailSrcTv.contains(
+                                "rich.bindEpisode(episode, scraped, parts[0], state);")
+                        && detailSrcTv.contains(
+                                "compact.button(a, tag, episode.name, parts, bookmarked, play)"),
                 "TV DetailScreen EqualHeightEpisodeRow enforces exact card alignment in onLayout"
                         + " and binds each card to its own episode");
 

@@ -337,12 +337,7 @@ final class AppDialog extends TvRemoteDialog {
                         : a.dp(spec.wide ? 840 : (spec.view == null ? 520 : 660));
         DialogWindowBounds bounds =
                 computeDialogWindowBounds(
-                        visibleW,
-                        visibleH,
-                        maxWidthPx,
-                        marginH,
-                        defaultOuterMarginY,
-                        padH);
+                        visibleW, visibleH, maxWidthPx, marginH, defaultOuterMarginY, padH);
         int width = bounds.width;
         int innerWidth = bounds.innerWidth;
         if (bounds.padH != padH) {
@@ -474,7 +469,8 @@ final class AppDialog extends TvRemoteDialog {
             panel.addView(
                     content,
                     new LinearLayout.LayoutParams(
-                            -1, Math.min(bodyCapH, Math.max(a.dp(24), content.getMeasuredHeight()))));
+                            -1,
+                            Math.min(bodyCapH, Math.max(a.dp(24), content.getMeasuredHeight()))));
         } else {
             ScrollView scroller = new TvScrollView(a);
             if (contentScrollable && spec.labels == null && spec.view == null) {
@@ -498,7 +494,8 @@ final class AppDialog extends TvRemoteDialog {
             panel.addView(
                     clip,
                     new LinearLayout.LayoutParams(
-                            -1, Math.min(bodyCapH, Math.max(a.dp(24), content.getMeasuredHeight()))));
+                            -1,
+                            Math.min(bodyCapH, Math.max(a.dp(24), content.getMeasuredHeight()))));
             content.addOnLayoutChangeListener(
                     (v, l, t, r, b, ol, ot, orr, ob) -> {
                         int desired = Math.min(bodyCapH, Math.max(a.dp(24), b - t));

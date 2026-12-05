@@ -2730,10 +2730,12 @@ final class PlaybackController {
         a.root.setTag("player-surface");
         a.scroll = null;
         final int decoderPreference = a.prefs.getInt(Prefs.DECODER_MODE, 0);
-        final boolean useDecoderFallback = useAutomaticDecoderFallback(
-                decoderPreference, ep.media.optBoolean("_softwareFallback"));
-        boolean softwareVideoActive = decoderPreference == 2
-                || (useDecoderFallback && ep.media.optInt("_fallbackMode", 2) == 2);
+        final boolean useDecoderFallback =
+                useAutomaticDecoderFallback(
+                        decoderPreference, ep.media.optBoolean("_softwareFallback"));
+        boolean softwareVideoActive =
+                decoderPreference == 2
+                        || (useDecoderFallback && ep.media.optInt("_fallbackMode", 2) == 2);
         boolean useCompatibleOutput =
                 a.prefs.getInt(Prefs.VIDEO_OUTPUT, 0) == 1
                         || softwareVideoActive
@@ -2862,7 +2864,7 @@ final class PlaybackController {
                                                             "scheme", drmObj.optString("type", ""));
                                     boolean useMpv =
                                             !ep.media.optBoolean("_systemFallback")
-                                                            && !useDecoderFallback
+                                                    && !useDecoderFallback
                                                     && !ep.media.optBoolean("_mpvFallback")
                                                     && drmScheme.isEmpty()
                                                     && engPref == 3
@@ -3160,8 +3162,11 @@ final class PlaybackController {
                                                                             || a.player != ready
                                                                             || a.isFinishing())
                                                                         return;
-                                                                    TvWatchedEpisodeStill.afterFirstFrame(
-                                                                            a, s, v, ep, surface, mp, sessionId);
+                                                                    TvWatchedEpisodeStill
+                                                                            .afterFirstFrame(
+                                                                                    a, s, v, ep,
+                                                                                    surface, mp,
+                                                                                    sessionId);
                                                                     int surfId =
                                                                             renderedSurface == null
                                                                                     ? 0
@@ -3189,13 +3194,18 @@ final class PlaybackController {
                                                                 }
 
                                                                 @Override
-                                                                public void onVideoDecoderStartupStalled(MoviePlayer mp) {
+                                                                public void
+                                                                        onVideoDecoderStartupStalled(
+                                                                                MoviePlayer mp) {
                                                                     if (ticket != a.generation
-                                                                            || sessionId != a.playbackSessionId
+                                                                            || sessionId
+                                                                                    != a.playbackSessionId
                                                                             || a.player != ready
-                                                                            || a.prepared || a.isFinishing()
+                                                                            || a.prepared
+                                                                            || a.isFinishing()
                                                                             || "live".equals(s.key)
-                                                                            || a.playerChrome == null) return;
+                                                                            || a.playerChrome
+                                                                                    == null) return;
                                                                     a.playerChrome.setTerminalError(
                                                                             "硬件解码启动失败，切换软解后仍未出画。请切换解码或换线。");
                                                                     showControls(a, true);

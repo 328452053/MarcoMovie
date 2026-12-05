@@ -137,7 +137,20 @@ final class TvClearLogoResolver {
         static ClearLogoInspection rejected(
                 String reason, float borderRatio, boolean checkerboard) {
             return new ClearLogoInspection(
-                    false, reason, borderRatio, checkerboard, 0, 0, -1, -1, 0, 0, 0f, 0f, 1f, false);
+                    false,
+                    reason,
+                    borderRatio,
+                    checkerboard,
+                    0,
+                    0,
+                    -1,
+                    -1,
+                    0,
+                    0,
+                    0f,
+                    0f,
+                    1f,
+                    false);
         }
     }
 
@@ -194,7 +207,8 @@ final class TvClearLogoResolver {
     static String logoDiskFileName(String cacheKey, boolean tmdbConfigured) {
         // v3 stores only PNG pixels. Its language, territory and original URL cannot be recovered.
         return (tmdbConfigured ? "tv_clearlogo_v4_" : "tv_clearlogo_v3_")
-                + Integer.toHexString(cacheKey.hashCode()) + ".png";
+                + Integer.toHexString(cacheKey.hashCode())
+                + ".png";
     }
 
     static void clearCache() {
@@ -232,7 +246,9 @@ final class TvClearLogoResolver {
             String[] keys =
                     cleanYear.isEmpty()
                             ? new String[] {logoCacheKey(clean, "")}
-                            : new String[] {logoCacheKey(clean, cleanYear), logoCacheKey(clean, "")};
+                            : new String[] {
+                                logoCacheKey(clean, cleanYear), logoCacheKey(clean, "")
+                            };
             for (String key : keys) {
                 try {
                     for (boolean tmdb : new boolean[] {false, true}) {
@@ -261,8 +277,10 @@ final class TvClearLogoResolver {
     }
 
     static void rememberExternalLogoUrl(String cleanTitle, String cleanYear, String logoUrl) {
-        if (cleanTitle == null || cleanTitle.trim().isEmpty()
-                || logoUrl == null || logoUrl.trim().isEmpty()) {
+        if (cleanTitle == null
+                || cleanTitle.trim().isEmpty()
+                || logoUrl == null
+                || logoUrl.trim().isEmpty()) {
             return;
         }
         String key = logoCacheKey(cleanTitle, cleanYear);
@@ -296,7 +314,8 @@ final class TvClearLogoResolver {
         final String trimmedUrl = logoUrl.trim();
         if (trimmedUrl.startsWith("file:")) return;
         final String cacheKey = logoCacheKey(cleanTitle, cleanYear);
-        final Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        final Context appCtx =
+                ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
         try {
             File cacheDir = appCtx.getCacheDir();
             if (cacheDir != null) {
@@ -389,8 +408,12 @@ final class TvClearLogoResolver {
         } catch (Throwable ignored) {
         }
         if (cacheDir == null) return "";
-        String disk = findDiskLogo(cacheDir, cleanTitle, cleanYear,
-                TvTmdbArtworkClient.hasValidApiKey(context));
+        String disk =
+                findDiskLogo(
+                        cacheDir,
+                        cleanTitle,
+                        cleanYear,
+                        TvTmdbArtworkClient.hasValidApiKey(context));
         if (!disk.isEmpty()) LOGO_URI_CACHE.put(key, disk);
         return disk;
     }
@@ -400,7 +423,8 @@ final class TvClearLogoResolver {
         File disk = new File(cacheDir, logoDiskFileName(logoCacheKey(title, year), tmdbConfigured));
         if (disk.isFile() && disk.length() > 256L) return toCanonicalFileUri(disk);
         if (year != null && !year.isEmpty()) {
-            File noYear = new File(cacheDir, logoDiskFileName(logoCacheKey(title, ""), tmdbConfigured));
+            File noYear =
+                    new File(cacheDir, logoDiskFileName(logoCacheKey(title, ""), tmdbConfigured));
             if (noYear.isFile() && noYear.length() > 256L) return toCanonicalFileUri(noYear);
         }
         return "";
@@ -726,8 +750,7 @@ final class TvClearLogoResolver {
         if (totalGray < 24 || totalWhite < 24 || totalOpaque <= 0) {
             return false;
         }
-        float balance =
-                Math.min(totalGray, totalWhite) / (float) Math.max(totalGray, totalWhite);
+        float balance = Math.min(totalGray, totalWhite) / (float) Math.max(totalGray, totalWhite);
         float checkerShare = (totalGray + totalWhite) / (float) totalOpaque;
         if (alternatingRows >= 3
                 && alternatingCols >= 3
@@ -777,9 +800,15 @@ final class TvClearLogoResolver {
             decoded.getPixels(pixels, 0, w, 0, 0, w, h);
             ClearLogoInspection qa = inspectClearLogoPixels(pixels, w, h);
             if (!qa.valid) return null;
-            Bitmap result = qa.contentWidth == w && qa.contentHeight == h
-                    ? decoded : Bitmap.createBitmap(
-                            decoded, qa.trimLeft, qa.trimTop, qa.contentWidth, qa.contentHeight);
+            Bitmap result =
+                    qa.contentWidth == w && qa.contentHeight == h
+                            ? decoded
+                            : Bitmap.createBitmap(
+                                    decoded,
+                                    qa.trimLeft,
+                                    qa.trimTop,
+                                    qa.contentWidth,
+                                    qa.contentHeight);
             LOGO_DARK_INK.put(result, qa.darkInk);
             return result;
         } catch (Throwable ignored) {
@@ -910,7 +939,8 @@ final class TvClearLogoResolver {
             if (cardAttr == null) cardAttr = cm.group(3);
             if (cardAttr == null || cardAttr.isEmpty()) continue;
 
-            String caption = extractBingAttrField(cardAttr, BING_T_ESCAPED_PATTERN, BING_T_RAW_PATTERN);
+            String caption =
+                    extractBingAttrField(cardAttr, BING_T_ESCAPED_PATTERN, BING_T_RAW_PATTERN);
             if (caption.isEmpty()) continue;
             if (!matchesClearLogoCaption(caption, cleanTitle, normTarget, normBase)) {
                 continue;
@@ -988,7 +1018,9 @@ final class TvClearLogoResolver {
 
         boolean titleMatch =
                 (!normTarget.isEmpty() && normCap.contains(normTarget))
-                        || (!normBase.isEmpty() && normBase.length() >= 2 && normCap.contains(normBase));
+                        || (!normBase.isEmpty()
+                                && normBase.length() >= 2
+                                && normCap.contains(normBase));
         if (!titleMatch) {
             return false;
         }
@@ -1061,7 +1093,8 @@ final class TvClearLogoResolver {
             String cleanTitle,
             String cleanYear,
             boolean likelyTvSeries) {
-        return resolveClearLogoSync(ctx, siteKey, item, cleanTitle, cleanYear, likelyTvSeries, null);
+        return resolveClearLogoSync(
+                ctx, siteKey, item, cleanTitle, cleanYear, likelyTvSeries, null);
     }
 
     static String resolveClearLogoSync(
@@ -1078,7 +1111,8 @@ final class TvClearLogoResolver {
         // Tier 0a: Manual override from SeriesScrapeStore always wins
         if (item != null) {
             SeriesScrapeStore.OverrideRecord ov =
-                    SeriesScrapeStore.load(ctx, siteKey == null ? "" : siteKey, item.id, item.title);
+                    SeriesScrapeStore.load(
+                            ctx, siteKey == null ? "" : siteKey, item.id, item.title);
             if (ov != null && ov.logoUrl != null && !ov.logoUrl.trim().isEmpty()) {
                 return ov.logoUrl.trim();
             }
@@ -1094,7 +1128,9 @@ final class TvClearLogoResolver {
 
         final String cacheKey = logoCacheKey(cleanTitle, cleanYear);
         final String flightKey =
-                hasAltTitles ? (cacheKey + "#" + altTitles.get(0).toLowerCase(Locale.ROOT)) : cacheKey;
+                hasAltTitles
+                        ? (cacheKey + "#" + altTitles.get(0).toLowerCase(Locale.ROOT))
+                        : cacheKey;
         try {
             String resolved =
                     LOGO_IN_FLIGHT.get(
@@ -1127,7 +1163,13 @@ final class TvClearLogoResolver {
         if (!cached.isEmpty()) {
             if (peekCachedLogoBitmap(cached) == null) {
                 ImageLoader.loadTransparentArtworkBitmap(
-                        a, cached, a.dp(480), a.dp(96), a.generation, 0, null,
+                        a,
+                        cached,
+                        a.dp(480),
+                        a.dp(96),
+                        a.generation,
+                        0,
+                        null,
                         bmp -> rememberCachedLogoBitmap(cached, bmp));
             }
             return;
@@ -1389,8 +1431,7 @@ final class TvClearLogoResolver {
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestProperty("User-Agent", DESKTOP_CHROME_UA);
                 conn.setRequestProperty("Accept", "image/png,image/webp,*/*;q=0.8");
-                ImageLoader.applyArtworkHeaders(
-                        conn, currentUrl, java.util.Collections.emptyMap());
+                ImageLoader.applyArtworkHeaders(conn, currentUrl, java.util.Collections.emptyMap());
                 int code = conn.getResponseCode();
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String loc = conn.getHeaderField("Location");

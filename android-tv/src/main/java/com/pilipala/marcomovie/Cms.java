@@ -342,7 +342,10 @@ public final class Cms {
                 tag,
                 doubanScore = "",
                 doubanId = "",
-                tmdbSeriesId = "", tvmazeSeriesId = "", imdbSeriesId = "", tvdbSeriesId = "";
+                tmdbSeriesId = "",
+                tvmazeSeriesId = "",
+                imdbSeriesId = "",
+                tvdbSeriesId = "";
         public final List<String> aliases = new ArrayList<>();
         public final List<Line> lines = new ArrayList<>();
         boolean hasPendingLinkNotice;
@@ -1068,7 +1071,8 @@ public final class Cms {
 
     private static boolean configExceedsLimit(String text) {
         // Every UTF-16 code unit expands to at most three UTF-8 bytes.
-        return text == null || text.length() > MAX_JSON
+        return text == null
+                || text.length() > MAX_JSON
                 || (text.length() > MAX_JSON / 3 && utf8ByteLength(text) > MAX_JSON);
     }
 
@@ -1078,7 +1082,8 @@ public final class Cms {
 
     // A merge consumes both the typed config and its decoded source object. Return that same
     // object for this one call without retaining multi-megabyte arbitrary fields in Cms.Config.
-    static Config parseConfig(String text, String origin, JSONObject[] sourceObject) throws Exception {
+    static Config parseConfig(String text, String origin, JSONObject[] sourceObject)
+            throws Exception {
         if (configExceedsLimit(text)) {
             throw new IOException("配置超过 16 MB 限制");
         }
@@ -1147,7 +1152,8 @@ public final class Cms {
                                 .put("ext", new JSONObject().put("_mm_entrySource", trimmed));
                 return parseConfig(
                         new JSONObject().put("sites", new JSONArray().put(rule)).toString(),
-                        origin, sourceObject);
+                        origin,
+                        sourceObject);
             } else if (looksLikeJsSpider(trimmed, origin)
                     && origin != null
                     && (isHttp(origin) || origin.startsWith("file://"))) {
@@ -1237,7 +1243,8 @@ public final class Cms {
         return parseMergedConfig(root, origin, null);
     }
 
-    static Config parseMergedConfig(JSONObject root, String origin, List<Site> decodedRows) throws Exception {
+    static Config parseMergedConfig(JSONObject root, String origin, List<Site> decodedRows)
+            throws Exception {
         String text = root.toString();
         if (configExceedsLimit(text)) {
             throw new IOException("配置超过 16 MB 限制");
@@ -1248,11 +1255,13 @@ public final class Cms {
     private static String resolveConfigJar(String origin, String declaration) {
         int delimiter = declaration.indexOf(";md5;");
         if (delimiter < 0) return resolve(origin, declaration);
-        return resolve(origin, declaration.substring(0, delimiter)) + declaration.substring(delimiter);
+        return resolve(origin, declaration.substring(0, delimiter))
+                + declaration.substring(delimiter);
     }
 
-    private static Config parseResolvedConfig(JSONObject root, JSONArray sites, String text,
-            String origin, List<Site> decodedRows) throws Exception {
+    private static Config parseResolvedConfig(
+            JSONObject root, JSONArray sites, String text, String origin, List<Site> decodedRows)
+            throws Exception {
         String taggedOrigin = optSafeString(root, Warehouse.ORIGIN, "").trim();
         if (!taggedOrigin.isEmpty()) origin = taggedOrigin;
         if (sites == null || sites.length() == 0) throw new IOException("配置中没有 sites 来源列表");
@@ -1343,8 +1352,10 @@ public final class Cms {
                 lastResolvedJar = resolveConfigJar(origin, rawJar);
             }
             s.jar = rawJar.isEmpty() ? "" : lastResolvedJar;
-            s.ownerSpider = origin != null && origin.startsWith("marco-tv-multi://")
-                    ? optSafeString(j, Site.OWNER_SPIDER_FIELD, "") : null;
+            s.ownerSpider =
+                    origin != null && origin.startsWith("marco-tv-multi://")
+                            ? optSafeString(j, Site.OWNER_SPIDER_FIELD, "")
+                            : null;
             if (s.type == -1
                     && isHttp(s.api)
                     && (s.jar == null || s.jar.isEmpty())
@@ -2578,9 +2589,7 @@ public final class Cms {
                 if (done == null) break;
                 try {
                     IndexedDohQueryResult res = done.get();
-                    if (res != null
-                            && res.result != null
-                            && !res.result.addresses.isEmpty()) {
+                    if (res != null && res.result != null && !res.result.addresses.isEmpty()) {
                         collected[res.endpointIndex] = res;
                         if (!hasAnyAnswer) {
                             hasAnyAnswer = true;
@@ -2610,15 +2619,11 @@ public final class Cms {
             }
             if (!merged.isEmpty()) {
                 long ttlSec = minTtlSec == Long.MAX_VALUE ? 120L : minTtlSec;
-                long ttlMs =
-                        Math.max(
-                                MIN_DOH_TTL_MS,
-                                Math.min(MAX_DOH_TTL_MS, ttlSec * 1000L));
+                long ttlMs = Math.max(MIN_DOH_TTL_MS, Math.min(MAX_DOH_TTL_MS, ttlSec * 1000L));
                 if (DOH_CACHE.size() >= MAX_DOH_CACHE_ENTRIES) {
                     evictDohCache(System.currentTimeMillis());
                 }
-                List<InetAddress> immutable =
-                        Collections.unmodifiableList(new ArrayList<>(merged));
+                List<InetAddress> immutable = Collections.unmodifiableList(new ArrayList<>(merged));
                 DOH_CACHE.put(
                         asciiHost,
                         new DohCacheEntry(immutable, System.currentTimeMillis() + ttlMs));
@@ -3007,17 +3012,23 @@ public final class Cms {
     static boolean hasEpisodeTarget(String raw) {
         if (raw == null) return false;
         String value = raw.trim();
-        return !value.isEmpty() && !"null".equalsIgnoreCase(value)
+        return !value.isEmpty()
+                && !"null".equalsIgnoreCase(value)
                 && !"undefined".equalsIgnoreCase(value)
-                && !"待补链".equals(value) && !"待補鏈".equals(value)
-                && !"失效待补链".equals(value) && !"失效待補鏈".equals(value);
+                && !"待补链".equals(value)
+                && !"待補鏈".equals(value)
+                && !"失效待补链".equals(value)
+                && !"失效待補鏈".equals(value);
     }
 
     static boolean pendingLinkNotice(String label) {
         if (label == null) return false;
-        return label.contains("待补链") || label.contains("待補鏈")
-                || label.contains("等待补链") || label.contains("等待補鏈")
-                || label.contains("补链中") || label.contains("補鏈中");
+        return label.contains("待补链")
+                || label.contains("待補鏈")
+                || label.contains("等待补链")
+                || label.contains("等待補鏈")
+                || label.contains("补链中")
+                || label.contains("補鏈中");
     }
 
     static boolean pendingLine(Line line) {
@@ -3064,7 +3075,8 @@ public final class Cms {
                 if (part.trim().isEmpty()) continue;
                 int at = part.indexOf('$');
                 String target = at >= 0 ? part.substring(at + 1) : part;
-                if (pendingLinkNotice(at >= 0 ? part.substring(0, at) : part)) v.hasPendingLinkNotice = true;
+                if (pendingLinkNotice(at >= 0 ? part.substring(0, at) : part))
+                    v.hasPendingLinkNotice = true;
                 if (!hasEpisodeTarget(target)) {
                     if (pendingLinkNotice(target)) v.hasPendingLinkNotice = true;
                     continue;
@@ -3086,13 +3098,17 @@ public final class Cms {
             if (row == null) continue;
             JSONObject info = row.optJSONObject("player_info");
             String name = optSafeString(info, "show", optSafeString(info, "from", "")).trim();
-            if (name.isEmpty()) name = optSafeString(row, "from", optSafeString(row, "name", "默认线路")).trim();
+            if (name.isEmpty())
+                name = optSafeString(row, "from", optSafeString(row, "name", "默认线路")).trim();
             if (pendingLinkNotice(name)) video.hasPendingLinkNotice = true;
             Line line = null;
             if (hasLegacy) {
                 for (Line candidate : video.lines) {
                     if (!name.equals(candidate.name)) continue;
-                    if (line != null) { line = null; break; }  // Ambiguous duplicate line names
+                    if (line != null) {
+                        line = null;
+                        break;
+                    } // Ambiguous duplicate line names
                     line = candidate;
                 }
                 if (line == null) continue;
@@ -3125,14 +3141,15 @@ public final class Cms {
                 JSONObject list = (JSONObject) urls;
                 Iterator<String> keys = list.keys();
                 while (keys.hasNext())
-                    readStructuredEpisode(video, line, list.optJSONObject(keys.next()), attach, targets);
+                    readStructuredEpisode(
+                            video, line, list.optJSONObject(keys.next()), attach, targets);
             }
             if (!attach && !line.episodes.isEmpty()) video.lines.add(line);
         }
     }
 
-    private static void readStructuredEpisode(Video video, Line line, JSONObject item, boolean attach,
-            Map<String, Episode> targets) {
+    private static void readStructuredEpisode(
+            Video video, Line line, JSONObject item, boolean attach, Map<String, Episode> targets) {
         if (item == null) return;
         String url = optSafeString(item, "url", "").trim();
         if (pendingLinkNotice(optSafeString(item, "name", ""))) video.hasPendingLinkNotice = true;

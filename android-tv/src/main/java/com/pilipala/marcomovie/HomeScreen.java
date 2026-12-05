@@ -25,8 +25,7 @@ final class HomeScreen {
     private long navigationUntil;
     private boolean navigationBusy, viewportPostersDeferred;
     private Runnable deferredFocusWork;
-    static final float[] BOTTOM_FEATHER_POSITIONS =
-            HeroBackdropStageView.BOTTOM_FEATHER_POSITIONS;
+    static final float[] BOTTOM_FEATHER_POSITIONS = HeroBackdropStageView.BOTTOM_FEATHER_POSITIONS;
     static final float[] BOTTOM_FEATHER_ALPHAS = HeroBackdropStageView.BOTTOM_FEATHER_ALPHAS;
     final MainActivity a;
     Cms.Site site;
@@ -155,36 +154,44 @@ final class HomeScreen {
     }
 
     // A single trailing callback for a burst, not a posted task or a tree walk for every frame.
-    private final Runnable settleNavigation = new Runnable() {
-        @Override public void run() {
-            if (!navigationBusy) return;
-            long remaining = navigationUntil - android.os.SystemClock.uptimeMillis();
-            if (remaining > 0 && active()) {
-                a.ui.postDelayed(this, remaining);
-                return;
-            }
-            navigationBusy = false;
-            Runnable work = deferredFocusWork;
-            deferredFocusWork = null;
-            boolean scan = viewportPostersDeferred;
-            viewportPostersDeferred = false;
-            if (!active() || a.current == null || a.current.retainedHome != HomeScreen.this) return;
-            int sy = a.scroll == null ? 0 : a.scroll.getScrollY();
-            syncBackdropScrollState(sy);
-            if (ambient != null) {
-                ambient.setNavigationPaused(false);
-                ambient.setScrollReveal(HomeAmbient.computeScrollReveal(sy, curatedHeroHeightPx));
-                if (fullBleedTvHero && lastHeroAmbientC0 != 0
-                        && !shouldAllowCardAmbientFollow(true, sy, heroBackdropStageHeightPx)) {
-                    ambient.followHeroColors(lastHeroAmbientC0, lastHeroAmbientC1);
+    private final Runnable settleNavigation =
+            new Runnable() {
+                @Override
+                public void run() {
+                    if (!navigationBusy) return;
+                    long remaining = navigationUntil - android.os.SystemClock.uptimeMillis();
+                    if (remaining > 0 && active()) {
+                        a.ui.postDelayed(this, remaining);
+                        return;
+                    }
+                    navigationBusy = false;
+                    Runnable work = deferredFocusWork;
+                    deferredFocusWork = null;
+                    boolean scan = viewportPostersDeferred;
+                    viewportPostersDeferred = false;
+                    if (!active() || a.current == null || a.current.retainedHome != HomeScreen.this)
+                        return;
+                    int sy = a.scroll == null ? 0 : a.scroll.getScrollY();
+                    syncBackdropScrollState(sy);
+                    if (ambient != null) {
+                        ambient.setNavigationPaused(false);
+                        ambient.setScrollReveal(
+                                HomeAmbient.computeScrollReveal(sy, curatedHeroHeightPx));
+                        if (fullBleedTvHero
+                                && lastHeroAmbientC0 != 0
+                                && !shouldAllowCardAmbientFollow(
+                                        true, sy, heroBackdropStageHeightPx)) {
+                            ambient.followHeroColors(lastHeroAmbientC0, lastHeroAmbientC1);
+                        }
+                    }
+                    if (work != null) work.run();
+                    if (scan && curatedHost != null) resumeVisibleMissingPosters(curatedHost);
                 }
-            }
-            if (work != null) work.run();
-            if (scan && curatedHost != null) resumeVisibleMissingPosters(curatedHost);
-        }
-    };
+            };
 
-    boolean isNavigating() { return navigationBusy; }
+    boolean isNavigating() {
+        return navigationBusy;
+    }
 
     private void beginNavigation() {
         if (!a.isTvDevice() || !active()) return;
@@ -200,9 +207,10 @@ final class HomeScreen {
             if (active() && owner.hasFocus()) work.run();
             return;
         }
-        deferredFocusWork = () -> {
-            if (active() && owner.hasFocus() && owner.isShown()) work.run();
-        };
+        deferredFocusWork =
+                () -> {
+                    if (active() && owner.hasFocus() && owner.isShown()) work.run();
+                };
     }
 
     boolean active() {
@@ -222,7 +230,8 @@ final class HomeScreen {
     }
 
     static StartupCache readStartupCache(MainActivity activity, String siteKey) {
-        return new StartupCache(siteKey, TvCuratedHome.peekOrSeed(activity), readDiskSnapshot(activity, siteKey));
+        return new StartupCache(
+                siteKey, TvCuratedHome.peekOrSeed(activity), readDiskSnapshot(activity, siteKey));
     }
 
     void show() {
@@ -259,10 +268,7 @@ final class HomeScreen {
                                                                         .density)))
                                 : Math.max(64, Math.round(46 * navScale) + 18))
                         : rightPadDp;
-        int topPadDp =
-                tvTopBar
-                        ? (a.homeDock != null ? a.homeDock.topOverlayInsetDp() : 84)
-                        : 28;
+        int topPadDp = tvTopBar ? (a.homeDock != null ? a.homeDock.topOverlayInsetDp() : 84) : 28;
         fullBleedTvHero = a.isTvDevice() && !a.privateMode && (tvTopBar || tvLeftDock);
         tvContentLeftPadPx =
                 (tvLeftDock && a.homeDock != null)
@@ -306,7 +312,8 @@ final class HomeScreen {
             curatedHost.setClipChildren(false);
             curatedHost.setClipToPadding(false);
             a.body.addView(curatedHost, new LinearLayout.LayoutParams(-1, -2));
-            curatedCatalog = startupCache != null ? startupCache.curated : TvCuratedHome.peekOrSeed(a);
+            curatedCatalog =
+                    startupCache != null ? startupCache.curated : TvCuratedHome.peekOrSeed(a);
             long curatedStart = android.os.SystemClock.elapsedRealtime();
             renderCuratedSection(curatedCatalog);
             if (!a.layoutReady) {
@@ -339,7 +346,8 @@ final class HomeScreen {
                                                                 || hasModalDialogOpen()) {
                                                             return;
                                                         }
-                                                        if ((busy || navigationBusy) && a.isTvDevice()) {
+                                                        if ((busy || navigationBusy)
+                                                                && a.isTvDevice()) {
                                                             a.ui.postDelayed(this, 220L);
                                                             return;
                                                         }
@@ -679,8 +687,10 @@ final class HomeScreen {
             return;
         }
         if ((!a.reduced || deferred) && (site.api == null || !site.api.contains("fixture.test"))) {
-            Snapshot disk = startupCache != null && site.key.equals(startupCache.siteKey)
-                    ? startupCache.library : readDiskSnapshot(a, site.key);
+            Snapshot disk =
+                    startupCache != null && site.key.equals(startupCache.siteKey)
+                            ? startupCache.library
+                            : readDiskSnapshot(a, site.key);
             if (disk != null && !disk.videos.isEmpty()) {
                 snapshot = disk;
                 a.homeData.put(site.key, disk);
@@ -1276,8 +1286,7 @@ final class HomeScreen {
                 syncBackdropScrollState(a.current.scroll);
                 if (ambient != null) {
                     ambient.setScrollReveal(
-                            HomeAmbient.computeScrollReveal(
-                                    a.current.scroll, curatedHeroHeightPx));
+                            HomeAmbient.computeScrollReveal(a.current.scroll, curatedHeroHeightPx));
                 }
             }
             if (a.current.focus != null) {
@@ -1671,29 +1680,47 @@ final class HomeScreen {
             // The regular hero and the first playable shelf are fully wired on the initial frame.
             // Hold only a physically below-fold row. Reserve its space; a fast Down key
             // installs the actual focus targets synchronously before following the remote link.
-            int minAbovePx = heroItemHeightPx() + a.dp(Math.max(122, Math.min(156, posterWidth)) * 1.46f);
-            boolean defer = deferStartupMovieShelf(a.startupContentAt == 0 && !a.layoutReady,
-                    curatedHeroBtn != null && !curatedDramaCards.isEmpty(), minAbovePx,
-                    a.windowHeight(), a.current == null ? null : a.current.focus);
+            int minAbovePx =
+                    heroItemHeightPx() + a.dp(Math.max(122, Math.min(156, posterWidth)) * 1.46f);
+            boolean defer =
+                    deferStartupMovieShelf(
+                            a.startupContentAt == 0 && !a.layoutReady,
+                            curatedHeroBtn != null && !curatedDramaCards.isEmpty(),
+                            minAbovePx,
+                            a.windowHeight(),
+                            a.current == null ? null : a.current.focus);
             if (defer) {
                 LinearLayout slot = a.vertical();
                 slot.setClipChildren(false);
                 slot.setClipToPadding(false);
                 slot.setMinimumHeight(a.dp(Math.max(122, Math.min(156, posterWidth)) * 1.46f + 84));
                 curatedHost.addView(slot, new LinearLayout.LayoutParams(-1, -2));
-                Runnable fill = () -> {
-                    slot.setMinimumHeight(0);
-                    buildCuratedShelf(slot, "热门电影", "home-curated-movie",
-                            catalog.hotMovies, curatedMovieCards, false);
-                    wireNavigation();
-                };
+                Runnable fill =
+                        () -> {
+                            slot.setMinimumHeight(0);
+                            buildCuratedShelf(
+                                    slot,
+                                    "热门电影",
+                                    "home-curated-movie",
+                                    catalog.hotMovies,
+                                    curatedMovieCards,
+                                    false);
+                            wireNavigation();
+                        };
                 pendingColdMovieShelf = fill;
-                afterFirstDraw(slot, () -> {
-                    if (pendingColdMovieShelf == fill) completeColdMovieShelf();
-                });
+                afterFirstDraw(
+                        slot,
+                        () -> {
+                            if (pendingColdMovieShelf == fill) completeColdMovieShelf();
+                        });
             } else {
-                buildCuratedShelf(curatedHost, "热门电影", "home-curated-movie",
-                        catalog.hotMovies, curatedMovieCards, false);
+                buildCuratedShelf(
+                        curatedHost,
+                        "热门电影",
+                        "home-curated-movie",
+                        catalog.hotMovies,
+                        curatedMovieCards,
+                        false);
             }
             a.gap(curatedHost, 22);
         }
@@ -1705,18 +1732,23 @@ final class HomeScreen {
     }
 
     private void afterFirstDraw(View host, Runnable task) {
-        host.getViewTreeObserver().addOnDrawListener(new android.view.ViewTreeObserver.OnDrawListener() {
-            boolean posted;
-            @Override public void onDraw() {
-                if (posted) return;
-                posted = true;
-                android.view.ViewTreeObserver tree = host.getViewTreeObserver();
-                a.ui.post(() -> {
-                    if (tree.isAlive()) tree.removeOnDrawListener(this);
-                    task.run();
-                });
-            }
-        });
+        host.getViewTreeObserver()
+                .addOnDrawListener(
+                        new android.view.ViewTreeObserver.OnDrawListener() {
+                            boolean posted;
+
+                            @Override
+                            public void onDraw() {
+                                if (posted) return;
+                                posted = true;
+                                android.view.ViewTreeObserver tree = host.getViewTreeObserver();
+                                a.ui.post(
+                                        () -> {
+                                            if (tree.isAlive()) tree.removeOnDrawListener(this);
+                                            task.run();
+                                        });
+                            }
+                        });
     }
 
     static int initialDramaCards(int count, boolean initialHero, int viewportWidth, int cardWidth) {
@@ -1727,11 +1759,20 @@ final class HomeScreen {
         return Math.min(count, visible + 1);
     }
 
-    private interface ShelfCardBuilder { void append(int index); }
+    private interface ShelfCardBuilder {
+        void append(int index);
+    }
 
-    static boolean deferStartupMovieShelf(boolean cold, boolean firstRowPresent, int abovePx,
-            int viewportHeight, String savedFocus) {
-        return cold && firstRowPresent && viewportHeight > 0 && abovePx >= viewportHeight
+    static boolean deferStartupMovieShelf(
+            boolean cold,
+            boolean firstRowPresent,
+            int abovePx,
+            int viewportHeight,
+            String savedFocus) {
+        return cold
+                && firstRowPresent
+                && viewportHeight > 0
+                && abovePx >= viewportHeight
                 && (savedFocus == null || savedFocus.equals("home-curated-hero-play"));
     }
 
@@ -1740,8 +1781,11 @@ final class HomeScreen {
     }
 
     private void completeColdMovieShelf() {
-        if (pendingColdMovieShelf == null || !active() || a.current == null
-                || a.current.retainedHome != this || !a.current.home) return;
+        if (pendingColdMovieShelf == null
+                || !active()
+                || a.current == null
+                || a.current.retainedHome != this
+                || !a.current.home) return;
         Runnable fill = pendingColdMovieShelf;
         pendingColdMovieShelf = null;
         fill.run();
@@ -2077,8 +2121,10 @@ final class HomeScreen {
         boolean compactHero = fullBleedTvHero && winHDp <= 470;
         int logoMaxH = fullBleedTvHero ? (compactHero ? 54 : 96) : 54;
         int textMaxH = fullBleedTvHero ? (compactHero ? 64 : 96) : 64;
-        int titleMaxH = TvArtisticTitleView.estimateMaxTitleHeightDp(logoMaxH, textMaxH, compactHero);
-        // eyebrow(17) + gap(4) + titleMaxH + gap(5) + metaRow(23) + gap(6) + desc(40) + gap(12) + playBtn(44)
+        int titleMaxH =
+                TvArtisticTitleView.estimateMaxTitleHeightDp(logoMaxH, textMaxH, compactHero);
+        // eyebrow(17) + gap(4) + titleMaxH + gap(5) + metaRow(23) + gap(6) + desc(40) + gap(12) +
+        // playBtn(44)
         return 17 + 4 + titleMaxH + 5 + 23 + 6 + 40 + 12 + 44;
     }
 
@@ -2089,7 +2135,8 @@ final class HomeScreen {
 
     private boolean heroVisibleForArtwork(boolean topLibraryRow) {
         int scrollY = a.scroll == null ? 0 : a.scroll.getScrollY();
-        return !fullBleedTvHero || heroVisibleForArtwork(scrollY, heroBackdropStageHeightPx, topLibraryRow);
+        return !fullBleedTvHero
+                || heroVisibleForArtwork(scrollY, heroBackdropStageHeightPx, topLibraryRow);
     }
 
     private void syncBackdropScrollState(int scrollY) {
@@ -2109,8 +2156,12 @@ final class HomeScreen {
         if (heroBackdropStage.getVisibility() != desiredVis) {
             heroBackdropStage.setVisibility(desiredVis);
         }
-        if (deferredHeroDisplay != null && !navigationBusy && desiredVis == View.VISIBLE
-                && active() && a.current != null && a.current.home) {
+        if (deferredHeroDisplay != null
+                && !navigationBusy
+                && desiredVis == View.VISIBLE
+                && active()
+                && a.current != null
+                && a.current.home) {
             Runnable display = deferredHeroDisplay;
             deferredHeroDisplay = null;
             display.run();
@@ -2146,8 +2197,7 @@ final class HomeScreen {
             if (desc.length() > 0) desc.append(" · ");
             desc.append(entry.line.trim());
         }
-        stub.description =
-                desc.length() > 0 ? desc.toString() : "点击卡片即可直接从上次观看进度继续播放";
+        stub.description = desc.length() > 0 ? desc.toString() : "点击卡片即可直接从上次观看进度继续播放";
         return stub;
     }
 
@@ -2196,9 +2246,7 @@ final class HomeScreen {
                         heroBackdropStage,
                         Math.max(0, a.root.indexOfChild(a.scroll)),
                         new FrameLayout.LayoutParams(
-                                FrameLayout.LayoutParams.MATCH_PARENT,
-                                stageHeightPx,
-                                Gravity.TOP));
+                                FrameLayout.LayoutParams.MATCH_PARENT, stageHeightPx, Gravity.TOP));
             }
             if (heroArt != null && heroArt.currentBitmap() != null) {
                 fadeOutHeroPlaceholder();
@@ -2284,29 +2332,31 @@ final class HomeScreen {
         heroPreviewAnchorView = anchorView;
         final int previewTicket = ticket;
         final int token = heroPreviewToken[0];
-        Runnable task = new Runnable() {
-            @Override public void run() {
-                    pendingHeroPreview = null;
-                    if (!active()
-                            || previewTicket != ticket
-                            || token != heroPreviewToken[0]
-                            || a.current == null
-                            || !a.current.home
-                            || hasModalDialogOpen()) {
-                        return;
+        Runnable task =
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        pendingHeroPreview = null;
+                        if (!active()
+                                || previewTicket != ticket
+                                || token != heroPreviewToken[0]
+                                || a.current == null
+                                || !a.current.home
+                                || hasModalDialogOpen()) {
+                            return;
+                        }
+                        if (anchorView != null && !anchorView.hasFocus()) {
+                            return;
+                        }
+                        if (navigationBusy || !heroVisibleForArtwork(requireTopLibraryScrollZone)) {
+                            // Only the latest focused card is kept. Scroll settlement or return to
+                            // the visible hero rechecks its generation, owner and library cutoff.
+                            deferredHeroDisplay = this;
+                            return;
+                        }
+                        bindHeroDisplay(item, eyebrowLabel, true, true, 1, null, -1);
                     }
-                    if (anchorView != null && !anchorView.hasFocus()) {
-                        return;
-                    }
-                    if (navigationBusy || !heroVisibleForArtwork(requireTopLibraryScrollZone)) {
-                        // Only the latest focused card is kept. Scroll settlement or return to
-                        // the visible hero rechecks its generation, owner and library cutoff.
-                        deferredHeroDisplay = this;
-                        return;
-                    }
-                    bindHeroDisplay(item, eyebrowLabel, true, true, 1, null, -1);
-            }
-        };
+                };
         if (heroVisibleForArtwork(requireTopLibraryScrollZone)) {
             pendingHeroPreview = task;
             a.ui.postDelayed(task, HERO_FOCUS_DEBOUNCE_MS);
@@ -2365,9 +2415,18 @@ final class HomeScreen {
             final int carouselIdx) {
         if (item == null || heroArt == null || heroArtisticTitle == null) return;
         boolean carouselFocused = !isPreview && curatedHeroBtn != null && curatedHeroBtn.hasFocus();
-        if (fullBleedTvHero && ((navigationBusy && !carouselFocused) || !heroVisibleForArtwork(false))) {
-            deferredHeroDisplay = () -> bindHeroDisplay(
-                    item, eyebrowText, isPreview, animateText, slideDir, carouselForPrewarm, carouselIdx);
+        if (fullBleedTvHero
+                && ((navigationBusy && !carouselFocused) || !heroVisibleForArtwork(false))) {
+            deferredHeroDisplay =
+                    () ->
+                            bindHeroDisplay(
+                                    item,
+                                    eyebrowText,
+                                    isPreview,
+                                    animateText,
+                                    slideDir,
+                                    carouselForPrewarm,
+                                    carouselIdx);
             return;
         }
         deferredHeroDisplay = null;
@@ -2425,7 +2484,8 @@ final class HomeScreen {
                 int activeDotIdx =
                         carouselIdx >= 0
                                 ? carouselIdx
-                                : Math.max(0, Math.min(activeHeroList.size() - 1, curatedHeroIndex));
+                                : Math.max(
+                                        0, Math.min(activeHeroList.size() - 1, curatedHeroIndex));
                 updateHeroDots(activeDotIdx, activeHeroList.size());
                 heroDotsRow.setAlpha(1f);
             }
@@ -2437,7 +2497,8 @@ final class HomeScreen {
 
         if (animateText && !a.reduced) {
             float offsetPx = slideDir * a.dp(isPreview ? 6 : 10);
-            View[] textViews = new View[] {heroEyebrowView, heroArtisticTitle, heroMetaRow, heroDescTv};
+            View[] textViews =
+                    new View[] {heroEyebrowView, heroArtisticTitle, heroMetaRow, heroDescTv};
             for (View tv : textViews) {
                 if (tv == null) continue;
                 tv.animate().cancel();
@@ -2517,9 +2578,7 @@ final class HomeScreen {
                                         boolean allowHeroColor =
                                                 fullBleedTvHero
                                                         ? !shouldAllowCardAmbientFollow(
-                                                                true,
-                                                                sy,
-                                                                heroBackdropStageHeightPx)
+                                                                true, sy, heroBackdropStageHeightPx)
                                                         : sy < heroTargetH / 3;
                                         if (allowHeroColor) {
                                             ambient.followHeroColors(effC0, effC1);
@@ -2546,7 +2605,8 @@ final class HomeScreen {
         if (carouselForPrewarm != null && carouselForPrewarm.size() > 1 && carouselIdx >= 0) {
             final int size = carouselForPrewarm.size();
             int direction = slideDir < 0 ? -1 : 1;
-            final Cms.Video nextHero = carouselForPrewarm.get((carouselIdx + direction + size) % size);
+            final Cms.Video nextHero =
+                    carouselForPrewarm.get((carouselIdx + direction + size) % size);
             pendingHeroPrewarm =
                     () -> {
                         if (!active()
@@ -2558,7 +2618,8 @@ final class HomeScreen {
                             return;
                         }
                         if (!navigationBusy && heroVisibleForArtwork(false)) {
-                            ImmersivePoster.prewarmArtworkAndLogo(a, nextHero, heroTargetW, heroTargetH);
+                            ImmersivePoster.prewarmArtworkAndLogo(
+                                    a, nextHero, heroTargetW, heroTargetH);
                         }
                     };
             a.ui.postDelayed(pendingHeroPrewarm, 420L);
@@ -2698,7 +2759,8 @@ final class HomeScreen {
         playBtn.setGravity(Gravity.CENTER);
         playBtn.setPadding(a.dp(34), 0, a.dp(34), 0);
         focusable(playBtn, "home-curated-hero-play");
-        playBtn.setBackground(TvV17Surface.rounded(0x70242b3a, a.dp(22), 0x66ffffff, Math.max(1, a.dp(1.25f))));
+        playBtn.setBackground(
+                TvV17Surface.rounded(0x70242b3a, a.dp(22), 0x66ffffff, Math.max(1, a.dp(1.25f))));
         playBtn.setOnFocusChangeListener(
                 (v, f) -> {
                     FocusMotion.style(
@@ -2802,7 +2864,8 @@ final class HomeScreen {
                                     || keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT)) {
                         boolean tvLeftDock = a.homeDock != null && a.homeDock.tvLeft;
                         long now = ev.getEventTime();
-                        if (!acceptHeroRepeat(ev.getRepeatCount(), now - lastHeroKeyTime[0])) return true;
+                        if (!acceptHeroRepeat(ev.getRepeatCount(), now - lastHeroKeyTime[0]))
+                            return true;
                         if (keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT) {
                             int next =
                                     resolveCuratedHeroLeftIndex(
@@ -2823,27 +2886,30 @@ final class HomeScreen {
                 });
 
         final float[] dragStart = new float[2];
-        heroArt.setOnTouchListener((view, event) -> {
-            switch (event.getActionMasked()) {
-                case android.view.MotionEvent.ACTION_DOWN:
-                    dragStart[0] = event.getX();
-                    dragStart[1] = event.getY();
-                    return true;
-                case android.view.MotionEvent.ACTION_UP:
-                    float dx = event.getX() - dragStart[0];
-                    float dy = event.getY() - dragStart[1];
-                    if (Math.abs(dx) >= a.dp(44) && Math.abs(dx) > Math.abs(dy)
-                            && heroList.size() > 1) {
-                        lastSlideDir[0] = dx < 0 ? 1 : -1;
-                        curatedHeroIndex = (curatedHeroIndex + lastSlideDir[0] + heroList.size())
-                                % heroList.size();
-                        bindHero.run();
+        heroArt.setOnTouchListener(
+                (view, event) -> {
+                    switch (event.getActionMasked()) {
+                        case android.view.MotionEvent.ACTION_DOWN:
+                            dragStart[0] = event.getX();
+                            dragStart[1] = event.getY();
+                            return true;
+                        case android.view.MotionEvent.ACTION_UP:
+                            float dx = event.getX() - dragStart[0];
+                            float dy = event.getY() - dragStart[1];
+                            if (Math.abs(dx) >= a.dp(44)
+                                    && Math.abs(dx) > Math.abs(dy)
+                                    && heroList.size() > 1) {
+                                lastSlideDir[0] = dx < 0 ? 1 : -1;
+                                curatedHeroIndex =
+                                        (curatedHeroIndex + lastSlideDir[0] + heroList.size())
+                                                % heroList.size();
+                                bindHero.run();
+                            }
+                            return true;
+                        default:
+                            return true;
                     }
-                    return true;
-                default:
-                    return true;
-            }
-        });
+                });
         curatedHeroBtn = playBtn;
         bindHero.run();
         return hero;
@@ -2946,7 +3012,7 @@ final class HomeScreen {
         if (count <= 1) return false;
         return key == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
                 || (key == android.view.KeyEvent.KEYCODE_DPAD_LEFT
-                    && resolveCuratedHeroLeftIndex(leftDock, index, count) >= 0);
+                        && resolveCuratedHeroLeftIndex(leftDock, index, count) >= 0);
     }
 
     static boolean shouldEagerLoadCuratedCard(
@@ -3083,14 +3149,15 @@ final class HomeScreen {
         final int[] plannedScrollX = new int[] {0};
         final MotionSpring shelfScrollSpring = new MotionSpring(0f, 18.5f, 0.35f);
         final MotionLoop.Step[] shelfScrollStep = new MotionLoop.Step[1];
-        hsv.holdPosition = () -> {
-            if (shelfScrollStep[0] != null) {
-                MotionLoop.remove(shelfScrollStep[0]);
-                shelfScrollStep[0] = null;
-            }
-            plannedScrollX[0] = hsv.getScrollX();
-            shelfScrollSpring.snap(plannedScrollX[0]);
-        };
+        hsv.holdPosition =
+                () -> {
+                    if (shelfScrollStep[0] != null) {
+                        MotionLoop.remove(shelfScrollStep[0]);
+                        shelfScrollStep[0] = null;
+                    }
+                    plannedScrollX[0] = hsv.getScrollX();
+                    shelfScrollSpring.snap(plannedScrollX[0]);
+                };
         strip.addOnAttachStateChangeListener(
                 new View.OnAttachStateChangeListener() {
                     @Override
@@ -3108,150 +3175,177 @@ final class HomeScreen {
         int cardWPx = a.dp(cardW);
         int cardHPx = a.dp(cardW * 1.46f);
         int count = Math.min(14, items.size());
-        boolean initialHero = firstShelf && !a.layoutReady && curatedHeroBtn != null
-                && a.current != null && (a.current.focus == null || a.current.focus.equals("home-curated-hero-play"));
+        boolean initialHero =
+                firstShelf
+                        && !a.layoutReady
+                        && curatedHeroBtn != null
+                        && a.current != null
+                        && (a.current.focus == null
+                                || a.current.focus.equals("home-curated-hero-play"));
         int initialCount = initialDramaCards(count, initialHero, a.windowWidth(), cardWPx);
-        ShelfCardBuilder cardBuilder = i -> {
-            final int itemIdx = i;
-            final Cms.Video item = items.get(i);
-            LinearLayout card = a.vertical();
-            TvV17PosterCard.padHomePoster(a, card, cardWPx, cardHPx);
-            card.setGravity(Gravity.CENTER_HORIZONTAL);
-            card.setClipChildren(false);
-            card.setClipToPadding(false);
+        ShelfCardBuilder cardBuilder =
+                i -> {
+                    final int itemIdx = i;
+                    final Cms.Video item = items.get(i);
+                    LinearLayout card = a.vertical();
+                    TvV17PosterCard.padHomePoster(a, card, cardWPx, cardHPx);
+                    card.setGravity(Gravity.CENTER_HORIZONTAL);
+                    card.setClipChildren(false);
+                    card.setClipToPadding(false);
 
-            FrameLayout artWrap = new FrameLayout(a);
-            AmbientPoster art = new AmbientPoster();
-            art.curatedItem = item;
-            TvV17PosterCard.artwork(a, art);
-            artWrap.addView(art, new FrameLayout.LayoutParams(cardWPx, cardHPx));
-            TvV17PosterCard.attachDoubanBadge(a, artWrap, item);
-            card.addView(artWrap, new LinearLayout.LayoutParams(cardWPx, cardHPx));
-            int curScrollY = a.scroll == null ? 0 : a.scroll.getScrollY();
-            if (shouldEagerLoadCuratedCard(a.isTvDevice(), curScrollY, firstShelf, i)) {
-                art.requestCuratedArt();
-            }
+                    FrameLayout artWrap = new FrameLayout(a);
+                    AmbientPoster art = new AmbientPoster();
+                    art.curatedItem = item;
+                    TvV17PosterCard.artwork(a, art);
+                    artWrap.addView(art, new FrameLayout.LayoutParams(cardWPx, cardHPx));
+                    TvV17PosterCard.attachDoubanBadge(a, artWrap, item);
+                    card.addView(artWrap, new LinearLayout.LayoutParams(cardWPx, cardHPx));
+                    int curScrollY = a.scroll == null ? 0 : a.scroll.getScrollY();
+                    if (shouldEagerLoadCuratedCard(a.isTvDevice(), curScrollY, firstShelf, i)) {
+                        art.requestCuratedArt();
+                    }
 
-            TextView name = a.text(item.title, 13f, 0xffd0d4df);
-            single(name);
-            name.setPadding(a.dp(2), a.dp(7), a.dp(2), 0);
-            card.addView(name, new LinearLayout.LayoutParams(-1, a.dp(26)));
+                    TextView name = a.text(item.title, 13f, 0xffd0d4df);
+                    single(name);
+                    name.setPadding(a.dp(2), a.dp(7), a.dp(2), 0);
+                    card.addView(name, new LinearLayout.LayoutParams(-1, a.dp(26)));
 
-            focusable(card, tagPrefix + ":" + i);
-            TvV17PosterCard.focus(a, card, name, false);
-            card.setContentDescription(item.title);
-            card.setOnClickListener(v -> openCuratedCard(item));
-            Runnable prewarmNearby =
-                    () -> {
-                        if (!active() || !card.hasFocus()) return;
-                        for (int iNext = itemIdx + 1;
-                                iNext < Math.min(count, itemIdx + 3);
-                                iNext++) {
-                            Cms.Video next = items.get(iNext);
-                            if (next != null && next.poster != null)
-                                ImageLoader.preloadDiskCachedPoster(
-                                        a, next.poster, TvV17PosterCard.focusedArtPixels(cardWPx),
-                                        TvV17PosterCard.focusedArtPixels(cardHPx));
-                        }
-                    };
-            card.setOnFocusChangeListener(
-                    (v, f) -> {
-                        TvV17PosterCard.focus(a, card, name, f);
-                        v.removeCallbacks(prewarmNearby);
-                        if (f) {
-                            if (itemIdx >= initialCount - 2) hsv.completePendingCards();
-                            art.requestFocusedCuratedArt();
-                            maybeFollowCardAmbient(art);
-                            scheduleHeroPreview(v, item, headingText, false);
-                            if (navigationBusy) finishFocusedWork(v, prewarmNearby);
-                            else v.postDelayed(prewarmNearby, HERO_FOCUS_DEBOUNCE_MS);
-                        } else if (heroPreviewAnchorView == v) {
-                            cancelHeroPreview();
-                        }
-                        if (f && crossShelfTarget != v) {
-                            int stepPx =
-                                    strip.getChildCount() >= 2
-                                                    && strip.getChildAt(1).getLeft()
-                                                            > strip.getChildAt(0).getLeft()
-                                            ? (strip.getChildAt(1).getLeft()
-                                                    - strip.getChildAt(0).getLeft())
-                                            : (v.getWidth() + a.dp(12));
-                            int maxScroll = Math.max(0, strip.getWidth() - hsv.getWidth());
-                            int refScroll =
-                                    maxScroll == 0 ? 0 : Math.min(plannedScrollX[0], maxScroll);
-                            int targetX =
-                                    computeShelfScrollX(
-                                            refScroll, v.getLeft(), stepPx, leftPad, maxScroll);
-                            if (targetX != plannedScrollX[0] || shelfScrollStep[0] != null) {
-                                plannedScrollX[0] = targetX;
-                                if (a.reduced) {
-                                    if (shelfScrollStep[0] != null) {
-                                        MotionLoop.remove(shelfScrollStep[0]);
-                                        shelfScrollStep[0] = null;
-                                    }
-                                    shelfScrollSpring.snap(targetX);
-                                    hsv.scrollTo(targetX, 0);
-                                } else {
-                                    if (shelfScrollStep[0] == null) {
-                                        shelfScrollSpring.snap(hsv.getScrollX());
-                                    }
-                                    shelfScrollSpring.target(targetX);
-                                    if (shelfScrollStep[0] == null && shelfScrollSpring.step(0f)) {
-                                        shelfScrollStep[0] =
-                                                dt -> {
-                                                    if (!hsv.isAttachedToWindow()) {
-                                                        shelfScrollStep[0] = null;
-                                                        return false;
-                                                    }
-                                                    boolean moving = shelfScrollSpring.step(dt);
-                                                    hsv.scrollTo(
-                                                            Math.max(
-                                                                    0,
-                                                                    Math.min(
-                                                                            Math.max(
-                                                                                    0,
-                                                                                    strip.getWidth()
-                                                                                            - hsv
-                                                                                                    .getWidth()),
-                                                                            Math.round(
-                                                                                    shelfScrollSpring
-                                                                                            .value))),
-                                                            0);
-                                                    if (!moving) shelfScrollStep[0] = null;
-                                                    return moving;
-                                                };
-                                        MotionLoop.add(shelfScrollStep[0]);
+                    focusable(card, tagPrefix + ":" + i);
+                    TvV17PosterCard.focus(a, card, name, false);
+                    card.setContentDescription(item.title);
+                    card.setOnClickListener(v -> openCuratedCard(item));
+                    Runnable prewarmNearby =
+                            () -> {
+                                if (!active() || !card.hasFocus()) return;
+                                for (int iNext = itemIdx + 1;
+                                        iNext < Math.min(count, itemIdx + 3);
+                                        iNext++) {
+                                    Cms.Video next = items.get(iNext);
+                                    if (next != null && next.poster != null)
+                                        ImageLoader.preloadDiskCachedPoster(
+                                                a,
+                                                next.poster,
+                                                TvV17PosterCard.focusedArtPixels(cardWPx),
+                                                TvV17PosterCard.focusedArtPixels(cardHPx));
+                                }
+                            };
+                    card.setOnFocusChangeListener(
+                            (v, f) -> {
+                                TvV17PosterCard.focus(a, card, name, f);
+                                v.removeCallbacks(prewarmNearby);
+                                if (f) {
+                                    if (itemIdx >= initialCount - 2) hsv.completePendingCards();
+                                    art.requestFocusedCuratedArt();
+                                    maybeFollowCardAmbient(art);
+                                    scheduleHeroPreview(v, item, headingText, false);
+                                    if (navigationBusy) finishFocusedWork(v, prewarmNearby);
+                                    else v.postDelayed(prewarmNearby, HERO_FOCUS_DEBOUNCE_MS);
+                                } else if (heroPreviewAnchorView == v) {
+                                    cancelHeroPreview();
+                                }
+                                if (f && crossShelfTarget != v) {
+                                    int stepPx =
+                                            strip.getChildCount() >= 2
+                                                            && strip.getChildAt(1).getLeft()
+                                                                    > strip.getChildAt(0).getLeft()
+                                                    ? (strip.getChildAt(1).getLeft()
+                                                            - strip.getChildAt(0).getLeft())
+                                                    : (v.getWidth() + a.dp(12));
+                                    int maxScroll = Math.max(0, strip.getWidth() - hsv.getWidth());
+                                    int refScroll =
+                                            maxScroll == 0
+                                                    ? 0
+                                                    : Math.min(plannedScrollX[0], maxScroll);
+                                    int targetX =
+                                            computeShelfScrollX(
+                                                    refScroll,
+                                                    v.getLeft(),
+                                                    stepPx,
+                                                    leftPad,
+                                                    maxScroll);
+                                    if (targetX != plannedScrollX[0]
+                                            || shelfScrollStep[0] != null) {
+                                        plannedScrollX[0] = targetX;
+                                        if (a.reduced) {
+                                            if (shelfScrollStep[0] != null) {
+                                                MotionLoop.remove(shelfScrollStep[0]);
+                                                shelfScrollStep[0] = null;
+                                            }
+                                            shelfScrollSpring.snap(targetX);
+                                            hsv.scrollTo(targetX, 0);
+                                        } else {
+                                            if (shelfScrollStep[0] == null) {
+                                                shelfScrollSpring.snap(hsv.getScrollX());
+                                            }
+                                            shelfScrollSpring.target(targetX);
+                                            if (shelfScrollStep[0] == null
+                                                    && shelfScrollSpring.step(0f)) {
+                                                shelfScrollStep[0] =
+                                                        dt -> {
+                                                            if (!hsv.isAttachedToWindow()) {
+                                                                shelfScrollStep[0] = null;
+                                                                return false;
+                                                            }
+                                                            boolean moving =
+                                                                    shelfScrollSpring.step(dt);
+                                                            hsv.scrollTo(
+                                                                    Math.max(
+                                                                            0,
+                                                                            Math.min(
+                                                                                    Math.max(
+                                                                                            0,
+                                                                                            strip
+                                                                                                            .getWidth()
+                                                                                                    - hsv
+                                                                                                            .getWidth()),
+                                                                                    Math.round(
+                                                                                            shelfScrollSpring
+                                                                                                    .value))),
+                                                                    0);
+                                                            if (!moving) shelfScrollStep[0] = null;
+                                                            return moving;
+                                                        };
+                                                MotionLoop.add(shelfScrollStep[0]);
+                                            }
+                                        }
                                     }
                                 }
-                            }
-                        }
-                    });
-            if (i == 0
-                    && ambient != null
-                    && (ambient.wanted == null || !ambient.wanted.isAttachedToWindow())) {
-                maybeFollowCardAmbient(art);
-            }
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-            if (i + 1 < count) lp.rightMargin = a.dp(12);
-            strip.addView(card, lp);
-            outCards.add(card);
-        };
+                            });
+                    if (i == 0
+                            && ambient != null
+                            && (ambient.wanted == null || !ambient.wanted.isAttachedToWindow())) {
+                        maybeFollowCardAmbient(art);
+                    }
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+                    if (i + 1 < count) lp.rightMargin = a.dp(12);
+                    strip.addView(card, lp);
+                    outCards.add(card);
+                };
         for (int i = 0; i < initialCount; i++) cardBuilder.append(i);
         if (initialCount < count) {
-            hsv.pendingCards = () -> {
-                if (!active() || !hsv.isAttachedToWindow() || a.current == null || !a.current.home
-                        || a.current.retainedHome != this) return;
-                for (int i = initialCount; i < count; i++) cardBuilder.append(i);
-                wireNavigation();
-            };
-            afterFirstDraw(hsv, () -> {
-                if (hsv.isAttachedToWindow() && active() && a.current != null
-                        && a.current.retainedHome == this) hsv.completePendingCards();
-            });
+            hsv.pendingCards =
+                    () -> {
+                        if (!active()
+                                || !hsv.isAttachedToWindow()
+                                || a.current == null
+                                || !a.current.home
+                                || a.current.retainedHome != this) return;
+                        for (int i = initialCount; i < count; i++) cardBuilder.append(i);
+                        wireNavigation();
+                    };
+            afterFirstDraw(
+                    hsv,
+                    () -> {
+                        if (hsv.isAttachedToWindow()
+                                && active()
+                                && a.current != null
+                                && a.current.retainedHome == this) hsv.completePendingCards();
+                    });
         }
-        hsv.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            if (active()) resumeVisibleMissingPosters(strip);
-        });
+        hsv.addOnLayoutChangeListener(
+                (view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+                    if (active()) resumeVisibleMissingPosters(strip);
+                });
         if (a.isTvDevice() && (a.scroll == null || a.scroll.getScrollY() == 0)) {
             final int shelfTicket = ticket;
             Runnable hydrateTask =
@@ -3603,11 +3697,15 @@ final class HomeScreen {
         if (!active() || a.root == null || a.scroll == null) return false;
         View focus = a.getCurrentFocus();
         String tag = focus == null ? "" : String.valueOf(focus.getTag());
-        if (!tag.startsWith("home-video:") && !"home-load-more".equals(tag) && !"home-earlier".equals(tag)) return false;
+        if (!tag.startsWith("home-video:")
+                && !"home-load-more".equals(tag)
+                && !"home-earlier".equals(tag)) return false;
         View category = selectedTab();
         if (category == null || !category.isShown() || !category.requestFocus()) return false;
-        if (a.current != null && category.getTag() != null) a.current.focus = String.valueOf(category.getTag());
-        category.requestRectangleOnScreen(new android.graphics.Rect(0, 0, category.getWidth(), category.getHeight()), true);
+        if (a.current != null && category.getTag() != null)
+            a.current.focus = String.valueOf(category.getTag());
+        category.requestRectangleOnScreen(
+                new android.graphics.Rect(0, 0, category.getWidth(), category.getHeight()), true);
         return true;
     }
 
@@ -5034,7 +5132,9 @@ final class HomeScreen {
             if (fill != null) fill.run();
         }
 
-        CuratedShelfViewport(MainActivity activity) { super(activity); }
+        CuratedShelfViewport(MainActivity activity) {
+            super(activity);
+        }
     }
 
     private static CuratedShelfViewport shelfViewport(View card) {
@@ -5065,9 +5165,15 @@ final class HomeScreen {
             if (visibleLeft >= visibleRight) return;
             boolean readable = (visibleRight - visibleLeft) * 2 >= right - left;
             int distance = Math.abs((this.left + this.right) - (visibleLeft + visibleRight));
-            int overlap = Math.max(0, Math.min(this.right, visibleRight) - Math.max(this.left, visibleLeft));
-            boolean nearer = distance < bestDistance || (distance == bestDistance && overlap > bestOverlap);
-            if (target == null || (readable && !bestReadable) || (readable == bestReadable && nearer)) {
+            int overlap =
+                    Math.max(
+                            0,
+                            Math.min(this.right, visibleRight) - Math.max(this.left, visibleLeft));
+            boolean nearer =
+                    distance < bestDistance || (distance == bestDistance && overlap > bestOverlap);
+            if (target == null
+                    || (readable && !bestReadable)
+                    || (readable == bestReadable && nearer)) {
                 target = candidate;
                 bestReadable = readable;
                 bestDistance = distance;
@@ -5076,8 +5182,12 @@ final class HomeScreen {
         }
     }
 
-    private void considerShelf(List<View> cards, ShelfColumn<View> column,
-            int viewportLeft, int viewportRight, int[] xy) {
+    private void considerShelf(
+            List<View> cards,
+            ShelfColumn<View> column,
+            int viewportLeft,
+            int viewportRight,
+            int[] xy) {
         if (cards.isEmpty()) return;
         CuratedShelfViewport viewport = shelfViewport(cards.get(0));
         if (viewport != null) {
@@ -5086,7 +5196,8 @@ final class HomeScreen {
             viewportRight = Math.min(viewportRight, xy[0] + viewport.getWidth());
         }
         for (View card : cards) {
-            if (card.getWidth() == 0 || !card.isShown() || !card.isEnabled() || !card.isFocusable()) continue;
+            if (card.getWidth() == 0 || !card.isShown() || !card.isEnabled() || !card.isFocusable())
+                continue;
             card.getLocationOnScreen(xy);
             column.consider(card, xy[0], xy[0] + card.getWidth(), viewportLeft, viewportRight);
         }
@@ -5098,26 +5209,37 @@ final class HomeScreen {
         if (down && (curatedHistoryCards.contains(focus) || curatedDramaCards.contains(focus))) {
             completeColdMovieShelf();
             if (curatedMovieCards.isEmpty()) return false;
-        } else if (key != android.view.KeyEvent.KEYCODE_DPAD_UP || !curatedMovieCards.contains(focus)
+        } else if (key != android.view.KeyEvent.KEYCODE_DPAD_UP
+                || !curatedMovieCards.contains(focus)
                 || (curatedHistoryCards.isEmpty() && curatedDramaCards.isEmpty())) return false;
 
-        View first = down ? curatedMovieCards.get(0) : !curatedHistoryCards.isEmpty()
-                ? curatedHistoryCards.get(0) : curatedDramaCards.get(0);
+        View first =
+                down
+                        ? curatedMovieCards.get(0)
+                        : !curatedHistoryCards.isEmpty()
+                                ? curatedHistoryCards.get(0)
+                                : curatedDramaCards.get(0);
         if (first.getWidth() == 0) {
             // A fast DOWN can create the deferred movie shelf before its first layout.
             // Wait for real positions, and discard the move after a new key, rebuild or departure.
             android.view.ViewTreeObserver tree = first.getViewTreeObserver();
-            tree.addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
-                @Override public boolean onPreDraw() {
-                    android.view.ViewTreeObserver currentTree = first.getViewTreeObserver();
-                    if (tree.isAlive()) tree.removeOnPreDrawListener(this);
-                    else if (currentTree.isAlive()) currentTree.removeOnPreDrawListener(this);
-                    if (sequence == shelfKeySequence && active() && a.current != null
-                            && a.current.retainedHome == HomeScreen.this && focus.hasFocus()
-                            && first.isAttachedToWindow()) focusAdjacentShelf(focus, down);
-                    return true;
-                }
-            });
+            tree.addOnPreDrawListener(
+                    new android.view.ViewTreeObserver.OnPreDrawListener() {
+                        @Override
+                        public boolean onPreDraw() {
+                            android.view.ViewTreeObserver currentTree = first.getViewTreeObserver();
+                            if (tree.isAlive()) tree.removeOnPreDrawListener(this);
+                            else if (currentTree.isAlive())
+                                currentTree.removeOnPreDrawListener(this);
+                            if (sequence == shelfKeySequence
+                                    && active()
+                                    && a.current != null
+                                    && a.current.retainedHome == HomeScreen.this
+                                    && focus.hasFocus()
+                                    && first.isAttachedToWindow()) focusAdjacentShelf(focus, down);
+                            return true;
+                        }
+                    });
         } else focusAdjacentShelf(focus, down);
         return true;
     }
@@ -5134,7 +5256,8 @@ final class HomeScreen {
             sourceRight = Math.min(right, xy[0] + from.getWidth());
         }
         focus.getLocationOnScreen(xy);
-        ShelfColumn<View> column = new ShelfColumn<>(xy[0], xy[0] + focus.getWidth(), sourceLeft, sourceRight);
+        ShelfColumn<View> column =
+                new ShelfColumn<>(xy[0], xy[0] + focus.getWidth(), sourceLeft, sourceRight);
         if (down) considerShelf(curatedMovieCards, column, left, right, xy);
         else {
             considerShelf(curatedHistoryCards, column, left, right, xy);
@@ -5148,8 +5271,9 @@ final class HomeScreen {
         crossShelfTarget = target;
         try {
             if (target.requestFocus() && !(a.scroll instanceof TvScrollView)) {
-                target.requestRectangleOnScreen(new Rect(0, -a.dp(12), target.getWidth(),
-                        target.getHeight() + a.dp(12)), false);
+                target.requestRectangleOnScreen(
+                        new Rect(0, -a.dp(12), target.getWidth(), target.getHeight() + a.dp(12)),
+                        false);
             }
         } finally {
             crossShelfTarget = null;
@@ -5167,11 +5291,16 @@ final class HomeScreen {
         android.view.ViewParent parent = focus.getParent();
         while (parent != null && parent != a.scroll) parent = parent.getParent();
         if (parent != a.scroll) return false;
-        if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && a.current != null
+        if (event.getAction() == android.view.KeyEvent.ACTION_DOWN
+                && a.current != null
                 && a.current.retainedHome != null) {
             HomeScreen home = a.current.retainedHome;
-            if (focus == home.curatedHeroBtn && home.activeHeroList != null
-                    && carouselHandlesKey(key, home.activeHeroList.size(), home.curatedHeroIndex,
+            if (focus == home.curatedHeroBtn
+                    && home.activeHeroList != null
+                    && carouselHandlesKey(
+                            key,
+                            home.activeHeroList.size(),
+                            home.curatedHeroIndex,
                             a.homeDock != null && a.homeDock.tvLeft)) {
                 // This key changes a carousel item in place. Shelf-scroll settlement is unrelated.
                 return false;
@@ -5308,8 +5437,7 @@ final class HomeScreen {
             cachedMaskH = h;
             int[] maskColors = new int[BOTTOM_FEATHER_ALPHAS.length];
             for (int i = 0; i < BOTTOM_FEATHER_ALPHAS.length; i++) {
-                int alpha =
-                        Math.max(0, Math.min(255, Math.round(BOTTOM_FEATHER_ALPHAS[i] * 255f)));
+                int alpha = Math.max(0, Math.min(255, Math.round(BOTTOM_FEATHER_ALPHAS[i] * 255f)));
                 maskColors[i] = Color.argb(alpha, 255, 255, 255);
             }
             featherMaskShader =
@@ -5421,11 +5549,11 @@ final class HomeScreen {
             int bw = bmp.getWidth();
             int bh = bmp.getHeight();
             if (bw <= 0 || bh <= 0) return;
-            float scale =
-                    Math.max(bounds.width() / (float) bw, bounds.height() / (float) bh);
+            float scale = Math.max(bounds.width() / (float) bw, bounds.height() / (float) bh);
             float dw = bw * scale;
             float dh = bh * scale;
-            // Bias horizontal crop slightly right (away from left text column) and preserve headroom.
+            // Bias horizontal crop slightly right (away from left text column) and preserve
+            // headroom.
             float dx = bounds.left + (bounds.width() - dw) * 0.36f;
             float dy = bounds.top + (bounds.height() - dh) * 0.16f;
             dstRectF.set(dx, dy, dx + dw, dy + dh);
@@ -5450,7 +5578,8 @@ final class HomeScreen {
                 return;
             }
             prevPaint.setAlpha(drawableAlpha);
-            int currAlpha = Math.max(0, Math.min(drawableAlpha, Math.round(drawableAlpha * progress)));
+            int currAlpha =
+                    Math.max(0, Math.min(drawableAlpha, Math.round(drawableAlpha * progress)));
             currPaint.setAlpha(currAlpha);
             drawCenterCropped(canvas, prev, bounds, prevPaint);
             drawCenterCropped(canvas, cur, bounds, currPaint);
@@ -5695,6 +5824,7 @@ final class HomeScreen {
         public boolean reservesFocusPixels() {
             return curatedItem != null;
         }
+
         Cms.Video curatedItem;
         private int requestedGeneration = Integer.MIN_VALUE;
         private long requestedAt;
@@ -5733,9 +5863,11 @@ final class HomeScreen {
 
         private void requestVisibleFallback(int generation) {
             if (generation != a.generation || getDrawable() != null) return;
-            portraitFallbackDeferred = navigationBusy || !isShown() || !getGlobalVisibleRect(visibleRect);
+            portraitFallbackDeferred =
+                    navigationBusy || !isShown() || !getGlobalVisibleRect(visibleRect);
             if (portraitFallbackDeferred) {
-                // A visible-range scan reopens this request on return, without restarting the source image.
+                // A visible-range scan reopens this request on return, without restarting the
+                // source image.
                 if (navigationBusy) viewportPostersDeferred = true;
                 return;
             }

@@ -1071,8 +1071,7 @@ final class PlaybackControls {
         currentMobileLandscape = mobileLandscape;
         LinearLayout row = a.row();
         boolean live = "live".equals(site.key);
-        String savedToolbarOrder =
-                a.prefs != null ? TvPlayerToolbarOrder.saved(a.prefs, live) : "";
+        String savedToolbarOrder = a.prefs != null ? TvPlayerToolbarOrder.saved(a.prefs, live) : "";
         if (a.isTvDevice()) {
             populateTvToolbarButtons(row, savedToolbarOrder, live);
         } else {
@@ -1214,8 +1213,7 @@ final class PlaybackControls {
     void rebuildTvToolbarFromPrefs() {
         if (!a.isTvDevice() || dockOverlay == null) return;
         boolean live = "live".equals(site.key);
-        String savedToolbarOrder =
-                a.prefs != null ? TvPlayerToolbarOrder.saved(a.prefs, live) : "";
+        String savedToolbarOrder = a.prefs != null ? TvPlayerToolbarOrder.saved(a.prefs, live) : "";
         hideButtonTooltip(true);
         buttons.clear();
         lastFocusedModernButton = null;
@@ -1314,11 +1312,7 @@ final class PlaybackControls {
                 break;
             case TvPlayerToolbarOrder.KEY_ASPECT:
                 addModernIcon(
-                        row,
-                        "画面比例",
-                        TvPlayerToolbarOrder.KEY_ASPECT,
-                        ICON_ASPECT,
-                        this::aspect);
+                        row, "画面比例", TvPlayerToolbarOrder.KEY_ASPECT, ICON_ASPECT, this::aspect);
                 break;
             case TvPlayerToolbarOrder.KEY_EPG:
                 addModernIcon(
@@ -1453,7 +1447,8 @@ final class PlaybackControls {
                 || a.playerChrome == null
                 || a.playerChrome.overlay == null
                 || anchor == null
-                || buttons.get(key) != anchor || !anchor.hasFocus()) {
+                || buttons.get(key) != anchor
+                || !anchor.hasFocus()) {
             return;
         }
         if (!modernTv) {
@@ -2387,7 +2382,9 @@ final class PlaybackControls {
             b.setHorizontallyScrolling(false);
             b.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
             b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, u * 12.2f);
-            b.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD));
+            b.setTypeface(
+                    android.graphics.Typeface.create(
+                            "sans-serif-medium", android.graphics.Typeface.BOLD));
             b.setTextColor(0xfff5f7fb);
             b.setPadding(pillPadLeft, 0, pillPadRight, 0);
         }
@@ -2795,10 +2792,14 @@ final class PlaybackControls {
                         // Top-left & bottom-right aspect frame corner ticks
                         float tk = r * .13f;
                         float pad = r * .10f;
-                        c.drawLine(cx - hw + pad, cy - hh + pad, cx - hw + pad + tk, cy - hh + pad, p);
-                        c.drawLine(cx - hw + pad, cy - hh + pad, cx - hw + pad, cy - hh + pad + tk, p);
-                        c.drawLine(cx + hw - pad, cy + hh - pad, cx + hw - pad - tk, cy + hh - pad, p);
-                        c.drawLine(cx + hw - pad, cy + hh - pad, cx + hw - pad, cy + hh - pad - tk, p);
+                        c.drawLine(
+                                cx - hw + pad, cy - hh + pad, cx - hw + pad + tk, cy - hh + pad, p);
+                        c.drawLine(
+                                cx - hw + pad, cy - hh + pad, cx - hw + pad, cy - hh + pad + tk, p);
+                        c.drawLine(
+                                cx + hw - pad, cy + hh - pad, cx + hw - pad - tk, cy + hh - pad, p);
+                        c.drawLine(
+                                cx + hw - pad, cy + hh - pad, cx + hw - pad, cy + hh - pad - tk, p);
                         break;
                     }
                 case ICON_MORE:
@@ -3461,7 +3462,9 @@ final class PlaybackControls {
     }
 
     void openExternalPlayer() {
-        if (resolved == null || !Cms.isHttp(resolved.url) || resolved.media.optJSONObject("drm") != null
+        if (resolved == null
+                || !Cms.isHttp(resolved.url)
+                || resolved.media.optJSONObject("drm") != null
                 || !resolved.media.optString("drmScheme", "").isEmpty()) {
             message("当前资源需要应用内播放");
             return;
@@ -3471,12 +3474,15 @@ final class PlaybackControls {
             message("该资源使用应用内专用连接");
             return;
         }
-        if (!resolved.headers.isEmpty() || (site != null && !Cms.inheritedHeaders(site.api, resolved.url, site.headers).isEmpty())) {
+        if (!resolved.headers.isEmpty()
+                || (site != null
+                        && !Cms.inheritedHeaders(site.api, resolved.url, site.headers).isEmpty())) {
             message("该线路需要专用请求头，请选择内置播放器");
             return;
         }
-        android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_VIEW)
-                .setDataAndType(uri, "video/*");
+        android.content.Intent intent =
+                new android.content.Intent(android.content.Intent.ACTION_VIEW)
+                        .setDataAndType(uri, "video/*");
         if (intent.resolveActivity(a.getPackageManager()) == null) {
             message("电视上没有能打开此视频的其他播放器");
             return;
@@ -4888,7 +4894,8 @@ final class PlaybackControls {
             tvPanel.setPadding(a.dp(22), a.dp(16), a.dp(22), a.dp(16));
             android.graphics.drawable.GradientDrawable bg = a.bg(0xe4141c19, 22);
             bg.setStroke(a.dp(1), 0x40ffffff);
-            tvPanel.setBackground(TvGlassTier.createLiquidPanel(a, a.dp(20), TvGlassTier.currentTier(a)));
+            tvPanel.setBackground(
+                    TvGlassTier.createLiquidPanel(a, a.dp(20), TvGlassTier.currentTier(a)));
 
             LinearLayout headerRow = a.row();
             headerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -5818,7 +5825,10 @@ final class PlaybackControls {
                         new int[] {0xf723252d, 0xfa15161c});
         bg.setCornerRadius(a.dp(20));
         bg.setStroke(Math.max(1, a.dp(0.9f)), 0x36ffffff);
-        card.setBackground(a.isTvDevice() ? TvGlassTier.createLiquidPanel(a, a.dp(20), TvGlassTier.currentTier(a)) : bg);
+        card.setBackground(
+                a.isTvDevice()
+                        ? TvGlassTier.createLiquidPanel(a, a.dp(20), TvGlassTier.currentTier(a))
+                        : bg);
 
         // Header row: compact title + live time readout
         LinearLayout headRow = a.row();
@@ -6714,7 +6724,10 @@ final class PlaybackControls {
         if (classicPillTextChanged && a.isTvDevice() && !modernTv && a.playerChrome != null) {
             a.playerChrome.scheduleLayout();
         }
-        if (modernTv && a.isTvDevice() && activeTooltipButton != null && activeTooltipButton.hasFocus()) {
+        if (modernTv
+                && a.isTvDevice()
+                && activeTooltipButton != null
+                && activeTooltipButton.hasFocus()) {
             refreshTooltipForCurrentFocus();
         }
         refreshDanmuBadgeIcon();
@@ -7437,9 +7450,13 @@ final class PlaybackControls {
     }
 
     void visible(boolean visible) {
-        if (visible && a.isTvDevice() && a.playbackControls == this && !dialogOpen
+        if (visible
+                && a.isTvDevice()
+                && a.playbackControls == this
+                && !dialogOpen
                 && renderedTvToolbarOrder != null
-                && !renderedTvToolbarOrder.equals(TvPlayerToolbarOrder.saved(a.prefs, a.isLive()))) {
+                && !renderedTvToolbarOrder.equals(
+                        TvPlayerToolbarOrder.saved(a.prefs, a.isLive()))) {
             rebuildTvToolbarFromPrefs();
         }
         if (visible

@@ -115,8 +115,7 @@ final class TvArtisticTitleView extends FrameLayout {
             explicitMaxLogoHeightPx = Math.round(maxHeightDp * density);
             explicitMaxLogoHeight = true;
             maxLogoHeightPx =
-                    resolveLogoHeightCapPx(
-                            explicitMaxLogoHeightPx, true, compactMode, density);
+                    resolveLogoHeightCapPx(explicitMaxLogoHeightPx, true, compactMode, density);
         }
         logoView.requestLayout();
         logoView.invalidate();
@@ -232,31 +231,51 @@ final class TvArtisticTitleView extends FrameLayout {
             calligraphyView.requestLayout();
             calligraphyView.invalidate();
         }
-        if (!textChanged && !scopeChanged && nextLogo.isEmpty() && logoUrl.startsWith("file:")
+        if (!textChanged
+                && !scopeChanged
+                && nextLogo.isEmpty()
+                && logoUrl.startsWith("file:")
                 && logoUrl.contains("/tv_clearlogo_v3_")) return;
         updateLogoUrl(nextLogo);
-        if ((textChanged || scopeChanged) && nextLogo.isEmpty() && !nextTitle.isEmpty()
-                && host != null && !host.privateMode) {
+        if ((textChanged || scopeChanged)
+                && nextLogo.isEmpty()
+                && !nextTitle.isEmpty()
+                && host != null
+                && !host.privateMode) {
             // A pre-upgrade image can still be drawn offline. Only the resolver may declare
             // the automatic selection current, so this preview cannot suppress re-scraping.
             final int seq = bindSeq;
             final int generation = host.generation;
-            TvClearLogoResolver.LOGO_POOL.execute(() -> {
-                String old = TvClearLogoResolver.findDiskLogo(host.getCacheDir(),
-                        ImmersivePoster.normalizeTitleForBackdrop(nextTitle), nextYear, false);
-                if (!old.isEmpty()) host.ui.post(() -> {
-                    if (seq == bindSeq && generation == host.generation && !host.privateMode
-                            && !host.isFinishing() && title.equals(nextTitle) && year.equals(nextYear)
-                            && scopeToken == scope && logoUrl.isEmpty()) updateLogoUrl(old);
-                });
-            });
+            TvClearLogoResolver.LOGO_POOL.execute(
+                    () -> {
+                        String old =
+                                TvClearLogoResolver.findDiskLogo(
+                                        host.getCacheDir(),
+                                        ImmersivePoster.normalizeTitleForBackdrop(nextTitle),
+                                        nextYear,
+                                        false);
+                        if (!old.isEmpty())
+                            host.ui.post(
+                                    () -> {
+                                        if (seq == bindSeq
+                                                && generation == host.generation
+                                                && !host.privateMode
+                                                && !host.isFinishing()
+                                                && title.equals(nextTitle)
+                                                && year.equals(nextYear)
+                                                && scopeToken == scope
+                                                && logoUrl.isEmpty()) updateLogoUrl(old);
+                                    });
+                    });
         }
     }
 
     void updateLogoUrl(String rawLogoUrl) {
         String nextLogo = rawLogoUrl == null ? "" : rawLogoUrl.trim();
-        if (nextLogo.equals(this.logoUrl) && (nextLogo.isEmpty() || showingClearLogo
-                || (logoLoading && host != null && logoGeneration == host.generation))) {
+        if (nextLogo.equals(this.logoUrl)
+                && (nextLogo.isEmpty()
+                        || showingClearLogo
+                        || (logoLoading && host != null && logoGeneration == host.generation))) {
             return;
         }
         this.logoUrl = nextLogo;
@@ -268,7 +287,10 @@ final class TvArtisticTitleView extends FrameLayout {
             return;
         }
         Bitmap instantBmp = TvClearLogoResolver.peekCachedLogoBitmap(nextLogo);
-        if (instantBmp != null && !instantBmp.isRecycled() && instantBmp.getWidth() > 0 && instantBmp.getHeight() > 0) {
+        if (instantBmp != null
+                && !instantBmp.isRecycled()
+                && instantBmp.getWidth() > 0
+                && instantBmp.getHeight() > 0) {
             ImageLoader.unbindBitmapTarget(host, this);
             applyClearLogoBitmap(instantBmp, false);
             return;
@@ -286,12 +308,16 @@ final class TvArtisticTitleView extends FrameLayout {
                 scopeToken,
                 this,
                 new ImageLoader.BitmapFallbackCallback() {
-                    @Override public void onUnavailable() {
+                    @Override
+                    public void onUnavailable() {
                         if (seq == bindSeq) logoLoading = false;
                     }
 
-                    @Override public void onBitmap(Bitmap bitmap) {
-                        if (seq != bindSeq || host.isFinishing() || host.generation != expectedTicket) return;
+                    @Override
+                    public void onBitmap(Bitmap bitmap) {
+                        if (seq != bindSeq
+                                || host.isFinishing()
+                                || host.generation != expectedTicket) return;
                         logoLoading = false;
                         if (bitmap == null || bitmap.isRecycled()) return;
                         TvClearLogoResolver.rememberCachedLogoBitmap(nextLogo, bitmap);
@@ -414,8 +440,7 @@ final class TvArtisticTitleView extends FrameLayout {
     }
 
     private final class ClearLogoView extends View {
-        private final Paint drawPaint =
-                new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final Paint drawPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final Paint shadowPaint =
                 new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final Paint glowWarmPaint =
@@ -430,7 +455,8 @@ final class TvArtisticTitleView extends FrameLayout {
 
         ClearLogoView(Context context) {
             super(context);
-            shadowPaint.setColorFilter(new PorterDuffColorFilter(0x88000000, PorterDuff.Mode.SRC_IN));
+            shadowPaint.setColorFilter(
+                    new PorterDuffColorFilter(0x88000000, PorterDuff.Mode.SRC_IN));
             glowWarmPaint.setColorFilter(
                     new PorterDuffColorFilter(0x52fff4d8, PorterDuff.Mode.SRC_IN));
             glowWhitePaint.setColorFilter(
@@ -462,7 +488,8 @@ final class TvArtisticTitleView extends FrameLayout {
                             : Math.min(maxLogoHeightPx, MeasureSpec.getSize(heightMeasureSpec));
             if (availW <= 0) availW = maxLogoWidthPx;
             if (availH <= 0) availH = maxLogoHeightPx;
-            float scale = Math.min(availW / (float) bmp.getWidth(), availH / (float) bmp.getHeight());
+            float scale =
+                    Math.min(availW / (float) bmp.getWidth(), availH / (float) bmp.getHeight());
             int w = Math.max(1, Math.round(bmp.getWidth() * scale));
             int h = Math.max(1, Math.round(bmp.getHeight() * scale));
             setMeasuredDimension(w, h);
@@ -792,7 +819,8 @@ final class TvArtisticTitleView extends FrameLayout {
             }
 
             // Subtle cinema-poster gold/jade hairline ornament under fallback title
-            float barW = Math.min(Math.max(54f * density, lastLineW * 0.44f), getWidth() - padX * 2f);
+            float barW =
+                    Math.min(Math.max(54f * density, lastLineW * 0.44f), getWidth() - padX * 2f);
             float barY = lastBaseline + Math.max(2f * density, fm.descent * 0.52f);
             if (barW > 20f && barY + 2f * density < getHeight()) {
                 int barStart = styleVariant == STYLE_WARM_JADE ? 0xc8a7d8c5 : 0xd8f2d282;
@@ -806,7 +834,12 @@ final class TvArtisticTitleView extends FrameLayout {
                                 new int[] {barStart, barEnd},
                                 new float[] {0f, 1f},
                                 Shader.TileMode.CLAMP));
-                canvas.drawRect(padX, barY, padX + barW, barY + Math.max(1.5f, 1.6f * density), ornamentPaint);
+                canvas.drawRect(
+                        padX,
+                        barY,
+                        padX + barW,
+                        barY + Math.max(1.5f, 1.6f * density),
+                        ornamentPaint);
             }
 
             if (!cachedSeal.isEmpty()) {
@@ -821,7 +854,9 @@ final class TvArtisticTitleView extends FrameLayout {
                 sealRect.set(sx, sy, sx + sealW, sy + sealH);
                 int accent = styleVariant == STYLE_WARM_JADE ? 0xffa7d8c5 : 0xffe8c674;
                 sealFillPaint.setColor(0x9610141c);
-                sealStrokePaint.setColor(Color.argb(175, Color.red(accent), Color.green(accent), Color.blue(accent)));
+                sealStrokePaint.setColor(
+                        Color.argb(
+                                175, Color.red(accent), Color.green(accent), Color.blue(accent)));
                 sealStrokePaint.setStrokeWidth(Math.max(1f, 1.1f * density));
                 float corner = 4f * density;
                 canvas.drawRoundRect(sealRect, corner, corner, sealFillPaint);

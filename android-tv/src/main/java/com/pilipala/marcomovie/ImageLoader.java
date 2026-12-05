@@ -635,7 +635,8 @@ final class ImageLoader {
     }
 
     private static boolean reservesFocusPixels(Object target) {
-        return target instanceof FocusSizedPoster && ((FocusSizedPoster) target).reservesFocusPixels();
+        return target instanceof FocusSizedPoster
+                && ((FocusSizedPoster) target).reservesFocusPixels();
     }
 
     interface BitmapFallbackCallback extends BitmapCallback {
@@ -700,7 +701,9 @@ final class ImageLoader {
         final int width = ImageDecodePolicy.targetWidth(targetWidth, false);
         final int height = ImageDecodePolicy.targetHeight(targetHeight, false);
         Bitmap immediate = cachedPosterBitmap(a, normalized, width, height);
-        if (immediate != null && (!focusSized || (immediate.getWidth() >= width && immediate.getHeight() >= height))) {
+        if (immediate != null
+                && (!focusSized
+                        || (immediate.getWidth() >= width && immediate.getHeight() >= height))) {
             callback.onBitmap(immediate);
             return;
         }
@@ -871,10 +874,11 @@ final class ImageLoader {
         // After removal, new binds and cancellation can no longer mutate this entry's waiters.
         for (Waiter waiter : owned.waiters) {
             if (waiter.callback instanceof BitmapFallbackCallback) {
-                a.ui.post(() -> {
-                    if (!a.isFinishing() && isBitmapWaiterStillValid(waiter, a.generation))
-                        ((BitmapFallbackCallback) waiter.callback).onUnavailable();
-                });
+                a.ui.post(
+                        () -> {
+                            if (!a.isFinishing() && isBitmapWaiterStillValid(waiter, a.generation))
+                                ((BitmapFallbackCallback) waiter.callback).onUnavailable();
+                        });
             }
         }
     }
@@ -959,11 +963,13 @@ final class ImageLoader {
             if (image.getAlpha() != 1f) image.setAlpha(1f);
             image.setImageBitmap(preview);
             if (!a.isTvDevice()) com.pilipala.glass.GlassworkSurface.invalidateBackdrop(image);
-            if ((!detail && !focusSized) || (preview.getWidth() >= initialW && preview.getHeight() >= initialH)) {
+            if ((!detail && !focusSized)
+                    || (preview.getWidth() >= initialW && preview.getHeight() >= initialH)) {
                 return;
             }
         }
-        startPosterLoad(a, address, image, detail, ticket, bindToken, scopeToken, initialW, initialH);
+        startPosterLoad(
+                a, address, image, detail, ticket, bindToken, scopeToken, initialW, initialH);
     }
 
     /**
@@ -1657,7 +1663,8 @@ final class ImageLoader {
                             connection.disconnect();
                         }
                         URL u = new URL(currentUrl);
-                        boolean useDoh = forceDoh || TvTmdbArtworkClient.shouldUseDohForHost(u.getHost());
+                        boolean useDoh =
+                                forceDoh || TvTmdbArtworkClient.shouldUseDohForHost(u.getHost());
                         connection =
                                 useDoh
                                         ? TvTmdbArtworkClient.openDohConnection(
@@ -1673,8 +1680,7 @@ final class ImageLoader {
                         }
                         connection.setRequestProperty(
                                 "Accept", "image/webp,image/png,image/jpeg,*/*;q=0.8");
-                        Map<String, String> embyHeaders =
-                                resolveEmbyImageHeaders(a, currentUrl);
+                        Map<String, String> embyHeaders = resolveEmbyImageHeaders(a, currentUrl);
                         for (Map.Entry<String, String> h : embyHeaders.entrySet()) {
                             connection.setRequestProperty(h.getKey(), h.getValue());
                         }
@@ -1693,9 +1699,7 @@ final class ImageLoader {
                         if (lastCode >= 300 && lastCode < 400 && lastCode != 304) {
                             String loc = connection.getHeaderField("Location");
                             if (loc == null || loc.trim().isEmpty()) break;
-                            currentUrl =
-                                    Cms.normalizeHttp(
-                                            new URL(u, loc.trim()).toString());
+                            currentUrl = Cms.normalizeHttp(new URL(u, loc.trim()).toString());
                             continue;
                         }
                         break;
@@ -1730,7 +1734,10 @@ final class ImageLoader {
                         }
                     }
                     break;
-                } catch (UnknownHostException | ConnectException | SocketTimeoutException | SSLException e) {
+                } catch (UnknownHostException
+                        | ConnectException
+                        | SocketTimeoutException
+                        | SSLException e) {
                     lastError = e;
                     if (!candHost.isEmpty() && TvTmdbArtworkClient.shouldUseDohForHost(candHost)) {
                         TvTmdbArtworkClient.markLastHostIpFailed(candHost);

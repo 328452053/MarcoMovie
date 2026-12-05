@@ -26,19 +26,38 @@ final class TvSourceCheck {
     private static final Pattern XML_LIST = Pattern.compile("<list\\b", Pattern.CASE_INSENSITIVE);
 
     enum State {
-        UNTESTED("未测"), HIT("有结果"), EMPTY("正常 · 无结果"), AUTH("需登录或验证"),
-        TIMEOUT("超时"), FAILED("请求失败"), ENGINE_EXIT("扩展进程中断"), BUSY("繁忙 · 待重试");
+        UNTESTED("未测"),
+        HIT("有结果"),
+        EMPTY("正常 · 无结果"),
+        AUTH("需登录或验证"),
+        TIMEOUT("超时"),
+        FAILED("请求失败"),
+        ENGINE_EXIT("扩展进程中断"),
+        BUSY("繁忙 · 待重试");
         final String label;
-        State(String label) { this.label = label; }
-        boolean responsive() { return this == HIT || this == EMPTY; }
-        boolean failedOrTimedOut() { return this == TIMEOUT || this == FAILED || this == ENGINE_EXIT; }
+
+        State(String label) {
+            this.label = label;
+        }
+
+        boolean responsive() {
+            return this == HIT || this == EMPTY;
+        }
+
+        boolean failedOrTimedOut() {
+            return this == TIMEOUT || this == FAILED || this == ENGINE_EXIT;
+        }
     }
 
     static final class Result {
         final State state;
         final long ms;
         final String pass, evidence;
-        Result(State state, long ms) { this(state, ms, "", ""); }
+
+        Result(State state, long ms) {
+            this(state, ms, "", "");
+        }
+
         Result(State state, long ms, String pass, String evidence) {
             this.state = state;
             this.ms = ms;
@@ -47,17 +66,26 @@ final class TvSourceCheck {
         }
 
         boolean checkedIn(String token) {
-            return !token.isEmpty() && pass.equals(token) && state != State.UNTESTED && state != State.BUSY;
+            return !token.isEmpty()
+                    && pass.equals(token)
+                    && state != State.UNTESTED
+                    && state != State.BUSY;
         }
 
-        String encode() { return state.name() + ":" + ms + ":" + pass + ":" + evidence; }
+        String encode() {
+            return state.name() + ":" + ms + ":" + pass + ":" + evidence;
+        }
+
         static Result read(String saved) {
             if (saved != null) {
                 String[] parts = saved.split(":", -1);
                 if (parts.length == 2 || parts.length == 4) {
                     try {
-                        return new Result(State.valueOf(parts[0]), Long.parseLong(parts[1]),
-                                parts.length == 4 ? parts[2] : "", parts.length == 4 ? parts[3] : "");
+                        return new Result(
+                                State.valueOf(parts[0]),
+                                Long.parseLong(parts[1]),
+                                parts.length == 4 ? parts[2] : "",
+                                parts.length == 4 ? parts[3] : "");
                     } catch (IllegalArgumentException invalid) {
                         // A stale or incomplete result may be checked again.
                     }
@@ -98,8 +126,11 @@ final class TvSourceCheck {
     }
 
     private static MessageDigest digest() {
-        try { return MessageDigest.getInstance("SHA-256"); }
-        catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
     }
 
     private static String hex(MessageDigest digest) {
@@ -124,7 +155,10 @@ final class TvSourceCheck {
         MessageDigest digest = digest();
         int records = 0;
         for (Cms.Video video : videos) {
-            if (video == null || video.id == null || video.id.isEmpty() || video.id.startsWith("msearch:")) continue;
+            if (video == null
+                    || video.id == null
+                    || video.id.isEmpty()
+                    || video.id.startsWith("msearch:")) continue;
             add(digest, video.id);
             add(digest, video.title);
             records++;
@@ -134,13 +168,20 @@ final class TvSourceCheck {
 
     private static String route(Cms.Config config, Cms.Site site, Result result) {
         boolean direct = site.supported() || HttpT4Engine.eligible(site);
-        if (!direct && (site.type != 3 || result.state != State.HIT || result.evidence.isEmpty() || site.api.isEmpty()
-                || site.api.startsWith("catpaw://") || site.api.startsWith("emby://")
-                || site.api.startsWith("alist://"))) return "";
+        if (!direct
+                && (site.type != 3
+                        || result.state != State.HIT
+                        || result.evidence.isEmpty()
+                        || site.api.isEmpty()
+                        || site.api.startsWith("catpaw://")
+                        || site.api.startsWith("emby://")
+                        || site.api.startsWith("alist://"))) return "";
         MessageDigest digest = digest();
         add(digest, Integer.toString(site.type));
         add(digest, site.api);
-        add(digest, site.jar == null || site.jar.isEmpty() ? (direct ? "" : config.spider) : site.jar);
+        add(
+                digest,
+                site.jar == null || site.jar.isEmpty() ? (direct ? "" : config.spider) : site.jar);
         add(digest, site.playUrl);
         add(digest, Boolean.toString(site.requiresParser));
         add(digest, site.ext == null ? "" : site.ext.getClass().getName());
@@ -156,8 +197,13 @@ final class TvSourceCheck {
     }
 
     /** Apply only a complete fresh pass. Leave unrelated subscription decisions intact. */
-    static int finishFullPass(Cms.Config config, List<Cms.Site> sites, Map<Cms.Site, String> ids,
-            Map<Cms.Site, Result> results, String token, Set<String> skipped) {
+    static int finishFullPass(
+            Cms.Config config,
+            List<Cms.Site> sites,
+            Map<Cms.Site, String> ids,
+            Map<Cms.Site, Result> results,
+            String token,
+            Set<String> skipped) {
         for (Cms.Site site : sites) {
             Result result = results.get(site);
             if (result == null || !result.checkedIn(token)) return -1;
@@ -180,8 +226,8 @@ final class TvSourceCheck {
                 continue;
             }
             Result prior = results.get(previous);
-            boolean better = result.state != prior.state
-                    ? result.state == State.HIT : result.ms < prior.ms;
+            boolean better =
+                    result.state != prior.state ? result.state == State.HIT : result.ms < prior.ms;
             if (better) winners.put(route, site);
             skipped.add(better ? ids.get(previous) : id);
             duplicates++;
@@ -196,7 +242,9 @@ final class TvSourceCheck {
     }
 
     static boolean eligible(MainActivity a, Cms.Site site) {
-        return site != null && site.searchable && a.available(site)
+        return site != null
+                && site.searchable
+                && a.available(site)
                 && !SourceController.isDedicatedConfigSite(site)
                 && !AccountPanel.isLikelyConfigCenterSite(site);
     }
@@ -214,12 +262,13 @@ final class TvSourceCheck {
 
     static State error(Throwable error) {
         for (Throwable e = error; e != null; e = e.getCause()) {
-            if (e instanceof SocketTimeoutException || e instanceof java.util.concurrent.TimeoutException)
-                return State.TIMEOUT;
-            if (e instanceof SearchCoordinator.VerificationRequiredException || requiresAuth(e.getMessage()))
-                return State.AUTH;
+            if (e instanceof SocketTimeoutException
+                    || e instanceof java.util.concurrent.TimeoutException) return State.TIMEOUT;
+            if (e instanceof SearchCoordinator.VerificationRequiredException
+                    || requiresAuth(e.getMessage())) return State.AUTH;
             if (e instanceof com.pilipala.catpaw.CatPawHost.DrpySourceException
-                    && "drpy_verification_required".equals(((com.pilipala.catpaw.CatPawHost.DrpySourceException)e).code))
+                    && "drpy_verification_required"
+                            .equals(((com.pilipala.catpaw.CatPawHost.DrpySourceException) e).code))
                 return State.AUTH;
             if (e == e.getCause()) break;
         }
@@ -228,9 +277,14 @@ final class TvSourceCheck {
 
     private static boolean requiresAuth(String text) {
         String s = text == null ? "" : text.toLowerCase(Locale.ROOT);
-        return s.contains("未登录") || s.contains("请登录") || s.contains("先登录")
-                || s.contains("需要登录") || s.contains("验证码") || s.contains("登录过期")
-                || s.contains("unauthorized") || s.contains("login required")
+        return s.contains("未登录")
+                || s.contains("请登录")
+                || s.contains("先登录")
+                || s.contains("需要登录")
+                || s.contains("验证码")
+                || s.contains("登录过期")
+                || s.contains("unauthorized")
+                || s.contains("login required")
                 || s.contains("http 401");
     }
 
@@ -238,8 +292,12 @@ final class TvSourceCheck {
         String body = raw == null ? "" : raw.trim();
         if (body.startsWith("{")) {
             JSONObject json = new JSONObject(body);
-            String message = json.optString("msg") + " " + json.optString("message")
-                    + " " + json.optString("error");
+            String message =
+                    json.optString("msg")
+                            + " "
+                            + json.optString("message")
+                            + " "
+                            + json.optString("error");
             int code = json.optInt("code");
             if (code == 401 || requiresAuth(message))
                 throw new SearchCoordinator.VerificationRequiredException();

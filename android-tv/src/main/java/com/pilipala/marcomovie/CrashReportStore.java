@@ -386,7 +386,8 @@ final class CrashReportStore {
         if (trace == null) return "";
         byte[] buffer = new byte[96 * 1024];
         int total = 0, n;
-        while (total < buffer.length && (n = trace.read(buffer, total, buffer.length - total)) > 0) total += n;
+        while (total < buffer.length && (n = trace.read(buffer, total, buffer.length - total)) > 0)
+            total += n;
         StringBuilder frames = new StringBuilder();
         boolean main = false;
         int count = 0;

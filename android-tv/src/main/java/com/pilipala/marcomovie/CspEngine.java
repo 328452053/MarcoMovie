@@ -241,7 +241,8 @@ public final class CspEngine implements SourceEngine {
             ClassLoader previous = caller.getContextClassLoader();
             caller.setContextClassLoader(loader);
             try {
-                Object candidate = loader.loadClass(className).getDeclaredConstructor().newInstance();
+                Object candidate =
+                        loader.loadClass(className).getDeclaredConstructor().newInstance();
                 if (!(candidate instanceof Spider)) throw new IOException("插件父接口与当前宿主不兼容");
                 spider = (Spider) candidate;
                 spider.siteKey = site.key == null ? "" : site.key;
@@ -251,18 +252,26 @@ public final class CspEngine implements SourceEngine {
                     } catch (Throwable ignored) {
                     }
                     boolean usingRequestedJar = primaryJar.equals(requestedJar);
-                    Object ext = usingRequestedJar ? NetdiskCookieSync.approvedExt(app, config, site) : site.ext;
+                    Object ext =
+                            usingRequestedJar
+                                    ? NetdiskCookieSync.approvedExt(app, config, site)
+                                    : site.ext;
                     verifiedPanAccountStore =
                             usingRequestedJar
                                     && "767edff08eb9cd63c69e3a82059cd5b4cbed082d5aa377370c9f857fe00de6dd"
                                             .equals(pluginSha256);
                     // This Pan implementation fetches each provider field as a URL during init.
                     if (verifiedPanAccountStore) {
-                        for (Class<?> parent = candidate.getClass(); parent != null;
+                        for (Class<?> parent = candidate.getClass();
+                                parent != null;
                                 parent = parent.getSuperclass()) {
                             if ("com.github.catvod.spider.Pan".equals(parent.getName())) {
-                                ext = NetdiskCookieSync.panFileExt(app, site.ext,
-                                        NetdiskCookieSync.approvedCredentials(app, config, site));
+                                ext =
+                                        NetdiskCookieSync.panFileExt(
+                                                app,
+                                                site.ext,
+                                                NetdiskCookieSync.approvedCredentials(
+                                                        app, config, site));
                                 break;
                             }
                         }
@@ -350,8 +359,9 @@ public final class CspEngine implements SourceEngine {
             // Single-site JARs can implement only Spider.init(Context, String).
             java.lang.reflect.Method bootstrap = null;
             try {
-                bootstrap = loader.loadClass("com.github.catvod.spider.Init")
-                        .getMethod("init", Context.class);
+                bootstrap =
+                        loader.loadClass("com.github.catvod.spider.Init")
+                                .getMethod("init", Context.class);
             } catch (ClassNotFoundException | NoSuchMethodException optionalBootstrapMissing) {
                 // The selected spider still has to load and initialize successfully.
             }
@@ -1326,11 +1336,22 @@ public final class CspEngine implements SourceEngine {
                     if (page <= 1) {
                         boolean signatureUnsupported = false;
                         try {
-                            if (requireResponse && spider.getClass().getMethod("searchContent", String.class,
-                                    boolean.class).getDeclaringClass() == Spider.class) {
-                                if (spider.getClass().getMethod("searchContent", String.class, boolean.class,
-                                        String.class).getDeclaringClass() == Spider.class)
-                                    throw new IOException("插件未提供搜索接口");
+                            if (requireResponse
+                                    && spider.getClass()
+                                                    .getMethod(
+                                                            "searchContent",
+                                                            String.class,
+                                                            boolean.class)
+                                                    .getDeclaringClass()
+                                            == Spider.class) {
+                                if (spider.getClass()
+                                                .getMethod(
+                                                        "searchContent",
+                                                        String.class,
+                                                        boolean.class,
+                                                        String.class)
+                                                .getDeclaringClass()
+                                        == Spider.class) throw new IOException("插件未提供搜索接口");
                                 signatureUnsupported = true;
                             } else raw = spider.searchContent(keyword, false);
                         } catch (NoSuchMethodError
@@ -1652,15 +1673,19 @@ public final class CspEngine implements SourceEngine {
             if (address.startsWith("file:")) {
                 File local = new File(URI.create(address)).getCanonicalFile();
                 return local.getPath().startsWith(filesDir.getCanonicalPath() + File.separator)
-                        ? verifiedShaForFile(local) : null;
+                        ? verifiedShaForFile(local)
+                        : null;
             }
             if (!Cms.isHttp(address)) return null;
             File folder = new File(filesDir, "csp");
-            File choice = new File(folder, "selection-" + hex(declaration.getBytes("UTF-8")) + ".txt");
+            File choice =
+                    new File(folder, "selection-" + hex(declaration.getBytes("UTF-8")) + ".txt");
             if (!choice.isFile() || choice.length() != 64) return null;
             try (InputStream input = new FileInputStream(choice)) {
                 String id = Cms.read(input, 64);
-                return id.matches("[0-9a-f]{64}") && new File(folder, id + ".jar").isFile() ? id : null;
+                return id.matches("[0-9a-f]{64}") && new File(folder, id + ".jar").isFile()
+                        ? id
+                        : null;
             }
         } catch (Exception ignored) {
             return null;

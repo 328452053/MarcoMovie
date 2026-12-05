@@ -384,8 +384,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         int defaultSplit =
                 Math.max(
                         300,
-                        Math.round(
-                                safeWinH - ((safeFont > 1.15f || safeWinH < 470f) ? 50f : 58f)));
+                        Math.round(safeWinH - ((safeFont > 1.15f || safeWinH < 470f) ? 50f : 58f)));
         int budgetDp = splitHeightDp > 0 ? Math.max(300, splitHeightDp) : defaultSplit;
 
         int total =
@@ -970,7 +969,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         if (reuse) resumePendingSources();
     }
 
-    static List<Cms.Site> pendingSources(List<Cms.Site> sites, Map<String, SourceResult> completed) {
+    static List<Cms.Site> pendingSources(
+            List<Cms.Site> sites, Map<String, SourceResult> completed) {
         List<Cms.Site> pending = new ArrayList<>();
         for (Cms.Site site : sites) {
             if (site != null && !completed.containsKey(site.key)) pending.add(site);
@@ -979,13 +979,17 @@ public final class GlobalSearchScreen implements AutoCloseable {
     }
 
     private void resumePendingSources() {
-        if (!current() || coordinator != null || submitted.isEmpty() || finished >= sourceCount) return;
+        if (!current() || coordinator != null || submitted.isEmpty() || finished >= sourceCount)
+            return;
         List<Cms.Site> pending = new ArrayList<>();
         for (Cms.Site site : pendingSources(searchSites, results)) {
             if (a.isSiteEnabledInMultiSource(site.key)) {
                 pending.add(site);
             } else {
-                results.put(site.key, new SourceResult(site, Collections.emptyList(), SearchCoordinator.Outcome.BUSY));
+                results.put(
+                        site.key,
+                        new SourceResult(
+                                site, Collections.emptyList(), SearchCoordinator.Outcome.BUSY));
             }
         }
         recount();
@@ -1107,7 +1111,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         split.setClipToPadding(false);
         a.body.addView(split, new LinearLayout.LayoutParams(-1, splitHeightPx));
 
-        // ---- Left Input Panel (~34% width, collapsible frosted glass dock with zero Y-jitter) ----
+        // ---- Left Input Panel (~34% width, collapsible frosted glass dock with zero Y-jitter)
+        // ----
         int leftPadHDp = leftMetrics.leftPadHDp;
         int leftPadVDp = leftMetrics.leftPadVDp;
         LinearLayout left = a.vertical();
@@ -1205,7 +1210,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         leftSugLp.bottomMargin = a.dp(leftMetrics.reservedInnerGapDp);
         tvReservedSuggestZone.addView(tvLeftSuggestionScroll, leftSugLp);
 
-        // 3b. Lower Sub-Slot: Pinyin composition badge + horizontal candidate pills (ALWAYS VISIBLE)
+        // 3b. Lower Sub-Slot: Pinyin composition badge + horizontal candidate pills (ALWAYS
+        // VISIBLE)
         tvPinyinSlot = new FrameLayout(a);
         tvPinyinSlot.setTag("search-pinyin-slot");
         tvPinyinSlot.setFocusable(false);
@@ -1359,7 +1365,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
                                             : android.view.FocusFinder.getInstance()
                                                     .findNextFocus(this, focused, View.FOCUS_LEFT);
                             if (shouldAutoExpandOnLeftBoundary(
-                                    true, tvLeftCollapsed, nextLeft == null || nextLeft == focused)) {
+                                    true,
+                                    tvLeftCollapsed,
+                                    nextLeft == null || nextLeft == focused)) {
                                 return restoreLeftFocus();
                             }
                         }
@@ -1376,7 +1384,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         layoutPaneProgress(0f);
         observePaneFocus(split, keyboardScroll, right);
 
-        // Auto-collapse left keyboard panel whenever DPAD focus leaves tvLeftPanel into tvRightPanel.
+        // Auto-collapse left keyboard panel whenever DPAD focus leaves tvLeftPanel into
+        // tvRightPanel.
         final android.view.ViewTreeObserver.OnGlobalFocusChangeListener splitFocusCollapseSync =
                 (oldFocus, newFocus) -> {
                     if (!current() || tvLeftPanel == null || tvRightPanel == null) return;
@@ -1455,7 +1464,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
                             GradientDrawable gbg = (GradientDrawable) groupScopeBtn.getBackground();
                             boolean filteredGroup = !activeSearchGroup.isEmpty();
                             int restFill = filteredGroup ? BG_FILTER_SELECTED : BG_FILTER;
-                            int restStroke = filteredGroup ? BORDER_FILTER_SELECTED : Color.TRANSPARENT;
+                            int restStroke =
+                                    filteredGroup ? BORDER_FILTER_SELECTED : Color.TRANSPARENT;
                             gbg.setColor(FocusMotion.lerpColor(restFill, 0xfff5f5f7, p));
                             gbg.setStroke(
                                     groupIdleStrokePx,
@@ -1915,8 +1925,10 @@ public final class GlobalSearchScreen implements AutoCloseable {
 
                     @Override
                     public boolean onKeyDown(int keyCode, KeyEvent event) {
-                        if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && !imeActive &&
-                                tvLeftSuggestionScroll != null && tvLeftSuggestionScroll.isShown()
+                        if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                                && !imeActive
+                                && tvLeftSuggestionScroll != null
+                                && tvLeftSuggestionScroll.isShown()
                                 && tvLeftSuggestions.getChildCount() > 0
                                 && tvLeftSuggestions.getChildAt(0).requestFocus()) return true;
                         if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER
@@ -2123,8 +2135,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 (v, keyCode, event) -> {
                     if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT
                             && event.getAction() == KeyEvent.ACTION_DOWN) {
-                        if (b == retryAllBtn
-                                        || b == retrySource || b == moreResults) {
+                        if (b == retryAllBtn || b == retrySource || b == moreResults) {
                             return restoreLeftFocus();
                         }
                     }
@@ -3117,9 +3128,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                                 : "abcdefghijklmnopqrstuvwxyz'";
         boolean tvGrid = a.isTvDevice() && tvLeftMetrics != null;
         int keyHeightPx =
-                tvGrid
-                        ? a.dp(tvLeftMetrics.keyHeightDp)
-                        : (a.isTvDevice() ? a.dp(34) : a.dp(28));
+                tvGrid ? a.dp(tvLeftMetrics.keyHeightDp) : (a.isTvDevice() ? a.dp(34) : a.dp(28));
         int keyMarginHPx = tvGrid ? a.dp(tvLeftMetrics.keyMarginHDp) : a.dp(2);
         int keyMarginVPx = tvGrid ? a.dp(tvLeftMetrics.keyMarginVDp) : a.dp(1.5f);
         final int keyColumns = 6;
@@ -3478,7 +3487,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         boolean showCand = composing;
         if (composition != null) {
             if (!showCand && !imeActive && !imeDraft.composing()) {
-                composition.setText(a.privateMode && keyboard != null ? modeLabel(keyboard.mode()) : "候选联想");
+                composition.setText(
+                        a.privateMode && keyboard != null ? modeLabel(keyboard.mode()) : "候选联想");
             }
             composition.setVisibility(showCand ? View.GONE : View.VISIBLE);
         }
@@ -3582,8 +3592,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             List<String> titles, final int expectedTicket, final boolean requireTicketMatch) {
         if (tvLeftSuggestions == null || tvLeftSuggestionScroll == null) return;
         if (titles == null || titles.isEmpty()) {
-            renderTvLeftSuggestionGuide(
-                    requireTicketMatch ? "继续输入可实时联想片名…" : "输入首字母实时联想片名…");
+            renderTvLeftSuggestionGuide(requireTicketMatch ? "继续输入可实时联想片名…" : "输入首字母实时联想片名…");
             return;
         }
         boolean hadFocus = isFocusInside(tvLeftSuggestions, a.getCurrentFocus());
@@ -3692,8 +3701,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
     private void populateTvDefaultLeftSuggestions() {
         if (!a.isTvDevice() || tvReservedSuggestZone == null || tvLeftSuggestions == null) return;
         if (a.privateMode || imeDraft.composing()) {
-            renderTvLeftSuggestionGuide(
-                    imeDraft.composing() ? "输入法组词中，确认后联想…" : "输入首字母实时联想片名…");
+            renderTvLeftSuggestionGuide(imeDraft.composing() ? "输入法组词中，确认后联想…" : "输入首字母实时联想片名…");
             return;
         }
         List<String> defaults = collectTvDefaultLeftSuggestions();
@@ -3772,9 +3780,11 @@ public final class GlobalSearchScreen implements AutoCloseable {
                                 a.ui.post(
                                         () -> {
                                             if (!acceptsTitleSuggestions(ticket, query)) return;
-                                            if (a.isTvDevice() && !keyboard.composition().isEmpty()) {
+                                            if (a.isTvDevice()
+                                                    && !keyboard.composition().isEmpty()) {
                                                 predictedFor = query;
-                                                predictedTitle = values.isEmpty() ? "" : values.get(0);
+                                                predictedTitle =
+                                                        values.isEmpty() ? "" : values.get(0);
                                                 scheduleSearch();
                                             }
                                             titleSuggestions.removeAllViews();
@@ -4172,7 +4182,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
     private String effectiveSearchTerm() {
         if (keyboard == null) return "";
         if (!a.isTvDevice() || keyboard.composition().isEmpty()) return keyboard.query().trim();
-        if (!predictedTitle.isEmpty() && keyboard.query().trim().equals(predictedFor)) return predictedTitle;
+        if (!predictedTitle.isEmpty() && keyboard.query().trim().equals(predictedFor))
+            return predictedTitle;
         List<PinyinKeyboardModel.Candidate> choices = keyboard.candidates();
         if (!choices.isEmpty()) return keyboard.committed() + choices.get(0).text;
         return keyboard.committed().trim();
@@ -4344,18 +4355,25 @@ public final class GlobalSearchScreen implements AutoCloseable {
             return;
         }
         String[] labels = new String[groups.size() + 1];
-        List<Cms.Site> included = a.tvSourceCheck.included(a.config, allAvailable, TvSourceCheck.skipped(a.prefs));
+        List<Cms.Site> included =
+                a.tvSourceCheck.included(a.config, allAvailable, TvSourceCheck.skipped(a.prefs));
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (Cms.Site site : included) {
             String group = SourcePicker.siteGroup(site);
             Integer n = counts.get(group);
             counts.put(group, n == null ? 1 : n + 1);
         }
-        labels[0] = (activeSearchGroup.isEmpty() ? "● " : "") + "全部分组（" + included.size() + " 个参与搜索）";
+        labels[0] =
+                (activeSearchGroup.isEmpty() ? "● " : "") + "全部分组（" + included.size() + " 个参与搜索）";
         for (int i = 0; i < groups.size(); i++) {
             String g = groups.get(i);
             Integer count = counts.get(g);
-            labels[i + 1] = (g.equals(activeSearchGroup) ? "● " : "") + g + "（" + (count == null ? 0 : count) + "）";
+            labels[i + 1] =
+                    (g.equals(activeSearchGroup) ? "● " : "")
+                            + g
+                            + "（"
+                            + (count == null ? 0 : count)
+                            + "）";
         }
         new AppDialog.Builder(a)
                 .setTitle("选择搜索分组")
@@ -4453,8 +4471,11 @@ public final class GlobalSearchScreen implements AutoCloseable {
         List<Cms.Site> allAvailable = collectAvailableSearchSites();
         refreshGroupScopeButton(allAvailable);
         List<Cms.Site> groupSites = filterSitesByGroup(allAvailable, activeSearchGroup);
-        List<Cms.Site> sources = a.isTvDevice()
-                ? a.tvSourceCheck.included(a.config, groupSites, TvSourceCheck.skipped(a.prefs)) : groupSites;
+        List<Cms.Site> sources =
+                a.isTvDevice()
+                        ? a.tvSourceCheck.included(
+                                a.config, groupSites, TvSourceCheck.skipped(a.prefs))
+                        : groupSites;
         excludedBySourceCheck = groupSites.size() - sources.size();
         final int total = sources.size();
         sourceCount = total;
@@ -4492,12 +4513,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             status.setText(
                     activeSearchGroup.isEmpty()
                             ? ("正在搜索全部 " + total + " 个来源…")
-                            : ("正在搜索"
-                                    + "「"
-                                    + activeSearchGroup
-                                    + "」分组 "
-                                    + total
-                                    + " 个来源…"));
+                            : ("正在搜索" + "「" + activeSearchGroup + "」分组 " + total + " 个来源…"));
         }
         renderResults();
         if (autoCollapseLeft) {
@@ -4509,9 +4525,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         startSources(sources, query, serial);
     }
 
-    void startSources(
-            List<Cms.Site> sources,
-            String query, int serial) {
+    void startSources(List<Cms.Site> sources, String query, int serial) {
         final TvSearchContext context = pageContext;
         if (!current()
                 || serial != searchSerial
@@ -4553,12 +4567,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         sessionOwner[0] =
                 new SearchCoordinator(
                         (site, keyword) ->
-                                firstPage(
-                                        context,
-                                        site,
-                                        query,
-                                        batches,
-                                        initialPerSource),
+                                firstPage(context, site, query, batches, initialPerSource),
                         (site, videos, outcome) ->
                                 a.ui.post(
                                         () -> {
@@ -4698,9 +4707,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         coordinator.start(sources, query);
     }
 
-    List<Cms.Video> searchSource(
-            Cms.Site site, String query)
-            throws Exception {
+    List<Cms.Video> searchSource(Cms.Site site, String query) throws Exception {
         return SearchVariants.runVideos(
                 query,
                 Collections.singletonList(query),
@@ -5117,13 +5124,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         final SearchCoordinator[] retryOwner = new SearchCoordinator[1];
         retryOwner[0] =
                 new SearchCoordinator(
-                        (site, ignored) ->
-                                firstPage(
-                                        context,
-                                        site,
-                                        query,
-                                        batches,
-                                        stepCap),
+                        (site, ignored) -> firstPage(context, site, query, batches, stepCap),
                         (site, videos, outcome) ->
                                 a.ui.post(
                                         () -> {
@@ -5383,7 +5384,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         for (SourceResult source : results.values()) {
             if (source.videos == null || source.videos.isEmpty()) continue;
             if (!filterButtons.containsKey(source.site.key)) {
-                if (addedNow >= maxPerPass || (a.isTvDevice() && filterButtons.size() >= visibleSourceLimit)) {
+                if (addedNow >= maxPerPass
+                        || (a.isTvDevice() && filterButtons.size() >= visibleSourceLimit)) {
                     moreFiltersPending = true;
                     break;
                 }
@@ -5392,15 +5394,21 @@ public final class GlobalSearchScreen implements AutoCloseable {
             }
         }
         updateFilterLabels();
-        boolean atLimit = a.isTvDevice() && moreFiltersPending && filterButtons.size() >= visibleSourceLimit;
+        boolean atLimit =
+                a.isTvDevice() && moreFiltersPending && filterButtons.size() >= visibleSourceLimit;
         if (atLimit) {
             if (moreSourcesButton == null || moreSourcesButton.getParent() != sourceFilters) {
-                moreSourcesButton = a.button("更多来源", "search-filter-more", () -> {
-                    int firstNew = filterButtons.size();
-                    visibleSourceLimit += 24;
-                    renderFilters();
-                    if (sourceFilters.getChildCount() > firstNew) sourceFilters.getChildAt(firstNew).requestFocus();
-                });
+                moreSourcesButton =
+                        a.button(
+                                "更多来源",
+                                "search-filter-more",
+                                () -> {
+                                    int firstNew = filterButtons.size();
+                                    visibleSourceLimit += 24;
+                                    renderFilters();
+                                    if (sourceFilters.getChildCount() > firstNew)
+                                        sourceFilters.getChildAt(firstNew).requestFocus();
+                                });
                 sourceFilters.addView(moreSourcesButton, new LinearLayout.LayoutParams(-2, -1));
             }
         } else if (moreSourcesButton != null && moreSourcesButton.getParent() == sourceFilters) {
@@ -5449,9 +5457,11 @@ public final class GlobalSearchScreen implements AutoCloseable {
                             p -> {
                                 boolean selected = key.equals(activeFilter);
                                 int baseFill = selected ? BG_FILTER_SELECTED : BG_FILTER;
-                                int baseStroke = selected ? BORDER_FILTER_SELECTED : Color.TRANSPARENT;
+                                int baseStroke =
+                                        selected ? BORDER_FILTER_SELECTED : Color.TRANSPARENT;
                                 int baseText = selected ? TEXT_PRIMARY : TEXT_SECONDARY;
-                                pillBg.setColor(FocusMotion.lerpColor(baseFill, TvV17Theme.FOCUS, p));
+                                pillBg.setColor(
+                                        FocusMotion.lerpColor(baseFill, TvV17Theme.FOCUS, p));
                                 pillBg.setStroke(
                                         selected ? idleStrokePx : 0,
                                         FocusMotion.lerpColor(baseStroke, Color.TRANSPARENT, p));
@@ -5535,7 +5545,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, a.dp(32));
         size.setMargins(a.dp(2), 0, a.dp(7), 0);
-        int beforeMore = moreSourcesButton == null ? -1 : sourceFilters.indexOfChild(moreSourcesButton);
+        int beforeMore =
+                moreSourcesButton == null ? -1 : sourceFilters.indexOfChild(moreSourcesButton);
         sourceFilters.addView(b, beforeMore, size);
         filterButtons.put(key, b);
         filterNames.put(key, label);
@@ -5759,15 +5770,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
 
     private List<TvSearchMatcher.Hit> collectRankedHitsForFilter(String filterKey) {
         if (submitted.isEmpty() || results.isEmpty()) return Collections.emptyList();
-        List<TvSearchMatcher.Hit> hits =
-                TvSearchMatcher.sourceHits(results.values(), filterKey);
+        List<TvSearchMatcher.Hit> hits = TvSearchMatcher.sourceHits(results.values(), filterKey);
         if (filterKey == null || filterKey.isEmpty()) {
-            lastAllCountKey =
-                    searchSerial
-                            + "|"
-                            + searchSourceArrivals
-                            + "|"
-                            + results.size();
+            lastAllCountKey = searchSerial + "|" + searchSourceArrivals + "|" + results.size();
             lastAllCountValue = hits.size();
         }
         return hits;
@@ -5779,12 +5784,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
 
     void updateFilterLabels() {
         int totalVideos = -1;
-        String expectedCountKey =
-                searchSerial
-                        + "|"
-                        + searchSourceArrivals
-                        + "|"
-                        + results.size();
+        String expectedCountKey = searchSerial + "|" + searchSourceArrivals + "|" + results.size();
         for (Map.Entry<String, Button> entry : filterButtons.entrySet()) {
             Button b = entry.getValue();
             String key = entry.getKey();
@@ -6711,8 +6711,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
 
         void submitList(final List<TvSearchMatcher.Hit> next) {
             final List<TvSearchMatcher.Hit> oldList = new ArrayList<>(items);
-            final List<TvSearchMatcher.Hit> newList =
-                    next == null ? Collections.emptyList() : next;
+            final List<TvSearchMatcher.Hit> newList = next == null ? Collections.emptyList() : next;
             DiffUtil.DiffResult diff =
                     DiffUtil.calculateDiff(
                             new DiffUtil.Callback() {
@@ -7016,7 +7015,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         int groupIdx =
                                 ssl != null ? ssl.getSpanGroupIndex(pos, columns) : (pos / columns);
                         if (keyCode == KeyEvent.KEYCODE_DPAD_UP && groupIdx == 0) {
-                            if (sourceFilters != null && sourceFilters.isShown() && focusActiveFilterPill()) return true;
+                            if (sourceFilters != null
+                                    && sourceFilters.isShown()
+                                    && focusActiveFilterPill()) return true;
                             if (suggestionScroll != null
                                     && suggestionScroll.getVisibility() == View.VISIBLE
                                     && titleSuggestions != null) {
@@ -7428,9 +7429,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         if (history.isEmpty()) {
             TextView hint =
                     a.text(
-                            a.privateMode
-                                    ? "隐私模式已开启，不保存也不显示历史搜索词。"
-                                    : "输入片名或关键词搜索，结果按各片源返回的顺序展示。",
+                            a.privateMode ? "隐私模式已开启，不保存也不显示历史搜索词。" : "输入片名或关键词搜索，结果按各片源返回的顺序展示。",
                             15,
                             MainActivity.MUTED);
             hint.setLineSpacing(a.dp(6), 1);

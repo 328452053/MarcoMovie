@@ -142,8 +142,7 @@ final class TvLiveChannelDrawer {
                 if (activeGroupName.equals(g.name)) {
                     int idx = g.channels.indexOf(currentPlaying);
                     if (idx >= 0) {
-                        pendingFocusChannelKey =
-                                LivePreferences.channelOrderKeyAt(g.channels, idx);
+                        pendingFocusChannelKey = LivePreferences.channelOrderKeyAt(g.channels, idx);
                     }
                     break;
                 }
@@ -195,13 +194,7 @@ final class TvLiveChannelDrawer {
             GradientDrawable glassBg =
                     new GradientDrawable(
                             GradientDrawable.Orientation.LEFT_RIGHT,
-                            new int[] {
-                                0x8e04070e,
-                                0x72060b16,
-                                0x4e080f1d,
-                                0x240a1222,
-                                0x000a1222
-                            });
+                            new int[] {0x8e04070e, 0x72060b16, 0x4e080f1d, 0x240a1222, 0x000a1222});
             container.setBackground(glassBg);
         }
         container.setClipChildren(false);
@@ -265,18 +258,22 @@ final class TvLiveChannelDrawer {
 
         if (!a.reduced) {
             container.setTranslationX(-drawerW);
-            container.animate()
+            container
+                    .animate()
                     .translationX(0f)
                     .setDuration(160L)
                     .setInterpolator(new DecelerateInterpolator())
                     .start();
         }
         dialog.show();
-        final View initialFocus = lastFocusedChannelView != null ? lastFocusedChannelView : firstChannelFocusView;
+        final View initialFocus =
+                lastFocusedChannelView != null ? lastFocusedChannelView : firstChannelFocusView;
         if (initialFocus != null) {
             a.ui.postDelayed(
                     () -> {
-                        if (dialog != null && dialog.isShowing() && initialFocus.isAttachedToWindow()) {
+                        if (dialog != null
+                                && dialog.isShowing()
+                                && initialFocus.isAttachedToWindow()) {
                             if (channelScroll != null && initialFocus != firstChannelFocusView) {
                                 int viewH = channelScroll.getHeight();
                                 int scrollY =
@@ -519,7 +516,9 @@ final class TvLiveChannelDrawer {
                         "↕ 上下键排台",
                         "drawer-action-reorder",
                         () -> {
-                            if (groups.isEmpty() || activeGroupIdx < 0 || activeGroupIdx >= groups.size()) {
+                            if (groups.isEmpty()
+                                    || activeGroupIdx < 0
+                                    || activeGroupIdx >= groups.size()) {
                                 return;
                             }
                             reorderMode = !reorderMode;
@@ -535,7 +534,9 @@ final class TvLiveChannelDrawer {
                         "📱 扫码拖动排台",
                         "drawer-action-qr-order",
                         () -> {
-                            if (groups.isEmpty() || activeGroupIdx < 0 || activeGroupIdx >= groups.size()) {
+                            if (groups.isEmpty()
+                                    || activeGroupIdx < 0
+                                    || activeGroupIdx >= groups.size()) {
                                 return;
                             }
                             LiveCatalog.Group g = groups.get(activeGroupIdx);
@@ -876,8 +877,7 @@ final class TvLiveChannelDrawer {
                 targetIndex = i;
             }
         }
-        final int syncLimit =
-                Math.min(group.channels.size(), Math.max(64, targetIndex + 24));
+        final int syncLimit = Math.min(group.channels.size(), Math.max(64, targetIndex + 24));
         View pendingFocus = null;
         LiveCatalog.Channel pendingCh = null;
         String pendingKey = "";
@@ -904,8 +904,7 @@ final class TvLiveChannelDrawer {
         }
 
         if (syncLimit < group.channels.size()) {
-            scheduleChannelBatchAppend(
-                    batchSerial, group, orderKeys, playing, favs, syncLimit);
+            scheduleChannelBatchAppend(batchSerial, group, orderKeys, playing, favs, syncLimit);
         }
 
         if (pendingCh == null && !group.channels.isEmpty()) {
@@ -1089,9 +1088,7 @@ final class TvLiveChannelDrawer {
         // Glowing left vertical focus accent bar (visible on focus / playing)
         View focusBar = new View(a);
         focusBar.setBackground(
-                isPlaying
-                        ? TvV17Surface.rounded(0xff34d399, a.dp(999), 0, 0)
-                        : null);
+                isPlaying ? TvV17Surface.rounded(0xff34d399, a.dp(999), 0, 0) : null);
         focusBar.setAlpha(isPlaying ? 0.9f : 0f);
         LinearLayout.LayoutParams fbLp = new LinearLayout.LayoutParams(a.dp(3.5f), a.dp(26));
         fbLp.rightMargin = a.dp(6);
@@ -1099,8 +1096,7 @@ final class TvLiveChannelDrawer {
 
         Integer numObj = globalChannelNumbers.get(channel);
         String numLabel = isPlaying ? "▶" : (numObj != null ? String.valueOf(numObj) : "");
-        TextView numTv =
-                a.text(numLabel, 11f, isPlaying ? 0xff34d399 : 0x99cbd5e1);
+        TextView numTv = a.text(numLabel, 11f, isPlaying ? 0xff34d399 : 0x99cbd5e1);
         numTv.setTypeface(null, Typeface.BOLD);
         numTv.setGravity(Gravity.CENTER);
         UiCompat.setShadowLayer(numTv, a.dp(2), 0, a.dp(1), 0xaa000000);
@@ -1113,10 +1109,7 @@ final class TvLiveChannelDrawer {
                 hasRealLogo
                         ? null
                         : TvV17Surface.rounded(
-                                channelMonogramBgColor(channel.name),
-                                a.dp(9),
-                                0,
-                                0));
+                                channelMonogramBgColor(channel.name), a.dp(9), 0, 0));
         TextView mono = a.text(LivePreferences.channelMonogram(channel.name), 11f, 0xffeef4ff);
         mono.setTypeface(null, Typeface.BOLD);
         mono.setGravity(Gravity.CENTER);
@@ -1203,8 +1196,7 @@ final class TvLiveChannelDrawer {
         }
         row.addView(info, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        final int unfocusedSubColor =
-                !recentSlotEpg.isEmpty() ? 0xd0d6e8ff : 0x90cbd5e1;
+        final int unfocusedSubColor = !recentSlotEpg.isEmpty() ? 0xd0d6e8ff : 0x90cbd5e1;
         final View progFillRef = progFill;
         final View focusBarRef = focusBar;
         a.pressFeedback(row);
@@ -1266,9 +1258,7 @@ final class TvLiveChannelDrawer {
                             focusBarRef.setAlpha(0f);
                         }
                         nameTv.setTextColor(
-                                focused
-                                        ? Color.WHITE
-                                        : (isPlaying ? 0xffd1fae5 : 0xeeffffff));
+                                focused ? Color.WHITE : (isPlaying ? 0xffd1fae5 : 0xeeffffff));
                         subTv.setTextColor(
                                 focused
                                         ? (isPlaying ? 0xffa7f3d0 : 0xffe0f2fe)
@@ -1281,10 +1271,7 @@ final class TvLiveChannelDrawer {
                         if (progFillRef != null) {
                             progFillRef.setBackground(
                                     TvV17Surface.rounded(
-                                            focused ? Color.WHITE : 0xaa93c5fd,
-                                            a.dp(999),
-                                            0,
-                                            0));
+                                            focused ? Color.WHITE : 0xaa93c5fd, a.dp(999), 0, 0));
                         }
                         row.animate()
                                 .translationX(focused ? a.dp(4) : 0f)
@@ -1499,8 +1486,7 @@ final class TvLiveChannelDrawer {
 
         epgStreamsMetaView.setText(
                 channel.streams.size() > 1 ? ("共 " + channel.streams.size() + " 条备选线路") : "单路直连");
-        boolean showSwitchStream =
-                channel == currentPlayingChannel() && channel.streams.size() > 1;
+        boolean showSwitchStream = channel == currentPlayingChannel() && channel.streams.size() > 1;
         streamActionBtn.setVisibility(showSwitchStream ? View.VISIBLE : View.GONE);
     }
 
@@ -1569,11 +1555,7 @@ final class TvLiveChannelDrawer {
         actions.add(
                 () -> {
                     LivePreferences.reorderChannel(
-                            a,
-                            group.name,
-                            group.channels,
-                            channelIdx,
-                            LivePreferences.ORDER_RESET);
+                            a, group.name, group.channels, channelIdx, LivePreferences.ORDER_RESET);
                     reorderMode = false;
                     reorderChannelKey = "";
                     pendingFocusChannelKey = orderKey;
@@ -1641,7 +1623,9 @@ final class TvLiveChannelDrawer {
                 groupName,
                 channels,
                 defaultGroupChannels(
-                        a, a != null && a.liveSession != null ? a.liveSession.catalog : null, groupName),
+                        a,
+                        a != null && a.liveSession != null ? a.liveSession.catalog : null,
+                        groupName),
                 onChanged);
     }
 
@@ -1805,8 +1789,7 @@ final class TvLiveChannelDrawer {
                 List<LiveCatalog.Channel> defaultChannels,
                 Listener listener)
                 throws IOException {
-            this.host =
-                    lanHost == null || lanHost.trim().isEmpty() ? "127.0.0.1" : lanHost.trim();
+            this.host = lanHost == null || lanHost.trim().isEmpty() ? "127.0.0.1" : lanHost.trim();
             this.groupName = groupName == null ? "" : groupName;
             this.listener = listener;
             this.currentKeys = new ArrayList<>(LivePreferences.assignGroupChannelKeys(channels));

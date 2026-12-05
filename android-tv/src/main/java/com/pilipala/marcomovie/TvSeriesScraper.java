@@ -2167,7 +2167,8 @@ final class TvSeriesScraper {
                             && fromLine != null
                             && fromLine.episodes != null
                             && fromLine.episodes.size() == targetLine.episodes.size()
-                            && fromScraped.sourceOrderScrambled != targetScraped.sourceOrderScrambled;
+                            && fromScraped.sourceOrderScrambled
+                                    != targetScraped.sourceOrderScrambled;
             int targetIdx = flip ? (targetLine.episodes.size() - 1 - fromIdx) : fromIdx;
             if (targetIdx >= 0 && targetIdx < targetLine.episodes.size()) {
                 return targetLine.episodes.get(targetIdx);
@@ -2180,7 +2181,8 @@ final class TvSeriesScraper {
         if (rawLineName == null) return "";
         String s = rawLineName.trim();
         if (s.isEmpty()) return "";
-        // Remove trailing purely decorative/folder share brackets when content before them is meaningful
+        // Remove trailing purely decorative/folder share brackets when content before them is
+        // meaningful
         String withoutLenticular = s.replaceAll("【[^】]{4,}】$", "").trim();
         if (!withoutLenticular.isEmpty()) s = withoutLenticular;
         s = s.replaceAll("\\s*\\[[^\\]]*(?:网盘|分享|盘|目录|合集)[^\\]]*]\\s*$", "").trim();
