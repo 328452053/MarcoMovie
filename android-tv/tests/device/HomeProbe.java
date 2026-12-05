@@ -738,17 +738,35 @@ public final class HomeProbe extends Instrumentation {
             check(
                     "ambient_home_only",
                     ui(() -> a.homeAmbient != null && tag("home-ambient") != null));
-            runOnMainSync(() -> tag("home-video:0").requestFocus());
-            await(() -> a.homeAmbient.applied > 0);
+            runOnMainSync(
+                    () -> {
+                        View card = tag("home-video:0");
+                        Rect bounds = new Rect(0, 0, card.getWidth(), card.getHeight());
+                        a.scroll.offsetDescendantRectToMyCoords(card, bounds);
+                        a.scroll.scrollTo(0, bounds.top);
+                        card.requestFocus();
+                    });
+            await(
+                    () -> {
+                        ImageView poster =
+                                (ImageView)
+                                        ((ViewGroup)
+                                                        ((ViewGroup) tag("home-video:0"))
+                                                                .getChildAt(0))
+                                                .getChildAt(0);
+                        return a.homeAmbient.wanted == poster
+                                && poster.getDrawable()
+                                        instanceof android.graphics.drawable.BitmapDrawable
+                                && a.homeAmbient.left
+                                        == HomeAmbient.sample(
+                                                ((android.graphics.drawable.BitmapDrawable)
+                                                                poster.getDrawable())
+                                                        .getBitmap(),
+                                                0);
+                    });
             check(
                     "ambient_uses_loaded_poster",
-                    ui(
-                            () ->
-                                    a.homeAmbient.wanted
-                                            == ((ViewGroup)
-                                                            ((ViewGroup) tag("home-video:0"))
-                                                                    .getChildAt(0))
-                                                    .getChildAt(0)));
+                    ui(() -> a.homeAmbient.adaptivePosterMode && a.homeAmbient.applied > 0));
             final int[] warm = {0}, cool = {0};
             runOnMainSync(
                     () -> {
@@ -1567,6 +1585,12 @@ public final class HomeProbe extends Instrumentation {
         SystemClock.sleep(400);
     }
 
+    void placeSectionTargetInViewport(View target) {
+        Rect bounds = new Rect(0, 0, target.getWidth(), target.getHeight());
+        a.scroll.offsetDescendantRectToMyCoords(target, bounds);
+        a.scroll.scrollTo(0, Math.max(0, bounds.centerY() - a.scroll.getHeight() / 2));
+    }
+
     void lastCardDown() throws Exception {
         sectionWait = "await-last-card-created";
         result.put(
@@ -1576,7 +1600,10 @@ public final class HomeProbe extends Instrumentation {
                 this,
                 a,
                 this::retained,
-                () -> tag("home-video:" + (retained().windowEnd() - 1)) != null,
+                () -> {
+                    View tail = tag("home-video:" + (retained().windowEnd() - 1));
+                    return tail != null && tail.getHeight() > 0;
+                },
                 result,
                 result.optString("section_stage"));
         sectionWait = "last-card-focus-and-dispatch";
@@ -1591,6 +1618,7 @@ public final class HomeProbe extends Instrumentation {
                     h.busy = true;
                     try {
                         View target = tag("home-video:" + (h.windowEnd() - 1));
+                        placeSectionTargetInViewport(target);
                         JSONObject drive =
                                 new JSONObject()
                                         .put("target_before", sectionViewDiagnostic(target));
@@ -1839,8 +1867,9 @@ public final class HomeProbe extends Instrumentation {
                                 engine.requests.get() == beforeVisible + 1);
                         runOnMainSync(
                                 () -> {
-                                    tag("home-tab:1").requestFocus();
-                                    a.scroll.scrollTo(0, 0);
+                                    View tab = tag("home-tab:1");
+                                    tab.requestFocus();
+                                    placeSectionTargetInViewport(tab);
                                 });
                         engine.hold.countDown();
                         readySection();
@@ -1949,6 +1978,7 @@ public final class HomeProbe extends Instrumentation {
             int readingStep =
                     TvReadingScrollPolicy.step(
                             scroll.getHeight() - a.dp(24), body.getLineHeight(), a.dp(48));
+            int startY = scroll.getScrollY();
             key(KeyEvent.KEYCODE_DPAD_DOWN);
             await(() -> scroll.motion == null);
             check(
@@ -1956,8 +1986,8 @@ public final class HomeProbe extends Instrumentation {
                     ui(
                             () ->
                                     body.hasFocus()
-                                            && scroll.getScrollY() > 0
-                                            && scroll.getScrollY() <= readingStep
+                                            && scroll.getScrollY() > startY
+                                            && scroll.getScrollY() - startY <= readingStep
                                             && scroll.getScrollY() < scroll.limit()));
             check(
                     "held_remote_does_not_queue_large_reading_jump",
