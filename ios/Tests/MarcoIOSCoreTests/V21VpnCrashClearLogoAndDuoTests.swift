@@ -51,7 +51,7 @@ final class V21VpnCrashClearLogoAndDuoTests: XCTestCase {
             """
             globalThis.__v21_fired = 0;
             setTimeout(function() { globalThis.__v21_fired += 1; }, 5000);
-            setInterval(function() { globalThis.__v21_fired += 1; }, 5000);
+            setTimeout(function() { globalThis.__v21_fired += 10; }, 8000);
             "armed";
             """,
             filename: "v21_timer_probe.js"

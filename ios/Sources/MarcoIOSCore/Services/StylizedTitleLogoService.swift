@@ -1273,9 +1273,9 @@ public enum LogoTitleContentVerifier {
         )
     }
 
-    /// Returns `true` when OCR recognized at least one CJK character from a stylized calligraphy logo
-    /// and 100% of recognized characters belong to a valid target drama title (zero conflicting outside
-    /// characters and zero watermark/festival tokens).
+    /// Returns `true` when OCR recognized at least two CJK (Han / Kana / Hangul) characters from a
+    /// stylized calligraphy logo and 100% of recognized characters belong to a valid target drama title
+    /// (zero conflicting outside characters and zero watermark/festival tokens).
     public static func isSubsetZeroConflictCalligraphyMatch(
         recognizedText: String,
         targetTitle: String,
@@ -1291,8 +1291,8 @@ public enum LogoTitleContentVerifier {
             }
         }
         let normalizedRec = normalizeForTitleComparison(trimmed)
-        let recHan = extractHanCharacters(from: normalizedRec)
-        guard !recHan.isEmpty else { return false }
+        let recCjk = extractHanAndKanaCharacters(from: normalizedRec) + extractHangulCharacters(from: normalizedRec)
+        guard recCjk.count >= 2 else { return false }
 
         // Reject if OCR contains unrelated Latin words (>= 3 chars) not present in any target title.
         let recLatinTokens = filterCoreLatinWords(extractLatinTokens(from: stripNoisePreservingBoundaries(trimmed)))
@@ -1326,15 +1326,15 @@ public enum LogoTitleContentVerifier {
 
         for form in candidateForms {
             let formNorm = normalizeForTitleComparison(form)
-            let targetHan = extractHanCharacters(from: formNorm)
-            guard targetHan.count >= 2 else { continue }
-            var targetSet = Set(targetHan)
+            let targetCjk = extractHanAndKanaCharacters(from: formNorm) + extractHangulCharacters(from: formNorm)
+            guard targetCjk.count >= 2 else { continue }
+            var targetSet = Set(targetCjk)
             if targetSet.contains("之") || targetSet.contains("的") || targetSet.contains("の") {
                 targetSet.insert("之")
                 targetSet.insert("的")
                 targetSet.insert("の")
             }
-            if recHan.allSatisfy({ targetSet.contains($0) }) {
+            if recCjk.allSatisfy({ targetSet.contains($0) }) {
                 return true
             }
         }
@@ -4963,14 +4963,21 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let cid = String(html[swiftCidRange]).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cid.isEmpty, seenCids.insert(cid).inserted else { continue }
 
-            let cardContext = extractEnclosingCardContext(in: html, around: fullSwiftRange)
-            let cardRange = NSRange(cardContext.startIndex..., in: cardContext)
+            let anchorInfo = extractEnclosingAnchorTitles(in: html, around: fullSwiftRange)
+            let cardContext: String
             var extractedTitles: [String] = []
-            for tm in domesticOfficialTitleFieldRegex.matches(in: cardContext, range: cardRange) {
-                if let tr = Range(tm.range(at: 1), in: cardContext) {
-                    let rawVal = unescapeJsonUrlString(String(cardContext[tr]))
-                    let stripped = stripHtmlTags(decodeHtmlEntities(rawVal))
-                    if !stripped.isEmpty { extractedTitles.append(stripped) }
+            if let anchorInfo, !anchorInfo.titles.isEmpty {
+                cardContext = anchorInfo.anchorSlice
+                extractedTitles = anchorInfo.titles
+            } else {
+                cardContext = extractEnclosingCardContext(in: html, around: fullSwiftRange)
+                let cardRange = NSRange(cardContext.startIndex..., in: cardContext)
+                for tm in domesticOfficialTitleFieldRegex.matches(in: cardContext, range: cardRange) {
+                    if let tr = Range(tm.range(at: 1), in: cardContext) {
+                        let rawVal = unescapeJsonUrlString(String(cardContext[tr]))
+                        let stripped = stripHtmlTags(decodeHtmlEntities(rawVal))
+                        if !stripped.isEmpty { extractedTitles.append(stripped) }
+                    }
                 }
             }
 
@@ -5011,6 +5018,83 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             }
             .prefix(2)
             .map(\.url)
+    }
+
+    /// Isolates the enclosing HTML `<a ...>...</a>` element around a matched link URL and extracts
+    /// its own `title`/`alt` attributes and inner visible text so sibling links in the same list
+    /// container cannot bleed their titles across cards.
+    private static func extractEnclosingAnchorTitles(
+        in html: String,
+        around matchRange: Range<String.Index>
+    ) -> (anchorSlice: String, titles: [String])? {
+        var openIdx: String.Index?
+        var cursor = matchRange.lowerBound
+        var scanned = 0
+        while cursor > html.startIndex && scanned < 240 {
+            cursor = html.index(before: cursor)
+            scanned += 1
+            let ch = html[cursor]
+            if ch == ">" {
+                return nil
+            }
+            if ch == "<" {
+                let nextIdx = html.index(after: cursor)
+                if nextIdx < matchRange.lowerBound {
+                    let tagChar = html[nextIdx]
+                    if tagChar == "a" || tagChar == "A" {
+                        let afterTag = html.index(after: nextIdx)
+                        if afterTag < html.endIndex {
+                            let ws = html[afterTag]
+                            if ws == " " || ws == "\t" || ws == "\n" || ws == "\r" || ws == ">" {
+                                openIdx = cursor
+                            }
+                        }
+                    }
+                }
+                break
+            }
+        }
+        guard let anchorStart = openIdx else { return nil }
+
+        let searchEnd = html.index(
+            matchRange.upperBound,
+            offsetBy: 480,
+            limitedBy: html.endIndex
+        ) ?? html.endIndex
+        let forwardWindow = html[matchRange.upperBound..<searchEnd]
+        guard let closeRange = forwardWindow.range(of: "</a>", options: .caseInsensitive) else {
+            return nil
+        }
+        let beforeClose = html[matchRange.upperBound..<closeRange.lowerBound]
+        if beforeClose.range(of: "<a ", options: .caseInsensitive) != nil {
+            return nil
+        }
+
+        let anchorSlice = String(html[anchorStart..<closeRange.upperBound])
+        var titles: [String] = []
+        var seenTitles = Set<String>()
+        let sliceRange = NSRange(anchorSlice.startIndex..., in: anchorSlice)
+        for am in htmlImgAltAttrRegex.matches(in: anchorSlice, range: sliceRange) {
+            if let r = Range(am.range(at: 1), in: anchorSlice) {
+                let stripped = stripHtmlTags(decodeHtmlEntities(String(anchorSlice[r])))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !stripped.isEmpty, seenTitles.insert(stripped).inserted {
+                    titles.append(stripped)
+                }
+            }
+        }
+        if let openTagEnd = anchorSlice.firstIndex(of: ">"),
+           let closeTagStart = anchorSlice.range(of: "</a>", options: [.caseInsensitive, .backwards])?.lowerBound,
+           anchorSlice.index(after: openTagEnd) < closeTagStart
+        {
+            let innerRaw = String(anchorSlice[anchorSlice.index(after: openTagEnd)..<closeTagStart])
+            let innerText = stripHtmlTags(decodeHtmlEntities(innerRaw))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !innerText.isEmpty, seenTitles.insert(innerText).inserted {
+                titles.append(innerText)
+            }
+        }
+        return (anchorSlice, titles)
     }
 
     private static func extractEnclosingCardContext(

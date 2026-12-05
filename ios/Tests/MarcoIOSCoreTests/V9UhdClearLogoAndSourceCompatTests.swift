@@ -395,7 +395,7 @@ final class V9UhdClearLogoAndSourceCompatTests: XCTestCase {
             if host == "api.tmdb.org", url.path == "/3/tv/88088/images" {
                 let lang = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                     .queryItems?.first(where: { $0.name == "include_image_language" })?.value
-                XCTAssertEqual(lang, "zh,cn,null,en,ja")
+                XCTAssertEqual(lang, "zh,cn,tw,hk,null,en,ja,ko")
                 return .json([
                     "id": 88088,
                     "posters": [zhTaggedPoster],

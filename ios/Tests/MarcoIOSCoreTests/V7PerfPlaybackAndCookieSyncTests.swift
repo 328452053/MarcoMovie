@@ -1818,7 +1818,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
             if host == "api.themoviedb.org", url.path == "/3/movie/999/images" {
                 let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
                 let langParam = queryItems.first(where: { $0.name == "include_image_language" })?.value
-                if langParam == "zh,cn,null,en,ja" {
+                if langParam == "zh,cn,tw,hk,null,en,ja,ko" {
                     sawIncludeImageLanguage.value = true
                 }
                 let taggedZh: [String: Any] = [
@@ -1864,7 +1864,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         )
         XCTAssertTrue(
             sawIncludeImageLanguage.value,
-            "Expected /3/movie/999/images request to pass include_image_language=zh,cn,null,en,ja"
+            "Expected /3/movie/999/images request to pass include_image_language=zh,cn,tw,hk,null,en,ja,ko"
         )
         XCTAssertEqual(
             officialKeyArtUrl,
@@ -2107,7 +2107,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         TmdbNetworkCoordinator.shared.resetCircuitBreakers()
         TmdbNetworkCoordinator.shared.setMirrorOverrides(apiMirror: "", imageMirror: "")
 
-        let stageATmdbLogoUrl = "https://image.tmdb.org/t/p/original/v7_stage_a_zh.png"
+        let stageATmdbLogoUrl = "https://image.tmdb.org/t/p/w500/v7_stage_a_zh.png"
         let fastBingPngUrl = "https://cdn.marco.test/logos/v7_race_bing.png"
         let fastBingHtml = """
         <a m="{&quot;murl&quot;:&quot;\(fastBingPngUrl)&quot;,&quot;t&quot;:&quot;星际远航 电影 透明 clearlogo&quot;,&quot;desc&quot;:&quot;科幻电影片名透明PNG&quot;}"></a>
