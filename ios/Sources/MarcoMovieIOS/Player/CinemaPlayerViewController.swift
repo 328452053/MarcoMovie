@@ -195,6 +195,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private var anime4kEnabled = false
     private var vocalLoudness: VocalLoudnessPreset = .off
     private var hdrToneMapping: IosHdrToneMappingMode = .auto
+    private var experimentalHdr10NativeEdr = false
     private var showRemainingTime = false
     private var alwaysShowClock = false
     private var danmuSettings = DanmuSettings()
@@ -220,6 +221,8 @@ public final class CinemaPlayerViewController: UIViewController,
     private var aiSubtitleDisplayStyle: AiSubtitleDisplayStyle = .bilingualZhTop
     private var recentLiveSubtitleLines: [String] = []
     private var activeLiveCueRawKey: String = ""
+    private var consecutiveLiveAiSubtitleErrors: Int = 0
+    private var lastLiveAiSubtitleErrorToastAt: CFTimeInterval = 0
     private var externalSubtitleFetchTask: Task<Void, Never>?
     private var aiSubtitleTask: Task<Void, Never>?
     private var liveCueRefineTask: Task<Void, Never>?
@@ -265,9 +268,10 @@ public final class CinemaPlayerViewController: UIViewController,
         static let loudness = LegacyMenuCategory(rawValue: 1 << 8)
         static let sleep = LegacyMenuCategory(rawValue: 1 << 9)
         static let more = LegacyMenuCategory(rawValue: 1 << 10)
+        static let aiFloating = LegacyMenuCategory(rawValue: 1 << 11)
         static let all: LegacyMenuCategory = [
             .cast, .decoderTier, .speed, .lines, .danmuSubtitle,
-            .aspect, .audio, .skip, .loudness, .sleep, .more,
+            .aspect, .audio, .skip, .loudness, .sleep, .more, .aiFloating,
         ]
     }
     private var pendingLegacyMenuCategories: LegacyMenuCategory = []
@@ -399,9 +403,10 @@ public final class CinemaPlayerViewController: UIViewController,
     private let skipForwardButton = CinemaHudButton(symbolName: "goforward.15", pointSize: 22, diameter: 48)
     private let lockToggleButton = CinemaHudButton(symbolName: "lock.open", pointSize: 16, diameter: 44)
     private let aiFloatingButton = CinemaHudButton(symbolName: "sparkles", pointSize: 16, diameter: 44)
-    private enum PendingAiQuickAction {
+    private enum PendingAiQuickAction: Equatable {
         case startSubtitleRefinement(AiSubtitleRefinementMode)
         case openCompanionPanel
+        case openLabSettings
     }
     private var pendingAiQuickAction: PendingAiQuickAction?
     private let bufferingContainer = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 20)
@@ -516,6 +521,30 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public var portraitVideoStageFrameForTesting: CGRect {
         stageContainer.frame
+    }
+
+    public struct PlayerAiHudInspectionForTesting: Equatable {
+        public let aiButtonFrame: CGRect
+        public let lockButtonFrame: CGRect
+        public let aiButtonHidden: Bool
+        public let showsMenuAsPrimaryAction: Bool
+        public let hasMenuMounted: Bool
+        public let centerYDelta: CGFloat
+    }
+
+    public func inspectAiFloatingHudForTesting() -> PlayerAiHudInspectionForTesting {
+        view.layoutIfNeeded()
+        let aiFrame = aiFloatingButton.frame
+        let lockFrame = lockToggleButton.frame
+        let effectivelyHidden = aiFloatingButton.isHidden || aiFloatingButton.alpha < 0.01
+        return PlayerAiHudInspectionForTesting(
+            aiButtonFrame: aiFrame,
+            lockButtonFrame: lockFrame,
+            aiButtonHidden: effectivelyHidden,
+            showsMenuAsPrimaryAction: aiFloatingButton.showsMenuAsPrimaryAction,
+            hasMenuMounted: aiFloatingButton.menu != nil,
+            centerYDelta: abs(aiFrame.midY - lockFrame.midY)
+        )
     }
 
     public var sharedPlaybackSessionIdentifierForTesting: ObjectIdentifier {
@@ -845,6 +874,10 @@ public final class CinemaPlayerViewController: UIViewController,
             portraitAmbientGlowView.alpha = 0
             hudContainerView.isHidden = true
             hudContainerView.alpha = 0
+            lockToggleButton.isHidden = true
+            lockToggleButton.alpha = 0
+            aiFloatingButton.isHidden = true
+            aiFloatingButton.alpha = 0
             topScrimLayer.isHidden = true
             bottomScrimLayer.isHidden = true
             view.backgroundColor = .black
@@ -867,6 +900,10 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.portraitAmbientGlowView.alpha = 0
                     self.hudContainerView.isHidden = true
                     self.hudContainerView.alpha = 0
+                    self.lockToggleButton.isHidden = true
+                    self.lockToggleButton.alpha = 0
+                    self.aiFloatingButton.isHidden = true
+                    self.aiFloatingButton.alpha = 0
                     self.topScrimLayer.isHidden = true
                     self.bottomScrimLayer.isHidden = true
                     self.view.layoutIfNeeded()
@@ -931,6 +968,7 @@ public final class CinemaPlayerViewController: UIViewController,
         anime4kEnabled = prefs.anime4kLightweight
         vocalLoudness = prefs.vocalLoudness
         hdrToneMapping = prefs.hdrToneMapping
+        experimentalHdr10NativeEdr = prefs.experimentalHdr10NativeEdr
         activeEngineMode = prefs.preferredDecoderTier?.engineMode ?? prefs.iosEngineMode
         alwaysShowClock = prefs.playerAlwaysShowClock
 
@@ -946,6 +984,7 @@ public final class CinemaPlayerViewController: UIViewController,
         mpvMetalView.setRate(currentRate)
         mpvMetalView.setVocalLoudness(vocalLoudness)
         mpvMetalView.setHdrToneMapping(hdrToneMapping)
+        mpvMetalView.setExperimentalHdr10NativeEdr(experimentalHdr10NativeEdr)
         mpvMetalView.setAnime4kEnabled(anime4kEnabled)
     }
 
@@ -1343,6 +1382,10 @@ public final class CinemaPlayerViewController: UIViewController,
             portraitAmbientGlowView.alpha = 0
             hudContainerView.isHidden = true
             hudContainerView.alpha = 0
+            lockToggleButton.isHidden = true
+            lockToggleButton.alpha = 0
+            aiFloatingButton.isHidden = true
+            aiFloatingButton.alpha = 0
             topScrimLayer.isHidden = true
             bottomScrimLayer.isHidden = true
             view.backgroundColor = .black
@@ -2024,6 +2067,7 @@ public final class CinemaPlayerViewController: UIViewController,
         // Lock button stays in `view` directly so it stays accessible even when `hudContainerView` is locked/hidden.
         lockToggleButton.translatesAutoresizingMaskIntoConstraints = false
         lockToggleButton.accessibilityIdentifier = "marco.player.lock_toggle_button"
+        lockToggleButton.applyLiquidGlassCircleAppearance(isAccent: false)
         lockToggleButton.addTarget(self, action: #selector(handleLockToggleTapped), for: .touchUpInside)
         view.addSubview(lockToggleButton)
         NSLayoutConstraint.activate([
@@ -2035,12 +2079,20 @@ public final class CinemaPlayerViewController: UIViewController,
         aiFloatingButton.translatesAutoresizingMaskIntoConstraints = false
         aiFloatingButton.accessibilityIdentifier = "marco.player.ai_floating_button"
         aiFloatingButton.accessibilityLabel = "AI 观影与字幕精译"
-        aiFloatingButton.setSymbol("sparkles", pointSize: 12)
-        aiFloatingButton.setTitle("AI", for: .normal)
-        aiFloatingButton.setTitleColor(.white, for: .normal)
-        aiFloatingButton.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .bold)
+        aiFloatingButton.configureCompactVerticalBadge(
+            symbolName: "sparkles",
+            symbolPointSize: 13,
+            caption: "AI",
+            captionFontSize: 9.5
+        )
+        aiFloatingButton.showsMenuAsPrimaryAction = true
+        aiFloatingButton.onMenuWillDisplay = { [weak self] in
+            self?.handleHudMenuWillDisplay()
+        }
+        aiFloatingButton.onMenuWillEnd = { [weak self] in
+            self?.handleHudMenuWillEnd()
+        }
         aiFloatingButton.isHidden = context.isLive
-        aiFloatingButton.addTarget(self, action: #selector(handleAiFloatingButtonTapped), for: .touchUpInside)
         view.addSubview(aiFloatingButton)
         NSLayoutConstraint.activate([
             aiFloatingButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
@@ -4076,7 +4128,15 @@ public final class CinemaPlayerViewController: UIViewController,
             rebuildCustomizableBottomToolbar()
         } else {
             refreshHudButtonLabelsOnly()
-            scheduleLegacyMenuUpdateIfNeeded([.decoderTier, .more])
+            scheduleLegacyMenuUpdateIfNeeded([.decoderTier, .more, .aiFloating])
+        }
+        if hdrToneMapping != prefs.hdrToneMapping {
+            hdrToneMapping = prefs.hdrToneMapping
+            mpvMetalView.setHdrToneMapping(hdrToneMapping)
+        }
+        if experimentalHdr10NativeEdr != prefs.experimentalHdr10NativeEdr {
+            experimentalHdr10NativeEdr = prefs.experimentalHdr10NativeEdr
+            mpvMetalView.setExperimentalHdr10NativeEdr(experimentalHdr10NativeEdr)
         }
         if alwaysShowClock != prefs.playerAlwaysShowClock {
             startClockTimerIfNeeded()
@@ -4084,7 +4144,10 @@ public final class CinemaPlayerViewController: UIViewController,
         aiSubtitleDisplayStyle = storage.aiConfig().subtitleDisplayStyle
         refreshFavoriteButtonAppearance()
         refreshAiFloatingButtonAppearance()
-        if let pending = pendingAiQuickAction, presentedViewController == nil, hasUsableAiCredentials() {
+        if let pending = pendingAiQuickAction, presentedViewController == nil,
+           AppStateStore.shared.isAiLabUnlocked,
+           (pending == .openLabSettings || hasUsableAiCredentials())
+        {
             pendingAiQuickAction = nil
             executePendingAiQuickAction(pending)
         }
@@ -4307,6 +4370,7 @@ public final class CinemaPlayerViewController: UIViewController,
             mpvMetalView.setRate(currentRate)
             mpvMetalView.setVocalLoudness(vocalLoudness)
             mpvMetalView.setHdrToneMapping(plan.effectiveToneMapping)
+            mpvMetalView.setExperimentalHdr10NativeEdr(experimentalHdr10NativeEdr)
             mpvMetalView.setAnime4kEnabled(anime4kEnabled)
             let mergedExternal = resolvedExternalSubtitlesForCurrentEpisode()
             availableExternalSubtitles = mergedExternal
@@ -4856,6 +4920,20 @@ public final class CinemaPlayerViewController: UIViewController,
         scheduleLegacyMenuUpdateIfNeeded([.more])
     }
 
+    private func toggleExperimentalHdr10NativeEdr() {
+        experimentalHdr10NativeEdr.toggle()
+        mpvMetalView.setExperimentalHdr10NativeEdr(experimentalHdr10NativeEdr)
+        storage.updatePreferences { $0.experimentalHdr10NativeEdr = self.experimentalHdr10NativeEdr }
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
+        if experimentalHdr10NativeEdr {
+            showToast("已开启 HDR10 原生 EDR 输出（实验，XDR/OLED 生效）")
+        } else {
+            showToast("已关闭实验性 EDR，恢复 BT.2390 色彩直通")
+        }
+        refreshHudButtonLabelsOnly()
+        scheduleLegacyMenuUpdateIfNeeded([.more])
+    }
+
     private func toggleAnime4k() {
         anime4kEnabled.toggle()
         mpvMetalView.setAnime4kEnabled(anime4kEnabled)
@@ -5268,6 +5346,15 @@ public final class CinemaPlayerViewController: UIViewController,
                 linesButton.menu = makeLazyDeferredMenu(title: "多线秒切") { [weak self] in
                     self?.makeLiveLinesMenu().children ?? []
                 }
+                // Right-side floating AI hub -> native Liquid Glass UIMenu (zero actionSheet)
+                if !context.isLive {
+                    aiFloatingButton.menu = makeLazyDeferredMenu(
+                        title: "AI 观影与字幕精译",
+                        image: MarcoSymbols.image("sparkles", pointSize: 14)
+                    ) { [weak self] in
+                        self?.makeAiFloatingMenu().children ?? []
+                    }
+                }
             }
 
             if rebindVodToolbar && !context.isLive {
@@ -5494,6 +5581,9 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         if categories.contains(.more), let moreBtn = vodToolbarButtonsById["more"] {
             moreBtn.menu = makeMoreMenu()
+        }
+        if categories.contains(.aiFloating) {
+            aiFloatingButton.menu = makeAiFloatingMenu()
         }
     }
 
@@ -5853,15 +5943,23 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func makeHdrMenu() -> UIMenu {
-        let actions = IosHdrToneMappingMode.allCases.map { mode in
+        let modeActions = IosHdrToneMappingMode.allCases.map { mode in
             UIAction(title: mode.labelZh, state: hdrToneMapping == mode ? .on : .off) { [weak self] _ in
                 self?.applyHdrToneMapping(mode)
             }
         }
+        let modeGroup = UIMenu(title: "", options: .displayInline, children: modeActions)
+        let edrToggle = UIAction(
+            title: "HDR10 原生 EDR 输出（实验）",
+            image: MarcoSymbols.image("sun.max.fill", pointSize: 14),
+            state: experimentalHdr10NativeEdr ? .on : .off
+        ) { [weak self] _ in
+            self?.toggleExperimentalHdr10NativeEdr()
+        }
         return UIMenu(
             title: "HDR 色调映射",
             image: MarcoSymbols.image("tv", pointSize: 14),
-            children: actions
+            children: [modeGroup, edrToggle]
         )
     }
 
@@ -6581,7 +6679,8 @@ public final class CinemaPlayerViewController: UIViewController,
                         self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
 
                         let aiCfg = self.storage.aiConfig()
-                        if aiCfg.enabled && aiCfg.subtitleTranslateEnabled && !self.context.isPrivate
+                        if AppStateStore.shared.isAiLabUnlocked
+                            && aiCfg.enabled && aiCfg.subtitleTranslateEnabled && !self.context.isPrivate
                             && self.activeExternalSubtitleKey == loaded.key
                             && self.hasUsableAiCredentials()
                         {
@@ -6593,7 +6692,7 @@ public final class CinemaPlayerViewController: UIViewController,
                             }
                         }
                     } else {
-                        self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+                        self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle, .aiFloating])
                     }
                 }
             }
@@ -6601,47 +6700,31 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func hasUsableAiCredentials() -> Bool {
-        let cfg = storage.aiConfig()
-        let activeProfile = storage.aiProfiles().first(where: { $0.id == cfg.activeProfileId })
-        let authMode = activeProfile?.authMode ?? cfg.authMode
-        let baseUrl = (activeProfile?.baseUrl.isEmpty == false ? activeProfile?.baseUrl : nil) ?? cfg.baseUrl
-        let model = (activeProfile?.model.isEmpty == false ? activeProfile?.model : nil) ?? cfg.model
-        let key = storage.aiSecret(forProfileId: activeProfile?.id).trimmingCharacters(in: .whitespacesAndNewlines)
-        let isLocal = (authMode == .localNoAuth) || AiService.isLoopbackBaseUrl(baseUrl)
-        if !key.isEmpty {
-            return true
-        }
-        return isLocal && !baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        AppStateStore.shared.hasUsableAiCredentials()
     }
 
     private func ensureAiSubtitleConfigEnabledIfCredsReady() -> AiConfig {
         var cfg = storage.aiConfig()
-        let key = storage.aiSecret().trimmingCharacters(in: .whitespacesAndNewlines)
-        if !key.isEmpty || cfg.authMode == .localNoAuth || AiService.isLoopbackBaseUrl(cfg.baseUrl) {
-            var changed = false
-            if !cfg.enabled {
-                cfg.enabled = true
-                changed = true
-            }
-            if !cfg.subtitleTranslateEnabled {
-                cfg.subtitleTranslateEnabled = true
-                changed = true
-            }
-            if !key.isEmpty && (cfg.baseUrl.isEmpty || cfg.model.isEmpty),
-               let defaultPreset = AiService.presets.first(where: { $0.id == "deepseek" }) ?? AiService.presets.first
-            {
-                if cfg.baseUrl.isEmpty { cfg.baseUrl = defaultPreset.defaultBaseUrl }
-                if cfg.model.isEmpty { cfg.model = defaultPreset.defaultModel }
-                if cfg.fastModel.isEmpty { cfg.fastModel = defaultPreset.defaultFastModel }
-                cfg.protocolType = defaultPreset.protocolType
-                cfg.authMode = defaultPreset.authMode
-                changed = true
-            }
-            if changed {
-                storage.saveAiConfig(cfg)
-                NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
-            }
+        guard AppStateStore.shared.isAiLabUnlocked && AppStateStore.shared.hasUsableAiCredentials() else {
+            return cfg
+        }
+        var changed = false
+        if !cfg.enabled {
+            cfg.enabled = true
+            changed = true
+        }
+        if !cfg.subtitleTranslateEnabled {
+            cfg.subtitleTranslateEnabled = true
+            changed = true
+        }
+        let activeInstance = AppStateStore.shared.aiService.activeProviderInstance()
+        if cfg.activeProfileId.isEmpty && !activeInstance.id.isEmpty {
+            cfg.activeProfileId = activeInstance.id
+            changed = true
+        }
+        if changed {
+            storage.saveAiConfig(cfg)
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
         }
         return cfg
     }
@@ -6652,12 +6735,18 @@ public final class CinemaPlayerViewController: UIViewController,
             showToast("隐私空间已硬性禁用外部 AI 精译请求")
             return
         }
+        guard AppStateStore.shared.isAiLabUnlocked else {
+            pendingAiQuickAction = .startSubtitleRefinement(mode)
+            promptAiLabPasscodeInPlayer(pendingAction: .startSubtitleRefinement(mode))
+            return
+        }
         guard hasUsableAiCredentials() else {
-            showToast("请先配置 AI 模型与 API Key，保存后即刻生效")
+            showToast("请先配置 AI 模型（API Key / OAuth / 本地模型），保存后自动开始精译")
             presentAiLabSettingsInPlayer(pendingAction: .startSubtitleRefinement(mode))
             return
         }
         let aiCfg = ensureAiSubtitleConfigEnabledIfCredsReady()
+        consecutiveLiveAiSubtitleErrors = 0
 
         let isOverwrite = (mode == .overwriteIncomplete)
         clearActiveAiRefinedTempSrt()
@@ -6672,7 +6761,7 @@ public final class CinemaPlayerViewController: UIViewController,
             isRefiningSubtitles = true
             refreshHudButtonLabelsOnly()
             refreshAiFloatingButtonAppearance()
-            scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+            scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle, .aiFloating])
             if showIntroToast {
                 showToast(isOverwrite ? "AI 精译正在覆盖残缺字幕…" : "AI 精译正在优先精译当前片段…")
             }
@@ -6710,7 +6799,7 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.isRefiningSubtitles = false
                     self.refreshHudButtonLabelsOnly()
                     self.refreshAiFloatingButtonAppearance()
-                    self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+                    self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle, .aiFloating])
                     self.renderTimeSyncedExternalOrAiSubtitle(at: self.currentPositionMs)
                     if result.overwroteIncomplete {
                         self.showToast("AI 精译已直接覆盖 \(result.refinedCount) 条残缺/未译字幕")
@@ -6728,8 +6817,8 @@ public final class CinemaPlayerViewController: UIViewController,
                     }
                     self.refreshHudButtonLabelsOnly()
                     self.refreshAiFloatingButtonAppearance()
-                    self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
-                    self.showToast("AI 精译失败：\(error.localizedDescription)")
+                    self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle, .aiFloating])
+                    self.showToast("AI 精译失败：\(AiService.redactSecret(error.localizedDescription))")
                 }
             }
             return
@@ -6739,7 +6828,7 @@ public final class CinemaPlayerViewController: UIViewController,
         // and immediately refine any currently visible `activeMpvSubText` first sentence onto screen!
         refreshHudButtonLabelsOnly()
         refreshAiFloatingButtonAppearance()
-        scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+        scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle, .aiFloating])
         if !activeMpvSubText.isEmpty {
             refineCurrentEmbeddedSubtitleImmediately(activeMpvSubText)
         }
@@ -6780,8 +6869,9 @@ public final class CinemaPlayerViewController: UIViewController,
                 )
                 guard !Task.isCancelled else { return }
                 await MainActor.run { [weak self] in
-                    guard let self = self,
-                          self.activeLiveCueRawKey == trimmed,
+                    guard let self = self else { return }
+                    self.consecutiveLiveAiSubtitleErrors = 0
+                    guard self.activeLiveCueRawKey == trimmed,
                           self.isSubtitleVisible,
                           self.isUsingAiRefinedSubtitle
                     else { return }
@@ -6792,14 +6882,96 @@ public final class CinemaPlayerViewController: UIViewController,
                     }
                 }
             } catch {
-                // Keep original subtitle text visible on transient network failure.
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    self?.handleLiveAiSubtitleRefinementError(
+                        error,
+                        fallbackOriginalText: trimmed,
+                        expectedRawKey: trimmed
+                    )
+                }
             }
+        }
+    }
+
+    private func handleLiveAiSubtitleRefinementError(
+        _ error: Error,
+        fallbackOriginalText: String,
+        expectedRawKey: String
+    ) {
+        // Always fall back immediately to showing original subtitle text so subtitles never vanish.
+        if activeLiveCueRawKey == expectedRawKey,
+           isSubtitleVisible,
+           !fallbackOriginalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            subtitleLabel.text = fallbackOriginalText
+            ensureSubtitleOverlayVisible()
+        }
+
+        let redacted = AiService.redactSecret(error.localizedDescription)
+        let lower = redacted.lowercased()
+        let isHardAuthOrConfigError: Bool = {
+            if !AppStateStore.shared.isAiLabUnlocked { return true }
+            if lower.contains("401")
+                || lower.contains("403")
+                || lower.contains("鉴权失败")
+                || lower.contains("api key")
+                || lower.contains("口令")
+                || lower.contains("未解锁")
+                || lower.contains("未启用")
+                || lower.contains("尚未启用")
+                || lower.contains("未配置")
+                || lower.contains("请先")
+                || lower.contains("预算")
+                || lower.contains("隐私空间")
+                || lower.contains("过期")
+                || lower.contains("unauthorized")
+                || lower.contains("forbidden")
+            {
+                return true
+            }
+            return false
+        }()
+
+        if isHardAuthOrConfigError {
+            consecutiveLiveAiSubtitleErrors = 0
+            isUsingAiRefinedSubtitle = false
+            isAiSubtitleOverwritingIncomplete = false
+            isRefiningSubtitles = false
+            refreshHudButtonLabelsOnly()
+            refreshAiFloatingButtonAppearance()
+            scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle, .aiFloating])
+            let detail = redacted.isEmpty ? "请检查 AI 实验室口令与模型凭据" : redacted
+            showToast("已自动关闭 AI 实时精译：\(detail)")
+            return
+        }
+
+        consecutiveLiveAiSubtitleErrors += 1
+        let now = CACurrentMediaTime()
+        if consecutiveLiveAiSubtitleErrors >= 3 {
+            consecutiveLiveAiSubtitleErrors = 0
+            isUsingAiRefinedSubtitle = false
+            isAiSubtitleOverwritingIncomplete = false
+            isRefiningSubtitles = false
+            refreshHudButtonLabelsOnly()
+            refreshAiFloatingButtonAppearance()
+            scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle, .aiFloating])
+            let detail = redacted.isEmpty ? "服务或网络持续异常" : redacted
+            showToast("AI 实时精译连续失败 3 次已自动暂停：\(detail)")
+            return
+        }
+
+        if now - lastLiveAiSubtitleErrorToastAt >= 8.0 {
+            lastLiveAiSubtitleErrorToastAt = now
+            let detail = redacted.isEmpty ? "网络波动，已保留原字幕" : redacted
+            showToast("AI 字幕精译暂时异常（已保留原字幕）：\(detail)")
         }
     }
 
     private func restoreOriginalMatchedSubtitle() {
         aiSubtitleTask?.cancel()
         liveCueRefineTask?.cancel()
+        consecutiveLiveAiSubtitleErrors = 0
         isRefiningSubtitles = false
         isUsingAiRefinedSubtitle = false
         isAiSubtitleOverwritingIncomplete = false
@@ -6842,7 +7014,7 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         refreshHudButtonLabelsOnly()
         refreshAiFloatingButtonAppearance()
-        scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+        scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle, .aiFloating])
         renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
         showToast("已恢复原始匹配字幕")
     }
@@ -6855,7 +7027,7 @@ public final class CinemaPlayerViewController: UIViewController,
         NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
         refreshHudButtonLabelsOnly()
         refreshAiFloatingButtonAppearance()
-        scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+        scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle, .aiFloating])
         if isUsingAiRefinedSubtitle && aiRefinedSubtitleCues.isEmpty && !activeMpvSubText.isEmpty {
             refineCurrentEmbeddedSubtitleImmediately(activeMpvSubText)
         } else {
@@ -6893,93 +7065,213 @@ public final class CinemaPlayerViewController: UIViewController,
         subtitleLabel.text = nil
     }
 
-    // MARK: - Floating AI Button Hub, Quick Settings & Plot Companion
+    // MARK: - Floating AI Button Hub (Liquid Glass UIMenu), Strict 2-Layer Guided Flow & Plot Companion
 
     private func refreshAiFloatingButtonAppearance() {
         let active = isUsingAiRefinedSubtitle || isRefiningSubtitles
-        if active {
-            aiFloatingButton.tintColor = MarcoColors.accentTint
-            aiFloatingButton.setTitleColor(MarcoColors.accentTint, for: .normal)
-            aiFloatingButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.24)
-            aiFloatingButton.layer.borderColor = MarcoColors.accentTint.withAlphaComponent(0.85).cgColor
-            aiFloatingButton.layer.borderWidth = 1.2
-        } else {
-            aiFloatingButton.tintColor = .white
-            aiFloatingButton.setTitleColor(.white, for: .normal)
-            aiFloatingButton.backgroundColor = UIColor.white.withAlphaComponent(0.10)
-            aiFloatingButton.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
-            aiFloatingButton.layer.borderWidth = 0.5
-        }
+        aiFloatingButton.applyLiquidGlassCircleAppearance(isAccent: active)
+        aiFloatingButton.updateCompactVerticalBadgeTint(active ? MarcoColors.accentTint : .white)
     }
 
-    @objc private func handleAiFloatingButtonTapped() {
-        guard !context.isLive, !isScreenLocked else { return }
-        MarcoHaptics.selection()
+    private func makeAiFloatingMenu() -> UIMenu {
+        if context.isPrivate {
+            let blockedAction = UIAction(
+                title: "隐私空间已硬性禁用 AI 联网请求",
+                image: MarcoSymbols.image("lock.shield", pointSize: 14),
+                attributes: .disabled
+            ) { _ in }
+            return UIMenu(
+                title: "AI 观影与字幕精译",
+                image: MarcoSymbols.image("sparkles", pointSize: 14),
+                children: [blockedAction]
+            )
+        }
+
+        let isUnlocked = AppStateStore.shared.isAiLabUnlocked
+        let hasCreds = hasUsableAiCredentials()
+
+        var primaryActions: [UIMenuElement] = []
+        if isUsingAiRefinedSubtitle {
+            let stopAction = UIAction(
+                title: "关闭 AI 实时字幕精译（恢复原字幕）",
+                image: MarcoSymbols.image("arrow.uturn.backward", pointSize: 14),
+                attributes: .destructive
+            ) { [weak self] _ in
+                self?.restoreOriginalMatchedSubtitle()
+            }
+            primaryActions.append(stopAction)
+        } else {
+            let startTitle = isRefiningSubtitles ? "正在生成 AI 精译字幕…" : "一键开启 AI 实时字幕精译"
+            let startAction = UIAction(
+                title: startTitle,
+                image: MarcoSymbols.image("wand.and.stars", pointSize: 14)
+            ) { [weak self] _ in
+                self?.runAiGuardedAction(.startSubtitleRefinement(.replaceMatched))
+            }
+            primaryActions.append(startAction)
+
+            let overwriteTitle: String = {
+                if let report = activeSubtitleReport, report.isIncomplete {
+                    return "AI 精译覆盖残缺字幕（检测到残缺）"
+                }
+                return "AI 精译覆盖残缺字幕"
+            }()
+            let overwriteAction = UIAction(
+                title: overwriteTitle,
+                image: MarcoSymbols.image("doc.text.magnifyingglass", pointSize: 14)
+            ) { [weak self] _ in
+                self?.runAiGuardedAction(.startSubtitleRefinement(.overwriteIncomplete))
+            }
+            primaryActions.append(overwriteAction)
+        }
+
+        let styleActions = AiSubtitleDisplayStyle.allCases.map { style in
+            UIAction(
+                title: style.title,
+                state: aiSubtitleDisplayStyle == style ? .on : .off
+            ) { [weak self] _ in
+                self?.applyAiSubtitleDisplayStyle(style)
+            }
+        }
+        let styleMenu = UIMenu(
+            title: "精译样式：\(aiSubtitleDisplayStyle.title)",
+            image: MarcoSymbols.image("captions.bubble", pointSize: 14),
+            children: styleActions
+        )
+        primaryActions.append(styleMenu)
+
+        let companionAction = UIAction(
+            title: "AI 剧情导览与观影问答",
+            image: MarcoSymbols.image("bubble.left.and.text.bubble.right", pointSize: 14)
+        ) { [weak self] _ in
+            self?.runAiGuardedAction(.openCompanionPanel)
+        }
+        primaryActions.append(companionAction)
+
+        let primaryGroup = UIMenu(title: "", options: .displayInline, children: primaryActions)
+
+        let labActionTitle: String
+        let labSymbol: String
+        if !isUnlocked {
+            labActionTitle = "解锁 AI 实验室（需 Ed25519 口令）"
+            labSymbol = "key.fill"
+        } else if !hasCreds {
+            labActionTitle = "配置 AI 模型 / API Key / OAuth（未配置）"
+            labSymbol = "slider.horizontal.3"
+        } else {
+            let instanceName = AppStateStore.shared.aiService.activeProviderInstance().name
+            let cleanName = instanceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            labActionTitle = cleanName.isEmpty ? "AI 实验室与模型配置" : "AI 实验室配置（\(cleanName)）"
+            labSymbol = "sparkles"
+        }
+        let labSettingsAction = UIAction(
+            title: labActionTitle,
+            image: MarcoSymbols.image(labSymbol, pointSize: 14)
+        ) { [weak self] _ in
+            self?.runAiGuardedAction(.openLabSettings)
+        }
+
+        return UIMenu(
+            title: "AI 观影与字幕精译",
+            image: MarcoSymbols.image("sparkles", pointSize: 14),
+            children: [primaryGroup, labSettingsAction]
+        )
+    }
+
+    private func runAiGuardedAction(_ action: PendingAiQuickAction) {
+        guard !context.isLive else { return }
         if context.isPrivate {
             showToast("隐私空间已硬性禁用外部 AI 联网请求")
             return
         }
+        // Step 1 — Strict Layer 1: Ed25519 Passcode Gate
+        if !AppStateStore.shared.isAiLabUnlocked {
+            pendingAiQuickAction = action
+            promptAiLabPasscodeInPlayer(pendingAction: action)
+            return
+        }
+        if action == .openLabSettings {
+            pendingAiQuickAction = nil
+            presentAiLabSettingsInPlayer(pendingAction: nil)
+            return
+        }
+        // Step 2 — Layer 2: Multi-instance API Key / OAuth / Local Credential Gate
+        guard hasUsableAiCredentials() else {
+            switch action {
+            case .startSubtitleRefinement:
+                showToast("请先配置 AI 模型（API Key / OAuth / 本地模型），保存后自动开始精译")
+            case .openCompanionPanel:
+                showToast("请先配置 AI 模型（API Key / OAuth / 本地模型），保存后自动打开剧情导览")
+            case .openLabSettings:
+                break
+            }
+            presentAiLabSettingsInPlayer(pendingAction: action)
+            return
+        }
+        // Step 3 — Execute action immediately
+        pendingAiQuickAction = nil
+        executePendingAiQuickAction(action)
+    }
+
+    private func promptAiLabPasscodeInPlayer(pendingAction: PendingAiQuickAction) {
         cancelHudAutoHide()
-        let sheet = UIAlertController(
-            title: "AI 观影与字幕精译",
-            message: isUsingAiRefinedSubtitle
-                ? "AI 实时字幕精译已开启（\(aiSubtitleDisplayStyle.title)）"
-                : "一键开启 AI 字幕精译、无剧透剧情导览与观影问答",
-            preferredStyle: .actionSheet
+        let alert = UIAlertController(
+            title: "解锁 AI 观影实验室（Ed25519）",
+            message: "请输入官方签发的 MMAILAB1.<payload>.<signature> 离线口令。验签通过后即可配置自有 API Key 或 OAuth 订阅。",
+            preferredStyle: .alert
         )
-        if isUsingAiRefinedSubtitle {
-            sheet.addAction(UIAlertAction(title: "关闭 AI 实时字幕精译（恢复原字幕）", style: .destructive) { [weak self] _ in
-                self?.restoreOriginalMatchedSubtitle()
-                self?.scheduleHudAutoHide()
-            })
-        } else {
-            sheet.addAction(UIAlertAction(title: "一键开启 AI 实时字幕精译", style: .default) { [weak self] _ in
-                self?.triggerAiSubtitleRefinement(mode: .replaceMatched, showIntroToast: true)
-                self?.scheduleHudAutoHide()
-            })
+        alert.addTextField { field in
+            field.placeholder = "MMAILAB1..."
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.clearButtonMode = .whileEditing
         }
-        let nextStyle: AiSubtitleDisplayStyle = (aiSubtitleDisplayStyle == .chineseOnly)
-            ? .bilingualZhTop
-            : .chineseOnly
-        let styleToggleTitle = (nextStyle == .chineseOnly)
-            ? "切换字幕样式：仅中文精译（当前：双语）"
-            : "切换字幕样式：中英双语（当前：仅中文）"
-        sheet.addAction(UIAlertAction(title: styleToggleTitle, style: .default) { [weak self] _ in
-            self?.applyAiSubtitleDisplayStyle(nextStyle)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
+            self?.pendingAiQuickAction = nil
             self?.scheduleHudAutoHide()
         })
-        sheet.addAction(UIAlertAction(title: "AI 剧情导览与观影问答", style: .default) { [weak self] _ in
-            self?.presentAiCompanionSheet()
+        alert.addAction(UIAlertAction(title: "验签解锁", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let token = alert?.textFields?.first?.text ?? ""
+            switch AppStateStore.shared.unlockAiLab(passcode: token) {
+            case .success(let claims):
+                MarcoHaptics.success()
+                self.refreshAiFloatingButtonAppearance()
+                self.scheduleLegacyMenuUpdateIfNeeded([.aiFloating, .danmuSubtitle])
+                self.showToast("AI 实验室已解锁（\(claims.subject)）")
+                if pendingAction == .openLabSettings {
+                    self.pendingAiQuickAction = nil
+                    self.presentAiLabSettingsInPlayer(pendingAction: nil)
+                } else if self.hasUsableAiCredentials() {
+                    self.pendingAiQuickAction = nil
+                    self.executePendingAiQuickAction(pendingAction)
+                } else {
+                    self.presentAiLabSettingsInPlayer(pendingAction: pendingAction)
+                }
+            case .failure(let err):
+                MarcoHaptics.error()
+                self.pendingAiQuickAction = nil
+                self.showToast("口令验签失败：\(err.localizedDescription)")
+                self.scheduleHudAutoHide()
+            }
         })
-        let hasCreds = hasUsableAiCredentials()
-        sheet.addAction(UIAlertAction(
-            title: hasCreds ? "AI 模型与 API Key 配置" : "配置 AI 模型 / API Key（未填写）",
-            style: .default
-        ) { [weak self] _ in
-            self?.presentAiLabSettingsInPlayer(pendingAction: nil)
-        })
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
-            self?.scheduleHudAutoHide()
-        })
-        if let pop = sheet.popoverPresentationController {
-            pop.sourceView = aiFloatingButton
-            pop.sourceRect = aiFloatingButton.bounds
-            pop.permittedArrowDirections = [.right, .up, .down]
-        }
-        present(sheet, animated: true)
+        MarcoModalPresenter.topPresenter(from: self).present(alert, animated: true)
     }
 
     private func presentAiLabSettingsInPlayer(pendingAction: PendingAiQuickAction?) {
         pendingAiQuickAction = pendingAction
         cancelHudAutoHide()
         let vc = AiLabSettingsViewController(
-            store: AppStateStore.shared,
-            autoUnlockQuickConfig: true
+            store: AppStateStore.shared
         ) { [weak self] in
             guard let self = self else { return }
             self.handlePresentedModalDidDismiss()
             self.refreshAiFloatingButtonAppearance()
-            if let pending = self.pendingAiQuickAction, self.hasUsableAiCredentials() {
+            self.scheduleLegacyMenuUpdateIfNeeded([.aiFloating, .danmuSubtitle])
+            if let pending = self.pendingAiQuickAction,
+               AppStateStore.shared.isAiLabUnlocked,
+               self.hasUsableAiCredentials()
+            {
                 self.pendingAiQuickAction = nil
                 self.executePendingAiQuickAction(pending)
             } else {
@@ -7002,6 +7294,8 @@ public final class CinemaPlayerViewController: UIViewController,
             triggerAiSubtitleRefinement(mode: mode, showIntroToast: true)
         case .openCompanionPanel:
             presentAiCompanionSheet()
+        case .openLabSettings:
+            presentAiLabSettingsInPlayer(pendingAction: nil)
         }
     }
 
@@ -7011,8 +7305,13 @@ public final class CinemaPlayerViewController: UIViewController,
             showToast("隐私空间已硬性禁用外部 AI 联网请求")
             return
         }
+        guard AppStateStore.shared.isAiLabUnlocked else {
+            pendingAiQuickAction = .openCompanionPanel
+            promptAiLabPasscodeInPlayer(pendingAction: .openCompanionPanel)
+            return
+        }
         guard hasUsableAiCredentials() else {
-            showToast("请先填写 API Key，保存后自动打开 AI 剧情导览")
+            showToast("请先配置 AI 模型（API Key / OAuth / 本地模型），保存后自动打开剧情导览")
             presentAiLabSettingsInPlayer(pendingAction: .openCompanionPanel)
             return
         }
@@ -7027,7 +7326,7 @@ public final class CinemaPlayerViewController: UIViewController,
             episodeNumber: epNumber,
             isPrivateSpace: context.isPrivate,
             onOpenSettings: { [weak self] in
-                self?.presentAiLabSettingsInPlayer(pendingAction: nil)
+                self?.runAiGuardedAction(.openLabSettings)
             },
             onDismissed: { [weak self] in
                 self?.handlePresentedModalDidDismiss()
@@ -7332,6 +7631,10 @@ public final class CinemaPlayerViewController: UIViewController,
                 portraitAmbientGlowView.alpha = 0
                 hudContainerView.isHidden = true
                 hudContainerView.alpha = 0
+                lockToggleButton.isHidden = true
+                lockToggleButton.alpha = 0
+                aiFloatingButton.isHidden = true
+                aiFloatingButton.alpha = 0
                 topScrimLayer.isHidden = true
                 bottomScrimLayer.isHidden = true
                 subtitleBackdropView.alpha = 0
@@ -8123,6 +8426,14 @@ public final class CinemaPlayerViewController: UIViewController,
     // MARK: - HUD Visibility & Visual Updates
 
     private func applyHudVisibilityStateForCurrentPosture() {
+        if isReturningToMiniPortrait {
+            lockToggleButton.isHidden = true
+            lockToggleButton.alpha = 0.0
+            aiFloatingButton.isHidden = true
+            aiFloatingButton.alpha = 0.0
+            aiFloatingButton.isUserInteractionEnabled = false
+            return
+        }
         let snapshot = activePostureSnapshot ?? resolvedPostureSnapshot()
         let isTabletop = snapshot.isDuoTabletop
         let visible = isHudVisible
@@ -8179,6 +8490,7 @@ public final class CinemaPlayerViewController: UIViewController,
             portraitToLandscapeButton.alpha = (presentationMode == .portraitCinema) ? 1.0 : 0.0
         }
 
+        lockToggleButton.isHidden = false
         lockToggleButton.alpha = (visible || isScreenLocked) ? (isScreenLocked ? 0.65 : 1.0) : 0.0
         let showAiFloating = visible && !isScreenLocked && !context.isLive
         aiFloatingButton.isHidden = context.isLive
@@ -8255,9 +8567,12 @@ public final class CinemaPlayerViewController: UIViewController,
         DispatchQueue.main.async { [weak self] in
             guard let self = self, !self.isDismissing else { return }
             self.refreshAiFloatingButtonAppearance()
+            self.scheduleLegacyMenuUpdateIfNeeded([.aiFloating, .danmuSubtitle])
             if let pending = self.pendingAiQuickAction, self.presentedViewController == nil {
                 self.pendingAiQuickAction = nil
-                if self.hasUsableAiCredentials() {
+                if AppStateStore.shared.isAiLabUnlocked
+                    && (pending == .openLabSettings || self.hasUsableAiCredentials())
+                {
                     self.executePendingAiQuickAction(pending)
                 }
             }
@@ -8754,9 +9069,11 @@ public final class CinemaPlayerViewController: UIViewController,
         let isCueIncomplete = AiSubtitleRefinementService.isCueCorruptedOrIncomplete(rawJoined)
             || !AiSubtitleRefinementService.containsCjkCharacters(rawJoined)
         let shouldAutoOverwriteLive = !context.isLive && !context.isPrivate
+            && AppStateStore.shared.isAiLabUnlocked
             && aiCfg.enabled && aiCfg.subtitleTranslateEnabled
             && aiCfg.autoOverwriteIncompleteSubtitles && isCueIncomplete
         let shouldRefineLive = !context.isLive && !context.isPrivate
+            && AppStateStore.shared.isAiLabUnlocked
             && aiCfg.enabled && aiCfg.subtitleTranslateEnabled
             && (isUsingAiRefinedSubtitle || shouldAutoOverwriteLive)
 
@@ -8778,18 +9095,40 @@ public final class CinemaPlayerViewController: UIViewController,
             liveCueRefineTask?.cancel()
             liveCueRefineTask = Task { [weak self] in
                 guard let self = self else { return }
-                if let refined = try? await self.aiSubtitleRefiner.refineLiveCueLines(
-                    lines,
-                    workTitle: workTitle,
-                    contextHistory: historySnap,
-                    style: style,
-                    isPrivateSpace: isPriv
-                ), !Task.isCancelled, self.activeLiveCueRawKey == rawJoined, self.isSubtitleVisible {
-                    self.subtitleLabel.text = refined.joined(separator: "\n")
-                    self.ensureSubtitleOverlayVisible()
-                    self.recentLiveSubtitleLines.append(rawJoined)
-                    if self.recentLiveSubtitleLines.count > 6 {
-                        self.recentLiveSubtitleLines.removeFirst(self.recentLiveSubtitleLines.count - 6)
+                do {
+                    let refined = try await self.aiSubtitleRefiner.refineLiveCueLines(
+                        lines,
+                        workTitle: workTitle,
+                        contextHistory: historySnap,
+                        style: style,
+                        isPrivateSpace: isPriv
+                    )
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run { [weak self] in
+                        guard let self = self else { return }
+                        self.consecutiveLiveAiSubtitleErrors = 0
+                        guard self.activeLiveCueRawKey == rawJoined, self.isSubtitleVisible else { return }
+                        let rendered = refined.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !rendered.isEmpty {
+                            self.subtitleLabel.text = rendered
+                            self.ensureSubtitleOverlayVisible()
+                        } else {
+                            self.subtitleLabel.text = rawJoined
+                            self.ensureSubtitleOverlayVisible()
+                        }
+                        self.recentLiveSubtitleLines.append(rawJoined)
+                        if self.recentLiveSubtitleLines.count > 6 {
+                            self.recentLiveSubtitleLines.removeFirst(self.recentLiveSubtitleLines.count - 6)
+                        }
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run { [weak self] in
+                        self?.handleLiveAiSubtitleRefinementError(
+                            error,
+                            fallbackOriginalText: rawJoined,
+                            expectedRawKey: rawJoined
+                        )
                     }
                 }
             }
@@ -9122,6 +9461,10 @@ private final class CinemaHudButton: UIButton, UIPointerInteractionDelegate {
     private let diameter: CGFloat
     private var currentSymbolName: String?
     private var currentPointSize: CGFloat = 0
+    private var glassEffectView: UIVisualEffectView?
+    private var compactBadgeStack: UIStackView?
+    private var compactBadgeIconView: UIImageView?
+    private var compactBadgeCaptionLabel: UILabel?
     var onMenuWillDisplay: (() -> Void)?
     var onMenuWillEnd: (() -> Void)?
 
@@ -9159,6 +9502,137 @@ private final class CinemaHudButton: UIButton, UIPointerInteractionDelegate {
         setImage(img, for: .normal)
     }
 
+    /// Applies circular Liquid Glass on iOS 26+ (`UIGlassEffect`) and crisp translucent glass chrome on iOS 14–25.
+    func applyLiquidGlassCircleAppearance(isAccent: Bool = false) {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+            let glass = UIGlassEffect(style: .regular)
+            glass.isInteractive = true
+            let effectView: UIVisualEffectView
+            if let existing = glassEffectView {
+                effectView = existing
+                effectView.effect = glass
+            } else {
+                let created = UIVisualEffectView(effect: glass)
+                created.translatesAutoresizingMaskIntoConstraints = false
+                created.isUserInteractionEnabled = false
+                insertSubview(created, at: 0)
+                NSLayoutConstraint.activate([
+                    created.topAnchor.constraint(equalTo: topAnchor),
+                    created.leadingAnchor.constraint(equalTo: leadingAnchor),
+                    created.trailingAnchor.constraint(equalTo: trailingAnchor),
+                    created.bottomAnchor.constraint(equalTo: bottomAnchor),
+                ])
+                glassEffectView = created
+                effectView = created
+            }
+            effectView.isHidden = false
+            effectView.cornerConfiguration = .capsule()
+            effectView.clipsToBounds = true
+            effectView.contentView.backgroundColor = isAccent
+                ? MarcoColors.accentTint.withAlphaComponent(0.24)
+                : .clear
+            backgroundColor = .clear
+            layer.borderWidth = isAccent ? 1.0 : 0.0
+            layer.borderColor = isAccent ? MarcoColors.accentTint.withAlphaComponent(0.75).cgColor : nil
+            if let stack = compactBadgeStack {
+                bringSubviewToFront(stack)
+            }
+            return
+        }
+        #endif
+
+        glassEffectView?.isHidden = true
+        if isAccent {
+            backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.24)
+            layer.borderColor = MarcoColors.accentTint.withAlphaComponent(0.85).cgColor
+            layer.borderWidth = 1.2
+        } else {
+            backgroundColor = UIColor.white.withAlphaComponent(0.12)
+            layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+            layer.borderWidth = 0.5
+        }
+    }
+
+    /// Replaces default horizontal UIButton image/title layout with a centered non-interactive 2-row micro-stack
+    /// (`symbol` above `caption`) so 44pt circular buttons render crisply with zero horizontal truncation.
+    func configureCompactVerticalBadge(
+        symbolName: String,
+        symbolPointSize: CGFloat,
+        caption: String,
+        captionFontSize: CGFloat
+    ) {
+        currentSymbolName = nil
+        currentPointSize = 0
+        setImage(nil, for: .normal)
+        setTitle(nil, for: .normal)
+
+        let iconView: UIImageView
+        let captionLabel: UILabel
+        let stack: UIStackView
+        if let existingStack = compactBadgeStack,
+           let existingIcon = compactBadgeIconView,
+           let existingCaption = compactBadgeCaptionLabel
+        {
+            stack = existingStack
+            iconView = existingIcon
+            captionLabel = existingCaption
+        } else {
+            let icon = UIImageView()
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            icon.contentMode = .scaleAspectFit
+            icon.isUserInteractionEnabled = false
+            icon.setContentHuggingPriority(.required, for: .vertical)
+            icon.setContentCompressionResistancePriority(.required, for: .vertical)
+
+            let label = UILabel()
+            label.translatesAutoresizingMaskIntoConstraints = false
+            label.textAlignment = .center
+            label.numberOfLines = 1
+            label.lineBreakMode = .byClipping
+            label.adjustsFontSizeToFitWidth = false
+            label.isUserInteractionEnabled = false
+            label.setContentHuggingPriority(.required, for: .vertical)
+            label.setContentCompressionResistancePriority(.required, for: .vertical)
+
+            let vStack = UIStackView(arrangedSubviews: [icon, label])
+            vStack.translatesAutoresizingMaskIntoConstraints = false
+            vStack.axis = .vertical
+            vStack.alignment = .center
+            vStack.distribution = .fill
+            vStack.spacing = 1
+            vStack.isUserInteractionEnabled = false
+            addSubview(vStack)
+            NSLayoutConstraint.activate([
+                vStack.centerXAnchor.constraint(equalTo: centerXAnchor),
+                vStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+                vStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 2),
+                vStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -2),
+            ])
+            compactBadgeStack = vStack
+            compactBadgeIconView = icon
+            compactBadgeCaptionLabel = label
+            stack = vStack
+            iconView = icon
+            captionLabel = label
+        }
+
+        iconView.image = MarcoSymbols.image(symbolName, pointSize: symbolPointSize, weight: .semibold)?
+            .withRenderingMode(.alwaysTemplate)
+        iconView.tintColor = tintColor
+        captionLabel.text = caption
+        captionLabel.font = UIFont.systemFont(ofSize: captionFontSize, weight: .bold)
+        captionLabel.textColor = tintColor
+        captionLabel.lineBreakMode = .byClipping
+        bringSubviewToFront(stack)
+    }
+
+    func updateCompactVerticalBadgeTint(_ color: UIColor) {
+        tintColor = color
+        compactBadgeIconView?.tintColor = color
+        compactBadgeCaptionLabel?.textColor = color
+    }
+
     override func contextMenuInteraction(
         _ interaction: UIContextMenuInteraction,
         willDisplayMenuFor configuration: UIContextMenuConfiguration,
@@ -9180,11 +9654,36 @@ private final class CinemaHudButton: UIButton, UIPointerInteractionDelegate {
     override func layoutSubviews() {
         super.layoutSubviews()
         layer.cornerRadius = diameter * 0.5
+        if let glassView = glassEffectView {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                glassView.cornerConfiguration = .capsule()
+            } else {
+                glassView.layer.cornerRadius = diameter * 0.5
+            }
+            #else
+            glassView.layer.cornerRadius = diameter * 0.5
+            #endif
+            glassView.contentView.layer.cornerRadius = diameter * 0.5
+        }
     }
 
     override var isHighlighted: Bool {
         didSet {
-            alpha = isHighlighted ? 0.65 : 1.0
+            let targetTransform = isHighlighted
+                ? CGAffineTransform(scaleX: 0.92, y: 0.92)
+                : .identity
+            if UIAccessibility.isReduceMotionEnabled {
+                transform = targetTransform
+            } else {
+                UIView.animate(
+                    withDuration: 0.14,
+                    delay: 0,
+                    options: [.allowUserInteraction, .beginFromCurrentState]
+                ) {
+                    self.transform = targetTransform
+                }
+            }
         }
     }
 

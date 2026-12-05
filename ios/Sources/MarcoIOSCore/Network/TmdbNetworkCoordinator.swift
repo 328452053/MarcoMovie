@@ -1171,7 +1171,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         apiKey: String,
         session: URLSession,
         storage: IOSStorageManager = .shared,
-        overrideTimeoutSeconds: TimeInterval? = nil
+        overrideTimeoutSeconds: TimeInterval? = nil,
+        preferAnime: Bool = false
     ) async -> [String: Any]? {
         await fetchSharedImagesJsonInternal(
             title: title,
@@ -1180,7 +1181,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             session: session,
             storage: storage,
             includeImageLanguage: Self.sharedIncludeImageLanguage,
-            overrideTimeoutSeconds: overrideTimeoutSeconds
+            overrideTimeoutSeconds: overrideTimeoutSeconds,
+            preferAnime: preferAnime
         )
     }
 
@@ -1195,7 +1197,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         year: String? = nil,
         includePosters: Bool = true,
         session: URLSession,
-        overrideTimeoutSeconds: TimeInterval? = nil
+        overrideTimeoutSeconds: TimeInterval? = nil,
+        preferAnime: Bool = false
     ) async -> [String: Any]? {
         if Task.isCancelled { return nil }
         guard supportsReadOnlyFallback,
@@ -1214,7 +1217,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let normTitleRaw = CuratedDiscoveryService.normalizeMatchKey(effectiveTitle)
         let normTitle = normTitleRaw.isEmpty ? effectiveTitle.lowercased() : normTitleRaw
         let yearKey = Self.extractFourDigitYear(year).map(String.init) ?? ""
-        let cacheKey = "\(Self.officialApiBaseUrl)|web-readonly|\(normTitle)|\(yearKey)"
+        let animeTag = preferAnime ? "|an1" : ""
+        let cacheKey = "\(Self.officialApiBaseUrl)|web-readonly|\(normTitle)|\(yearKey)\(animeTag)"
 
         if let cachedData = readSharedImagesCache(forKey: cacheKey),
            let cachedRoot = (try? JSONSerialization.jsonObject(with: cachedData)) as? [String: Any]
@@ -1254,7 +1258,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                         year: queryYear,
                         includePosters: includePosters,
                         session: session,
-                        deadline: deadline
+                        deadline: deadline,
+                        preferAnime: preferAnime
                     )
                 }
                 guard let dataToStore = resolved else { return nil }
@@ -1290,7 +1295,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         session: URLSession,
         storage: IOSStorageManager,
         includeImageLanguage: String,
-        overrideTimeoutSeconds: TimeInterval? = nil
+        overrideTimeoutSeconds: TimeInterval? = nil,
+        preferAnime: Bool = false
     ) async -> [String: Any]? {
         if Task.isCancelled { return nil }
         let clampedOverride = overrideTimeoutSeconds.map { max(0.1, $0) }
@@ -1323,7 +1329,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         } else {
             modeTag = "web-readonly"
         }
-        let cacheKey = "\(apiBase)|\(modeTag)|\(normTitle)|\(yearKey)"
+        let animeTag = preferAnime ? "|an1" : ""
+        let cacheKey = "\(apiBase)|\(modeTag)|\(normTitle)|\(yearKey)\(animeTag)"
 
         if let cachedData = readSharedImagesCache(forKey: cacheKey) {
             return (try? JSONSerialization.jsonObject(with: cachedData)) as? [String: Any]
@@ -1361,7 +1368,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                             session: session,
                             storage: storage,
                             includeImageLanguage: includeImageLanguage,
-                            deadline: deadline
+                            deadline: deadline,
+                            preferAnime: preferAnime
                         )
                     }
                 } else if hasCustomMirror {
@@ -1377,7 +1385,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                             session: session,
                             storage: storage,
                             includeImageLanguage: includeImageLanguage,
-                            deadline: deadline
+                            deadline: deadline,
+                            preferAnime: preferAnime
                         )
                     }
                     // If keyless custom mirror returned no data, fall back to built-in read-only web channel
@@ -1395,7 +1404,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                                 year: queryYear,
                                 includePosters: true,
                                 session: session,
-                                deadline: deadline
+                                deadline: deadline,
+                                preferAnime: preferAnime
                             )
                         }
                     }
@@ -1409,7 +1419,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                             year: queryYear,
                             includePosters: true,
                             session: session,
-                            deadline: deadline
+                            deadline: deadline,
+                            preferAnime: preferAnime
                         )
                     }
                 }
@@ -1498,6 +1509,29 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                     {
                         mergedRoot["_marco_original_title"] = parentOrigTitle
                     }
+                    let curMatchedTitle = (mergedRoot["_marco_matched_title"] as? String) ?? ""
+                    if curMatchedTitle.isEmpty,
+                       let parentMatchedTitle = parentRoot["_marco_matched_title"] as? String,
+                       !parentMatchedTitle.isEmpty
+                    {
+                        mergedRoot["_marco_matched_title"] = parentMatchedTitle
+                    }
+                    let curMediaType = (mergedRoot["_marco_media_type"] as? String) ?? ""
+                    if curMediaType.isEmpty,
+                       let parentMediaType = parentRoot["_marco_media_type"] as? String,
+                       !parentMediaType.isEmpty
+                    {
+                        mergedRoot["_marco_media_type"] = parentMediaType
+                    }
+                    let curGenreIds = (mergedRoot["_marco_genre_ids"] as? [Int])
+                        ?? ((mergedRoot["_marco_genre_ids"] as? [NSNumber])?.map(\.intValue) ?? [])
+                    if curGenreIds.isEmpty {
+                        let parentGenreIds = (parentRoot["_marco_genre_ids"] as? [Int])
+                            ?? ((parentRoot["_marco_genre_ids"] as? [NSNumber])?.map(\.intValue) ?? [])
+                        if !parentGenreIds.isEmpty {
+                            mergedRoot["_marco_genre_ids"] = parentGenreIds
+                        }
+                    }
                     if let mergedData = try? JSONSerialization.data(withJSONObject: mergedRoot) {
                         finalData = mergedData
                     }
@@ -1543,7 +1577,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         session: URLSession,
         storage: IOSStorageManager,
         includeImageLanguage: String,
-        deadline: CFAbsoluteTime? = nil
+        deadline: CFAbsoluteTime? = nil,
+        preferAnime: Bool = false
     ) async -> Data? {
         guard !Task.isCancelled,
               var searchComps = URLComponents(string: "\(Self.officialApiBaseUrl)/3/search/multi")
@@ -1584,7 +1619,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         guard let match = Self.pickBestMultiSearchMatch(
             from: searchData,
             title: queryTitle,
-            year: year
+            year: year,
+            preferAnime: preferAnime
         ) else {
             return nil
         }
@@ -1638,6 +1674,10 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         }
         root["_marco_original_language"] = match.originalLanguage
         root["_marco_origin_country"] = match.originCountries
+        root["_marco_media_type"] = match.mediaType
+        if !match.genreIds.isEmpty {
+            root["_marco_genre_ids"] = match.genreIds
+        }
         if !match.originalTitle.isEmpty {
             root["_marco_original_title"] = match.originalTitle
         }
@@ -1652,7 +1692,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         year: String?,
         includePosters: Bool,
         session: URLSession,
-        deadline: CFAbsoluteTime? = nil
+        deadline: CFAbsoluteTime? = nil,
+        preferAnime: Bool = false
     ) async -> Data? {
         guard !Task.isCancelled, canAttemptDirect(host: .api) else { return nil }
 
@@ -1676,10 +1717,11 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             return nil
         }
 
-        guard let match = Self.parseReadOnlyTmdbSearchMatch(
+        guard let match = Self.parseReadOnlyTmdbSearchMatchDetailed(
             from: searchHtml,
             title: queryTitle,
-            year: year
+            year: year,
+            preferAnime: preferAnime
         ) else {
             return nil
         }
@@ -1771,9 +1813,18 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             "logos": logos,
             "posters": posters,
             "backdrops": backdrops,
+            "_marco_media_type": match.mediaType,
+            "_marco_original_language": match.inferredOriginalLanguage,
+            "_marco_origin_country": match.inferredOriginCountries,
         ]
+        if !match.inferredGenreIds.isEmpty {
+            synthesized["_marco_genre_ids"] = match.inferredGenreIds
+        }
         if !match.originalTitle.isEmpty {
             synthesized["_marco_original_title"] = match.originalTitle
+        }
+        if !match.matchedTitle.isEmpty {
+            synthesized["_marco_matched_title"] = match.matchedTitle
         }
         return try? JSONSerialization.data(withJSONObject: synthesized)
     }
@@ -1847,12 +1898,39 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         }
     }
 
+    private struct ReadOnlyWebSearchMatch {
+        let mediaType: String
+        let id: Int
+        let matchedTitle: String
+        let originalTitle: String
+        let inferredOriginalLanguage: String
+        let inferredOriginCountries: [String]
+        let inferredGenreIds: [Int]
+    }
+
     /// Parses a `www.themoviedb.org/search?query=...` HTML page to pick the best `/movie/<id>` or `/tv/<id>` match.
     public static func parseReadOnlyTmdbSearchMatch(
         from html: String,
         title: String,
         year: String? = nil
     ) -> (mediaType: String, id: Int, originalTitle: String)? {
+        guard let detailed = parseReadOnlyTmdbSearchMatchDetailed(
+            from: html,
+            title: title,
+            year: year,
+            preferAnime: false
+        ) else {
+            return nil
+        }
+        return (detailed.mediaType, detailed.id, detailed.originalTitle)
+    }
+
+    private static func parseReadOnlyTmdbSearchMatchDetailed(
+        from html: String,
+        title: String,
+        year: String? = nil,
+        preferAnime: Bool = false
+    ) -> ReadOnlyWebSearchMatch? {
         guard !html.isEmpty else { return nil }
         let fullRange = NSRange(html.startIndex..., in: html)
         let matches = webSearchLinkRegex.matches(in: html, range: fullRange)
@@ -1890,7 +1968,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             }
         }
 
-        var best: (mediaType: String, id: Int, originalTitle: String, score: Double)?
+        var best: (match: ReadOnlyWebSearchMatch, score: Double)?
 
         for (idx, key) in cardOrder.prefix(16).enumerated() {
             guard let entry = candidatesByKey[key] else { continue }
@@ -1899,6 +1977,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
             var candidateTitles: [String] = []
             var parsedOriginalTitle = ""
+            var parsedMatchedTitle = ""
 
             for h2Match in webTitleHeadingRegex.matches(in: combinedSnippet, range: snippetRange) {
                 if let innerRange = Range(h2Match.range(at: 1), in: combinedSnippet) {
@@ -1918,6 +1997,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                     let cleanedH2 = decodeBasicHtmlEntities(stripWebHtmlTags(rawH2))
                     if !cleanedH2.isEmpty {
                         candidateTitles.append(cleanedH2)
+                        if parsedMatchedTitle.isEmpty {
+                            parsedMatchedTitle = cleanedH2
+                        }
                     }
                 }
             }
@@ -1928,6 +2010,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     if !val.isEmpty {
                         candidateTitles.append(val)
+                        if parsedMatchedTitle.isEmpty {
+                            parsedMatchedTitle = val
+                        }
                     }
                 }
             }
@@ -1965,16 +2050,45 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 }
             }
 
+            let snippetLower = combinedSnippet.lowercased()
+            let hasWebAnimationCue = snippetLower.contains("/genre/16")
+                || snippetLower.contains("animation")
+                || snippetLower.contains("动画")
+                || snippetLower.contains("动漫")
+                || AnimeContextResolver.containsJapaneseKana(parsedOriginalTitle)
+            let animeBonus: Double = (preferAnime && hasWebAnimationCue && titleScore > 0) ? 20.0 : 0.0
+
             let orderBonus = max(0.0, 6.0 - Double(idx) * 0.5)
-            let totalScore = Double(titleScore) + yearBonus + orderBonus
+            let totalScore = Double(titleScore) + yearBonus + animeBonus + orderBonus
 
             if best == nil || totalScore > best!.score {
-                best = (entry.mediaType, entry.id, parsedOriginalTitle, totalScore)
+                let inferredLang: String
+                let inferredCountries: [String]
+                if AnimeContextResolver.containsJapaneseKana(parsedOriginalTitle) {
+                    inferredLang = "ja"
+                    inferredCountries = ["JP"]
+                } else {
+                    inferredLang = ""
+                    inferredCountries = []
+                }
+                let inferredGenres: [Int] = hasWebAnimationCue ? [16] : []
+                let effectiveMatchedTitle = parsedMatchedTitle.isEmpty ? title : parsedMatchedTitle
+                best = (
+                    ReadOnlyWebSearchMatch(
+                        mediaType: entry.mediaType,
+                        id: entry.id,
+                        matchedTitle: effectiveMatchedTitle,
+                        originalTitle: parsedOriginalTitle,
+                        inferredOriginalLanguage: inferredLang,
+                        inferredOriginCountries: inferredCountries,
+                        inferredGenreIds: inferredGenres
+                    ),
+                    totalScore
+                )
             }
         }
 
-        guard let winner = best else { return nil }
-        return (winner.mediaType, winner.id, winner.originalTitle)
+        return best?.match
     }
 
     /// Parses a `www.themoviedb.org/{movie|tv}/{id}/images/{logos|posters|backdrops}` HTML page and synthesizes
@@ -2403,15 +2517,19 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     /// - When `preferPortrait == true && requirePureTextlessPortrait == true`: ONLY selects entries
     ///   in `posters[]` where `iso_639_1` is `nil`/`NSNull`/empty (pure textless) AND
     ///   `Double(height) >= Double(width) * 1.12` (never returns text-bearing posters or landscape stills).
-    /// - When `preferPortrait == true && requirePureTextlessPortrait == false`: strictly selects portrait
-    ///   posters (`textlessPosters` -> `taggedPosters` ordered by `zh`/`cn` -> `en` -> other), NEVER falling
-    ///   back to horizontal backdrops.
+    /// - When `preferPortrait == true && preferAnime == true && requirePureTextlessPortrait == false`:
+    ///   ranks portrait posters strictly by anime language priority `zh/zh-*/cn` (4) > `ja/ja-*` (3) >
+    ///   `null/xx`/textless (2) > `en/en-*` (1) > other (0), breaking ties by resolution/aspect/vote score.
+    /// - When `preferPortrait == true && preferAnime == false && requirePureTextlessPortrait == false`:
+    ///   strictly selects portrait posters (`textlessPosters` -> `taggedPosters` ordered by `zh`/`cn` -> `en` -> other),
+    ///   NEVER falling back to horizontal backdrops.
     /// - When `preferPortrait == false`: strictly selects landscape backdrops (`textlessBackdrops` ->
     ///   `taggedBackdrops`), NEVER falling back to portrait posters.
     public static func selectBestTextlessKeyArtPath(
         fromImagesJson root: [String: Any],
         preferPortrait: Bool,
-        requirePureTextlessPortrait: Bool = false
+        requirePureTextlessPortrait: Bool = false,
+        preferAnime: Bool = false
     ) -> String? {
         let rawPosters = (root["posters"] as? [[String: Any]]) ?? []
         let rawBackdrops = (root["backdrops"] as? [[String: Any]]) ?? []
@@ -2429,6 +2547,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 let strictTextlessPosters = textlessPosters.filter { $0.isStrictPortraitAspect }
                 return pickHighestQualityCandidate(in: strictTextlessPosters)?.filePath
             }
+            if preferAnime {
+                return pickBestAnimeCandidate(in: posterCandidates)?.filePath
+            }
             if let best = pickHighestQualityCandidate(in: textlessPosters) {
                 return best.filePath
             }
@@ -2439,6 +2560,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         } else {
             if let best = pickHighestQualityCandidate(in: textlessBackdrops) {
                 return best.filePath
+            }
+            if preferAnime {
+                return pickBestAnimeCandidate(in: taggedBackdrops)?.filePath
             }
             if let best = pickBestTaggedCandidate(in: taggedBackdrops) {
                 return best.filePath
@@ -2460,7 +2584,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         preferredImageSize: TmdbImageSize = .hero,
         apiKey: String,
         session: URLSession,
-        storage: IOSStorageManager = .shared
+        storage: IOSStorageManager = .shared,
+        preferAnime: Bool = false
     ) async -> String? {
         if Task.isCancelled { return nil }
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2477,7 +2602,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             year: year,
             apiKey: trimmedKey,
             session: session,
-            storage: storage
+            storage: storage,
+            preferAnime: preferAnime
         ), !Task.isCancelled else {
             return nil
         }
@@ -2485,7 +2611,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         guard let filePath = Self.selectBestTextlessKeyArtPath(
             fromImagesJson: imagesRoot,
             preferPortrait: preferPortrait,
-            requirePureTextlessPortrait: requirePureTextlessPortrait
+            requirePureTextlessPortrait: requirePureTextlessPortrait,
+            preferAnime: preferAnime
         ) else {
             return nil
         }
@@ -2511,6 +2638,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let id: Int
         let originalLanguage: String
         let originCountries: [String]
+        let genreIds: [Int]
         let matchedTitle: String
         let originalTitle: String
         let backdropPath: String
@@ -2535,6 +2663,21 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             return 2
         }
         return 1
+    }
+
+    /// Anime key-art language rank: `zh/zh-*/cn` (4) > `ja/ja-*` (3) > `null/xx`/textless (2) > `en/en-*` (1) > other (0).
+    private static func animeKeyArtLanguageRank(_ language: String?) -> Int {
+        guard let lang = language else { return 2 }
+        if lang == "zh" || lang == "cn" || lang == "tw" || lang == "hk" || lang == "yue" || lang.hasPrefix("zh-") {
+            return 4
+        }
+        if lang == "ja" || lang.hasPrefix("ja-") {
+            return 3
+        }
+        if lang == "en" || lang.hasPrefix("en-") {
+            return 1
+        }
+        return 0
     }
 
     private static func extractKeyArtCandidates(
@@ -2663,10 +2806,28 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         }
     }
 
+    private static func pickBestAnimeCandidate(in candidates: [KeyArtCandidate]) -> KeyArtCandidate? {
+        candidates.min { lhs, rhs in
+            let lhsRank = animeKeyArtLanguageRank(lhs.language)
+            let rhsRank = animeKeyArtLanguageRank(rhs.language)
+            if lhsRank != rhsRank {
+                return lhsRank > rhsRank
+            }
+            if lhs.qualityScore != rhs.qualityScore {
+                return lhs.qualityScore > rhs.qualityScore
+            }
+            if lhs.width != rhs.width {
+                return lhs.width > rhs.width
+            }
+            return lhs.index < rhs.index
+        }
+    }
+
     private static func pickBestMultiSearchMatch(
         from data: Data,
         title: String,
-        year: String?
+        year: String?,
+        preferAnime: Bool = false
     ) -> MultiSearchMatch? {
         guard let decoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let results = decoded["results"] as? [[String: Any]]
@@ -2723,10 +2884,18 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 }
             }
 
+            let genreIds: [Int] = ((item["genre_ids"] as? [NSNumber]) ?? []).map(\.intValue)
+            let animeGenreBonus: Double
+            if preferAnime && genreIds.contains(16) {
+                animeGenreBonus = titleScore > 0 ? 35.0 : 5.0
+            } else {
+                animeGenreBonus = 0.0
+            }
+
             let popularity = max(0.0, (item["popularity"] as? NSNumber)?.doubleValue ?? 0.0)
             let popularityBonus = min(popularity, 200.0) * 0.05
             let orderBonus = max(0.0, 4.0 - Double(idx) * 0.4)
-            let totalScore = Double(titleScore) + yearBonus + popularityBonus + orderBonus
+            let totalScore = Double(titleScore) + yearBonus + animeGenreBonus + popularityBonus + orderBonus
 
             if best == nil || totalScore > best!.score {
                 let origLang = ((item["original_language"] as? String) ?? "")
@@ -2755,6 +2924,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                     id: id,
                     originalLanguage: origLang,
                     originCountries: originCountries,
+                    genreIds: genreIds,
                     matchedTitle: matchedTitle,
                     originalTitle: origTitle,
                     backdropPath: normalizedBackdrop

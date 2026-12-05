@@ -146,10 +146,10 @@ public enum IosMpvProfile {
             "hr-seek": "yes",
             "sub-ass-override": "strip",
             "tone-mapping": hdrToneMapping.mpvToneMapping,
-            "hdr-compute-peak": lowPowerThermalMode ? "no" : hdrToneMapping.computePeak,
+            "hdr-compute-peak": "no",
             "gamut-mapping-mode": "perceptual",
             "dither-depth": lowPowerThermalMode ? "no" : "auto",
-            "target-colorspace-hint": "yes",
+            "target-colorspace-hint": "no",
         ]
         props["demuxer-lavf-o"] = Self.defaultDemuxerLavfOptions
         props["cache-pause-initial"] = "no"
@@ -1106,10 +1106,10 @@ public enum AdaptivePlaybackAutoTuner {
             "hr-seek": "yes",
             "sub-ass-override": "strip",
             "tone-mapping": effectiveToneMapping.mpvToneMapping,
-            "hdr-compute-peak": thermalDowngradeActive ? "no" : effectiveToneMapping.computePeak,
+            "hdr-compute-peak": "no",
             "gamut-mapping-mode": "perceptual",
             "dither-depth": thermalDowngradeActive ? "no" : "auto",
-            "target-colorspace-hint": "yes",
+            "target-colorspace-hint": "no",
         ]
         mpvProperties["demuxer-lavf-o"] = IosMpvProfile.defaultDemuxerLavfOptions
         mpvProperties["cache-pause-initial"] = "no"
@@ -2454,6 +2454,240 @@ public struct DolbyVisionProfile5ColorMath: Equatable, Hashable, Sendable {
             edrHeadroom: edrHeadroom,
             targetPeak: targetPeak,
             applyDisplayOetf: applyDisplayOetf
+        )
+    }
+}
+
+// MARK: - HDR / Dolby Vision Metal Composite Decision
+
+/// Target `CAMetalLayer.pixelFormat` resolved by `HdrCompositeDecision`.
+public enum HdrMetalPixelFormatChoice: String, Equatable, Sendable {
+    case bgra8Unorm
+    case rgba16Float
+}
+
+/// Target `CAMetalLayer.colorspace` resolved by `HdrCompositeDecision`.
+public enum HdrMetalColorSpaceChoice: String, Equatable, Sendable {
+    case sRGB
+    case displayP3
+    case extendedLinearDisplayP3
+    case itur2100PQ
+}
+
+/// Pure, UIKit-free input snapshot for resolving libmpv output targets, `CAMetalLayer`
+/// configuration, and Metal shader uniforms as a single atomic source of truth.
+public struct HdrCompositeInput: Equatable, Sendable {
+    public let isDolbyVisionProfile5: Bool
+    public let isNativeGpuNextActive: Bool
+    public let isHdrSignal: Bool
+    public let supportsEdr: Bool
+    public let supportsDisplayP3: Bool
+    public let hasHalfFloatPipeline: Bool
+    public let preferredToneMapping: IosHdrToneMappingMode
+    public let experimentalHdr10NativeEdr: Bool
+    public let isThermallyConstrained: Bool
+
+    public init(
+        isDolbyVisionProfile5: Bool,
+        isNativeGpuNextActive: Bool = false,
+        isHdrSignal: Bool,
+        supportsEdr: Bool,
+        supportsDisplayP3: Bool,
+        hasHalfFloatPipeline: Bool,
+        preferredToneMapping: IosHdrToneMappingMode = .auto,
+        experimentalHdr10NativeEdr: Bool = false,
+        isThermallyConstrained: Bool = false
+    ) {
+        self.isDolbyVisionProfile5 = isDolbyVisionProfile5
+        self.isNativeGpuNextActive = isNativeGpuNextActive
+        self.isHdrSignal = isHdrSignal
+        self.supportsEdr = supportsEdr
+        self.supportsDisplayP3 = supportsDisplayP3
+        self.hasHalfFloatPipeline = hasHalfFloatPipeline
+        self.preferredToneMapping = preferredToneMapping
+        self.experimentalHdr10NativeEdr = experimentalHdr10NativeEdr
+        self.isThermallyConstrained = isThermallyConstrained
+    }
+}
+
+/// Atomic single-source-of-truth decision pairing explicit libmpv color target properties,
+/// `CAMetalLayer` pixel format/colorspace/EDR flags, and Metal shader uniforms derived
+/// strictly from explicit `mpvTargetPrim` / `mpvTargetTrc` (never from `video-out-params`).
+public struct HdrCompositeDecision: Equatable, Sendable {
+    // Explicit libmpv color properties
+    public let mpvTargetPrim: String
+    public let mpvTargetTrc: String
+    public let mpvToneMapping: String
+    public let mpvGamutMappingMode: String
+    public let mpvHdrComputePeak: String
+    public let mpvTargetColorspaceHint: String
+
+    // CAMetalLayer configuration
+    public let pixelFormat: HdrMetalPixelFormatChoice
+    public let colorSpace: HdrMetalColorSpaceChoice
+    public let wantsExtendedDynamicRangeContent: Bool
+
+    // Metal shader uniforms derived exclusively from explicit mpv targets
+    public let shaderMode: Int32
+    public let shaderOutputTransfer: Int32
+    public let shaderGammaMode: Float
+    public let shaderSourcePrimaries: Int32
+    public let shaderOutputGamut: Int32
+
+    public init(
+        mpvTargetPrim: String,
+        mpvTargetTrc: String,
+        mpvToneMapping: String,
+        mpvGamutMappingMode: String,
+        mpvHdrComputePeak: String,
+        mpvTargetColorspaceHint: String,
+        pixelFormat: HdrMetalPixelFormatChoice,
+        colorSpace: HdrMetalColorSpaceChoice,
+        wantsExtendedDynamicRangeContent: Bool,
+        shaderMode: Int32,
+        shaderOutputTransfer: Int32,
+        shaderGammaMode: Float,
+        shaderSourcePrimaries: Int32,
+        shaderOutputGamut: Int32
+    ) {
+        self.mpvTargetPrim = mpvTargetPrim
+        self.mpvTargetTrc = mpvTargetTrc
+        self.mpvToneMapping = mpvToneMapping
+        self.mpvGamutMappingMode = mpvGamutMappingMode
+        self.mpvHdrComputePeak = mpvHdrComputePeak
+        self.mpvTargetColorspaceHint = mpvTargetColorspaceHint
+        self.pixelFormat = pixelFormat
+        self.colorSpace = colorSpace
+        self.wantsExtendedDynamicRangeContent = wantsExtendedDynamicRangeContent
+        self.shaderMode = shaderMode
+        self.shaderOutputTransfer = shaderOutputTransfer
+        self.shaderGammaMode = shaderGammaMode
+        self.shaderSourcePrimaries = shaderSourcePrimaries
+        self.shaderOutputGamut = shaderOutputGamut
+    }
+
+    /// Maps an explicit `target-trc` property value to `ColorUniforms.gammaMode`.
+    /// Never fed from `video-out-params/gamma`.
+    public static func shaderGammaMode(forExplicitTargetTrc targetTrc: String) -> Float {
+        switch targetTrc.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "pq", "st2084", "smpte2084":
+            return 1.0
+        case "linear":
+            return 2.0
+        case "hlg", "arib-std-b67":
+            return 3.0
+        case "srgb", "bt.1886", "gamma2.2":
+            return 0.0
+        default:
+            return 0.0
+        }
+    }
+
+    /// Maps an explicit `target-prim` property value to `ColorUniforms.sourcePrimaries`.
+    /// Never fed from `video-out-params/primaries`.
+    public static func shaderSourcePrimaries(forExplicitTargetPrim targetPrim: String) -> Int32 {
+        switch targetPrim.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "bt.2020":
+            return 2
+        case "display-p3", "dci-p3", "apple":
+            return 1
+        case "bt.709":
+            return 0
+        default:
+            return 0
+        }
+    }
+
+    public static func resolve(_ input: HdrCompositeInput) -> HdrCompositeDecision {
+        let effectiveToneMapping: String
+        if input.preferredToneMapping == .auto {
+            effectiveToneMapping = input.isThermallyConstrained ? "hable" : "bt.2390"
+        } else {
+            effectiveToneMapping = input.preferredToneMapping.mpvToneMapping
+        }
+
+        // Case 1: Dolby Vision Profile 5 IPT-PQ-C2 custom Metal reconstruction (OpenGLES ra_gl).
+        if input.isDolbyVisionProfile5 && !input.isNativeGpuNextActive {
+            if input.supportsEdr && input.hasHalfFloatPipeline {
+                return HdrCompositeDecision(
+                    mpvTargetPrim: "auto",
+                    mpvTargetTrc: "auto",
+                    mpvToneMapping: "clip",
+                    mpvGamutMappingMode: "clip",
+                    mpvHdrComputePeak: "no",
+                    mpvTargetColorspaceHint: "no",
+                    pixelFormat: .rgba16Float,
+                    colorSpace: .itur2100PQ,
+                    wantsExtendedDynamicRangeContent: true,
+                    shaderMode: 1,
+                    shaderOutputTransfer: 2,
+                    shaderGammaMode: 2.0,
+                    shaderSourcePrimaries: 2,
+                    shaderOutputGamut: 2
+                )
+            }
+            return HdrCompositeDecision(
+                mpvTargetPrim: "auto",
+                mpvTargetTrc: "auto",
+                mpvToneMapping: "clip",
+                mpvGamutMappingMode: "clip",
+                mpvHdrComputePeak: "no",
+                mpvTargetColorspaceHint: "no",
+                pixelFormat: .bgra8Unorm,
+                colorSpace: input.supportsDisplayP3 ? .displayP3 : .sRGB,
+                wantsExtendedDynamicRangeContent: false,
+                shaderMode: 1,
+                shaderOutputTransfer: 0,
+                shaderGammaMode: 2.0,
+                shaderSourcePrimaries: 2,
+                shaderOutputGamut: input.supportsDisplayP3 ? 1 : 0
+            )
+        }
+
+        // Case 2: Non-DV5 HDR10/HLG with experimental native EDR enabled on EDR-capable hardware.
+        if input.isHdrSignal
+            && input.experimentalHdr10NativeEdr
+            && input.supportsEdr
+            && input.hasHalfFloatPipeline
+        {
+            let targetPrim = "bt.2020"
+            let targetTrc = "pq"
+            return HdrCompositeDecision(
+                mpvTargetPrim: targetPrim,
+                mpvTargetTrc: targetTrc,
+                mpvToneMapping: "clip",
+                mpvGamutMappingMode: "perceptual",
+                mpvHdrComputePeak: "no",
+                mpvTargetColorspaceHint: input.isNativeGpuNextActive ? "yes" : "no",
+                pixelFormat: .rgba16Float,
+                colorSpace: .extendedLinearDisplayP3,
+                wantsExtendedDynamicRangeContent: true,
+                shaderMode: 0,
+                shaderOutputTransfer: 1,
+                shaderGammaMode: Self.shaderGammaMode(forExplicitTargetTrc: targetTrc),
+                shaderSourcePrimaries: Self.shaderSourcePrimaries(forExplicitTargetPrim: targetPrim),
+                shaderOutputGamut: 1
+            )
+        }
+
+        // Case 3: Default Non-DV5 HDR10/HLG (macOS-aligned BT.2390 / perceptual tone-mapping to display sRGB/P3) & SDR.
+        let targetPrim = input.supportsDisplayP3 ? "display-p3" : "bt.709"
+        let targetTrc = "srgb"
+        return HdrCompositeDecision(
+            mpvTargetPrim: targetPrim,
+            mpvTargetTrc: targetTrc,
+            mpvToneMapping: effectiveToneMapping,
+            mpvGamutMappingMode: "perceptual",
+            mpvHdrComputePeak: "no",
+            mpvTargetColorspaceHint: "no",
+            pixelFormat: .bgra8Unorm,
+            colorSpace: input.supportsDisplayP3 ? .displayP3 : .sRGB,
+            wantsExtendedDynamicRangeContent: false,
+            shaderMode: 0,
+            shaderOutputTransfer: 0,
+            shaderGammaMode: Self.shaderGammaMode(forExplicitTargetTrc: targetTrc),
+            shaderSourcePrimaries: Self.shaderSourcePrimaries(forExplicitTargetPrim: targetPrim),
+            shaderOutputGamut: input.supportsDisplayP3 ? 1 : 0
         )
     }
 }

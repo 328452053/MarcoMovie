@@ -103,22 +103,20 @@ public struct AiLabPasscodeClaims: Equatable, Sendable {
 }
 
 private enum AppAiLabPasscodeHelper {
-    static let keychainAccount = "marco_ai_lab_token_v1"
-
-    static func verify(_ rawInput: String) -> Result<AiLabPasscodeClaims, MarcoError> {
-        let result = MarcoIOSCore.AiLabPasscodeVerifier.verify(rawInput, targetPlatform: "ios")
-        guard result.isValid, let payload = result.payload else {
-            return .failure(.invalidFormat(result.messageZh))
-        }
+    static func makeClaims(
+        from result: MarcoIOSCore.AiLabPasscodeVerifyResult,
+        fallbackToken: String = ""
+    ) -> AiLabPasscodeClaims? {
+        guard result.isValid, let payload = result.payload else { return nil }
         let exp: Int64? = payload.expiresAtEpochSec > 0 ? payload.expiresAtEpochSec : nil
-        let claims = AiLabPasscodeClaims(
-            rawToken: result.canonicalToken,
+        let token = result.canonicalToken.isEmpty ? fallbackToken : result.canonicalToken
+        return AiLabPasscodeClaims(
+            rawToken: token,
             subject: payload.tag.isEmpty ? "AI Lab Member" : payload.tag,
             platform: payload.platform.isEmpty ? "ios" : payload.platform,
             expiresAtUnix: exp,
             experimentalOAuth: payload.experimentalOAuth
         )
-        return .success(claims)
     }
 }
 
@@ -156,6 +154,7 @@ public final class AppStateStore {
     }
 
     public static let shared = AppStateStore()
+    public static let aiOAuthCallbackNotification = Notification.Name("marco.aiOAuthCallbackReceived")
 
     public let storage: IOSStorageManager
     public let cmsClient: CmsClient
@@ -1818,40 +1817,46 @@ public final class AppStateStore {
     // MARK: - AI Lab Passcode Management
 
     public var isAiLabUnlocked: Bool {
-        guard let claims = cachedAiLabClaims else { return false }
-        return !claims.isExpired
+        if let claims = cachedAiLabClaims {
+            guard !claims.isExpired else { return false }
+            return storage.aiLabPasscodeToken() == claims.rawToken
+        }
+        return aiService.isLabUnlocked()
     }
 
     public func reloadAiLabClaims() {
-        guard let data = try? storage.keychain.data(forAccount: AppAiLabPasscodeHelper.keychainAccount),
-              let token = String(data: data, encoding: .utf8),
-              !token.isEmpty
-        else {
+        guard let token = storage.aiLabPasscodeToken(), !token.isEmpty else {
             cachedAiLabClaims = nil
             return
         }
-        switch AppAiLabPasscodeHelper.verify(token) {
-        case .success(let claims):
-            cachedAiLabClaims = claims
-        case .failure:
-            cachedAiLabClaims = nil
-        }
+        let result = aiService.verifyStoredLabPasscode(targetPlatform: "ios")
+        cachedAiLabClaims = AppAiLabPasscodeHelper.makeClaims(from: result, fallbackToken: token)
     }
 
     public func unlockAiLab(passcode: String) -> Result<AiLabPasscodeClaims, MarcoError> {
-        let verified = AppAiLabPasscodeHelper.verify(passcode)
-        if case .success(let claims) = verified {
-            try? storage.keychain.setData(Data(claims.rawToken.utf8), forAccount: AppAiLabPasscodeHelper.keychainAccount)
+        do {
+            let result = try aiService.saveLabPasscode(passcode, targetPlatform: "ios")
+            guard let claims = AppAiLabPasscodeHelper.makeClaims(from: result) else {
+                return .failure(.invalidFormat(result.messageZh))
+            }
             cachedAiLabClaims = claims
             NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+            return .success(claims)
+        } catch let err as MarcoError {
+            return .failure(err)
+        } catch {
+            return .failure(.invalidFormat(error.localizedDescription))
         }
-        return verified
     }
 
     public func clearAiLabPasscode() {
-        try? storage.keychain.removeData(forAccount: AppAiLabPasscodeHelper.keychainAccount)
+        aiService.clearLabPasscode()
         cachedAiLabClaims = nil
         NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+    }
+
+    public func hasUsableAiCredentials() -> Bool {
+        aiService.hasUsableCredentials()
     }
 
     // MARK: - LAN Server Management & Deep Links
@@ -2049,6 +2054,16 @@ public final class AppStateStore {
 
         guard let scheme = url.scheme?.lowercased(), scheme == "marcomovie" else { return nil }
         let host = (url.host ?? "").lowercased()
+        let path = url.path.lowercased()
+
+        if host == "oauth" || path.hasPrefix("/oauth") {
+            NotificationCenter.default.post(
+                name: Self.aiOAuthCallbackNotification,
+                object: self,
+                userInfo: ["url": url]
+            )
+            return nil
+        }
 
         if host == "bind" || url.absoluteString.contains(WebdavBindCrypto.bindSchemeFragment) {
             if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),

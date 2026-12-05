@@ -910,24 +910,103 @@ public enum LogoTitleContentVerifier {
         options: []
     )
 
-    private static let segmentSplitChars = CharacterSet(charactersIn: "/|｜·:：—–-()（）[]【】")
+    private static let segmentSplitChars = CharacterSet(charactersIn: "/|｜·:：—–-()（）[]【】「」『』")
+
+    /// Common Japanese Shinjitai -> Simplified Chinese Kanji table so Japanese anime ClearLogos
+    /// (e.g. `呪術廻戦`, `進撃の巨人`, `鬼滅の刃`, `鋼の錬金術師`) match both `original_name`
+    /// and Chinese titles cleanly after `Traditional-Simplified` normalization.
+    private static let shinjitaiToSimplifiedMap: [Character: Character] = [
+        "亜": "亚", "悪": "恶", "圧": "压", "囲": "围", "為": "为", "壱": "壹",
+        "隠": "隐", "栄": "荣", "営": "营", "衛": "卫", "駅": "站", "円": "圆",
+        "塩": "盐", "縁": "缘", "応": "应", "桜": "樱", "価": "价", "禍": "祸",
+        "壊": "坏", "懐": "怀", "絵": "绘", "拡": "扩", "殻": "壳", "覚": "觉",
+        "楽": "乐", "渇": "渴", "缶": "罐", "巻": "卷", "陥": "陷", "勧": "劝",
+        "寛": "宽", "漢": "汉", "関": "关", "観": "观", "気": "气", "亀": "龟",
+        "偽": "伪", "戯": "戏", "犠": "牺", "拠": "据", "挙": "举", "暁": "晓",
+        "駆": "驱", "勲": "勋", "薫": "熏", "恵": "惠", "掲": "揭", "渓": "溪",
+        "経": "经", "蛍": "萤", "軽": "轻", "継": "继", "鶏": "鸡", "芸": "艺",
+        "撃": "击", "県": "县", "倹": "俭", "剣": "剑", "険": "险", "圏": "圈",
+        "検": "检", "権": "权", "献": "献", "厳": "严", "黒": "黑", "広": "广",
+        "効": "效", "鉱": "矿", "穀": "谷", "済": "济", "砕": "碎", "斎": "斋",
+        "剤": "剂", "殺": "杀", "雑": "杂", "惨": "惨", "桟": "栈", "蚕": "蚕",
+        "賛": "赞", "糸": "丝", "歯": "齿", "児": "儿", "辞": "辞", "実": "实",
+        "舎": "舍", "写": "写", "釈": "释", "収": "收", "従": "从", "渋": "涩",
+        "獣": "兽", "縦": "纵", "粛": "肃", "処": "处", "緒": "绪", "奨": "奖",
+        "焼": "烧", "称": "称", "証": "证", "乗": "乘", "剰": "剩", "壌": "壤",
+        "嬢": "娘", "条": "条", "浄": "净", "状": "状", "畳": "叠", "譲": "让",
+        "醸": "酿", "触": "触", "寝": "寝", "図": "图", "粋": "粹", "酔": "醉",
+        "穂": "穗", "随": "随", "髄": "髓", "数": "数", "瀬": "濑", "斉": "齐",
+        "摂": "摄", "節": "节", "専": "专", "戦": "战", "浅": "浅", "潜": "潜",
+        "繊": "纤", "践": "践", "銭": "钱", "禅": "禅", "双": "双", "壮": "壮",
+        "捜": "搜", "挿": "插", "争": "争", "総": "总", "聡": "聪", "荘": "庄",
+        "装": "装", "騒": "骚", "増": "增", "臓": "脏", "蔵": "藏", "贈": "赠",
+        "属": "属", "続": "续", "堕": "堕", "対": "对", "帯": "带", "滞": "滞",
+        "滝": "瀑", "択": "择", "沢": "泽", "単": "单", "担": "担", "胆": "胆",
+        "団": "团", "弾": "弹", "断": "断", "遅": "迟", "昼": "昼", "虫": "虫",
+        "鋳": "铸", "庁": "厅", "聴": "听", "鎮": "镇", "塚": "冢", "逓": "递",
+        "鉄": "铁", "転": "转", "点": "点", "伝": "传", "党": "党", "盗": "盗",
+        "灯": "灯", "当": "当", "闘": "斗", "徳": "德", "独": "独", "読": "读",
+        "届": "届", "縄": "绳", "弐": "贰", "悩": "恼", "脳": "脑", "覇": "霸",
+        "拝": "拜", "廃": "废", "売": "卖", "麦": "麦", "発": "发", "髪": "发",
+        "抜": "拔", "蛮": "蛮", "浜": "滨", "払": "拂", "仏": "佛", "並": "并",
+        "変": "变", "辺": "边", "弁": "辩", "舗": "铺", "歩": "步", "豊": "丰",
+        "翻": "翻", "毎": "每", "万": "万", "満": "满", "麺": "面", "黙": "默",
+        "訳": "译", "薬": "药", "与": "与", "予": "予", "余": "余", "誉": "誉",
+        "揺": "摇", "様": "样", "謡": "谣", "来": "来", "頼": "赖", "乱": "乱",
+        "覧": "览", "竜": "龙", "両": "两", "猟": "猎", "緑": "绿", "隣": "邻",
+        "涙": "泪", "類": "类", "励": "励", "礼": "礼", "隷": "隶", "霊": "灵",
+        "齢": "龄", "暦": "历", "歴": "历", "練": "练", "錬": "炼", "炉": "炉",
+        "労": "劳", "楼": "楼", "録": "录", "湾": "湾", "呪": "咒", "廻": "回",
+        "闇": "暗", "姫": "姬", "焔": "焰", "煉": "炼", "蒼": "苍",
+    ]
+
+    /// Half-width Katakana (`0xFF66...0xFF9F`) -> Full-width Katakana mapping.
+    private static let halfwidthKatakanaBaseMap: [UInt32: String] = [
+        0xFF66: "ヲ", 0xFF67: "ァ", 0xFF68: "ィ", 0xFF69: "ゥ", 0xFF6A: "ェ", 0xFF6B: "ォ",
+        0xFF6C: "ャ", 0xFF6D: "ュ", 0xFF6E: "ョ", 0xFF6F: "ッ", 0xFF70: "ー",
+        0xFF71: "ア", 0xFF72: "イ", 0xFF73: "ウ", 0xFF74: "エ", 0xFF75: "オ",
+        0xFF76: "カ", 0xFF77: "キ", 0xFF78: "ク", 0xFF79: "ケ", 0xFF7A: "コ",
+        0xFF7B: "サ", 0xFF7C: "シ", 0xFF7D: "ス", 0xFF7E: "セ", 0xFF7F: "ソ",
+        0xFF80: "タ", 0xFF81: "チ", 0xFF82: "ツ", 0xFF83: "テ", 0xFF84: "ト",
+        0xFF85: "ナ", 0xFF86: "ニ", 0xFF87: "ヌ", 0xFF88: "ネ", 0xFF89: "ノ",
+        0xFF8A: "ハ", 0xFF8B: "ヒ", 0xFF8C: "フ", 0xFF8D: "ヘ", 0xFF8E: "ホ",
+        0xFF8F: "マ", 0xFF90: "ミ", 0xFF91: "ム", 0xFF92: "メ", 0xFF93: "モ",
+        0xFF94: "ヤ", 0xFF95: "ユ", 0xFF96: "ヨ",
+        0xFF97: "ラ", 0xFF98: "リ", 0xFF99: "ル", 0xFF9A: "レ", 0xFF9B: "ロ",
+        0xFF9C: "ワ", 0xFF9D: "ン", 0xFF9E: "゛", 0xFF9F: "゜",
+    ]
+
+    private static let halfwidthKatakanaDakutenMap: [UInt32: String] = [
+        0xFF73: "ヴ",
+        0xFF76: "ガ", 0xFF77: "ギ", 0xFF78: "グ", 0xFF79: "ゲ", 0xFF7A: "ゴ",
+        0xFF7B: "ザ", 0xFF7C: "ジ", 0xFF7D: "ズ", 0xFF7E: "ゼ", 0xFF7F: "ゾ",
+        0xFF80: "ダ", 0xFF81: "ヂ", 0xFF82: "ヅ", 0xFF83: "デ", 0xFF84: "ド",
+        0xFF8A: "バ", 0xFF8B: "ビ", 0xFF8C: "ブ", 0xFF8D: "ベ", 0xFF8E: "ボ",
+    ]
+
+    private static let halfwidthKatakanaHandakutenMap: [UInt32: String] = [
+        0xFF8A: "パ", 0xFF8B: "ピ", 0xFF8C: "プ", 0xFF8D: "ペ", 0xFF8E: "ポ",
+    ]
 
     /// Normalizes a title or OCR string for deterministic title comparison:
-    /// Traditional -> Simplified Chinese, Fullwidth -> Halfwidth, lowercase, strips season/year/quality
-    /// markers, and retains only Han ideographs and ASCII alphanumerics.
+    /// Half-width Katakana -> Full-width Katakana -> Hiragana, Traditional & Japanese Shinjitai ->
+    /// Simplified Chinese, Fullwidth ASCII -> Halfwidth, lowercase, strips season/year/quality
+    /// markers, and retains Han ideographs, Japanese Kana, and ASCII alphanumerics.
     public static func normalizeForTitleComparison(_ raw: String) -> String {
         let stripped = stripNoisePreservingBoundaries(raw)
-        return retainHanAndAsciiAlnum(stripped)
+        return retainHanKanaAndAsciiAlnum(stripped)
     }
 
-    /// Evaluates OCR-recognized text against `targetTitle` and optional `originalTitle`.
+    /// Evaluates OCR-recognized text against `targetTitle`, optional `originalTitle`, and `akaTitles`.
     /// - Rejects empty OCR text (`empty_ocr_no_text`).
     /// - Rejects blacklisted watermark/spam tokens unless the target title itself contains that token.
-    /// - Requires Chinese core Hanzi hit rate `>= 0.60` (with anti-bloat cap) OR exact Latin core word match.
+    /// - Supports Chinese Hanzi (`>= 0.60`), Japanese Kanji+Kana (`>= 0.60` with `の`/`之`/`的`
+    ///   and Shinjitai normalization), and Latin/English core word matching.
     public static func evaluateTitleMatch(
         recognizedText: String,
         targetTitle: String,
-        originalTitle: String? = nil
+        originalTitle: String? = nil,
+        akaTitles: [String] = []
     ) -> LogoTitleVerificationResult {
         let rawCompact = compactWithoutNoiseStripping(recognizedText)
         let recognizedNorm = normalizeForTitleComparison(recognizedText)
@@ -940,9 +1019,14 @@ public enum LogoTitleContentVerifier {
             )
         }
 
-        let targetRawCombined = [targetTitle, originalTitle]
-            .compactMap { $0 }
+        var rawTargetParts: [String] = [targetTitle]
+        if let orig = originalTitle, !orig.isEmpty {
+            rawTargetParts.append(orig)
+        }
+        rawTargetParts.append(contentsOf: akaTitles)
+        let targetRawCombined = rawTargetParts
             .map { compactWithoutNoiseStripping($0) }
+            .filter { !$0.isEmpty }
             .joined(separator: " ")
 
         for term in watermarkBlacklist {
@@ -962,7 +1046,8 @@ public enum LogoTitleContentVerifier {
 
         let candidateForms = buildCandidateTargetForms(
             targetTitle: targetTitle,
-            originalTitle: originalTitle
+            originalTitle: originalTitle,
+            akaTitles: akaTitles
         )
         guard !candidateForms.isEmpty else {
             return LogoTitleVerificationResult(
@@ -974,6 +1059,7 @@ public enum LogoTitleContentVerifier {
         }
 
         let recognizedHan = extractHanCharacters(from: recognizedNorm)
+        let recognizedHanAndKana = extractHanAndKanaCharacters(from: recognizedNorm)
         let recognizedWordBoundary = stripNoisePreservingBoundaries(recognizedText)
         let recognizedLatinTokens = extractLatinTokens(from: recognizedWordBoundary)
         let recognizedLatinTokenSet = Set(recognizedLatinTokens)
@@ -986,9 +1072,54 @@ public enum LogoTitleContentVerifier {
             let formNorm = normalizeForTitleComparison(form)
             guard !formNorm.isEmpty else { continue }
 
-            // 1. Chinese target matching (exact / 4-char 之<->的 equivalence / core Hanzi hit rate >= 60%)
+            let targetKana = extractKanaCharacters(from: formNorm)
             let targetHan = extractHanCharacters(from: formNorm)
-            if !targetHan.isEmpty {
+
+            // 1a. Japanese target matching (form contains Hiragana / Katakana -> match full Kanji + Kana)
+            if !targetKana.isEmpty {
+                let targetHanAndKana = extractHanAndKanaCharacters(from: formNorm)
+                if !targetHanAndKana.isEmpty && !recognizedHanAndKana.isEmpty {
+                    var recCounts: [Character: Int] = [:]
+                    for ch in recognizedHanAndKana {
+                        recCounts[ch, default: 0] += 1
+                    }
+                    var matchedCount = 0
+                    for ch in targetHanAndKana {
+                        if let c = recCounts[ch], c > 0 {
+                            matchedCount += 1
+                            recCounts[ch] = c - 1
+                        } else if ch == "の" || ch == "之" || ch == "的" {
+                            if let c = recCounts["の"], c > 0 {
+                                matchedCount += 1
+                                recCounts["の"] = c - 1
+                            } else if let c = recCounts["之"], c > 0 {
+                                matchedCount += 1
+                                recCounts["之"] = c - 1
+                            } else if let c = recCounts["的"], c > 0 {
+                                matchedCount += 1
+                                recCounts["的"] = c - 1
+                            }
+                        }
+                    }
+                    let hitRate = Double(matchedCount) / Double(targetHanAndKana.count)
+                    if hitRate > bestRatio { bestRatio = hitRate }
+                    if hitRate >= 0.60 {
+                        let maxAllowed = max(targetHanAndKana.count * 3, targetHanAndKana.count + 8)
+                        if recognizedHanAndKana.count <= maxAllowed {
+                            return LogoTitleVerificationResult(
+                                accepted: true,
+                                recognizedText: recognizedText,
+                                matchedRatio: hitRate,
+                                reason: "japanese_title_matched"
+                            )
+                        } else {
+                            sawExcessiveText = true
+                        }
+                    }
+                }
+            } else if !targetHan.isEmpty {
+                // 1b. Chinese target matching (exact / 4-char 之<->的 equivalence / core Hanzi hit rate >= 60%,
+                //     also accepting Japanese particle `の` as equivalent to `之`/`的` so `鬼滅の刃` matches `鬼灭之刃`)
                 let recHanStr = String(recognizedHan)
                 let targetHanStr = String(targetHan)
                 if targetHan.count == 4,
@@ -1010,7 +1141,7 @@ public enum LogoTitleContentVerifier {
                     }
                 }
                 var recCounts: [Character: Int] = [:]
-                for ch in recognizedHan {
+                for ch in recognizedHanAndKana {
                     recCounts[ch, default: 0] += 1
                 }
                 var matchedCount = 0
@@ -1018,12 +1149,22 @@ public enum LogoTitleContentVerifier {
                     if let c = recCounts[ch], c > 0 {
                         matchedCount += 1
                         recCounts[ch] = c - 1
-                    } else if ch == "之", let c = recCounts["的"], c > 0 {
-                        matchedCount += 1
-                        recCounts["的"] = c - 1
-                    } else if ch == "的", let c = recCounts["之"], c > 0 {
-                        matchedCount += 1
-                        recCounts["之"] = c - 1
+                    } else if ch == "之" {
+                        if let c = recCounts["的"], c > 0 {
+                            matchedCount += 1
+                            recCounts["的"] = c - 1
+                        } else if let c = recCounts["の"], c > 0 {
+                            matchedCount += 1
+                            recCounts["の"] = c - 1
+                        }
+                    } else if ch == "的" {
+                        if let c = recCounts["之"], c > 0 {
+                            matchedCount += 1
+                            recCounts["之"] = c - 1
+                        } else if let c = recCounts["の"], c > 0 {
+                            matchedCount += 1
+                            recCounts["の"] = c - 1
+                        }
                     }
                 }
                 let hitRate = Double(matchedCount) / Double(targetHan.count)
@@ -1102,13 +1243,16 @@ public enum LogoTitleContentVerifier {
         )
     }
 
-    /// Runs accurate Apple Vision OCR (`zh-Hans`, `zh-Hant`, `en-US`) on `imageData` composited onto
-    /// a high-contrast opaque backing (with dual-polarity retry for dual-tone logos) and enforces
-    /// `evaluateTitleMatch`. Fail-closed (`accepted: false`) when Vision is unavailable or errors.
+    /// Runs accurate Apple Vision OCR (`zh-Hans`, `zh-Hant`, `en-US`, and `ja-JP` when enabled for
+    /// anime / Japanese titles) on `imageData` composited onto a high-contrast opaque backing
+    /// (with dual-polarity retry for dual-tone logos) and enforces `evaluateTitleMatch`.
+    /// Fail-closed (`accepted: false`) when Vision is unavailable or errors.
     public static func verify(
         imageData: Data,
         targetTitle: String,
-        originalTitle: String? = nil
+        originalTitle: String? = nil,
+        akaTitles: [String] = [],
+        includeJapaneseRecognition: Bool = false
     ) -> LogoTitleVerificationResult {
         #if canImport(Vision) && canImport(CoreGraphics) && canImport(ImageIO)
         guard let decoded = decodeForTitleOcr(from: imageData) else {
@@ -1131,13 +1275,19 @@ public enum LogoTitleContentVerifier {
             )
         }
 
-        let targetNeedsCjk = !extractHanCharacters(
-            from: normalizeForTitleComparison("\(targetTitle) \(originalTitle ?? "")")
+        let combinedTargets = ([targetTitle, originalTitle ?? ""] + akaTitles).joined(separator: " ")
+        let useJapanese = includeJapaneseRecognition || AnimeContextResolver.containsJapaneseKana(combinedTargets)
+        let targetNeedsCjk = useJapanese || !extractHanCharacters(
+            from: normalizeForTitleComparison(combinedTargets)
         ).isEmpty
 
         let primaryBackingDark = decoded.isLightForeground
         guard let primaryImage = compositeOnBacking(cgImage: decoded.cgImage, darkBacking: primaryBackingDark),
-              let primaryText = recognizeAccurateText(in: primaryImage, targetNeedsCjk: targetNeedsCjk)
+              let primaryText = recognizeAccurateText(
+                  in: primaryImage,
+                  targetNeedsCjk: targetNeedsCjk,
+                  includeJapaneseRecognition: useJapanese
+              )
         else {
             return LogoTitleVerificationResult(
                 accepted: false,
@@ -1150,7 +1300,8 @@ public enum LogoTitleContentVerifier {
         let primaryResult = evaluateTitleMatch(
             recognizedText: primaryText,
             targetTitle: targetTitle,
-            originalTitle: originalTitle
+            originalTitle: originalTitle,
+            akaTitles: akaTitles
         )
         if primaryResult.accepted || primaryResult.reason.hasPrefix("watermark_or_spam_rejected") {
             return primaryResult
@@ -1166,12 +1317,17 @@ public enum LogoTitleContentVerifier {
 
         // Second pass on opposite contrast backing for mid-tone, dual-tone, or outlined logos
         if let secondaryImage = compositeOnBacking(cgImage: decoded.cgImage, darkBacking: !primaryBackingDark),
-           let secondaryText = recognizeAccurateText(in: secondaryImage, targetNeedsCjk: targetNeedsCjk)
+           let secondaryText = recognizeAccurateText(
+               in: secondaryImage,
+               targetNeedsCjk: targetNeedsCjk,
+               includeJapaneseRecognition: useJapanese
+           )
         {
             let secondaryResult = evaluateTitleMatch(
                 recognizedText: secondaryText,
                 targetTitle: targetTitle,
-                originalTitle: originalTitle
+                originalTitle: originalTitle,
+                akaTitles: akaTitles
             )
             if secondaryResult.accepted {
                 return secondaryResult
@@ -1187,7 +1343,8 @@ public enum LogoTitleContentVerifier {
                 let combinedResult = evaluateTitleMatch(
                     recognizedText: "\(primaryText) \(secondaryText)",
                     targetTitle: targetTitle,
-                    originalTitle: originalTitle
+                    originalTitle: originalTitle,
+                    akaTitles: akaTitles
                 )
                 if combinedResult.accepted {
                     return combinedResult
@@ -1208,26 +1365,92 @@ public enum LogoTitleContentVerifier {
 
     // MARK: - Private Normalization & Vision Helpers
 
+    private static func normalizeHalfwidthKatakanaAndFullwidthAscii(_ raw: String) -> String {
+        let scalars = Array(raw.unicodeScalars)
+        var out = ""
+        out.reserveCapacity(raw.count)
+        var i = 0
+        while i < scalars.count {
+            let v = scalars[i].value
+            if (0xFF01...0xFF5E).contains(v), let ascii = UnicodeScalar(v - 0xFEE0) {
+                out.unicodeScalars.append(ascii)
+                i += 1
+            } else if v == 0x3000 {
+                out.append(" ")
+                i += 1
+            } else if (0xFF66...0xFF9F).contains(v) {
+                let nextVal: UInt32? = (i + 1 < scalars.count) ? scalars[i + 1].value : nil
+                if nextVal == 0xFF9E, let voiced = halfwidthKatakanaDakutenMap[v] {
+                    out.append(voiced)
+                    i += 2
+                } else if nextVal == 0xFF9F, let semiVoiced = halfwidthKatakanaHandakutenMap[v] {
+                    out.append(semiVoiced)
+                    i += 2
+                } else if let mapped = halfwidthKatakanaBaseMap[v] {
+                    out.append(mapped)
+                    i += 1
+                } else {
+                    out.unicodeScalars.append(scalars[i])
+                    i += 1
+                }
+            } else {
+                out.unicodeScalars.append(scalars[i])
+                i += 1
+            }
+        }
+        return out
+    }
+
+    private static func normalizeKatakanaToHiragana(_ raw: String) -> String {
+        if let hira = raw.applyingTransform(
+            StringTransform(rawValue: "Katakana-Hiragana"),
+            reverse: false
+        ) {
+            return hira
+        }
+        var out = ""
+        out.reserveCapacity(raw.count)
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            if (0x30A1...0x30F6).contains(v), let h = UnicodeScalar(v - 0x60) {
+                out.unicodeScalars.append(h)
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
+
+    private static func applyShinjitaiToSimplified(_ raw: String) -> String {
+        var out = ""
+        out.reserveCapacity(raw.count)
+        for ch in raw {
+            if let mapped = shinjitaiToSimplifiedMap[ch] {
+                out.append(mapped)
+            } else {
+                out.append(ch)
+            }
+        }
+        return out
+    }
+
     private static func normalizeScriptAndCase(_ raw: String) -> String {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "" }
+        text = normalizeHalfwidthKatakanaAndFullwidthAscii(text)
+        text = normalizeKatakanaToHiragana(text)
         if let simplified = text.applyingTransform(
             StringTransform(rawValue: "Traditional-Simplified"),
             reverse: false
         ) {
             text = simplified
         }
-        if let halfwidth = text.applyingTransform(
-            StringTransform(rawValue: "Fullwidth-Halfwidth"),
-            reverse: false
-        ) {
-            text = halfwidth
-        }
+        text = applyShinjitaiToSimplified(text)
         return text.lowercased()
     }
 
     private static func compactWithoutNoiseStripping(_ raw: String) -> String {
-        retainHanAndAsciiAlnum(normalizeScriptAndCase(raw))
+        retainHanKanaAndAsciiAlnum(normalizeScriptAndCase(raw))
     }
 
     private static func stripNoisePreservingBoundaries(_ raw: String) -> String {
@@ -1241,13 +1464,15 @@ public enum LogoTitleContentVerifier {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func retainHanAndAsciiAlnum(_ text: String) -> String {
+    private static func retainHanKanaAndAsciiAlnum(_ text: String) -> String {
         var scalars: [UnicodeScalar] = []
         scalars.reserveCapacity(text.unicodeScalars.count)
         for scalar in text.unicodeScalars {
             let v = scalar.value
             if (0x4E00...0x9FFF).contains(v)
                 || (0x3400...0x4DBF).contains(v)
+                || (0x3040...0x309F).contains(v)
+                || (0x30A0...0x30FF).contains(v)
                 || (0x61...0x7A).contains(v)
                 || (0x30...0x39).contains(v)
             {
@@ -1262,6 +1487,25 @@ public enum LogoTitleContentVerifier {
             guard let scalar = ch.unicodeScalars.first else { return false }
             let v = scalar.value
             return (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v)
+        }
+    }
+
+    private static func extractKanaCharacters(from text: String) -> [Character] {
+        text.filter { ch in
+            guard let scalar = ch.unicodeScalars.first else { return false }
+            let v = scalar.value
+            return (0x3040...0x309F).contains(v) || (0x30A0...0x30FF).contains(v)
+        }
+    }
+
+    private static func extractHanAndKanaCharacters(from text: String) -> [Character] {
+        text.filter { ch in
+            guard let scalar = ch.unicodeScalars.first else { return false }
+            let v = scalar.value
+            return (0x4E00...0x9FFF).contains(v)
+                || (0x3400...0x4DBF).contains(v)
+                || (0x3040...0x309F).contains(v)
+                || (0x30A0...0x30FF).contains(v)
         }
     }
 
@@ -1290,7 +1534,8 @@ public enum LogoTitleContentVerifier {
 
     private static func buildCandidateTargetForms(
         targetTitle: String,
-        originalTitle: String?
+        originalTitle: String?,
+        akaTitles: [String] = []
     ) -> [String] {
         var forms: [String] = []
         var seen = Set<String>()
@@ -1303,7 +1548,9 @@ public enum LogoTitleContentVerifier {
             forms.append(trimmed)
         }
 
-        let roots = [targetTitle, originalTitle]
+        var rawRoots: [String?] = [targetTitle, originalTitle]
+        rawRoots.append(contentsOf: akaTitles.prefix(6).map { Optional($0) })
+        let roots = rawRoots
             .compactMap { raw -> String? in
                 guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
                       !trimmed.isEmpty
@@ -1324,11 +1571,11 @@ public enum LogoTitleContentVerifier {
                     addForm(part)
                 }
             }
-            // Extract pure-Han and pure-Latin sub-segments for mixed titles like "童话继姐妹 STEPS"
+            // Extract pure-Han+Kana and pure-Latin sub-segments for mixed titles like "童话继姐妹 STEPS"
             let boundary = stripNoisePreservingBoundaries(root)
-            let hanOnly = String(extractHanCharacters(from: boundary))
-            if hanOnly.count >= 2 {
-                addForm(hanOnly)
+            let hanKanaOnly = String(extractHanAndKanaCharacters(from: boundary))
+            if hanKanaOnly.count >= 2 {
+                addForm(hanKanaOnly)
             }
             let latinTokens = extractLatinTokens(from: boundary)
             if !latinTokens.isEmpty {
@@ -1490,19 +1737,28 @@ public enum LogoTitleContentVerifier {
         return outCtx.makeImage()
     }
 
-    private static func recognizeAccurateText(in cgImage: CGImage, targetNeedsCjk: Bool) -> String? {
+    private static func recognizeAccurateText(
+        in cgImage: CGImage,
+        targetNeedsCjk: Bool,
+        includeJapaneseRecognition: Bool = false
+    ) -> String? {
         let request = VNRecognizeTextRequest()
+        let needsAccurateCjk = targetNeedsCjk || includeJapaneseRecognition
         #if targetEnvironment(simulator) || os(macOS)
         request.usesCPUOnly = true
-        request.recognitionLevel = targetNeedsCjk ? .accurate : .fast
-        request.usesLanguageCorrection = targetNeedsCjk
+        request.recognitionLevel = needsAccurateCjk ? .accurate : .fast
+        request.usesLanguageCorrection = needsAccurateCjk
         #else
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
         #endif
-        request.recognitionLanguages = targetNeedsCjk
-            ? ["zh-Hans", "zh-Hant", "en-US"]
-            : ["en-US"]
+        if includeJapaneseRecognition {
+            request.recognitionLanguages = ["ja-JP", "zh-Hans", "zh-Hant", "en-US"]
+        } else if targetNeedsCjk {
+            request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+        } else {
+            request.recognitionLanguages = ["en-US"]
+        }
 
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         do {
@@ -1662,6 +1918,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let effectiveYear: String
         let hasDirectUrl: Bool
         let wantMotionComic: Bool
+        let isAnime: Bool
     }
 
     public struct DoubanFastMetadataResult: Equatable, Hashable, Sendable {
@@ -1712,9 +1969,17 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let titleMatchScore: Int
     }
 
+    private struct BilibiliMatchedSeason: Sendable {
+        let seasonId: String
+        let titleMatchScore: Int
+        let totalScore: Int
+        let isBangumi: Bool
+    }
+
     private struct DomesticLogoProbeBatch: Sendable {
         let candidates: [DomesticLogoCandidate]
-        let bilibiliSeasonId: String?
+        let matchedSeasons: [BilibiliMatchedSeason]
+        var bilibiliSeasonId: String? { matchedSeasons.first?.seasonId }
         var urls: [String] { candidates.map(\.url) }
     }
 
@@ -2615,11 +2880,12 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
     /// Canonical normalized title/year/work-form cache key shared across Home Hero and Detail
     /// so navigating from Home Hero to Detail gets a 0ms instant memory hit without cross-polluting
-    /// motion-comic and standard anime/drama caches.
+    /// motion-comic (`mc1`), anime (`mc0|an1`), and live-action (`mc0`) caches.
     public static func normalizedTitleCacheKey(
         title: String,
         year: String? = nil,
-        wantMotionComic: Bool = false
+        wantMotionComic: Bool = false,
+        isAnime: Bool = false
     ) -> String {
         let parsed = CanonicalTitleCleaner.parse(title, year: year)
         let cleaned = parsed.cleanedTitle
@@ -2628,8 +2894,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         guard !cleaned.isEmpty else { return "" }
         let explicitYear = extractFourDigitYear(year ?? "")
         let effectiveYear = !explicitYear.isEmpty ? explicitYear : (parsed.extractedYear ?? "")
-        let mcTag = wantMotionComic ? "mc1" : "mc0"
-        return "title|\(cleaned)|\(effectiveYear)|\(mcTag)"
+        let workTag = AnimeContextResolver.cacheKeySuffix(
+            wantMotionComic: wantMotionComic,
+            isAnime: !wantMotionComic && isAnime
+        )
+        return "title|\(cleaned)|\(effectiveYear)|\(workTag)"
     }
 
     /// Synchronous 0ms memory-only `NSCache` lookup by normalized title/year/work-form shared across Home Hero and Detail.
@@ -2637,6 +2906,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         title: String,
         year: String? = nil,
         wantMotionComic: Bool = false,
+        isAnime: Bool = false,
         isPrivate: Bool = false
     ) -> StylizedLogoResolved? {
         let parsed = CanonicalTitleCleaner.parse(title, year: year)
@@ -2647,15 +2917,18 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
         let explicitYear = Self.extractFourDigitYear(year ?? "")
         let effectiveYear = !explicitYear.isEmpty ? explicitYear : (parsed.extractedYear ?? "")
-        let mcTag = wantMotionComic ? "mc1" : "mc0"
-        let exactKey = "title|\(cleaned)|\(effectiveYear)|\(mcTag)"
+        let workTag = AnimeContextResolver.cacheKeySuffix(
+            wantMotionComic: wantMotionComic,
+            isAnime: !wantMotionComic && isAnime
+        )
+        let exactKey = "title|\(cleaned)|\(effectiveYear)|\(workTag)"
         let cache = isPrivate ? privateMemoryCache : publicMemoryCache
 
         if let exact = cache.object(forKey: exactKey as NSString) {
             return exact.resolved
         }
         if !effectiveYear.isEmpty {
-            let yearlessKey = "title|\(cleaned)||\(mcTag)"
+            let yearlessKey = "title|\(cleaned)||\(workTag)"
             if let fallback = cache.object(forKey: yearlessKey as NSString),
                fallback.resolvedYear.isEmpty || fallback.resolvedYear == effectiveYear
             {
@@ -2967,6 +3240,14 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             : nil
         defer { doubanBridgeTask?.cancel() }
 
+        let initialAkaTitles = cachedDoubanMeta?.akaTitles ?? []
+        let animeDecision = AnimeContextResolver.resolve(video: video, override: override)
+        let effectiveIsAnime = !keys.wantMotionComic && (keys.isAnime || animeDecision.isAnime)
+        let baseIncludeJapanese = effectiveIsAnime
+            || animeDecision.isJapaneseAnime
+            || AnimeContextResolver.containsJapaneseKana(cleanedTitle)
+            || AnimeContextResolver.containsJapaneseKana(fallbackOriginalTitle ?? "")
+
         // Domestic-First Hedged Parallel Race:
         // At t = 0ms, launch concurrently:
         //   1. Bilibili PGC official transparent logo (`resolveFromBilibiliOfficialLogo`)
@@ -2998,10 +3279,13 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let (winner, survivingTmdbTask) = await raceClearLogoChannels(
                 cleanedTitle: candidate,
                 originalTitle: candidateOriginal,
+                akaTitles: initialAkaTitles,
                 year: resolvedYear,
                 videoArea: resolvedArea,
                 videoTag: video.tag,
                 wantMotionComic: keys.wantMotionComic,
+                isAnime: effectiveIsAnime,
+                includeJapaneseRecognition: baseIncludeJapanese || AnimeContextResolver.containsJapaneseKana(candidateOriginal ?? ""),
                 expectsChineseScript: candExpectsChinese,
                 tmdbApiKey: trimmedTmdbKey,
                 shouldQueryTmdb: shouldQueryTmdb,
@@ -3040,6 +3324,16 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 && bridgedOriginal.caseInsensitiveCompare(fallbackOriginalTitle ?? "") != .orderedSame
             if hasNewCanonical || hasNewOriginal {
                 let targetForBridge = !bridgedTitle.isEmpty ? bridgedTitle : primaryCandidate
+                let bridgeTag = video.tag.isEmpty ? doubanMeta.genres : "\(video.tag) \(doubanMeta.genres)"
+                let bridgeAnimeDecision = AnimeContextResolver.resolve(
+                    title: targetForBridge,
+                    tag: bridgeTag,
+                    area: bridgedArea,
+                    remarks: video.remarks,
+                    originalTitle: bridgedOriginal.isEmpty ? nil : bridgedOriginal,
+                    wantMotionComic: keys.wantMotionComic ? true : nil
+                )
+                let bridgeIsAnime = !keys.wantMotionComic && (effectiveIsAnime || bridgeAnimeDecision.isAnime)
                 let shouldQueryTmdb = canUseTmdbChannel
                     && coordinator.canAttemptApi()
                     && coordinator.isImageLikelyReachable()
@@ -3047,15 +3341,21 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 let bridgeExpectsChinese = Self.expectsChineseScript(
                     title: targetForBridge,
                     area: bridgedArea,
-                    tag: video.tag
+                    tag: bridgeTag
                 )
+                let bridgeOrigFinal = bridgedOriginal.isEmpty ? (originalTitleBox.value ?? fallbackOriginalTitle) : bridgedOriginal
                 let (winner, survivingTmdbTask) = await raceClearLogoChannels(
                     cleanedTitle: targetForBridge,
-                    originalTitle: bridgedOriginal.isEmpty ? (originalTitleBox.value ?? fallbackOriginalTitle) : bridgedOriginal,
+                    originalTitle: bridgeOrigFinal,
+                    akaTitles: doubanMeta.akaTitles,
                     year: bridgedYear,
                     videoArea: bridgedArea,
-                    videoTag: video.tag,
+                    videoTag: bridgeTag,
                     wantMotionComic: keys.wantMotionComic,
+                    isAnime: bridgeIsAnime,
+                    includeJapaneseRecognition: bridgeIsAnime
+                        || bridgeAnimeDecision.isJapaneseAnime
+                        || AnimeContextResolver.containsJapaneseKana(bridgeOrigFinal ?? ""),
                     expectsChineseScript: bridgeExpectsChinese,
                     tmdbApiKey: trimmedTmdbKey,
                     shouldQueryTmdb: shouldQueryTmdb,
@@ -3217,10 +3517,13 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     private func raceClearLogoChannels(
         cleanedTitle: String,
         originalTitle: String?,
+        akaTitles: [String] = [],
         year: String,
         videoArea: String,
         videoTag: String,
         wantMotionComic: Bool,
+        isAnime: Bool = false,
+        includeJapaneseRecognition: Bool = false,
         expectsChineseScript: Bool,
         tmdbApiKey: String,
         shouldQueryTmdb: Bool,
@@ -3246,9 +3549,12 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let res = await self.resolveFromBilibiliOfficialLogo(
                 cleanedTitle: cleanedTitle,
                 originalTitle: originalTitle,
+                akaTitles: akaTitles,
                 year: year,
                 expectsChineseScript: expectsChineseScript,
                 wantMotionComic: wantMotionComic,
+                isAnime: isAnime,
+                includeJapaneseRecognition: includeJapaneseRecognition,
                 session: apiSession
             )
             streamContinuation.yield(.channelResult(.bilibili, res))
@@ -3259,9 +3565,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let res = await self.resolveFromTencentOfficialLogo(
                 cleanedTitle: cleanedTitle,
                 originalTitle: originalTitle,
+                akaTitles: akaTitles,
                 year: year,
                 expectsChineseScript: expectsChineseScript,
                 wantMotionComic: wantMotionComic,
+                includeJapaneseRecognition: includeJapaneseRecognition,
                 session: apiSession
             )
             streamContinuation.yield(.channelResult(.tencent, res))
@@ -3272,9 +3580,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let res = await self.resolveFromIqiyiOfficialLogo(
                 cleanedTitle: cleanedTitle,
                 originalTitle: originalTitle,
+                akaTitles: akaTitles,
                 year: year,
                 expectsChineseScript: expectsChineseScript,
                 wantMotionComic: wantMotionComic,
+                includeJapaneseRecognition: includeJapaneseRecognition,
                 session: apiSession
             )
             streamContinuation.yield(.channelResult(.iqiyi, res))
@@ -3286,8 +3596,10 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 cleanedTitle: cleanedTitle,
                 year: year,
                 originalTitle: originalTitle,
+                akaTitles: akaTitles,
                 expectsChineseScript: expectsChineseScript,
                 wantMotionComic: wantMotionComic,
+                includeJapaneseRecognition: includeJapaneseRecognition,
                 session: bingSession
             )
             streamContinuation.yield(.channelResult(.bing, res))
@@ -3297,10 +3609,13 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let tmdbTask: Task<StylizedLogoResolved?, Never>? = shouldQueryTmdb ? Task<StylizedLogoResolved?, Never> { [self] in
             let res = await self.resolveFromTmdb(
                 cleanedTitle: cleanedTitle,
+                akaTitles: akaTitles,
                 year: year,
                 videoArea: videoArea,
                 videoTag: videoTag,
                 wantMotionComic: wantMotionComic,
+                isAnime: isAnime,
+                includeJapaneseRecognition: includeJapaneseRecognition,
                 apiKey: tmdbApiKey,
                 originalTitleBox: originalTitleBox,
                 session: apiSession
@@ -3313,9 +3628,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let res = await self.resolveFromWikimediaLogo(
                 title: cleanedTitle,
                 originalTitle: originalTitle,
+                akaTitles: akaTitles,
                 year: year,
                 expectsChineseScript: expectsChineseScript,
                 wantMotionComic: wantMotionComic,
+                includeJapaneseRecognition: includeJapaneseRecognition,
                 session: apiSession
             )
             streamContinuation.yield(.channelResult(.wikimedia, res))
@@ -3488,15 +3805,18 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         "clearlogo", "tmdb", "fanart", "douban", "imdb", "movie", "series", "anime", "film", "drama",
     ]
 
-    private static let chineseOriginAreaTagCues: [String] = [
+    private static let chineseRegionAreaTagCues: [String] = [
         "大陆", "中国", "国产", "内地", "香港", "港剧", "港片", "台湾", "台剧",
-        "华语", "古装", "武侠", "仙侠", "历史", "年代", "宫廷", "玄幻", "民国",
-        "谍战", "悬疑国产",
+        "华语", "国漫", "国产动漫", "国产动画", "悬疑国产",
+    ]
+
+    private static let chineseGenreTagCues: [String] = [
+        "古装", "武侠", "仙侠", "历史", "年代", "宫廷", "玄幻", "民国", "谍战",
     ]
 
     private static let foreignOriginAreaTagCues: [String] = [
         "美国", "英国", "法国", "德国", "日本", "韩国", "欧美", "欧美剧", "英美",
-        "日剧", "韩剧", "日漫", "泰剧", "印度", "西班牙", "意大利", "加拿大",
+        "日剧", "韩剧", "日漫", "日本动漫", "日本动画", "泰剧", "印度", "西班牙", "意大利", "加拿大",
         "澳大利亚", "澳洲", "澳剧", "海外", "俄罗斯", "墨西哥", "巴西", "瑞典",
         "丹麦", "挪威", "美剧", "英剧", "好莱坞", "漫威", "迪士尼", "皮克斯",
     ]
@@ -3519,6 +3839,9 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
     /// Determines whether a title represents a Chinese-origin work whose ClearLogo should use
     /// Chinese script (rejecting English-only logos on Chinese/costume/period works).
+    /// Explicitly checks Japanese / foreign region & TMDB language/country cues BEFORE generic
+    /// genre cues (`古装`, `玄幻`, `历史`) so Japanese historical/fantasy anime are never
+    /// misclassified as Chinese-only.
     public static func expectsChineseScript(
         title: String,
         area: String = "",
@@ -3548,10 +3871,12 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
 
         let combinedMeta = "\(area) \(tag)".lowercased()
-        if chineseOriginAreaTagCues.contains(where: { combinedMeta.contains($0) }) {
+        // Check explicit Chinese region cues first (e.g. 中国大陆 / 国漫 / 港剧 / 台剧).
+        if chineseRegionAreaTagCues.contains(where: { combinedMeta.contains($0) }) {
             return true
         }
 
+        // Check explicit foreign / Japanese cues BEFORE generic genre tags (古装 / 玄幻 / 历史).
         if foreignOriginAreaTagCues.contains(where: { combinedMeta.contains($0) }) {
             return false
         }
@@ -3571,6 +3896,10 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
         if !upperCountries.isDisjoint(with: foreignOriginCountryCodes) {
             return false
+        }
+
+        if chineseGenreTagCues.contains(where: { combinedMeta.contains($0) }) {
+            return true
         }
 
         return true
@@ -3830,20 +4159,17 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     }
 
     /// Pure, deterministic TMDB `/images` `logos[]` ranker.
-    /// Strict language priority:
-    /// 1. `zh-CN` / `zh-SG` (`iso_639_1 == "zh"` and `iso_3166_1` in `["CN", "SG"]`)
-    /// 2. `zh-TW` / `zh-HK` (`iso_639_1 == "zh"` and `iso_3166_1` in `["TW", "HK"]`)
-    /// 3. Generic `zh` (`iso_639_1 == "zh"`)
-    /// 4. Work's non-Chinese `originalLanguage` (when `!expectsChineseScript`, e.g. `en`/`ko`/`fr`/`th`)
-    /// 5. `en` (`iso_639_1 == "en"`) — strictly excluded when `expectsChineseScript == true`
-    /// 6. `ja` (`iso_639_1 == "ja"`) — strictly excluded when `expectsChineseScript == true`
-    /// 7. `null` / empty (participates in ranking; 100% of TMDB logos MUST pass `LogoTitleContentVerifier`)
-    /// Allows `.svg` vector logos (rasterized to `.png` via `rewriteTmdbLogoPathForCdn`), prefers `.png`/`.svg`,
-    /// aspect ratio `>= 1.3`, width `>= 200`, and higher `vote_average`.
+    /// - When `isAnime == true`: retains `zh`, `ja`, `null`, and `en` candidates even when `expectsChineseScript == true`,
+    ///   strictly ranking `zh-CN/zh-SG/cn` (9) > `zh-TW/zh-HK/tw/hk` (8) > `zh/yue/zh-*` (7) >
+    ///   `ja/ja-*` (6) > `null`/empty (5) > `en/en-*` (4) > other (0).
+    /// - When `isAnime == false`: preserves exact non-anime ordering:
+    ///   `zh-CN/zh-SG` (7) > `zh-TW/zh-HK` (6) > `zh` (5) > non-Chinese `originalLanguage` (4) >
+    ///   `en` (3) > `ja` (2) > `null` (1) > other (0) (filtering non-Chinese when `expectsChineseScript == true`).
     public static func rankTmdbLogoFilePaths(
         from logos: [[String: Any]],
         expectsChineseScript: Bool = false,
-        originalLanguage: String? = nil
+        originalLanguage: String? = nil,
+        isAnime: Bool = false
     ) -> [String] {
         struct ScoredTmdbLogo {
             let path: String
@@ -3905,36 +4231,63 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 || rawLang == "hk"
                 || rawLang.hasPrefix("zh-"))
 
-            if expectsChineseScript && !rawLang.isEmpty && !isChineseLang {
+            if !isAnime && expectsChineseScript && !rawLang.isEmpty && !isChineseLang {
                 continue
             }
 
             let langRank: Int
-            if (rawLang == "zh" && (rawRegion == "CN" || rawRegion == "SG"))
-                || rawLang == "zh-cn"
-                || rawLang == "zh-sg"
-                || rawLang == "cn"
-            {
-                langRank = 7
-            } else if (rawLang == "zh" && (rawRegion == "TW" || rawRegion == "HK"))
-                || rawLang == "zh-tw"
-                || rawLang == "zh-hk"
-                || rawLang == "tw"
-                || rawLang == "hk"
-            {
-                langRank = 6
-            } else if rawLang == "zh" || rawLang == "yue" || rawLang.hasPrefix("zh-") {
-                langRank = 5
-            } else if hasNonChineseOriginalLang && !baseLang.isEmpty && baseLang == normOriginalLang {
-                langRank = 4
-            } else if rawLang == "en" || rawLang.hasPrefix("en-") {
-                langRank = 3
-            } else if rawLang == "ja" || rawLang.hasPrefix("ja-") {
-                langRank = 2
-            } else if rawLang.isEmpty {
-                langRank = 1
+            if isAnime {
+                if (rawLang == "zh" && (rawRegion == "CN" || rawRegion == "SG"))
+                    || rawLang == "zh-cn"
+                    || rawLang == "zh-sg"
+                    || rawLang == "cn"
+                {
+                    langRank = 9
+                } else if (rawLang == "zh" && (rawRegion == "TW" || rawRegion == "HK"))
+                    || rawLang == "zh-tw"
+                    || rawLang == "zh-hk"
+                    || rawLang == "tw"
+                    || rawLang == "hk"
+                {
+                    langRank = 8
+                } else if rawLang == "zh" || rawLang == "yue" || rawLang.hasPrefix("zh-") {
+                    langRank = 7
+                } else if rawLang == "ja" || rawLang.hasPrefix("ja-") {
+                    langRank = 6
+                } else if rawLang.isEmpty {
+                    langRank = 5
+                } else if rawLang == "en" || rawLang.hasPrefix("en-") {
+                    langRank = 4
+                } else {
+                    langRank = 0
+                }
             } else {
-                langRank = 0
+                if (rawLang == "zh" && (rawRegion == "CN" || rawRegion == "SG"))
+                    || rawLang == "zh-cn"
+                    || rawLang == "zh-sg"
+                    || rawLang == "cn"
+                {
+                    langRank = 7
+                } else if (rawLang == "zh" && (rawRegion == "TW" || rawRegion == "HK"))
+                    || rawLang == "zh-tw"
+                    || rawLang == "zh-hk"
+                    || rawLang == "tw"
+                    || rawLang == "hk"
+                {
+                    langRank = 6
+                } else if rawLang == "zh" || rawLang == "yue" || rawLang.hasPrefix("zh-") {
+                    langRank = 5
+                } else if hasNonChineseOriginalLang && !baseLang.isEmpty && baseLang == normOriginalLang {
+                    langRank = 4
+                } else if rawLang == "en" || rawLang.hasPrefix("en-") {
+                    langRank = 3
+                } else if rawLang == "ja" || rawLang.hasPrefix("ja-") {
+                    langRank = 2
+                } else if rawLang.isEmpty {
+                    langRank = 1
+                } else {
+                    langRank = 0
+                }
             }
 
             let width = max(0, (entry["width"] as? NSNumber)?.intValue ?? 0)
@@ -3998,11 +4351,12 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             .map(\.path)
     }
 
-    /// Parses TMDB `/images` response JSON and returns ranked logo `file_path`s via `rankTmdbLogoFilePaths(from:expectsChineseScript:originalLanguage:)`.
+    /// Parses TMDB `/images` response JSON and returns ranked logo `file_path`s via `rankTmdbLogoFilePaths(from:expectsChineseScript:originalLanguage:isAnime:)`.
     public static func parseTmdbLogoPaths(
         data: Data,
         expectsChineseScript: Bool = false,
-        originalLanguage: String? = nil
+        originalLanguage: String? = nil,
+        isAnime: Bool = false
     ) -> [String] {
         guard let decoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let logos = decoded["logos"] as? [[String: Any]]
@@ -4012,7 +4366,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         return rankTmdbLogoFilePaths(
             from: logos,
             expectsChineseScript: expectsChineseScript,
-            originalLanguage: originalLanguage
+            originalLanguage: originalLanguage,
+            isAnime: isAnime
         )
     }
 
@@ -4023,7 +4378,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         "logo_url", "clear_logo", "clearlogo", "series_logo",
     ]
 
-    /// Extracts ONLY explicit official logo field URLs from a Bilibili PGC item or season JSON dictionary.
+    /// Extracts ONLY explicit official logo field URLs from a Bilibili PGC item or season JSON dictionary
+    /// (including nested `series`, `media_info`, `display_info`, and `seasons[]`).
     /// Strictly ignores `cover`, `square_cover`, `horizontal_cover_16_9`, `horizontal_cover_16_10`,
     /// `badge`, `badge_info`, `images`, and `styles`.
     public static func extractBilibiliExplicitLogoUrls(from dict: [String: Any]) -> [String] {
@@ -4060,6 +4416,18 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         for containerKey in ["series", "media_info", "display_info"] {
             if let subMap = dict[containerKey] as? [String: Any] {
                 collectExplicitLogoFields(in: subMap)
+            }
+        }
+
+        // 3. Explicit nested `seasons[]` logo entries ONLY
+        if let seasons = dict["seasons"] as? [[String: Any]] {
+            for season in seasons.prefix(6) {
+                collectExplicitLogoFields(in: season)
+                for containerKey in ["series", "media_info", "display_info"] {
+                    if let subMap = season[containerKey] as? [String: Any] {
+                        collectExplicitLogoFields(in: subMap)
+                    }
+                }
             }
         }
 
@@ -4711,10 +5079,13 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     /// (with foreign drama original-language fallback when no valid Chinese ClearLogo exists).
     private func resolveFromTmdb(
         cleanedTitle: String,
+        akaTitles: [String] = [],
         year: String,
         videoArea: String,
         videoTag: String,
         wantMotionComic: Bool = false,
+        isAnime: Bool = false,
+        includeJapaneseRecognition: Bool = false,
         apiKey: String,
         originalTitleBox: OriginalTitleBox? = nil,
         session: URLSession
@@ -4734,13 +5105,16 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             year: year.isEmpty ? nil : year,
             apiKey: apiKey,
             session: session,
-            overrideTimeoutSeconds: tmdbBudget
+            overrideTimeoutSeconds: tmdbBudget,
+            preferAnime: !wantMotionComic && isAnime
         ), !Task.isCancelled else {
             return nil
         }
 
         let tmdbOrigLang = imagesRoot["_marco_original_language"] as? String
         let tmdbOriginCountries = (imagesRoot["_marco_origin_country"] as? [String]) ?? []
+        let tmdbGenreIds: [Int] = (imagesRoot["_marco_genre_ids"] as? [Int])
+            ?? ((imagesRoot["_marco_genre_ids"] as? [NSNumber])?.map(\.intValue) ?? [])
         let tmdbMatchedTitle = (imagesRoot["_marco_matched_title"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let tmdbOrigTitle: String? = {
@@ -4765,6 +5139,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             return nil
         }
 
+        let effectiveIsAnime = !wantMotionComic && (isAnime || tmdbGenreIds.contains(16))
         let expectsZh = Self.expectsChineseScript(
             title: cleanedTitle,
             area: videoArea,
@@ -4775,6 +5150,23 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
         let logos = (imagesRoot["logos"] as? [[String: Any]]) ?? []
         guard !logos.isEmpty else { return nil }
+
+        let normOrigLang = (tmdbOrigLang ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let baseOrigLang = normOrigLang.split(separator: "-").first.map(String.init) ?? normOrigLang
+        let upperCountries = Set(
+            tmdbOriginCountries
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
+                .filter { !$0.isEmpty }
+        )
+        let isChineseWorkByTmdb = Self.chineseOriginalLanguages.contains(baseOrigLang)
+            || !upperCountries.isDisjoint(with: Self.chineseOriginCountryCodes)
+        let useJapaneseOcr = includeJapaneseRecognition
+            || effectiveIsAnime
+            || baseOrigLang == "ja"
+            || AnimeContextResolver.containsJapaneseKana(tmdbOrigTitle ?? "")
+            || AnimeContextResolver.containsJapaneseKana(cleanedTitle)
 
         func tryCandidatePaths(
             _ candidatePaths: [String],
@@ -4856,7 +5248,9 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                     let titleOutcome = LogoTitleContentVerifier.verify(
                         imageData: valid.data,
                         targetTitle: targetTitleForOcr,
-                        originalTitle: originalTitleForOcr
+                        originalTitle: originalTitleForOcr,
+                        akaTitles: akaTitles,
+                        includeJapaneseRecognition: useJapaneseOcr
                     )
                     guard titleOutcome.accepted else { return nil }
                     if requireChineseScript {
@@ -4885,12 +5279,16 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             Self.rankTmdbLogoFilePaths(
                 from: logos,
                 expectsChineseScript: expectsZh,
-                originalLanguage: tmdbOrigLang
-            ).prefix(5)
+                originalLanguage: tmdbOrigLang,
+                isAnime: effectiveIsAnime
+            ).prefix(effectiveIsAnime ? 6 : 5)
         )
+        // For anime, `rankTmdbLogoFilePaths(..., isAnime: true)` already tries `zh` first, then `ja` > `null` > `en`;
+        // do not reject verified `ja`/`en` anime ClearLogos when TMDB does not confirm Chinese origin.
+        let primaryRequireZh = effectiveIsAnime ? (expectsZh && isChineseWorkByTmdb) : expectsZh
         if let resolved = await tryCandidatePaths(
             primaryPaths,
-            requireChineseScript: expectsZh,
+            requireChineseScript: primaryRequireZh,
             targetTitleForOcr: cleanedTitle,
             originalTitleForOcr: tmdbOrigTitle
         ) {
@@ -4901,17 +5299,6 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         // If Chinese script was preferred initially but no valid Chinese ClearLogo existed and TMDB
         // confirms this is a foreign-origin work (e.g. Australian/English/Korean drama), try the
         // work's official original-language ClearLogo verified via OCR against `tmdbOrigTitle`.
-        let normOrigLang = (tmdbOrigLang ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        let baseOrigLang = normOrigLang.split(separator: "-").first.map(String.init) ?? normOrigLang
-        let upperCountries = Set(
-            tmdbOriginCountries
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
-                .filter { !$0.isEmpty }
-        )
-        let isChineseWorkByTmdb = Self.chineseOriginalLanguages.contains(baseOrigLang)
-            || !upperCountries.isDisjoint(with: Self.chineseOriginCountryCodes)
         let isForeignWorkByTmdb = !isChineseWorkByTmdb && (
             (!baseOrigLang.isEmpty && baseOrigLang != "zh")
                 || !upperCountries.isDisjoint(with: Self.foreignOriginCountryCodes)
@@ -4923,7 +5310,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 Self.rankTmdbLogoFilePaths(
                     from: logos,
                     expectsChineseScript: false,
-                    originalLanguage: tmdbOrigLang
+                    originalLanguage: tmdbOrigLang,
+                    isAnime: effectiveIsAnime
                 )
                 .filter { !triedSet.contains($0) }
                 .prefix(4)
@@ -5034,9 +5422,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     public func resolveFromWikimediaLogo(
         title: String,
         originalTitle: String? = nil,
+        akaTitles: [String] = [],
         year: String = "",
         expectsChineseScript: Bool,
         wantMotionComic: Bool = false,
+        includeJapaneseRecognition: Bool = false,
         session: URLSession
     ) async -> StylizedLogoResolved? {
         if Task.isCancelled { return nil }
@@ -5329,6 +5719,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         requireTitleContentMatch: true,
                         targetTitle: effectiveTitle,
                         originalTitle: cleanedOriginal,
+                        akaTitles: akaTitles,
+                        includeJapaneseRecognition: includeJapaneseRecognition,
                         isAuthoritative: true,
                         session: session
                     )
@@ -5420,8 +5812,10 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         cleanedTitle: String,
         year: String,
         originalTitle: String? = nil,
+        akaTitles: [String] = [],
         expectsChineseScript: Bool,
         wantMotionComic: Bool = false,
+        includeJapaneseRecognition: Bool = false,
         session: URLSession
     ) async -> StylizedLogoResolved? {
         if Task.isCancelled { return nil }
@@ -5452,6 +5846,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                             requireTitleContentMatch: true,
                             targetTitle: cleanedTitle,
                             originalTitle: originalTitle,
+                            akaTitles: akaTitles,
+                            includeJapaneseRecognition: includeJapaneseRecognition,
                             isAuthoritative: false,
                             session: session
                         )
@@ -5510,9 +5906,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     private func resolveFromTencentOfficialLogo(
         cleanedTitle: String,
         originalTitle: String? = nil,
+        akaTitles: [String] = [],
         year: String,
         expectsChineseScript: Bool,
         wantMotionComic: Bool = false,
+        includeJapaneseRecognition: Bool = false,
         session: URLSession
     ) async -> StylizedLogoResolved? {
         _ = year
@@ -5562,6 +5960,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         requireTitleContentMatch: true,
                         targetTitle: cleanedTitle,
                         originalTitle: originalTitle,
+                        akaTitles: akaTitles,
+                        includeJapaneseRecognition: includeJapaneseRecognition,
                         isAuthoritative: true,
                         allowCalligraphyEmptyOcrBypass: candidate.titleMatchScore >= 88,
                         session: session
@@ -5584,9 +5984,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     private func resolveFromIqiyiOfficialLogo(
         cleanedTitle: String,
         originalTitle: String? = nil,
+        akaTitles: [String] = [],
         year: String,
         expectsChineseScript: Bool,
         wantMotionComic: Bool = false,
+        includeJapaneseRecognition: Bool = false,
         session: URLSession
     ) async -> StylizedLogoResolved? {
         _ = year
@@ -5644,6 +6046,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         requireTitleContentMatch: true,
                         targetTitle: cleanedTitle,
                         originalTitle: originalTitle,
+                        akaTitles: akaTitles,
+                        includeJapaneseRecognition: includeJapaneseRecognition,
                         isAuthoritative: true,
                         allowCalligraphyEmptyOcrBypass: candidate.titleMatchScore >= 88,
                         session: session
@@ -5663,13 +6067,18 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     /// Stage A — Tier 2B: Bilibili PGC Official Explicit Logo ONLY (`media_bangumi` + `media_ft` +
     /// `/pgc/view/web/season`). Strictly extracts explicit official logo fields (`title_logo`,
     /// `horizontal_logo`, `logo`, `title_img`, `word_logo`) and never uses cover/poster/badge/`images`.
-    /// 100% of candidates MUST pass `TransparentLogoValidator(strict: true)` + `LogoTitleContentVerifier`.
+    /// Prefers `media_bangumi` matches when `isAnime == true`, tracks genuine `bilibiliSeasonScore`,
+    /// ALWAYS inspects `/pgc/view/web/season` for top 1–2 matched seasons, and validates 100% of
+    /// candidates with `TransparentLogoValidator(strict: true)` + `LogoTitleContentVerifier`.
     private func resolveFromBilibiliOfficialLogo(
         cleanedTitle: String,
         originalTitle: String? = nil,
+        akaTitles: [String] = [],
         year: String,
         expectsChineseScript: Bool,
         wantMotionComic: Bool = false,
+        isAnime: Bool = false,
+        includeJapaneseRecognition: Bool = false,
         session: URLSession
     ) async -> StylizedLogoResolved? {
         if Task.isCancelled { return nil }
@@ -5677,50 +6086,104 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let queryText = wantMotionComic ? "\(cleanedTitle) 动态漫画" : cleanedTitle
         let encQuery = Self.encodeQueryParam(queryText)
 
-        let batches: [DomesticLogoProbeBatch] = await withTaskGroup(of: DomesticLogoProbeBatch.self) { group in
+        let batches: [(searchType: String, batch: DomesticLogoProbeBatch)] = await withTaskGroup(
+            of: (String, DomesticLogoProbeBatch).self
+        ) { group in
             for searchType in ["media_bangumi", "media_ft"] {
+                let isBangumi = (searchType == "media_bangumi")
                 group.addTask {
-                    await Self.probeBilibiliSearchLogos(
+                    let batch = await Self.probeBilibiliSearchLogos(
                         searchType: searchType,
                         encodedQuery: encQuery,
                         targetTitle: cleanedTitle,
                         year: year,
                         wantMotionComic: wantMotionComic,
+                        isBangumi: isBangumi,
+                        preferAnime: !wantMotionComic && isAnime,
                         session: session
                     )
+                    return (searchType, batch)
                 }
             }
 
-            var collected: [DomesticLogoProbeBatch] = []
-            for await batch in group {
-                collected.append(batch)
+            var collected: [(String, DomesticLogoProbeBatch)] = []
+            for await item in group {
+                collected.append(item)
             }
             return collected
         }
 
         if Task.isCancelled { return nil }
 
-        var candidates: [DomesticLogoCandidate] = []
-        var seenUrls = Set<String>()
-        var topSeasonId: String?
-        var topSeasonScore = 0
-
-        for batch in batches {
-            for cand in batch.candidates where seenUrls.insert(cand.url).inserted {
-                candidates.append(cand)
+        // Prefer `media_bangumi` batch ordering ahead of `media_ft` when `isAnime == true`.
+        let orderedBatches = batches.sorted { lhs, rhs in
+            if isAnime && lhs.searchType != rhs.searchType {
+                return lhs.searchType == "media_bangumi"
             }
-            if topSeasonId == nil, let sid = batch.bilibiliSeasonId, !sid.isEmpty {
-                topSeasonId = sid
-                topSeasonScore = batch.candidates.first?.titleMatchScore ?? 88
+            let lhsBest = lhs.batch.matchedSeasons.first?.totalScore ?? 0
+            let rhsBest = rhs.batch.matchedSeasons.first?.totalScore ?? 0
+            return lhsBest > rhsBest
+        }
+
+        var inlineCandidates: [DomesticLogoCandidate] = []
+        var allMatchedSeasons: [BilibiliMatchedSeason] = []
+        for entry in orderedBatches {
+            inlineCandidates.append(contentsOf: entry.batch.candidates)
+            allMatchedSeasons.append(contentsOf: entry.batch.matchedSeasons)
+        }
+
+        // Deduplicate matched seasons and select top 1-2 seasons (strictly prioritizing `media_bangumi` for anime).
+        let sortedSeasons = allMatchedSeasons.sorted { lhs, rhs in
+            if isAnime && lhs.isBangumi != rhs.isBangumi {
+                return lhs.isBangumi && !rhs.isBangumi
+            }
+            if lhs.totalScore != rhs.totalScore {
+                return lhs.totalScore > rhs.totalScore
+            }
+            return lhs.titleMatchScore > rhs.titleMatchScore
+        }
+        var seenSeasonIds = Set<String>()
+        let topSeasons: [BilibiliMatchedSeason] = sortedSeasons.filter { season in
+            !season.seasonId.isEmpty && seenSeasonIds.insert(season.seasonId).inserted
+        }.prefix(2).map { $0 }
+
+        // ALWAYS query `/pgc/view/web/season?season_id=<sid>` for top 1-2 matched seasons to retrieve
+        // official `title_logo`, `word_logo`, `horizontal_logo`, and nested `series`/`media_info`/`display_info`/`seasons[]` logos
+        // paired with each season's genuine `titleMatchScore` (never hardcoded 88).
+        var seasonCandidates: [DomesticLogoCandidate] = []
+        if !topSeasons.isEmpty && !Task.isCancelled {
+            let seasonResults: [(index: Int, score: Int, urls: [String])] = await withTaskGroup(
+                of: (Int, Int, [String]).self
+            ) { group in
+                for (idx, season) in topSeasons.enumerated() {
+                    group.addTask {
+                        let urls = await Self.probeBilibiliSeasonLogos(
+                            seasonId: season.seasonId,
+                            session: session
+                        )
+                        return (idx, season.titleMatchScore, urls)
+                    }
+                }
+                var out: [(Int, Int, [String])] = []
+                for await item in group {
+                    out.append(item)
+                }
+                return out
+            }
+            for item in seasonResults.sorted(by: { $0.index < $1.index }) {
+                for url in item.urls {
+                    seasonCandidates.append(
+                        DomesticLogoCandidate(url: url, titleMatchScore: item.score)
+                    )
+                }
             }
         }
 
-        // If Bilibili search matched a season but omitted inline explicit logo URLs, inspect PGC season detail once.
-        if candidates.isEmpty, let seasonId = topSeasonId, !Task.isCancelled {
-            let seasonLogos = await Self.probeBilibiliSeasonLogos(seasonId: seasonId, session: session)
-            for url in seasonLogos where seenUrls.insert(url).inserted {
-                candidates.append(DomesticLogoCandidate(url: url, titleMatchScore: topSeasonScore))
-            }
+        var candidates: [DomesticLogoCandidate] = []
+        var seenUrls = Set<String>()
+        // Prioritize explicit season detail logos first, then inline search logos, preserving real titleMatchScore.
+        for cand in (seasonCandidates + inlineCandidates) where seenUrls.insert(cand.url).inserted {
+            candidates.append(cand)
         }
 
         if Task.isCancelled { return nil }
@@ -5740,6 +6203,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         requireTitleContentMatch: true,
                         targetTitle: cleanedTitle,
                         originalTitle: originalTitle,
+                        akaTitles: akaTitles,
+                        includeJapaneseRecognition: includeJapaneseRecognition,
                         isAuthoritative: true,
                         allowCalligraphyEmptyOcrBypass: candidate.titleMatchScore >= 88,
                         session: session
@@ -5762,13 +6227,15 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         targetTitle: String,
         year: String,
         wantMotionComic: Bool = false,
+        isBangumi: Bool = false,
+        preferAnime: Bool = false,
         session: URLSession
     ) async -> DomesticLogoProbeBatch {
-        if Task.isCancelled { return DomesticLogoProbeBatch(candidates: [], bilibiliSeasonId: nil) }
+        if Task.isCancelled { return DomesticLogoProbeBatch(candidates: [], matchedSeasons: []) }
         guard let url = URL(
             string: "https://api.bilibili.com/x/web-interface/search/type?search_type=\(searchType)&keyword=\(encodedQuery)"
         ) else {
-            return DomesticLogoProbeBatch(candidates: [], bilibiliSeasonId: nil)
+            return DomesticLogoProbeBatch(candidates: [], matchedSeasons: [])
         }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4.5)
         req.httpMethod = "GET"
@@ -5783,13 +6250,15 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
               let http = resp as? HTTPURLResponse,
               (200...299).contains(http.statusCode)
         else {
-            return DomesticLogoProbeBatch(candidates: [], bilibiliSeasonId: nil)
+            return DomesticLogoProbeBatch(candidates: [], matchedSeasons: [])
         }
         return parseBilibiliSearchLogoBatch(
             data: data,
             targetTitle: targetTitle,
             year: year,
-            wantMotionComic: wantMotionComic
+            wantMotionComic: wantMotionComic,
+            isBangumi: isBangumi,
+            preferAnime: preferAnime
         )
     }
 
@@ -5828,13 +6297,15 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         data: Data,
         targetTitle: String,
         year: String,
-        wantMotionComic: Bool = false
+        wantMotionComic: Bool = false,
+        isBangumi: Bool = false,
+        preferAnime: Bool = false
     ) -> DomesticLogoProbeBatch {
         guard let decoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let dataMap = decoded["data"] as? [String: Any],
               let list = dataMap["result"] as? [[String: Any]]
         else {
-            return DomesticLogoProbeBatch(candidates: [], bilibiliSeasonId: nil)
+            return DomesticLogoProbeBatch(candidates: [], matchedSeasons: [])
         }
 
         let targetYearInt = Int(year)
@@ -5875,21 +6346,34 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 }
             }
 
+            let animeBonus = (preferAnime && isBangumi) ? 25 : 0
             let sidRaw = stringVal(item["season_id"])
             let seasonId = sidRaw.isEmpty ? nil : sidRaw
-            scoredItems.append((item, titleScore, titleScore + yearBonus, seasonId))
+            scoredItems.append((item, titleScore, titleScore + yearBonus + animeBonus, seasonId))
         }
 
         let ordered = scoredItems.sorted { $0.score > $1.score }
         var candidates: [DomesticLogoCandidate] = []
-        var seen = Set<String>()
+        var matchedSeasons: [BilibiliMatchedSeason] = []
+        var seenUrls = Set<String>()
+        var seenSeasonIds = Set<String>()
         for entry in ordered.prefix(3) {
             let extracted = extractBilibiliExplicitLogoUrls(from: entry.item)
-            for u in extracted where seen.insert(u).inserted {
+            for u in extracted where seenUrls.insert(u).inserted {
                 candidates.append(DomesticLogoCandidate(url: u, titleMatchScore: entry.titleScore))
             }
+            if let sid = entry.seasonId, !sid.isEmpty, seenSeasonIds.insert(sid).inserted {
+                matchedSeasons.append(
+                    BilibiliMatchedSeason(
+                        seasonId: sid,
+                        titleMatchScore: entry.titleScore,
+                        totalScore: entry.score,
+                        isBangumi: isBangumi
+                    )
+                )
+            }
         }
-        return DomesticLogoProbeBatch(candidates: candidates, bilibiliSeasonId: ordered.first?.seasonId)
+        return DomesticLogoProbeBatch(candidates: candidates, matchedSeasons: matchedSeasons)
     }
 
     private static func normalizeEligibleBilibiliLogoUrl(_ raw: String) -> String? {
@@ -5906,7 +6390,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             }
         }
 
-        guard let comps = URLComponents(string: normalized),
+        guard var comps = URLComponents(string: normalized),
               let scheme = comps.scheme?.lowercased(),
               (scheme == "http" || scheme == "https"),
               let host = comps.host?.lowercased(),
@@ -5925,7 +6409,15 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             return nil
         }
 
-        return normalized
+        // Strip trailing `@...` resize/format suffixes (e.g. `@320w_120h.webp`) to fetch full-resolution PNG.
+        if let atIdx = comps.path.firstIndex(of: "@") {
+            let strippedPath = String(comps.path[..<atIdx])
+            if !strippedPath.isEmpty {
+                comps.path = strippedPath
+            }
+        }
+
+        return comps.url?.absoluteString ?? normalized
     }
 
     private static func bilibiliCandidateHeaders(for rawUrl: String) -> [String: String] {
@@ -6238,6 +6730,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         requireTitleContentMatch: Bool = false,
         targetTitle: String = "",
         originalTitle: String? = nil,
+        akaTitles: [String] = [],
+        includeJapaneseRecognition: Bool = false,
         isAuthoritative: Bool = true,
         allowCalligraphyEmptyOcrBypass: Bool = false,
         session: URLSession
@@ -6292,7 +6786,9 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 let titleOutcome = LogoTitleContentVerifier.verify(
                     imageData: valid.data,
                     targetTitle: targetTitle,
-                    originalTitle: originalTitle
+                    originalTitle: originalTitle,
+                    akaTitles: akaTitles,
+                    includeJapaneseRecognition: includeJapaneseRecognition
                 )
                 guard Self.shouldAcceptTitleVerificationOutcome(
                     titleOutcome,
@@ -6576,13 +7072,15 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             effectiveYear = CanonicalTitleCleaner.extractYear(from: effectiveTitle, fallbackYear: nil) ?? ""
         }
 
-        let wantMotionComic = SeriesScraperService.isMotionComic(video: video, override: override)
-        let mcTag = wantMotionComic ? "mc1" : "mc0"
-        let titleKey = cleaned.isEmpty ? "" : "title|\(cleaned)|\(effectiveYear)|\(mcTag)"
-        let yearlessKey = cleaned.isEmpty ? "" : "title|\(cleaned)||\(mcTag)"
+        let animeDecision = AnimeContextResolver.resolve(video: video, override: override)
+        let wantMotionComic = animeDecision.isMotionComic
+        let isAnime = animeDecision.isAnime
+        let workTag = AnimeContextResolver.cacheKeySuffix(wantMotionComic: wantMotionComic, isAnime: isAnime)
+        let titleKey = cleaned.isEmpty ? "" : "title|\(cleaned)|\(effectiveYear)|\(workTag)"
+        let yearlessKey = cleaned.isEmpty ? "" : "title|\(cleaned)||\(workTag)"
         let primaryKey: String
         if !direct.isEmpty {
-            primaryKey = "direct|\(direct)|\(cleaned)|\(effectiveYear)|\(mcTag)"
+            primaryKey = "direct|\(direct)|\(cleaned)|\(effectiveYear)|\(workTag)"
         } else {
             primaryKey = titleKey
         }
@@ -6592,7 +7090,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             yearlessKey: yearlessKey,
             effectiveYear: effectiveYear,
             hasDirectUrl: !direct.isEmpty,
-            wantMotionComic: wantMotionComic
+            wantMotionComic: wantMotionComic,
+            isAnime: isAnime
         )
     }
 

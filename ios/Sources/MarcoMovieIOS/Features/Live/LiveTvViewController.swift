@@ -2605,6 +2605,7 @@ public final class LiveTvViewController: UIViewController,
             session.mpvMetalView.setAspectMode(aspect)
             session.mpvMetalView.setVocalLoudness(prefs.vocalLoudness)
             session.mpvMetalView.setHdrToneMapping(plan.effectiveToneMapping)
+            session.mpvMetalView.setExperimentalHdr10NativeEdr(prefs.experimentalHdr10NativeEdr)
             session.mpvMetalView.setAnime4kEnabled(prefs.anime4kLightweight)
             session.mpvMetalView.setVolume(isLiveMuted ? 0.0 : 1.0)
             session.mpvMetalView.applyDecoderTier(tier)

@@ -3879,6 +3879,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
             session.mpvMetalView.setRate(rate)
             session.mpvMetalView.setVocalLoudness(prefs.vocalLoudness)
             session.mpvMetalView.setHdrToneMapping(plan.effectiveToneMapping)
+            session.mpvMetalView.setExperimentalHdr10NativeEdr(prefs.experimentalHdr10NativeEdr)
             session.mpvMetalView.setAnime4kEnabled(prefs.anime4kLightweight)
             session.mpvMetalView.setVolume(isMiniMuted ? 0.0 : 1.0)
             session.mpvMetalView.applyDecoderTier(tier)
@@ -5113,7 +5114,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let lookupTitle = displayVideo.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawLookupYear = displayVideo.year.trimmingCharacters(in: .whitespacesAndNewlines)
         let lookupYear: String? = rawLookupYear.isEmpty ? nil : rawLookupYear
-        let wantMotionComic = SeriesScraperService.isMotionComic(video: displayVideo, override: activeSeriesOverride)
+        let animeDecision = AnimeContextResolver.resolve(video: displayVideo, override: activeSeriesOverride)
+        let wantMotionComic = animeDecision.isMotionComic
+        let isAnime = animeDecision.isAnime
 
         // Priority 1: 0ms handoff image passed directly from Stage 1 (zero placeholder flash)
         var hasImmediateArtwork = false
@@ -5126,12 +5129,14 @@ public final class SplitMiniPlayerViewController: UIViewController,
                       title: lookupTitle,
                       year: lookupYear,
                       preferPortrait: false,
-                      wantMotionComic: wantMotionComic
+                      wantMotionComic: wantMotionComic,
+                      isAnime: isAnime
                   ) ?? PosterImageLoader.shared.cachedTextlessKeyArt(
                       title: lookupTitle,
                       year: lookupYear,
                       preferPortrait: true,
-                      wantMotionComic: wantMotionComic
+                      wantMotionComic: wantMotionComic,
+                      isAnime: isAnime
                   )
         {
             // Priority 2: 0ms shared textless key-art cache (landscape preferred, portrait fallback)
@@ -5146,7 +5151,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
             year: displayVideo.year,
             preferHighRes: true,
             maxPixelDimension: 1440,
-            wantMotionComic: wantMotionComic
+            wantMotionComic: wantMotionComic,
+            isAnime: isAnime
         ) {
             // Priority 3: 0ms high-res memory cache hit
             miniStagePosterView.image = cached
@@ -5176,7 +5182,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
             year: displayVideo.year,
             preferHighRes: true,
             maxPixelDimension: 1440,
-            priority: .heroImmediate
+            priority: .heroImmediate,
+            wantMotionComic: wantMotionComic,
+            isAnime: isAnime
         ) { [weak self] img in
             guard let self = self, self.artworkLoadGeneration == expectedGen, let img = img else { return }
             self.currentPosterImage = img

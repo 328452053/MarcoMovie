@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 // Marco Movie iOS — Complete Functional Settings Detail View Controllers (All 10 Categories Upgraded)
 
+import AuthenticationServices
 import MarcoIOSCore
 import UIKit
 
@@ -945,7 +946,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
         switch section {
         case 0: return 2
         case 1: return 3
-        case 2: return 5
+        case 2: return 6
         case 3: return 6
         case 4: return 3
         default: return 0
@@ -999,10 +1000,18 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
             case 1:
                 return makeValueCell(title: "HDR 色调映射", detail: prefs.hdrToneMapping.labelZh, accessory: .disclosureIndicator)
             case 2:
+                return makeToggleCell(
+                    title: "HDR10 原生 EDR 输出（实验）",
+                    subtitle: "默认关闭（BT.2390 色彩直通）；开启后在 XDR/OLED 屏尝试实验性原生 EDR",
+                    isOn: prefs.experimentalHdr10NativeEdr
+                ) { [weak self] on in
+                    self?.updatePlaybackPreference { $0.experimentalHdr10NativeEdr = on }
+                }
+            case 3:
                 return makeToggleCell(title: "Anime4K 轻量化超分", subtitle: "在 libmpv 模式下启用低功耗动漫锐化着色器", isOn: prefs.anime4kLightweight) { [weak self] on in
                     self?.updatePlaybackPreference { $0.anime4kLightweight = on }
                 }
-            case 3:
+            case 4:
                 return makeToggleCell(
                     title: "libmpv 高内存大缓冲 (256 MiB)",
                     subtitle: "在 6 GB 及以上内存设备的 libmpv 模式下增大预读缓存，减少 4K 卡顿",
@@ -1170,7 +1179,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
             sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
             present(sheet, animated: true)
 
-        case (2, 4):
+        case (2, 5):
             let sheet = UIAlertController(title: "人声增强预设", message: nil, preferredStyle: .actionSheet)
             anchorActionSheet(sheet, to: tappedCell)
             for preset in VocalLoudnessPreset.allCases {
@@ -2013,35 +2022,170 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
 
 // MARK: - 7. AI 观影实验室（Connectivity Test + 13 Model Presets + Ed25519 Passcode）
 
-public final class AiLabSettingsViewController: MarcoBaseSettingsTableController {
+private final class AiRemoteModelPickerViewController: UITableViewController, UISearchResultsUpdating {
+    private let instanceName: String
+    private let currentMainModel: String
+    private let currentFastModel: String
+    private let allModels: [AiRemoteModelInfo]
+    private var filteredModels: [AiRemoteModelInfo]
+    private let targetSelector = UISegmentedControl(items: ["设为主模型", "设为快模型"])
+    private let searchController = UISearchController(searchResultsController: nil)
+    private let onSelectModel: (AiRemoteModelInfo, Bool) -> Void
+
+    init(
+        instanceName: String,
+        currentMainModel: String,
+        currentFastModel: String,
+        models: [AiRemoteModelInfo],
+        onSelectModel: @escaping (AiRemoteModelInfo, Bool) -> Void
+    ) {
+        self.instanceName = instanceName
+        self.currentMainModel = currentMainModel
+        self.currentFastModel = currentFastModel
+        self.allModels = models
+        self.filteredModels = models
+        self.onSelectModel = onSelectModel
+        super.init(style: .insetGrouped)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tableView.backgroundColor = MarcoColors.canvasBackground
+        navigationItem.largeTitleDisplayMode = .never
+        targetSelector.selectedSegmentIndex = 0
+        targetSelector.addTarget(self, action: #selector(handleTargetChanged), for: .valueChanged)
+        navigationItem.titleView = targetSelector
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "关闭",
+            style: .done,
+            target: self,
+            action: #selector(handleCloseTapped)
+        )
+
+        searchController.searchResultsUpdater = self
+        searchController.obscuresBackgroundDuringPresentation = false
+        searchController.searchBar.placeholder = "筛选模型 ID 或厂商（共 \(allModels.count) 个）"
+        navigationItem.searchController = searchController
+        navigationItem.hidesSearchBarWhenScrolling = false
+        definesPresentationContext = true
+    }
+
+    @objc private func handleCloseTapped() {
+        dismiss(animated: true)
+    }
+
+    @objc private func handleTargetChanged() {
+        tableView.reloadData()
+    }
+
+    func updateSearchResults(for searchController: UISearchController) {
+        let query = (searchController.searchBar.text ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if query.isEmpty {
+            filteredModels = allModels
+        } else {
+            filteredModels = allModels.filter { model in
+                model.id.lowercased().contains(query)
+                    || model.displayName.lowercased().contains(query)
+                    || model.ownedBy.lowercased().contains(query)
+            }
+        }
+        tableView.reloadData()
+    }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        let targetText = targetSelector.selectedSegmentIndex == 0 ? "主模型" : "轻量快模型（fastModel）"
+        return "\(instanceName) · 轻点将模型设为\(targetText)（\(filteredModels.count)/\(allModels.count)）"
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        max(filteredModels.count, 1)
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        guard !filteredModels.isEmpty else {
+            let empty = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+            empty.backgroundColor = MarcoColors.cardSurface
+            empty.selectionStyle = .none
+            empty.textLabel?.text = "无匹配模型"
+            empty.textLabel?.textColor = MarcoColors.secondaryText
+            empty.detailTextLabel?.text = "请调整搜索关键词"
+            empty.detailTextLabel?.textColor = MarcoColors.tertiaryText
+            return empty
+        }
+        let info = filteredModels[indexPath.row]
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        cell.backgroundColor = MarcoColors.cardSurface
+        cell.textLabel?.text = info.id
+        cell.textLabel?.font = MarcoTypography.monospacedDigits(size: 14, weight: .medium, textStyle: .body)
+        cell.textLabel?.textColor = MarcoColors.primaryText
+        cell.textLabel?.numberOfLines = 2
+        var parts: [String] = []
+        if info.displayName != info.id && !info.displayName.isEmpty {
+            parts.append(info.displayName)
+        }
+        if !info.ownedBy.isEmpty {
+            parts.append(info.ownedBy)
+        }
+        cell.detailTextLabel?.text = parts.isEmpty ? nil : parts.joined(separator: " · ")
+        cell.detailTextLabel?.font = MarcoTypography.caption
+        cell.detailTextLabel?.textColor = MarcoColors.secondaryText
+        let activeTargetModel = targetSelector.selectedSegmentIndex == 0 ? currentMainModel : currentFastModel
+        cell.accessoryType = (info.id == activeTargetModel) ? .checkmark : .none
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard indexPath.row < filteredModels.count else { return }
+        let chosen = filteredModels[indexPath.row]
+        let isFastTarget = (targetSelector.selectedSegmentIndex == 1)
+        MarcoHaptics.selection()
+        let callback = onSelectModel
+        if searchController.isActive {
+            searchController.isActive = false
+        }
+        dismiss(animated: true) {
+            callback(chosen, isFastTarget)
+        }
+    }
+}
+
+public final class AiLabSettingsViewController: MarcoBaseSettingsTableController, ASWebAuthenticationPresentationContextProviding {
+    private struct PendingPkceContext {
+        let request: AiPkceAuthorizationRequest
+        let instanceId: String
+        let termsConfirmed: Bool
+    }
+
     private var isTestingAi = false
-    private var aiTestNote = "点击向当前配置的 AI 模型发送连通性探测请求"
-    private let autoUnlockQuickConfig: Bool
+    private var aiTestNote = "点击向当前实例发送真实连通性探测请求"
+    private var isFetchingModels = false
+    private var modelsStatusNote = "从当前实例调用 GET /models 拉取可用模型"
+    private var oauthStatusNote = "支持官方 PKCE / 设备码，及第三方订阅账号登录"
+    private var activeAuthSession: ASWebAuthenticationSession?
+    private var pendingPkceFlow: PendingPkceContext?
+    private var deviceCodePollTask: Task<Void, Never>?
+    private var activeDeviceFlowProvider: AiOAuthProviderKind?
     private let onDismissed: (() -> Void)?
 
     public init(
         store: AppStateStore = .shared,
-        autoUnlockQuickConfig: Bool = false,
         onDismissed: (() -> Void)? = nil
     ) {
-        self.autoUnlockQuickConfig = autoUnlockQuickConfig
         self.onDismissed = onDismissed
         super.init(pageTitle: "AI 观影实验室", store: store)
     }
 
-    private var isQuickConfigUnlocked: Bool {
-        if store.isAiLabUnlocked || autoUnlockQuickConfig {
-            return true
-        }
-        let key = store.storage.aiSecret().trimmingCharacters(in: .whitespacesAndNewlines)
-        if !key.isEmpty {
-            return true
-        }
-        let cfg = store.storage.aiConfig()
-        return cfg.authMode == .localNoAuth || AiService.isLoopbackBaseUrl(cfg.baseUrl)
-    }
-
     deinit {
+        deviceCodePollTask?.cancel()
+        activeAuthSession?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -2049,8 +2193,20 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         super.viewDidLoad()
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(handlePrivacyDidChange),
+            selector: #selector(handleStateOrPrivacyDidChange),
             name: .marcoPrivacyDidChange,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleStateOrPrivacyDidChange),
+            name: .marcoStateDidChange,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleOAuthCallbackNotification(_:)),
+            name: AppStateStore.aiOAuthCallbackNotification,
             object: nil
         )
         if presentingViewController != nil, navigationController?.viewControllers.first === self {
@@ -2070,51 +2226,260 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         }
     }
 
-    @objc private func handlePrivacyDidChange() {
+    @objc private func handleStateOrPrivacyDidChange() {
         guard isViewLoaded else { return }
         tableView.reloadData()
     }
 
-    public override func numberOfSections(in tableView: UITableView) -> Int { 4 }
+    public func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        if let window = view.window {
+            return window
+        }
+        let sceneWindow = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+        return sceneWindow ?? UIWindow()
+    }
+
+    // MARK: - Instance Helpers
+
+    private func loadAllInstances() -> [AiProviderInstance] {
+        let saved = store.storage.aiProviderInstances()
+        if !saved.isEmpty {
+            return saved
+        }
+        return [store.aiService.activeProviderInstance()]
+    }
+
+    private func resolvedActiveInstance(from instances: [AiProviderInstance]? = nil) -> AiProviderInstance {
+        let list = instances ?? loadAllInstances()
+        let activeId = store.storage.aiConfig().activeProfileId
+        if let matched = list.first(where: { $0.id == activeId }) {
+            return matched
+        }
+        return list.first ?? store.aiService.activeProviderInstance()
+    }
+
+    private func upsertInstance(
+        _ instance: AiProviderInstance,
+        makeActive: Bool = true,
+        enableAiIfReady: Bool = false
+    ) {
+        guard store.isAiLabUnlocked else {
+            promptPasscodeUnlock()
+            return
+        }
+        var copy = instance
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if copy.createdAtMs <= 0 { copy.createdAtMs = nowMs }
+        copy.updatedAtMs = nowMs
+
+        var list = store.storage.aiProviderInstances()
+        if let idx = list.firstIndex(where: { $0.id == copy.id }) {
+            list[idx] = copy
+        } else {
+            list.append(copy)
+        }
+        store.storage.saveAiProviderInstances(list)
+
+        if makeActive {
+            var cfg = store.storage.aiConfig()
+            cfg.activeProfileId = copy.id
+            cfg.authMode = copy.authMode
+            cfg.protocolType = copy.protocolType
+            cfg.baseUrl = copy.baseUrl
+            cfg.model = copy.model
+            cfg.fastModel = copy.fastModel
+            if enableAiIfReady && store.aiService.hasUsableCredentials(for: copy) {
+                cfg.enabled = true
+                cfg.subtitleTranslateEnabled = true
+            }
+            store.storage.saveAiConfig(cfg)
+        }
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        tableView.reloadData()
+    }
+
+    private func switchActiveInstance(to instance: AiProviderInstance) {
+        guard store.isAiLabUnlocked else {
+            promptPasscodeUnlock()
+            return
+        }
+        var cfg = store.storage.aiConfig()
+        cfg.activeProfileId = instance.id
+        cfg.authMode = instance.authMode
+        cfg.protocolType = instance.protocolType
+        cfg.baseUrl = instance.baseUrl
+        cfg.model = instance.model
+        cfg.fastModel = instance.fastModel
+        store.storage.saveAiConfig(cfg)
+        aiTestNote = "点击向当前实例发送真实连通性探测请求"
+        modelsStatusNote = "从当前实例调用 GET /models 拉取可用模型"
+        MarcoHaptics.selection()
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        tableView.reloadData()
+    }
+
+    private func deleteInstance(_ instance: AiProviderInstance) {
+        guard store.isAiLabUnlocked else {
+            promptPasscodeUnlock()
+            return
+        }
+        store.storage.clearAiCredentials(forInstanceId: instance.id)
+        store.aiService.oauthCoordinator.clearSessionCache(forInstanceId: instance.id)
+        let list = store.storage.aiProviderInstances().filter { $0.id != instance.id }
+        store.storage.saveAiProviderInstances(list)
+
+        var cfg = store.storage.aiConfig()
+        if cfg.activeProfileId == instance.id || list.isEmpty {
+            if let next = list.first {
+                cfg.activeProfileId = next.id
+                cfg.authMode = next.authMode
+                cfg.protocolType = next.protocolType
+                cfg.baseUrl = next.baseUrl
+                cfg.model = next.model
+                cfg.fastModel = next.fastModel
+            } else {
+                cfg.activeProfileId = ""
+            }
+            store.storage.saveAiConfig(cfg)
+        }
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        tableView.reloadData()
+    }
+
+    private func presentAlertSafely(_ alert: UIAlertController, retriesRemaining: Int = 20) {
+        if let dismissing = presentedViewController, dismissing.isBeingDismissed {
+            if let coordinator = dismissing.transitionCoordinator {
+                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                    DispatchQueue.main.async {
+                        self?.presentAlertSafely(alert, retriesRemaining: max(0, retriesRemaining - 1))
+                    }
+                }
+                return
+            }
+            if retriesRemaining > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+                    self?.presentAlertSafely(alert, retriesRemaining: retriesRemaining - 1)
+                }
+                return
+            }
+        }
+        guard alert.presentingViewController == nil else { return }
+        if presentedViewController == nil {
+            present(alert, animated: true)
+        } else if let top = presentedViewController, !top.isBeingDismissed {
+            top.present(alert, animated: true)
+        }
+    }
+
+    override func showMessage(title: String, message: String) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好的", style: .default))
+        presentAlertSafely(alert)
+    }
+
+    private func credentialSummary(for instance: AiProviderInstance) -> String {
+        if instance.authMode == .localNoAuth || AiService.isLoopbackBaseUrl(instance.baseUrl) {
+            return "本地免密钥"
+        }
+        if instance.authMode.isOAuthMode {
+            if let bundle = store.storage.aiOAuthTokenBundle(forInstanceId: instance.id), bundle.hasAccessToken {
+                let label = !instance.accountLabel.isEmpty ? instance.accountLabel : bundle.accountLabel
+                return label.isEmpty ? "OAuth 已授权" : "已授权（\(label)）"
+            }
+            let fallbackSecret = store.storage.aiSecret(forProfileId: instance.id).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !fallbackSecret.isEmpty {
+                return "OAuth 密钥已就绪"
+            }
+            return "未授权"
+        }
+        let secret = store.storage.aiSecret(forProfileId: instance.id).trimmingCharacters(in: .whitespacesAndNewlines)
+        return secret.isEmpty ? "未填 API Key" : "API Key 已就绪"
+    }
+
+    private func applyLockedRowAppearance(to cell: UITableViewCell, isToggleRow: Bool = false) {
+        cell.textLabel?.textColor = MarcoColors.tertiaryText
+        cell.detailTextLabel?.textColor = MarcoColors.tertiaryText
+        if !isToggleRow {
+            cell.accessoryType = .none
+            let lockIcon = UIImageView(
+                image: MarcoSymbols.image(
+                    "lock.fill",
+                    pointSize: 13,
+                    weight: .semibold,
+                    hierarchicalColor: MarcoColors.tertiaryText
+                )
+            )
+            lockIcon.sizeToFit()
+            cell.accessoryView = lockIcon
+        }
+    }
+
+    // MARK: - UITableViewDataSource
+
+    public override func numberOfSections(in tableView: UITableView) -> Int { 6 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
-        case 0: return "实验室通行证（Ed25519）"
-        case 1: return "模型服务商与密钥（共 \(AiService.presets.count) 组预设）"
-        case 2: return "AI 观影能力开关"
-        case 3: return "本月用量统计"
+        case 0: return "实验室通行证（Ed25519 严格验签）"
+        case 1: return "AI 服务实例（多实例管理）"
+        case 2: return "当前实例配置与 BYOK 工具（\(AiService.presets.count) 组预设）"
+        case 3: return "OAuth 与订阅账号登录"
+        case 4: return "AI 观影能力开关"
+        case 5: return "本月用量统计"
         default: return nil
         }
     }
 
     public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        guard section == 0, store.isPrivacySpaceUnlocked else { return nil }
-        return "隐私空间安全硬熔断生效中：当前处于隐私空间，所有外部 AI 联网请求已被强制拦截。"
+        if section == 0 {
+            guard store.isPrivacySpaceUnlocked else { return nil }
+            return "隐私空间安全硬熔断生效中：当前处于隐私空间，所有外部 AI 联网请求已被强制拦截。"
+        }
+        if section == 3 && store.isAiLabUnlocked {
+            return "OpenRouter 与 GitHub Copilot 采用官方公开授权；第三方订阅登录需先确认服务商条款与账号风险，所有密钥与令牌仅保存在本机系统 Keychain。"
+        }
+        return nil
     }
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        let unlocked = store.isAiLabUnlocked
         switch section {
         case 0: return 1
-        case 1: return 5
-        case 2: return 9
-        case 3: return 1
+        case 1: return unlocked ? (loadAllInstances().count + 1) : 1
+        case 2: return 8
+        case 3: return 3
+        case 4: return 9
+        case 5: return 1
         default: return 0
         }
     }
 
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let unlocked = store.isAiLabUnlocked
         let cfg = store.storage.aiConfig()
+        let instances = loadAllInstances()
+        let active = resolvedActiveInstance(from: instances)
 
         switch indexPath.section {
         case 0:
-            let unlocked = isQuickConfigUnlocked
             let sub: String
-            if store.isAiLabUnlocked {
-                sub = "已解锁（\(store.cachedAiLabClaims?.subject ?? "AI Lab")）· 点击清除或更换"
-            } else if autoUnlockQuickConfig || unlocked {
-                sub = "已自动解锁快捷配置 · 填写模型与 API Key 保存后立即生效"
+            if unlocked {
+                let subject = store.cachedAiLabClaims?.subject ?? "AI Lab"
+                let expiryPart: String = {
+                    if let exp = store.cachedAiLabClaims?.expiresAtUnix, exp > 0 {
+                        let df = DateFormatter()
+                        df.locale = Locale(identifier: "en_US_POSIX")
+                        df.dateFormat = "yyyy-MM-dd"
+                        return " · 有效至 \(df.string(from: Date(timeIntervalSince1970: TimeInterval(exp))))"
+                    }
+                    return " · 永久有效"
+                }()
+                sub = "已通过 Ed25519 验签（\(subject)\(expiryPart)）· 点击更换或清除口令"
             } else {
-                sub = "输入 MMAILAB1 离线 Ed25519 口令或直接填写 API Key 启用"
+                sub = "请先粘贴官方签发的 MMAILAB1.<payload>.<signature> 口令进行离线验签解锁"
             }
             return makeSubtitleCell(
                 title: unlocked ? "AI 实验室已解锁" : "输入 Ed25519 口令解锁",
@@ -2123,73 +2488,243 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
             )
 
         case 1:
-            switch indexPath.row {
-            case 0:
-                let currentName = AiService.presets.first(where: { $0.defaultBaseUrl == cfg.baseUrl && !$0.defaultBaseUrl.isEmpty })?.name ?? "自定义 / 选择预设"
-                return makeValueCell(title: "服务商预设（\(AiService.presets.count) 家）", detail: currentName, accessory: .disclosureIndicator)
-            case 1:
-                let hasKey = !store.storage.aiSecret().isEmpty
-                return makeValueCell(title: "API Key（Keychain）", detail: hasKey ? "已配置" : "未填写", accessory: .disclosureIndicator)
-            case 2:
-                return makeValueCell(title: "主模型 / 接口地址", detail: cfg.model.isEmpty ? "未配置" : cfg.model, accessory: .disclosureIndicator)
-            case 3:
-                return makeValueCell(title: "轻量快模型（fastModel）", detail: cfg.fastModel.isEmpty ? "跟随主模型" : cfg.fastModel, accessory: .disclosureIndicator)
-            default:
-                return makeSubtitleCell(
-                    title: isTestingAi ? "正在测试 AI 接口连通性…" : "测试 AI 接口连通性",
-                    subtitle: aiTestNote,
+            guard unlocked else {
+                let cell = makeSubtitleCell(
+                    title: "多实例配置已锁定",
+                    subtitle: "输入 Ed25519 口令解锁后即可管理多个 BYOK、本地模型与 OAuth 订阅实例",
                     accessory: .disclosureIndicator
                 )
+                applyLockedRowAppearance(to: cell)
+                return cell
             }
+            if indexPath.row < instances.count {
+                let inst = instances[indexPath.row]
+                let isActive = (inst.id == active.id)
+                let modelPart = inst.model.isEmpty ? "未设模型" : inst.model
+                let credPart = credentialSummary(for: inst)
+                let cell = makeSubtitleCell(
+                    title: inst.name.isEmpty ? "未命名 AI 实例" : inst.name,
+                    subtitle: "\(inst.authMode.displayLabelZh) · \(modelPart) · \(credPart)",
+                    accessory: isActive ? .checkmark : .none
+                )
+                if isActive {
+                    cell.textLabel?.textColor = MarcoColors.accentTint
+                }
+                return cell
+            }
+            let addCell = makeValueCell(title: "新增 AI 服务实例", detail: "BYOK / 本地 / OAuth", accessory: .disclosureIndicator)
+            addCell.textLabel?.textColor = MarcoColors.accentTint
+            return addCell
 
         case 2:
-            let unlocked = isQuickConfigUnlocked
             switch indexPath.row {
             case 0:
-                return makeToggleCell(title: "启用 AI 观影能力", subtitle: unlocked ? nil : "需先填写 API Key 或输入口令解锁实验室", isOn: unlocked && cfg.enabled) { [weak self] on in
+                let matchedPreset = AiService.presets.first(where: { $0.id == active.presetId })?.name
+                    ?? AiService.presets.first(where: { !$0.defaultBaseUrl.isEmpty && $0.defaultBaseUrl == active.baseUrl })?.name
+                    ?? "自定义 / 选择预设"
+                let cell = makeValueCell(
+                    title: "服务商预设（\(AiService.presets.count) 家）",
+                    detail: unlocked ? matchedPreset : "需先解锁",
+                    accessory: .disclosureIndicator
+                )
+                if !unlocked { applyLockedRowAppearance(to: cell) }
+                return cell
+
+            case 1:
+                let credTitle = active.authMode.isOAuthMode ? "OAuth 令牌状态（Keychain）" : "API Key（按实例隔离 Keychain）"
+                let cell = makeValueCell(
+                    title: credTitle,
+                    detail: unlocked ? credentialSummary(for: active) : "需先解锁",
+                    accessory: .disclosureIndicator
+                )
+                if !unlocked { applyLockedRowAppearance(to: cell) }
+                return cell
+
+            case 2:
+                let resolvedUrl = active.resolvedBaseUrlString()
+                let urlPreview = resolvedUrl.isEmpty ? "未填接口地址" : resolvedUrl
+                let modelPreview = active.model.isEmpty ? "未设主模型" : active.model
+                let fastPreview = active.fastModel.isEmpty ? "快模型跟随主模型" : "快模型 \(active.fastModel)"
+                let cell = makeSubtitleCell(
+                    title: "接口地址与模型（\(active.name)）",
+                    subtitle: unlocked ? "\(urlPreview)\n主模型：\(modelPreview) · \(fastPreview)" : "输入 Ed25519 口令解锁后配置",
+                    accessory: .disclosureIndicator
+                )
+                if !unlocked { applyLockedRowAppearance(to: cell) }
+                return cell
+
+            case 3:
+                let cell = makeToggleCell(
+                    title: "OpenAI 兼容接口自动补全 /v1 后缀",
+                    subtitle: unlocked
+                        ? "当前生效地址：\(active.resolvedBaseUrlString().isEmpty ? "未填写" : active.resolvedBaseUrlString())"
+                        : "需先输入 Ed25519 口令解锁",
+                    isOn: unlocked && active.appendV1Suffix
+                ) { [weak self] on in
+                    guard let self = self else { return }
+                    guard self.store.isAiLabUnlocked else {
+                        self.tableView.reloadData()
+                        self.promptPasscodeUnlock()
+                        return
+                    }
+                    var next = self.resolvedActiveInstance()
+                    next.appendV1Suffix = on
+                    self.upsertInstance(next, makeActive: true)
+                }
+                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
+
+            case 4:
+                let uaText = active.customUserAgent.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cell = makeValueCell(
+                    title: "自定义 User-Agent",
+                    detail: unlocked ? (uaText.isEmpty ? "系统默认" : uaText) : "需先解锁",
+                    accessory: .disclosureIndicator
+                )
+                if !unlocked { applyLockedRowAppearance(to: cell) }
+                return cell
+
+            case 5:
+                let cell = makeSubtitleCell(
+                    title: isFetchingModels ? "正在拉取模型列表（GET /models）…" : "拉取模型列表（GET /models）",
+                    subtitle: unlocked ? modelsStatusNote : "输入 Ed25519 口令解锁后可用",
+                    accessory: .disclosureIndicator
+                )
+                if !unlocked { applyLockedRowAppearance(to: cell) }
+                return cell
+
+            case 6:
+                let cell = makeSubtitleCell(
+                    title: isTestingAi ? "正在测试 AI 接口连通性…" : "测试 AI 接口连通性",
+                    subtitle: unlocked ? aiTestNote : "输入 Ed25519 口令解锁后可用",
+                    accessory: .disclosureIndicator
+                )
+                if !unlocked { applyLockedRowAppearance(to: cell) }
+                return cell
+
+            default:
+                let cell = makeValueCell(
+                    title: "清除当前实例凭据 / 删除实例",
+                    detail: unlocked ? active.name : "需先解锁",
+                    accessory: .disclosureIndicator
+                )
+                if unlocked {
+                    cell.textLabel?.textColor = MarcoColors.destructive
+                } else {
+                    applyLockedRowAppearance(to: cell)
+                }
+                return cell
+            }
+
+        case 3:
+            switch indexPath.row {
+            case 0:
+                let cell = makeSubtitleCell(
+                    title: "OpenRouter PKCE 一键授权",
+                    subtitle: unlocked ? "官方 PKCE 浏览器授权签发独立密钥，零中转（iOS 12+ 兼容）" : "需先输入 Ed25519 口令解锁",
+                    accessory: .disclosureIndicator
+                )
+                if !unlocked { applyLockedRowAppearance(to: cell) }
+                return cell
+
+            case 1:
+                let copilotTitle = activeDeviceFlowProvider == .githubCopilot
+                    ? "GitHub Copilot 设备码登录（等待授权中…点此取消）"
+                    : "GitHub Copilot 设备码登录"
+                let cell = makeSubtitleCell(
+                    title: copilotTitle,
+                    subtitle: unlocked
+                        ? (activeDeviceFlowProvider == .githubCopilot ? oauthStatusNote : "官方 RFC 8628 设备码登录已有 GitHub Copilot 订阅")
+                        : "需先输入 Ed25519 口令解锁",
+                    accessory: .disclosureIndicator
+                )
+                if !unlocked { applyLockedRowAppearance(to: cell) }
+                return cell
+
+            default:
+                let subTitle = activeDeviceFlowProvider == .kimi
+                    ? "第三方订阅账号登录（Kimi 授权等待中…点此取消）"
+                    : "第三方订阅账号登录（Kimi / ChatGPT(Codex) / Claude / Gemini）"
+                let cell = makeSubtitleCell(
+                    title: subTitle,
+                    subtitle: unlocked
+                        ? (activeDeviceFlowProvider == .kimi ? oauthStatusNote : "实验性订阅 OAuth，登录前须阅读并确认条款与账号风险提示")
+                        : "需先输入 Ed25519 口令解锁",
+                    accessory: .disclosureIndicator
+                )
+                if !unlocked { applyLockedRowAppearance(to: cell) }
+                return cell
+            }
+
+        case 4:
+            switch indexPath.row {
+            case 0:
+                let cell = makeToggleCell(
+                    title: "启用 AI 观影能力",
+                    subtitle: unlocked ? nil : "需先输入 Ed25519 口令解锁实验室",
+                    isOn: unlocked && cfg.enabled
+                ) { [weak self] on in
                     self?.updateAiToggle(on) { $0.enabled = on }
                 }
+                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
             case 1:
-                return makeToggleCell(title: "AI 自然语言语义找片", isOn: unlocked && cfg.nlSearchEnabled) { [weak self] on in
+                let cell = makeToggleCell(title: "AI 自然语言语义找片", isOn: unlocked && cfg.nlSearchEnabled) { [weak self] on in
                     self?.updateAiToggle(on) { $0.nlSearchEnabled = on }
                 }
+                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
             case 2:
-                return makeToggleCell(title: "智能弹幕剧集匹配", isOn: unlocked && cfg.danmuMatchEnabled) { [weak self] on in
+                let cell = makeToggleCell(title: "智能弹幕剧集匹配", isOn: unlocked && cfg.danmuMatchEnabled) { [weak self] on in
                     self?.updateAiToggle(on) { $0.danmuMatchEnabled = on }
                 }
+                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
             case 3:
-                return makeToggleCell(
+                let cell = makeToggleCell(
                     title: "AI 字幕精译（替换 / 残缺覆盖）",
                     subtitle: "已有匹配字幕可替换为 AI 精译版，残缺字幕直接覆盖",
                     isOn: unlocked && cfg.subtitleTranslateEnabled
                 ) { [weak self] on in
                     self?.updateAiToggle(on) { $0.subtitleTranslateEnabled = on }
                 }
+                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
             case 4:
-                return makeValueCell(
+                let cell = makeValueCell(
                     title: "AI 字幕精译策略",
-                    detail: cfg.subtitleRefinementMode.title,
+                    detail: unlocked ? cfg.subtitleRefinementMode.title : "需先解锁",
                     accessory: .disclosureIndicator
                 )
+                if !unlocked { applyLockedRowAppearance(to: cell) }
+                return cell
             case 5:
-                return makeToggleCell(
+                let cell = makeToggleCell(
                     title: "残缺字幕自动直接覆盖",
                     isOn: unlocked && cfg.autoOverwriteIncompleteSubtitles
                 ) { [weak self] on in
                     self?.updateAiToggle(on) { $0.autoOverwriteIncompleteSubtitles = on }
                 }
+                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
             case 6:
-                return makeToggleCell(title: "无剧透观影导览", isOn: unlocked && cfg.spoilerFreeRecapEnabled) { [weak self] on in
+                let cell = makeToggleCell(title: "无剧透观影导览", isOn: unlocked && cfg.spoilerFreeRecapEnabled) { [weak self] on in
                     self?.updateAiToggle(on) { $0.spoilerFreeRecapEnabled = on }
                 }
+                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
             case 7:
-                return makeToggleCell(title: "AI 情绪片单策展", isOn: unlocked && cfg.moodCurationEnabled) { [weak self] on in
+                let cell = makeToggleCell(title: "AI 情绪片单策展", isOn: unlocked && cfg.moodCurationEnabled) { [weak self] on in
                     self?.updateAiToggle(on) { $0.moodCurationEnabled = on }
                 }
+                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
             default:
-                return makeToggleCell(title: "AI 播放异常智能诊断", isOn: unlocked && cfg.smartDiagnosticsEnabled) { [weak self] on in
+                let cell = makeToggleCell(title: "AI 播放异常智能诊断", isOn: unlocked && cfg.smartDiagnosticsEnabled) { [weak self] on in
                     self?.updateAiToggle(on) { $0.smartDiagnosticsEnabled = on }
                 }
+                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
             }
 
         default:
@@ -2203,9 +2738,26 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         }
     }
 
+    public override func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
+        guard store.isAiLabUnlocked, indexPath.section == 1 else { return false }
+        let instances = loadAllInstances()
+        return indexPath.row < instances.count && instances.count > 1
+    }
+
+    public override func tableView(
+        _ tableView: UITableView,
+        commit editingStyle: UITableViewCell.EditingStyle,
+        forRowAt indexPath: IndexPath
+    ) {
+        guard editingStyle == .delete, store.isAiLabUnlocked, indexPath.section == 1 else { return }
+        let instances = loadAllInstances()
+        guard indexPath.row < instances.count else { return }
+        deleteInstance(instances[indexPath.row])
+    }
+
     private func updateAiToggle(_ on: Bool, mutation: (inout AiConfig) -> Void) {
-        guard isQuickConfigUnlocked else {
-            tableView.reloadSections(IndexSet(integer: 2), with: .none)
+        guard store.isAiLabUnlocked else {
+            tableView.reloadSections(IndexSet(integer: 4), with: .none)
             promptPasscodeUnlock()
             return
         }
@@ -2217,98 +2769,118 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
 
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
+
         if indexPath.section == 0 && indexPath.row == 0 {
             promptPasscodeUnlock()
-        } else if indexPath.section == 1 && indexPath.row == 0 {
-            presentPresetPicker(sourceView: tableView.cellForRow(at: indexPath))
-        } else if indexPath.section == 1 && indexPath.row == 1 {
-            promptApiKey()
-        } else if indexPath.section == 1 && (indexPath.row == 2 || indexPath.row == 3) {
-            promptModelEndpoints()
-        } else if indexPath.section == 1 && indexPath.row == 4 {
-            testAiConnectivity()
-        } else if indexPath.section == 2 && indexPath.row == 4 {
-            let current = store.storage.aiConfig().subtitleRefinementMode
-            let sheet = UIAlertController(title: "AI 字幕精译策略", message: "选择已有匹配字幕与残缺字幕的处理策略", preferredStyle: .actionSheet)
-            for mode in AiSubtitleRefinementMode.allCases {
-                let mark = mode == current ? " ✓" : ""
-                sheet.addAction(UIAlertAction(title: "\(mode.title)\(mark)", style: .default) { [weak self] _ in
-                    self?.updateAiToggle(true) { $0.subtitleRefinementMode = mode }
-                    self?.tableView.reloadSections(IndexSet(integer: 2), with: .none)
-                })
+            return
+        }
+
+        // Strict Layer 1 gate: EVERY interactive row outside section 0 requires verified Ed25519 unlock.
+        guard store.isAiLabUnlocked else {
+            if indexPath.section != 5 {
+                promptPasscodeUnlock()
             }
-            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-            anchorActionSheet(sheet, to: tableView.cellForRow(at: indexPath))
-            present(sheet, animated: true)
-        }
-    }
-
-    private func testAiConnectivity() {
-        guard !isTestingAi else { return }
-        guard !store.isPrivacySpaceUnlocked else {
-            showMessage(title: "隐私空间已熔断", message: "隐私空间解锁期间，为保护观影隐私所有 AI 外部请求均被拦截。")
-            return
-        }
-        let cfg = store.storage.aiConfig()
-        guard !cfg.baseUrl.isEmpty, !cfg.model.isEmpty else {
-            showMessage(title: "配置不完整", message: "请先选择模型预设或填写 Base URL 与主模型名称。")
             return
         }
 
-        let originallyEnabled = cfg.enabled
-        if !originallyEnabled {
-            var temp = cfg
-            temp.enabled = true
-            store.storage.saveAiConfig(temp)
-        }
+        let tappedCell = tableView.cellForRow(at: indexPath)
+        let instances = loadAllInstances()
+        let active = resolvedActiveInstance(from: instances)
 
-        let testedModel = cfg.fastModel.isEmpty ? cfg.model : cfg.fastModel
-        isTestingAi = true
-        aiTestNote = "正在向 \(testedModel) 发送测试请求…"
-        tableView.reloadSections(IndexSet(integer: 1), with: .none)
+        switch indexPath.section {
+        case 1:
+            if indexPath.row < instances.count {
+                switchActiveInstance(to: instances[indexPath.row])
+            } else {
+                presentAddInstanceSheet(sourceView: tappedCell)
+            }
 
-        Task { [weak self] in
-            guard let self = self else { return }
-            let start = Date()
-            defer {
-                if !originallyEnabled {
-                    var restore = self.store.storage.aiConfig()
-                    restore.enabled = false
-                    self.store.storage.saveAiConfig(restore)
+        case 2:
+            switch indexPath.row {
+            case 0:
+                presentPresetPicker(for: active, creatingNewInstance: false, sourceView: tappedCell)
+            case 1:
+                if active.authMode == .localNoAuth {
+                    showMessage(title: "本地免密钥实例", message: "本地回环模型（如 Ollama / LM Studio）无需 API Key，可直接填写模型名或拉取模型列表。")
+                } else if active.authMode.isOAuthMode {
+                    presentOAuthCredentialActionSheet(for: active, sourceView: tappedCell)
+                } else {
+                    promptApiKey(for: active)
                 }
-                self.isTestingAi = false
-                self.tableView.reloadSections(IndexSet(integersIn: 1...3), with: .none)
+            case 2:
+                promptModelEndpoints(for: active)
+            case 4:
+                promptCustomUserAgent(for: active)
+            case 5:
+                fetchRemoteModels(for: active)
+            case 6:
+                testAiConnectivity(for: active)
+            case 7:
+                presentClearOrDeleteInstanceSheet(for: active, sourceView: tappedCell)
+            default:
+                break
             }
-            do {
-                let res = try await self.store.aiService.complete(
-                    systemPrompt: "Reply with OK only.",
-                    userPrompt: "ping",
-                    preferFastModel: true,
-                    isPrivateSpace: self.store.isPrivacySpaceUnlocked
+
+        case 3:
+            switch indexPath.row {
+            case 0:
+                startOpenRouterPkceFlow()
+            case 1:
+                if activeDeviceFlowProvider == .githubCopilot {
+                    cancelActiveDeviceCodePoll(showNotice: true)
+                } else {
+                    startDeviceCodeFlow(for: .githubCopilot, termsConfirmed: false)
+                }
+            default:
+                if activeDeviceFlowProvider == .kimi {
+                    cancelActiveDeviceCodePoll(showNotice: true)
+                } else {
+                    presentThirdPartySubscriptionPicker(sourceView: tappedCell)
+                }
+            }
+
+        case 4:
+            if indexPath.row == 4 {
+                let current = store.storage.aiConfig().subtitleRefinementMode
+                let sheet = UIAlertController(
+                    title: "AI 字幕精译策略",
+                    message: "选择已有匹配字幕与残缺字幕的处理策略",
+                    preferredStyle: .actionSheet
                 )
-                let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
-                let preview = res.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32)
-                self.aiTestNote = "连通正常（\(ms) ms · 模型 \(testedModel) · 返回：\(preview)）"
-                MarcoHaptics.success()
-                self.showMessage(title: "AI 接口连通正常", message: "响应耗时 \(ms) ms\n模型：\(testedModel)\n返回：\(preview)")
-            } catch {
-                self.aiTestNote = "测试失败：\(error.localizedDescription)"
-                MarcoHaptics.error()
-                self.showMessage(title: "AI 连通性测试失败", message: error.localizedDescription)
+                for mode in AiSubtitleRefinementMode.allCases {
+                    let mark = mode == current ? " ✓" : ""
+                    sheet.addAction(UIAlertAction(title: "\(mode.title)\(mark)", style: .default) { [weak self] _ in
+                        self?.updateAiToggle(true) { $0.subtitleRefinementMode = mode }
+                        self?.tableView.reloadSections(IndexSet(integer: 4), with: .none)
+                    })
+                }
+                sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+                anchorActionSheet(sheet, to: tappedCell)
+                present(sheet, animated: true)
             }
+
+        default:
+            break
         }
     }
+
+    // MARK: - Layer 1: Ed25519 Passcode Unlock
 
     private func promptPasscodeUnlock() {
         let alert = UIAlertController(
             title: "Ed25519 AI 实验室口令",
-            message: "粘贴 MMAILAB1.<payload>.<signature> 口令进行离线验签。",
+            message: "粘贴官方签发的 MMAILAB1.<payload>.<signature> 口令进行离线验签。",
             preferredStyle: .alert
         )
-        alert.addTextField { $0.placeholder = "MMAILAB1..." }
+        alert.addTextField {
+            $0.placeholder = "MMAILAB1..."
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         if store.isAiLabUnlocked {
-            alert.addAction(UIAlertAction(title: "清除口令", style: .destructive) { [weak self] _ in
+            alert.addAction(UIAlertAction(title: "清除口令并锁定", style: .destructive) { [weak self] _ in
+                self?.cancelActiveDeviceCodePoll(showNotice: false)
                 self?.store.clearAiLabPasscode()
                 self?.tableView.reloadData()
             })
@@ -2318,87 +2890,889 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
             let token = alert?.textFields?.first?.text ?? ""
             switch self.store.unlockAiLab(passcode: token) {
             case .success(let claims):
+                MarcoHaptics.success()
                 self.tableView.reloadData()
-                self.showMessage(title: "解锁成功", message: "欢迎使用 AI 观影实验室（\(claims.subject)）。")
+                self.showMessage(title: "解锁成功", message: "已通过 Ed25519 离线验签，欢迎使用 AI 观影实验室（\(claims.subject)）。")
             case .failure(let err):
+                MarcoHaptics.error()
                 self.showMessage(title: "验签失败", message: err.localizedDescription)
             }
         })
         present(alert, animated: true)
     }
 
-    private func presentPresetPicker(sourceView: UIView?) {
-        let sheet = UIAlertController(title: "选择 AI 模型预设（\(AiService.presets.count) 家）", message: nil, preferredStyle: .actionSheet)
+    // MARK: - Layer 2: Multi-Instance Creation, Presets, BYOK, GET /models & Connectivity Test
+
+    private func presentAddInstanceSheet(sourceView: UIView?) {
+        let sheet = UIAlertController(
+            title: "新增 AI 服务实例",
+            message: "支持同时配置多组 BYOK API、本地推理或 OAuth 订阅实例，随时一键切换。",
+            preferredStyle: .actionSheet
+        )
+        anchorActionSheet(sheet, to: sourceView)
+        sheet.addAction(UIAlertAction(title: "从 \(AiService.presets.count) 家服务商预设新增（BYOK / 本地）", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            self.presentPresetPicker(for: nil, creatingNewInstance: true, sourceView: sourceView)
+        })
+        sheet.addAction(UIAlertAction(title: "新增自定义兼容接口（OpenAI / Anthropic / Gemini）", style: .default) { [weak self] _ in
+            self?.promptCreateCustomProtocolInstance(sourceView: sourceView)
+        })
+        sheet.addAction(UIAlertAction(title: "通过 OpenRouter PKCE 新增", style: .default) { [weak self] _ in
+            self?.startOpenRouterPkceFlow()
+        })
+        sheet.addAction(UIAlertAction(title: "通过 GitHub Copilot 设备码新增", style: .default) { [weak self] _ in
+            self?.startDeviceCodeFlow(for: .githubCopilot, termsConfirmed: false)
+        })
+        sheet.addAction(UIAlertAction(title: "通过第三方订阅 OAuth 新增", style: .default) { [weak self] _ in
+            self?.presentThirdPartySubscriptionPicker(sourceView: sourceView)
+        })
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    private func promptCreateCustomProtocolInstance(sourceView: UIView?) {
+        let sheet = UIAlertController(title: "选择自定义实例接口协议", message: nil, preferredStyle: .actionSheet)
+        anchorActionSheet(sheet, to: sourceView)
+        let protocols: [(AiApiProtocol, String)] = [
+            (.openaiCompatible, "OpenAI 兼容协议（/chat/completions）"),
+            (.anthropicMessages, "Anthropic Messages 协议（/v1/messages）"),
+            (.geminiGenerateContent, "Google Gemini 协议（generateContent）"),
+        ]
+        for (proto, title) in protocols {
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                let newInst = AiProviderInstance(
+                    id: "custom_\(UUID().uuidString.prefix(8).lowercased())",
+                    name: "自定义 \(proto == .openaiCompatible ? "OpenAI" : (proto == .anthropicMessages ? "Anthropic" : "Gemini"))",
+                    presetId: "custom",
+                    protocolType: proto,
+                    authMode: .apiKey,
+                    baseUrl: "",
+                    model: "",
+                    fastModel: "",
+                    appendV1Suffix: proto == .openaiCompatible
+                )
+                self.upsertInstance(newInst, makeActive: true)
+                self.promptModelEndpoints(for: newInst)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        presentAlertSafely(sheet)
+    }
+
+    private func presentPresetPicker(
+        for targetInstance: AiProviderInstance?,
+        creatingNewInstance: Bool,
+        sourceView: UIView?
+    ) {
+        let sheet = UIAlertController(
+            title: creatingNewInstance ? "选择预设创建实例（\(AiService.presets.count) 家）" : "切换服务商预设（\(AiService.presets.count) 家）",
+            message: nil,
+            preferredStyle: .actionSheet
+        )
         anchorActionSheet(sheet, to: sourceView)
         for preset in AiService.presets {
-            sheet.addAction(UIAlertAction(title: preset.name, style: .default) { [weak self] _ in
+            sheet.addAction(UIAlertAction(title: "\(preset.name) · \(preset.authMode.displayLabelZh)", style: .default) { [weak self] _ in
                 guard let self = self else { return }
-                var cfg = self.store.storage.aiConfig()
-                cfg.protocolType = preset.protocolType
-                cfg.authMode = preset.authMode
-                if !preset.defaultBaseUrl.isEmpty { cfg.baseUrl = preset.defaultBaseUrl }
-                if !preset.defaultModel.isEmpty { cfg.model = preset.defaultModel }
-                cfg.fastModel = preset.defaultFastModel
-                if preset.authMode == .localNoAuth {
-                    cfg.enabled = true
-                    cfg.subtitleTranslateEnabled = true
+                if creatingNewInstance {
+                    let id = "\(preset.id)_\(UUID().uuidString.prefix(6).lowercased())"
+                    let created = AiProviderInstance(
+                        id: id,
+                        name: preset.name,
+                        presetId: preset.id,
+                        protocolType: preset.protocolType,
+                        authMode: preset.authMode,
+                        baseUrl: preset.defaultBaseUrl,
+                        model: preset.defaultModel,
+                        fastModel: preset.defaultFastModel,
+                        appendV1Suffix: preset.protocolType == .openaiCompatible,
+                        oauthProviderId: AiOAuthProviderKind.from(authMode: preset.authMode, providerId: preset.id)?.rawValue ?? ""
+                    )
+                    self.upsertInstance(created, makeActive: true, enableAiIfReady: preset.authMode == .localNoAuth)
+                } else {
+                    var updated = targetInstance ?? self.resolvedActiveInstance()
+                    updated.name = preset.name
+                    updated.presetId = preset.id
+                    updated.protocolType = preset.protocolType
+                    updated.authMode = preset.authMode
+                    if !preset.defaultBaseUrl.isEmpty { updated.baseUrl = preset.defaultBaseUrl }
+                    if !preset.defaultModel.isEmpty { updated.model = preset.defaultModel }
+                    updated.fastModel = preset.defaultFastModel
+                    updated.oauthProviderId = AiOAuthProviderKind.from(authMode: preset.authMode, providerId: preset.id)?.rawValue ?? ""
+                    self.upsertInstance(updated, makeActive: true, enableAiIfReady: preset.authMode == .localNoAuth)
                 }
-                self.store.storage.saveAiConfig(cfg)
-                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
-                self.tableView.reloadData()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        presentAlertSafely(sheet)
+    }
+
+    private func promptApiKey(for instance: AiProviderInstance) {
+        let existingHasKey = !store.storage.aiSecret(forProfileId: instance.id).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let alert = UIAlertController(
+            title: "配置 API Key（\(instance.name)）",
+            message: "密钥按实例隔离加密存储于系统 Keychain，不随 WebDAV 导出。",
+            preferredStyle: .alert
+        )
+        alert.addTextField {
+            $0.placeholder = existingHasKey ? "已配置密钥（留空点保存可清空）" : "输入 API Key"
+            $0.isSecureTextEntry = true
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let key = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            try? self.store.storage.setAiSecret(key, forProfileId: instance.id)
+            var next = instance
+            if !key.isEmpty && (next.baseUrl.isEmpty || next.model.isEmpty),
+               let fallbackPreset = AiService.presets.first(where: { $0.id == "deepseek" }) ?? AiService.presets.first
+            {
+                if next.baseUrl.isEmpty { next.baseUrl = fallbackPreset.defaultBaseUrl }
+                if next.model.isEmpty { next.model = fallbackPreset.defaultModel }
+                if next.fastModel.isEmpty { next.fastModel = fallbackPreset.defaultFastModel }
+                next.protocolType = fallbackPreset.protocolType
+                next.authMode = .apiKey
+            }
+            self.upsertInstance(next, makeActive: true, enableAiIfReady: !key.isEmpty)
+        })
+        present(alert, animated: true)
+    }
+
+    private func promptModelEndpoints(for instance: AiProviderInstance) {
+        let alert = UIAlertController(
+            title: "编辑实例与模型配置",
+            message: "支持自定义名称、Base URL、主模型及轻量快模型。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { $0.placeholder = "实例名称"; $0.text = instance.name }
+        alert.addTextField {
+            $0.placeholder = "Base URL"
+            $0.text = instance.baseUrl
+            $0.keyboardType = .URL
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
+        alert.addTextField {
+            $0.placeholder = "主模型名称（如 deepseek-chat / gpt-4o-mini）"
+            $0.text = instance.model
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
+        alert.addTextField {
+            $0.placeholder = "轻量快模型（选填，留空跟随主模型）"
+            $0.text = instance.fastModel
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self, let fields = alert?.textFields, fields.count == 4 else { return }
+            var next = instance
+            let trimmedName = fields[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmedName.isEmpty { next.name = trimmedName }
+            next.baseUrl = fields[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            next.model = fields[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            next.fastModel = fields[3].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            self.upsertInstance(next, makeActive: true, enableAiIfReady: true)
+        })
+        presentAlertSafely(alert)
+    }
+
+    private func promptCustomUserAgent(for instance: AiProviderInstance) {
+        let alert = UIAlertController(
+            title: "自定义 User-Agent",
+            message: "留空使用默认 User-Agent；部分自建网关或中转服务可按需指定。",
+            preferredStyle: .alert
+        )
+        alert.addTextField {
+            $0.placeholder = "留空使用默认"
+            $0.text = instance.customUserAgent
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            var next = instance
+            next.customUserAgent = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            self.upsertInstance(next, makeActive: true)
+        })
+        present(alert, animated: true)
+    }
+
+    private func fetchRemoteModels(for instance: AiProviderInstance) {
+        guard !isFetchingModels else { return }
+        guard !store.isPrivacySpaceUnlocked else {
+            showMessage(title: "隐私空间已熔断", message: "隐私空间解锁期间，所有 AI 外部请求均被拦截。")
+            return
+        }
+        isFetchingModels = true
+        modelsStatusNote = "正在向 \(instance.name) 拉取模型列表（GET /models）…"
+        tableView.reloadSections(IndexSet(integer: 2), with: .none)
+
+        Task { [weak self] in
+            guard let self = self else { return }
+            defer {
+                self.isFetchingModels = false
+                if self.isViewLoaded {
+                    self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                }
+            }
+            do {
+                let models = try await self.store.aiService.fetchModels(
+                    for: instance,
+                    isPrivateSpace: self.store.isPrivacySpaceUnlocked
+                )
+                guard !models.isEmpty else {
+                    self.modelsStatusNote = "服务端未返回可用模型列表"
+                    self.showMessage(title: "模型列表为空", message: "当前接口返回了空的模型列表，您也可以手动填写模型名称。")
+                    return
+                }
+                self.modelsStatusNote = "已拉取 \(models.count) 个可用模型 · 点此重新选择"
+                MarcoHaptics.success()
+                let picker = AiRemoteModelPickerViewController(
+                    instanceName: instance.name,
+                    currentMainModel: instance.model,
+                    currentFastModel: instance.fastModel,
+                    models: models
+                ) { [weak self] chosen, isFastTarget in
+                    guard let self = self else { return }
+                    var updated = self.resolvedActiveInstance()
+                    if isFastTarget {
+                        updated.fastModel = chosen.id
+                    } else {
+                        updated.model = chosen.id
+                    }
+                    self.upsertInstance(updated, makeActive: true, enableAiIfReady: true)
+                }
+                MarcoModalPresenter.present(
+                    picker,
+                    from: self,
+                    options: MarcoModalOptions(
+                        detents: [.medium, .large],
+                        preferredFormSheetSize: CGSize(width: 520, height: 600),
+                        wrapInNavigationController: true
+                    )
+                )
+            } catch {
+                let msg = AiService.redactSecret(error.localizedDescription)
+                self.modelsStatusNote = "拉取失败：\(msg)"
+                MarcoHaptics.error()
+                self.showMessage(title: "拉取模型列表失败", message: msg)
+            }
+        }
+    }
+
+    private func testAiConnectivity(for instance: AiProviderInstance) {
+        guard !isTestingAi else { return }
+        guard !store.isPrivacySpaceUnlocked else {
+            showMessage(title: "隐私空间已熔断", message: "隐私空间解锁期间，为保护观影隐私所有 AI 外部请求均被拦截。")
+            return
+        }
+
+        isTestingAi = true
+        aiTestNote = "正在向 \(instance.name) 发送连通性探测请求…"
+        tableView.reloadSections(IndexSet(integer: 2), with: .none)
+
+        Task { [weak self] in
+            guard let self = self else { return }
+            defer {
+                self.isTestingAi = false
+                if self.isViewLoaded {
+                    self.tableView.reloadSections(IndexSet(integersIn: 2...5), with: .none)
+                }
+            }
+            do {
+                let res = try await self.store.aiService.testConnectivity(
+                    for: instance,
+                    isPrivateSpace: self.store.isPrivacySpaceUnlocked
+                )
+                let preview = AiService.redactSecret(res.replyPreview)
+                self.aiTestNote = "连通正常（\(res.latencyMs) ms · \(res.resolvedModel) · \(preview)）"
+                MarcoHaptics.success()
+                self.showMessage(
+                    title: "AI 接口连通正常",
+                    message: "实例：\(res.instanceName)\n响应耗时：\(res.latencyMs) ms\n模型：\(res.resolvedModel)\n返回：\(preview)"
+                )
+            } catch {
+                let msg = AiService.redactSecret(error.localizedDescription)
+                self.aiTestNote = "测试失败：\(msg)"
+                MarcoHaptics.error()
+                self.showMessage(title: "AI 连通性测试失败", message: msg)
+            }
+        }
+    }
+
+    private func presentOAuthCredentialActionSheet(for instance: AiProviderInstance, sourceView: UIView?) {
+        let provider = AiOAuthProviderKind.from(authMode: instance.authMode, providerId: instance.oauthProviderId)
+        let sheet = UIAlertController(
+            title: "OAuth 凭据管理（\(instance.name)）",
+            message: "状态：\(credentialSummary(for: instance))",
+            preferredStyle: .actionSheet
+        )
+        anchorActionSheet(sheet, to: sourceView)
+        if let provider {
+            sheet.addAction(UIAlertAction(title: "重新登录 / 刷新授权（\(provider.displayNameZh)）", style: .default) { [weak self] _ in
+                self?.launchOAuthFlow(for: provider, existingInstance: instance)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "改用手动 API Key（BYOK）", style: .default) { [weak self] _ in
+            self?.promptApiKey(for: instance)
+        })
+        sheet.addAction(UIAlertAction(title: "清除该实例 OAuth 令牌与密钥", style: .destructive) { [weak self] _ in
+            guard let self = self else { return }
+            self.store.storage.clearAiCredentials(forInstanceId: instance.id)
+            self.store.aiService.oauthCoordinator.clearSessionCache(forInstanceId: instance.id)
+            var cleared = instance
+            cleared.accountLabel = ""
+            self.upsertInstance(cleared, makeActive: true)
+        })
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    private func presentClearOrDeleteInstanceSheet(for instance: AiProviderInstance, sourceView: UIView?) {
+        let instances = loadAllInstances()
+        let sheet = UIAlertController(
+            title: "管理实例「\(instance.name)」",
+            message: "清除凭据会立即从系统 Keychain 移除该实例的 API Key 与 OAuth 令牌。",
+            preferredStyle: .actionSheet
+        )
+        anchorActionSheet(sheet, to: sourceView)
+        sheet.addAction(UIAlertAction(title: "仅清除本实例 Keychain 凭据", style: .destructive) { [weak self] _ in
+            guard let self = self else { return }
+            self.store.storage.clearAiCredentials(forInstanceId: instance.id)
+            self.store.aiService.oauthCoordinator.clearSessionCache(forInstanceId: instance.id)
+            var cleared = instance
+            cleared.accountLabel = ""
+            self.upsertInstance(cleared, makeActive: true)
+            self.showMessage(title: "已清除凭据", message: "已从本机系统 Keychain 移除「\(instance.name)」的密钥与 OAuth 令牌。")
+        })
+        if instances.count > 1 {
+            sheet.addAction(UIAlertAction(title: "删除此 AI 服务实例", style: .destructive) { [weak self] _ in
+                self?.deleteInstance(instance)
             })
         }
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
         present(sheet, animated: true)
     }
 
-    private func promptApiKey() {
-        let alert = UIAlertController(title: "配置 API Key", message: "密钥加密存储于系统 Keychain，不随 WebDAV 导出。", preferredStyle: .alert)
-        alert.addTextField { $0.placeholder = "输入 API Key"; $0.isSecureTextEntry = true }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
-            guard let self = self else { return }
-            let key = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            try? self.store.storage.setAiSecret(key)
-            if !key.isEmpty {
-                var cfg = self.store.storage.aiConfig()
-                cfg.enabled = true
-                cfg.subtitleTranslateEnabled = true
-                if cfg.baseUrl.isEmpty || cfg.model.isEmpty,
-                   let defaultPreset = AiService.presets.first(where: { $0.id == "deepseek" }) ?? AiService.presets.first
-                {
-                    if cfg.baseUrl.isEmpty { cfg.baseUrl = defaultPreset.defaultBaseUrl }
-                    if cfg.model.isEmpty { cfg.model = defaultPreset.defaultModel }
-                    if cfg.fastModel.isEmpty { cfg.fastModel = defaultPreset.defaultFastModel }
-                    cfg.protocolType = defaultPreset.protocolType
-                    cfg.authMode = defaultPreset.authMode
-                }
-                self.store.storage.saveAiConfig(cfg)
-            }
-            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
-            self.tableView.reloadData()
-        })
-        present(alert, animated: true)
+    // MARK: - Layer 2: OAuth PKCE (ASWebAuthenticationSession iOS 12+) & RFC 8628 Device Code + Terms Risk Gate
+
+    private func ensureOAuthInstance(
+        for provider: AiOAuthProviderKind,
+        existingInstance: AiProviderInstance? = nil,
+        customClientId: String? = nil,
+        termsAcceptedAtMs: Int64? = nil
+    ) -> AiProviderInstance {
+        let list = store.storage.aiProviderInstances()
+        var target: AiProviderInstance
+        if let existing = existingInstance {
+            target = existing
+        } else if let matched = list.first(where: { $0.oauthProviderId == provider.rawValue || $0.authMode == provider.authMode }) {
+            target = matched
+        } else {
+            target = AiProviderInstance(
+                id: "oauth_\(provider.rawValue)_\(UUID().uuidString.prefix(6).lowercased())",
+                name: provider.displayNameZh,
+                presetId: provider.defaultPresetId,
+                protocolType: provider.defaultProtocol,
+                authMode: provider.authMode,
+                baseUrl: provider.defaultBaseUrl,
+                model: provider.defaultModel,
+                fastModel: provider.defaultFastModel,
+                appendV1Suffix: provider.defaultProtocol == .openaiCompatible,
+                oauthProviderId: provider.rawValue
+            )
+        }
+        target.authMode = provider.authMode
+        target.oauthProviderId = provider.rawValue
+        if target.baseUrl.isEmpty { target.baseUrl = provider.defaultBaseUrl }
+        if target.model.isEmpty { target.model = provider.defaultModel }
+        if target.fastModel.isEmpty { target.fastModel = provider.defaultFastModel }
+        if let cid = customClientId?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            target.oauthClientId = cid
+        }
+        if let acceptedMs = termsAcceptedAtMs, acceptedMs > 0 {
+            target.oauthTermsAcceptedAtMs = acceptedMs
+        }
+        upsertInstance(target, makeActive: true)
+        return target
     }
 
-    private func promptModelEndpoints() {
-        let cfg = store.storage.aiConfig()
-        let alert = UIAlertController(title: "接口与模型配置", message: nil, preferredStyle: .alert)
-        alert.addTextField { $0.placeholder = "Base URL"; $0.text = cfg.baseUrl; $0.keyboardType = .URL; $0.autocapitalizationType = .none }
-        alert.addTextField { $0.placeholder = "主模型名称"; $0.text = cfg.model; $0.autocapitalizationType = .none }
-        alert.addTextField { $0.placeholder = "快速模型（选填）"; $0.text = cfg.fastModel; $0.autocapitalizationType = .none }
+    private func launchOAuthFlow(
+        for provider: AiOAuthProviderKind,
+        existingInstance: AiProviderInstance? = nil
+    ) {
+        guard store.isAiLabUnlocked else {
+            promptPasscodeUnlock()
+            return
+        }
+        guard !store.isPrivacySpaceUnlocked else {
+            showMessage(title: "隐私空间已熔断", message: "隐私空间解锁期间，所有 AI 订阅登录与外部请求均被拦截。")
+            return
+        }
+        if provider.requiresTermsRiskConfirmation {
+            presentTermsRiskConfirmation(for: provider, existingInstance: existingInstance)
+        } else if provider.isDeviceFlow {
+            startDeviceCodeFlow(for: provider, existingInstance: existingInstance, termsConfirmed: false)
+        } else {
+            startPkceFlow(for: provider, existingInstance: existingInstance, customClientId: nil, termsConfirmed: false)
+        }
+    }
+
+    private func presentThirdPartySubscriptionPicker(sourceView: UIView?) {
+        guard !store.isPrivacySpaceUnlocked else {
+            showMessage(title: "隐私空间已熔断", message: "隐私空间解锁期间，所有 AI 订阅登录与外部请求均被拦截。")
+            return
+        }
+        let sheet = UIAlertController(
+            title: "第三方订阅账号登录",
+            message: "请选择要授权的订阅服务（登录前将展示条款与账号风险确认）",
+            preferredStyle: .actionSheet
+        )
+        anchorActionSheet(sheet, to: sourceView)
+        let thirdPartyProviders: [AiOAuthProviderKind] = [.kimi, .codex, .claude, .gemini]
+        for provider in thirdPartyProviders {
+            let flowHint = provider.isDeviceFlow ? "设备码" : "PKCE 授权"
+            sheet.addAction(UIAlertAction(title: "\(provider.displayNameZh)（\(flowHint)）", style: .default) { [weak self] _ in
+                self?.presentTermsRiskConfirmation(for: provider, existingInstance: nil)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    private func presentTermsRiskConfirmation(
+        for provider: AiOAuthProviderKind,
+        existingInstance: AiProviderInstance?
+    ) {
+        let alert = UIAlertController(
+            title: "条款与账号风险确认 · \(provider.displayNameZh)",
+            message: provider.termsRiskWarningZh,
+            preferredStyle: .alert
+        )
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
-            guard let self = self, let f = alert?.textFields, f.count == 3 else { return }
-            var next = cfg
-            next.baseUrl = f[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            next.model = f[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            next.fastModel = f[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            self.store.storage.saveAiConfig(next)
-            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
-            self.tableView.reloadData()
+        alert.addAction(UIAlertAction(title: "我已知悉风险并继续", style: .destructive) { [weak self] _ in
+            guard let self = self else { return }
+            let acceptedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let instance = self.ensureOAuthInstance(
+                for: provider,
+                existingInstance: existingInstance,
+                termsAcceptedAtMs: acceptedAtMs
+            )
+            if provider.isDeviceFlow {
+                self.startDeviceCodeFlow(for: provider, existingInstance: instance, termsConfirmed: true)
+            } else {
+                self.promptThirdPartyPkceLaunchOptions(for: provider, instance: instance)
+            }
         })
-        present(alert, animated: true)
+        presentAlertSafely(alert)
+    }
+
+    private func promptThirdPartyPkceLaunchOptions(
+        for provider: AiOAuthProviderKind,
+        instance: AiProviderInstance
+    ) {
+        let alert = UIAlertController(
+            title: "\(provider.displayNameZh) PKCE 登录",
+            message: "可直接使用默认配置一键打开浏览器授权，或按需填写自定义 Client ID；若浏览器未自动跳转回应用，也可选择手动粘贴回调 URL。",
+            preferredStyle: .alert
+        )
+        alert.addTextField {
+            $0.placeholder = "自定义 Client ID（留空使用内置默认）"
+            $0.text = instance.oauthClientId
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "打开浏览器一键授权（PKCE）", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let customCid = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let updated = self.ensureOAuthInstance(
+                for: provider,
+                existingInstance: instance,
+                customClientId: customCid,
+                termsAcceptedAtMs: max(instance.oauthTermsAcceptedAtMs, Int64(Date().timeIntervalSince1970 * 1000))
+            )
+            self.startPkceFlow(
+                for: provider,
+                existingInstance: updated,
+                customClientId: customCid.isEmpty ? nil : customCid,
+                termsConfirmed: true
+            )
+        })
+        alert.addAction(UIAlertAction(title: "打开授权页并手动粘贴回调 URL", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let customCid = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let updated = self.ensureOAuthInstance(
+                for: provider,
+                existingInstance: instance,
+                customClientId: customCid,
+                termsAcceptedAtMs: max(instance.oauthTermsAcceptedAtMs, Int64(Date().timeIntervalSince1970 * 1000))
+            )
+            self.startManualCallbackPkceFlow(
+                for: provider,
+                instance: updated,
+                customClientId: customCid.isEmpty ? nil : customCid,
+                termsConfirmed: true
+            )
+        })
+        presentAlertSafely(alert)
+    }
+
+    private func startOpenRouterPkceFlow() {
+        launchOAuthFlow(for: .openRouter, existingInstance: nil)
+    }
+
+    private func startPkceFlow(
+        for provider: AiOAuthProviderKind,
+        existingInstance: AiProviderInstance?,
+        customClientId: String?,
+        termsConfirmed: Bool
+    ) {
+        guard !store.isPrivacySpaceUnlocked else {
+            showMessage(title: "隐私空间已熔断", message: "隐私空间解锁期间，所有 AI 订阅登录与外部请求均被拦截。")
+            return
+        }
+        let instance = ensureOAuthInstance(
+            for: provider,
+            existingInstance: existingInstance,
+            customClientId: customClientId,
+            termsAcceptedAtMs: termsConfirmed ? Int64(Date().timeIntervalSince1970 * 1000) : nil
+        )
+        do {
+            let pkceReq = try store.aiService.oauthCoordinator.buildPkceRequest(
+                provider: provider,
+                callbackUrl: "marcomovie://oauth/callback",
+                clientId: customClientId ?? (instance.oauthClientId.isEmpty ? nil : instance.oauthClientId),
+                termsRiskConfirmed: termsConfirmed,
+                isPrivateSpace: store.isPrivacySpaceUnlocked
+            )
+            pendingPkceFlow = PendingPkceContext(
+                request: pkceReq,
+                instanceId: instance.id,
+                termsConfirmed: termsConfirmed
+            )
+            activeAuthSession?.cancel()
+            let authSession = ASWebAuthenticationSession(
+                url: pkceReq.authorizationUrl,
+                callbackURLScheme: pkceReq.callbackScheme
+            ) { [weak self] callbackURL, error in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.activeAuthSession = nil
+                    if let url = callbackURL {
+                        self.pendingPkceFlow = nil
+                        self.completePendingPkceCallback(
+                            url: url,
+                            request: pkceReq,
+                            instanceId: instance.id,
+                            termsConfirmed: termsConfirmed
+                        )
+                        return
+                    }
+                    if let authErr = error as? ASWebAuthenticationSessionError,
+                       authErr.code == .canceledLogin
+                    {
+                        self.pendingPkceFlow = nil
+                        return
+                    }
+                    let errMsg = AiService.redactSecret(error?.localizedDescription ?? "未收到 OAuth 回调地址")
+                    self.promptManualCallbackFallback(
+                        title: "\(provider.displayNameZh) 浏览器回调未完成",
+                        message: "\(errMsg)\n\n如果您已在浏览器中获得完整回调 URL，可直接粘贴到下方完成授权。",
+                        request: pkceReq,
+                        instanceId: instance.id,
+                        termsConfirmed: termsConfirmed
+                    )
+                }
+            }
+            authSession.presentationContextProvider = self
+            authSession.prefersEphemeralWebBrowserSession = false
+            activeAuthSession = authSession
+            if !authSession.start() {
+                activeAuthSession = nil
+                promptManualCallbackFallback(
+                    title: "无法启动系统认证会话",
+                    message: "请点击下方按钮在 Safari 中打开授权页，完成后粘贴回调 URL。",
+                    request: pkceReq,
+                    instanceId: instance.id,
+                    termsConfirmed: termsConfirmed
+                )
+            }
+        } catch {
+            showMessage(title: "无法发起 OAuth 授权", message: AiService.redactSecret(error.localizedDescription))
+        }
+    }
+
+    private func startManualCallbackPkceFlow(
+        for provider: AiOAuthProviderKind,
+        instance: AiProviderInstance,
+        customClientId: String?,
+        termsConfirmed: Bool
+    ) {
+        do {
+            let pkceReq = try store.aiService.oauthCoordinator.buildPkceRequest(
+                provider: provider,
+                callbackUrl: "marcomovie://oauth/callback",
+                clientId: customClientId ?? (instance.oauthClientId.isEmpty ? nil : instance.oauthClientId),
+                termsRiskConfirmed: termsConfirmed,
+                isPrivateSpace: store.isPrivacySpaceUnlocked
+            )
+            pendingPkceFlow = PendingPkceContext(
+                request: pkceReq,
+                instanceId: instance.id,
+                termsConfirmed: termsConfirmed
+            )
+            UIApplication.shared.open(pkceReq.authorizationUrl, options: [:], completionHandler: nil)
+            promptManualCallbackFallback(
+                title: "粘贴 \(provider.displayNameZh) 回调 URL",
+                message: "已在浏览器打开授权页面。登录完成后，将包含 code 与 state 的完整回调 URL 粘贴到下方即可完成本地换取令牌。",
+                request: pkceReq,
+                instanceId: instance.id,
+                termsConfirmed: termsConfirmed
+            )
+        } catch {
+            showMessage(title: "无法构建授权链接", message: AiService.redactSecret(error.localizedDescription))
+        }
+    }
+
+    private func promptManualCallbackFallback(
+        title: String,
+        message: String,
+        request: AiPkceAuthorizationRequest,
+        instanceId: String,
+        termsConfirmed: Bool
+    ) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addTextField {
+            $0.placeholder = "marcomovie://oauth/callback?code=...&state=..."
+            $0.keyboardType = .URL
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title: "在浏览器重新打开授权页", style: .default) { [weak self] _ in
+            UIApplication.shared.open(request.authorizationUrl, options: [:], completionHandler: nil)
+            self?.promptManualCallbackFallback(
+                title: title,
+                message: message,
+                request: request,
+                instanceId: instanceId,
+                termsConfirmed: termsConfirmed
+            )
+        })
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
+            self?.pendingPkceFlow = nil
+        })
+        alert.addAction(UIAlertAction(title: "提交回调完成授权", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard let url = URL(string: raw), !raw.isEmpty else {
+                self.showMessage(title: "回调地址无效", message: "请粘贴包含 code 参数的完整回调 URL。")
+                return
+            }
+            self.pendingPkceFlow = nil
+            self.completePendingPkceCallback(
+                url: url,
+                request: request,
+                instanceId: instanceId,
+                termsConfirmed: termsConfirmed
+            )
+        })
+        presentAlertSafely(alert)
+    }
+
+    @objc private func handleOAuthCallbackNotification(_ note: Notification) {
+        let callbackUrl: URL? = (note.object as? URL)
+            ?? (note.userInfo?["url"] as? URL)
+            ?? ((note.userInfo?["url"] as? String).flatMap(URL.init(string:)))
+        guard let url = callbackUrl, let pending = pendingPkceFlow else { return }
+        pendingPkceFlow = nil
+        activeAuthSession?.cancel()
+        activeAuthSession = nil
+        completePendingPkceCallback(
+            url: url,
+            request: pending.request,
+            instanceId: pending.instanceId,
+            termsConfirmed: pending.termsConfirmed
+        )
+    }
+
+    private func completePendingPkceCallback(
+        url: URL,
+        request: AiPkceAuthorizationRequest,
+        instanceId: String,
+        termsConfirmed: Bool
+    ) {
+        oauthStatusNote = "正在与 \(request.provider.displayNameZh) 交换本地授权令牌…"
+        tableView.reloadSections(IndexSet(integer: 3), with: .none)
+        Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let bundle = try await self.store.aiService.oauthCoordinator.completePkceAuthorization(
+                    request: request,
+                    callbackUrl: url,
+                    instanceId: instanceId,
+                    termsRiskConfirmed: termsConfirmed,
+                    isPrivateSpace: self.store.isPrivacySpaceUnlocked
+                )
+                self.applyCompletedOAuthTokenBundle(
+                    bundle,
+                    provider: request.provider,
+                    instanceId: instanceId,
+                    termsConfirmed: termsConfirmed
+                )
+            } catch {
+                let msg = AiService.redactSecret(error.localizedDescription)
+                self.oauthStatusNote = "授权失败：\(msg)"
+                MarcoHaptics.error()
+                self.tableView.reloadSections(IndexSet(integer: 3), with: .none)
+                self.showMessage(title: "\(request.provider.displayNameZh) 授权失败", message: msg)
+            }
+        }
+    }
+
+    private func startDeviceCodeFlow(
+        for provider: AiOAuthProviderKind,
+        existingInstance: AiProviderInstance? = nil,
+        termsConfirmed: Bool
+    ) {
+        guard !store.isPrivacySpaceUnlocked else {
+            showMessage(title: "隐私空间已熔断", message: "隐私空间解锁期间，所有 AI 订阅登录与外部请求均被拦截。")
+            return
+        }
+        cancelActiveDeviceCodePoll(showNotice: false)
+        let instance = ensureOAuthInstance(
+            for: provider,
+            existingInstance: existingInstance,
+            termsAcceptedAtMs: termsConfirmed ? Int64(Date().timeIntervalSince1970 * 1000) : nil
+        )
+        activeDeviceFlowProvider = provider
+        oauthStatusNote = "正在向 \(provider.displayNameZh) 申请一次性设备授权码…"
+        tableView.reloadSections(IndexSet(integer: 3), with: .none)
+
+        deviceCodePollTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let deviceSession = try await self.store.aiService.oauthCoordinator.requestDeviceCode(
+                    provider: provider,
+                    clientId: instance.oauthClientId.isEmpty ? nil : instance.oauthClientId,
+                    termsRiskConfirmed: termsConfirmed,
+                    isPrivateSpace: self.store.isPrivacySpaceUnlocked
+                )
+                guard !Task.isCancelled else { return }
+                self.oauthStatusNote = "等待 \(provider.displayNameZh) 授权中 · 授权码：\(deviceSession.userCode)"
+                self.tableView.reloadSections(IndexSet(integer: 3), with: .none)
+                self.presentDeviceCodeAlert(deviceSession: deviceSession, provider: provider)
+
+                let bundle = try await self.store.aiService.oauthCoordinator.pollDeviceCodeToken(
+                    session: deviceSession,
+                    instanceId: instance.id,
+                    termsRiskConfirmed: termsConfirmed,
+                    isPrivateSpace: self.store.isPrivacySpaceUnlocked
+                )
+                guard !Task.isCancelled else { return }
+                self.activeDeviceFlowProvider = nil
+                self.deviceCodePollTask = nil
+                self.applyCompletedOAuthTokenBundle(
+                    bundle,
+                    provider: provider,
+                    instanceId: instance.id,
+                    termsConfirmed: termsConfirmed
+                )
+            } catch is CancellationError {
+                self.activeDeviceFlowProvider = nil
+                self.deviceCodePollTask = nil
+                self.oauthStatusNote = "已取消设备码授权"
+                if self.isViewLoaded {
+                    self.tableView.reloadSections(IndexSet(integer: 3), with: .none)
+                }
+            } catch {
+                self.activeDeviceFlowProvider = nil
+                self.deviceCodePollTask = nil
+                let msg = AiService.redactSecret(error.localizedDescription)
+                self.oauthStatusNote = "设备码登录失败：\(msg)"
+                MarcoHaptics.error()
+                if self.isViewLoaded {
+                    self.tableView.reloadSections(IndexSet(integer: 3), with: .none)
+                    self.showMessage(title: "\(provider.displayNameZh) 设备码登录失败", message: msg)
+                }
+            }
+        }
+    }
+
+    private func presentDeviceCodeAlert(
+        deviceSession: AiDeviceCodeSession,
+        provider: AiOAuthProviderKind
+    ) {
+        let targetUri = deviceSession.verificationUriComplete.isEmpty
+            ? deviceSession.verificationUri
+            : deviceSession.verificationUriComplete
+        let alert = UIAlertController(
+            title: "\(provider.displayNameZh) 设备码授权",
+            message: "请在浏览器中打开：\n\(deviceSession.verificationUri)\n\n并输入一次性授权码：\n\(deviceSession.userCode)\n\n本页将在后台自动等待授权完成，无需重复操作。",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "复制授权码并打开浏览器", style: .default) { _ in
+            UIPasteboard.general.string = deviceSession.userCode
+            if let url = URL(string: targetUri) {
+                UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            }
+        })
+        alert.addAction(UIAlertAction(title: "仅复制授权码", style: .default) { _ in
+            UIPasteboard.general.string = deviceSession.userCode
+        })
+        alert.addAction(UIAlertAction(title: "取消授权", style: .cancel) { [weak self] _ in
+            self?.cancelActiveDeviceCodePoll(showNotice: false)
+        })
+        presentAlertSafely(alert)
+    }
+
+    private func cancelActiveDeviceCodePoll(showNotice: Bool) {
+        deviceCodePollTask?.cancel()
+        deviceCodePollTask = nil
+        let hadActive = activeDeviceFlowProvider != nil
+        activeDeviceFlowProvider = nil
+        if hadActive {
+            oauthStatusNote = "已取消设备码授权"
+            if isViewLoaded {
+                tableView.reloadSections(IndexSet(integer: 3), with: .none)
+            }
+            if showNotice {
+                showMessage(title: "已取消授权", message: "设备码后台轮询已停止。")
+            }
+        }
+    }
+
+    private func applyCompletedOAuthTokenBundle(
+        _ bundle: AiOAuthTokenBundle,
+        provider: AiOAuthProviderKind,
+        instanceId: String,
+        termsConfirmed: Bool
+    ) {
+        let instances = loadAllInstances()
+        var target = instances.first(where: { $0.id == instanceId })
+            ?? ensureOAuthInstance(for: provider)
+        if !bundle.accountLabel.isEmpty {
+            target.accountLabel = bundle.accountLabel
+        }
+        if !bundle.apiBaseUrlOverride.isEmpty {
+            target.baseUrl = bundle.apiBaseUrlOverride
+        }
+        if termsConfirmed && target.oauthTermsAcceptedAtMs <= 0 {
+            target.oauthTermsAcceptedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+        }
+        upsertInstance(target, makeActive: true, enableAiIfReady: true)
+        oauthStatusNote = "\(provider.displayNameZh) 授权成功 · 令牌已存入系统 Keychain"
+        MarcoHaptics.success()
+        let acctSuffix = target.accountLabel.isEmpty ? "" : "\n账号：\(target.accountLabel)"
+        showMessage(
+            title: "\(provider.displayNameZh) 授权成功",
+            message: "已切换至「\(target.name)」并启用 AI 观影能力，令牌仅保存在本机系统 Keychain。\(acctSuffix)"
+        )
     }
 }
 
@@ -3015,14 +4389,14 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     }
 
     private var currentVersionString: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.1"
     }
 
     private var currentBuildNumber: Int {
         if let raw = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, let n = Int(raw) {
             return n
         }
-        return 107
+        return 108
     }
 
     public override func numberOfSections(in tableView: UITableView) -> Int { 2 }

@@ -1605,6 +1605,10 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         let preferPortrait = currentPreferPortrait ?? (bounds.width <= bounds.height)
         let expectedId = video.id
 
+        let animeDecision = AnimeContextResolver.resolve(video: video, override: effectiveOverride)
+        let wantMotionComic = animeDecision.isMotionComic
+        let isAnime = animeDecision.isAnime
+
         if !hasAppliedTextlessKeyArt && (hasEnrichedLookupSignal || !hasLoadedRealImage) {
             let overrideTitle = effectiveOverride?.matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let lookupTitle = !overrideTitle.isEmpty ? overrideTitle : cleanedBaseTitle
@@ -1612,7 +1616,6 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             let lookupYear: String? = !overrideYear.isEmpty
                 ? overrideYear
                 : CanonicalTitleCleaner.extractYear(from: video.title, fallbackYear: video.year)
-            let wantMotionComic = SeriesScraperService.isMotionComic(video: video, override: effectiveOverride)
 
             if !lookupTitle.isEmpty {
                 if let existingToken = textlessLoadToken {
@@ -1636,7 +1639,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                     videoId: video.id,
                     videoBackdropUrl: cleanBackdrop,
                     hasOriginalPoster: !trimmedPoster.isEmpty || !hdPosterUrl.isEmpty,
-                    wantMotionComic: wantMotionComic
+                    wantMotionComic: wantMotionComic,
+                    isAnime: isAnime
                 ) { @MainActor [weak self] cleanImage in
                     guard let self = self,
                           self.currentVideoId == expectedId,
@@ -1675,6 +1679,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 maxPixelDimension: heroMaxPixelDim,
                 priority: .heroImmediate,
                 preferPortrait: preferPortrait,
+                wantMotionComic: wantMotionComic,
+                isAnime: isAnime,
                 completion: { [weak self] loaded in
                     guard let self = self,
                           self.currentVideoId == expectedId,
@@ -1886,7 +1892,9 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             ? overrideYear
             : CanonicalTitleCleaner.extractYear(from: video.title, fallbackYear: video.year)
 
-        let wantMotionComic = SeriesScraperService.isMotionComic(video: video, override: override)
+        let animeDecision = AnimeContextResolver.resolve(video: video, override: override)
+        let wantMotionComic = animeDecision.isMotionComic
+        let isAnime = animeDecision.isAnime
 
         // 0. 0ms Clean Textless Key-Art memory cache fast-path (ZERO flicker, ZERO second network request)
         if !isPrivate,
@@ -1895,7 +1903,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                title: lookupTitle,
                year: lookupYear,
                preferPortrait: preferPortrait,
-               wantMotionComic: wantMotionComic
+               wantMotionComic: wantMotionComic,
+               isAnime: isAnime
            )
         {
             hasAppliedTextlessKeyArt = true
@@ -1929,7 +1938,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 videoId: video.id,
                 videoBackdropUrl: cleanBackdrop,
                 hasOriginalPoster: !trimmedPoster.isEmpty,
-                wantMotionComic: wantMotionComic
+                wantMotionComic: wantMotionComic,
+                isAnime: isAnime
             ) { @MainActor [weak self] cleanImage in
                 guard let self = self,
                       self.currentVideoId == expectedId,
@@ -1967,7 +1977,9 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             year: video.year,
             preferHighRes: true,
             maxPixelDimension: heroMaxPixelDim,
-            preferPortrait: preferPortrait
+            preferPortrait: preferPortrait,
+            wantMotionComic: wantMotionComic,
+            isAnime: isAnime
         ) {
             hasLoadedRealImage = true
             needsArtworkReload = false
@@ -1993,7 +2005,9 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             year: video.year,
             preferHighRes: false,
             maxPixelDimension: 1280,
-            preferPortrait: preferPortrait
+            preferPortrait: preferPortrait,
+            wantMotionComic: wantMotionComic,
+            isAnime: isAnime
         ) {
             hasLoadedRealImage = true
             needsArtworkReload = false
@@ -2042,6 +2056,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             maxPixelDimension: heroMaxPixelDim,
             priority: .heroImmediate,
             preferPortrait: preferPortrait,
+            wantMotionComic: wantMotionComic,
+            isAnime: isAnime,
             onHighResUpgrade: { [weak self] upgraded in
                 guard let self = self,
                       self.currentVideoId == expectedId,
@@ -2602,6 +2618,15 @@ private final class HomeBentoFeatureCell: UICollectionViewCell, UIPointerInterac
             progressTrack.isHidden = true
         }
 
+        let animeDecision = AnimeContextResolver.resolve(
+            title: model.title,
+            tag: model.subtitle,
+            remarks: model.badge,
+            wantMotionComic: model.wantMotionComic ? true : nil
+        )
+        let effectiveMotionComic = model.wantMotionComic || animeDecision.isMotionComic
+        let effectiveAnime = !effectiveMotionComic && (model.isAnime || animeDecision.isAnime)
+
         let stageSize = cardContainer.bounds.width > 1 ? cardContainer.bounds.size : CGSize(width: 360, height: 202)
         if let cached = PosterImageLoader.shared.cachedImage(
             urlString: model.posterURL,
@@ -2610,7 +2635,9 @@ private final class HomeBentoFeatureCell: UICollectionViewCell, UIPointerInterac
             title: model.title,
             year: model.year,
             preferHighRes: false,
-            maxPixelDimension: 960
+            maxPixelDimension: 960,
+            wantMotionComic: effectiveMotionComic,
+            isAnime: effectiveAnime
         ) {
             rawArtwork = cached
             hasLoadedRealArtwork = true
@@ -2640,7 +2667,9 @@ private final class HomeBentoFeatureCell: UICollectionViewCell, UIPointerInterac
             preferHighRes: false,
             maxPixelDimension: 960,
             priority: .visibleCard,
-            preferPortrait: false
+            preferPortrait: false,
+            wantMotionComic: effectiveMotionComic,
+            isAnime: effectiveAnime
         ) { [weak self] loaded in
             guard let self = self, self.currentModelID == expectedID, let loaded = loaded else { return }
             self.rawArtwork = loaded
@@ -2797,11 +2826,14 @@ private final class CuratedEditorialCardCell: UICollectionViewCell, UIPointerInt
             view.image = nil
             return
         }
+        let decision = AnimeContextResolver.resolve(video: v)
         if let cached = PosterImageLoader.shared.cachedImage(
             urlString: v.poster,
             isPrivate: false,
             title: v.title,
-            year: v.year
+            year: v.year,
+            wantMotionComic: decision.isMotionComic,
+            isAnime: decision.isAnime
         ) {
             view.image = cached
             return
@@ -2812,7 +2844,9 @@ private final class CuratedEditorialCardCell: UICollectionViewCell, UIPointerInt
             isPrivate: false,
             title: v.title,
             year: v.year,
-            maxPixelDimension: 360
+            maxPixelDimension: 360,
+            wantMotionComic: decision.isMotionComic,
+            isAnime: decision.isAnime
         ) { [weak self, weak view] img in
             guard let self = self, self.currentCardId == expectedCardId, let img = img else { return }
             view?.image = img
@@ -2908,11 +2942,14 @@ private final class CuratedMoodCapsuleCell: UICollectionViewCell, UIPointerInter
             thumbView.image = nil
             return
         }
+        let decision = AnimeContextResolver.resolve(video: v)
         if let cached = PosterImageLoader.shared.cachedImage(
             urlString: v.poster,
             isPrivate: false,
             title: v.title,
-            year: v.year
+            year: v.year,
+            wantMotionComic: decision.isMotionComic,
+            isAnime: decision.isAnime
         ) {
             thumbView.image = cached
             return
@@ -2923,7 +2960,9 @@ private final class CuratedMoodCapsuleCell: UICollectionViewCell, UIPointerInter
             isPrivate: false,
             title: v.title,
             year: v.year,
-            maxPixelDimension: 240
+            maxPixelDimension: 240,
+            wantMotionComic: decision.isMotionComic,
+            isAnime: decision.isAnime
         ) { [weak self] img in
             guard let self = self, self.currentCardId == cardId, let img = img else { return }
             self.thumbView.image = img
@@ -3030,11 +3069,14 @@ private final class CuratedMosaicCardCell: UICollectionViewCell, UIPointerIntera
                 continue
             }
             let v = videos[idx]
+            let decision = AnimeContextResolver.resolve(video: v)
             if let cached = PosterImageLoader.shared.cachedImage(
                 urlString: v.poster,
                 isPrivate: false,
                 title: v.title,
-                year: v.year
+                year: v.year,
+                wantMotionComic: decision.isMotionComic,
+                isAnime: decision.isAnime
             ) {
                 iv.image = cached
                 continue
@@ -3045,7 +3087,9 @@ private final class CuratedMosaicCardCell: UICollectionViewCell, UIPointerIntera
                 isPrivate: false,
                 title: v.title,
                 year: v.year,
-                maxPixelDimension: 320
+                maxPixelDimension: 320,
+                wantMotionComic: decision.isMotionComic,
+                isAnime: decision.isAnime
             ) { [weak self, weak iv] img in
                 guard let self = self, self.currentCardId == cardId, let img = img else { return }
                 iv?.image = img
@@ -6013,6 +6057,7 @@ public final class HomeViewController: UIViewController,
                 return cell
 
             case .history(let hist):
+                let histDecision = AnimeContextResolver.resolve(title: hist.title)
                 let model = PosterCardModel(
                     id: hist.key,
                     title: hist.title,
@@ -6021,7 +6066,9 @@ public final class HomeViewController: UIViewController,
                     posterURL: hist.poster,
                     headers: self.store.headers(forSiteKey: hist.site),
                     isPrivate: self.store.config.isPrivateSiteKey(hist.site),
-                    progressFraction: hist.progressFraction > 0.01 ? hist.progressFraction : 0.08
+                    progressFraction: hist.progressFraction > 0.01 ? hist.progressFraction : 0.08,
+                    wantMotionComic: histDecision.isMotionComic,
+                    isAnime: histDecision.isAnime
                 )
                 if self.currentHomePostureSnapshot().isPad {
                     let cell = collectionView.dequeueReusableCell(
@@ -6041,6 +6088,7 @@ public final class HomeViewController: UIViewController,
             case .radarVideo(let video):
                 let sub = self.formattedCardSubtitle(for: video, siteName: "精选发现", mode: subtitleMode)
                 let backdrop = CuratedDiscoveryService.backdropFor(video)
+                let radarDecision = AnimeContextResolver.resolve(video: video)
                 let model = PosterCardModel(
                     id: "radar|\(video.id)",
                     title: video.title,
@@ -6048,7 +6096,9 @@ public final class HomeViewController: UIViewController,
                     badge: video.doubanScore.flatMap { $0 > 0 ? String(format: "★ %.1f", $0) : nil } ?? video.remarks,
                     posterURL: backdrop.isEmpty ? video.poster : backdrop,
                     isPrivate: false,
-                    year: video.year
+                    year: video.year,
+                    wantMotionComic: radarDecision.isMotionComic,
+                    isAnime: radarDecision.isAnime
                 )
                 let radarSnapshot = self.currentHomePostureSnapshot()
                 let radarMargin = MarcoSpacing.horizontalMargin(for: self.traitCollection)
@@ -6091,6 +6141,7 @@ public final class HomeViewController: UIViewController,
                 ) as! PosterCardCell
                 let rating = video.doubanScore.flatMap { $0 > 0 ? String(format: "%.1f", $0) : nil }
                 let sub = self.formattedCardSubtitle(for: video, siteName: "精选发现", mode: subtitleMode)
+                let hotDecision = AnimeContextResolver.resolve(video: video)
                 cell.configure(with: PosterCardModel(
                     id: "hot|\(video.id)",
                     title: video.title,
@@ -6099,7 +6150,9 @@ public final class HomeViewController: UIViewController,
                     rating: rating,
                     posterURL: video.poster,
                     isPrivate: false,
-                    year: video.year
+                    year: video.year,
+                    wantMotionComic: hotDecision.isMotionComic,
+                    isAnime: hotDecision.isAnime
                 ))
                 return cell
 
@@ -6157,6 +6210,7 @@ public final class HomeViewController: UIViewController,
                 ) as! PosterCardCell
                 let rating = video.doubanScore.flatMap { $0 > 0 ? String(format: "%.1f", $0) : nil }
                 let sub = self.formattedCardSubtitle(for: video, siteName: activeSiteName, mode: subtitleMode)
+                let gridDecision = AnimeContextResolver.resolve(video: video)
                 cell.configure(with: PosterCardModel(
                     id: "grid|\(video.id)",
                     title: video.title,
@@ -6166,7 +6220,9 @@ public final class HomeViewController: UIViewController,
                     posterURL: video.poster,
                     headers: activeHeaders,
                     isPrivate: isPrivate,
-                    year: video.year
+                    year: video.year,
+                    wantMotionComic: gridDecision.isMotionComic,
+                    isAnime: gridDecision.isAnime
                 ))
                 return cell
 
@@ -6349,6 +6405,7 @@ public final class HomeViewController: UIViewController,
             case .heroSlide(_, _, let video):
                 let isCurated = heroSlidesAreCuratedFallback || video.id.hasPrefix("curated:")
                 let heroPrefetchDim: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 2800 : 2600
+                let decision = AnimeContextResolver.resolve(video: video)
                 PosterImageLoader.shared.prefetch(
                     urlString: video.poster,
                     headers: isCurated ? [:] : activeHeaders,
@@ -6357,71 +6414,94 @@ public final class HomeViewController: UIViewController,
                     year: video.year,
                     preferHighRes: true,
                     maxPixelDimension: heroPrefetchDim,
-                    preferPortrait: self.isPortraitHeroLayout
+                    preferPortrait: self.isPortraitHeroLayout,
+                    wantMotionComic: decision.isMotionComic,
+                    isAnime: decision.isAnime
                 )
             case .history(let hist):
+                let decision = AnimeContextResolver.resolve(title: hist.title)
                 PosterImageLoader.shared.prefetch(
                     urlString: hist.poster,
                     headers: store.headers(forSiteKey: hist.site),
                     isPrivate: store.config.isPrivateSiteKey(hist.site),
                     title: hist.title,
-                    maxPixelDimension: 960
+                    maxPixelDimension: 960,
+                    wantMotionComic: decision.isMotionComic,
+                    isAnime: decision.isAnime
                 )
             case .radarVideo(let video):
                 let backdrop = CuratedDiscoveryService.backdropFor(video)
+                let decision = AnimeContextResolver.resolve(video: video)
                 PosterImageLoader.shared.prefetch(
                     urlString: backdrop.isEmpty ? video.poster : backdrop,
                     isPrivate: false,
                     title: video.title,
                     year: video.year,
                     maxPixelDimension: 960,
-                    preferPortrait: false
+                    preferPortrait: false,
+                    wantMotionComic: decision.isMotionComic,
+                    isAnime: decision.isAnime
                 )
             case .hotStreamVideo(_, let video):
+                let decision = AnimeContextResolver.resolve(video: video)
                 PosterImageLoader.shared.prefetch(
                     urlString: video.poster,
                     isPrivate: false,
                     title: video.title,
                     year: video.year,
-                    maxPixelDimension: 720
+                    maxPixelDimension: 720,
+                    wantMotionComic: decision.isMotionComic,
+                    isAnime: decision.isAnime
                 )
             case .gridVideo(let video):
+                let decision = AnimeContextResolver.resolve(video: video)
                 PosterImageLoader.shared.prefetch(
                     urlString: video.poster,
                     headers: activeHeaders,
                     isPrivate: isPrivate,
                     title: video.title,
                     year: video.year,
-                    maxPixelDimension: 720
+                    maxPixelDimension: 720,
+                    wantMotionComic: decision.isMotionComic,
+                    isAnime: decision.isAnime
                 )
             case .editorialCard(let spec), .studioCard(let spec):
                 for v in curatedItems(for: spec.presetId).prefix(2) {
+                    let decision = AnimeContextResolver.resolve(video: v)
                     PosterImageLoader.shared.prefetch(
                         urlString: v.poster,
                         isPrivate: false,
                         title: v.title,
                         year: v.year,
-                        maxPixelDimension: 360
+                        maxPixelDimension: 360,
+                        wantMotionComic: decision.isMotionComic,
+                        isAnime: decision.isAnime
                     )
                 }
             case .moodCapsule(let spec):
                 if let v = curatedItems(for: spec.presetId).first {
+                    let decision = AnimeContextResolver.resolve(video: v)
                     PosterImageLoader.shared.prefetch(
                         urlString: v.poster,
                         isPrivate: false,
                         title: v.title,
                         year: v.year,
-                        maxPixelDimension: 240
+                        maxPixelDimension: 240,
+                        wantMotionComic: decision.isMotionComic,
+                        isAnime: decision.isAnime
                     )
                 }
             case .mosaicCard(let spec):
                 for v in curatedItems(for: spec.presetId).prefix(3) {
+                    let decision = AnimeContextResolver.resolve(video: v)
                     PosterImageLoader.shared.prefetch(
                         urlString: v.poster,
                         isPrivate: false,
                         title: v.title,
                         year: v.year,
-                        maxPixelDimension: 320
+                        maxPixelDimension: 320,
+                        wantMotionComic: decision.isMotionComic,
+                        isAnime: decision.isAnime
                     )
                 }
             case .emptySource, .mountedLibrary, .addMountedLibraryTrigger, .categoryChip, .filterTriggerChip, .gridSkeleton, .gridStatusCard:
@@ -6570,7 +6650,7 @@ public final class HomeViewController: UIViewController,
             let rawBackdrop = item.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedPoster = item.poster.trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanBackdrop: String? = (!rawBackdrop.isEmpty && rawBackdrop != trimmedPoster) ? rawBackdrop : nil
-            let wantMotionComic = SeriesScraperService.isMotionComic(video: item)
+            let animeDecision = AnimeContextResolver.resolve(video: item)
             PosterImageLoader.shared.prefetchTextlessKeyArtAndLogo(
                 title: cleanTitle,
                 year: cleanYear,
@@ -6581,7 +6661,8 @@ public final class HomeViewController: UIViewController,
                 videoArea: item.area,
                 videoTag: item.tag,
                 hasOriginalPoster: !trimmedPoster.isEmpty,
-                wantMotionComic: wantMotionComic
+                wantMotionComic: animeDecision.isMotionComic,
+                isAnime: animeDecision.isAnime
             )
         }
     }

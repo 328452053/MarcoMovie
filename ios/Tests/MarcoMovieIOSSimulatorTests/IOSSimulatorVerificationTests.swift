@@ -874,6 +874,62 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertNotNil(playerVC.view.window, "CinemaPlayerViewController must be attached to active window")
         try await captureWindow(window, filename: "\(prefix)_07_player.png", settleSeconds: 0.55)
 
+        let aiHud = playerVC.inspectAiFloatingHudForTesting()
+        XCTAssertFalse(aiHud.aiButtonHidden, "[\(prefix)] 07_player floating AI button must be visible")
+        XCTAssertLessThanOrEqual(
+            abs(aiHud.aiButtonFrame.width - 44.0),
+            0.5,
+            "[\(prefix)] 07_player AI button width must be 44pt (got \(aiHud.aiButtonFrame.width))"
+        )
+        XCTAssertLessThanOrEqual(
+            abs(aiHud.aiButtonFrame.height - 44.0),
+            0.5,
+            "[\(prefix)] 07_player AI button height must be 44pt (got \(aiHud.aiButtonFrame.height))"
+        )
+        XCTAssertLessThanOrEqual(
+            aiHud.centerYDelta,
+            1.0,
+            "[\(prefix)] 07_player AI button must stay horizontally aligned with lockToggleButton (delta=\(aiHud.centerYDelta))"
+        )
+        XCTAssertGreaterThan(
+            aiHud.aiButtonFrame.midX,
+            aiHud.lockButtonFrame.midX,
+            "[\(prefix)] 07_player AI button must sit on the right side opposite lockToggleButton (ai.midX=\(aiHud.aiButtonFrame.midX), lock.midX=\(aiHud.lockButtonFrame.midX))"
+        )
+        XCTAssertTrue(
+            aiHud.showsMenuAsPrimaryAction,
+            "[\(prefix)] 07_player AI button must enable showsMenuAsPrimaryAction"
+        )
+        XCTAssertTrue(
+            aiHud.hasMenuMounted,
+            "[\(prefix)] 07_player AI button must mount native UIMenu"
+        )
+
+        let hudPayload: [String: Any] = [
+            "prefix": prefix,
+            "ai_width": Double(aiHud.aiButtonFrame.width),
+            "ai_height": Double(aiHud.aiButtonFrame.height),
+            "lock_width": Double(aiHud.lockButtonFrame.width),
+            "lock_height": Double(aiHud.lockButtonFrame.height),
+            "center_y_delta": Double(aiHud.centerYDelta),
+            "ai_mid_x": Double(aiHud.aiButtonFrame.midX),
+            "lock_mid_x": Double(aiHud.lockButtonFrame.midX),
+            "ai_hidden": aiHud.aiButtonHidden,
+            "shows_menu_as_primary_action": aiHud.showsMenuAsPrimaryAction,
+            "has_menu_mounted": aiHud.hasMenuMounted,
+        ]
+        let hudCachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        let hudShotDir = hudCachesDir.appendingPathComponent("sim-screenshots", isDirectory: true)
+        try FileManager.default.createDirectory(at: hudShotDir, withIntermediateDirectories: true)
+        let hudJsonData = try JSONSerialization.data(
+            withJSONObject: hudPayload,
+            options: [.prettyPrinted, .sortedKeys]
+        )
+        try hudJsonData.write(
+            to: hudShotDir.appendingPathComponent("\(prefix)_07_player_hud.json"),
+            options: .atomic
+        )
+
         playerVC.dismiss(animated: false)
         await settle(seconds: 0.3)
     }
@@ -6677,6 +6733,224 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         XCTAssertFalse(overviewLabel.isHidden, "overviewLabel must be visible when meta.overview is non-empty")
         XCTAssertEqual(overviewLabel.text, "真实分集剧情简介")
+    }
+
+    // MARK: - Sim Test 21: V20 Player AI HUD Menu, Modal Dismiss Chain, AI Lab Strict Ed25519 Lock & Anime Cache Keys
+
+    func testSim21_V20PlayerAiHudMenuModalDismissChainAiLabStrictLockAndAnimeCacheKeys() async throws {
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+
+        let store = AppStateStore.shared
+        let prevDemoMode = store.isSimulatorDemoMode
+        let prevRoot = window.rootViewController
+        let prevFrame = window.frame
+        let prevPrivacyUnlocked = store.isPrivacySpaceUnlocked
+        let prevPasscodeToken = store.storage.aiLabPasscodeToken()
+        let prevAiConfig = store.storage.aiConfig()
+        let prevDefaultAiSecret = store.storage.aiSecret()
+        let prevActiveProfileId = prevAiConfig.activeProfileId
+        let prevActiveProfileSecret = prevActiveProfileId.isEmpty
+            ? ""
+            : store.storage.aiSecret(forProfileId: prevActiveProfileId)
+        let dummyProfileId = "v20_sim21_dummy_profile"
+
+        defer {
+            window.rootViewController?.dismiss(animated: false)
+            store.storage.saveAiConfig(prevAiConfig)
+            try? store.storage.setAiSecret(prevDefaultAiSecret)
+            if !prevActiveProfileId.isEmpty {
+                try? store.storage.setAiSecret(prevActiveProfileSecret, forProfileId: prevActiveProfileId)
+            }
+            try? store.storage.setAiSecret("", forProfileId: dummyProfileId)
+            store.storage.saveAiLabPasscodeToken(prevPasscodeToken)
+            store.reloadAiLabClaims()
+            if prevPrivacyUnlocked {
+                store.unlockPrivacySpace()
+            } else {
+                store.lockPrivacySpace()
+            }
+            store.isSimulatorDemoMode = prevDemoMode
+            store.reloadConfig()
+            window.rootViewController = prevRoot
+            window.frame = prevFrame
+            window.makeKeyAndVisible()
+        }
+
+        store.isSimulatorDemoMode = true
+        store.reloadConfig()
+
+        let coordinator = RootNavigationCoordinator()
+        let host = await mountInWindow(
+            coordinator,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+
+        // 1. CinemaPlayerViewController (demoPreviewMode: true) floating AI HUD geometry & UIMenu contract
+        UIView.performWithoutAnimation {
+            store.presentPlayer(
+                from: host,
+                video: SimulatorDemoFixtures.featuredVideo,
+                site: SimulatorDemoFixtures.demoSite,
+                lines: SimulatorDemoFixtures.featuredVideo.lines,
+                initialLineIndex: 0,
+                initialEpisodeIndex: 0,
+                startPositionMs: 120_000,
+                isLive: false,
+                demoPreviewMode: true
+            )
+        }
+        await settle(seconds: 0.75)
+
+        let playerVC = try XCTUnwrap(
+            findDescendant(ofType: CinemaPlayerViewController.self, in: host),
+            "CinemaPlayerViewController was not presented in demoPreviewMode for testSim21"
+        )
+        XCTAssertNotNil(playerVC.view.window, "CinemaPlayerViewController must be attached to active window")
+        let aiHud = playerVC.inspectAiFloatingHudForTesting()
+        XCTAssertFalse(aiHud.aiButtonHidden, "V20 floating AI HUD button must remain visible in demoPreviewMode")
+        XCTAssertLessThanOrEqual(
+            abs(aiHud.aiButtonFrame.width - 44.0),
+            0.5,
+            "V20 floating AI button width must be 44pt (got \(aiHud.aiButtonFrame.width))"
+        )
+        XCTAssertLessThanOrEqual(
+            abs(aiHud.aiButtonFrame.height - 44.0),
+            0.5,
+            "V20 floating AI button height must be 44pt (got \(aiHud.aiButtonFrame.height))"
+        )
+        XCTAssertLessThanOrEqual(
+            aiHud.centerYDelta,
+            1.0,
+            "V20 floating AI button must align horizontally with lockToggleButton (delta=\(aiHud.centerYDelta))"
+        )
+        XCTAssertGreaterThan(
+            aiHud.aiButtonFrame.midX,
+            aiHud.lockButtonFrame.midX,
+            "V20 floating AI button must stay positioned on the right edge opposite lockToggleButton"
+        )
+        XCTAssertTrue(aiHud.showsMenuAsPrimaryAction, "V20 floating AI button must set showsMenuAsPrimaryAction = true")
+        XCTAssertTrue(aiHud.hasMenuMounted, "V20 floating AI button must have native UIMenu mounted")
+
+        playerVC.dismiss(animated: false)
+        await settle(seconds: 0.35)
+
+        // 2. MarcoModalPresenter chained presentation while modal A is actively dismissing
+        let modalA = UIViewController()
+        modalA.view.backgroundColor = .systemIndigo
+        MarcoModalPresenter.present(modalA, from: host, animated: false)
+        await settle(seconds: 0.2)
+        XCTAssertNotNil(modalA.presentingViewController, "Modal A must be presented before chained dismiss test")
+
+        let modalB = UIViewController()
+        modalB.view.backgroundColor = .systemTeal
+        modalA.dismiss(animated: true)
+        MarcoModalPresenter.present(modalB, from: host)
+        await settle(seconds: 0.8)
+        XCTAssertNotNil(
+            modalB.presentingViewController,
+            "MarcoModalPresenter.present must never drop modal B when called while modal A is still dismissing"
+        )
+        modalB.dismiss(animated: false)
+        await settle(seconds: 0.25)
+
+        // 3. AiLabSettingsViewController strict Ed25519 lock & Privacy Space stealth footer
+        store.lockPrivacySpace()
+        XCTAssertFalse(store.isPrivacySpaceUnlocked, "Privacy Space must be locked for stealth footer check")
+        store.clearAiLabPasscode()
+
+        var dummyCfg = store.storage.aiConfig()
+        dummyCfg.activeProfileId = dummyProfileId
+        dummyCfg.enabled = true
+        store.storage.saveAiConfig(dummyCfg)
+        try store.storage.setAiSecret("dummy-placeholder-api-key")
+        try store.storage.setAiSecret("dummy-placeholder-api-key", forProfileId: dummyProfileId)
+
+        XCTAssertFalse(
+            store.isAiLabUnlocked,
+            "AI Lab must stay strictly locked without valid Ed25519 passcode even when a dummy API key is saved"
+        )
+
+        let aiLabVC = AiLabSettingsViewController(store: store)
+        aiLabVC.loadViewIfNeeded()
+        aiLabVC.tableView.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        aiLabVC.tableView.reloadData()
+        aiLabVC.tableView.layoutIfNeeded()
+
+        let section0Footer = aiLabVC.tableView(aiLabVC.tableView, titleForFooterInSection: 0)
+        XCTAssertNil(
+            section0Footer,
+            "AiLabSettingsViewController section 0 Privacy Space stealth footer must stay nil when Privacy Space is locked"
+        )
+
+        // 4. PosterImageLoader anime (`an1`), motion-comic (`mc1`), and standard (`mc0`) cache key isolation
+        let backfillAnime = PosterImageLoader.backfillKeyForTesting(
+            title: "凡人修仙传",
+            year: "2020",
+            preferPortrait: true,
+            wantMotionComic: false,
+            isAnime: true
+        )
+        let backfillMotionComic = PosterImageLoader.backfillKeyForTesting(
+            title: "凡人修仙传",
+            year: "2020",
+            preferPortrait: true,
+            wantMotionComic: true,
+            isAnime: false
+        )
+        let backfillStandard = PosterImageLoader.backfillKeyForTesting(
+            title: "凡人修仙传",
+            year: "2020",
+            preferPortrait: true,
+            wantMotionComic: false,
+            isAnime: false
+        )
+        XCTAssertTrue(backfillAnime.contains("an1"), "Anime backfill cache key must carry an1 isolation tag: \(backfillAnime)")
+        XCTAssertTrue(backfillMotionComic.contains("mc1"), "Motion-comic backfill cache key must carry mc1 tag: \(backfillMotionComic)")
+        XCTAssertFalse(backfillMotionComic.contains("an1"), "Motion-comic backfill cache key must not carry an1: \(backfillMotionComic)")
+        XCTAssertTrue(backfillStandard.contains("mc0"), "Standard backfill cache key must carry mc0 tag: \(backfillStandard)")
+        XCTAssertFalse(backfillStandard.contains("an1"), "Standard backfill cache key must not carry an1: \(backfillStandard)")
+        XCTAssertEqual(
+            Set([backfillAnime, backfillMotionComic, backfillStandard]).count,
+            3,
+            "Backfill cache keys must strictly isolate anime, motion-comic, and standard entries"
+        )
+
+        let keyArtAnime = PosterImageLoader.textlessKeyArtCacheKeyForTesting(
+            title: "凡人修仙传",
+            year: "2020",
+            preferPortrait: true,
+            wantMotionComic: false,
+            isAnime: true
+        )
+        let keyArtMotionComic = PosterImageLoader.textlessKeyArtCacheKeyForTesting(
+            title: "凡人修仙传",
+            year: "2020",
+            preferPortrait: true,
+            wantMotionComic: true,
+            isAnime: false
+        )
+        let keyArtStandard = PosterImageLoader.textlessKeyArtCacheKeyForTesting(
+            title: "凡人修仙传",
+            year: "2020",
+            preferPortrait: true,
+            wantMotionComic: false,
+            isAnime: false
+        )
+        XCTAssertTrue(keyArtAnime.contains("an1"), "Anime key-art cache key must carry an1 isolation tag: \(keyArtAnime)")
+        XCTAssertTrue(keyArtMotionComic.contains("mc1"), "Motion-comic key-art cache key must carry mc1 tag: \(keyArtMotionComic)")
+        XCTAssertFalse(keyArtMotionComic.contains("an1"), "Motion-comic key-art cache key must not carry an1: \(keyArtMotionComic)")
+        XCTAssertTrue(keyArtStandard.contains("mc0"), "Standard key-art cache key must carry mc0 tag: \(keyArtStandard)")
+        XCTAssertFalse(keyArtStandard.contains("an1"), "Standard key-art cache key must not carry an1: \(keyArtStandard)")
+        XCTAssertEqual(
+            Set([keyArtAnime, keyArtMotionComic, keyArtStandard]).count,
+            3,
+            "Textless key-art cache keys must strictly isolate anime, motion-comic, and standard entries"
+        )
     }
 }
 #endif

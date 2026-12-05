@@ -287,6 +287,12 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     mpv_set_option_string(_mpv, "sub-shadow-color", "#00000000");
     mpv_set_option_string(_mpv, "sub-codepage", "utf8:gb18030");
 
+    // V20 macOS-aligned OpenGL / iOS OpenGLES 3.0 ra_gl pre-init defaults (no compute shaders).
+    mpv_set_option_string(_mpv, "tone-mapping", "bt.2390");
+    mpv_set_option_string(_mpv, "hdr-compute-peak", "no");
+    mpv_set_option_string(_mpv, "gamut-mapping-mode", "perceptual");
+    mpv_set_option_string(_mpv, "target-trc", "srgb");
+
     if (mpv_initialize(_mpv) < 0) {
         return NO;
     }

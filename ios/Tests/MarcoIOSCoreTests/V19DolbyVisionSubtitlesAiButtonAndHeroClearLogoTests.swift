@@ -5,6 +5,7 @@
 // 3. ClearLogo 4-Char 之/的 Equivalence, Zero-VPN Douban Fast Metadata Bridge (aka + originalTitle),
 //    Domestic High-Score Calligraphy Empty-OCR Bypass vs Conflict Rejection & Dual-Channel Vision Scheduler
 
+import CryptoKit
 import Foundation
 import XCTest
 @testable import MarcoIOSCore
@@ -661,6 +662,14 @@ final class V19DolbyVisionSubtitlesAiButtonAndHeroClearLogoTests: XCTestCase {
         }
 
         let aiService = AiService(storage: storage, session: makeMockSession())
+        let privKey = Curve25519.Signing.PrivateKey()
+        let pubHex = privKey.publicKey.rawRepresentation.map { String(format: "%02x", $0) }.joined()
+        aiService.labPasscodePublicKeyHex = pubHex
+        let labToken = try AiLabPasscodeVerifier.signForTesting(
+            payload: ["v": 1, "tag": "v19-unit", "plat": "ios"],
+            privateKey: privKey
+        )
+        _ = try aiService.saveLabPasscode(labToken, publicKeyHex: pubHex)
         let refinement = AiSubtitleRefinementService(aiService: aiService)
         let progressSnapshots = V19LockedBox<[(done: Int, total: Int, cue9Translated: Bool)]>([])
 

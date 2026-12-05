@@ -4075,7 +4075,8 @@ public enum IosHdrToneMappingMode: String, Codable, CaseIterable, Hashable, Send
     }
 
     public var computePeak: String {
-        self == .clip ? "no" : "yes"
+        // Align with macOS OpenGL / iOS OpenGL ES 3.0 (no compute shaders in ra_gl): always disable hdr-compute-peak.
+        "no"
     }
 
     public static func fromId(_ raw: String?) -> IosHdrToneMappingMode {
@@ -4291,6 +4292,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public var iosEngineMode: IosPlaybackEngineMode
     public var preferredDecoderTier: IosDecoderTier?
     public var hdrToneMapping: IosHdrToneMappingMode
+    public var experimentalHdr10NativeEdr: Bool
     public var vocalLoudness: VocalLoudnessPreset
     public var anime4kLightweight: Bool
     public var iosMpvLargeBuffer: Bool
@@ -4358,7 +4360,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case skipIntroSec, skipOutroSec, playSpeed, autoNext, episodesDescending, repeatMode
         case selectedSiteKey, preferredSiteKey, preferredLine, netdiskQuality, preferredQuality, playerKernel
-        case iosEngineMode, preferredDecoderTier, hdrToneMapping, vocalLoudness, anime4kLightweight, iosMpvLargeBuffer
+        case iosEngineMode, preferredDecoderTier, hdrToneMapping, experimentalHdr10NativeEdr, vocalLoudness, anime4kLightweight, iosMpvLargeBuffer
         case appThemeMode, ambientGlowEnabled, ambientTheme, ambientIntensity, ambientPosterSync
         case hlsAdStripEnabled, diskCacheMaxMb, defaultAspectMode, playerAlwaysShowClock
         case gridDensity, cardSubtitleMode
@@ -4480,6 +4482,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         playerKernel: String = "range_proxy",
         iosEngineMode: IosPlaybackEngineMode = .avplayer,
         hdrToneMapping: IosHdrToneMappingMode = .auto,
+        experimentalHdr10NativeEdr: Bool = false,
         vocalLoudness: VocalLoudnessPreset = .off,
         anime4kLightweight: Bool = false,
         appThemeMode: AppThemeMode = .system,
@@ -4540,6 +4543,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         self.iosEngineMode = iosEngineMode
         self.preferredDecoderTier = preferredDecoderTier
         self.hdrToneMapping = hdrToneMapping
+        self.experimentalHdr10NativeEdr = experimentalHdr10NativeEdr
         self.vocalLoudness = vocalLoudness
         self.anime4kLightweight = anime4kLightweight
         self.iosMpvLargeBuffer = iosMpvLargeBuffer
@@ -4601,6 +4605,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
             playerKernel: try c.decodeIfPresent(String.self, forKey: .playerKernel) ?? "range_proxy",
             iosEngineMode: (try? c.decode(IosPlaybackEngineMode.self, forKey: .iosEngineMode)) ?? .avplayer,
             hdrToneMapping: (try? c.decode(IosHdrToneMappingMode.self, forKey: .hdrToneMapping)) ?? .auto,
+            experimentalHdr10NativeEdr: try c.decodeIfPresent(Bool.self, forKey: .experimentalHdr10NativeEdr) ?? false,
             vocalLoudness: (try? c.decode(VocalLoudnessPreset.self, forKey: .vocalLoudness)) ?? .off,
             anime4kLightweight: try c.decodeIfPresent(Bool.self, forKey: .anime4kLightweight) ?? false,
             appThemeMode: (try? c.decode(AppThemeMode.self, forKey: .appThemeMode)) ?? .system,
@@ -5575,16 +5580,66 @@ public struct DanmuSourceSyncDocument: Codable, Hashable, Sendable {
 
 // MARK: - AI Assistant
 
+/// Coarse authentication category for an AI provider instance (clean-room model).
+public enum AiProviderAuthKind: String, Codable, CaseIterable, Hashable, Sendable {
+    case apiKey = "api_key"
+    case oauth = "oauth"
+    case localNoAuth = "local_no_auth"
+}
+
 public enum AiAuthMode: String, Codable, CaseIterable, Hashable, Sendable {
     case apiKey = "api_key"
+    case oauth = "oauth"
     case codexOAuth = "codex_oauth"
     case openRouterOAuth = "openrouter_oauth"
     case githubCopilotDeviceFlow = "github_copilot_device"
+    case kimiOAuth = "kimi_oauth"
+    case claudeOAuth = "claude_oauth"
+    case geminiOAuth = "gemini_oauth"
     case localNoAuth = "local_no_auth"
 
     public static func fromId(_ raw: String?) -> AiAuthMode {
         let norm = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return AiAuthMode(rawValue: norm) ?? .apiKey
+    }
+
+    public var authKind: AiProviderAuthKind {
+        switch self {
+        case .apiKey:
+            return .apiKey
+        case .localNoAuth:
+            return .localNoAuth
+        case .oauth, .codexOAuth, .openRouterOAuth, .githubCopilotDeviceFlow, .kimiOAuth, .claudeOAuth, .geminiOAuth:
+            return .oauth
+        }
+    }
+
+    public var isOAuthMode: Bool {
+        authKind == .oauth
+    }
+
+    /// Subscription login modes that require an explicit user Terms-of-Service risk confirmation before login.
+    public var requiresTermsRiskConfirmation: Bool {
+        switch self {
+        case .kimiOAuth, .codexOAuth, .claudeOAuth, .geminiOAuth:
+            return true
+        case .apiKey, .oauth, .openRouterOAuth, .githubCopilotDeviceFlow, .localNoAuth:
+            return false
+        }
+    }
+
+    public var displayLabelZh: String {
+        switch self {
+        case .apiKey: return "API Key (BYOK)"
+        case .oauth: return "OAuth 订阅登录"
+        case .openRouterOAuth: return "OpenRouter PKCE 授权"
+        case .githubCopilotDeviceFlow: return "GitHub Copilot 设备码"
+        case .kimiOAuth: return "Kimi 订阅登录"
+        case .codexOAuth: return "ChatGPT / Codex 订阅登录"
+        case .claudeOAuth: return "Claude 订阅登录"
+        case .geminiOAuth: return "Gemini 订阅登录"
+        case .localNoAuth: return "本地模型（免密钥）"
+        }
     }
 }
 
@@ -5599,7 +5654,10 @@ public enum AiApiProtocol: String, Codable, CaseIterable, Hashable, Sendable {
     }
 }
 
-public struct AiProviderProfile: Codable, Hashable, Identifiable, Sendable {
+/// Clean-room multi-instance AI provider configuration with backward-compatible Codable schema.
+/// Secrets (API keys and OAuth token bundles) are never stored in JSON; they live strictly in
+/// per-instance Keychain entries keyed by `secretKeychainKey` and `oauthTokenKeychainKey`.
+public struct AiProviderInstance: Codable, Hashable, Identifiable, Sendable {
     public var id: String
     public var name: String
     public var presetId: String
@@ -5609,13 +5667,20 @@ public struct AiProviderProfile: Codable, Hashable, Identifiable, Sendable {
     public var model: String
     public var fastModel: String
     public var accountLabel: String
+    public var appendV1Suffix: Bool
+    public var customUserAgent: String
+    public var oauthProviderId: String
+    public var oauthClientId: String
+    public var oauthTermsAcceptedAtMs: Int64
     public var createdAtMs: Int64
     public var updatedAtMs: Int64
 
     private enum CodingKeys: String, CodingKey {
         case id, name, presetId
         case protocolType = "protocol"
-        case authMode, baseUrl, model, fastModel, accountLabel, createdAtMs, updatedAtMs
+        case authMode, baseUrl, model, fastModel, accountLabel
+        case appendV1Suffix, customUserAgent, oauthProviderId, oauthClientId, oauthTermsAcceptedAtMs
+        case createdAtMs, updatedAtMs
     }
 
     public init(
@@ -5628,6 +5693,11 @@ public struct AiProviderProfile: Codable, Hashable, Identifiable, Sendable {
         model: String = "",
         fastModel: String = "",
         accountLabel: String = "",
+        appendV1Suffix: Bool = true,
+        customUserAgent: String = "",
+        oauthProviderId: String = "",
+        oauthClientId: String = "",
+        oauthTermsAcceptedAtMs: Int64 = 0,
         createdAtMs: Int64 = 0,
         updatedAtMs: Int64 = 0
     ) {
@@ -5640,6 +5710,11 @@ public struct AiProviderProfile: Codable, Hashable, Identifiable, Sendable {
         self.model = model
         self.fastModel = fastModel
         self.accountLabel = accountLabel
+        self.appendV1Suffix = appendV1Suffix
+        self.customUserAgent = customUserAgent
+        self.oauthProviderId = oauthProviderId
+        self.oauthClientId = oauthClientId
+        self.oauthTermsAcceptedAtMs = oauthTermsAcceptedAtMs
         self.createdAtMs = createdAtMs
         self.updatedAtMs = updatedAtMs
     }
@@ -5657,12 +5732,128 @@ public struct AiProviderProfile: Codable, Hashable, Identifiable, Sendable {
         self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
         self.fastModel = try c.decodeIfPresent(String.self, forKey: .fastModel) ?? ""
         self.accountLabel = try c.decodeIfPresent(String.self, forKey: .accountLabel) ?? ""
+        self.appendV1Suffix = try c.decodeIfPresent(Bool.self, forKey: .appendV1Suffix) ?? true
+        self.customUserAgent = try c.decodeIfPresent(String.self, forKey: .customUserAgent) ?? ""
+        self.oauthProviderId = try c.decodeIfPresent(String.self, forKey: .oauthProviderId) ?? ""
+        self.oauthClientId = try c.decodeIfPresent(String.self, forKey: .oauthClientId) ?? ""
+        self.oauthTermsAcceptedAtMs = try c.decodeIfPresent(Int64.self, forKey: .oauthTermsAcceptedAtMs) ?? 0
         self.createdAtMs = try c.decodeIfPresent(Int64.self, forKey: .createdAtMs) ?? 0
         self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
     }
 
     public var secretKeychainKey: String {
         "marco_ai_profile_secret_\(id)"
+    }
+
+    public var oauthTokenKeychainKey: String {
+        "marco_ai_instance_oauth_\(id)"
+    }
+
+    /// Resolves the normalized base URL, honoring `appendV1Suffix` for OpenAI-compatible endpoints
+    /// without duplicating existing `/v1`, `/v1beta`, `/v2`, `/v3`, `/v4`, or `/chat/completions` paths.
+    public func resolvedBaseUrlString(overrideBaseUrl: String? = nil) -> String {
+        let raw = (overrideBaseUrl ?? baseUrl).trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = raw
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        guard !trimmed.isEmpty else { return "" }
+        guard protocolType == .openaiCompatible && appendV1Suffix else {
+            return trimmed
+        }
+        let lower = trimmed.lowercased()
+        if lower.hasSuffix("/chat/completions")
+            || lower.hasSuffix("/v1")
+            || lower.hasSuffix("/v1beta")
+            || lower.hasSuffix("/v2")
+            || lower.hasSuffix("/v3")
+            || lower.hasSuffix("/v4")
+            || lower.contains("/api/paas/v4")
+            || lower.contains("api.githubcopilot.com")
+        {
+            return trimmed
+        }
+        return "\(trimmed)/v1"
+    }
+}
+
+/// Backward-compatible alias so existing storage, migration, and tests compile seamlessly.
+public typealias AiProviderProfile = AiProviderInstance
+
+/// Per-instance OAuth / subscription token payload stored exclusively inside Keychain.
+public struct AiOAuthTokenBundle: Codable, Equatable, Hashable, Sendable {
+    public var providerId: String
+    public var accessToken: String
+    public var refreshToken: String
+    public var expiresAtEpochSec: Int64
+    public var tokenType: String
+    public var scope: String
+    public var accountLabel: String
+    public var apiBaseUrlOverride: String
+    public var updatedAtEpochSec: Int64
+
+    public init(
+        providerId: String,
+        accessToken: String,
+        refreshToken: String = "",
+        expiresAtEpochSec: Int64 = 0,
+        tokenType: String = "Bearer",
+        scope: String = "",
+        accountLabel: String = "",
+        apiBaseUrlOverride: String = "",
+        updatedAtEpochSec: Int64 = Int64(Date().timeIntervalSince1970)
+    ) {
+        self.providerId = providerId
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+        self.expiresAtEpochSec = expiresAtEpochSec
+        self.tokenType = tokenType
+        self.scope = scope
+        self.accountLabel = accountLabel
+        self.apiBaseUrlOverride = apiBaseUrlOverride
+        self.updatedAtEpochSec = updatedAtEpochSec
+    }
+
+    public var hasAccessToken: Bool {
+        !accessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var hasRefreshToken: Bool {
+        !refreshToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public func isExpiredOrExpiringSoon(at now: Date = Date(), leewaySeconds: Int64 = 90) -> Bool {
+        guard expiresAtEpochSec > 0 else { return false }
+        let nowSec = Int64(now.timeIntervalSince1970)
+        return nowSec >= (expiresAtEpochSec - leewaySeconds)
+    }
+}
+
+/// Remote model metadata returned by `GET /models` (OpenAI / OpenRouter / Copilot / Anthropic / Gemini / Ollama).
+public struct AiRemoteModelInfo: Codable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let ownedBy: String
+
+    public init(id: String, displayName: String = "", ownedBy: String = "") {
+        self.id = id
+        self.displayName = displayName.isEmpty ? id : displayName
+        self.ownedBy = ownedBy
+    }
+}
+
+/// Structured result for BYOK / OAuth connectivity testing.
+public struct AiConnectivityTestResult: Equatable, Sendable {
+    public let instanceName: String
+    public let resolvedModel: String
+    public let latencyMs: Int
+    public let replyPreview: String
+
+    public init(instanceName: String, resolvedModel: String, latencyMs: Int, replyPreview: String) {
+        self.instanceName = instanceName
+        self.resolvedModel = resolvedModel
+        self.latencyMs = latencyMs
+        self.replyPreview = replyPreview
     }
 }
 

@@ -962,7 +962,8 @@ final class EcosystemAndPrivacyTests: XCTestCase {
         )
         XCTAssertEqual(props4Gb["demuxer-max-bytes"], "\(64 * 1024 * 1024)")
         XCTAssertEqual(props4Gb["hwdec-image-format"], "auto")
-        XCTAssertEqual(props4Gb["hdr-compute-peak"], "yes")
+        // V20 macOS OpenGL / iOS OpenGLES 3.0 ra_gl parity (no compute shaders): hdr-compute-peak is always "no".
+        XCTAssertEqual(props4Gb["hdr-compute-peak"], "no")
         XCTAssertEqual(props4Gb["volume-max"], "200")
         XCTAssertTrue(props4Gb["af"]?.contains("dynaudnorm") == true)
 

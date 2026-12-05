@@ -4080,10 +4080,12 @@ public final class VideoDetailViewController: UIViewController,
             fallbackYear: displayVideo.year
         )
         let tmdbApiKey = store.storage.tmdbApiKey()
-        let wantMotionComic = SeriesScraperService.isMotionComic(
+        let animeDecision = AnimeContextResolver.resolve(
             video: displayVideo,
             override: activeSeriesOverride
         )
+        let wantMotionComic = animeDecision.isMotionComic
+        let isAnime = animeDecision.isAnime
 
         // 1. 0ms Shared Clean Textless Key-Art cache fast-path (exact Home Hero key match, ZERO flicker, ZERO second request)
         if !isPrivate,
@@ -4092,7 +4094,8 @@ public final class VideoDetailViewController: UIViewController,
                title: lookupTitle,
                year: lookupYear,
                preferPortrait: preferPortrait,
-               wantMotionComic: wantMotionComic
+               wantMotionComic: wantMotionComic,
+               isAnime: isAnime
            )
         {
             hasAppliedTextlessKeyArt = true
@@ -4126,7 +4129,8 @@ public final class VideoDetailViewController: UIViewController,
             preferHighRes: true,
             maxPixelDimension: heroMaxPixelDimension,
             preferPortrait: preferPortrait,
-            wantMotionComic: wantMotionComic
+            wantMotionComic: wantMotionComic,
+            isAnime: isAnime
         ) {
             hasHeroUhdCached = true
             applyHeroPosterImage(cachedUhd, urlString: primaryUrl, headers: siteHeaders, isPrivate: isPrivate, animated: false)
@@ -4139,7 +4143,8 @@ public final class VideoDetailViewController: UIViewController,
             preferHighRes: false,
             maxPixelDimension: 1280,
             preferPortrait: preferPortrait,
-            wantMotionComic: wantMotionComic
+            wantMotionComic: wantMotionComic,
+            isAnime: isAnime
         ) {
             applyHeroPosterImage(cachedPreview, urlString: primaryUrl, headers: siteHeaders, isPrivate: isPrivate, animated: false)
         } else {
@@ -4180,7 +4185,8 @@ public final class VideoDetailViewController: UIViewController,
                 videoId: displayVideo.id,
                 videoBackdropUrl: genuineBackdropUrl,
                 hasOriginalPoster: hasOriginalPoster,
-                wantMotionComic: wantMotionComic
+                wantMotionComic: wantMotionComic,
+                isAnime: isAnime
             ) { @MainActor [weak self] cleanImage in
                 guard let self = self,
                       self.textlessKeyArtGeneration == expectedTextlessGen,
@@ -4216,6 +4222,7 @@ public final class VideoDetailViewController: UIViewController,
             priority: .heroImmediate,
             preferPortrait: preferPortrait,
             wantMotionComic: wantMotionComic,
+            isAnime: isAnime,
             onHighResUpgrade: { [weak self] upgraded in
                 guard let self = self,
                       self.artworkLoadGeneration == expectedGen,

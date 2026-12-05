@@ -3764,6 +3764,41 @@ public final class IOSStorageManager: @unchecked Sendable {
         }
     }
 
+    public func aiProviderInstances() -> [AiProviderInstance] {
+        aiProfiles()
+    }
+
+    public func saveAiProviderInstances(_ instances: [AiProviderInstance]) {
+        saveAiProfiles(instances)
+    }
+
+    public func aiOAuthTokenBundle(forInstanceId instanceId: String) -> AiOAuthTokenBundle? {
+        let cleanId = instanceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return nil }
+        let account = "marco_ai_instance_oauth_\(cleanId)"
+        guard let data = cachedKeychainData(forAccount: account), !data.isEmpty else { return nil }
+        return try? JSONDecoder().decode(AiOAuthTokenBundle.self, from: data)
+    }
+
+    public func saveAiOAuthTokenBundle(_ bundle: AiOAuthTokenBundle?, forInstanceId instanceId: String) throws {
+        let cleanId = instanceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return }
+        let account = "marco_ai_instance_oauth_\(cleanId)"
+        guard let bundle else {
+            try deleteCachedKeychain(forAccount: account)
+            return
+        }
+        let encoded = try JSONEncoder().encode(bundle)
+        try setCachedKeychainData(encoded, forAccount: account)
+    }
+
+    public func clearAiCredentials(forInstanceId instanceId: String) {
+        let cleanId = instanceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return }
+        try? deleteCachedKeychain(forAccount: "marco_ai_profile_secret_\(cleanId)")
+        try? deleteCachedKeychain(forAccount: "marco_ai_instance_oauth_\(cleanId)")
+    }
+
     public func aiOAuthSessionJson() -> String? {
         guard let raw = cachedKeychainString(forAccount: Self.accountAiOAuthSession) else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5201,6 +5236,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         }
         for profile in aiProfilesToClear {
             try? deleteCachedKeychain(forAccount: profile.secretKeychainKey)
+            try? deleteCachedKeychain(forAccount: profile.oauthTokenKeychainKey)
         }
         for acc in mediaAccountsToClear {
             try? deleteCachedKeychain(forAccount: acc.secretKeychainKey)

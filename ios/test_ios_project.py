@@ -216,8 +216,8 @@ def _make_synthetic_macho(
 def _make_mock_ios_app(
     app_dir: Path,
     *,
-    version: str = "0.8.0",
-    build: str = "107",
+    version: str = "0.8.1",
+    build: str = "108",
     min_ios: str = "15.0",
     macho_bytes: bytes | None = None,
     include_dsym: bool = True,
@@ -578,22 +578,22 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             original_macho = _make_synthetic_macho(minos_packed=0x000F0000)
             app_dir = _make_mock_ios_app(
                 tmp_path / "MarcoMovieIOS.app",
-                version="0.8.0",
-                build="107",
+                version="0.8.1",
+                build="108",
                 min_ios="15.0",
                 macho_bytes=original_macho,
                 include_dsym=True,
             )
-            ipa_out = tmp_path / "MarcoMovie-0.8.0-ios-unsigned.ipa"
+            ipa_out = tmp_path / "MarcoMovie-0.8.1-ios-unsigned.ipa"
             patch_ios_ipa.main(
                 [
                     str(app_dir),
                     "--min-ios",
                     "15.0",
                     "--expected-version",
-                    "0.8.0",
+                    "0.8.1",
                     "--expected-build",
-                    "107",
+                    "108",
                     "--skip-codesign",
                     "--ipa",
                     str(ipa_out),
@@ -617,16 +617,16 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             tmp_path = Path(tmp)
             app14 = _make_mock_ios_app(
                 tmp_path / "MarcoMovieIOS.app",
-                version="0.8.0",
-                build="107",
+                version="0.8.1",
+                build="108",
                 min_ios="14.0",
                 macho_bytes=_make_synthetic_macho(minos_packed=0x000E0000, use_version_min_cmd=True),
             )
             report14 = patch_ios_ipa.validate_app(
                 app14,
                 max_min_ios="14.0",
-                expected_version="0.8.0",
-                expected_build="107",
+                expected_version="0.8.1",
+                expected_build="108",
             )
             self.assertEqual(report14["min_ios"], "14.0")
             self.assertEqual(report14["verified_binaries"], ["MarcoMovieIOS"])
@@ -663,15 +663,15 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
 
         # Negative case 4: reject wrong expected version
         with tempfile.TemporaryDirectory() as tmp:
-            app_dir = _make_mock_ios_app(Path(tmp) / "MarcoMovieIOS.app", version="0.7.9", build="107")
+            app_dir = _make_mock_ios_app(Path(tmp) / "MarcoMovieIOS.app", version="0.8.0", build="108")
             with self.assertRaisesRegex(ValueError, "CFBundleShortVersionString"):
-                patch_ios_ipa.validate_app(app_dir, max_min_ios="15.0", expected_version="0.8.0")
+                patch_ios_ipa.validate_app(app_dir, max_min_ios="15.0", expected_version="0.8.1")
 
         # Negative case 5: reject wrong expected build
         with tempfile.TemporaryDirectory() as tmp:
-            app_dir = _make_mock_ios_app(Path(tmp) / "MarcoMovieIOS.app", version="0.8.0", build="99")
+            app_dir = _make_mock_ios_app(Path(tmp) / "MarcoMovieIOS.app", version="0.8.1", build="107")
             with self.assertRaisesRegex(ValueError, "CFBundleVersion"):
-                patch_ios_ipa.validate_app(app_dir, max_min_ios="15.0", expected_build="107")
+                patch_ios_ipa.validate_app(app_dir, max_min_ios="15.0", expected_build="108")
 
     def test_apple_silicon_mac_ipa_compatibility(self) -> None:
         # 1. Generated Info.plist & project.pbxproj must explicitly enable Apple Silicon Mac (Designed for iPad)
@@ -1695,8 +1695,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         """V16 regression guardrails for CatPaw/Guard, Hero UHD & ClearLogo race, Kuaiying mini-player recovery, HUD zero-flicker, and Dolby Vision."""
         # Version & Bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.0")
-        self.assertEqual(ed["ios"]["buildNumber"], 107)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.1")
+        self.assertEqual(ed["ios"]["buildNumber"], 108)
 
         # Task 1: CatPaw sandbox migration, installer, self-heal, HTTP T4 GET, Guard aliases & probe timeout
         catpaw_src = (
@@ -2151,8 +2151,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         """V18 regression guardrails for UC Dual QR, subtitle pipeline, mounted libraries toggle, and Quark/Baidu 0.7.12 parity."""
         # Version & Bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.0")
-        self.assertEqual(ed["ios"]["buildNumber"], 107)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.1")
+        self.assertEqual(ed["ios"]["buildNumber"], 108)
 
         pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
         pbx = plistlib.loads(pbx_path.read_bytes())
@@ -2339,8 +2339,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         """V19 regression guardrails covering all 5 real-device fixes across Dolby Vision, toolbar/AI button, subtitles, and Home Hero/ClearLogo."""
         # Version & Bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.0")
-        self.assertEqual(ed["ios"]["buildNumber"], 107)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.1")
+        self.assertEqual(ed["ios"]["buildNumber"], 108)
 
         pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
         pbx = plistlib.loads(pbx_path.read_bytes())
@@ -2420,11 +2420,15 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "marco.player.ai_floating_button",
             "aiFloatingButton.centerYAnchor.constraint(equalTo: lockToggleButton.centerYAnchor)",
             "CinemaAiCompanionSheetViewController",
-            "autoUnlockQuickConfig: true",
             "SubtitleDocumentCodec.stripMarkup",
             "priorityPositionMs: priorityPosMs",
         ):
             self.assertIn(token, cinema_src, f"CinemaPlayerViewController.swift missing {token}")
+        self.assertNotIn(
+            "autoUnlockQuickConfig",
+            cinema_src,
+            "CinemaPlayerViewController must NOT bypass Ed25519 AI Lab lock via autoUnlockQuickConfig",
+        )
         self.assertNotIn('"弹幕关"', cinema_src, "CinemaPlayerViewController must not render old 弹幕关 toolbar text")
         self.assertNotIn('"弹幕/字幕"', cinema_src, "CinemaPlayerViewController must not retain old 弹幕/字幕 text")
         self.assertNotIn(
@@ -2507,6 +2511,351 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             f"../{v19_test_path.relative_to(IOS_DIR).as_posix()}",
             referenced_paths,
             "V19DolbyVisionSubtitlesAiButtonAndHeroClearLogoTests.swift must be referenced in project.pbxproj",
+        )
+
+    def test_v20_version_monotonic_bump_hdr10_ai_lab_player_menu_and_anime_artwork_guardrails(self) -> None:
+        """V20 (0.8.1 / 108) regression guardrails across version monotonic bump, HDR10 composite math, strict AI Lab + OAuth, player AI menu + modal chaining, and anime artwork."""
+        # 1. Version monotonic bump & bundle ID invariance
+        ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
+        cur_version = str(ed["ios"]["versionName"])
+        cur_build = int(ed["ios"]["buildNumber"])
+        cur_ver_tuple = tuple(int(part) for part in cur_version.split("."))
+        self.assertGreater(cur_ver_tuple, (0, 8, 0), f"iOS version must bump strictly above 0.8.0 (got {cur_version})")
+        self.assertEqual(cur_ver_tuple, (0, 8, 1))
+        self.assertGreater(cur_build, 107, f"iOS buildNumber must bump strictly above 107 (got {cur_build})")
+        self.assertEqual(cur_build, 108)
+
+        git_prev = subprocess.run(
+            ["git", "show", "ios-v0.8.0:ios/edition-versions.json"],
+            cwd=REPO_ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if git_prev.returncode == 0 and git_prev.stdout.strip():
+            prev_ed = json.loads(git_prev.stdout)
+            prev_version = str(prev_ed["ios"]["versionName"])
+            prev_build = int(prev_ed["ios"]["buildNumber"])
+            prev_ver_tuple = tuple(int(part) for part in prev_version.split("."))
+            self.assertGreater(
+                (cur_ver_tuple, cur_build),
+                (prev_ver_tuple, prev_build),
+                f"Current ({cur_version}, {cur_build}) must be strictly greater than tag ios-v0.8.0 ({prev_version}, {prev_build})",
+            )
+
+        prep_src = (IOS_DIR / "prepare_ios.py").read_text(encoding="utf-8")
+        self.assertIn('version = "0.8.1"', prep_src, "prepare_ios.py fallback version must match 0.8.1")
+        self.assertIn('build = "108"', prep_src, "prepare_ios.py fallback build must match 108")
+        self.assertIn('BUNDLE_IDENTIFIER = "com.pilipala.marcoMovie"', prep_src)
+
+        settings_detail_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn('?? "0.8.1"', settings_detail_src, "SettingsDetailViewControllers.swift version fallback must be 0.8.1")
+        self.assertIn("return 108", settings_detail_src, "SettingsDetailViewControllers.swift build fallback must be 108")
+
+        settings_split_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsSplitViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(': "0.8.1"', settings_split_src, "SettingsSplitViewController.swift version fallback must be 0.8.1")
+        self.assertIn(': "108"', settings_split_src, "SettingsSplitViewController.swift build fallback must be 108")
+
+        connectors_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "MediaLibrary" / "MediaLibraryConnectors.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("public static var clientAppVersion: String", connectors_src)
+        self.assertIn('return bundled.isEmpty ? "0.8.1" : bundled', connectors_src)
+        self.assertNotIn('"0.8.0"', connectors_src, "MediaLibraryConnectors.swift must not keep stale 0.8.0 literal")
+
+        readme_src = (IOS_DIR / "README.md").read_text(encoding="utf-8")
+        for token in (
+            "--expected-version 0.8.1",
+            "--expected-build 108",
+            "MarcoMovie-0.8.1-ios-unsigned.ipa",
+            "MarcoMovie-0.8.1-ios14-unsigned.ipa",
+        ):
+            self.assertIn(token, readme_src, f"ios/README.md missing updated V20 example {token}")
+        self.assertNotIn("0.8.0", readme_src, "ios/README.md must not retain stale 0.8.0 examples")
+
+        info_plist = plistlib.loads((IOS_DIR / "RunnerProject" / "Info.plist").read_bytes())
+        self.assertEqual(info_plist.get("CFBundleIdentifier"), "com.pilipala.marcoMovie")
+
+        pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
+        pbx = plistlib.loads(pbx_path.read_bytes())
+        referenced_paths = {
+            obj.get("path")
+            for obj in pbx["objects"].values()
+            if isinstance(obj, dict) and obj.get("isa") == "PBXFileReference"
+        }
+
+        # 2. Task 1: HDR10 single-source-of-truth composite math, pre-init mpv tone-mapping & EDR opt-in
+        profiles_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "PlayerProfiles.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "struct HdrCompositeDecision",
+            "struct HdrCompositeInput",
+            "shaderGammaMode(forExplicitTargetTrc:",
+            "shaderSourcePrimaries(forExplicitTargetPrim:",
+        ):
+            self.assertIn(token, profiles_src, f"PlayerProfiles.swift missing {token}")
+
+        models_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("experimentalHdr10NativeEdr", models_src, "MarcoModels.swift missing experimentalHdr10NativeEdr")
+
+        mpv_mm_src = (
+            IOS_DIR / "Sources" / "MarcoNativeBridges" / "MMMpvNativeBridge.mm"
+        ).read_text(encoding="utf-8")
+        for token in (
+            '"tone-mapping", "bt.2390"',
+            '"hdr-compute-peak", "no"',
+            '"gamut-mapping-mode", "perceptual"',
+        ):
+            self.assertIn(token, mpv_mm_src, f"MMMpvNativeBridge.mm missing pre-init option {token}")
+
+        mpv_view_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoMpvMetalView.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "HdrCompositeDecision.resolve(",
+            "setExperimentalHdr10NativeEdr(",
+            "gammaMode: decision.shaderGammaMode",
+            "sourcePrimaries: decision.shaderSourcePrimaries",
+        ):
+            self.assertIn(token, mpv_view_src, f"MarcoMpvMetalView.swift missing {token}")
+        self.assertNotIn(
+            "rawVideoOutGamma",
+            mpv_view_src,
+            "MarcoMpvMetalView.swift must NOT infer shader gammaMode from rawVideoOutGamma",
+        )
+        self.assertNotIn(
+            "rawVideoOutPrimaries",
+            mpv_view_src,
+            "MarcoMpvMetalView.swift must NOT infer shader sourcePrimaries from rawVideoOutPrimaries",
+        )
+        self.assertIn("HDR10 原生 EDR 输出（实验）", settings_detail_src)
+
+        # 3. Task 2: AI Lab strict Ed25519 lock, multi-instance config, and OAuth coordinator
+        cinema_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "CinemaPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        for forbidden in ("autoUnlockQuickConfig", "isQuickConfigUnlocked"):
+            self.assertNotIn(
+                forbidden,
+                settings_detail_src,
+                f"SettingsDetailViewControllers.swift must contain zero {forbidden}",
+            )
+            self.assertNotIn(
+                forbidden,
+                cinema_src,
+                f"CinemaPlayerViewController.swift must contain zero {forbidden}",
+            )
+
+        ai_svc_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "guard isLabUnlocked() else",
+            "fetchModels(",
+            "testConnectivity(",
+        ):
+            self.assertIn(token, ai_svc_src, f"AiService.swift missing {token}")
+
+        oauth_path = IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiOAuthCoordinator.swift"
+        self.assertTrue(oauth_path.is_file(), "AiOAuthCoordinator.swift must exist")
+        self.assertIn(
+            f"../{oauth_path.relative_to(IOS_DIR).as_posix()}",
+            referenced_paths,
+            "AiOAuthCoordinator.swift must be registered in project.pbxproj",
+        )
+        oauth_src = oauth_path.read_text(encoding="utf-8")
+        for token in (
+            "actor AiOAuthRefreshSingleFlight",
+            "enum AiOAuthProviderKind",
+            "final class AiOAuthCoordinator",
+            "requiresTermsRiskConfirmation",
+            "openRouter",
+            "githubCopilot",
+            "kimi",
+            "codex",
+            "claude",
+            "gemini",
+        ):
+            self.assertIn(token, oauth_src, f"AiOAuthCoordinator.swift missing {token}")
+
+        for token in (
+            "struct AiProviderInstance",
+            "appendV1Suffix",
+            "customUserAgent",
+            "oauthTokenKeychainKey",
+        ):
+            self.assertIn(token, models_src, f"MarcoModels.swift missing {token}")
+
+        # 4. Task 3: Player AI floating menu button, CinemaHudButton highlight discipline & modal dismiss-chain queuing
+        modal_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "AdaptiveModalPresentation.swift"
+        ).read_text(encoding="utf-8")
+        presenter_idx = modal_src.find("enum MarcoModalPresenter")
+        self.assertNotEqual(presenter_idx, -1, "AdaptiveModalPresentation.swift missing MarcoModalPresenter")
+        self.assertIn(
+            "isBeingDismissed",
+            modal_src[presenter_idx:],
+            "MarcoModalPresenter must handle isBeingDismissed during chained presentations",
+        )
+
+        for token in (
+            "aiFloatingButton.showsMenuAsPrimaryAction = true",
+            "aiFloatingButton.onMenuWillDisplay",
+            "aiFloatingButton.onMenuWillEnd",
+            "configureCompactVerticalBadge(",
+            "inspectAiFloatingHudForTesting()",
+        ):
+            self.assertIn(token, cinema_src, f"CinemaPlayerViewController.swift missing {token}")
+
+        hud_btn_match = re.search(
+            r"private final class CinemaHudButton:[\s\S]*?override var isHighlighted: Bool\s*\{([\s\S]*?)\n    \}",
+            cinema_src,
+        )
+        self.assertIsNotNone(hud_btn_match, "CinemaHudButton.isHighlighted block not found")
+        assert hud_btn_match is not None
+        self.assertNotIn(
+            "alpha",
+            hud_btn_match.group(1),
+            "CinemaHudButton.isHighlighted must NOT mutate alpha (breaks Liquid Glass / HUD visibility)",
+        )
+
+        mini_return_match = re.search(
+            r"if isReturningToMiniPortrait\s*\{([\s\S]*?)\n        \}",
+            cinema_src,
+        )
+        self.assertIsNotNone(mini_return_match, "if isReturningToMiniPortrait block not found")
+        assert mini_return_match is not None
+        self.assertIn("lockToggleButton.isHidden = true", mini_return_match.group(1))
+        self.assertIn("aiFloatingButton.isHidden = true", mini_return_match.group(1))
+
+        sim_runner_src = (IOS_DIR / "run_ios_simulator_verify.py").read_text(encoding="utf-8")
+        for token in (
+            "07_player_hud.json",
+            "player_ai_hud_checks",
+            "player_ai_hud_failures",
+            "_validate_player_ai_hud_sidecars",
+        ):
+            self.assertIn(token, sim_runner_src, f"run_ios_simulator_verify.py missing {token}")
+
+        import run_ios_simulator_verify  # noqa: E402
+
+        with tempfile.TemporaryDirectory() as tmp_hud:
+            tmp_hud_dir = Path(tmp_hud)
+            for pfx in run_ios_simulator_verify.MAIN_PLAYER_HUD_PREFIXES:
+                (tmp_hud_dir / f"{pfx}_07_player_hud.json").write_text(
+                    json.dumps(
+                        {
+                            "prefix": pfx,
+                            "ai_width": 44.0,
+                            "ai_height": 44.0,
+                            "lock_width": 44.0,
+                            "lock_height": 44.0,
+                            "center_y_delta": 0.0,
+                            "ai_mid_x": 360.0,
+                            "lock_mid_x": 34.0,
+                            "ai_hidden": False,
+                            "shows_menu_as_primary_action": True,
+                            "has_menu_mounted": True,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+            ok_checks, ok_failures = run_ios_simulator_verify._validate_player_ai_hud_sidecars(tmp_hud_dir)
+            self.assertEqual(ok_failures, [])
+            self.assertEqual(set(ok_checks.keys()), set(run_ios_simulator_verify.MAIN_PLAYER_HUD_PREFIXES))
+
+            # Negative check: shifted Y alignment or hidden AI button must fail validation
+            (tmp_hud_dir / "iphone_portrait_07_player_hud.json").write_text(
+                json.dumps(
+                    {
+                        "prefix": "iphone_portrait",
+                        "ai_width": 44.0,
+                        "ai_height": 44.0,
+                        "center_y_delta": 4.5,
+                        "ai_mid_x": 360.0,
+                        "lock_mid_x": 34.0,
+                        "ai_hidden": False,
+                        "shows_menu_as_primary_action": True,
+                        "has_menu_mounted": True,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _, bad_failures = run_ios_simulator_verify._validate_player_ai_hud_sidecars(tmp_hud_dir)
+            self.assertEqual(len(bad_failures), 1)
+            self.assertIn("center_y_delta", bad_failures[0])
+
+        # 5. Task 4: Anime Artwork context resolver, badge verifier, Bangumi/Bilibili channels & an1 cache isolation
+        anime_ctx_path = IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AnimeContextResolver.swift"
+        self.assertTrue(anime_ctx_path.is_file(), "AnimeContextResolver.swift must exist")
+        self.assertIn(
+            f"../{anime_ctx_path.relative_to(IOS_DIR).as_posix()}",
+            referenced_paths,
+            "AnimeContextResolver.swift must be registered in project.pbxproj",
+        )
+        anime_ctx_src = anime_ctx_path.read_text(encoding="utf-8")
+        for token in (
+            "enum AnimeContextResolver",
+            "enum AnimePosterChannel",
+            "struct AnimePosterSelectionWindow",
+            "enum TencentAnimePosterBadgeVerifier",
+            "minimumAnimePortraitWidth: Int = 1200",
+            "func cacheKeySuffix(",
+            '"mc0|an1"',
+        ):
+            self.assertIn(token, anime_ctx_src, f"AnimeContextResolver.swift missing {token}")
+
+        poster_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "PosterImageLoader.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "AnimePosterSelectionWindow.selectBest(",
+            "TencentAnimePosterBadgeVerifier",
+            "api.bgm.tv",
+            "AnimeContextResolver.cacheKeySuffix(",
+        ):
+            self.assertIn(token, poster_src, f"PosterImageLoader.swift missing {token}")
+
+        logo_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "StylizedTitleLogoService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "AnimeContextResolver",
+            "ja-JP",
+            "an1",
+            "AnimeContextResolver.cacheKeySuffix(",
+            "title_logo",
+            "word_logo",
+        ):
+            self.assertIn(token, logo_src, f"StylizedTitleLogoService.swift missing {token}")
+
+        # 6. V20 Swift unit test & simulator verification presence + pbxproj registration
+        v20_test_path = IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "V20HdrAiOAuthAndAnimeArtworkTests.swift"
+        self.assertTrue(v20_test_path.is_file(), "V20HdrAiOAuthAndAnimeArtworkTests.swift must exist")
+        self.assertIn(
+            f"../{v20_test_path.relative_to(IOS_DIR).as_posix()}",
+            referenced_paths,
+            "V20HdrAiOAuthAndAnimeArtworkTests.swift must be registered in project.pbxproj",
+        )
+        sim_tests_src = (
+            IOS_DIR / "Tests" / "MarcoMovieIOSSimulatorTests" / "IOSSimulatorVerificationTests.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "testSim21_V20PlayerAiHudMenuModalDismissChainAiLabStrictLockAndAnimeCacheKeys",
+            sim_tests_src,
+            "IOSSimulatorVerificationTests.swift missing testSim21",
+        )
+        self.assertIn(
+            "_07_player_hud.json",
+            sim_tests_src,
+            "IOSSimulatorVerificationTests.swift must emit _07_player_hud.json sidecar",
         )
 
 

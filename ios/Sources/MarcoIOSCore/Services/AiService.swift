@@ -498,6 +498,27 @@ public struct AiEpisodeCuratePlan: Equatable, Sendable {
 
 // MARK: - AI Assistant Service
 
+private final class AiPasscodeKeyBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var keyHex: String
+
+    init(_ initial: String) {
+        self.keyHex = initial
+    }
+
+    func get() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return keyHex
+    }
+
+    func set(_ value: String) {
+        lock.lock()
+        keyHex = value
+        lock.unlock()
+    }
+}
+
 /// Bring-Your-Own-API (BYO-API) multi-protocol AI assistant client supporting:
 /// - OpenAI-compatible (`/chat/completions`)
 /// - Anthropic Messages (`/v1/messages`)
@@ -506,7 +527,18 @@ public struct AiEpisodeCuratePlan: Equatable, Sendable {
 /// - Strict zero-URL output filtering (`containsForbiddenUrl`) & diagnostic desensitization
 /// - Hard privacy-space gating (ALL AI requests are rejected in Privacy Space).
 public final class AiService: @unchecked Sendable {
-    private static let labPasscodeKeychainKey = "marco_ai_lab_token_v1"
+    private static let legacyDefaultInstanceId = "legacy_default"
+
+    private enum AiWireError: Error {
+        case unauthorized(statusCode: Int, detail: String)
+    }
+
+    private struct ResolvedAiAuthContext {
+        let token: String
+        let baseUrl: String
+        let extraHeaders: [String: String]
+        let isOAuth: Bool
+    }
 
     private static let forbiddenUrlRegex = try! NSRegularExpression(
         pattern: #"(?:https?://|ftp://|magnet:\?|ed2k://|thunder://|mms://|rtmp://|rtsp://|\bwww\.[a-z0-9-]+\.[a-z]{2,})"#,
@@ -643,6 +675,50 @@ public final class AiService: @unchecked Sendable {
             suggestedModels: ["gemini-2.5-flash", "gemini-2.5-pro"]
         ),
         AiProviderPreset(
+            id: "kimi_oauth",
+            name: "Kimi 订阅登录",
+            description: "通过设备码登录已有 Kimi 订阅账号（实验性，需确认条款风险）",
+            protocolType: .openaiCompatible,
+            authMode: .kimiOAuth,
+            defaultBaseUrl: "https://api.kimi.com/coding/v1",
+            defaultModel: "kimi-for-coding",
+            defaultFastModel: "kimi-for-coding",
+            suggestedModels: ["kimi-for-coding"]
+        ),
+        AiProviderPreset(
+            id: "codex_oauth",
+            name: "ChatGPT / Codex 订阅登录",
+            description: "通过 OAuth PKCE 登录已有 ChatGPT 订阅（实验性，需确认条款风险）",
+            protocolType: .openaiCompatible,
+            authMode: .codexOAuth,
+            defaultBaseUrl: "https://api.openai.com/v1",
+            defaultModel: "gpt-4o-mini",
+            defaultFastModel: "gpt-4o-mini",
+            suggestedModels: ["gpt-4o-mini", "gpt-4o", "o3-mini"]
+        ),
+        AiProviderPreset(
+            id: "claude_oauth",
+            name: "Claude 订阅登录",
+            description: "通过 OAuth PKCE 登录已有 Claude 订阅（实验性，需确认条款风险）",
+            protocolType: .anthropicMessages,
+            authMode: .claudeOAuth,
+            defaultBaseUrl: "https://api.anthropic.com",
+            defaultModel: "claude-3-5-haiku-latest",
+            defaultFastModel: "claude-3-5-haiku-latest",
+            suggestedModels: ["claude-3-5-haiku-latest", "claude-3-7-sonnet-latest"]
+        ),
+        AiProviderPreset(
+            id: "gemini_oauth",
+            name: "Gemini 订阅登录",
+            description: "通过 Google OAuth PKCE 登录已有 Gemini 订阅（实验性，需确认条款风险）",
+            protocolType: .geminiGenerateContent,
+            authMode: .geminiOAuth,
+            defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
+            defaultModel: "gemini-2.5-flash",
+            defaultFastModel: "gemini-2.5-flash",
+            suggestedModels: ["gemini-2.5-flash", "gemini-2.5-pro"]
+        ),
+        AiProviderPreset(
             id: "custom",
             name: "自定义兼容接口",
             description: "支持任意 OpenAI / Anthropic / Gemini 兼容服务或私有网关",
@@ -656,17 +732,52 @@ public final class AiService: @unchecked Sendable {
 
     public let storage: IOSStorageManager
     private let session: URLSession
+    private let passcodeKeyBox = AiPasscodeKeyBox(AiLabPasscodeVerifier.defaultPublicKeyHex)
+    public let oauthCoordinator: AiOAuthCoordinator
 
-    public init(storage: IOSStorageManager, session: URLSession? = nil) {
+    public var labPasscodePublicKeyHex: String {
+        get { passcodeKeyBox.get() }
+        set { passcodeKeyBox.set(newValue) }
+    }
+
+    public init(
+        storage: IOSStorageManager,
+        session: URLSession? = nil,
+        oauthCoordinator: AiOAuthCoordinator? = nil
+    ) {
         self.storage = storage
+        let resolvedSession: URLSession
         if let session = session {
-            self.session = session
+            resolvedSession = session
         } else {
             let cfg = URLSessionConfiguration.ephemeral
             cfg.timeoutIntervalForRequest = 30
             cfg.timeoutIntervalForResource = 120
             cfg.httpShouldSetCookies = false
-            self.session = URLSession(configuration: cfg)
+            resolvedSession = URLSession(configuration: cfg)
+        }
+        self.session = resolvedSession
+
+        let keyBox = self.passcodeKeyBox
+        if let injected = oauthCoordinator {
+            self.oauthCoordinator = injected
+        } else {
+            self.oauthCoordinator = AiOAuthCoordinator(
+                storage: storage,
+                session: resolvedSession,
+                passcodeGate: {
+                    guard let token = storage.aiLabPasscodeToken(),
+                          !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    else {
+                        return false
+                    }
+                    return AiLabPasscodeVerifier.verify(
+                        token,
+                        publicKeyHex: keyBox.get(),
+                        targetPlatform: "ios"
+                    ).isValid
+                }
+            )
         }
     }
 
@@ -680,9 +791,10 @@ public final class AiService: @unchecked Sendable {
         currentVersionCode: Int? = nil,
         now: Date = Date()
     ) throws -> AiLabPasscodeVerifyResult {
+        let effectiveKey = publicKeyHex ?? labPasscodePublicKeyHex
         let result = AiLabPasscodeVerifier.verify(
             rawPasscode,
-            publicKeyHex: publicKeyHex,
+            publicKeyHex: effectiveKey,
             targetPlatform: targetPlatform,
             currentVersionCode: currentVersionCode,
             now: now
@@ -690,7 +802,7 @@ public final class AiService: @unchecked Sendable {
         guard result.isValid else {
             throw MarcoError.invalidFormat(result.messageZh)
         }
-        try storage.keychain.setData(Data(result.canonicalToken.utf8), forAccount: Self.labPasscodeKeychainKey)
+        storage.saveAiLabPasscodeToken(result.canonicalToken)
         return result
     }
 
@@ -700,15 +812,15 @@ public final class AiService: @unchecked Sendable {
         currentVersionCode: Int? = nil,
         now: Date = Date()
     ) -> AiLabPasscodeVerifyResult {
-        guard let data = try? storage.keychain.data(forAccount: Self.labPasscodeKeychainKey),
-              let token = String(data: data, encoding: .utf8),
+        guard let token = storage.aiLabPasscodeToken(),
               !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
             return AiLabPasscodeVerifyResult(status: .empty, messageZh: "未设置 AI 观影实验室解锁口令")
         }
+        let effectiveKey = publicKeyHex ?? labPasscodePublicKeyHex
         return AiLabPasscodeVerifier.verify(
             token,
-            publicKeyHex: publicKeyHex,
+            publicKeyHex: effectiveKey,
             targetPlatform: targetPlatform,
             currentVersionCode: currentVersionCode,
             now: now
@@ -720,7 +832,98 @@ public final class AiService: @unchecked Sendable {
     }
 
     public func clearLabPasscode() {
-        try? storage.keychain.removeData(forAccount: Self.labPasscodeKeychainKey)
+        storage.saveAiLabPasscodeToken(nil)
+    }
+
+    // MARK: - Provider Instance & Credential Resolution
+
+    public func activeProviderInstance() -> AiProviderInstance {
+        let config = storage.aiConfig()
+        let instances = storage.aiProviderInstances()
+        let activeId = config.activeProfileId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !activeId.isEmpty, let matched = instances.first(where: { $0.id == activeId }) {
+            return matched
+        }
+        if let first = instances.first,
+           config.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            return first
+        }
+        let matchedPreset = Self.presets.first(where: {
+            !$0.defaultBaseUrl.isEmpty && $0.defaultBaseUrl == config.baseUrl
+        })
+        return AiProviderInstance(
+            id: activeId.isEmpty ? Self.legacyDefaultInstanceId : activeId,
+            name: matchedPreset?.name ?? "默认 AI 服务",
+            presetId: matchedPreset?.id ?? "custom",
+            protocolType: config.protocolType,
+            authMode: config.authMode,
+            baseUrl: config.baseUrl,
+            model: config.model,
+            fastModel: config.fastModel,
+            appendV1Suffix: true
+        )
+    }
+
+    public func hasUsableCredentials(for instance: AiProviderInstance? = nil) -> Bool {
+        let target = instance ?? activeProviderInstance()
+        let resolvedBase = resolvedBaseUrl(for: target, overrideBaseUrl: nil)
+        if target.authMode == .localNoAuth
+            || Self.isLoopbackBaseUrl(resolvedBase)
+            || Self.isLoopbackBaseUrl(target.baseUrl)
+        {
+            return true
+        }
+        if target.authMode.isOAuthMode {
+            if let bundle = storage.aiOAuthTokenBundle(forInstanceId: target.id),
+               bundle.hasAccessToken || bundle.hasRefreshToken
+            {
+                return true
+            }
+            if target.authMode == .openRouterOAuth {
+                return !resolvedApiKey(for: target).isEmpty
+            }
+            return false
+        }
+        return !resolvedApiKey(for: target).isEmpty
+    }
+
+    private func resolvedApiKey(for instance: AiProviderInstance) -> String {
+        if instance.id == Self.legacyDefaultInstanceId {
+            return storage.aiSecret().trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return storage.aiSecret(forProfileId: instance.id).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func resolvedBaseUrl(for instance: AiProviderInstance, overrideBaseUrl: String?) -> String {
+        let trimTrailingSlash: (String) -> String = { raw in
+            var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            while s.hasSuffix("/") {
+                s.removeLast()
+            }
+            return s
+        }
+        let isCopilot = instance.authMode == .githubCopilotDeviceFlow
+            || instance.baseUrl.lowercased().contains("githubcopilot.com")
+            || (overrideBaseUrl?.lowercased().contains("githubcopilot.com") == true)
+        if let overrideUrl = overrideBaseUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !overrideUrl.isEmpty
+        {
+            return isCopilot
+                ? trimTrailingSlash(overrideUrl)
+                : instance.resolvedBaseUrlString(overrideBaseUrl: overrideUrl)
+        }
+        let trimmedRaw = instance.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedRaw.isEmpty {
+            return isCopilot ? trimTrailingSlash(trimmedRaw) : instance.resolvedBaseUrlString()
+        }
+        if instance.authMode.isOAuthMode,
+           let provider = AiOAuthProviderKind.from(authMode: instance.authMode, providerId: instance.oauthProviderId)
+        {
+            return trimTrailingSlash(provider.defaultBaseUrl)
+        }
+        return ""
     }
 
     // MARK: - Safety, Redaction & JSON Utilities
@@ -769,9 +972,12 @@ public final class AiService: @unchecked Sendable {
         let patterns: [(String, String)] = [
             (#"\bsk-(?:or-v1-|ant-|proj-)?[A-Za-z0-9_\-]{8,}"#, "[REDACTED]"),
             (#"\bgh[pousr]_[A-Za-z0-9]{10,}"#, "[REDACTED]"),
+            (#"\bgithub_pat_[A-Za-z0-9_]{10,}"#, "[REDACTED]"),
             (#"\bAIza[0-9A-Za-z\-_]{16,}"#, "[REDACTED]"),
             (#"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*"#, "$1[REDACTED]"),
-            (#"((?:x-api-key|x-goog-api-key|api[_-]?key|access_token|token)\s*[:=]\s*)[^\s,;"}]+ "#, "$1[REDACTED] "),
+            (#"(\btoken\s+)[A-Za-z0-9\-._~+/;=]{10,}"#, "$1[REDACTED]"),
+            (#"("(?:access_token|refresh_token|id_token|api_key|key|code_verifier|device_code|token)"\s*:\s*")[^"]+"#, "$1[REDACTED]"),
+            (#"((?:x-api-key|x-goog-api-key|api[_-]?key|access_token|refresh_token|id_token|code_verifier|device_code|token)\s*[:=]\s*)[^\s,;"}']+"#, "$1[REDACTED]"),
         ]
         for (pattern, replacement) in patterns {
             if let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
@@ -781,7 +987,7 @@ public final class AiService: @unchecked Sendable {
         return out
     }
 
-    // MARK: - Core Completion & Multi-Protocol Adapters
+    // MARK: - Core Completion, Model Discovery & Connectivity Testing
 
     public func complete(
         systemPrompt: String,
@@ -792,32 +998,186 @@ public final class AiService: @unchecked Sendable {
         guard !isPrivateSpace else {
             throw MarcoError.unsupported("隐私空间已自动禁用 AI 网络请求以保护隐私")
         }
+        guard isLabUnlocked() else {
+            throw MarcoError.unsupported("AI 观影实验室需先输入有效的 Ed25519 内测口令（MMAILAB1）解锁")
+        }
         let config = storage.aiConfig()
         guard config.enabled else {
             throw MarcoError.unsupported("AI 助手尚未启用")
         }
 
-        let activeProfile = storage.aiProfiles().first(where: { $0.id == config.activeProfileId })
-        let baseUrl = (activeProfile?.baseUrl.isEmpty == false ? activeProfile!.baseUrl : config.baseUrl)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let proto = activeProfile?.protocolType ?? config.protocolType
-        let authMode = activeProfile?.authMode ?? config.authMode
-        let primaryModel = (activeProfile?.model.isEmpty == false ? activeProfile!.model : config.model)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let fastModel = (activeProfile?.fastModel.isEmpty == false ? activeProfile!.fastModel : config.fastModel)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let model = (preferFastModel && !fastModel.isEmpty) ? fastModel : primaryModel
+        let instance = activeProviderInstance()
+        return try await executeCompletion(
+            instance: instance,
+            systemPrompt: systemPrompt,
+            userPrompt: userPrompt,
+            preferFastModel: preferFastModel,
+            timeoutSeconds: config.timeoutSeconds,
+            isPrivateSpace: isPrivateSpace,
+            recordUsage: true
+        )
+    }
 
-        guard !baseUrl.isEmpty, !model.isEmpty else {
-            throw MarcoError.invalidFormat("请先在 AI 设置中填写接口地址与模型名称")
+    public func fetchModels(
+        for instance: AiProviderInstance? = nil,
+        isPrivateSpace: Bool = false
+    ) async throws -> [AiRemoteModelInfo] {
+        guard !isPrivateSpace else {
+            throw MarcoError.unsupported("隐私空间已自动禁用 AI 网络请求以保护隐私")
+        }
+        guard isLabUnlocked() else {
+            throw MarcoError.unsupported("AI 观影实验室需先输入有效的 Ed25519 内测口令（MMAILAB1）解锁")
         }
 
-        let requiresKey = authMode != .localNoAuth && !Self.isLoopbackBaseUrl(baseUrl)
-        let secret = activeProfile != nil
-            ? storage.aiSecret(forProfileId: activeProfile!.id)
-            : storage.aiSecret()
-        if requiresKey && secret.isEmpty {
-            throw MarcoError.invalidFormat("请先填写对应 AI 服务的 API Key 或完成授权")
+        let target = instance ?? activeProviderInstance()
+        let timeout = TimeInterval(min(max(storage.aiConfig().timeoutSeconds, 10), 45))
+
+        return try await executeWithOAuthRetry(instance: target, isPrivateSpace: isPrivateSpace) { authCtx, allowRetry in
+            guard !authCtx.baseUrl.isEmpty else {
+                throw MarcoError.invalidFormat("请先填写 AI 服务接口地址")
+            }
+
+            switch target.protocolType {
+            case .openaiCompatible:
+                var cleanBase = authCtx.baseUrl
+                if cleanBase.lowercased().hasSuffix("/chat/completions") {
+                    cleanBase = String(cleanBase.dropLast("/chat/completions".count))
+                }
+                while cleanBase.hasSuffix("/") { cleanBase.removeLast() }
+                let endpoint = cleanBase.lowercased().hasSuffix("/models") ? cleanBase : "\(cleanBase)/models"
+                guard let url = URL(string: endpoint) else {
+                    throw MarcoError.invalidFormat("AI 模型列表接口地址无效")
+                }
+                var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+                req.httpMethod = "GET"
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
+                if !authCtx.token.isEmpty {
+                    req.setValue("Bearer \(authCtx.token)", forHTTPHeaderField: "Authorization")
+                }
+                for (k, v) in authCtx.extraHeaders {
+                    req.setValue(v, forHTTPHeaderField: k)
+                }
+                let (data, resp) = try await self.session.marcoData(for: req)
+                try self.validateHttpStatus(resp, data: data, allowUnauthorizedRetry: allowRetry)
+                return Self.parseOpenAiModelsList(from: data)
+
+            case .anthropicMessages:
+                let cleanBase = authCtx.baseUrl
+                let lower = cleanBase.lowercased()
+                let endpoint: String
+                if lower.hasSuffix("/models") {
+                    endpoint = cleanBase
+                } else if lower.hasSuffix("/v1") {
+                    endpoint = "\(cleanBase)/models"
+                } else {
+                    endpoint = "\(cleanBase)/v1/models"
+                }
+                guard let url = URL(string: endpoint) else {
+                    throw MarcoError.invalidFormat("Anthropic 模型列表接口地址无效")
+                }
+                var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+                req.httpMethod = "GET"
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
+                req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+                if !authCtx.token.isEmpty {
+                    if authCtx.isOAuth {
+                        req.setValue("Bearer \(authCtx.token)", forHTTPHeaderField: "Authorization")
+                    } else {
+                        req.setValue(authCtx.token, forHTTPHeaderField: "x-api-key")
+                    }
+                }
+                for (k, v) in authCtx.extraHeaders {
+                    req.setValue(v, forHTTPHeaderField: k)
+                }
+                let (data, resp) = try await self.session.marcoData(for: req)
+                try self.validateHttpStatus(resp, data: data, allowUnauthorizedRetry: allowRetry)
+                return Self.parseAnthropicModelsList(from: data)
+
+            case .geminiGenerateContent:
+                let cleanBase = authCtx.baseUrl
+                let endpoint = cleanBase.lowercased().hasSuffix("/models") ? cleanBase : "\(cleanBase)/models"
+                guard let url = URL(string: endpoint) else {
+                    throw MarcoError.invalidFormat("Gemini 模型列表接口地址无效")
+                }
+                var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+                req.httpMethod = "GET"
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
+                if !authCtx.token.isEmpty {
+                    if authCtx.isOAuth {
+                        req.setValue("Bearer \(authCtx.token)", forHTTPHeaderField: "Authorization")
+                    } else {
+                        req.setValue(authCtx.token, forHTTPHeaderField: "x-goog-api-key")
+                    }
+                }
+                for (k, v) in authCtx.extraHeaders {
+                    req.setValue(v, forHTTPHeaderField: k)
+                }
+                let (data, resp) = try await self.session.marcoData(for: req)
+                try self.validateHttpStatus(resp, data: data, allowUnauthorizedRetry: allowRetry)
+                return Self.parseGeminiModelsList(from: data)
+            }
+        }
+    }
+
+    public func testConnectivity(
+        for instance: AiProviderInstance? = nil,
+        isPrivateSpace: Bool = false
+    ) async throws -> AiConnectivityTestResult {
+        guard !isPrivateSpace else {
+            throw MarcoError.unsupported("隐私空间已自动禁用 AI 网络请求以保护隐私")
+        }
+        guard isLabUnlocked() else {
+            throw MarcoError.unsupported("AI 观影实验室需先输入有效的 Ed25519 内测口令（MMAILAB1）解锁")
+        }
+
+        let target = instance ?? activeProviderInstance()
+        let config = storage.aiConfig()
+        let primaryModel = target.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fastModel = target.fastModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedModel = !fastModel.isEmpty ? fastModel : primaryModel
+        guard !resolvedModel.isEmpty else {
+            throw MarcoError.invalidFormat("请先填写模型名称后再测试连通性")
+        }
+
+        let startedAt = Date()
+        let timeout = min(max(config.timeoutSeconds, 10), 30)
+        let completion = try await executeCompletion(
+            instance: target,
+            systemPrompt: "Reply with OK only.",
+            userPrompt: "ping",
+            preferFastModel: true,
+            timeoutSeconds: timeout,
+            isPrivateSpace: isPrivateSpace,
+            recordUsage: false
+        )
+        let latencyMs = max(1, Int(Date().timeIntervalSince(startedAt) * 1000))
+        let preview = String(completion.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))
+        let instanceName = target.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return AiConnectivityTestResult(
+            instanceName: instanceName.isEmpty ? "AI 服务" : instanceName,
+            resolvedModel: resolvedModel,
+            latencyMs: latencyMs,
+            replyPreview: preview
+        )
+    }
+
+    private func executeCompletion(
+        instance: AiProviderInstance,
+        systemPrompt: String,
+        userPrompt: String,
+        preferFastModel: Bool,
+        timeoutSeconds: Int,
+        isPrivateSpace: Bool,
+        recordUsage: Bool
+    ) async throws -> AiCompletionResult {
+        let config = storage.aiConfig()
+        let primaryModel = instance.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fastModel = instance.fastModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = (preferFastModel && !fastModel.isEmpty) ? fastModel : primaryModel
+
+        let probeBaseUrl = resolvedBaseUrl(for: instance, overrideBaseUrl: nil)
+        guard !model.isEmpty, (instance.authMode.isOAuthMode || !probeBaseUrl.isEmpty) else {
+            throw MarcoError.invalidFormat("请先在 AI 设置中填写接口地址与模型名称")
         }
 
         let monthKey = currentMonthKey()
@@ -825,47 +1185,140 @@ public final class AiService: @unchecked Sendable {
         if usage.monthKey != monthKey {
             usage = AiUsageSummary(monthKey: monthKey)
         }
-        if config.monthlyTokenBudget > 0 && usage.totalTokens >= config.monthlyTokenBudget {
+        if recordUsage && config.monthlyTokenBudget > 0 && usage.totalTokens >= config.monthlyTokenBudget {
             throw MarcoError.unsupported("本月 AI Token 预算已用尽，可在设置中调整上限")
         }
 
-        let result: AiCompletionResult
-        switch proto {
-        case .openaiCompatible:
-            result = try await callOpenAi(
-                baseUrl: baseUrl,
-                model: model,
-                apiKey: secret,
-                systemPrompt: systemPrompt,
-                userPrompt: userPrompt,
-                timeout: TimeInterval(config.timeoutSeconds)
+        let timeout = TimeInterval(max(5, timeoutSeconds))
+        let result = try await executeWithOAuthRetry(instance: instance, isPrivateSpace: isPrivateSpace) { authCtx, allowRetry in
+            guard !authCtx.baseUrl.isEmpty else {
+                throw MarcoError.invalidFormat("请先在 AI 设置中填写接口地址与模型名称")
+            }
+            switch instance.protocolType {
+            case .openaiCompatible:
+                return try await self.callOpenAi(
+                    baseUrl: authCtx.baseUrl,
+                    model: model,
+                    apiKey: authCtx.token,
+                    extraHeaders: authCtx.extraHeaders,
+                    systemPrompt: systemPrompt,
+                    userPrompt: userPrompt,
+                    timeout: timeout,
+                    allowUnauthorizedRetry: allowRetry
+                )
+            case .anthropicMessages:
+                return try await self.callAnthropic(
+                    baseUrl: authCtx.baseUrl,
+                    model: model,
+                    apiKey: authCtx.token,
+                    isOAuth: authCtx.isOAuth,
+                    extraHeaders: authCtx.extraHeaders,
+                    systemPrompt: systemPrompt,
+                    userPrompt: userPrompt,
+                    timeout: timeout,
+                    allowUnauthorizedRetry: allowRetry
+                )
+            case .geminiGenerateContent:
+                return try await self.callGemini(
+                    baseUrl: authCtx.baseUrl,
+                    model: model,
+                    apiKey: authCtx.token,
+                    isOAuth: authCtx.isOAuth,
+                    extraHeaders: authCtx.extraHeaders,
+                    systemPrompt: systemPrompt,
+                    userPrompt: userPrompt,
+                    timeout: timeout,
+                    allowUnauthorizedRetry: allowRetry
+                )
+            }
+        }
+
+        if recordUsage {
+            usage.promptTokens += result.promptTokens
+            usage.completionTokens += result.completionTokens
+            usage.requestCount += 1
+            usage.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+            storage.saveAiUsage(usage)
+        }
+        return result
+    }
+
+    private func resolveAuthContext(
+        for instance: AiProviderInstance,
+        forceRefresh: Bool,
+        invalidatedToken: String?,
+        isPrivateSpace: Bool
+    ) async throws -> ResolvedAiAuthContext {
+        var extraHeaders: [String: String] = [:]
+        let customUA = instance.customUserAgent.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !customUA.isEmpty {
+            extraHeaders["User-Agent"] = customUA
+        }
+        if instance.authMode == .githubCopilotDeviceFlow {
+            for (k, v) in AiOAuthCoordinator.copilotHeaders() {
+                extraHeaders[k] = v
+            }
+        }
+
+        if instance.authMode.isOAuthMode {
+            let (token, baseOverride) = try await oauthCoordinator.validBearerToken(
+                for: instance,
+                forceRefresh: forceRefresh,
+                invalidatedToken: invalidatedToken,
+                isPrivateSpace: isPrivateSpace
             )
-        case .anthropicMessages:
-            result = try await callAnthropic(
-                baseUrl: baseUrl,
-                model: model,
-                apiKey: secret,
-                systemPrompt: systemPrompt,
-                userPrompt: userPrompt,
-                timeout: TimeInterval(config.timeoutSeconds)
-            )
-        case .geminiGenerateContent:
-            result = try await callGemini(
-                baseUrl: baseUrl,
-                model: model,
-                apiKey: secret,
-                systemPrompt: systemPrompt,
-                userPrompt: userPrompt,
-                timeout: TimeInterval(config.timeoutSeconds)
+            let effectiveBase = resolvedBaseUrl(for: instance, overrideBaseUrl: baseOverride)
+            return ResolvedAiAuthContext(
+                token: token,
+                baseUrl: effectiveBase,
+                extraHeaders: extraHeaders,
+                isOAuth: true
             )
         }
 
-        usage.promptTokens += result.promptTokens
-        usage.completionTokens += result.completionTokens
-        usage.requestCount += 1
-        usage.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
-        storage.saveAiUsage(usage)
-        return result
+        let effectiveBase = resolvedBaseUrl(for: instance, overrideBaseUrl: nil)
+        let requiresKey = instance.authMode != .localNoAuth && !Self.isLoopbackBaseUrl(effectiveBase)
+        let secret = resolvedApiKey(for: instance)
+        if requiresKey && secret.isEmpty {
+            throw MarcoError.invalidFormat("请先填写对应 AI 服务的 API Key 或完成授权")
+        }
+        return ResolvedAiAuthContext(
+            token: secret,
+            baseUrl: effectiveBase,
+            extraHeaders: extraHeaders,
+            isOAuth: false
+        )
+    }
+
+    private func executeWithOAuthRetry<T>(
+        instance: AiProviderInstance,
+        isPrivateSpace: Bool,
+        operation: (ResolvedAiAuthContext, Bool) async throws -> T
+    ) async throws -> T {
+        let initialCtx = try await resolveAuthContext(
+            for: instance,
+            forceRefresh: false,
+            invalidatedToken: nil,
+            isPrivateSpace: isPrivateSpace
+        )
+        do {
+            return try await operation(initialCtx, initialCtx.isOAuth)
+        } catch AiWireError.unauthorized {
+            guard initialCtx.isOAuth else {
+                throw MarcoError.networkFailure("AI 服务鉴权失败（HTTP 401），请检查 API Key 或授权状态")
+            }
+            let refreshedCtx = try await resolveAuthContext(
+                for: instance,
+                forceRefresh: true,
+                invalidatedToken: initialCtx.token,
+                isPrivateSpace: isPrivateSpace
+            )
+            do {
+                return try await operation(refreshedCtx, false)
+            } catch AiWireError.unauthorized {
+                throw MarcoError.networkFailure("AI OAuth 令牌刷新后仍鉴权失败（HTTP 401），请重新登录授权")
+            }
+        }
     }
 
     // MARK: - AI Lab High-Level Flows (Zero-URL + Privacy Gated)
@@ -1097,9 +1550,11 @@ public final class AiService: @unchecked Sendable {
         baseUrl: String,
         model: String,
         apiKey: String,
+        extraHeaders: [String: String],
         systemPrompt: String,
         userPrompt: String,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        allowUnauthorizedRetry: Bool
     ) async throws -> AiCompletionResult {
         let cleanBase = baseUrl.hasSuffix("/") ? String(baseUrl.dropLast()) : baseUrl
         let endpoint = cleanBase.lowercased().hasSuffix("/chat/completions") ? cleanBase : "\(cleanBase)/chat/completions"
@@ -1109,6 +1564,9 @@ public final class AiService: @unchecked Sendable {
         req.httpMethod = "POST"
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         if !apiKey.isEmpty { req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+        for (k, v) in extraHeaders {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
         let body: [String: Any] = [
             "model": model,
             "temperature": 0.3,
@@ -1119,7 +1577,7 @@ public final class AiService: @unchecked Sendable {
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await session.marcoData(for: req)
-        try validateHttpStatus(resp, data: data)
+        try validateHttpStatus(resp, data: data, allowUnauthorizedRetry: allowUnauthorizedRetry)
 
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let choices = obj["choices"] as? [[String: Any]],
@@ -1140,19 +1598,39 @@ public final class AiService: @unchecked Sendable {
         baseUrl: String,
         model: String,
         apiKey: String,
+        isOAuth: Bool,
+        extraHeaders: [String: String],
         systemPrompt: String,
         userPrompt: String,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        allowUnauthorizedRetry: Bool
     ) async throws -> AiCompletionResult {
         let cleanBase = baseUrl.hasSuffix("/") ? String(baseUrl.dropLast()) : baseUrl
-        let endpoint = cleanBase.lowercased().hasSuffix("/messages") ? cleanBase : "\(cleanBase)/v1/messages"
+        let lower = cleanBase.lowercased()
+        let endpoint: String
+        if lower.hasSuffix("/messages") {
+            endpoint = cleanBase
+        } else if lower.hasSuffix("/v1") {
+            endpoint = "\(cleanBase)/messages"
+        } else {
+            endpoint = "\(cleanBase)/v1/messages"
+        }
         guard let url = URL(string: endpoint) else { throw MarcoError.invalidFormat("Anthropic 接口地址无效") }
 
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         req.httpMethod = "POST"
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        if !apiKey.isEmpty { req.setValue(apiKey, forHTTPHeaderField: "x-api-key") }
+        if !apiKey.isEmpty {
+            if isOAuth {
+                req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            } else {
+                req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+            }
+        }
+        for (k, v) in extraHeaders {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
         let body: [String: Any] = [
             "model": model,
             "max_tokens": 1024,
@@ -1161,7 +1639,7 @@ public final class AiService: @unchecked Sendable {
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await session.marcoData(for: req)
-        try validateHttpStatus(resp, data: data)
+        try validateHttpStatus(resp, data: data, allowUnauthorizedRetry: allowUnauthorizedRetry)
 
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let contentArr = obj["content"] as? [[String: Any]]
@@ -1181,9 +1659,12 @@ public final class AiService: @unchecked Sendable {
         baseUrl: String,
         model: String,
         apiKey: String,
+        isOAuth: Bool,
+        extraHeaders: [String: String],
         systemPrompt: String,
         userPrompt: String,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        allowUnauthorizedRetry: Bool
     ) async throws -> AiCompletionResult {
         let cleanBase = baseUrl.hasSuffix("/") ? String(baseUrl.dropLast()) : baseUrl
         let endpoint = "\(cleanBase)/models/\(model):generateContent"
@@ -1192,14 +1673,23 @@ public final class AiService: @unchecked Sendable {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         req.httpMethod = "POST"
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        if !apiKey.isEmpty { req.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key") }
+        if !apiKey.isEmpty {
+            if isOAuth {
+                req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            } else {
+                req.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+            }
+        }
+        for (k, v) in extraHeaders {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
         let body: [String: Any] = [
             "systemInstruction": ["parts": [["text": systemPrompt]]],
             "contents": [["role": "user", "parts": [["text": userPrompt]]]],
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await session.marcoData(for: req)
-        try validateHttpStatus(resp, data: data)
+        try validateHttpStatus(resp, data: data, allowUnauthorizedRetry: allowUnauthorizedRetry)
 
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let candidates = obj["candidates"] as? [[String: Any]],
@@ -1217,8 +1707,16 @@ public final class AiService: @unchecked Sendable {
         )
     }
 
-    private func validateHttpStatus(_ resp: URLResponse, data: Data) throws {
+    private func validateHttpStatus(
+        _ resp: URLResponse,
+        data: Data,
+        allowUnauthorizedRetry: Bool = false
+    ) throws {
         guard let http = resp as? HTTPURLResponse else { return }
+        if http.statusCode == 401 && allowUnauthorizedRetry {
+            let detail = Self.redactSecret(String(decoding: data.prefix(256), as: UTF8.self))
+            throw AiWireError.unauthorized(statusCode: 401, detail: detail)
+        }
         if http.statusCode == 401 || http.statusCode == 403 {
             throw MarcoError.networkFailure("AI 服务鉴权失败（HTTP \(http.statusCode)），请检查 API Key 或授权状态")
         }
@@ -1229,6 +1727,67 @@ public final class AiService: @unchecked Sendable {
             let detail = Self.redactSecret(String(decoding: data.prefix(256), as: UTF8.self))
             throw MarcoError.networkFailure("AI 接口异常（HTTP \(http.statusCode)）：\(detail)")
         }
+    }
+
+    private static func parseOpenAiModelsList(from data: Data) -> [AiRemoteModelInfo] {
+        guard let json = try? JSONSerialization.jsonObject(with: data) else { return [] }
+        var rawItems: [[String: Any]] = []
+        if let dict = json as? [String: Any] {
+            if let arr = dict["data"] as? [[String: Any]] {
+                rawItems = arr
+            } else if let arr = dict["models"] as? [[String: Any]] {
+                rawItems = arr
+            }
+        } else if let arr = json as? [[String: Any]] {
+            rawItems = arr
+        }
+        var seen = Set<String>()
+        var result: [AiRemoteModelInfo] = []
+        for item in rawItems {
+            let id = ((item["id"] as? String) ?? (item["name"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, seen.insert(id).inserted else { continue }
+            let name = ((item["name"] as? String) ?? (item["display_name"] as? String) ?? id)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let owner = ((item["owned_by"] as? String) ?? (item["provider"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            result.append(AiRemoteModelInfo(id: id, displayName: name, ownedBy: owner))
+        }
+        return result
+    }
+
+    private static func parseAnthropicModelsList(from data: Data) -> [AiRemoteModelInfo] {
+        guard let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let arr = dict["data"] as? [[String: Any]]
+        else { return [] }
+        var seen = Set<String>()
+        var result: [AiRemoteModelInfo] = []
+        for item in arr {
+            let id = ((item["id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, seen.insert(id).inserted else { continue }
+            let display = ((item["display_name"] as? String) ?? id).trimmingCharacters(in: .whitespacesAndNewlines)
+            result.append(AiRemoteModelInfo(id: id, displayName: display, ownedBy: "anthropic"))
+        }
+        return result
+    }
+
+    private static func parseGeminiModelsList(from data: Data) -> [AiRemoteModelInfo] {
+        guard let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let arr = dict["models"] as? [[String: Any]]
+        else { return [] }
+        var seen = Set<String>()
+        var result: [AiRemoteModelInfo] = []
+        for item in arr {
+            var rawId = ((item["name"] as? String) ?? (item["baseModelId"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if rawId.hasPrefix("models/") {
+                rawId = String(rawId.dropFirst("models/".count))
+            }
+            guard !rawId.isEmpty, seen.insert(rawId).inserted else { continue }
+            let display = ((item["displayName"] as? String) ?? rawId).trimmingCharacters(in: .whitespacesAndNewlines)
+            result.append(AiRemoteModelInfo(id: rawId, displayName: display, ownedBy: "google"))
+        }
+        return result
     }
 
     private func currentMonthKey() -> String {

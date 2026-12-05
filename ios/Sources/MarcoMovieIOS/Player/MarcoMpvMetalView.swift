@@ -205,6 +205,10 @@ public final class MarcoMpvMetalView: UIView {
         inputMatrixMode: 0
     )
     private var didOverrideMpvColorForDv5 = false
+    private var experimentalHdr10NativeEdr: Bool = false
+    private var lastAppliedExplicitMpvTargetPrim: String = ""
+    private var lastAppliedExplicitMpvTargetTrc: String = ""
+    private var lastAppliedHdrCompositeDecision: HdrCompositeDecision?
     private var currentStreamTitleHint: String = ""
     private var currentStreamOriginalUrlHint: String = ""
     private var currentStreamRemarksHint: String = ""
@@ -225,8 +229,6 @@ public final class MarcoMpvMetalView: UIView {
     private var rawTrackVideoCodec: String = ""
     private var rawVideoColorLevels: String = ""
     private var rawVideoOutColormatrix: String = ""
-    private var rawVideoOutGamma: String = ""
-    private var rawVideoOutPrimaries: String = ""
     private var rawVideoSigPeak: Double = 0
     private var rawContainerFps: Double = 0
     private var rawEstimatedVfFps: Double = 0
@@ -1092,6 +1094,10 @@ public final class MarcoMpvMetalView: UIView {
             self?.handleMpvEvent(name: eventName, payload: payload)
         }
 
+        didOverrideMpvColorForDv5 = false
+        lastAppliedExplicitMpvTargetPrim = ""
+        lastAppliedExplicitMpvTargetTrc = ""
+        lastAppliedHdrCompositeDecision = nil
         bridge = created
         configureOptimalMpvOptions(on: created)
         return created
@@ -1149,6 +1155,7 @@ public final class MarcoMpvMetalView: UIView {
         applyAspectModeToBridge(aspectMode)
         applyHdrToneMappingToBridge(hdrToneMapping)
         applyVocalLoudnessToBridge(vocalLoudness)
+        updateDolbyVisionColorPipelineState()
     }
 
     private func applyAspectModeToBridge(_ mode: MarcoVideoAspectMode) {
@@ -1169,12 +1176,19 @@ public final class MarcoMpvMetalView: UIView {
     private func applyHdrToneMappingToBridge(_ mode: IosHdrToneMappingMode) {
         guard let target = bridge else { return }
         guard !didOverrideMpvColorForDv5 else { return }
-        let info = ProcessInfo.processInfo
-        let constrained = info.isLowPowerModeEnabled
-            || info.thermalState == .serious
-            || info.thermalState == .critical
-        target.setPropertyString("tone-mapping", value: mode.mpvToneMapping)
-        target.setPropertyString("hdr-compute-peak", value: constrained ? "no" : mode.computePeak)
+        // Preserve HdrCompositeDecision clip tone-mapping when experimental HDR10 native EDR is active.
+        if lastAppliedHdrCompositeDecision?.shaderOutputTransfer == 1 {
+            target.setPropertyString("hdr-compute-peak", value: "no")
+            return
+        }
+        let effectiveMapping: String
+        if mode == .auto {
+            effectiveMapping = isThermallyConstrained() ? "hable" : "bt.2390"
+        } else {
+            effectiveMapping = mode.mpvToneMapping
+        }
+        target.setPropertyString("tone-mapping", value: effectiveMapping)
+        target.setPropertyString("hdr-compute-peak", value: "no")
     }
 
     private func applyVocalLoudnessToBridge(_ preset: VocalLoudnessPreset) {
@@ -1184,22 +1198,28 @@ public final class MarcoMpvMetalView: UIView {
     }
     #endif
 
-    private func applyThermalScalingPolicy() {
-        #if canImport(MarcoNativeBridges)
-        guard let target = bridge else { return }
+    private func isThermallyConstrained() -> Bool {
         let info = ProcessInfo.processInfo
-        let constrained = info.isLowPowerModeEnabled
+        return info.isLowPowerModeEnabled
             || info.thermalState == .serious
             || info.thermalState == .critical
-        target.setPropertyString("scale", value: constrained ? "bilinear" : "spline36")
-        target.setPropertyString("dscale", value: constrained ? "bilinear" : "mitchell")
-        if !didOverrideMpvColorForDv5 {
-            target.setPropertyString("hdr-compute-peak", value: constrained ? "no" : hdrToneMapping.computePeak)
-        }
-        if constrained && anime4kEnabled {
-            target.setPropertyString("glsl-shaders", value: "")
+    }
+
+    private func applyThermalScalingPolicy() {
+        #if canImport(MarcoNativeBridges)
+        if let target = bridge {
+            let constrained = isThermallyConstrained()
+            target.setPropertyString("scale", value: constrained ? "bilinear" : "spline36")
+            target.setPropertyString("dscale", value: constrained ? "bilinear" : "mitchell")
+            if !didOverrideMpvColorForDv5 {
+                target.setPropertyString("hdr-compute-peak", value: "no")
+            }
+            if constrained && anime4kEnabled {
+                target.setPropertyString("glsl-shaders", value: "")
+            }
         }
         #endif
+        updateDolbyVisionColorPipelineState()
     }
 
     private func configureAudioSessionForMpv() {
@@ -1281,25 +1301,29 @@ public final class MarcoMpvMetalView: UIView {
         if props["demuxer-max-back-bytes"] == nil {
             target.setPropertyString("demuxer-max-back-bytes", value: "\(plan.mpvCacheBackMiB)MiB")
         }
-        if !didOverrideMpvColorForDv5 {
+        let colorControlledByDecision = didOverrideMpvColorForDv5
+            || lastAppliedHdrCompositeDecision != nil
+            || !lastAppliedExplicitMpvTargetPrim.isEmpty
+            || !lastAppliedExplicitMpvTargetTrc.isEmpty
+        if !colorControlledByDecision {
             if props["tone-mapping"] == nil {
                 target.setPropertyString("tone-mapping", value: plan.effectiveToneMapping.mpvToneMapping)
             }
-            if props["hdr-compute-peak"] == nil {
-                target.setPropertyString(
-                    "hdr-compute-peak",
-                    value: plan.thermalDowngradeActive ? "no" : plan.effectiveToneMapping.computePeak
-                )
-            }
+            target.setPropertyString("hdr-compute-peak", value: "no")
         }
         for (key, value) in props.sorted(by: { $0.key < $1.key }) {
             if key == "hwdec" || key == "vd-lavc-threads" { continue }
-            if didOverrideMpvColorForDv5 && (
-                key == "target-prim"
-                    || key == "target-trc"
-                    || key == "tone-mapping"
+            if key == "target-prim" || key == "target-trc" { continue }
+            if key == "hdr-compute-peak" {
+                if !didOverrideMpvColorForDv5 {
+                    target.setPropertyString("hdr-compute-peak", value: "no")
+                }
+                continue
+            }
+            if colorControlledByDecision && (
+                key == "tone-mapping"
                     || key == "gamut-mapping-mode"
-                    || key == "hdr-compute-peak"
+                    || key == "target-colorspace-hint"
             ) {
                 continue
             }
@@ -1308,6 +1332,7 @@ public final class MarcoMpvMetalView: UIView {
         if plan.thermalDowngradeActive && anime4kEnabled {
             target.setPropertyString("glsl-shaders", value: "")
         }
+        updateDolbyVisionColorPipelineState()
     }
     #endif
 
@@ -1324,8 +1349,6 @@ public final class MarcoMpvMetalView: UIView {
         rawTrackVideoCodec = ""
         rawVideoColorLevels = ""
         rawVideoOutColormatrix = ""
-        rawVideoOutGamma = ""
-        rawVideoOutPrimaries = ""
         rawVideoSigPeak = 0
         rawContainerFps = 0
         rawEstimatedVfFps = 0
@@ -1605,6 +1628,18 @@ public final class MarcoMpvMetalView: UIView {
         #if canImport(MarcoNativeBridges)
         applyHdrToneMappingToBridge(mode)
         #endif
+        updateDolbyVisionColorPipelineState()
+        #if canImport(MarcoNativeBridges)
+        bridge?.renderIfNeeded()
+        #endif
+    }
+
+    public func setExperimentalHdr10NativeEdr(_ enabled: Bool) {
+        experimentalHdr10NativeEdr = enabled
+        updateDolbyVisionColorPipelineState()
+        #if canImport(MarcoNativeBridges)
+        bridge?.renderIfNeeded()
+        #endif
     }
 
     public func selectAudioTrack(id: String?) {
@@ -1739,6 +1774,11 @@ public final class MarcoMpvMetalView: UIView {
             NotificationCenter.default.removeObserver(token)
         }
         lifecycleObservers.removeAll()
+
+        didOverrideMpvColorForDv5 = false
+        lastAppliedExplicitMpvTargetPrim = ""
+        lastAppliedExplicitMpvTargetTrc = ""
+        lastAppliedHdrCompositeDecision = nil
 
         #if canImport(MarcoNativeBridges)
         let currentBridge = bridge
@@ -1879,17 +1919,11 @@ public final class MarcoMpvMetalView: UIView {
         #else
         let nativeGpuNextActive = false
         #endif
-        let useDv5Shader = detectedDv5 && !nativeGpuNextActive
 
         let inGamma = rawVideoGamma.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let outGamma = rawVideoOutGamma.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let primLower = rawVideoPrimaries.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let outPrimLower = rawVideoOutPrimaries.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let inIsPq = inGamma == "pq" || inGamma.contains("st2084") || inGamma.contains("smpte2084")
         let inIsHlg = inGamma == "hlg" || inGamma.contains("arib")
-        let outIsPq = outGamma == "pq" || outGamma.contains("st2084") || outGamma.contains("smpte2084")
-        let outIsHlg = outGamma == "hlg" || outGamma.contains("arib")
-        let outIsLinear = outGamma == "linear"
         let isHdrSignal = detectedDv5
             || (probedDolbyVisionResult?.isDolbyVision == true)
             || inIsPq
@@ -1897,114 +1931,137 @@ public final class MarcoMpvMetalView: UIView {
             || primLower.contains("bt.2020")
             || currentTrackSpec.isHdr
 
-        var didToggleMpvDv5Override = false
-        #if canImport(MarcoNativeBridges)
-        if let target = bridge {
-            if useDv5Shader && !didOverrideMpvColorForDv5 {
-                // CRITICAL: NEVER set target-prim="bt.2020" or target-trc="pq" for DV Profile 5!
-                // Setting target-prim="auto", target-trc="auto", tone-mapping="clip" prevents mpv's
-                // pass_colormanage from applying pow(2.4) and gamut matrix distortion to nonlinear IPT-PQ-C2.
-                target.setPropertyString("target-prim", value: "auto")
-                target.setPropertyString("target-trc", value: "auto")
-                target.setPropertyString("tone-mapping", value: "clip")
-                target.setPropertyString("gamut-mapping-mode", value: "clip")
-                target.setPropertyString("hdr-compute-peak", value: "no")
-                didOverrideMpvColorForDv5 = true
-                didToggleMpvDv5Override = true
-            } else if !useDv5Shader && didOverrideMpvColorForDv5 {
-                // Restore standard libmpv color management when leaving DV Profile 5.
-                target.setPropertyString("target-prim", value: "auto")
-                target.setPropertyString("target-trc", value: "auto")
-                target.setPropertyString("tone-mapping", value: "auto")
-                target.setPropertyString("gamut-mapping-mode", value: "auto")
-                target.setPropertyString("hdr-compute-peak", value: "yes")
-                didOverrideMpvColorForDv5 = false
-                didToggleMpvDv5Override = true
-                if hdrToneMapping != .auto {
-                    applyHdrToneMappingToBridge(hdrToneMapping)
-                }
-            }
-        }
-        #endif
-
         let screen = window?.screen ?? UIScreen.main
         let supportsP3 = screen.traitCollection.displayGamut == .P3
         let rawHeadroom = Float(MarcoAvPlayerEngine.potentialEdrHeadroom())
         let clampedHeadroom: Float = rawHeadroom.isFinite ? max(1.0, min(rawHeadroom, 4.0)) : 1.0
         let supportsEdr = clampedHeadroom > 1.01
+        let thermallyConstrained = isThermallyConstrained()
 
-        let wantHalfFloatHdr = isHdrSignal && (renderPipelineRgba16Float != nil)
-        let layerTransferMode: Int32
-        if useDv5Shader && wantHalfFloatHdr && supportsEdr,
-           let pq2100Space = CGColorSpace(name: CGColorSpace.itur_2100_PQ)
-        {
-            // DV Profile 5 EDR output: .rgba16Float + ITU_R_2100_PQ + wantsExtendedDynamicRangeContent = true
-            // (shader performs PQ EOTF -> lmsToBt2020Matrix -> PQ OETF).
-            if metalLayer.pixelFormat != .rgba16Float {
-                metalLayer.pixelFormat = .rgba16Float
+        let decision = HdrCompositeDecision.resolve(
+            HdrCompositeInput(
+                isDolbyVisionProfile5: detectedDv5,
+                isNativeGpuNextActive: nativeGpuNextActive,
+                isHdrSignal: isHdrSignal,
+                supportsEdr: supportsEdr,
+                supportsDisplayP3: supportsP3,
+                hasHalfFloatPipeline: renderPipelineRgba16Float != nil,
+                preferredToneMapping: hdrToneMapping,
+                experimentalHdr10NativeEdr: experimentalHdr10NativeEdr,
+                isThermallyConstrained: thermallyConstrained
+            )
+        )
+        #if canImport(MarcoNativeBridges)
+        let useDv5Shader = (decision.shaderMode == 1)
+        var didUpdateMpvColorProperties = false
+        if let target = bridge {
+            if useDv5Shader {
+                let mpvColorChanged = !didOverrideMpvColorForDv5
+                    || lastAppliedExplicitMpvTargetPrim != decision.mpvTargetPrim
+                    || lastAppliedExplicitMpvTargetTrc != decision.mpvTargetTrc
+                    || lastAppliedHdrCompositeDecision?.mpvToneMapping != decision.mpvToneMapping
+                    || lastAppliedHdrCompositeDecision?.mpvGamutMappingMode != decision.mpvGamutMappingMode
+                    || lastAppliedHdrCompositeDecision?.mpvHdrComputePeak != decision.mpvHdrComputePeak
+                    || lastAppliedHdrCompositeDecision?.mpvTargetColorspaceHint != decision.mpvTargetColorspaceHint
+                if mpvColorChanged {
+                    // Keep DV Profile 5 passthrough auto targets so mpv's pass_colormanage does not
+                    // apply pow(2.4) or gamut matrix distortion to nonlinear IPT-PQ-C2 planes.
+                    target.setPropertyString("target-prim", value: "auto")
+                    target.setPropertyString("target-trc", value: "auto")
+                    target.setPropertyString("tone-mapping", value: "clip")
+                    target.setPropertyString("gamut-mapping-mode", value: "clip")
+                    target.setPropertyString("hdr-compute-peak", value: "no")
+                    target.setPropertyString("target-colorspace-hint", value: decision.mpvTargetColorspaceHint)
+                    didOverrideMpvColorForDv5 = true
+                    lastAppliedExplicitMpvTargetPrim = decision.mpvTargetPrim
+                    lastAppliedExplicitMpvTargetTrc = decision.mpvTargetTrc
+                    lastAppliedHdrCompositeDecision = decision
+                    didUpdateMpvColorProperties = true
+                }
+            } else {
+                let leavingDv5 = didOverrideMpvColorForDv5
+                let mpvColorChanged = lastAppliedHdrCompositeDecision == nil
+                    || lastAppliedExplicitMpvTargetPrim != decision.mpvTargetPrim
+                    || lastAppliedExplicitMpvTargetTrc != decision.mpvTargetTrc
+                    || lastAppliedHdrCompositeDecision?.mpvToneMapping != decision.mpvToneMapping
+                    || lastAppliedHdrCompositeDecision?.mpvGamutMappingMode != decision.mpvGamutMappingMode
+                    || lastAppliedHdrCompositeDecision?.mpvHdrComputePeak != decision.mpvHdrComputePeak
+                    || lastAppliedHdrCompositeDecision?.mpvTargetColorspaceHint != decision.mpvTargetColorspaceHint
+                if leavingDv5 || mpvColorChanged {
+                    // Explicitly apply non-DV5 targets from HdrCompositeDecision (single source of truth).
+                    target.setPropertyString("target-prim", value: decision.mpvTargetPrim)
+                    target.setPropertyString("target-trc", value: decision.mpvTargetTrc)
+                    target.setPropertyString("tone-mapping", value: decision.mpvToneMapping)
+                    target.setPropertyString("gamut-mapping-mode", value: decision.mpvGamutMappingMode)
+                    target.setPropertyString("hdr-compute-peak", value: decision.mpvHdrComputePeak)
+                    target.setPropertyString("target-colorspace-hint", value: decision.mpvTargetColorspaceHint)
+                    didOverrideMpvColorForDv5 = false
+                    lastAppliedExplicitMpvTargetPrim = decision.mpvTargetPrim
+                    lastAppliedExplicitMpvTargetTrc = decision.mpvTargetTrc
+                    lastAppliedHdrCompositeDecision = decision
+                    didUpdateMpvColorProperties = true
+                }
             }
-            metalLayer.colorspace = pq2100Space
-            layerTransferMode = 2
-            if #available(iOS 16.0, *) {
-                metalLayer.wantsExtendedDynamicRangeContent = true
+        }
+        #endif
+
+        let desiredPixelFormat: MTLPixelFormat = (decision.pixelFormat == .rgba16Float)
+            ? .rgba16Float
+            : .bgra8Unorm
+        if metalLayer.pixelFormat != desiredPixelFormat {
+            metalLayer.pixelFormat = desiredPixelFormat
+        }
+
+        var layerTransferMode: Int32 = decision.shaderOutputTransfer
+        var effectiveWantsEdr = decision.wantsExtendedDynamicRangeContent
+        switch decision.colorSpace {
+        case .itur2100PQ:
+            if let pq2100Space = CGColorSpace(name: CGColorSpace.itur_2100_PQ) {
+                metalLayer.colorspace = pq2100Space
+            } else {
+                if metalLayer.pixelFormat != .bgra8Unorm {
+                    metalLayer.pixelFormat = .bgra8Unorm
+                }
+                metalLayer.colorspace = supportsP3
+                    ? (CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpace(name: CGColorSpace.sRGB))
+                    : CGColorSpace(name: CGColorSpace.sRGB)
+                layerTransferMode = 0
+                effectiveWantsEdr = false
             }
-        } else if useDv5Shader {
-            // Non-EDR device fallback for DV Profile 5: BT.2390 soft-knee tone mapping into Display P3 / sRGB.
-            if metalLayer.pixelFormat != .bgra8Unorm {
-                metalLayer.pixelFormat = .bgra8Unorm
+        case .extendedLinearDisplayP3:
+            if let extendedLinearP3 = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) {
+                metalLayer.colorspace = extendedLinearP3
+            } else {
+                if metalLayer.pixelFormat != .bgra8Unorm {
+                    metalLayer.pixelFormat = .bgra8Unorm
+                }
+                metalLayer.colorspace = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpace(name: CGColorSpace.sRGB)
+                layerTransferMode = 0
+                effectiveWantsEdr = false
             }
-            if supportsP3, let displayP3 = CGColorSpace(name: CGColorSpace.displayP3) {
+        case .displayP3:
+            if let displayP3 = CGColorSpace(name: CGColorSpace.displayP3) {
                 metalLayer.colorspace = displayP3
             } else if let srgb = CGColorSpace(name: CGColorSpace.sRGB) {
                 metalLayer.colorspace = srgb
             }
-            layerTransferMode = 0
-            if #available(iOS 16.0, *) {
-                metalLayer.wantsExtendedDynamicRangeContent = false
-            }
-        } else if wantHalfFloatHdr {
-            if metalLayer.pixelFormat != .rgba16Float {
-                metalLayer.pixelFormat = .rgba16Float
-            }
-            if let extendedLinearP3 = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) {
-                metalLayer.colorspace = extendedLinearP3
-                layerTransferMode = 1
-            } else if let displayP3 = CGColorSpace(name: CGColorSpace.displayP3) {
-                metalLayer.colorspace = displayP3
-                layerTransferMode = 0
-            } else {
-                layerTransferMode = 0
-            }
-            if #available(iOS 16.0, *) {
-                metalLayer.wantsExtendedDynamicRangeContent = true
-            }
-        } else {
-            if metalLayer.pixelFormat != .bgra8Unorm {
-                metalLayer.pixelFormat = .bgra8Unorm
-            }
+        case .sRGB:
             if let srgb = CGColorSpace(name: CGColorSpace.sRGB) {
                 metalLayer.colorspace = srgb
             }
-            layerTransferMode = 0
-            if #available(iOS 16.0, *) {
-                metalLayer.wantsExtendedDynamicRangeContent = false
-            }
+        }
+        if #available(iOS 16.0, *) {
+            metalLayer.wantsExtendedDynamicRangeContent = effectiveWantsEdr
         }
 
         let levelsLower = rawVideoColorLevels.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let inputRangeModeValue: Int32 = (levelsLower == "limited" || levelsLower == "tv") ? 0 : 1
-        let outputTransferValue: Int32 = layerTransferMode
-        let outputGamutValue: Int32
-        if layerTransferMode == 2 {
-            outputGamutValue = 2
-        } else if layerTransferMode == 1 || supportsP3 {
-            outputGamutValue = 1
-        } else {
-            outputGamutValue = 0
-        }
 
-        // Determine which YCbCr matrix mpv used to produce FBO RGB before our DV5 inverse step.
-        let cmLower = rawVideoColormatrix.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Determine which YCbCr matrix mpv used to produce FBO RGB strictly for DV5 Step 1 inverse.
+        let cmRaw = rawVideoColormatrix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cmLower = (cmRaw.isEmpty ? rawVideoOutColormatrix : cmRaw)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
         let inputMatrixModeValue: Int32
         if cmLower.contains("2020") {
             inputMatrixModeValue = 1
@@ -2015,49 +2072,19 @@ public final class MarcoMpvMetalView: UIView {
             inputMatrixModeValue = 0
         }
 
-        let gammaModeValue: Float
-        if useDv5Shader {
-            gammaModeValue = 2.0
-        } else {
-            if outIsPq {
-                gammaModeValue = 1.0
-            } else if outIsLinear {
-                gammaModeValue = 2.0
-            } else if outIsHlg {
-                gammaModeValue = 3.0
-            } else {
-                gammaModeValue = 0.0
-            }
-        }
-
-        let sourcePrimariesValue: Int32
-        if outPrimLower.contains("2020") {
-            sourcePrimariesValue = 2
-        } else if outPrimLower.contains("p3") || outPrimLower.contains("dci") {
-            sourcePrimariesValue = 1
-        } else if !outPrimLower.isEmpty {
-            sourcePrimariesValue = 0
-        } else if outIsPq || outIsHlg {
-            if primLower.contains("2020") {
-                sourcePrimariesValue = 2
-            } else if primLower.contains("p3") || primLower.contains("dci") {
-                sourcePrimariesValue = 1
-            } else {
-                sourcePrimariesValue = 0
-            }
-        } else {
-            sourcePrimariesValue = 0
-        }
+        let effectiveOutputGamut: Int32 = (layerTransferMode == decision.shaderOutputTransfer)
+            ? decision.shaderOutputGamut
+            : (supportsP3 ? 1 : 0)
 
         let activeMatrices = probedDolbyVisionResult?.matrices ?? .profile5Default
         let nextUniforms = MetalCspUniforms.make(
-            mode: useDv5Shader ? 1 : 0,
+            mode: decision.shaderMode,
             inputRangeMode: inputRangeModeValue,
-            outputGamut: outputGamutValue,
+            outputGamut: effectiveOutputGamut,
             edrHeadroom: clampedHeadroom,
-            gammaMode: gammaModeValue,
-            outputTransfer: outputTransferValue,
-            sourcePrimaries: sourcePrimariesValue,
+            gammaMode: decision.shaderGammaMode,
+            outputTransfer: layerTransferMode,
+            sourcePrimaries: decision.shaderSourcePrimaries,
             inputMatrixMode: inputMatrixModeValue,
             matrices: activeMatrices
         )
@@ -2073,11 +2100,11 @@ public final class MarcoMpvMetalView: UIView {
         }
         stateLock.unlock()
 
-        if didToggleMpvDv5Override {
-            #if canImport(MarcoNativeBridges)
+        #if canImport(MarcoNativeBridges)
+        if didUpdateMpvColorProperties {
             bridge?.renderIfNeeded()
-            #endif
         }
+        #endif
 
         if uniformsChanged,
            let buffer = cachedBuffer,
@@ -2342,15 +2369,9 @@ public final class MarcoMpvMetalView: UIView {
 
         case "video-out-params/colormatrix":
             rawVideoOutColormatrix = (value as? String) ?? ""
-            updateDolbyVisionColorPipelineState()
-
-        case "video-out-params/gamma":
-            rawVideoOutGamma = (value as? String) ?? ""
-            updateDolbyVisionColorPipelineState()
-
-        case "video-out-params/primaries":
-            rawVideoOutPrimaries = (value as? String) ?? ""
-            updateDolbyVisionColorPipelineState()
+            if isDolbyVisionProfile5 {
+                updateDolbyVisionColorPipelineState()
+            }
 
         case "video-params/sig-peak":
             if let peak = (value as? NSNumber)?.doubleValue, peak.isFinite && peak >= 0 {
@@ -2452,12 +2473,6 @@ public final class MarcoMpvMetalView: UIView {
         }
         if let outCm = target.getPropertyString("video-out-params/colormatrix"), !outCm.isEmpty {
             rawVideoOutColormatrix = outCm
-        }
-        if let outGamma = target.getPropertyString("video-out-params/gamma"), !outGamma.isEmpty {
-            rawVideoOutGamma = outGamma
-        }
-        if let outPrim = target.getPropertyString("video-out-params/primaries"), !outPrim.isEmpty {
-            rawVideoOutPrimaries = outPrim
         }
         let sigPeak = target.getPropertyDouble("video-params/sig-peak", defaultValue: rawVideoSigPeak)
         if sigPeak.isFinite && sigPeak > 0 { rawVideoSigPeak = sigPeak }
