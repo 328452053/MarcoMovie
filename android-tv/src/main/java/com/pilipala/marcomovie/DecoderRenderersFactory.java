@@ -1,6 +1,7 @@
 package com.pilipala.marcomovie;
 
 import android.content.Context;
+import android.media.MediaCodec;
 import android.media.MediaCodecInfo.CodecCapabilities;
 import android.media.MediaCrypto;
 import android.media.MediaFormat;
@@ -573,6 +574,54 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
         }
     }
 
+    /** A background TV surface can still own the hardware buffers during the foreground handoff. */
+    private MediaCodecAdapter.Factory videoAdapterFactory() {
+        MediaCodecAdapter.Factory delegate = getCodecAdapterFactory();
+        return new MediaCodecAdapter.Factory() {
+            private boolean retriedAllocation;
+
+            @Override
+            public MediaCodecAdapter createAdapter(MediaCodecAdapter.Configuration config)
+                    throws java.io.IOException {
+                try {
+                    return delegate.createAdapter(config);
+                } catch (MediaCodec.CodecException error) {
+                    if (retriedAllocation
+                            || config.surface == null
+                            || !config.surface.isValid()
+                            || !retryUhdAllocation(
+                                    error.getErrorCode(),
+                                    config.codecInfo.hardwareAccelerated,
+                                    config.codecInfo.mimeType,
+                                    config.format.width,
+                                    config.format.height)) {
+                        throw error;
+                    }
+                    retriedAllocation = true;
+                    // Media3 creates the adapter on its playback thread. The failed adapter has
+                    // already released its codec. Leave time for the previous surface to retire.
+                    try {
+                        Thread.sleep(650);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw error;
+                    }
+                    if (!config.surface.isValid()) throw error;
+                    return delegate.createAdapter(config);
+                }
+            }
+        };
+    }
+
+    static boolean retryUhdAllocation(
+            int errorCode, boolean hardware, String mime, int width, int height) {
+        return (errorCode == MediaCodec.CodecException.ERROR_INSUFFICIENT_RESOURCE
+                        || errorCode == -12)
+                && hardware
+                && MimeTypes.VIDEO_H265.equals(mime)
+                && (width >= 3840 || height >= 2160);
+    }
+
     @Override
     protected void buildVideoRenderers(
             Context context,
@@ -592,7 +641,7 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
         MediaCodecVideoRenderer doviFallbackRenderer =
                 new MediaCodecVideoRenderer(
                         context,
-                        getCodecAdapterFactory(),
+                        videoAdapterFactory(),
                         selector,
                         joiningMs,
                         fallback,

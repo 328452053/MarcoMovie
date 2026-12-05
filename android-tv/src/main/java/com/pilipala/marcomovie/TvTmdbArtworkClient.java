@@ -51,7 +51,7 @@ final class TvTmdbArtworkClient {
     static final String KEY_IMAGE_PROXY = "tmdb_image_proxy";
 
     private static final String DEFAULT_API_BASE = "https://api.themoviedb.org";
-    private static final String DEFAULT_IMAGE_BASE = "https://image.tmdb.org";
+    static final String DEFAULT_IMAGE_BASE = "https://image.tmdb.org";
     private static final long CACHE_TTL_MS = 30L * 60L * 1000L;
     private static final long NEGATIVE_TTL_MS = 5L * 60L * 1000L;
 
@@ -693,7 +693,9 @@ final class TvTmdbArtworkClient {
                             + mediaType
                             + "/"
                             + tmdbId
-                            + "?append_to_response=images&include_image_language=zh,zh-CN,cn,en,null&language=zh-CN"
+                            // An explicit detail language also filters appended images server-side.
+                            // Keep localized search, but request the full image set for logo fallback.
+                            + "?append_to_response=images"
                             + (bearer ? "" : "&api_key=" + URLEncoder.encode(apiKey, "UTF-8"));
             ApiJsonResponse detailRes =
                     httpGetApiJsonDetailed(detailUrl, bearer ? apiKey : "", 2200, 2800);
@@ -781,31 +783,6 @@ final class TvTmdbArtworkClient {
             if (ch >= '\u4e00' && ch <= '\u9fff') return true;
         }
         return false;
-    }
-
-    /**
-     * Detects Chinese-origin works (mainland China / Hong Kong / Taiwan) from TMDB metadata so
-     * domestic Chinese dramas never display an English ClearLogo fallback (e.g. 《宝珠》 showing
-     * "Taming the Husband").
-     */
-    static boolean isChineseOriginWork(JSONObject root) {
-        if (root == null) return false;
-        String origLang = safeIso(root.optString("original_language", ""));
-        if ("zh".equals(origLang) || "cn".equals(origLang) || origLang.startsWith("zh-")) {
-            return true;
-        }
-        JSONArray countries = root.optJSONArray("origin_country");
-        if (countries != null) {
-            for (int i = 0; i < countries.length(); i++) {
-                String c = countries.optString(i, "").trim().toUpperCase(Locale.ROOT);
-                if ("CN".equals(c) || "HK".equals(c) || "TW".equals(c)) {
-                    return true;
-                }
-            }
-        }
-        String origName = root.optString("original_name", "");
-        String origTitle = root.optString("original_title", "");
-        return containsCjk(origName) || containsCjk(origTitle);
     }
 
     static String[] parseTmdbSearchBest(
@@ -974,8 +951,6 @@ final class TvTmdbArtworkClient {
             if (!root.has("id") || root.isNull("id") || images == null) {
                 return null;
             }
-            boolean chineseOrigin = isChineseOriginWork(root);
-
             String bestBackdropPath = "";
             int bestBackdropW = 0;
             int bestBackdropH = 0;
@@ -1031,6 +1006,7 @@ final class TvTmdbArtworkClient {
 
             String bestLogoPath = "";
             int bestLogoW = 0;
+            int bestLogoLanguage = -1;
             double bestLogoScore = Double.NEGATIVE_INFINITY;
             if (images != null) {
                 JSONArray logos = images.optJSONArray("logos");
@@ -1039,36 +1015,24 @@ final class TvTmdbArtworkClient {
                         JSONObject l = logos.optJSONObject(i);
                         if (l == null) continue;
                         String fp = l.optString("file_path", "").trim();
-                        if (fp.isEmpty() || fp.toLowerCase(Locale.ROOT).endsWith(".svg")) continue;
+                        if (fp.isEmpty() || l.isNull("file_path")) continue;
                         int w = l.optInt("width", 0);
                         int h = l.optInt("height", 0);
                         double ar = h > 0 ? ((double) w / h) : l.optDouble("aspect_ratio", 0.0);
 
-                        String lang = safeIso(l.optString("iso_639_1", ""));
-                        boolean isZh =
-                                "zh".equals(lang) || "cn".equals(lang) || lang.startsWith("zh-");
+                        int language = logoLanguageRank(l);
+                        if (language < bestLogoLanguage) continue;
+                        boolean isZh = language >= LOGO_GENERIC_CHINESE;
                         // Chinese dramas frequently have official vertical/square brush calligraphy
                         // ClearLogos (e.g. 《宝珠》 835x1080, ar=0.77). Allow zh logos down to 0.35
                         // while keeping non-Chinese logos horizontal (>= 0.85).
                         if (isZh) {
                             if (ar > 0.0 && ar < 0.35d) continue;
                         } else {
-                            // Never substitute an English/foreign ClearLogo for a Chinese-origin
-                            // drama (fall back to Chinese calligraphy or Chinese ClearLogo instead).
-                            if (chineseOrigin) continue;
                             if (ar > 0.0 && ar < 0.85d) continue;
                         }
 
-                        double score;
-                        if (isZh) {
-                            score = 1000.0;
-                        } else if ("en".equals(lang) || lang.startsWith("en-")) {
-                            score = 500.0;
-                        } else if (lang.isEmpty()) {
-                            score = 200.0;
-                        } else {
-                            score = 50.0;
-                        }
+                        double score = 0.0;
                         if (fp.toLowerCase(Locale.ROOT).endsWith(".png")) score += 12.0;
                         if (w >= 400) score += 8.0;
                         if (ar >= 1.75d && ar <= 5.5d) score += 16.0;
@@ -1077,9 +1041,12 @@ final class TvTmdbArtworkClient {
                         score += Math.max(0.0, Math.min(15.0, l.optDouble("vote_average", 0.0) * 1.5));
                         score += Math.max(0.0, Math.min(6.0, l.optInt("vote_count", 0) * 0.4));
 
-                        if (score > bestLogoScore) {
+                        if (language > bestLogoLanguage || score > bestLogoScore) {
+                            bestLogoLanguage = language;
                             bestLogoScore = score;
-                            bestLogoPath = fp;
+                            // TMDB serves a PNG rendition of an SVG at the same path stem.
+                            bestLogoPath = fp.toLowerCase(Locale.ROOT).endsWith(".svg")
+                                    ? fp.substring(0, fp.length() - 4) + ".png" : fp;
                             bestLogoW = w;
                         }
                     }
@@ -1109,6 +1076,31 @@ final class TvTmdbArtworkClient {
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    private static final int LOGO_GENERIC_CHINESE = 4;
+
+    private static int logoLanguageRank(JSONObject logo) {
+        String lang = safeIso(logo.optString("iso_639_1", "")).replace('_', '-');
+        String[] tags = lang.split("-", -1);
+        String primary = tags[0];
+        if ("en".equals(primary)) return 3;
+        if ("ja".equals(primary)) return 2;
+        if ("tw".equals(primary) || "hk".equals(primary)) return 5;
+        if (!"zh".equals(primary) && !"cn".equals(primary) && !"yue".equals(primary)) {
+            return lang.isEmpty() ? 1 : 0;
+        }
+
+        String region = safeIso(logo.optString("iso_3166_1", ""));
+        for (int i = 1; i < tags.length; i++) {
+            if ("hans".equals(tags[i])) return 6;
+            if ("hant".equals(tags[i])) return 5;
+            if (tags[i].length() == 2) region = tags[i];
+        }
+        if ("cn".equals(region) || "sg".equals(region)) return 6;
+        if ("tw".equals(region) || "hk".equals(region) || "mo".equals(region)) return 5;
+        // A bare zh/cn/yue tag does not identify the script printed in the logo.
+        return LOGO_GENERIC_CHINESE;
     }
 
     private static String safeIso(String raw) {
@@ -1280,6 +1272,19 @@ final class TvTmdbArtworkClient {
                 || lower.endsWith(".tmdb.org");
     }
 
+    /** Relative paths are produced by the TV episode metadata resolver, never by a source. */
+    static JSONObject requestEpisodeMetadata(Context ctx, String relativePath, String language) throws Exception {
+        String key = getApiKey(ctx);
+        if (key.length() < 16) return null;
+        boolean bearer = isBearerToken(key);
+        String address = getApiBaseUrl(ctx) + "/3" + relativePath
+                + (relativePath.contains("?") ? "&" : "?") + "language=" + ("en-US".equals(language) ? "en-US" : "zh-CN")
+                + (bearer ? "" : "&api_key=" + URLEncoder.encode(key, "UTF-8"));
+        ApiJsonResponse response = httpGetApiJsonDetailed(address, bearer ? key : "", 2200, 2800);
+        if (response.isDefinitiveNotFound()) return new JSONObject();
+        return response.isSuccessJson() ? new JSONObject(response.body) : null;
+    }
+
     private static String httpGetApiJson(
             String urlStr, String bearerToken, int connectMs, int readMs) {
         ApiJsonResponse res = httpGetApiJsonDetailed(urlStr, bearerToken, connectMs, readMs);
@@ -1374,11 +1379,12 @@ final class TvTmdbArtworkClient {
                     lastProbeError = "empty_body";
                     return new ApiJsonResponse(code, null, true, false);
                 }
-                byte[] bytes = rbBody.bytes();
-                if (bytes.length > 2 * 1024 * 1024) {
+                if (rbBody.contentLength() > 2L * 1024 * 1024
+                        || rbBody.source().request(2L * 1024 * 1024 + 1)) {
                     lastProbeError = "body_too_large";
                     return new ApiJsonResponse(code, null, true, false);
                 }
+                byte[] bytes = rbBody.bytes();
                 String body = new String(bytes, StandardCharsets.UTF_8);
                 String trimmed = body.trim();
                 if (!trimmed.startsWith("{")) {

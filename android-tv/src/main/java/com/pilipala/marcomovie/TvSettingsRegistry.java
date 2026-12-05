@@ -178,6 +178,7 @@ final class TvSettingsRegistry {
                     "settings-source-manager",
                     "settings-qr-remote-console",
                     "settings-source-check",
+                    "settings-library-view",
                     "settings-refresh-subs",
                     "settings-live-import",
                     "settings-live-epg",
@@ -246,6 +247,10 @@ final class TvSettingsRegistry {
         for (String tag :
                 new String[] {
                     "setting-" + Prefs.TV_DOCK_POSITION,
+                    "setting-" + Prefs.TV_EPISODE_CARDS,
+                    "setting-" + Prefs.TV_SEEK_PREVIEW,
+                    "setting-" + Prefs.TV_EPISODE_METADATA,
+                    "setting-episode-credits",
                     "setting-tv-nav-custom",
                     "settings-wallpaper",
                     "setting-" + Prefs.TV_PLAYER_STYLE,

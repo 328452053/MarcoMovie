@@ -61,6 +61,9 @@ final class TvArtisticTitleView extends FrameLayout {
     private boolean explicitMaxLogoHeight = false;
     private boolean explicitMaxTextHeight = false;
     private boolean showingClearLogo = false;
+    private boolean animateLogoArrival = true;
+    private boolean logoLoading;
+    private int logoGeneration;
 
     TvArtisticTitleView(Context context) {
         this(context instanceof MainActivity ? (MainActivity) context : null, context);
@@ -194,6 +197,10 @@ final class TvArtisticTitleView extends FrameLayout {
         return showingClearLogo;
     }
 
+    void setAnimateLogoArrival(boolean animate) {
+        animateLogoArrival = animate;
+    }
+
     void clearLogo() {
         updateLogoUrl("");
     }
@@ -208,6 +215,8 @@ final class TvArtisticTitleView extends FrameLayout {
         String nextSub = rawSubtitle == null ? "" : rawSubtitle.trim();
         String nextYear = extractFourDigitYear(rawYear);
         String nextLogo = rawLogoUrl == null ? "" : rawLogoUrl.trim();
+        boolean scopeChanged = scopeToken != scope;
+        if (scopeChanged) logoLoading = false;
         this.scopeToken = scope;
 
         boolean textChanged =
@@ -223,30 +232,51 @@ final class TvArtisticTitleView extends FrameLayout {
             calligraphyView.requestLayout();
             calligraphyView.invalidate();
         }
+        if (!textChanged && !scopeChanged && nextLogo.isEmpty() && logoUrl.startsWith("file:")
+                && logoUrl.contains("/tv_clearlogo_v3_")) return;
         updateLogoUrl(nextLogo);
+        if ((textChanged || scopeChanged) && nextLogo.isEmpty() && !nextTitle.isEmpty()
+                && host != null && !host.privateMode) {
+            // A pre-upgrade image can still be drawn offline. Only the resolver may declare
+            // the automatic selection current, so this preview cannot suppress re-scraping.
+            final int seq = bindSeq;
+            final int generation = host.generation;
+            TvClearLogoResolver.LOGO_POOL.execute(() -> {
+                String old = TvClearLogoResolver.findDiskLogo(host.getCacheDir(),
+                        ImmersivePoster.normalizeTitleForBackdrop(nextTitle), nextYear, false);
+                if (!old.isEmpty()) host.ui.post(() -> {
+                    if (seq == bindSeq && generation == host.generation && !host.privateMode
+                            && !host.isFinishing() && title.equals(nextTitle) && year.equals(nextYear)
+                            && scopeToken == scope && logoUrl.isEmpty()) updateLogoUrl(old);
+                });
+            });
+        }
     }
 
     void updateLogoUrl(String rawLogoUrl) {
         String nextLogo = rawLogoUrl == null ? "" : rawLogoUrl.trim();
-        if (nextLogo.equals(this.logoUrl) && (nextLogo.isEmpty() || showingClearLogo)) {
+        if (nextLogo.equals(this.logoUrl) && (nextLogo.isEmpty() || showingClearLogo
+                || (logoLoading && host != null && logoGeneration == host.generation))) {
             return;
         }
         this.logoUrl = nextLogo;
         final int seq = ++bindSeq;
-        if (host != null) {
-            ImageLoader.unbindBitmapTarget(host, this);
-        }
+        logoLoading = false;
         if (nextLogo.isEmpty() || host == null) {
+            if (host != null) ImageLoader.unbindBitmapTarget(host, this);
             showFallbackCalligraphy();
             return;
         }
         Bitmap instantBmp = TvClearLogoResolver.peekCachedLogoBitmap(nextLogo);
         if (instantBmp != null && !instantBmp.isRecycled() && instantBmp.getWidth() > 0 && instantBmp.getHeight() > 0) {
-            applyClearLogoBitmap(instantBmp);
+            ImageLoader.unbindBitmapTarget(host, this);
+            applyClearLogoBitmap(instantBmp, false);
             return;
         }
         showFallbackCalligraphy();
         final int expectedTicket = host.generation;
+        logoGeneration = expectedTicket;
+        logoLoading = true;
         ImageLoader.loadTransparentArtworkBitmap(
                 host,
                 nextLogo,
@@ -255,23 +285,23 @@ final class TvArtisticTitleView extends FrameLayout {
                 expectedTicket,
                 scopeToken,
                 this,
-                bitmap -> {
-                    if (seq != bindSeq || host.isFinishing() || host.generation != expectedTicket) {
-                        return;
+                new ImageLoader.BitmapFallbackCallback() {
+                    @Override public void onUnavailable() {
+                        if (seq == bindSeq) logoLoading = false;
                     }
-                    if (bitmap == null
-                            || bitmap.isRecycled()
-                            || bitmap.getWidth() <= 0
-                            || bitmap.getHeight() <= 0) {
-                        showFallbackCalligraphy();
-                        return;
+
+                    @Override public void onBitmap(Bitmap bitmap) {
+                        if (seq != bindSeq || host.isFinishing() || host.generation != expectedTicket) return;
+                        logoLoading = false;
+                        if (bitmap == null || bitmap.isRecycled()) return;
+                        TvClearLogoResolver.rememberCachedLogoBitmap(nextLogo, bitmap);
+                        applyClearLogoBitmap(bitmap, true);
                     }
-                    TvClearLogoResolver.rememberCachedLogoBitmap(nextLogo, bitmap);
-                    applyClearLogoBitmap(bitmap);
                 });
     }
 
     private void showFallbackCalligraphy() {
+        if (!showingClearLogo) return;
         showingClearLogo = false;
         logoView.animate().cancel();
         logoView.setBitmap(null);
@@ -282,12 +312,12 @@ final class TvArtisticTitleView extends FrameLayout {
         requestLayout();
     }
 
-    private void applyClearLogoBitmap(Bitmap bmp) {
+    private void applyClearLogoBitmap(Bitmap bmp, boolean animate) {
         showingClearLogo = true;
         logoView.setBitmap(bmp);
         logoView.setVisibility(View.VISIBLE);
         boolean reduce = host != null && host.reduced;
-        if (!reduce && isAttachedToWindow()) {
+        if (animate && animateLogoArrival && !reduce && isAttachedToWindow()) {
             logoView.animate().cancel();
             logoView.setAlpha(0f);
             logoView.animate().alpha(1f).setDuration(200L).start();
@@ -304,9 +334,17 @@ final class TvArtisticTitleView extends FrameLayout {
     @Override
     protected void onDetachedFromWindow() {
         if (host != null) {
+            ++bindSeq;
+            logoLoading = false;
             ImageLoader.unbindBitmapTarget(host, this);
         }
         super.onDetachedFromWindow();
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (!logoUrl.isEmpty() && !showingClearLogo) updateLogoUrl(logoUrl);
     }
 
     static String extractEnglishSubtitle(Cms.Video item) {
@@ -400,6 +438,7 @@ final class TvArtisticTitleView extends FrameLayout {
         }
 
         void setBitmap(Bitmap bmp) {
+            if (logoBitmap == bmp) return;
             this.logoBitmap = bmp;
             this.darkInk = TvClearLogoResolver.isDarkInkBitmap(bmp);
             requestLayout();

@@ -21,6 +21,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class TvR2ArtworkChecks {
@@ -45,7 +46,82 @@ public final class TvR2ArtworkChecks {
         return new String(Files.readAllBytes(p), StandardCharsets.UTF_8);
     }
 
+    private static JSONObject logo(String path, String lang, String region, boolean popular)
+            throws Exception {
+        return new JSONObject().put("file_path", path)
+                .put("iso_639_1", lang == null ? JSONObject.NULL : lang)
+                .put("iso_3166_1", region == null ? JSONObject.NULL : region)
+                .put("width", popular ? 900 : 260).put("height", popular ? 240 : 210)
+                .put("vote_average", popular ? 10 : 0).put("vote_count", popular ? 99999 : 0);
+    }
+
+    private static String selectedLogo(JSONObject... candidates) throws Exception {
+        JSONArray logos = new JSONArray();
+        for (JSONObject candidate : candidates) logos.put(candidate);
+        String json = new JSONObject().put("id", 1).put("original_language", "en")
+                .put("images", new JSONObject().put("logos", logos)).toString();
+        return TvTmdbArtworkClient.parseTmdbDetailsJson("1", "movie", json, "").logoUrl;
+    }
+
+    private static void testLogoLanguageOrder() throws Exception {
+        String[] language = {"zh", "zh", "zh", "en-US", "ja", null, "ko"};
+        String[] country = {"CN", "TW", null, null, null, null, null};
+        for (int i = 1; i < language.length; i++) {
+            JSONObject preferred = logo("/preferred.jpg", language[i - 1], country[i - 1], false);
+            JSONObject popular = logo("/popular.png", language[i], country[i], true);
+            check(selectedLogo(popular, preferred).endsWith("/preferred.jpg")
+                            && selectedLogo(preferred, popular).endsWith("/preferred.jpg"),
+                    "Logo language outranks format, size, votes and response order at tier " + i);
+        }
+        for (String tag : new String[]{"zh-CN", "ZH_sg", "zh-Hans", "zh-Hans-TW", "cn-Hans"}) {
+            check(selectedLogo(logo("/hk.png", "zh", "HK", true),
+                    logo("/mainland.svg", tag, null, false)).endsWith("/mainland.png"),
+                    tag + " wins over traditional and requests a TV-decodable PNG rendition");
+        }
+        for (String tag : new String[]{"zh-TW", "zh_HK", "zh-Hant", "hk", "tw"}) {
+            check(selectedLogo(logo("/generic.png", "zh", null, true),
+                    logo("/traditional.png", tag, null, false)).endsWith("/traditional.png"),
+                    tag + " wins over undifferentiated Chinese");
+        }
+        check(selectedLogo(logo("/sg.png", "zh", "sg", false), logo("/tw.png", "zh", "TW", true))
+                .endsWith("/sg.png"), "Separate SG region promotes a simplified logo");
+        check(selectedLogo(logo("/cantonese.png", "cn", null, true), logo("/mainland.png", "zh", "CN", false))
+                .endsWith("/mainland.png"), "Cantonese without a region or script cannot beat explicit zh-CN");
+        check(selectedLogo(logo("/generic.png", "zh", null, true), logo("/hk.png", "cn", "HK", false))
+                .endsWith("/hk.png"), "Cantonese with an explicit HK region is traditional");
+        check(selectedLogo(logo("/blank.png", "", "CN", true), logo("/ja.png", "ja-JP", null, false))
+                .endsWith("/ja.png"), "A region without an image language is still untagged");
+        check(selectedLogo(logo("/low.png", "zh", null, false), logo("/best.png", "zh", null, true))
+                .endsWith("/best.png"), "Quality breaks ties between generic Chinese logos");
+        check(selectedLogo(logo("/kept.png", "zh", null, false),
+                logo("", "zh", "CN", true)).endsWith("/kept.png"), "Ignore candidates without art");
+    }
+
     public static void main(String[] args) throws Exception {
+        Path cache = Files.createTempDirectory("tv-logo-locale-");
+        String cacheTitle = "测试剧";
+        String cacheYear = "2024";
+        String currentKey = TvClearLogoResolver.logoCacheKey(cacheTitle, cacheYear);
+        String oldKey = TvClearLogoResolver.logoCacheKey(cacheTitle, "");
+        Path legacy = cache.resolve("tv_clearlogo_v3_" + Integer.toHexString(oldKey.hashCode()) + ".png");
+        Path selected = cache.resolve(TvClearLogoResolver.logoDiskFileName(currentKey, true));
+        try {
+            Files.write(legacy, new byte[600]);
+            check(TvClearLogoResolver.findDiskLogo(cache.toFile(), cacheTitle, cacheYear, true).isEmpty(),
+                    "Legacy automatic title logo cannot end a new TMDB lookup");
+            check(TvClearLogoResolver.findDiskLogo(cache.toFile(), cacheTitle, cacheYear, false)
+                            .endsWith(legacy.getFileName().toString()),
+                    "Legacy yearless artwork still available for local display and key-free playback");
+            Files.write(selected, new byte[600]);
+            check(TvClearLogoResolver.findDiskLogo(cache.toFile(), cacheTitle, cacheYear, true)
+                            .endsWith(selected.getFileName().toString()),
+                    "A newly selected TMDB title logo is usable from disk on the next start");
+        } finally {
+            Files.deleteIfExists(selected);
+            Files.deleteIfExists(legacy);
+            Files.deleteIfExists(cache);
+        }
+        testLogoLanguageOrder();
         // 1. Direct Douban ID propagation in TvCuratedHome & ImmersivePoster
         String curatedJson =
                 "{\"subject_collection_items\":[{"
@@ -232,10 +308,12 @@ public final class TvR2ArtworkChecks {
         check(
                 HomeScreen.curatedCatalogRefreshDelayMs(false, false) == 0L
                         && HomeScreen.curatedCatalogRefreshDelayMs(true, true) == 0L
-                        && HomeScreen.curatedHeroLoadDelayMs(false, false) == 0L
+                        && HomeScreen.acceptHeroRepeat(0, 1)
+                        && !HomeScreen.acceptHeroRepeat(3, 1)
+                        && HomeScreen.acceptHeroRepeat(4, 140)
                         && HomeScreen.curatedShelfHydrateDelayMs(true) == 0L
                         && HomeScreen.curatedShelfHydrateDelayMs(false) == 0L,
-                "HomeScreen removes artificial curated catalog/hero/shelf delays (0L)");
+                "HomeScreen handles deliberate carousel presses immediately and paces held repeats");
 
         String homeSrc = readTvSrc("HomeScreen.java");
         String doubanRepoSrc = readTvSrc("DoubanScoreRepository.java");
@@ -433,6 +511,7 @@ public final class TvR2ArtworkChecks {
         final CountDownLatch slowSearchStarted = new CountDownLatch(1);
         final CountDownLatch allowSlowSearchFinish = new CountDownLatch(1);
         final AtomicInteger transientMode = new AtomicInteger(0); // 0=slow-interrupt, 1=503, 2=200
+        final AtomicReference<String> detailQuery = new AtomicReference<>("");
         HttpServer tmdbMock = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         tmdbMock.createContext(
                 "/3/search/multi",
@@ -472,6 +551,7 @@ public final class TvR2ArtworkChecks {
         tmdbMock.createContext(
                 "/3/tv/9001",
                 ex -> {
+                    detailQuery.set(ex.getRequestURI().getRawQuery());
                     byte[] resp =
                             ("{\"id\":9001,\"images\":{\"backdrops\":["
                                             + "{\"file_path\":\"/ok_bd.jpg\",\"width\":1920,\"height\":1080,\"iso_639_1\":null}"
@@ -523,6 +603,9 @@ public final class TvR2ArtworkChecks {
                             && (mockBase + "/t/p/w1280/ok_bd.jpg").equals(recovered.backdropUrl)
                             && (mockBase + "/t/p/original/ok_logo.png").equals(recovered.logoUrl),
                     "Cancelled/transient resolveArtwork does NOT poison NEGATIVE_CACHE_UNTIL");
+            check(detailQuery.get().contains("append_to_response=images")
+                            && !detailQuery.get().contains("language="),
+                    "Movie and TV shared detail request leaves appended logo languages unfiltered");
         } finally {
             cancelExec.shutdownNow();
             tmdbMock.stop(0);

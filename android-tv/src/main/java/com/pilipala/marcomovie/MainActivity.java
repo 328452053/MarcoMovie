@@ -76,7 +76,7 @@ public final class MainActivity extends Activity {
             new Runnable() {
                 public void run() {
                     if (!foreground) return;
-                    if (isOwnModalDialogShowing()
+                    if (!layoutReady || isOwnModalDialogShowing()
                             || (lastUserInteractionUptimeMs > 0L
                                     && SystemClock.uptimeMillis() - lastUserInteractionUptimeMs
                                             < 3500L)) {
@@ -360,7 +360,15 @@ public final class MainActivity extends Activity {
     final Map<ViewGroup, Integer> savedOnboardingFocusability = new IdentityHashMap<>();
     final Map<View, Boolean> savedOnboardingViewFocusable = new IdentityHashMap<>();
     StartupIntro startupIntro;
-    boolean introSkipKey;
+    long startupCreatedAt, startupFirstFrameAt, startupReadMs, startupNavigationAt, startupContentAt;
+    long startupSourceStartMs, startupCuratedBuildMs;
+    int startupDramaCards;
+    long startupCacheWaitMs, startupBuildMs;
+    HomeScreen.StartupCache startupHomeCache;
+    private Runnable pendingStartupHome;
+    private Thread startupSourceThread;
+    private boolean startupResumed;
+    private int attachedScalePercent;
     HomeAmbient homeAmbient;
     HomeDock homeDock;
     FrameLayout root;
@@ -714,6 +722,7 @@ public final class MainActivity extends Activity {
         String episodeFocusLine = "";
         final EpisodeSelection selection = new EpisodeSelection();
         boolean player, home;
+        String explicitlySelectedHomeSite;
         HomeScreen.State homeState;
         HomeScreen retainedHome;
         GlobalSearchScreen retainedSearch;
@@ -927,6 +936,10 @@ public final class MainActivity extends Activity {
     /** Opens a list card without leaving an invisible redirect page in the back stack. */
     void openListing(Cms.Site s, Cms.Video v) {
         if (v == null) return;
+        TvEpisodeFirstPaint.fromClick(() -> routeListing(s, v));
+    }
+
+    private void routeListing(Cms.Site s, Cms.Video v) {
         if ("folder".equalsIgnoreCase(v.tag)) {
             open(new Screen(() -> videos(s, v.id, v.title, 1, null)), true);
             return;
@@ -1173,7 +1186,9 @@ public final class MainActivity extends Activity {
                 .getMetrics(screen);
         int detectedForm =
                 detectFormFactor(base, screen.widthPixels, screen.heightPixels, screen.densityDpi);
+        formFactor = detectedForm;
         int percent = base.getSharedPreferences(Prefs.FILE, 0).getInt(Prefs.UI_SCALE_PERCENT, 100);
+        attachedScalePercent = percent;
         int[] hint = viewportHint;
         if (hint != null && hint[0] == screen.widthPixels && hint[1] == screen.heightPixels) {
             screen.widthPixels = hint[2];
@@ -1200,7 +1215,9 @@ public final class MainActivity extends Activity {
 
     @Override
     public void onCreate(Bundle b) {
+        setTheme(R.style.AppTheme);
         super.onCreate(b);
+        startupCreatedAt = SystemClock.elapsedRealtime();
         if (getWindow() != null) {
             getWindow().setFormat(android.graphics.PixelFormat.RGBA_8888);
         }
@@ -1208,11 +1225,6 @@ public final class MainActivity extends Activity {
         if (privateMode) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         activeActivity = this;
         installPluginCrashGuard();
-        android.util.DisplayMetrics rawScreen = new android.util.DisplayMetrics();
-        getWindowManager().getDefaultDisplay().getMetrics(rawScreen);
-        formFactor =
-                detectFormFactor(
-                        this, rawScreen.widthPixels, rawScreen.heightPixels, rawScreen.densityDpi);
         setRequestedOrientation(
                 isTvDevice()
                         ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
@@ -1225,124 +1237,10 @@ public final class MainActivity extends Activity {
             applyMobileSystemBars(false);
         }
         prefs = getSharedPreferences(privateMode ? "movie-private" : Prefs.FILE, MODE_PRIVATE);
-        if (!privateMode) {
-            ConfigLibrary.recoverInterruptedRestoreIfNeeded(
-                    getFilesDir(),
-                    newPrefs -> SettingsScreen.applyRestorablePrefsSnapshot(prefs, newPrefs, true),
-                    txId ->
-                            txId != null
-                                    && txId.equals(
-                                            prefs.getString(
-                                                    ConfigLibrary.RESTORE_TX_APPLIED_ID_PREF, "")));
-        }
+        // Keep the watch guard tiny and ordered with onPause/onDestroy cleanup. The actual
+        // restore, recursive cache cleanup, reads and subscription parsing run on a worker.
         final int priorBootCrashes = recordStartupBootGuard(getCacheDir());
-        final boolean priorLoadingCrash = !prefs.getString(Prefs.LOADING_SITE, "").isEmpty();
-        if (priorBootCrashes >= 1 || priorLoadingCrash) {
-            purgeVolatileCrashCaches(getCacheDir());
-            if (priorBootCrashes >= 2) {
-                clearRecoveredCrashSite(prefs);
-            }
-        }
-        if (isTvDevice() && !prefs.getBoolean("tv_top_nav_default_v1", false)) {
-            prefs.edit()
-                    .putInt(Prefs.TV_NAVIGATION_MODE, 0)
-                    .putInt(Prefs.TV_DOCK_POSITION, 1)
-                    .putBoolean("tv_top_nav_default_v1", true)
-                    .apply();
-        }
-        WatchHistory.historyCorrupted = prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false);
-        if (WatchHistory.historyCorrupted) {
-            ui.post(() -> toast("检测到观看历史数据损坏，已自动备份至本地。为保护数据，已暂停历史更新与云端覆盖。"));
-        } else if (!privateMode && isTvDevice()) {
-            worker.execute(this::prewarmWatchHistoryCacheAsync);
-        }
         reduced = prefs.getBoolean(Prefs.REDUCED, false);
-        configOrigin = prefs.getString("origin", "");
-        try {
-            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-            if (am != null) {
-                int memClass = am.getMemoryClass();
-                images.resize(ImageDecodePolicy.cacheBytes(memClass));
-                ImmersivePoster.applyMemoryBudget(memClass);
-                if (isTvDevice() && artwork instanceof ThreadPoolExecutor) {
-                    boolean lowRam =
-                            GlobalSearchScreen.isLowRamMemoryClass(
-                                    am.isLowRamDevice(),
-                                    memClass,
-                                    Runtime.getRuntime().maxMemory());
-                    int cap = lowRam ? 8 : 12;
-                    ThreadPoolExecutor artPool = (ThreadPoolExecutor) artwork;
-                    artPool.setCorePoolSize(cap);
-                    artPool.setMaximumPoolSize(cap);
-                }
-            }
-            if (isTvDevice()) {
-                ImageLoader.prewarmDiskIndexAsync(this);
-                ImmersivePoster.prewarmDiskIndexAsync(this);
-            }
-        } catch (Exception ignored) {
-        }
-        try {
-            boolean loadedFromMultiSource = false;
-            if (isTvDevice() && !privateMode && multiSourceStore != null) {
-                ConfigLibrary lib = new ConfigLibrary(configStore.directory);
-                TvMultiSourceStore.State msState = multiSourceStore.readState();
-                if (msState.initialized) {
-                    loadedFromMultiSource = true;
-                    TvMultiSourceStore.EffectiveBuild built =
-                            multiSourceStore.buildEffectiveConfig(
-                                    lib,
-                                    prefs.getString(Prefs.PREFERRED_SITE, ""),
-                                    (cfg, site) -> SourceController.available(this, cfg, site));
-                    if (built.totalSubscriptionCount == 0) {
-                        config = null;
-                        configOrigin = "";
-                        prefs.edit().putString(Prefs.SELECTED_SITE, "").apply();
-                    } else if (built.enabledSubscriptionCount == 0) {
-                        config = built.config;
-                        configOrigin = "";
-                        prefs.edit().putString(Prefs.SELECTED_SITE, "").apply();
-                    } else if (built.config != null && !built.config.sites.isEmpty()) {
-                        config = built.config;
-                        configOrigin = built.effectiveOrigin;
-                        SourcePicker.applyEdits(this, config, configOrigin);
-                        if (!built.resolvedCurrentSiteKey.isEmpty()
-                                && priorBootCrashes == 0
-                                && !priorLoadingCrash) {
-                            prefs.edit()
-                                    .putString(Prefs.SELECTED_SITE, built.resolvedCurrentSiteKey)
-                                    .apply();
-                        }
-                    } else {
-                        // Enabled subscription(s) exist but zero VOD sites remain enabled (e.g.
-                        // last VOD line disabled or pure-live subscription). Keep runtime config
-                        // (including valid lives) and NEVER fall back to stale config.json.
-                        config = built.config;
-                        configOrigin = built.effectiveOrigin;
-                        prefs.edit().putString(Prefs.SELECTED_SITE, "").apply();
-                    }
-                }
-            }
-            if (!loadedFromMultiSource) {
-                File f = new File(getFilesDir(), "config.json");
-                String storedRaw = "";
-                if (f.exists()) {
-                    try (InputStream i = new FileInputStream(f)) {
-                        storedRaw = Cms.read(i, Cms.MAX_JSON);
-                    }
-                }
-                if (!storedRaw.isEmpty()) {
-                    config = Cms.parseConfig(storedRaw, configOrigin);
-                    SourcePicker.applyEdits(this, config, configOrigin);
-                    if (priorBootCrashes == 0 && !priorLoadingCrash) {
-                        SourcePreferences.restoreDefault(this);
-                    }
-                }
-            }
-        } catch (Exception e) {
-            AppLog.w("MainActivity", "load saved config failed", e);
-            config = null;
-        }
         // Phone / tablet only: restore the offline download queue (never started on TV).
         if (!isTvDevice()) DownloadManager.get(this);
         if (isTvDevice()) {
@@ -1375,6 +1273,8 @@ public final class MainActivity extends Activity {
         root.setBackgroundColor(DARK);
         presentRoot(root, false);
         if (isTvDevice()) {
+            StartupIntro.show(this);
+            observeStartupDraw();
             TvFocusSound.prewarm(this);
             root.getViewTreeObserver()
                     .addOnGlobalFocusChangeListener(
@@ -1416,88 +1316,341 @@ public final class MainActivity extends Activity {
                             recreate();
                             return;
                         }
-                        ui.post(
-                                () -> {
-                                    if (isFinishing() || isDestroyed()) return;
-                                    String crashedSite = prefs.getString(Prefs.LOADING_SITE, "");
-                                    boolean recoveredFromCrash =
-                                            crashedSite != null && !crashedSite.isEmpty();
-                                    if (recoveredFromCrash) {
-                                        clearRecoveredCrashSite(prefs);
-                                    }
-                                    if (!reduced
-                                            && !recoveredFromCrash
-                                            && priorBootCrashes == 0
-                                            && config != null) {
-                                        final String savedKey =
-                                                prefs.getString(Prefs.SELECTED_SITE, "");
-                                        if (savedKey != null && !savedKey.isEmpty()) {
-                                            for (final Cms.Site s : config.sites) {
-                                                if (s != null
-                                                        && savedKey.equals(s.key)
-                                                        && available(s)
-                                                        && shouldPrewarmSiteOnStartup(s)) {
-                                                    worker.execute(
-                                                            () -> {
-                                                                try {
-                                                                    engine(s);
-                                                                } catch (Throwable ignored) {
-                                                                }
-                                                            });
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    open(new Screen(() -> home()), false);
-                                    layoutReady = true;
-                                    ui.postDelayed(
-                                            () -> clearStartupBootGuard(getCacheDir()), 3500);
-                                    ui.postDelayed(
-                                            () -> {
-                                                if (isFinishing() || isDestroyed()) return;
-                                                worker.execute(
-                                                        () ->
-                                                                MagnetStream.cleanStaleSessions(
-                                                                        MainActivity.this));
-                                                TvCacheManager.runStartupAutoCleanAsync(
-                                                        MainActivity.this);
-                                                if (isTvDevice() && !privateMode) {
-                                                    CatalogScreen.prewarmTvHistoryThemeAsync(
-                                                            MainActivity.this);
-                                                }
-                                                if (!privateMode) {
-                                                    CloudSyncDialog.pullOnStartup(
-                                                            MainActivity.this);
-                                                    CrashReportDialog.maybePromptOnStartup(
-                                                            MainActivity.this);
-                                                    if (priorBootCrashes < 2) {
-                                                        SourceController.runDailyAutoUpdateIfNeeded(
-                                                                MainActivity.this, false);
-                                                    }
-                                                }
-                                            },
-                                            4200L);
-                                    if (recoveredFromCrash) {
-                                        toast("上次加载该片源时异常退出，已自动重置片源选择");
-                                    } else if (priorBootCrashes >= 2) {
-                                        toast("检测到连续异常退出，已清理临时缓存并重置片源");
-                                    } else if (priorBootCrashes == 1) {
-                                        toast("检测到上次异常退出，已自动清理临时缓存");
-                                    } else if (!privateMode
-                                            && OnboardingScreen.shouldShow(MainActivity.this)) {
-                                        showOnboarding(false);
-                                    } else if (!privateMode
-                                            && isTvDevice()
-                                            && TvOfficialNotice.shouldShowOnLaunch(
-                                                    MainActivity.this)) {
-                                        TvOfficialNotice.showFirstLaunchDialog(MainActivity.this);
-                                    } else if (layoutIntro && isTvDevice()) {
-                                        StartupIntro.show(MainActivity.this);
-                                    }
-                                });
+                        // Resolving enabled sources gates every actionable home entry. The
+                        // general worker pool runs at background priority alongside cache jobs.
+                        startupSourceThread = new Thread(() -> {
+                            try {
+                                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT);
+                            } catch (SecurityException ignored) {
+                                // Some vendor builds keep the priority inherited from the UI thread.
+                            }
+                            loadStartupSources(priorBootCrashes);
+                        }, "tv-startup-sources");
+                        startupSourceThread.start();
                     }
                 });
+    }
+
+    private void loadStartupSources(int priorBootCrashes) {
+        long start = SystemClock.elapsedRealtime();
+        if (!privateMode) {
+            ConfigLibrary.recoverInterruptedRestoreIfNeeded(
+                    getFilesDir(),
+                    newPrefs -> SettingsScreen.applyRestorablePrefsSnapshot(prefs, newPrefs, true),
+                    txId ->
+                            txId != null
+                                    && txId.equals(
+                                            prefs.getString(
+                                                    ConfigLibrary.RESTORE_TX_APPLIED_ID_PREF, "")));
+        }
+        final boolean priorLoadingCrash = !prefs.getString(Prefs.LOADING_SITE, "").isEmpty();
+        if (priorBootCrashes >= 1 || priorLoadingCrash) {
+            purgeVolatileCrashCaches(getCacheDir());
+        }
+        // The public recommendation and history caches are independent of subscription parsing.
+        // Start after transaction recovery, so restored preferences take precedence.
+        final String cachedSite = prefs.getString(Prefs.SELECTED_SITE, "");
+        Future<HomeScreen.StartupCache> homeCache = null;
+        if (isTvDevice() && !privateMode && !cachedSite.isEmpty()) {
+            homeCache = worker.submit(() -> {
+                prewarmWatchHistoryCacheAsync();
+                return HomeScreen.readStartupCache(this, cachedSite);
+            });
+        }
+        String configOrigin = prefs.getString("origin", "");
+        Cms.Config config = null;
+        boolean restoreDefault = false;
+        try {
+            boolean loadedFromMultiSource = false;
+            if (isTvDevice() && !privateMode && multiSourceStore != null) {
+                ConfigLibrary lib = new ConfigLibrary(configStore.directory);
+                TvMultiSourceStore.State msState = multiSourceStore.readState();
+                if (msState.initialized) {
+                    loadedFromMultiSource = true;
+                    TvMultiSourceStore.EffectiveBuild built =
+                            multiSourceStore.buildEffectiveConfig(
+                                    lib,
+                                    prefs.getString(Prefs.PREFERRED_SITE, ""),
+                                    (cfg, site) -> SourceController.available(this, cfg, site), msState);
+                    if (built.totalSubscriptionCount == 0) {
+                        config = null;
+                        configOrigin = "";
+                        prefs.edit().putString(Prefs.SELECTED_SITE, "").apply();
+                    } else if (built.enabledSubscriptionCount == 0) {
+                        config = built.config;
+                        configOrigin = "";
+                        prefs.edit().putString(Prefs.SELECTED_SITE, "").apply();
+                    } else if (built.config != null && !built.config.sites.isEmpty()) {
+                        config = built.config;
+                        configOrigin = built.effectiveOrigin;
+                        SourcePicker.applyEdits(this, config, configOrigin);
+                        if (!built.resolvedCurrentSiteKey.isEmpty()
+                                && priorBootCrashes == 0
+                                && !priorLoadingCrash) {
+                            prefs.edit()
+                                    .putString(Prefs.SELECTED_SITE, built.resolvedCurrentSiteKey)
+                                    .apply();
+                        }
+                    } else {
+                        // Enabled subscription(s) exist but zero VOD sites remain enabled (e.g.
+                        // last VOD line disabled or pure-live subscription). Keep runtime config
+                        // (including valid lives) and NEVER fall back to stale config.json.
+                        config = built.config;
+                        configOrigin = built.effectiveOrigin;
+                        prefs.edit().putString(Prefs.SELECTED_SITE, "").apply();
+                    }
+                }
+            }
+            if (!loadedFromMultiSource) {
+                File f = new File(getFilesDir(), "config.json");
+                String storedRaw = "";
+                if (f.exists()) {
+                    try (InputStream i = new FileInputStream(f)) {
+                        storedRaw = Cms.read(i, Cms.MAX_JSON);
+                    }
+                }
+                if (!storedRaw.isEmpty()) {
+                    config = Cms.parseConfig(storedRaw, configOrigin);
+                    SourcePicker.applyEdits(this, config, configOrigin);
+                    if (priorBootCrashes == 0 && !priorLoadingCrash) {
+                        restoreDefault = true;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            AppLog.w("MainActivity", "load saved config failed", e);
+            config = null;
+        }
+        final Cms.Config loaded = config;
+        final String origin = configOrigin;
+        final boolean applyDefault = restoreDefault;
+        final long readElapsed = SystemClock.elapsedRealtime() - start;
+        HomeScreen.StartupCache prepared = null;
+        long waitStart = SystemClock.elapsedRealtime();
+        if (homeCache != null && loaded != null && !loaded.sites.isEmpty()) {
+            try {
+                prepared = homeCache.get();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (ExecutionException | CancellationException unavailable) {
+                // The normal home still reads local data if preloading failed.
+            }
+        }
+        final HomeScreen.StartupCache localCache = prepared;
+        final long waited = SystemClock.elapsedRealtime() - waitStart;
+        ui.post(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            startupSourceStartMs = start - startupCreatedAt;
+            startupReadMs = readElapsed;
+            startupCacheWaitMs = waited;
+            startupHomeCache = localCache;
+            pendingStartupHome = () -> {
+                // A restore interrupted while committing preferences may replay a different UI scale.
+                if (!privateMode && prefs.getInt(Prefs.UI_SCALE_PERCENT, 100) != attachedScalePercent) {
+                    recreate();
+                    return;
+                }
+                this.config = loaded;
+                this.configOrigin = origin;
+                if (applyDefault) SourcePreferences.restoreDefault(this);
+                finishStartup(priorBootCrashes);
+            };
+            openStartupHomeIfResumed();
+        });
+    }
+
+    private void openStartupHomeIfResumed() {
+        if (!startupResumed || pendingStartupHome == null || isFinishing() || isDestroyed()) return;
+        Runnable ready = pendingStartupHome;
+        pendingStartupHome = null;
+        ready.run();
+    }
+
+    static void resizeStartupArtworkPool(ThreadPoolExecutor pool, int cap) {
+        if (cap > pool.getMaximumPoolSize()) pool.setMaximumPoolSize(cap);
+        pool.setCorePoolSize(cap);
+        if (cap < pool.getMaximumPoolSize()) pool.setMaximumPoolSize(cap);
+    }
+
+    private void finishStartup(int priorBootCrashes) {
+        if (isTvDevice() && !prefs.getBoolean("tv_top_nav_default_v1", false)) {
+            prefs.edit()
+                    .putInt(Prefs.TV_NAVIGATION_MODE, 0)
+                    .putInt(Prefs.TV_DOCK_POSITION, 1)
+                    .putBoolean("tv_top_nav_default_v1", true)
+                    .apply();
+        }
+        WatchHistory.historyCorrupted = prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false);
+        if (WatchHistory.historyCorrupted) {
+            ui.post(() -> toast("检测到观看历史数据损坏，已自动备份至本地。为保护数据，已暂停历史更新与云端覆盖。"));
+        }
+        reduced = prefs.getBoolean(Prefs.REDUCED, false);
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                int memClass = am.getMemoryClass();
+                images.resize(ImageDecodePolicy.cacheBytes(memClass));
+                ImmersivePoster.applyMemoryBudget(memClass);
+                if (isTvDevice() && artwork instanceof ThreadPoolExecutor) {
+                    boolean lowRam =
+                            GlobalSearchScreen.isLowRamMemoryClass(
+                                    am.isLowRamDevice(),
+                                    memClass,
+                                    Runtime.getRuntime().maxMemory());
+                    int cap = lowRam ? 8 : 12;
+                    ThreadPoolExecutor artPool = (ThreadPoolExecutor) artwork;
+                    resizeStartupArtworkPool(artPool, cap);
+                }
+            }
+            if (isTvDevice()) {
+                ImageLoader.prewarmDiskIndexAsync(this);
+                ImmersivePoster.prewarmDiskIndexAsync(this);
+            }
+        } catch (Exception ignored) {
+        }
+        if (startupIntro != null) startupIntro.cancel();
+        String crashedSite = prefs.getString(Prefs.LOADING_SITE, "");
+        boolean recoveredFromCrash =
+                crashedSite != null && !crashedSite.isEmpty();
+        if (recoveredFromCrash || priorBootCrashes >= 2) {
+            String selected = prefs.getString(Prefs.SELECTED_SITE, "");
+            if (HomeScreen.canRestoreDeferredLibrary(
+                    isTvDevice() && !privateMode, config, selected, crashedSite)) {
+                // The public home can show this source without executing the failed operation.
+                prefs.edit().putString(Prefs.LOADING_SITE, "").apply();
+            } else {
+                clearRecoveredCrashSite(prefs);
+            }
+        }
+        if (!reduced
+                && !recoveredFromCrash
+                && priorBootCrashes == 0
+                && config != null) {
+            final String savedKey =
+                    prefs.getString(Prefs.SELECTED_SITE, "");
+            if (savedKey != null && !savedKey.isEmpty()) {
+                for (final Cms.Site s : config.sites) {
+                    if (s != null
+                            && savedKey.equals(s.key)
+                            && available(s)
+                            && shouldPrewarmSiteOnStartup(s)) {
+                        worker.execute(
+                                () -> {
+                                    try {
+                                        engine(s);
+                                    } catch (Throwable ignored) {
+                                    }
+                                });
+                        break;
+                    }
+                }
+            }
+        }
+        long buildStart = SystemClock.elapsedRealtime();
+        open(new Screen(() -> home()), false);
+        startupBuildMs = SystemClock.elapsedRealtime() - buildStart;
+        startupHomeCache = null;
+        layoutReady = true;
+        ui.postDelayed(
+                () -> clearStartupBootGuard(getCacheDir()), 3500);
+        ui.postDelayed(
+                () -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    worker.execute(
+                            () ->
+                                    MagnetStream.cleanStaleSessions(
+                                            MainActivity.this));
+                    TvCacheManager.runStartupAutoCleanAsync(
+                            MainActivity.this);
+                    if (isTvDevice() && !privateMode) {
+                        CatalogScreen.prewarmTvHistoryThemeAsync(
+                                MainActivity.this);
+                    }
+                    if (!privateMode) {
+                        CloudSyncDialog.pullOnStartup(
+                                MainActivity.this);
+                        CrashReportDialog.maybePromptOnStartup(
+                                MainActivity.this);
+                        if (priorBootCrashes < 2) {
+                            SourceController.runDailyAutoUpdateIfNeeded(
+                                    MainActivity.this, false);
+                        }
+                    }
+                },
+                4200L);
+        if (recoveredFromCrash) {
+            toast("上次加载该片源时异常退出，已自动重置片源选择");
+        } else if (priorBootCrashes >= 2) {
+            toast("检测到连续异常退出，已清理临时缓存并重置片源");
+        } else if (priorBootCrashes == 1) {
+            toast("检测到上次异常退出，已自动清理临时缓存");
+        } else if (!privateMode
+                && OnboardingScreen.shouldShow(MainActivity.this)) {
+            showOnboarding(false);
+        } else if (!privateMode
+                && isTvDevice()
+                && TvOfficialNotice.shouldShowOnLaunch(
+                        MainActivity.this)) {
+            TvOfficialNotice.showFirstLaunchDialog(MainActivity.this);
+        }
+    }
+
+    static boolean startupHomeReady(boolean libraryReady, boolean libraryOnDemand,
+            boolean visibleRecommendation) {
+        return libraryReady || (libraryOnDemand && visibleRecommendation);
+    }
+
+    private static boolean visibleStartupAction(View action, Rect visible) {
+        return action != null && action.isClickable() && action.isFocusable() && action.isEnabled()
+                && action.isShown() && action.getGlobalVisibleRect(visible);
+    }
+
+    private static boolean visibleStartupRecommendation(HomeScreen home, Rect visible) {
+        if (visibleStartupAction(home.curatedHeroBtn, visible)) return true;
+        for (View poster : home.curatedDramaCards)
+            if (visibleStartupAction(poster, visible)) return true;
+        for (View poster : home.curatedMovieCards)
+            if (visibleStartupAction(poster, visible)) return true;
+        return false;
+    }
+
+    private void observeStartupDraw() {
+        View decor = getWindow().getDecorView();
+        final Rect visible = new Rect();
+        decor.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                if (startupFirstFrameAt == 0) startupFirstFrameAt = SystemClock.elapsedRealtime();
+                boolean modal = appDialog != null && appDialog.isShowing();
+                View focus = modal ? appDialog.getCurrentFocus() : getCurrentFocus();
+                if (!layoutReady || !foreground || startupIntro != null || current == null
+                        || focus == null || !focus.isShown() || !focus.isFocusable()) return true;
+                if (startupNavigationAt == 0) startupNavigationAt = SystemClock.elapsedRealtime();
+                if (!current.home && activeOnboarding == null && !modal) return true;
+                if (current.homeState != null && activeOnboarding == null && !modal) {
+                    HomeScreen home = current.retainedHome;
+                    boolean libraryOnDemand = home != null && home.libraryAction != null
+                            && home.libraryAction.isShown() && home.libraryAction.isEnabled();
+                    if (!startupHomeReady(current.homeState.ready, libraryOnDemand,
+                            !current.homeState.ready && libraryOnDemand
+                                    && visibleStartupRecommendation(home, visible))) return true;
+                }
+                startupContentAt = SystemClock.elapsedRealtime();
+                decor.getViewTreeObserver().removeOnPreDrawListener(this);
+                if (android.util.Log.isLoggable("MarcoStartupPerf", android.util.Log.DEBUG)) {
+                    android.util.Log.i("MarcoStartupPerf",
+                            "first_frame_ms=" + (startupFirstFrameAt - startupCreatedAt)
+                            + " nav_ms=" + (startupNavigationAt - startupCreatedAt)
+                            + " home_ms=" + (startupContentAt - startupCreatedAt)
+                            + " source_read_ms=" + startupReadMs
+                            + " cache_wait_ms=" + startupCacheWaitMs + " home_build_ms=" + startupBuildMs
+                            + " source_start_ms=" + startupSourceStartMs + " curated_build_ms=" + startupCuratedBuildMs
+                            + " first_shelf_cards=" + startupDramaCards);
+                }
+                reportFullyDrawn();
+                return true;
+            }
+        });
     }
 
     @Override
@@ -2348,7 +2501,6 @@ public final class MainActivity extends Activity {
     }
 
     void cancelActiveTransition() {
-        if (startupIntro != null) startupIntro.cancel();
         transitionSerial++;
         pendingPlayerTransition = false;
         PlayerTransitionHelper.TransitionHandle handle = activeTransition;
@@ -2908,6 +3060,10 @@ public final class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (!layoutReady && current == null) {
+            super.onBackPressed();
+            return;
+        }
         if (activeOnboarding != null) {
             activeOnboarding.handleBackPressed();
             return;
@@ -3374,10 +3530,10 @@ public final class MainActivity extends Activity {
         }
         PlaybackControls.resetTvSessionSpeed();
         Cms.Site selected = null;
+        String selectedKey = prefs.getString(Prefs.SELECTED_SITE, "");
         if (config != null)
             for (Cms.Site s : config.sites)
-                if (s.key.equals(prefs.getString(Prefs.SELECTED_SITE, "")) && available(s))
-                    selected = s;
+                if (s.key.equals(selectedKey) && available(s)) selected = s;
         if (selected != null) {
             contentHome(selected);
             return;
@@ -4168,24 +4324,11 @@ public final class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN && playbackControls != null)
+            playbackControls.cancelCommittedSeekPreview();
         if (handleQuickExit(event)) return true;
         if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
             markUserInteraction();
-        }
-        if (introSkipKey && event.getAction() == KeyEvent.ACTION_UP) {
-            introSkipKey = false;
-            return true;
-        }
-        if (startupIntro != null) {
-            int key = event.getKeyCode();
-            if (event.getAction() == KeyEvent.ACTION_DOWN
-                    && (key == KeyEvent.KEYCODE_DPAD_CENTER
-                            || key == KeyEvent.KEYCODE_ENTER
-                            || key == KeyEvent.KEYCODE_BACK)) {
-                introSkipKey = true;
-                startupIntro.cancel();
-            }
-            return true;
         }
         if (activeOnboarding != null) {
             return super.dispatchKeyEvent(event);
@@ -4226,9 +4369,9 @@ public final class MainActivity extends Activity {
             if (isTvDevice() && event.getAction() == KeyEvent.ACTION_DOWN) {
                 if (key == KeyEvent.KEYCODE_DPAD_UP
                         && current.retainedHome != null
-                        && current.retainedHome.canTriggerFilterTripleUp()) {
+                        && current.retainedHome.canReturnToCategoriesOnUp()) {
                     if (homeKeys.up(event.getEventTime(), event.getRepeatCount())) {
-                        if (current.retainedHome.jumpToFilterMenu()) {
+                        if (current.retainedHome.returnLibraryToCategories()) {
                             return true;
                         }
                     }
@@ -4313,7 +4456,8 @@ public final class MainActivity extends Activity {
                 @Override
                 public void run() {
                     if (isFinishing() || (Build.VERSION.SDK_INT >= 17 && isDestroyed())) return;
-                    if (isOwnModalDialogShowing()) {
+                    if (!foreground) return;
+                    if (!layoutReady || isOwnModalDialogShowing()) {
                         ui.postDelayed(this, 1500L);
                         return;
                     }
@@ -4369,6 +4513,8 @@ public final class MainActivity extends Activity {
         super.onResume();
         activeActivity = this;
         foreground = true;
+        startupResumed = true;
+        openStartupHomeIfResumed();
         if (playbackOutputState != null) {
             playbackOutputState.onForegroundChanged(true, SystemClock.elapsedRealtime());
         }
@@ -4387,7 +4533,17 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        if (event != null
+                && event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
+                && playbackControls != null) playbackControls.cancelCommittedSeekPreview();
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override
     protected void onPause() {
+        if (playbackControls != null) playbackControls.cancelCommittedSeekPreview();
+        startupResumed = false;
         clearStartupBootGuard(getCacheDir());
         cancelActiveTransition();
         if (markerHost != null) markerHost.abort();
@@ -4426,10 +4582,9 @@ public final class MainActivity extends Activity {
         }
         stopCastService();
         clearLiveNumber();
-        if (startupIntro != null) startupIntro.cancel();
-        introSkipKey = false;
+        if (startupIntro != null) startupIntro.stopMotion();
         savePlaybackHistory(true);
-        if (isFinishing() && !privateMode && !switchingPrivacy) {
+        if (layoutReady && isFinishing() && !privateMode && !switchingPrivacy) {
             CloudSyncDialog.pushOnExit(this);
         }
         foreground = false;
@@ -4472,6 +4627,7 @@ public final class MainActivity extends Activity {
         stopCastService();
         stopSpiderGateway();
         TvLanConfigBridge.disarm();
+        pendingStartupHome = null;
         if (startupIntro != null) startupIntro.cancel();
         if (searchScreen != null) searchScreen.close();
         stopWeb();
@@ -4479,13 +4635,14 @@ public final class MainActivity extends Activity {
         generation++;
         releasePlayer();
         pendingHistoryMigration = null;
-        if (!privateMode && !switchingPrivacy && (isFinishing() || activeActivity == null)) {
+        if (layoutReady && !privateMode && !switchingPrivacy && (isFinishing() || activeActivity == null)) {
             CloudSyncDialog.pushOnExit(this);
         }
         closeEngines();
         cancelArtwork();
         cancelPageRequests();
         details.shutdownNow();
+        if (startupSourceThread != null) startupSourceThread.interrupt();
         worker.shutdownNow();
         artwork.shutdownNow();
         phoneticWork.shutdownNow();

@@ -17,6 +17,7 @@ import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer.DecoderInitializationException;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 
 import okhttp3.ConnectionPool;
@@ -219,6 +220,7 @@ public class MoviePlayer {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Context context;
     private ExoPlayer exo;
+    private TvExoLoadControl loadControl;
     private TvAudioEffectProcessor audioEffects;
     private Uri uri;
     private Map<String, String> headers = Collections.emptyMap();
@@ -243,6 +245,103 @@ public class MoviePlayer {
     private long prepareStarted, firstFrameMs = -1;
     private String lastError = "";
     private String videoDecoder = "", audioDecoder = "";
+    private final VideoDecoderInitFailure videoInitFailure = new VideoDecoderInitFailure();
+    private final DecoderStartupStall decoderStartupStall = new DecoderStartupStall();
+    private final Runnable checkDecoderStartup = this::checkDecoderStartup;
+    private boolean hardwareInitFailed;
+
+    /** Keep only the last failed candidate in this preparation. No exception text or media data. */
+    static final class VideoDecoderInitFailure {
+        String name = "", code = "";
+
+        void clear() {
+            name = code = "";
+        }
+
+        void record(String decoderName, String diagnostic, Throwable cause) {
+            name =
+                    decoderName != null
+                                    && decoderName.length() <= 128
+                                    && decoderName.matches("(?i)(omx|c2)(\\.[a-z0-9_-]+){2,}")
+                            ? decoderName
+                            : "unknown";
+            if (diagnostic != null
+                    && diagnostic.length() <= 48
+                    && diagnostic.matches(
+                            "android\\.media\\.MediaCodec\\.error_(neg_)?[0-9]{1,10}"))
+                code = diagnostic;
+            else if (cause instanceof android.media.MediaCodec.CodecException) code = "codec_error";
+            else if (cause instanceof IllegalArgumentException) code = "invalid_argument";
+            else if (cause instanceof IllegalStateException) code = "invalid_state";
+            else if (cause instanceof SecurityException) code = "security_error";
+            else if (cause instanceof java.io.IOException) code = "io_error";
+            else code = "init_failed";
+        }
+    }
+
+    static final class DecoderStartupStall {
+        private long stalledSince = -1;
+        private boolean reported;
+
+        boolean observe(long now, boolean eligible, boolean loading, long bufferedMs) {
+            if (!eligible || loading || bufferedMs < 3000) {
+                stalledSince = -1;
+                return false;
+            }
+            if (stalledSince < 0) stalledSince = now;
+            if (reported || now - stalledSince < 15000) return false;
+            reported = true;
+            return true;
+        }
+
+        void reset() {
+            stalledSince = -1;
+            reported = false;
+        }
+    }
+
+    private void checkDecoderStartup() {
+        if (released
+                || exo == null
+                || decoderStartupStall.reported
+                || readySent
+                || firstFrameMs >= 0
+                || !hardwareInitFailed
+                || videoOutputListener == null
+                || !isSoftwareVideoDecoderName(videoDecoder)
+                || exo.getPlaybackState() != Player.STATE_BUFFERING) return;
+        androidx.media3.common.Format format = exo.getVideoFormat();
+        if (format != null
+                && (!MimeTypes.VIDEO_H265.equals(format.sampleMimeType)
+                        || (format.width > 0
+                                && format.height > 0
+                                && format.width < 3840
+                                && format.height < 2160))) return;
+        boolean eligible =
+                currentSurface != null
+                        && currentSurface.isValid()
+                        && format != null
+                        && (format.width >= 3840 || format.height >= 2160);
+        if (decoderStartupStall.observe(
+                android.os.SystemClock.elapsedRealtime(),
+                eligible,
+                exo.isLoading(),
+                exo.getTotalBufferedDuration())) {
+            videoOutputListener.onVideoDecoderStartupStalled(this);
+        } else {
+            main.postDelayed(checkDecoderStartup, 2000);
+        }
+    }
+
+    private static boolean isSoftwareVideoDecoderName(String name) {
+        String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        return lower.contains("ffmpeg")
+                || lower.contains("dav1d")
+                || lower.contains("libvpx")
+                || lower.startsWith("c2.android.")
+                || lower.startsWith("omx.google.");
+    }
+
     private int lastHttpStatus, lastErrorTrack;
     private volatile boolean lastTlsError;
     private volatile Surface currentSurface;
@@ -265,6 +364,8 @@ public class MoviePlayer {
         void onFirstFrameRendered(MoviePlayer player, Surface surface, long firstFrameMs);
 
         void onVideoOutputUnconfirmed(MoviePlayer player, String reason);
+
+        default void onVideoDecoderStartupStalled(MoviePlayer player) {}
 
         default void onVideoOutputConfigured(
                 MoviePlayer player, Surface surface, boolean configured) {}
@@ -513,7 +614,7 @@ public class MoviePlayer {
                             this.context
                                     .getSharedPreferences(Prefs.FILE, 0)
                                     .getInt(Prefs.BUFFER_SECONDS, 30);
-                    int memoryClassMb = 256;
+                    int memoryClassMb = 128;
                     boolean lowRamDevice = false;
                     try {
                         android.app.ActivityManager am =
@@ -529,23 +630,12 @@ public class MoviePlayer {
                     LoadControlProfile loadProfile =
                             resolveLoadControlProfile(
                                     memoryClassMb, lowRamDevice, userBufferSec, this.ijkMode);
+                    loadControl = new TvExoLoadControl(loadProfile, memoryClassMb, lowRamDevice);
                     exo =
                             new ExoPlayer.Builder(this.context, renderers)
                                     .setVideoChangeFrameRateStrategy(
                                             C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
-                                    .setLoadControl(
-                                            new androidx.media3.exoplayer.DefaultLoadControl
-                                                            .Builder()
-                                                    .setBufferDurationsMs(
-                                                            loadProfile.minBufferMs,
-                                                            loadProfile.maxBufferMs,
-                                                            loadProfile.startBufferMs,
-                                                            loadProfile.rebufferMs)
-                                                    .setPrioritizeTimeOverSizeThresholds(
-                                                            loadProfile.prioritizeTimeOverSize)
-                                                    .setTargetBufferBytes(
-                                                            loadProfile.targetBufferBytes)
-                                                    .build())
+                                    .setLoadControl(loadControl)
                                     .setLooper(Looper.getMainLooper())
                                     .build();
                     androidx.media3.exoplayer.trackselection.DefaultTrackSelector.Parameters.Builder
@@ -580,6 +670,36 @@ public class MoviePlayer {
                                         long completed,
                                         long duration) {
                                     videoDecoder = name;
+                                    if (hardwareInitFailed && isSoftwareVideoDecoderName(name)) {
+                                        main.removeCallbacks(checkDecoderStartup);
+                                        main.postDelayed(checkDecoderStartup, 2000);
+                                    }
+                                }
+
+                                @Override
+                                public void onVideoDecoderReleased(EventTime time, String name) {
+                                    if (name.equals(videoDecoder)) {
+                                        videoDecoder = "";
+                                        main.removeCallbacks(checkDecoderStartup);
+                                        decoderStartupStall.stalledSince = -1;
+                                    }
+                                }
+
+                                @Override
+                                public void onVideoCodecError(EventTime time, Exception error) {
+                                    if (released
+                                            || !(error instanceof DecoderInitializationException))
+                                        return;
+                                    DecoderInitializationException failure =
+                                            (DecoderInitializationException) error;
+                                    if (failure.codecInfo != null) {
+                                        videoInitFailure.record(
+                                                failure.codecInfo.name,
+                                                failure.diagnosticInfo,
+                                                failure.getCause());
+                                        if (failure.codecInfo.hardwareAccelerated)
+                                            hardwareInitFailed = true;
+                                    }
                                 }
 
                                 @Override
@@ -962,6 +1082,27 @@ public class MoviePlayer {
                 });
     }
 
+    /** Only an already selected, clear SDR video track may supply a watched-episode tile. */
+    boolean canRememberVisibleFrame() {
+        if (exo == null) return false;
+        return onMain(
+                () -> {
+                    if (released || exo.isCurrentMediaItemLive() || hdrVideo) return false;
+                    androidx.media3.common.Format f = exo.getVideoFormat();
+                    MediaItem current = exo.getCurrentMediaItem();
+                    return current != null
+                            && current.localConfiguration != null
+                            && current.localConfiguration.drmConfiguration == null
+                            && f != null
+                            && f.width > 0
+                            && f.height > 0
+                            && f.drmInitData == null
+                            && f.cryptoType == androidx.media3.common.C.CRYPTO_TYPE_NONE
+                            && !androidx.media3.common.ColorInfo.isTransferHdr(f.colorInfo)
+                            && !MimeTypes.VIDEO_DOLBY_VISION.equals(f.sampleMimeType);
+                });
+    }
+
     public boolean isHdrVideo() {
         if (exo == null) return false;
         return onMain(
@@ -1089,6 +1230,11 @@ public class MoviePlayer {
                             options.optString("_episodeName", "").toLowerCase(Locale.ROOT);
                     final boolean isLive = options.optBoolean("live", false);
                     readySent = false;
+                    videoDecoder = "";
+                    videoInitFailure.clear();
+                    hardwareInitFailed = false;
+                    decoderStartupStall.reset();
+                    main.removeCallbacks(checkDecoderStartup);
                     resetSeekClockState();
                     exoPendingSeekGen = 0L;
                     exoSeekDiscontinuitySeen = false;
@@ -1746,13 +1892,7 @@ public class MoviePlayer {
                         else if (am.contains("mpeg") || am.contains("mp3")) out.add("MP3");
                     }
 
-                    String dec = videoDecoder == null ? "" : videoDecoder.toLowerCase(Locale.ROOT);
-                    boolean swDec =
-                            dec.contains("ffmpeg")
-                                    || dec.contains("dav1d")
-                                    || dec.contains("libvpx")
-                                    || dec.startsWith("c2.android.")
-                                    || dec.startsWith("omx.google.");
+                    boolean swDec = isSoftwareVideoDecoderName(videoDecoder);
                     out.add(ijkMode ? "IJK 播放" : (swDec ? "软解播放" : "原生播放"));
                     return out;
                 });
@@ -1783,6 +1923,10 @@ public class MoviePlayer {
                                     .put("audio_decoder", audioDecoder)
                                     .put("output_state", videoOutputStateName())
                                     .put("tls_error", lastTlsError);
+                    if (!videoInitFailure.name.isEmpty()) {
+                        info.put("video_init_failed_decoder", videoInitFailure.name)
+                                .put("video_init_failure_code", videoInitFailure.code);
+                    }
                     if (hasVideoTrack != null) {
                         info.put("has_video_track", hasVideoTrack.booleanValue());
                     }
@@ -1932,6 +2076,12 @@ public class MoviePlayer {
             mediaSourceFactory.setDrmSessionManagerProvider(unused -> drmManager);
         }
         MediaItem item = mediaItem(address, localClearKeyJson != null);
+        loadControl.progressiveVod =
+                !ijkMode
+                        && !options.optBoolean("live", false)
+                        && Util.inferContentTypeForUriAndMimeType(
+                                        address, item.localConfiguration.mimeType)
+                                == C.CONTENT_TYPE_OTHER;
         androidx.media3.exoplayer.source.MediaSource video =
                 televisionSubtitles
                         ? androidx.media3.exoplayer.source.TvSubtitleSource.create(
@@ -2193,6 +2343,7 @@ public class MoviePlayer {
                 () -> {
                     if (!released) {
                         released = true;
+                        main.removeCallbacks(checkDecoderStartup);
                         preparation++;
                         RequestScope current = probeScope;
                         if (current != null) current.cancel();

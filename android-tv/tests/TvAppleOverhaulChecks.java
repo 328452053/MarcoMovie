@@ -143,6 +143,19 @@ public final class TvAppleOverhaulChecks {
                 downTarget == expectedAnchor,
                 "Scrolling down anchors card near 43% golden band (got " + downTarget + ")");
 
+        // Two visible rows at 100..175 and 185..280, with neighbors ending at 88
+        // and starting at 310. Touching an edge still counts as a visible row.
+        check(TvScrollView.ViewportLinearLayout.sameRange(89, 309, 88, 175, 185, 310),
+                "Sub-row scrolling reuses the same visible children");
+        check(TvScrollView.ViewportLinearLayout.sameRange(175, 185, 88, 175, 185, 310),
+                "Rows at either viewport edge remain visible");
+        check(!TvScrollView.ViewportLinearLayout.sameRange(88, 309, 88, 175, 185, 310)
+                        && !TvScrollView.ViewportLinearLayout.sameRange(89, 310, 88, 175, 185, 310),
+                "Touching an adjacent row from either direction refreshes its display list");
+        check(!TvScrollView.ViewportLinearLayout.sameRange(176, 309, 88, 175, 185, 310)
+                        && !TvScrollView.ViewportLinearLayout.sameRange(89, 184, 88, 175, 185, 310),
+                "Leaving the first or last visible row invalidates the cached span");
+
         // 6. Source wiring & Prefs invariant checks
         check(Prefs.KEYS.length == 46, "Prefs.KEYS.length stays strictly 46");
         check(
@@ -478,9 +491,12 @@ public final class TvAppleOverhaulChecks {
         check(
                 bubbleSrc.contains("final int bubbleSide = a.dp(204);")
                         && bubbleSrc.contains("card.setPadding(pad, pad, pad, pad);")
+                        && bubbleSrc.contains("card.addView(qrIv, new LinearLayout.LayoutParams(qrSize, qrSize))")
+                        && bubbleSrc.contains("card.addView(statusTv, captionLp)")
+                        && bubbleSrc.contains("captionLp.topMargin = captionGap")
                         && stylerSrc.contains("compactStandaloneQrDialogToSquare(")
                         && stylerSrc.contains("final int squareSide = a.dp(212);"),
-                "Netdisk QR popups enforce compact 1:1 square layout with equal four-side margins");
+                "Netdisk QR image stays square with the status in its own row below the code");
 
         // 9. Unified 10-drive first-class cards, pikpak routing, accurate detection & cleanup
         String accountSrc =

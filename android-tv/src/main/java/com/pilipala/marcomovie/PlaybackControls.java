@@ -42,6 +42,10 @@ final class PlaybackControls {
     static final int ICON_ASPECT = 16;
 
     final MainActivity a;
+    private TvSeekFramePreview seekFramePreview;
+    private TvSeekPreviewAnchor seekPreviewAnchor;
+    private final TvSeekPreviewPreference seekPreviewPreference;
+    private boolean sliderCancelled;
     final boolean modernTv;
     final Cms.Site site;
     final Cms.Video video;
@@ -69,6 +73,7 @@ final class PlaybackControls {
     private TvFirstPlayGuideOverlay tvFirstPlayGuide;
     boolean currentMobileLandscape;
     final Map<String, Button> buttons = new LinkedHashMap<>();
+    private String renderedTvToolbarOrder;
     Button lastFocusedModernButton;
     String lastFocusedActionKey = "";
     private HorizontalScrollView classicDockScroller;
@@ -365,6 +370,7 @@ final class PlaybackControls {
     private boolean tvMuteHintShownForEpisode = false;
 
     void onSwitchingAway() {
+        if (seekPreviewPreference != null) seekPreviewPreference.close();
         danmuLoadSerial++;
         closeSegmentedDanmuSession();
         if (danmaku != null) {
@@ -949,6 +955,10 @@ final class PlaybackControls {
         a.playbackLayer.addView(sleepWarningPill, sleepLp);
 
         timeline = new SeekBar(a);
+        seekPreviewPreference =
+                a.isTvDevice()
+                        ? new TvSeekPreviewPreference(a.prefs, this::setSeekPreviewEnabled)
+                        : null;
         timeline.setTag("timeline");
         timeline.setBackgroundColor(Color.TRANSPARENT);
         UiCompat.setDefaultFocusHighlightEnabled(timeline, false);
@@ -985,6 +995,19 @@ final class PlaybackControls {
             timeline.setKeyProgressIncrement(15000);
             progress.addView(timeline, new LinearLayout.LayoutParams(-1, a.dp(32)));
         }
+        if (a.isTvDevice()) {
+            // SeekBar reports ACTION_CANCEL through the same stop callback as ACTION_UP.
+            timeline.setOnTouchListener(
+                    (view, event) -> {
+                        if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN)
+                            sliderCancelled = false;
+                        if (event.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) {
+                            sliderCancelled = true;
+                            cancelSeekPreview();
+                        }
+                        return false;
+                    });
+        }
         timeline.setOnSeekBarChangeListener(
                 new SeekBar.OnSeekBarChangeListener() {
                     public void onStartTrackingTouch(SeekBar b) {
@@ -994,13 +1017,18 @@ final class PlaybackControls {
                         sliderSeeking = true;
                         onDanmuSeekInitiated();
                         a.finishSeek(false);
+                        if (a.prepared && a.player != null)
+                            updateTouchSeekPreview(b.getProgress(), a.player.getDuration());
                         a.scheduleHide();
                     }
 
                     public void onStopTrackingTouch(SeekBar b) {
                         boolean wasDragging = sliderSeeking;
                         sliderSeeking = false;
-                        if (wasDragging && a.prepared && a.player != null) {
+                        cancelSeekPreview();
+                        boolean commit = !sliderCancelled;
+                        sliderCancelled = false;
+                        if (wasDragging && commit && a.prepared && a.player != null) {
                             int target = b.getProgress();
                             recordUserSeek(target);
                             a.player.seekTo(target);
@@ -1023,6 +1051,7 @@ final class PlaybackControls {
                     public void onProgressChanged(SeekBar b, int position, boolean user) {
                         if (user && a.prepared && a.player != null) {
                             if (sliderSeeking) {
+                                updateTouchSeekPreview(position, a.player.getDuration());
                                 if (a.playClock != null && a.player.getDuration() > 0) {
                                     a.playClock.setText(
                                             PlaybackController.formatTime(position)
@@ -1164,6 +1193,7 @@ final class PlaybackControls {
 
     private void populateTvToolbarButtons(
             LinearLayout row, String savedToolbarOrder, boolean live) {
+        renderedTvToolbarOrder = savedToolbarOrder;
         List<String> keys = TvPlayerToolbarOrder.resolveOrder(savedToolbarOrder, modernTv, live);
         for (String actionKey : keys) {
             addTvToolbarAction(row, actionKey, live);
@@ -1177,9 +1207,7 @@ final class PlaybackControls {
         if (!buttons.containsKey(TvPlayerToolbarOrder.KEY_SUBTITLES)) {
             registerHiddenAction(TvPlayerToolbarOrder.KEY_SUBTITLES, this::subtitleQuickMenu);
         }
-        if (!buttons.containsKey(TvPlayerToolbarOrder.KEY_DANMAKU)) {
-            registerHiddenAction(TvPlayerToolbarOrder.KEY_DANMAKU, this::danmaku);
-        }
+        // The More menu invokes danmaku directly when it is absent from the dock.
     }
 
     /** Rebuilds the TV toolbar buttons in-place after custom order changes without interrupting playback. */
@@ -1425,7 +1453,7 @@ final class PlaybackControls {
                 || a.playerChrome == null
                 || a.playerChrome.overlay == null
                 || anchor == null
-                || key == null) {
+                || buttons.get(key) != anchor || !anchor.hasFocus()) {
             return;
         }
         if (!modernTv) {
@@ -1746,7 +1774,47 @@ final class PlaybackControls {
         }
     }
 
+    private void setSeekPreviewEnabled(boolean enabled) {
+        if (enabled) {
+            seekPreviewAnchor = new TvSeekPreviewAnchor(a, timeline);
+            seekFramePreview = TvSeekFramePreview.create(a, site, resolved, seekPreviewAnchor);
+        } else {
+            if (seekFramePreview != null) seekFramePreview.close();
+            if (seekPreviewAnchor != null) seekPreviewAnchor.close();
+            seekFramePreview = null;
+            seekPreviewAnchor = null;
+        }
+    }
+
+    void updateRemoteSeekPreview(SeekGesture gesture) {
+        if (seekPreviewAnchor != null) seekPreviewAnchor.update(gesture.target, gesture.duration);
+        if (seekFramePreview != null) seekFramePreview.requestRemote(gesture);
+    }
+
+    void settleSeekPreview(int target, int duration) {
+        if (seekFramePreview != null) seekFramePreview.settle(target, duration);
+        else if (seekPreviewAnchor != null) seekPreviewAnchor.end();
+    }
+
+    void cancelCommittedSeekPreview() {
+        if (seekFramePreview != null) seekFramePreview.endCommit();
+    }
+
+    void updateTouchSeekPreview(int target, int duration) {
+        if (seekPreviewAnchor != null) seekPreviewAnchor.update(target, duration);
+        if (seekFramePreview != null) seekFramePreview.request(target, duration);
+    }
+
+    void cancelSeekPreview() {
+        if (seekPreviewAnchor != null) seekPreviewAnchor.end();
+        if (seekFramePreview != null) seekFramePreview.cancel();
+    }
+
     private void styleModernTimeline(boolean focused) {
+        styleTvTimeline(a, timeline, focused);
+    }
+
+    static void styleTvTimeline(MainActivity a, SeekBar timeline, boolean focused) {
         float u = PlayerChrome.modernUnit(a);
         final int barH = Math.max(2, Math.round(u * (focused ? 3.8f : 2.4f)));
         GradientDrawable trackBg = new GradientDrawable();
@@ -4264,6 +4332,7 @@ final class PlaybackControls {
     }
 
     void close() {
+        if (seekPreviewPreference != null) seekPreviewPreference.close();
         cancelPendingSkipTap();
         hideButtonTooltip(true);
         if (buttonTooltip != null && buttonTooltip.getParent() instanceof ViewGroup) {
@@ -7358,7 +7427,8 @@ final class PlaybackControls {
             int max = Math.max(duration, position);
             if (timeline.getMax() != max) timeline.setMax(max);
             int clamped = Math.max(0, Math.min(position, max));
-            if (timeline.getProgress() != clamped) timeline.setProgress(clamped);
+            if ((seekFramePreview == null || !seekFramePreview.holdingCommit())
+                    && timeline.getProgress() != clamped) timeline.setProgress(clamped);
         } else {
             if (timeline.isEnabled()) timeline.setEnabled(false);
             if (timeline.getMax() != 100) timeline.setMax(100);
@@ -7367,6 +7437,11 @@ final class PlaybackControls {
     }
 
     void visible(boolean visible) {
+        if (visible && a.isTvDevice() && a.playbackControls == this && !dialogOpen
+                && renderedTvToolbarOrder != null
+                && !renderedTvToolbarOrder.equals(TvPlayerToolbarOrder.saved(a.prefs, a.isLive()))) {
+            rebuildTvToolbarFromPrefs();
+        }
         if (visible
                 && a.player != null
                 && a.prepared

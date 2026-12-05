@@ -425,6 +425,8 @@ final class TvV17DetailScreen {
     private Runnable seasonsAction;
     private Runnable scrapeAction;
     private Runnable allSourceSearchAction;
+    private boolean pendingRetryBusy;
+    private boolean heroRetriesSource;
     private Runnable switchSourceAction;
     private Runnable warehouseSwitchAction;
     private SourceSelectListener sourceSelectListener;
@@ -439,7 +441,8 @@ final class TvV17DetailScreen {
     private final List<Button> tier1Buttons = new ArrayList<>();
     private final List<Button> tier2Buttons = new ArrayList<>();
     private final List<Button> tier3ControlButtons = new ArrayList<>();
-    private final List<List<Button>> tier3GridRows = new ArrayList<>();
+    private final List<List<View>> tier3GridRows = new ArrayList<>();
+    private View lastFocusedEpisodeCard;
     private int activeInlineLineIdx = 0;
     private int activeInlinePage = 0;
     private long lastTier2HorizontalDpadTime = 0L;
@@ -747,7 +750,10 @@ final class TvV17DetailScreen {
         buttonsLp.topMargin = a.dp(14);
         heroColumn.addView(buttonsRow, buttonsLp);
 
-        play = DetailScreen.heroPlayButton(a, playLabel, "detail-play", actions::play);
+        play = DetailScreen.heroPlayButton(a, playLabel, "detail-play", () -> {
+            if (heroRetriesSource) retryPendingSource();
+            else actions.play();
+        });
         play.setId(View.generateViewId());
         play.setEnabled(playEnabled);
         play.setSingleLine(true);
@@ -1196,6 +1202,23 @@ final class TvV17DetailScreen {
         tier3Cells.setClipChildren(false);
         tier3Cells.setClipToPadding(false);
         tier3Section.addView(tier3Cells, new LinearLayout.LayoutParams(-1, -2));
+        tier3Cells.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r <= l || r - l == or - ol || workbenchState.totalEpisodes == 0
+                    || !host.prefs.getBoolean(Prefs.TV_EPISODE_CARDS, true)
+                    || DetailScreen.episodeColumns(host, r - l) == workbenchState.columns) return;
+            v.post(() -> {
+                if (!v.isAttachedToWindow() || !tier3Section.isShown()
+                        || DetailScreen.episodeColumns(host, v.getWidth()) == workbenchState.columns)
+                    return;
+                View focused = tier3Section.findFocus();
+                String keep = focused != null && focused.getTag() instanceof String
+                        ? (String) focused.getTag() : null;
+                renderTier3Episodes(keep);
+                wireWorkbenchFocusLinks();
+                View target = keep == null ? null : tier3Section.findViewWithTag(keep);
+                if (target != null && !target.hasFocus()) target.requestFocus();
+            });
+        });
 
         // 7. Display-Only Cast Strip
         castSection = a.vertical();
@@ -1599,6 +1622,8 @@ final class TvV17DetailScreen {
         boolean playable =
                 video != null && video.lines != null && !video.lines.isEmpty();
         if (!playable) {
+            lastFocusedEpisodeCard = null;
+            tier3Cells.removeAllViews();
             tier2Section.setVisibility(View.GONE);
             tier3Section.setVisibility(View.GONE);
             tier2Buttons.clear();
@@ -1618,6 +1643,48 @@ final class TvV17DetailScreen {
         activeInlinePage = Math.max(0, sel[1]);
         renderTier2Lines();
         renderTier3Episodes(focusTag);
+    }
+
+    private String focusTagAfterRefresh(Cms.Site nextSite, Cms.Video nextVideo) {
+        View card = tier3Cells.findFocus();
+        Cms.Episode focused = card instanceof TvEpisodeFocusCard
+                ? ((TvEpisodeFocusCard) card).boundEpisode() : null;
+        if (focused == null || video == null || activeInlineLineIdx < 0
+                || activeInlineLineIdx >= video.lines.size()) return null;
+        return refreshedEpisodeTag(site, video, video.lines.get(activeInlineLineIdx), focused,
+                nextSite, nextVideo);
+    }
+
+    // A resolved detail may reorder episodes or renew their signed URLs. Never reuse the old
+    // numeric grid tag across a source switch or when a repeated label is ambiguous.
+    static String refreshedEpisodeTag(Cms.Site previousSite, Cms.Video previous, Cms.Line oldLine,
+            Cms.Episode focused, Cms.Site nextSite, Cms.Video next) {
+        if (previousSite == null || nextSite == null || previous == null || next == null
+                || oldLine == null || focused == null) return null;
+        if (previousSite != nextSite && (previousSite.key == null || previousSite.key.isEmpty()
+                || !previousSite.key.equals(nextSite.key))) return null;
+        if (previous != next && (previous.id == null || previous.id.isEmpty()
+                || !previous.id.equals(next.id))) return null;
+        for (Cms.Line line : next.lines) {
+            if (line == null || !Objects.equals(line.name, oldLine.name)) continue;
+            String prefix = "episode:" + (line.name == null ? "" : line.name) + ":";
+            int labelMatches = 0, labelIndex = -1;
+            for (int i = 0; i < line.episodes.size(); i++) {
+                Cms.Episode episode = line.episodes.get(i);
+                if (episode == focused) return prefix + i;
+                if (episode == null || !Objects.equals(focused.name, episode.name)) continue;
+                if (focused.url != null && !focused.url.isEmpty() && focused.url.equals(episode.url))
+                    return prefix + i;
+                labelMatches++;
+                labelIndex = i;
+            }
+            if (labelMatches != 1 || focused.name == null || focused.name.isEmpty()) return null;
+            for (Cms.Episode old : oldLine.episodes) {
+                if (old != null && old != focused && focused.name.equals(old.name)) return null;
+            }
+            return prefix + labelIndex;
+        }
+        return null;
     }
 
     private void renderTier2Lines() {
@@ -1745,14 +1812,59 @@ final class TvV17DetailScreen {
         }
     }
 
+    private void renderPendingLinkActions() {
+        tier3CountView.setText("该线路待补链");
+        addPendingLinkAction("重试本源", "episode-pending-retry", this::retryPendingSource);
+        addPendingLinkAction("找其它片源", "episode-pending-find", () -> {
+            if (allSourceSearchAction != null) allSourceSearchAction.run();
+        });
+    }
+
+    private void addPendingLinkAction(String text, String tag, Runnable onClick) {
+        Button button = DetailScreen.makeCompactShelfAction(host, text, tag, false, onClick);
+        button.setId(View.generateViewId());
+        button.setOnFocusChangeListener((v, focus) -> {
+            if (focus) ensureHorizontalReveal(tier3ControlScroll, button);
+            DetailScreen.styleAppleShelfPill(host, button, focus, false);
+        });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, aDp(34));
+        if (!tier3ControlButtons.isEmpty()) params.leftMargin = aDp(8);
+        tier3ControlStrip.addView(button, params);
+        tier3ControlButtons.add(button);
+    }
+
+    private void retryPendingSource() {
+        if (pendingRetryBusy || site == null || video == null || video.id == null || video.id.trim().isEmpty()) return;
+        final Cms.Site requestedSite = site;
+        final Cms.Video requestedVideo = video;
+        pendingRetryBusy = true;
+        setSourceLoading("正在重新读取本源…");
+        SourceController.loadDetail(host, requestedSite, requestedVideo.id, next -> {
+            pendingRetryBusy = false;
+            if (site != requestedSite || video != requestedVideo || !UiCompat.isAttached(view)) return;
+            if (next == null) {
+                setSourceFailure("本源没有返回剧集，可以重试或查找其它片源");
+                return;
+            }
+            host.open(new MainActivity.Screen(() -> host.detail(requestedSite, requestedVideo, next)), false);
+        }, error -> {
+            pendingRetryBusy = false;
+            if (site == requestedSite && video == requestedVideo && UiCompat.isAttached(view))
+                setSourceFailure("本源暂时无法刷新，可以重试或查找其它片源");
+        }, true);
+    }
+
     private void renderTier3Episodes(String focusTag) {
+        lastFocusedEpisodeCard = null;
         tier3ControlStrip.removeAllViews();
         tier3ControlButtons.clear();
         tier3Cells.removeAllViews();
         tier3GridRows.clear();
 
         if (video == null || video.lines == null || video.lines.isEmpty()) {
-            tier3Section.setVisibility(View.GONE);
+            boolean pending = video != null && video.hasPendingLinkNotice;
+            tier3Section.setVisibility(pending ? View.VISIBLE : View.GONE);
+            if (pending) renderPendingLinkActions();
             workbenchState.selectLine(activeInlineLineIdx, 0, 0, 5);
             return;
         }
@@ -1785,6 +1897,14 @@ final class TvV17DetailScreen {
         final List<Integer> orderedIndices =
                 scrapedLine.orderedIndices(sortByScraped, hideSpecials, descending);
         final int totalEpisodes = orderedIndices.size();
+        if (focusTag != null && focusTag.startsWith("episode:")) {
+            for (int i = 0; i < totalEpisodes; i++) {
+                if (focusTag.equals("episode:" + safeLineName + ":" + orderedIndices.get(i))) {
+                    activeInlinePage = i / 50;
+                    break;
+                }
+            }
+        }
         final int safePage = EpisodeSelection.boundPage(activeInlinePage, totalEpisodes);
         activeInlinePage = safePage;
         if (host.current != null) {
@@ -1801,6 +1921,7 @@ final class TvV17DetailScreen {
                                         + (scrapeOverride.episodeOffset > 0 ? "+" : "")
                                         + scrapeOverride.episodeOffset
                                 : ""));
+        if (Cms.pendingLine(line)) renderPendingLinkActions();
 
         int start = safePage * 50;
         int end = Math.min(start + 50, totalEpisodes);
@@ -1899,9 +2020,12 @@ final class TvV17DetailScreen {
         tier3ControlStrip.addView(scrapeEpBtn, scrapeLp);
         tier3ControlButtons.add(scrapeEpBtn);
 
-        final int columns =
-                DetailScreen.computeColumnsPerRow(
-                        scrapedLine, orderedIndices, start, end, hasOverrideOrScrambled);
+        int contentWidth = tier3Cells.getWidth();
+        if (contentWidth <= 0)
+            contentWidth = host.windowWidth() - content.getPaddingLeft() - content.getPaddingRight();
+        TvCompactEpisodeGrid compact = TvCompactEpisodeGrid.forPage(
+                host, scrapedLine, orderedIndices, start, end, hasOverrideOrScrambled);
+        final int columns = compact == null ? DetailScreen.episodeColumns(host, contentWidth) : compact.columns;
         workbenchState.descending = descending;
         workbenchState.selectLine(activeInlineLineIdx, totalEpisodes, safePage, columns);
 
@@ -1909,29 +2033,12 @@ final class TvV17DetailScreen {
                 currentBookmark != null && safeLineName.equals(currentBookmark.line)
                         ? currentBookmark.episode
                         : "";
-
-        boolean anySpecLine = false;
-        boolean anyLongLabel = false;
-        for (int i = start; i < end; i++) {
-            TvSeriesScraper.ScrapedEpisode probe = scrapedLine.atSourceIndex(orderedIndices.get(i));
-            String[] p =
-                    TvSeriesScraper.formatGridEpisodeCardParts(
-                            probe, false, hasOverrideOrScrambled);
-            if (!p[1].isEmpty()) anySpecLine = true;
-            if (p[0].length() > 12) anyLongLabel = true;
-        }
-        final int cardGravity =
-                (columns <= 4 || anySpecLine || anyLongLabel)
-                        ? (Gravity.START | Gravity.CENTER_VERTICAL)
-                        : Gravity.CENTER;
-        final int minCardHeightPx = anySpecLine ? aDp(62) : aDp(52);
-
         DetailScreen.EqualHeightEpisodeRow row = null;
-        List<Button> rowButtons = null;
+        List<View> rowButtons = null;
         for (int i = start; i < end; i++) {
             int col = (i - start) % columns;
             if (col == 0) {
-                row = new DetailScreen.EqualHeightEpisodeRow(host, minCardHeightPx);
+                row = new DetailScreen.EqualHeightEpisodeRow(host);
                 tier3Cells.addView(row, new LinearLayout.LayoutParams(-1, -2));
                 rowButtons = new ArrayList<>();
                 tier3GridRows.add(rowButtons);
@@ -1940,52 +2047,23 @@ final class TvV17DetailScreen {
             final Cms.Episode episode = line.episodes.get(originalIndex);
             final TvSeriesScraper.ScrapedEpisode scrapedEp =
                     scrapedLine.atSourceIndex(originalIndex);
-            final boolean isBookmarked =
-                    bookmarkedEpisode != null
-                            && !bookmarkedEpisode.isEmpty()
-                            && bookmarkedEpisode.equals(episode.name);
-            final String[] cardParts =
-                    TvSeriesScraper.formatGridEpisodeCardParts(
-                            scrapedEp, isBookmarked, hasOverrideOrScrambled);
-            final Button button =
-                    host.button(
-                            cardParts[0],
-                            "episode:" + safeLineName + ":" + originalIndex,
-                            () -> {
-                                host.resumeAt = 0;
-                                host.resolvePlayer(site, video, line, episode);
-                            });
-            button.setId(View.generateViewId());
-            button.setContentDescription(episode.name);
-            button.setSingleLine(false);
-            button.setMaxLines(6);
-            button.setEllipsize(null);
-            button.setIncludeFontPadding(false);
-            button.setTextSize(TypedValue.COMPLEX_UNIT_SP, columns <= 3 ? 13.5f : 14f);
-            button.setLineSpacing(aDp(2.5f), 1.06f);
-            button.setGravity(cardGravity);
-            button.setMinHeight(minCardHeightPx);
-            button.setMinimumHeight(minCardHeightPx);
-            DetailScreen.styleAppleEpisodeCard(host, button, false, isBookmarked);
-            DetailScreen.bindEpisodeCardText(button, cardParts[0], cardParts[1], false);
-            button.setOnFocusChangeListener(
-                    (v, focus) -> {
-                        DetailScreen.styleAppleEpisodeCard(host, button, focus, isBookmarked);
-                        DetailScreen.bindEpisodeCardText(button, cardParts[0], cardParts[1], focus);
-                        if (focus && host.current != null) {
-                            host.current.episodeFocus = originalIndex;
-                            host.current.episodeFocusLine = safeLineName;
-                        }
+            View card = DetailScreen.episodeCard(
+                    host, site, video, line, originalIndex, episode, scrapedEp,
+                    hasOverrideOrScrambled, bookmarkedEpisode, false, compact, (v, focused) -> {
+                        if (!focused) return;
+                        lastFocusedEpisodeCard = v;
+                        for (Button control : tier3ControlButtons) control.setNextFocusDownId(v.getId());
                     });
+            if (card instanceof TvEpisodeFocusCard && totalEpisodes > 1
+                    && TvEpisodeFocusCard.inWarmRow(i - start, columns))
+                ((TvEpisodeFocusCard) card).warmFirstRowArtwork();
             LinearLayout.LayoutParams cell =
                     new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             cell.setMargins(
                     col == 0 ? 0 : aDp(5), aDp(5), col == columns - 1 ? 0 : aDp(5), aDp(6));
-            row.addView(button, cell);
-            rowButtons.add(button);
-            if (focusTag != null && focusTag.equals(button.getTag())) {
-                button.requestFocus();
-            }
+            row.addView(card, cell);
+            rowButtons.add(card);
+            if (focusTag != null && focusTag.equals(card.getTag())) card.requestFocus();
         }
         if (row != null) {
             int rem = (end - start) % columns;
@@ -2039,8 +2117,9 @@ final class TvV17DetailScreen {
                         ? lastFocusedTier2Id
                         : (tier2Buttons.isEmpty() ? View.NO_ID : tier2Buttons.get(0).getId());
         int tier3ControlsEntryId = resolveTier3ControlsEntryId();
-        int tier3GridEntryId =
-                !tier3GridRows.isEmpty() && !tier3GridRows.get(0).isEmpty()
+        int tier3GridEntryId = lastFocusedEpisodeCard != null
+                ? lastFocusedEpisodeCard.getId()
+                : !tier3GridRows.isEmpty() && !tier3GridRows.get(0).isEmpty()
                         ? tier3GridRows.get(0).get(0).getId()
                         : View.NO_ID;
 
@@ -2105,9 +2184,9 @@ final class TvV17DetailScreen {
         wireHorizontalRow(tier3ControlButtons, aboveTier3CtrlId, tier3GridEntryId);
 
         for (int r = 0; r < tier3GridRows.size(); r++) {
-            List<Button> row = tier3GridRows.get(r);
+            List<View> row = tier3GridRows.get(r);
             for (int c = 0; c < row.size(); c++) {
-                Button btn = row.get(c);
+                View btn = row.get(c);
                 btn.setNextFocusLeftId(c == 0 ? btn.getId() : row.get(c - 1).getId());
                 btn.setNextFocusRightId(
                         c == row.size() - 1 ? btn.getId() : row.get(c + 1).getId());
@@ -2118,11 +2197,11 @@ final class TvV17DetailScreen {
                                     : aboveTier3CtrlId;
                     btn.setNextFocusUpId(upId);
                 } else {
-                    List<Button> prevRow = tier3GridRows.get(r - 1);
+                    List<View> prevRow = tier3GridRows.get(r - 1);
                     btn.setNextFocusUpId(prevRow.get(Math.min(c, prevRow.size() - 1)).getId());
                 }
                 if (r < tier3GridRows.size() - 1) {
-                    List<Button> nextRow = tier3GridRows.get(r + 1);
+                    List<View> nextRow = tier3GridRows.get(r + 1);
                     btn.setNextFocusDownId(nextRow.get(Math.min(c, nextRow.size() - 1)).getId());
                 } else {
                     btn.setNextFocusDownId(btn.getId());
@@ -2204,9 +2283,43 @@ final class TvV17DetailScreen {
     }
 
     void setBookmark(WatchHistory.Entry bookmark) {
+        String focusTag = focusTagAfterRefresh(site, video);
         this.currentBookmark = bookmark;
         rebuildNameplateBadges();
-        renderTier3Episodes(null);
+        renderTier3Episodes(focusTag);
+        wireWorkbenchFocusLinks();
+    }
+
+    enum SourceHero {
+        PLAY(""), LOADING("正在获取线路…"), RETRY("重试本源"), UNAVAILABLE("暂无可用线路");
+        final String label;
+        SourceHero(String label) { this.label = label; }
+    }
+
+    static SourceHero sourceHero(Cms.Site site, Cms.Video video, boolean hasPlayAction, boolean finished) {
+        if (hasPlayAction && Cms.hasPlayableLines(video)) return SourceHero.PLAY;
+        if (!finished) return SourceHero.LOADING;
+        return site != null && !TvCuratedHome.isCuratedSite(site)
+                && video != null && video.id != null && !video.id.trim().isEmpty()
+                ? SourceHero.RETRY : SourceHero.UNAVAILABLE;
+    }
+
+    void setSourceLoading(String message) {
+        setSourceRequestStatus(message, false);
+    }
+
+    void setSourceFailure(String message) {
+        setSourceRequestStatus(message, true);
+    }
+
+    private void setSourceRequestStatus(String message, boolean finished) {
+        setLoadingStatus(message);
+        SourceHero action = sourceHero(site, video, play.isEnabled() && !heroRetriesSource, finished);
+        if (action == SourceHero.PLAY) return;
+        heroRetriesSource = action == SourceHero.RETRY;
+        play.setEnabled(heroRetriesSource);
+        play.setText(action.label);
+        DetailScreen.styleHeroPlayButton(host, play, play.hasFocus());
         wireWorkbenchFocusLinks();
     }
 
@@ -2268,6 +2381,8 @@ final class TvV17DetailScreen {
             String episodesButtonLabel,
             String episodeFileCaption,
             String historyCaption) {
+        String focusTag = focusTagAfterRefresh(
+                resolvedSite == null ? site : resolvedSite, resolvedVideo == null ? video : resolvedVideo);
         if (resolvedSite != null) this.site = resolvedSite;
         if (resolvedVideo != null) this.video = resolvedVideo;
         if (this.video != null) {
@@ -2278,8 +2393,8 @@ final class TvV17DetailScreen {
         }
         this.currentBookmark = bookmark;
 
-        boolean playable =
-                this.video != null && this.video.lines != null && !this.video.lines.isEmpty();
+        boolean playable = Cms.hasPlayableLines(this.video);
+        heroRetriesSource = false;
         play.setEnabled(playable);
         play.setText(playLabel != null && !playLabel.isEmpty() ? playLabel : "► 开始播放");
         DetailScreen.styleHeroPlayButton(host, play, play.hasFocus());
@@ -2331,7 +2446,7 @@ final class TvV17DetailScreen {
             cover.retryArtworkWithEnrichedMeta(
                     this.video, officialDetails, headerLogoUrl.isEmpty());
         }
-        rebuildInlineLineAndEpisodeTiers(null);
+        rebuildInlineLineAndEpisodeTiers(focusTag);
         refreshTier1Rail();
         rebuildNameplateBadges();
         wireWorkbenchFocusLinks();

@@ -1,3 +1,7 @@
+## 2026-12-06 Android 电视 / 盒子 0.7.4
+
+TMDB 艺术字优先选择明确标记的简体中文版。电视体验版中的首页推荐、原站搜索、选集卡和进度条小窗同步进入正式版。[电视端发布说明](docs/releases/android-tv-v0.7.4.md)
+
 ## 2026-12-03 iOS / iPadOS 0.8.0 纯原生 Swift / UIKit 重构、ClearLogo 与净洗刮削、iPad 空间视觉与 iPhone Duo 全姿态及 Apple Silicon Mac 安装兼容（iOS 0.8.0）
 
 - [iOS / iPadOS 0.8.0](docs/releases/ios-v0.8.0.md)

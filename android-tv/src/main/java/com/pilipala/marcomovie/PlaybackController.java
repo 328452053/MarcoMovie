@@ -420,8 +420,7 @@ final class PlaybackController {
         return port > 0 && !isLoopbackPortReachable(port);
     }
 
-    static String unwrapUnreachableLoopbackProxyUrl(
-            String rawUrl, Map<String, String> headersOut) {
+    static String unwrapUnreachableLoopbackProxyUrl(String rawUrl, Map<String, String> headersOut) {
         int deadPort = extractExternalLoopbackPort(rawUrl);
         if (deadPort <= 0) return "";
         try {
@@ -505,7 +504,8 @@ final class PlaybackController {
                     && rawQuery != null
                     && !rawQuery.isEmpty()) {
                 String rerouted =
-                        LocalProxy.rewrite("http://127.0.0.1:" + ProxyAddress.port + "/proxy?" + rawQuery);
+                        LocalProxy.rewrite(
+                                "http://127.0.0.1:" + ProxyAddress.port + "/proxy?" + rawQuery);
                 if (Cms.isMedia(rerouted)) {
                     return rerouted;
                 }
@@ -608,8 +608,11 @@ final class PlaybackController {
         if (lower.contains("uc") || lower.contains("优汐") || lower.contains("youxi")) {
             return "uc";
         }
-        if (lower.contains("百度") || lower.contains("摆渡") || lower.contains("嘟嘟")
-                || lower.contains("baidu") || lower.contains("dudu")) {
+        if (lower.contains("百度")
+                || lower.contains("摆渡")
+                || lower.contains("嘟嘟")
+                || lower.contains("baidu")
+                || lower.contains("dudu")) {
             return "baidu";
         }
         if (lower.contains("阿里") || lower.contains("阿狸") || lower.contains("ali")) {
@@ -803,7 +806,10 @@ final class PlaybackController {
         for (int off = 0; off < n; off++) {
             int idx = startIdx >= 0 ? (startIdx + 1 + off) % n : off;
             Cms.Line cand = allLines.get(idx);
-            if (cand == null || cand == failedLine || cand.episodes == null || cand.episodes.isEmpty()) {
+            if (cand == null
+                    || cand == failedLine
+                    || cand.episodes == null
+                    || cand.episodes.isEmpty()) {
                 continue;
             }
             String candFam = extractCloudDriveFamily(cand.name);
@@ -834,8 +840,8 @@ final class PlaybackController {
             WatchHistory.Entry probe = new WatchHistory.Entry();
             probe.title = title.trim();
             probe.id = oldVodId == null ? "" : oldVodId.trim();
-            SourceEngine eng = a.engine(s);
-            List<Cms.Video> cands = Cms.listing(eng.search(cleanKw, 1)).videos;
+            TvSearchContext scope = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
+            List<Cms.Video> cands = TvNativeCheckClient.fetchPage(a, scope, s, cleanKw, 1).videos;
             if (cands == null || cands.isEmpty()) return null;
             Cms.Video bestDifferent = null;
             int bestDiffScore = 54;
@@ -864,15 +870,10 @@ final class PlaybackController {
                 loaded = picked;
             } else if (picked.id != null && !picked.id.trim().isEmpty()) {
                 String cacheKey =
-                        a.engineEpoch
-                                + ":"
-                                + s.key.length()
-                                + ":"
-                                + s.key
-                                + picked.id.trim();
+                        a.engineEpoch + ":" + s.key.length() + ":" + s.key + picked.id.trim();
                 a.detailCache.remove(cacheKey);
                 SourceController.invalidateDetailDiskCache(a, s, picked.id.trim());
-                String rawDet = eng.detail(picked.id.trim());
+                String rawDet = SourceController.engine(a, s, scope).detail(picked.id.trim());
                 Cms.Listing detList = Cms.listing(rawDet);
                 if (!detList.videos.isEmpty()) {
                     loaded = detList.videos.get(0);
@@ -883,7 +884,10 @@ final class PlaybackController {
             }
             if (loaded != null) {
                 if (loaded.title == null || loaded.title.trim().isEmpty()) {
-                    loaded.title = picked.title != null && !picked.title.isEmpty() ? picked.title : title.trim();
+                    loaded.title =
+                            picked.title != null && !picked.title.isEmpty()
+                                    ? picked.title
+                                    : title.trim();
                 }
                 if (loaded.poster == null || loaded.poster.trim().isEmpty()) {
                     loaded.poster = picked.poster;
@@ -2528,6 +2532,7 @@ final class PlaybackController {
 
     static void minimizePlayback(MainActivity a) {
         if (a.playbackControls == null || a.miniMode) return;
+        a.playbackControls.cancelCommittedSeekPreview();
         if (a.playerLocked) {
             setPlayerLocked(a, false);
         }
@@ -2568,6 +2573,10 @@ final class PlaybackController {
                         a.playbackControls.timeline.requestFocus();
                     }
                 });
+    }
+
+    static boolean useAutomaticDecoderFallback(int decoderPreference, boolean fallbackRequested) {
+        return decoderPreference == 0 && fallbackRequested;
     }
 
     static void playerPage(MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep) {
@@ -2720,10 +2729,11 @@ final class PlaybackController {
         a.root.setFocusableInTouchMode(true);
         a.root.setTag("player-surface");
         a.scroll = null;
-        boolean softwareVideoActive =
-                a.prefs.getInt(Prefs.DECODER_MODE, 0) == 2
-                        || (ep.media.optBoolean("_softwareFallback")
-                                && ep.media.optInt("_fallbackMode", 2) == 2);
+        final int decoderPreference = a.prefs.getInt(Prefs.DECODER_MODE, 0);
+        final boolean useDecoderFallback = useAutomaticDecoderFallback(
+                decoderPreference, ep.media.optBoolean("_softwareFallback"));
+        boolean softwareVideoActive = decoderPreference == 2
+                || (useDecoderFallback && ep.media.optInt("_fallbackMode", 2) == 2);
         boolean useCompatibleOutput =
                 a.prefs.getInt(Prefs.VIDEO_OUTPUT, 0) == 1
                         || softwareVideoActive
@@ -2735,7 +2745,12 @@ final class PlaybackController {
         a.playbackLayer.setTag("playback-layer");
         a.root.addView(a.playbackLayer, new FrameLayout.LayoutParams(-1, -1));
         a.playbackLayer.addView(surface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-        a.playerChrome = new PlayerChrome(a, v, ep, "live".equals(s.key) && !ep.media.optBoolean("catchupReplay", false));
+        a.playerChrome =
+                new PlayerChrome(
+                        a,
+                        v,
+                        ep,
+                        "live".equals(s.key) && !ep.media.optBoolean("catchupReplay", false));
         if (!a.isTvDevice()) {
             final PlayerChrome chrome = a.playerChrome;
             a.root.setOnApplyWindowInsetsListener(
@@ -2847,7 +2862,7 @@ final class PlaybackController {
                                                             "scheme", drmObj.optString("type", ""));
                                     boolean useMpv =
                                             !ep.media.optBoolean("_systemFallback")
-                                                    && !ep.media.optBoolean("_softwareFallback")
+                                                            && !useDecoderFallback
                                                     && !ep.media.optBoolean("_mpvFallback")
                                                     && drmScheme.isEmpty()
                                                     && engPref == 3
@@ -2896,7 +2911,7 @@ final class PlaybackController {
                                             }
                                             candidate = new MoviePlayer(a);
                                         }
-                                    } else if (ep.media.optBoolean("_softwareFallback")) {
+                                    } else if (useDecoderFallback) {
                                         candidate =
                                                 new MoviePlayer(
                                                         a,
@@ -3145,6 +3160,8 @@ final class PlaybackController {
                                                                             || a.player != ready
                                                                             || a.isFinishing())
                                                                         return;
+                                                                    TvWatchedEpisodeStill.afterFirstFrame(
+                                                                            a, s, v, ep, surface, mp, sessionId);
                                                                     int surfId =
                                                                             renderedSurface == null
                                                                                     ? 0
@@ -3169,6 +3186,19 @@ final class PlaybackController {
                                                                             latestVideoWidth[0],
                                                                             latestVideoHeight[0],
                                                                             liveSuccessRecorded);
+                                                                }
+
+                                                                @Override
+                                                                public void onVideoDecoderStartupStalled(MoviePlayer mp) {
+                                                                    if (ticket != a.generation
+                                                                            || sessionId != a.playbackSessionId
+                                                                            || a.player != ready
+                                                                            || a.prepared || a.isFinishing()
+                                                                            || "live".equals(s.key)
+                                                                            || a.playerChrome == null) return;
+                                                                    a.playerChrome.setTerminalError(
+                                                                            "硬件解码启动失败，切换软解后仍未出画。请切换解码或换线。");
+                                                                    showControls(a, true);
                                                                 }
 
                                                                 @Override
@@ -4656,6 +4686,8 @@ final class PlaybackController {
                             a.playerChrome != null && a.playerChrome.modernTv,
                             a.controlsVisible,
                             a.playerChrome != null && a.playerChrome.progressOnlyMode);
+        } else if (a.playbackControls != null) {
+            a.playbackControls.cancelSeekPreview();
         }
         a.seekGestureSerial++;
         if (a.playerChrome != null) {
@@ -4676,6 +4708,7 @@ final class PlaybackController {
 
     static void previewSeek(MainActivity a) {
         if (!a.seekGesture.active) return;
+        if (a.playbackControls != null) a.playbackControls.updateRemoteSeekPreview(a.seekGesture);
         if (a.seekLightCapsuleMode) {
             if (a.playerChrome != null) {
                 a.playerChrome.showLightSeekCapsule(
@@ -4706,7 +4739,14 @@ final class PlaybackController {
     }
 
     static void finishSeek(MainActivity a, boolean commit) {
+        finishSeek(a, commit, false);
+    }
+
+    private static void finishSeek(MainActivity a, boolean commit, boolean releasedRemoteKey) {
         if (!a.seekGesture.active) return;
+        boolean settle =
+                releasedRemoteKey && commit && a.isTvDevice() && a.player != null && a.prepared;
+        if (!settle && a.playbackControls != null) a.playbackControls.cancelSeekPreview();
         int dir = a.seekGesture.direction;
         a.seekGesture.advance(SystemClock.uptimeMillis());
         int target = a.seekGesture.target;
@@ -4716,6 +4756,9 @@ final class PlaybackController {
             if (a.playbackControls != null) a.playbackControls.recordUserSeek(target);
             else notifyPendingHistoryMigrationSeek(a, target);
             a.player.seekTo(target);
+            if (settle && a.playbackControls != null) {
+                a.playbackControls.settleSeekPreview(target, a.seekGesture.duration);
+            }
             if (a.playingBookmark != null) a.playingBookmark.position = Math.max(0, target);
             savePlaybackHistory(a, true);
         }
@@ -5257,7 +5300,7 @@ final class PlaybackController {
                     && a.seekGesture.active
                     && a.seekGesture.direction == direction
                     && (a.activeSeekKeyCode == 0 || a.activeSeekKeyCode == key)) {
-                finishSeek(a, !event.isCanceled());
+                finishSeek(a, !event.isCanceled(), true);
             }
             return true;
         }

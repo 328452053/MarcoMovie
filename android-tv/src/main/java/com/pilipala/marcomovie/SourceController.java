@@ -91,8 +91,7 @@ final class SourceController {
                 || s.supported()
                 || (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                         && ((CspEngine.eligible(s)
-                                        && ((s.jar != null && !s.jar.isEmpty())
-                                                || (cfg != null && !cfg.spider.isEmpty())))
+                                        && !s.primaryJar(cfg).isEmpty())
                                 || ((JsEngine.eligible(s) || DrpyEngine.eligible(s))
                                         && cfg != null)));
     }
@@ -103,9 +102,7 @@ final class SourceController {
                 && (CspEngine.eligible(s) || JsEngine.eligible(s) || DrpyEngine.eligible(s))) {
             return "该线路依赖扩展插件支持，请先在设置中开启“启用来源扩展”。";
         }
-        if (CspEngine.eligible(s)
-                && (s.jar == null || s.jar.isEmpty())
-                && (cfg == null || cfg.spider == null || cfg.spider.isEmpty())) {
+        if (CspEngine.eligible(s) && s.primaryJar(cfg).isEmpty()) {
             return "该线路缺少独立 JAR 或配置级 spider，暂时无法加载。";
         }
         return "该线路类型暂不支持或缺少运行依赖，可点击“编辑线路”检查配置。";
@@ -609,8 +606,7 @@ final class SourceController {
         }
         if (source == null) return;
         if (a.detailPrefetch != null && !a.detailPrefetch.isDone()) return;
-        if (video.lines != null
-                && !video.lines.isEmpty()
+        if (Cms.hasReadyLines(video)
                 && video.description != null
                 && !video.description.trim().isEmpty()) return;
         final int epoch = a.engineEpoch;
@@ -624,10 +620,9 @@ final class SourceController {
                         () -> {
                             try {
                                 if (a.detailCache.get(key) != null) return;
-                                String disk = readDetailDiskCache(a, site, id);
+                                String disk = usableDetailResponse(readDetailDiskCache(a, site, id));
                                 if (disk != null
-                                        && epoch == a.engineEpoch
-                                        && !Cms.listing(disk).videos.isEmpty()) {
+                                        && epoch == a.engineEpoch) {
                                     a.detailCache.put(key, disk);
                                     return;
                                 }
@@ -635,7 +630,7 @@ final class SourceController {
                                         a.detailFlights.get(
                                                 key,
                                                 () -> {
-                                                    String cached = a.detailCache.get(key);
+                                                    String cached = usableDetailResponse(a.detailCache.get(key));
                                                     if (cached != null) return cached;
                                                     long[] phases = new long[2];
                                                     String fetched =
@@ -644,9 +639,7 @@ final class SourceController {
                                                                     () -> source.detail(id));
                                                     if (fetched != null
                                                             && epoch == a.engineEpoch
-                                                            && !Cms.listing(fetched)
-                                                                    .videos
-                                                                    .isEmpty()) {
+                                                            && usableDetailResponse(fetched) != null) {
                                                         a.detailCache.put(key, fetched);
                                                         if (!privateAtStart && !a.privateMode) {
                                                             writeDetailDiskCache(
@@ -660,12 +653,14 @@ final class SourceController {
                         });
     }
 
-    private static boolean hasPlayableDetailLines(Cms.Video video) {
-        if (video == null || video.lines == null) return false;
-        for (Cms.Line line : video.lines) {
-            if (line != null && line.episodes != null && !line.episodes.isEmpty()) return true;
+    static String usableDetailResponse(String raw) {
+        if (raw == null) return null;
+        try {
+            Cms.Listing listing = Cms.listing(raw);
+            return !listing.videos.isEmpty() && Cms.hasReadyLines(listing.videos.get(0)) ? raw : null;
+        } catch (Exception invalid) {
+            return null;
         }
-        return false;
     }
 
     static void loadDetail(
@@ -679,6 +674,12 @@ final class SourceController {
             String id,
             MainActivity.Done<Cms.Video> done,
             MainActivity.Done<Throwable> onError) {
+        loadDetail(a, site, id, done, onError, false);
+    }
+
+    static void loadDetail(
+            MainActivity a, Cms.Site site, String id, MainActivity.Done<Cms.Video> done,
+            MainActivity.Done<Throwable> onError, boolean refresh) {
         final int ticket = a.generation, epoch = a.engineEpoch;
         final TvSearchContext detailContext =
                 new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
@@ -691,27 +692,15 @@ final class SourceController {
                             try {
                                 timing.dispatched = SystemClock.elapsedRealtime();
                                 final boolean skipDetailCache =
-                                        site != null && site.isNetdiskSite();
-                                String raw = skipDetailCache ? null : a.detailCache.get(key);
-                                if (raw != null) {
-                                    Cms.Listing memListing = Cms.listing(raw);
-                                    if (memListing.videos.isEmpty()
-                                            || !hasPlayableDetailLines(memListing.videos.get(0))) {
-                                        raw = null;
-                                    }
-                                }
+                                        refresh || site != null && site.isNetdiskSite();
+                                String raw = skipDetailCache ? null : usableDetailResponse(a.detailCache.get(key));
                                 if (raw == null && !skipDetailCache) {
-                                    String disk = readDetailDiskCache(a, site, id);
+                                    String disk = usableDetailResponse(readDetailDiskCache(a, site, id));
                                     if (disk != null) {
-                                        Cms.Listing diskListing = Cms.listing(disk);
-                                        if (!diskListing.videos.isEmpty()
-                                                && hasPlayableDetailLines(
-                                                        diskListing.videos.get(0))) {
-                                            raw = disk;
-                                            if (detailContext.matches(
-                                                    a.config, a.privateMode, a.engineEpoch)) {
-                                                a.detailCache.put(key, disk);
-                                            }
+                                        raw = disk;
+                                        if (detailContext.matches(
+                                                a.config, a.privateMode, a.engineEpoch)) {
+                                            a.detailCache.put(key, disk);
                                         }
                                     }
                                 }
@@ -720,12 +709,12 @@ final class SourceController {
                                     final long[] phases = new long[2];
                                     raw =
                                             a.detailFlights.get(
-                                                    key,
+                                                    refresh ? "manual-refresh:" + key : key,
                                                     () -> {
                                                         String cached =
                                                                 skipDetailCache
                                                                         ? null
-                                                                        : a.detailCache.get(key);
+                                                                        : usableDetailResponse(a.detailCache.get(key));
                                                         if (cached != null) return cached;
                                                         SourceEngine source =
                                                                 engine(a, site, detailContext);
@@ -755,7 +744,7 @@ final class SourceController {
                                 }
                                 if (!timing.cached
                                         && (site == null || !site.isNetdiskSite())
-                                        && hasPlayableDetailLines(video)
+                                        && Cms.hasReadyLines(video)
                                         && detailContext.matches(
                                                 a.config, a.privateMode, a.engineEpoch)) {
                                     a.detailCache.put(key, raw);

@@ -779,10 +779,6 @@ final class SettingsScreen {
                         + " · github.com/Pilipala9919/MarcoMovie。本产品仅为工具，不含任何影视资源；内容与配置请自行合法获取。播放能力取决于服务授权和设备支持。");
     }
 
-    private void tvUpdateInlineRows() {
-        tvUpdatesDiagRows();
-    }
-
     void link(String title, String detail, String key, Runnable action) {
         boolean tv = a.isTvDevice();
         LinearLayout row = a.row();
@@ -954,6 +950,10 @@ final class SettingsScreen {
         } else {
             link("导入订阅", "手机扫码、遥控输入或本地包（首次使用请先导入配置源）", "settings-import", a::importDialog);
             link("管理订阅", "切换订阅、多源合并自动分组或管理线路", "settings-source-manager", a::chooseOrImport);
+        }
+        if (!a.privateMode) {
+            link("片库视图", "浏览已连接的媒体库，或切换到订阅片源", "settings-library-view",
+                    () -> TvMediaLibraryPicker.chooseView(a));
         }
         link("搜索源核验", "一键核验全部可搜索源，自动跳过异常和重复项", "settings-source-check",
                 () -> TvSourceCheckDialog.show(a));
@@ -1344,7 +1344,20 @@ final class SettingsScreen {
     }
 
     private void tvAppearanceRemoteRows() {
+        toggle("选集详情卡", "显示每集剧照和小结，关闭后使用原版集数按钮", Prefs.TV_EPISODE_CARDS, true, null);
+        toggle("快进预览小窗", "移动进度时在节点上方预览画面，关闭后使用原版进度提示", Prefs.TV_SEEK_PREVIEW, true, null);
         link("TMDB 高清横版海报", "配置海报来源与致谢", "setting-tmdb-artwork", this::tmdbArtworkDialog);
+        toggle("在线补充分集资料", "公开剧集缺少资料时，查询 TMDB 或 TVmaze；个人媒体库沿用自身资料", Prefs.TV_EPISODE_METADATA, true, null);
+        link("分集资料来源", "TVmaze · CC BY-SA，查看来源与授权", "setting-episode-credits", () -> {
+            try {
+                a.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                        Uri.parse("https://www.tvmaze.com/api#licensing")));
+            } catch (android.content.ActivityNotFoundException noBrowser) {
+                new AppDialog.Builder(a).setTitle("TVmaze · CC BY-SA")
+                        .setMessage("分集原文及剧照来源于 TVmaze。资料授权与归属：https://www.tvmaze.com/api#licensing")
+                        .setPositiveButton("关闭", null).show();
+            }
+        });
         toggle("详情页海报背景", "关闭后直接显示剧集信息和播放操作", Prefs.TV_DETAIL_ARTWORK, true, null);
         int currentDockStyle = a.useLeftDock() ? 1 : 0;
         String[] dockLabels = new String[] {"顶部极简顶栏（推荐）", "左侧悬浮图标轨"};
@@ -3954,6 +3967,18 @@ final class SettingsScreen {
         row.addView(toggleSwitch, switchLp);
 
         row.setTag("setting-" + key);
+        if (tv && (Prefs.TV_EPISODE_CARDS.equals(key) || Prefs.TV_SEEK_PREVIEW.equals(key))) {
+            row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override public void onInitializeAccessibilityNodeInfo(View v,
+                        android.view.accessibility.AccessibilityNodeInfo info) {
+                    super.onInitializeAccessibilityNodeInfo(v, info);
+                    info.setClassName("android.widget.Switch");
+                    info.setContentDescription(title);
+                    info.setCheckable(true);
+                    info.setChecked(a.prefs.getBoolean(key, defaultValue));
+                }
+            });
+        }
         row.setId(View.generateViewId());
         row.setFocusable(tv);
         row.setFocusableInTouchMode(tv);

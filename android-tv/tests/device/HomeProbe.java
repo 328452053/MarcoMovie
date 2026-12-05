@@ -183,6 +183,28 @@ public final class HomeProbe extends Instrumentation {
         SystemClock.sleep(70);
     }
 
+    boolean reducedPosterDrawsFocus() {
+        boolean previous = a.reduced;
+        Bitmap sample = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
+        try {
+            a.reduced = true;
+            FrameLayout poster = new FrameLayout(a);
+            TvV17PosterCard.focus(a, poster, null, true);
+            android.graphics.drawable.Drawable rim = poster.getForeground();
+            rim.setBounds(0, 0, 96, 96);
+            rim.draw(new Canvas(sample));
+            int focused = Color.alpha(sample.getPixel(48, 0));
+            boolean stationary = poster.getScaleX() == 1f && poster.getTranslationZ() == 0f;
+            TvV17PosterCard.focus(a, poster, null, false);
+            sample.eraseColor(Color.TRANSPARENT);
+            rim.draw(new Canvas(sample));
+            return stationary && focused > 200 && Color.alpha(sample.getPixel(48, 0)) < 45;
+        } finally {
+            sample.recycle();
+            a.reduced = previous;
+        }
+    }
+
     boolean noNav() {
         return tag("nav-home") == null && tag("nav-settings") == null && tag("nav-search") == null;
     }
@@ -469,6 +491,9 @@ public final class HomeProbe extends Instrumentation {
             key(KeyEvent.KEYCODE_DPAD_LEFT);
             await(() -> a.current.homeState.ready && a.current.homeState.category.equals("c1"));
             check("left_focus_selects_movie", ui(() -> tag("home-tab:1").hasFocus()));
+            check(
+                    "reduced_motion_draws_a_visible_stationary_poster_rim",
+                    ui(this::reducedPosterDrawsFocus));
             SystemClock.sleep(400);
             runOnMainSync(() -> tag("home-tab:2").requestFocus());
             await(() -> a.current.homeState.ready && a.current.homeState.category.equals("c2"));
@@ -500,13 +525,17 @@ public final class HomeProbe extends Instrumentation {
                     "concrete_category_collapses_inline_filters_by_default",
                     ui(
                             () ->
-                                    tag("home-filters") == null
+                                    tag("home-filters").isShown()
                                             && tag("home-category-more") == null
                                             && tag("home-tab:7") != null
                                             && !tag("home-inline-filters").isShown()));
             click("home-tab:1");
             check(
-                    "clicking_selected_category_expands_inline_filters",
+                    "confirming_a_category_keeps_filters_closed",
+                    ui(() -> !tag("home-inline-filters").isShown()));
+            click("home-filters");
+            check(
+                    "explicit_filter_button_expands_inline_filters",
                     ui(() -> tag("home-inline-filters").isShown()));
             runOnMainSync(() -> tag("home-filter:class:0").requestFocus());
             SystemClock.sleep(250);
@@ -820,6 +849,16 @@ public final class HomeProbe extends Instrumentation {
             runOnMainSync(() -> tag("home-video:14").requestFocus());
             SystemClock.sleep(300);
             check("scrolled_down_before_return", ui(() -> a.scroll.getScrollY() > a.dp(100)));
+            for (int i = 0; i < 3; i++) fastUp();
+            check(
+                    "rapid_up_returns_to_category_without_opening_filters",
+                    ui(() -> tag("home-tab:2").hasFocus() && !a.current.homeState.filtersExpanded));
+            key(KeyEvent.KEYCODE_DPAD_CENTER);
+            check(
+                    "confirm_after_rapid_return_keeps_filters_closed",
+                    ui(() -> !a.current.homeState.filtersExpanded));
+            runOnMainSync(() -> tag("home-video:14").requestFocus());
+            SystemClock.sleep(300);
             for (int i = 0; i < 5; i++) pacedUp();
             SystemClock.sleep(500);
             check("up_from_deep_grid_reaches_history", ui(() -> tag("home-history:0").hasFocus()));
@@ -921,7 +960,7 @@ public final class HomeProbe extends Instrumentation {
             check(
                     "focus_category_keeps_filters_collapsed",
                     ui(() -> !tag("home-inline-filters").isShown()));
-            click("home-tab:2");
+            click("home-filters");
             await(
                     () ->
                             tag("home-inline-filters").isShown()
@@ -936,9 +975,8 @@ public final class HomeProbe extends Instrumentation {
                                                     == 3
                                             && tag("home-inline-filters").getTop()
                                                     >= tag("home-category-scroll").getBottom()));
-            key(KeyEvent.KEYCODE_DPAD_DOWN);
             check(
-                    "category_down_enters_first_filter_row",
+                    "opening_filters_focuses_first_filter_row",
                     ui(
                             () ->
                                     String.valueOf(a.getCurrentFocus().getTag())

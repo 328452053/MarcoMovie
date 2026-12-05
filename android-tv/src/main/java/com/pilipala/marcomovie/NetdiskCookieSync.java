@@ -1027,7 +1027,7 @@ final class NetdiskCookieSync {
 
     private static String grantKey(Cms.Config config, Cms.Site site) {
         return "share_" + sha256(config.origin + "\n" + site.key + "\n" + site.api + "\n"
-                + (site.jar == null || site.jar.isEmpty() ? config.spider : site.jar)
+                + site.primaryJar(config)
                 + "\n" + site.ext);
     }
 

@@ -1202,7 +1202,8 @@ final class TvSeriesScraper {
         String commonTrailingBlock = detectCommonTrailingFolderBlock(episodes);
         Set<Integer> constantNumbers =
                 computeConstantNumbers(seriesTitle, episodes, commonTrailingBlock);
-        int seriesSeason = extractSeasonNumber(seriesTitle);
+        int seriesSeason = extractSeasonNumber(lineName);
+        if (seriesSeason <= 0) seriesSeason = extractSeasonNumber(seriesTitle);
         int offset = override != null ? override.episodeOffset : 0;
         boolean preferRawNames = override != null && override.preferRawEpisodeNames;
 

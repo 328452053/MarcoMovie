@@ -11,7 +11,6 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -68,6 +67,7 @@ public final class MediaDiskCache {
         long contentLength = -1L;
         String contentType = "application/octet-stream";
         boolean rangeSupported = true;
+        boolean cappedRanges;
     }
 
     private final File rootDir;
@@ -257,7 +257,7 @@ public final class MediaDiskCache {
         while (pos <= end) {
             long blockIndex = pos / BLOCK_SIZE;
             int offsetInBlock = (int) (pos % BLOCK_SIZE);
-            byte[] cached = readCachedBlock(entryDir, blockIndex);
+            byte[] cached = readCachedBlock(entryDir, blockIndex, total);
             if (cached != null) {
                 if (offsetInBlock >= cached.length) break;
                 int available = cached.length - offsetInBlock;
@@ -337,14 +337,20 @@ public final class MediaDiskCache {
         return blockFile.isFile() && blockFile.length() > 0;
     }
 
-    private byte[] readCachedBlock(File entryDir, long blockIndex) throws IOException {
+    private byte[] readCachedBlock(File entryDir, long blockIndex, long total) throws IOException {
+        long expected = Math.min((long) BLOCK_SIZE, total - blockIndex * (long) BLOCK_SIZE);
         byte[] pending = pendingBlocks.get(pendingBlockKey(entryDir, blockIndex));
-        if (pending != null && pending.length > 0) {
+        if (pending != null && pending.length == expected) {
             return pending;
         }
         File blockFile = new File(entryDir, "b_" + blockIndex + ".bin");
-        if (blockFile.isFile() && blockFile.length() > 0) {
-            return readFile(blockFile);
+        if (expected > 0 && blockFile.length() == expected) {
+            try {
+                byte[] bytes = readFile(blockFile);
+                return bytes.length == expected ? bytes : null;
+            } catch (java.io.FileNotFoundException evicted) {
+                return null;
+            }
         }
         return null;
     }
@@ -384,7 +390,7 @@ public final class MediaDiskCache {
             long lastMissBlock,
             OutputStream out)
             throws IOException {
-        long missStart = firstMissBlock * (long) BLOCK_SIZE;
+        long missStart = meta.cappedRanges ? startPos : firstMissBlock * (long) BLOCK_SIZE;
         long alignEnd =
                 Math.min(meta.contentLength - 1L, (lastMissBlock + 1L) * (long) BLOCK_SIZE - 1L);
         if (missStart > alignEnd) return startPos;
@@ -413,6 +419,25 @@ public final class MediaDiskCache {
                                     + missStart
                                     + " got "
                                     + cr[0]);
+                }
+                if (cr != null && cr[1] < alignEnd) {
+                    if (cr[1] < cr[0]) throw new IOException("Invalid upstream range");
+                    meta.cappedRanges = true;
+                    if (cr[1] < startPos) {
+                        // The origin capped this aligned response before the requested offset.
+                        // Retry once at the exact client position; a matching range now covers it.
+                        up.close();
+                        return streamContiguousMiss(
+                                session,
+                                entryDir,
+                                meta,
+                                startPos,
+                                endPos,
+                                firstMissBlock,
+                                lastMissBlock,
+                                out);
+                    }
+                    alignEnd = cr[1];
                 }
             } else {
                 if (missStart > 2L * 1024L * 1024L) {
@@ -481,16 +506,11 @@ public final class MediaDiskCache {
             throws IOException {
         long curPos = clientPos;
         long curBlockIdx = streamPos / (long) BLOCK_SIZE;
-        int blockFilled = (int) (streamPos % (long) BLOCK_SIZE);
+        int leadingPartial = (int) (streamPos % (long) BLOCK_SIZE);
+        int skipCacheBytes = leadingPartial == 0 ? 0 : BLOCK_SIZE - leadingPartial;
+        if (skipCacheBytes > 0) curBlockIdx++;
+        int blockFilled = 0;
         byte[] blockBuf = null;
-        if (maxBytes > 0 && curBlockIdx * (long) BLOCK_SIZE < meta.contentLength) {
-            int targetLen =
-                    (int)
-                            Math.min(
-                                    (long) BLOCK_SIZE,
-                                    meta.contentLength - curBlockIdx * (long) BLOCK_SIZE);
-            if (targetLen > 0) blockBuf = new byte[targetLen];
-        }
         byte[] ioBuf = new byte[STREAM_CHUNK_SIZE];
         boolean firstFlushed = false;
         boolean drainPartialFinalBlock =
@@ -498,12 +518,7 @@ public final class MediaDiskCache {
         while (true) {
             RequestScope.checkCurrent();
             int n = in.read(ioBuf);
-            if (n < 0) {
-                if (blockBuf != null && blockFilled > 0 && streamPos >= meta.contentLength) {
-                    enqueueBlockWrite(entryDir, curBlockIdx, Arrays.copyOf(blockBuf, blockFilled));
-                }
-                break;
-            }
+            if (n < 0) break;
             if (n == 0) continue;
 
             long chunkStart = streamPos;
@@ -523,17 +538,15 @@ public final class MediaDiskCache {
             }
 
             if (maxBytes > 0) {
-                int off = 0;
+                // A range-limited origin may resume inside a block. Its missing prefix must
+                // never be written as zeroes into a later cached read.
+                int off = Math.min(skipCacheBytes, n);
+                skipCacheBytes -= off;
                 while (off < n) {
                     if (blockBuf == null) {
-                        if (curBlockIdx * (long) BLOCK_SIZE >= meta.contentLength) break;
-                        int targetLen =
-                                (int)
-                                        Math.min(
-                                                (long) BLOCK_SIZE,
-                                                meta.contentLength
-                                                        - curBlockIdx * (long) BLOCK_SIZE);
-                        if (targetLen <= 0) break;
+                        long blockStart = curBlockIdx * (long) BLOCK_SIZE;
+                        int targetLen = (int) Math.min(BLOCK_SIZE, meta.contentLength - blockStart);
+                        if (targetLen <= 0 || blockStart + targetLen - 1L > alignEnd) break;
                         blockBuf = new byte[targetLen];
                         blockFilled = 0;
                     }
@@ -577,7 +590,7 @@ public final class MediaDiskCache {
 
     byte[] getOrFetchBlock(Session session, File entryDir, Meta meta, long blockIndex)
             throws IOException {
-        byte[] cached = readCachedBlock(entryDir, blockIndex);
+        byte[] cached = readCachedBlock(entryDir, blockIndex, meta.contentLength);
         if (cached != null && cached.length > 0) {
             return cached;
         }
@@ -609,7 +622,7 @@ public final class MediaDiskCache {
                         readSliceFromFull(
                                 body.byteStream(), blockStart, (int) (blockEnd - blockStart + 1L));
             }
-            if (maxBytes > 0 && data.length > 0) {
+            if (maxBytes > 0 && data.length == blockEnd - blockStart + 1L) {
                 enqueueBlockWrite(entryDir, blockIndex, data);
             }
             return data;
@@ -652,7 +665,10 @@ public final class MediaDiskCache {
                     byte[] firstBlock =
                             readExactUpTo(
                                     rawIn, (int) Math.min((long) BLOCK_SIZE, meta.contentLength));
-                    if (maxBytes > 0 && firstBlock.length > 0) {
+                    meta.cappedRanges = cr[1] < Math.min(BLOCK_SIZE, meta.contentLength) - 1L;
+                    if (cr[0] != 0L) throw new IOException("Unexpected upstream probe offset");
+                    if (maxBytes > 0
+                            && firstBlock.length == Math.min(BLOCK_SIZE, meta.contentLength)) {
                         writeAtomically(new File(entryDir, "b_0.bin"), firstBlock);
                     }
                     saveMeta(entryDir, meta);
@@ -936,6 +952,7 @@ public final class MediaDiskCache {
             meta.contentLength = obj.optLong("contentLength", -1L);
             meta.contentType = obj.optString("contentType", "application/octet-stream");
             meta.rangeSupported = obj.optBoolean("rangeSupported", true);
+            meta.cappedRanges = obj.optBoolean("cappedRanges", false);
             return meta;
         } catch (Exception ignored) {
             return null;
@@ -948,7 +965,8 @@ public final class MediaDiskCache {
                     new JSONObject()
                             .put("contentLength", meta.contentLength)
                             .put("contentType", meta.contentType)
-                            .put("rangeSupported", meta.rangeSupported);
+                            .put("rangeSupported", meta.rangeSupported)
+                            .put("cappedRanges", meta.cappedRanges);
             writeAtomically(
                     new File(entryDir, "meta.json"),
                     obj.toString().getBytes(StandardCharsets.UTF_8));

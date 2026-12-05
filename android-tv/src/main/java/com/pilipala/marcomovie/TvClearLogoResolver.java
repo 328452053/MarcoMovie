@@ -39,7 +39,7 @@ import java.util.regex.Pattern;
  *       configured.
  * </ul>
  *
- * <p>Persists validated &amp; trimmed ClearLogos locally as lossless {@code tv_clearlogo_v2_*.png}
+ * <p>Persists validated &amp; trimmed ClearLogos locally as lossless {@code tv_clearlogo_*.png}
  * files preserving full {@code ARGB_8888} alpha, backed by dedicated memory caches, a 5-minute
  * negative cache (never poisoned on cancellation/transient errors), and {@link SingleFlight}
  * deduplication so Home and Detail pages never lock out an empty logo URL.
@@ -56,6 +56,9 @@ final class TvClearLogoResolver {
     static final long NEGATIVE_TTL_MS = 5L * 60L * 1000L;
     private static final int MAX_LOGO_BYTES = 4 * 1024 * 1024;
     private static final int LOGO_BITMAP_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+    // Computed from the pixels already read by the decoder. Weak keys follow both bitmap caches.
+    private static final java.util.Map<Bitmap, Boolean> LOGO_DARK_INK =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
     private static final String DESKTOP_CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -188,8 +191,10 @@ final class TvClearLogoResolver {
         return (t + "#" + y).toLowerCase(Locale.ROOT);
     }
 
-    static String logoDiskFileName(String cacheKey) {
-        return "tv_clearlogo_v3_" + Integer.toHexString(cacheKey.hashCode()) + ".png";
+    static String logoDiskFileName(String cacheKey, boolean tmdbConfigured) {
+        // v3 stores only PNG pixels. Its language, territory and original URL cannot be recovered.
+        return (tmdbConfigured ? "tv_clearlogo_v4_" : "tv_clearlogo_v3_")
+                + Integer.toHexString(cacheKey.hashCode()) + ".png";
     }
 
     static void clearCache() {
@@ -230,8 +235,10 @@ final class TvClearLogoResolver {
                             : new String[] {logoCacheKey(clean, cleanYear), logoCacheKey(clean, "")};
             for (String key : keys) {
                 try {
-                    File f = new File(cacheDir, logoDiskFileName(key));
-                    if (f.isFile()) f.delete();
+                    for (boolean tmdb : new boolean[] {false, true}) {
+                        File f = new File(cacheDir, logoDiskFileName(key, tmdb));
+                        if (f.isFile()) f.delete();
+                    }
                 } catch (Throwable ignored) {
                 }
             }
@@ -271,7 +278,7 @@ final class TvClearLogoResolver {
     }
 
     /**
-     * Persists a trusted external ClearLogo (e.g. TMDB or Emby) as a trimmed lossless local PNG so
+     * Persists the URL already selected from TMDB images as a trimmed lossless local PNG so
      * subsequent opens & app restarts render it in &lt;5ms without waiting on network I/O.
      */
     static void cacheExternalLogoAsync(
@@ -293,7 +300,7 @@ final class TvClearLogoResolver {
         try {
             File cacheDir = appCtx.getCacheDir();
             if (cacheDir != null) {
-                File existing = new File(cacheDir, logoDiskFileName(cacheKey));
+                File existing = new File(cacheDir, logoDiskFileName(cacheKey, true));
                 if (existing.isFile() && existing.length() > 512L) {
                     String fileUri = toCanonicalFileUri(existing);
                     if (!fileUri.isEmpty()) {
@@ -314,7 +321,7 @@ final class TvClearLogoResolver {
                         Bitmap trimmed = trimTransparentMarginsIfNeeded(decoded);
                         if (trimmed != decoded) decoded.recycle();
                         LOGO_BITMAP_CACHE.put(trimmedUrl, trimmed);
-                        String saved = persistTrimmedLogoPng(appCtx, cacheKey, trimmed);
+                        String saved = persistTrimmedLogoPng(appCtx, cacheKey, trimmed, true);
                         if (!saved.isEmpty()) {
                             LOGO_BITMAP_CACHE.put(saved, trimmed);
                             LOGO_URI_CACHE.put(cacheKey, saved);
@@ -382,20 +389,19 @@ final class TvClearLogoResolver {
         } catch (Throwable ignored) {
         }
         if (cacheDir == null) return "";
-        File disk = new File(cacheDir, logoDiskFileName(key));
-        if (disk.isFile() && disk.length() > 256L) {
-            String uri = toCanonicalFileUri(disk);
-            LOGO_URI_CACHE.put(key, uri);
-            return uri;
-        }
-        if (cleanYear != null && !cleanYear.isEmpty()) {
-            String noYearKey = logoCacheKey(cleanTitle, "");
-            File diskNoYear = new File(cacheDir, logoDiskFileName(noYearKey));
-            if (diskNoYear.isFile() && diskNoYear.length() > 256L) {
-                String uri = toCanonicalFileUri(diskNoYear);
-                LOGO_URI_CACHE.put(noYearKey, uri);
-                return uri;
-            }
+        String disk = findDiskLogo(cacheDir, cleanTitle, cleanYear,
+                TvTmdbArtworkClient.hasValidApiKey(context));
+        if (!disk.isEmpty()) LOGO_URI_CACHE.put(key, disk);
+        return disk;
+    }
+
+    static String findDiskLogo(File cacheDir, String title, String year, boolean tmdbConfigured) {
+        if (cacheDir == null || title == null || title.isEmpty()) return "";
+        File disk = new File(cacheDir, logoDiskFileName(logoCacheKey(title, year), tmdbConfigured));
+        if (disk.isFile() && disk.length() > 256L) return toCanonicalFileUri(disk);
+        if (year != null && !year.isEmpty()) {
+            File noYear = new File(cacheDir, logoDiskFileName(logoCacheKey(title, ""), tmdbConfigured));
+            if (noYear.isFile() && noYear.length() > 256L) return toCanonicalFileUri(noYear);
         }
         return "";
     }
@@ -758,17 +764,7 @@ final class TvClearLogoResolver {
     }
 
     static boolean isDarkInkBitmap(Bitmap bmp) {
-        if (bmp == null || bmp.isRecycled()) return false;
-        int w = bmp.getWidth();
-        int h = bmp.getHeight();
-        if (w <= 0 || h <= 0) return false;
-        try {
-            int[] pixels = new int[w * h];
-            bmp.getPixels(pixels, 0, w, 0, 0, w, h);
-            return isDarkInkPixels(pixels, w, h);
-        } catch (Throwable ignored) {
-            return false;
-        }
+        return bmp != null && Boolean.TRUE.equals(LOGO_DARK_INK.get(bmp));
     }
 
     static Bitmap validateAndTrimClearLogo(Bitmap decoded) {
@@ -781,11 +777,11 @@ final class TvClearLogoResolver {
             decoded.getPixels(pixels, 0, w, 0, 0, w, h);
             ClearLogoInspection qa = inspectClearLogoPixels(pixels, w, h);
             if (!qa.valid) return null;
-            if (qa.trimLeft == 0 && qa.trimTop == 0 && qa.contentWidth == w && qa.contentHeight == h) {
-                return decoded;
-            }
-            return Bitmap.createBitmap(
-                    decoded, qa.trimLeft, qa.trimTop, qa.contentWidth, qa.contentHeight);
+            Bitmap result = qa.contentWidth == w && qa.contentHeight == h
+                    ? decoded : Bitmap.createBitmap(
+                            decoded, qa.trimLeft, qa.trimTop, qa.contentWidth, qa.contentHeight);
+            LOGO_DARK_INK.put(result, qa.darkInk);
+            return result;
         } catch (Throwable ignored) {
             return null;
         }
@@ -799,10 +795,13 @@ final class TvClearLogoResolver {
         if (decoded == null || decoded.isRecycled()) return decoded;
         int w = decoded.getWidth();
         int h = decoded.getHeight();
-        if (w < 32 || h < 16 || w * h > 2_000_000) return decoded;
+        if (w <= 0 || h <= 0 || (long) w * h > 2_000_000) return decoded;
         try {
             int[] pixels = new int[w * h];
             decoded.getPixels(pixels, 0, w, 0, 0, w, h);
+            boolean darkInk = isDarkInkPixels(pixels, w, h);
+            LOGO_DARK_INK.put(decoded, darkInk);
+            if (w < 32 || h < 16) return decoded;
             int minX = w;
             int minY = h;
             int maxX = -1;
@@ -827,6 +826,7 @@ final class TvClearLogoResolver {
             if (trimPadX <= 4 && trimPadY <= 4) return decoded;
             Bitmap cropped = Bitmap.createBitmap(decoded, minX, minY, cw, ch);
             if (cropped != null && cropped != decoded) {
+                LOGO_DARK_INK.put(cropped, darkInk);
                 return cropped;
             }
             return decoded;
@@ -1127,7 +1127,8 @@ final class TvClearLogoResolver {
         if (!cached.isEmpty()) {
             if (peekCachedLogoBitmap(cached) == null) {
                 ImageLoader.loadTransparentArtworkBitmap(
-                        a, cached, a.dp(420), a.dp(96), a.generation, 0, null, bmp -> {});
+                        a, cached, a.dp(480), a.dp(96), a.generation, 0, null,
+                        bmp -> rememberCachedLogoBitmap(cached, bmp));
             }
             return;
         }
@@ -1158,6 +1159,7 @@ final class TvClearLogoResolver {
         boolean hasAltTitles = altTitles != null && !altTitles.isEmpty();
         if (!hasAltTitles && isNegativeCached(cleanTitle, cleanYear)) return "";
         if (Thread.currentThread().isInterrupted()) return "";
+        final boolean tmdbConfigured = TvTmdbArtworkClient.hasValidApiKey(ctx);
 
         // Tier 0b: Emby / Jellyfin direct /Images/Logo
         if (item != null && item.poster != null && !item.poster.isEmpty()) {
@@ -1168,7 +1170,7 @@ final class TvClearLogoResolver {
                 if (embyBmp != null) {
                     Bitmap trimmed = trimTransparentMarginsIfNeeded(embyBmp);
                     if (trimmed != embyBmp) embyBmp.recycle();
-                    String saved = persistTrimmedLogoPng(ctx, cacheKey, trimmed);
+                    String saved = persistTrimmedLogoPng(ctx, cacheKey, trimmed, tmdbConfigured);
                     if (!saved.isEmpty()) {
                         LOGO_BITMAP_CACHE.put(saved, trimmed);
                         LOGO_URI_CACHE.put(cacheKey, saved);
@@ -1184,7 +1186,7 @@ final class TvClearLogoResolver {
         }
 
         // Tier 2 (Optional when TMDB Key configured): TMDB official images.logos
-        if (TvTmdbArtworkClient.hasValidApiKey(ctx)) {
+        if (tmdbConfigured) {
             TvTmdbArtworkClient.ArtworkResult tmdb =
                     TvTmdbArtworkClient.resolveArtwork(
                             ctx, cleanTitle, cleanYear, likelyTvSeries, altTitles);
@@ -1196,7 +1198,7 @@ final class TvClearLogoResolver {
                     Bitmap trimmed = trimTransparentMarginsIfNeeded(tmdbBmp);
                     if (trimmed != tmdbBmp) tmdbBmp.recycle();
                     LOGO_BITMAP_CACHE.put(tmdb.logoUrl, trimmed);
-                    String saved = persistTrimmedLogoPng(ctx, cacheKey, trimmed);
+                    String saved = persistTrimmedLogoPng(ctx, cacheKey, trimmed, true);
                     if (!saved.isEmpty()) {
                         LOGO_BITMAP_CACHE.put(saved, trimmed);
                         LOGO_URI_CACHE.put(cacheKey, saved);
@@ -1253,7 +1255,8 @@ final class TvClearLogoResolver {
                 if (validated != decoded) {
                     decoded.recycle();
                 }
-                String savedUri = persistTrimmedLogoPng(ctx, cacheKey, validated);
+                // A web fallback after an unavailable TMDB lookup must not seal a TMDB selection.
+                String savedUri = persistTrimmedLogoPng(ctx, cacheKey, validated, false);
                 if (!savedUri.isEmpty()) {
                     LOGO_BITMAP_CACHE.put(savedUri, validated);
                     LOGO_URI_CACHE.put(cacheKey, savedUri);
@@ -1295,7 +1298,8 @@ final class TvClearLogoResolver {
         }
     }
 
-    private static String persistTrimmedLogoPng(Context ctx, String cacheKey, Bitmap bmp) {
+    private static String persistTrimmedLogoPng(
+            Context ctx, String cacheKey, Bitmap bmp, boolean tmdbConfigured) {
         if (ctx == null || bmp == null || bmp.isRecycled()) return "";
         File cacheDir = null;
         try {
@@ -1303,7 +1307,7 @@ final class TvClearLogoResolver {
         } catch (Throwable ignored) {
         }
         if (cacheDir == null) return "";
-        File target = new File(cacheDir, logoDiskFileName(cacheKey));
+        File target = new File(cacheDir, logoDiskFileName(cacheKey, tmdbConfigured));
         File tmp = new File(cacheDir, target.getName() + ".tmp");
         try (FileOutputStream fos = new FileOutputStream(tmp)) {
             if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)) {

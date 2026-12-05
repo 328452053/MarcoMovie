@@ -231,16 +231,6 @@ final class PlayerChrome {
         return d;
     }
 
-    private GradientDrawable modernSurface(int color, float radiusU, int strokeColor) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(color);
-        d.setCornerRadius(modernUnit(a) * radiusU);
-        if (strokeColor != 0) {
-            d.setStroke(Math.max(1, Math.round(modernUnit(a) * .75f)), strokeColor);
-        }
-        return d;
-    }
-
     private String formatWallTime() {
         return String.valueOf(
                 android.text.format.DateFormat.format("HH:mm", System.currentTimeMillis()));
@@ -2532,10 +2522,8 @@ final class PlayerChrome {
     }
 
     /**
-     * Suppresses background 1Hz RGBA HUD redraws on Android TV HDR SurfaceView playback while main
-     * controls are hidden so Amlogic/MediaTek HWC2 compositors remain locked in hardware HDR VPP
-     * overlay instead of periodically dropping into GPU mixed composition (which flashes HDR video
-     * toward SDR for ~200–300ms per HUD tick).
+     * Avoids animated overlays and repeated z-order changes while the HDR surface is playing.
+     * The visible clock and elapsed-time labels still update when their displayed value changes.
      */
     static boolean shouldSuppressLiveHudRedraws(
             boolean tvDevice, boolean hdrSurfaceActive, boolean controlsVisible) {
@@ -2662,9 +2650,8 @@ final class PlayerChrome {
         return showHud && (wasHudHidden || (!suppressLiveHud && !isTopMost));
     }
 
-    static boolean shouldSkipHudProgressRedraw(
-            boolean suppressLiveHud, String lastKey, boolean hasDisplayedText) {
-        return suppressLiveHud && lastKey != null && !lastKey.isEmpty() && hasDisplayedText;
+    static boolean shouldRefreshHudText(String previous, String current, boolean hasDisplayedText) {
+        return !hasDisplayedText || !current.equals(previous);
     }
 
     void updatePlaybackHud(int displayPosMs, int durationMs, boolean live) {
@@ -2680,11 +2667,8 @@ final class PlayerChrome {
         }
         boolean hudEnabled =
                 a.isTvDevice() && a.prefs.getBoolean(Prefs.TV_PLAYER_TOP_RIGHT_HUD, true);
-        if (tvTopRightHud == null || hudProgressView == null || !hudEnabled) return;
-        if (shouldSkipHudProgressRedraw(
-                suppressLiveHud, lastHudProgressKey, hudProgressView.getText().length() > 0)) {
-            return;
-        }
+        if (tvTopRightHud == null || hudProgressView == null
+                || !shouldShowTvTopRightHud(true, hudEnabled, a.miniMode, a.controlsVisible)) return;
         String elapsed;
         String total;
         if (isLiveStream) {
@@ -2695,7 +2679,7 @@ final class PlayerChrome {
             total = durationMs > 0 ? PlaybackController.formatTime(durationMs) : "--:--";
         }
         String key = elapsed + "/" + total;
-        if (!key.equals(lastHudProgressKey)) {
+        if (shouldRefreshHudText(lastHudProgressKey, key, hudProgressView.length() > 0)) {
             lastHudProgressKey = key;
             hudProgressView.setText(formatTvHudProgress(elapsed, total));
         }
@@ -2708,6 +2692,7 @@ final class PlayerChrome {
                 shouldSuppressLiveHudRedraws(a.isTvDevice(), hdrSurfaceActive, a.controlsVisible);
         boolean showSlim =
                 !suppressLiveHud
+                        && !(a.seekGesture.active && a.seekLightCapsuleMode)
                         && shouldShowSlimProgressBar(
                                 a.controlsVisible,
                                 a.miniMode,
@@ -2751,11 +2736,7 @@ final class PlayerChrome {
                         tvTopRightHud.bringToFront();
                     }
                     boolean needsInitialProgress =
-                            lastHudProgressKey == null
-                                    || lastHudProgressKey.isEmpty()
-                                    || (hudProgressView != null
-                                            && hudProgressView.getText().length() == 0)
-                                    || (!suppressLiveHud && lastHudProgressKey.endsWith("/--:--"));
+                            wasHudHidden || (hudProgressView != null && hudProgressView.length() == 0);
                     if (a.player != null && a.prepared && needsInitialProgress) {
                         int rawPos = a.player.getCurrentPosition();
                         int displayPos =
@@ -2768,8 +2749,7 @@ final class PlayerChrome {
             }
             if (showHud
                     && persistentClock != null
-                    && (persistentClock.getText().length() == 0
-                            || (!suppressLiveHud && !now.equals(lastPersistentClockText)))) {
+                    && shouldRefreshHudText(lastPersistentClockText, now, persistentClock.length() > 0)) {
                 lastPersistentClockText = now;
                 persistentClock.setText(styledWallTime(now));
             }

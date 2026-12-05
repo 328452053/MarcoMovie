@@ -418,9 +418,6 @@ final class TvRemoteConfigDialog {
             s.put("subscription_auto_update", safeBool(all, Prefs.SUBSCRIPTION_AUTO_UPDATE, true));
             s.put("search_threads", safeInt(all, Prefs.SEARCH_THREADS, 6));
             s.put("search_timeout", safeInt(all, Prefs.SEARCH_TIMEOUT, 20));
-            s.put(
-                    "search_match_mode",
-                    TvSearchMatcher.Mode.fromPref(all.get(Prefs.SEARCH_MATCH_MODE)).remoteValue);
             s.put("native_python_enabled", safeBool(all, Prefs.NATIVE_PYTHON_ENABLED, true));
             s.put("webview_js_fallback", safeBool(all, Prefs.WEBVIEW_JS_FALLBACK, true));
             s.put("experimental_csp", safeBool(all, Prefs.EXPERIMENTAL_CSP, true));
@@ -895,12 +892,6 @@ final class TvRemoteConfigDialog {
                                     Prefs.SEARCH_TIMEOUT,
                                     Prefs.clampSearchTimeoutSeconds(
                                             body.optInt("search_timeout", 20)));
-                        }
-                        if (body.has("search_match_mode")) {
-                            ed.putString(
-                                    Prefs.SEARCH_MATCH_MODE,
-                                    TvSearchMatcher.Mode.fromPref(body.opt("search_match_mode"))
-                                            .prefValue);
                         }
                         putIntRange(body, ed, "aspect", Prefs.ASPECT, 0, 4, 0);
                         putIntRange(body, ed, "repeat_mode", Prefs.REPEAT_MODE, 0, 2, 0);

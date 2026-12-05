@@ -1,5 +1,6 @@
 package com.pilipala.marcomovie;
 
+import android.graphics.Bitmap;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -8,6 +9,10 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.List;
+import javax.imageio.ImageIO;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
 
 /**
  * Quantitative acceptance checks for the Android TV core UX overhaul:
@@ -112,6 +117,15 @@ public final class TvOverhaulAcceptanceChecks {
         float alpha0 = HomeScreen.computeBackdropScrollAlpha(0, 500);
         float alphaMid = HomeScreen.computeBackdropScrollAlpha(180, 500);
         float alphaGone = HomeScreen.computeBackdropScrollAlpha(360, 500);
+        check(HomeScreen.heroVisibleForArtwork(0, 500, false)
+                        && HomeScreen.heroVisibleForArtwork(280, 500, false)
+                        && !HomeScreen.heroVisibleForArtwork(360, 500, false)
+                        && !HomeScreen.heroVisibleForArtwork(1400, 500, false)
+                        && !HomeScreen.heroVisibleForArtwork(0, 0, false),
+                "Focused recommendation art resolves only while the full-bleed hero is visible");
+        check(HomeScreen.heroVisibleForArtwork(274, 500, true)
+                        && !HomeScreen.heroVisibleForArtwork(275, 500, true),
+                "First library row retains its earlier 55-percent hero preview cutoff");
         float par0 = HomeScreen.computeBackdropParallaxY(0, 500);
         float par200 = HomeScreen.computeBackdropParallaxY(200, 500);
         check(
@@ -153,6 +167,35 @@ public final class TvOverhaulAcceptanceChecks {
     }
 
     private static void testTask2KeyFreeArtworkAndClearLogo() throws Exception {
+        // Measured television frame and the first two stills served for the same series.
+        double first = ImmersivePoster.heroFitScore(1706, 1080, 1920, 988);
+        double alternate = ImmersivePoster.heroFitScore(1919, 1080, 1920, 988);
+        check(first < 0.86 && alternate >= 0.86 && alternate - first >= 0.07
+                        && ImmersivePoster.heroFitScore(960, 540, 1920, 988) < first,
+                "Hero considers both visible area and source pixels for the actual frame");
+        check(ImmersivePoster.wideDecodeWidth(1920, 1080, true) == 1152
+                        && ImmersivePoster.wideDecodeWidth(2304, 1296, false) == 1920
+                        && ImmersivePoster.wideDecodeWidth(1616, 1080, false) == 1616
+                        && ImmersivePoster.wideDecodeWidth(800, 450, false) == 800,
+                "HD hero decode keeps intermediate sizes sharp and never enlarges small sources");
+        String revisited = "return-to-the-same-curated-title";
+        ImmersivePoster.finishHeroPhotoReview(revisited, 1000, false);
+        check(!ImmersivePoster.recentlyReviewedHeroPhoto(revisited, 1520),
+                "Leaving a card during its photo request allows an immediate retry on return");
+        ImmersivePoster.finishHeroPhotoReview(revisited, 2000, true);
+        check(ImmersivePoster.recentlyReviewedHeroPhoto(revisited, 2520)
+                        && !ImmersivePoster.recentlyReviewedHeroPhoto(revisited, 302_000),
+                "A completed photo comparison suppresses duplicate requests for five minutes");
+        check(TvV17PosterCard.focusedArtPixels(312) == 332
+                        && TvV17PosterCard.focusedArtPixels(456) == 486
+                        && ImageDecodePolicy.targetWidth(312, false) == 312,
+                "Focused home shelf posters reserve the 1.064x display size without raising general targets");
+        String artEngine = readTvSrc("ImmersivePoster.java");
+        String review = artEngine.substring(artEngine.indexOf("private static void improveCuratedHeroAfterDisplay("),
+                artEngine.indexOf("private static byte[] readFileBytes"));
+        check(!review.contains("hasValidApiKey(") && review.contains("override.backdropUrl")
+                        && review.contains("originalFit >= 0.86"),
+                "TMDB credentials alone cannot suppress upgrades of a poor fallback; preserve manual and well-fit art");
         // 2a. TvCuratedHome extracts photos[0] into backdrop, upgrades /l/, rewrites img9 -> img3, persists in disk cache
         String rawImg9Photo =
                 "https://" + "img9" + ".doubanio.com/view/photo/m/public/p29100001.webp";
@@ -292,6 +335,16 @@ public final class TvOverhaulAcceptanceChecks {
         check(
                 darkQa.valid && darkQa.darkInk && TvClearLogoResolver.isDarkInkPixels(darkLogo, 260, 96),
                 "Dark-ink transparent logo passes QA and flags darkInk=true for outer glow backing");
+        Bitmap darkOriginal = Bitmap.createBitmap(darkLogo, 260, 96, Bitmap.Config.ARGB_8888);
+        Bitmap lightOriginal = Bitmap.createBitmap(validLogo, 260, 96, Bitmap.Config.ARGB_8888);
+        Bitmap darkTrusted = TvClearLogoResolver.trimTransparentMarginsIfNeeded(darkOriginal);
+        Bitmap darkValidated = TvClearLogoResolver.validateAndTrimClearLogo(darkOriginal);
+        Bitmap lightTrusted = TvClearLogoResolver.trimTransparentMarginsIfNeeded(lightOriginal);
+        check(darkTrusted != darkOriginal && darkValidated != null
+                        && TvClearLogoResolver.isDarkInkBitmap(darkTrusted)
+                        && TvClearLogoResolver.isDarkInkBitmap(darkValidated)
+                        && !TvClearLogoResolver.isDarkInkBitmap(lightTrusted),
+                "Both decoder paths carry ink contrast onto the cropped bitmap used by the title view");
 
         // Opaque white-background image -> REJECTED
         int[] whiteBg = new int[260 * 96];
@@ -387,8 +440,8 @@ public final class TvOverhaulAcceptanceChecks {
                         && m540.leftWidthDp <= 312
                         && m540.inputRowHDp == 40
                         && m540.inputGapDp == 8
-                        && m540.matchRowHDp == 36
-                        && m540.matchGapDp == 8
+                        && m540.keyboardTopOffsetDp() == m540.leftPadVDp + m540.inputRowHDp + m540.inputGapDp
+                                + m540.reservedSuggestZoneHDp + m540.reservedZoneGapDp
                         && m540.reservedSuggestZoneHDp == 74
                         && m540.suggestSlotHDp == 36
                         && m540.reservedInnerGapDp == 6
@@ -421,7 +474,8 @@ public final class TvOverhaulAcceptanceChecks {
                             && m.reservedSuggestZoneHDp
                                     == m.suggestSlotHDp + m.reservedInnerGapDp + m.pinyinSlotHDp
                             && m.totalHeightDp() <= vp[3]
-                            && m.keyboardTopOffsetDp() > 140,
+                            && m.keyboardTopOffsetDp() == m.leftPadVDp + m.inputRowHDp + m.inputGapDp
+                                    + m.reservedSuggestZoneHDp + m.reservedZoneGapDp,
                     "Adaptive search metrics fit splitHeightDp="
                             + vp[3]
                             + " (total="
@@ -562,11 +616,11 @@ public final class TvOverhaulAcceptanceChecks {
                         + "\"original_language\":\"zh\",\"origin_country\":[\"CN\"],"
                         + "\"images\":{\"backdrops\":[{\"file_path\":\"/bd.jpg\",\"width\":1920,\"height\":1080,\"iso_639_1\":null}],"
                         + "\"logos\":[{\"file_path\":\"/en_only.png\",\"width\":1000,\"height\":400,\"iso_639_1\":\"en\",\"vote_average\":9.0}]}}";
-        TvTmdbArtworkClient.ArtworkResult cnNoEn =
+        TvTmdbArtworkClient.ArtworkResult cnFallback =
                 TvTmdbArtworkClient.parseTmdbDetailsJson("999001", "tv", cnOnlyEnLogoJson, "");
         check(
-                cnNoEn != null && cnNoEn.logoUrl.isEmpty(),
-                "Chinese-origin drama never falls back to an English TMDB ClearLogo");
+                cnFallback != null && cnFallback.logoUrl.endsWith("/en_only.png"),
+                "Chinese-origin drama follows the same fallback order when no Chinese logo is available");
 
         String wrongShortSearchJson =
                 "{\"results\":["
@@ -608,24 +662,66 @@ public final class TvOverhaulAcceptanceChecks {
                         && posterSrc.contains("next == 0f && scrollProgress != 0f"),
                 "ImmersivePoster.Backdrop isolates scrollVeilPaint, resets shader scrim alpha to 255, and snaps scrollProgress to exact 0");
 
-        // 5c. Detail '全源搜索' button + scaled-down search popup dialog (>= 2 rows x 4+ cols) & focus states
+        // 5c. Landscape cards fill each TV grid cell and retain room for readable text.
         int[] bounds1080 = TvDetailAllSourceSearchDialog.computeDialogBoundsPx(1920, 1080);
-        int cols1080 = TvDetailAllSourceSearchDialog.computePopupColumns(bounds1080[0] / 2f, 1.0f);
-        int[] poster1080 =
-                TvDetailAllSourceSearchDialog.computeCardPosterSizePx(
-                        bounds1080[0], bounds1080[1], cols1080, 36, 2.0f);
-        int twoRowsPx = 2 * (poster1080[1] + Math.round(48f * 2.0f));
-        check(
-                "宝珠".equals(TvDetailAllSourceSearchDialog.cleanPopupSearchQuery("宝珠 [4K]"))
-                        && cols1080 >= 4
-                        && TvDetailAllSourceSearchDialog.computePopupColumns(620f, 1.0f) >= 4
-                        && bounds1080[0] >= Math.round(1920 * 0.90f)
-                        && bounds1080[1] >= Math.round(1080 * 0.88f)
-                        && twoRowsPx <= (bounds1080[1] - Math.round(120f * 2.0f))
+        int cols1080 = TvDetailAllSourceSearchDialog.computePopupColumns(bounds1080[0] / 2f, 1f);
+        check("宝珠".equals(TvDetailAllSourceSearchDialog.cleanPopupSearchQuery("宝珠 [4K]"))
+                        && cols1080 == 5
+                        && TvDetailAllSourceSearchDialog.computePopupColumns(620f, 1f) == 4
+                        && TvDetailAllSourceSearchDialog.computePopupColumns(1190f, 1f) == 6
+                        && TvDetailAllSourceSearchDialog.computePopupColumns(bounds1080[0] / 2f, 1.3f) == 4
+                        && bounds1080[0] >= Math.round(1920 * .9f)
+                        && bounds1080[1] >= Math.round(1080 * .88f)
                         && TvDetailAllSourceSearchDialog.formatPopupStatus(
-                                        TvSearchMatcher.Mode.EXACT, 12, 20, 5, 18)
-                                .contains("12/20"),
-                "TvDetailAllSourceSearchDialog sizes near-fullscreen (93%x91%) and fits >= 2 rows x 4+ cols simultaneously");
+                                12, 20, 5, 18).contains("12/20"),
+                "Target Xiaomi 1080p has five columns; narrow/large-text uses four and wide uses six");
+        for (int[] screen : new int[][] {{1280, 720, 160}, {1920, 1080, 320},
+                {1920, 1080, 240}, {3840, 2160, 640}, {1280, 720, 320}, {3840, 2160, 160}}) {
+            float d = screen[2] / 160f;
+            int[] dialog = TvDetailAllSourceSearchDialog.computeDialogBoundsPx(screen[0], screen[1]);
+            int gridWidth = dialog[0] - 2 * Math.round(18 * d) - 2 * Math.round(4 * d);
+            for (float fontScale : new float[]{1f, 1.15f, 1.4f}) {
+                int cols = TvDetailAllSourceSearchDialog.computePopupColumns(dialog[0] / d, fontScale);
+                TvDetailAllSourceSearchDialog.ResultCardSize card =
+                        new TvDetailAllSourceSearchDialog.ResultCardSize(gridWidth, cols, d, fontScale);
+                int copyWidth = card.width - card.posterWidth - 2 * card.inset - Math.round(7 * d);
+                float maxGrowth = Math.max(card.width, card.height) * (card.focusScale - 1f);
+                check(card.width + card.gap == gridWidth / cols
+                                && card.gap >= 6 * d && card.gap <= 8 * d
+                                && card.gap - maxGrowth >= 3 * d - .5f
+                                && card.gap / 2f + Math.round(4 * d) > maxGrowth / 2
+                                && Math.abs(3 * card.posterWidth - 2 * card.posterHeight) <= 2
+                                && copyWidth >= 4 * 13 * fontScale * d
+                                && card.height - 2 * card.inset >= Math.round(58 * fontScale * d)
+                                && (fontScale > 1 || card.width >= card.height * 1.8f)
+                                && card.width <= card.height * 2.2f,
+                        "Full-width focus cell, portrait art, title/meta/source space at " + screen[0]
+                                + "px / " + screen[2] + "dpi / " + fontScale + "x text");
+            }
+        }
+        Cms.Site popupSite = new Cms.Site();
+        popupSite.name = "💓‍玩偶┃4K💓‍";
+        Cms.Video popupVideo = new Cms.Video();
+        popupVideo.year = "2020";
+        popupVideo.remarks = "全21集";
+        check("玩偶 · 4K".equals(TvDetailAllSourceSearchDialog.resultSourceLabel(popupSite))
+                        && "全21集 · 2020".equals(TvDetailAllSourceSearchDialog.resultMeta(popupVideo)),
+                "Result keeps an identifiable source, episode count and release year once");
+        popupSite.name = "";
+        popupSite.key = TvMultiSourceStore.stableSiteKey("test warehouse", "备用站");
+        popupVideo.remarks = "2020";
+        check("备用站".equals(TvDetailAllSourceSearchDialog.resultSourceLabel(popupSite))
+                        && "2020".equals(TvDetailAllSourceSearchDialog.resultMeta(popupVideo)),
+                "Missing source label keeps the station name and year is never repeated");
+        popupVideo.remarks = "20220907集全";
+        check("2020".equals(TvDetailAllSourceSearchDialog.resultMeta(popupVideo)),
+                "Eight-digit dated release retains the known year without a false episode count");
+        popupVideo.year = "";
+        check(TvDetailAllSourceSearchDialog.resultMeta(popupVideo).isEmpty(),
+                "A date alone does not supply an inferred year");
+        popupVideo.remarks = "12345集全";
+        check(TvDetailAllSourceSearchDialog.resultMeta(popupVideo).isEmpty(),
+                "Long numbers cannot match as truncated episode counts");
         String detailUiSrc = readTvSrc("TvV17DetailScreen.java");
         String detailHostSrc = readTvSrc("TvDetailHost.java");
         String detailScreenSrc = readTvSrc("DetailScreen.java");
@@ -827,22 +923,48 @@ public final class TvOverhaulAcceptanceChecks {
 
         // 6c. Issue #3: TCL / Android TV adaptive icon & 16:9 banner on both application and MainActivity
         Path tvRes = Paths.get("android-tv", "src", "main", "res");
-        String manifest =
-                new String(
-                        Files.readAllBytes(
-                                Paths.get("android-tv", "src", "main", "AndroidManifest.xml")),
-                        StandardCharsets.UTF_8);
-        check(
-                manifest.contains("android:roundIcon=\"@mipmap/mm_tv_launcher\"")
-                        && manifest.contains("android:banner=\"@drawable/mm_tv_banner\"")
-                        && manifest.contains("android:logo=\"@drawable/mm_tv_banner\"")
-                        && manifest.contains("android:name=\".MainActivity\" android:icon=\"@mipmap/mm_tv_launcher\" android:banner=\"@drawable/mm_tv_banner\" android:logo=\"@drawable/mm_tv_banner\"")
-                        && Files.isRegularFile(tvRes.resolve("drawable/mm_tv_icon_bg.xml"))
+        final String androidNs = "http://schemas.android.com/apk/res/android";
+        final String icon = "@mipmap/mm_tv_launcher";
+        final String banner = "@drawable/mm_tv_banner";
+        DocumentBuilderFactory xml = DocumentBuilderFactory.newInstance();
+        xml.setNamespaceAware(true);
+        Element app = (Element) xml.newDocumentBuilder()
+                .parse(tvRes.resolveSibling("AndroidManifest.xml").toFile())
+                .getDocumentElement().getElementsByTagName("application").item(0);
+        check(app != null && icon.equals(app.getAttributeNS(androidNs, "icon"))
+                        && icon.equals(app.getAttributeNS(androidNs, "roundIcon"))
+                        && banner.equals(app.getAttributeNS(androidNs, "banner"))
+                        && banner.equals(app.getAttributeNS(androidNs, "logo")),
+                "TV application declares the adaptive icon, round icon, banner and logo");
+        Element main = null;
+        NodeList activities = app.getElementsByTagName("activity");
+        for (int i = 0; i < activities.getLength(); i++) {
+            Element activity = (Element) activities.item(i);
+            if (".MainActivity".equals(activity.getAttributeNS(androidNs, "name"))) {
+                main = activity;
+                break;
+            }
+        }
+        check(main != null && icon.equals(main.getAttributeNS(androidNs, "icon"))
+                        && banner.equals(main.getAttributeNS(androidNs, "banner"))
+                        && banner.equals(main.getAttributeNS(androidNs, "logo")),
+                "TV MainActivity declares the launcher icon, banner and logo");
+        check(Files.isRegularFile(tvRes.resolve("drawable/mm_tv_icon_bg.xml"))
                         && Files.isRegularFile(tvRes.resolve("mipmap-anydpi-v26/mm_tv_launcher.xml"))
                         && Files.isRegularFile(tvRes.resolve("mipmap-anydpi-v33/mm_tv_launcher.xml"))
                         && Files.isRegularFile(tvRes.resolve("drawable-xhdpi/mm_tv_banner.png"))
                         && Files.isRegularFile(tvRes.resolve("drawable-xhdpi/mm_tv_foreground.png")),
-                "Android TV manifest and resources provide full-bleed adaptive icon and 16:9 @drawable/mm_tv_banner for TCL & Android TV launchers");
+                "TV launcher resources exist for legacy and adaptive-icon generations");
+        java.awt.image.BufferedImage launchArt =
+                ImageIO.read(tvRes.resolve("drawable-xhdpi/tv_start_brand.png").toFile());
+        check(launchArt.getWidth() == 576 && launchArt.getHeight() == 396
+                        && launchArt.getColorModel().hasAlpha()
+                        && Files.isRegularFile(tvRes.resolve("drawable-xxxhdpi/tv_start_brand.xml"))
+                        && Files.isRegularFile(tvRes.resolve("drawable/tv_start_wordmark.xml")),
+                "TV launch lockup has a native xhdpi frame and high-density mark with vector lettering");
+        java.awt.image.BufferedImage tvBanner = ImageIO.read(tvRes.resolve("drawable-xhdpi/mm_tv_banner.png").toFile());
+        check(tvBanner != null && tvBanner.getWidth() * 9 == tvBanner.getHeight() * 16,
+                "TV launcher banner decodes at 16:9");
 
         // 6d. Issue #4: Built-in local live file browser fallback when TV lacks or stubs document picker
         String sourceCtlSrc = readTvSrc("SourceController.java");

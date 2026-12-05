@@ -88,6 +88,7 @@ public final class TvStabilityBehaviorChecks {
         testPosterUnbindAndPrivateDoubanGuards();
         testDoubanCrossPageWaiterValidation();
         testMpvBlockedDestroyNoMainThreadBlockAndNoZombie();
+        testMpvSeekReleaseOrdering();
         testVideoOutputStateMachineAndBoundedRecovery();
         testMpvBackgroundSurfaceRecreationAndWatchdog();
         testOverlayBufferingAndTerminalStalledClockBridge();
@@ -642,6 +643,42 @@ public final class TvStabilityBehaviorChecks {
      * wait exits promptly when Back is pressed, (4) Releasing the old destroy later does NOT
      * resurrect any zombie MPV instance.
      */
+    private static void testMpvSeekReleaseOrdering() throws Exception {
+        MpvPlayer.NativeLifecycleCoordinator coord = new MpvPlayer.NativeLifecycleCoordinator(new Object());
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        CountDownLatch seeking = new CountDownLatch(1);
+        CountDownLatch unblock = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        try {
+            long first = coord.tryAcquireCreateLeaseImmediate();
+            coord.enqueueCommand(first, worker, () -> {
+                seeking.countDown();
+                try {
+                    unblock.await(3, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            check("a stalled seek runs off the caller", seeking.await(1, TimeUnit.SECONDS));
+            coord.enqueueCommand(first, worker, () -> calls.addAndGet(100));
+            Future<?> teardown = coord.scheduleDestroy(first, worker, calls::incrementAndGet);
+            check("release revokes the old session without waiting for its seek",
+                    coord.isDestroying() && !teardown.isDone());
+            unblock.countDown();
+            teardown.get(2, TimeUnit.SECONDS);
+            long second = coord.tryAcquireCreateLeaseImmediate();
+            coord.enqueueCommand(first, worker, () -> calls.addAndGet(100));
+            coord.enqueueCommand(second, worker, () -> calls.addAndGet(10));
+            worker.submit(() -> {}).get(2, TimeUnit.SECONDS);
+            check("queued and late old-session commands cannot reach the replacement player",
+                    calls.get() == 11);
+            coord.abortCreateLease(second);
+        } finally {
+            unblock.countDown();
+            worker.shutdownNow();
+        }
+    }
+
     private static void testMpvBlockedDestroyNoMainThreadBlockAndNoZombie() throws Exception {
         final Object nativeLock = new Object();
         final MpvPlayer.NativeLifecycleCoordinator coord =
@@ -2733,10 +2770,12 @@ public final class TvStabilityBehaviorChecks {
         String sysSrc =
                 readSrc("android-tv/src/main/java/com/pilipala/marcomovie/SystemPlayer.java");
         String mpvSrc = readSrc("android-tv/src/main/java/com/pilipala/marcomovie/MpvPlayer.java");
-        int finishIdx = ctrlSrc.indexOf("static void finishSeek(");
-        String finishBody = finishIdx >= 0 ? ctrlSrc.substring(finishIdx, finishIdx + 700) : "";
+        int finishIdx = ctrlSrc.indexOf("private static void finishSeek(");
+        int finishEnd = ctrlSrc.indexOf("\n    }", finishIdx);
+        String finishBody = finishIdx >= 0 && finishEnd > finishIdx ? ctrlSrc.substring(finishIdx, finishEnd) : "";
         int recIdx = controlsSrc.indexOf("void recordUserSeek(");
-        String recBody = recIdx >= 0 ? controlsSrc.substring(recIdx, recIdx + 300) : "";
+        int recEnd = controlsSrc.indexOf("\n    }", recIdx);
+        String recBody = recIdx >= 0 && recEnd > recIdx ? controlsSrc.substring(recIdx, recEnd) : "";
         check(
                 "Production finishSeek syncs recordUserSeek (preventing stale displayPosition"
                         + " override) and resets PendingMigration before player.seekTo",

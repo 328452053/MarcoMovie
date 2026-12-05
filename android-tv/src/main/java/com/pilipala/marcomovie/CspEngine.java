@@ -206,25 +206,18 @@ public final class CspEngine implements SourceEngine {
         site = selected;
         if (!eligible(selected)) throw new IOException("此来源不是实验 CSP JAR 接口支持的 csp_ 站点");
         try {
-            String primaryJar =
-                    selected.jar != null && !selected.jar.trim().isEmpty()
-                            ? selected.jar
-                            : config.spider;
+            String primaryJar = selected.primaryJar(config);
+            String ownerDefault = selected.defaultJar(config);
             String requestedJar = primaryJar;
             File artifact;
             try {
                 artifact = obtain(application, primaryJar);
             } catch (Exception firstError) {
-                if (selected.jar != null
-                        && !selected.jar.trim().isEmpty()
-                        && config.spider != null
-                        && !config.spider.trim().isEmpty()
-                        && !selected.jar.equals(config.spider)) {
-                    artifact = obtain(application, config.spider);
-                    primaryJar = config.spider;
-                } else {
+                if (ownerDefault.isEmpty() || ownerDefault.equals(primaryJar)) {
                     throw firstError;
                 }
+                artifact = obtain(application, ownerDefault);
+                primaryJar = ownerDefault;
             }
             String resolvedSha = verifiedShaForFile(artifact);
             if (resolvedSha == null) resolvedSha = digest(artifact, "SHA-256");
@@ -1650,6 +1643,28 @@ public final class CspEngine implements SourceEngine {
         if (!expectedMd5.isEmpty() && !expectedMd5.equals(actualMd5)) return false;
         VERIFIED_CACHE.put(sha, new VerifiedArtifact(cached, actualSha, actualMd5));
         return true;
+    }
+
+    /** Routing hint only. The selector is written after verification in obtain(); loading still verifies the JAR. */
+    static String selectedContentId(File filesDir, String declaration) {
+        try {
+            String address = declaration.split("(?i);md5;", 2)[0];
+            if (address.startsWith("file:")) {
+                File local = new File(URI.create(address)).getCanonicalFile();
+                return local.getPath().startsWith(filesDir.getCanonicalPath() + File.separator)
+                        ? verifiedShaForFile(local) : null;
+            }
+            if (!Cms.isHttp(address)) return null;
+            File folder = new File(filesDir, "csp");
+            File choice = new File(folder, "selection-" + hex(declaration.getBytes("UTF-8")) + ".txt");
+            if (!choice.isFile() || choice.length() != 64) return null;
+            try (InputStream input = new FileInputStream(choice)) {
+                String id = Cms.read(input, 64);
+                return id.matches("[0-9a-f]{64}") && new File(folder, id + ".jar").isFile() ? id : null;
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     static File obtain(Context app, String declaration) throws Exception {
