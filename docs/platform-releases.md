@@ -1,6 +1,6 @@
 # Independent platform releases
 
-2026-12-06 Android TV 0.7.5 (117) refreshes Android 6 regression coverage for home-screen focus, remote navigation and switching saved subscriptions. [Android TV 0.7.5](releases/android-tv-v0.7.5.md)
+2026-12-06 Android TV 0.7.5 (117) fixes remote scrolling in long release notes and refreshes Android 6 regression coverage for home-screen focus, remote navigation and switching saved subscriptions. [Android TV 0.7.5](releases/android-tv-v0.7.5.md)
 
 2026-12-06 Android TV 0.7.4 (116) prefers explicitly marked Simplified Chinese TMDB title logos. This release also includes the TV preview's faster home carousel, source-native search, optional episode cards and seek thumbnails. [Android TV 0.7.4](releases/android-tv-v0.7.4.md)
 

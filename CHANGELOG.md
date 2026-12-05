@@ -1,6 +1,6 @@
 ## 2026-12-06 Android 电视 / 盒子 0.7.5
 
-更新 Android 6 电视的首页遥控导航和订阅切换回归验证。[电视端发布说明](docs/releases/android-tv-v0.7.5.md)
+修复长篇更新说明的遥控滚动和底部焦点，更新 Android 6 电视的首页导航与订阅切换回归验证。[电视端发布说明](docs/releases/android-tv-v0.7.5.md)
 
 ## 2026-12-06 Android 电视 / 盒子 0.7.4
 

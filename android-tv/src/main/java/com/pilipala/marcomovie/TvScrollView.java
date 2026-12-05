@@ -167,6 +167,7 @@ final class TvScrollView extends ScrollView {
     MotionLoop.Step motion;
     boolean focusing, layingOut;
     boolean readingMode;
+    View readingFooter;
     boolean suppressNextReveal;
     View pinnedTopFoldContainer;
     long lastReadingStep;
@@ -419,6 +420,13 @@ final class TvScrollView extends ScrollView {
         if (event.getRepeatCount() > 0 && event.getEventTime() - lastReadingStep < 90) return true;
         lastReadingStep = event.getEventTime();
         int reference = motion == null ? getScrollY() : goal;
+        if (direction == FOCUS_DOWN
+                && readingFooter != null
+                && reference == limit()
+                && getScrollY() == reference
+                && readingFooter.requestFocus(FOCUS_DOWN)) {
+            return true;
+        }
         int top = reference + a.dp(12), bottom = reference + getHeight() - a.dp(12);
         // A focusable prose block (e.g. release notes) keeps reading until its edge.
         // Action rows move focus immediately even when the next row is off-screen.

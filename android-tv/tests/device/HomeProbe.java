@@ -1877,93 +1877,139 @@ public final class HomeProbe extends Instrumentation {
                                 true));
         await(() -> tag("setting-tv_dock_position") != null);
         check("settings_use_reading_scroll", ui(() -> ((TvScrollView) a.scroll).readingMode));
-        runOnMainSync(
-                () ->
-                        a.open(
-                                new MainActivity.Screen(
-                                        () -> {
-                                            new UpdateScreen(a).show();
-                                            StringBuilder notes = new StringBuilder();
-                                            for (int n = 1; n <= 100; n++)
-                                                notes.append(n)
-                                                        .append(". 电视端更新内容：分类导航、清晰图标和遥控器体验。\n");
-                                            ((TextView) tag("update-notes"))
-                                                    .setText(notes.toString());
-                                        }),
-                                true));
-        await(
-                () ->
-                        tag("update-notes") != null
-                                && tag("update-notes").getHeight() > a.scroll.getHeight() * 2);
-        runOnMainSync(
-                () -> {
-                    tag("update-notes").requestFocus();
-                    a.scroll.scrollTo(0, 0);
-                });
-        key(KeyEvent.KEYCODE_DPAD_DOWN);
-        TvScrollView scroll = (TvScrollView) a.scroll;
-        int readingStep =
-                TvReadingScrollPolicy.step(
-                        scroll.getHeight() - a.dp(24),
-                        ((TextView) tag("update-notes")).getLineHeight(),
-                        a.dp(48));
-        check(
-                "long_update_down_scrolls_one_reading_page",
-                ui(
-                        () ->
-                                scroll.readingMode
-                                        && scroll.goal > 0
-                                        && scroll.goal <= readingStep
-                                        && tag("update-notes").hasFocus()));
-        await(() -> scroll.motion == null);
-        check(
-                "reading_step_does_not_skip_to_bottom",
-                ui(
-                        () ->
-                                scroll.getScrollY() <= readingStep
-                                        && scroll.getScrollY() < scroll.limit() / 4));
-        check(
-                "held_remote_does_not_queue_large_reading_jump",
-                ui(
-                        () -> {
-                            int before = scroll.getScrollY();
-                            long now = SystemClock.uptimeMillis();
-                            for (int n = 0; n < 12; n++)
-                                a.dispatchKeyEvent(
+        StringBuilder notes = new StringBuilder();
+        for (int n = 1; n <= 64; n++) {
+            notes.append("- 改进电视遥控器操作，第").append(n).append("条阅读样本。\n");
+        }
+        UpdateManager.Release sample =
+                new UpdateManager.Release(
+                        new JSONObject()
+                                .put("schema", 1)
+                                .put("versionName", "9.9.9")
+                                .put("versionCode", 999)
+                                .put("minSdk", 23)
+                                .put("size", 1024)
+                                .put("sha256", new String(new char[64]).replace('\0', 'a'))
+                                .put("url", UpdatePolicy.downloads("9.9.9", false)[1])
+                                .put("prerelease", false)
+                                .put("notes", notes.toString()),
+                        "stable",
+                        false);
+        UpdateManager updates = UpdateManager.get(a);
+        UpdateManager.Release original = updates.available;
+        try {
+            runOnMainSync(
+                    () -> {
+                        updates.available = sample;
+                        a.open(new MainActivity.Screen(() -> new UpdateScreen(a).show()), true);
+                    });
+            await(
+                    () ->
+                            tag("update-view-all-notes") != null
+                                    && tag("update-view-all-notes").isShown());
+            check(
+                    "update_page_shows_compact_preview",
+                    ui(
+                            () ->
+                                    !((TextView) tag("update-notes"))
+                                            .getText()
+                                            .toString()
+                                            .contains("第64条")));
+            click("update-view-all-notes");
+            await(
+                    () ->
+                            a.appDialog != null
+                                    && a.appDialog.getWindow().getDecorView().hasWindowFocus()
+                                    && a.appDialog
+                                                    .getWindow()
+                                                    .getDecorView()
+                                                    .findViewWithTag("update-full-notes")
+                                            != null);
+            TextView body =
+                    a.appDialog.getWindow().getDecorView().findViewWithTag("update-full-notes");
+            FrameLayout clip =
+                    a.appDialog.getWindow().getDecorView().findViewWithTag("scroll-viewport-clip");
+            TvScrollView scroll = (TvScrollView) clip.getChildAt(0);
+            await(() -> body.hasFocus() && scroll.limit() > scroll.getHeight() * 2);
+            check(
+                    "full_update_notes_include_last_item",
+                    ui(() -> scroll.readingMode && body.getText().toString().contains("第64条")));
+            int readingStep =
+                    TvReadingScrollPolicy.step(
+                            scroll.getHeight() - a.dp(24), body.getLineHeight(), a.dp(48));
+            key(KeyEvent.KEYCODE_DPAD_DOWN);
+            await(() -> scroll.motion == null);
+            check(
+                    "long_update_down_scrolls_one_reading_page",
+                    ui(
+                            () ->
+                                    body.hasFocus()
+                                            && scroll.getScrollY() > 0
+                                            && scroll.getScrollY() <= readingStep
+                                            && scroll.getScrollY() < scroll.limit()));
+            check(
+                    "held_remote_does_not_queue_large_reading_jump",
+                    ui(
+                            () -> {
+                                int before = scroll.getScrollY();
+                                long now = SystemClock.uptimeMillis();
+                                for (int n = 0; n < 12; n++) {
+                                    a.appDialog.dispatchKeyEvent(
+                                            new KeyEvent(
+                                                    now,
+                                                    now + n * 5,
+                                                    KeyEvent.ACTION_DOWN,
+                                                    KeyEvent.KEYCODE_DPAD_DOWN,
+                                                    n));
+                                }
+                                a.appDialog.dispatchKeyEvent(
                                         new KeyEvent(
                                                 now,
-                                                now + n * 5,
-                                                KeyEvent.ACTION_DOWN,
+                                                now + 60,
+                                                KeyEvent.ACTION_UP,
                                                 KeyEvent.KEYCODE_DPAD_DOWN,
-                                                n));
-                            return scroll.goal <= before + readingStep;
-                        }));
-        await(() -> scroll.motion == null);
-        int beforeUp = scroll.getScrollY();
-        key(KeyEvent.KEYCODE_DPAD_UP);
-        check(
-                "reading_up_reverses_by_one_reading_page",
-                ui(() -> scroll.goal < beforeUp && beforeUp - scroll.goal <= readingStep));
-        frame("long-update-reading");
-        runOnMainSync(
-                () -> {
-                    View action = tag("update-check");
-                    Rect area = new Rect(0, 0, action.getWidth(), action.getHeight());
-                    scroll.offsetDescendantRectToMyCoords(action, area);
-                    scroll.scrollTo(0, area.bottom - scroll.getHeight() + a.dp(40));
-                });
-        key(KeyEvent.KEYCODE_DPAD_DOWN);
-        check(
-                "reading_reaches_update_action_when_visible",
-                ui(() -> tag("update-check").hasFocus()));
-        runOnMainSync(
-                () -> {
-                    scroll.scrollTo(0, scroll.limit());
-                    tag("update-check").requestFocus();
-                    scroll.scrollTo(0, scroll.limit());
-                });
-        key(KeyEvent.KEYCODE_DPAD_DOWN);
-        check("reading_bottom_stays_bounded", ui(() -> scroll.goal <= scroll.limit()));
+                                                0));
+                                return scroll.goal > before && scroll.goal <= before + readingStep;
+                            }));
+            await(() -> scroll.motion == null);
+            int beforeUp = scroll.getScrollY();
+            key(KeyEvent.KEYCODE_DPAD_UP);
+            await(() -> scroll.motion == null);
+            check(
+                    "reading_up_reverses_by_one_reading_page",
+                    ui(
+                            () ->
+                                    body.hasFocus()
+                                            && scroll.getScrollY() < beforeUp
+                                            && beforeUp - scroll.getScrollY() <= readingStep));
+            frame("long-update-reading");
+            int maxSteps = scroll.limit() / Math.max(1, readingStep) + 2;
+            for (int n = 0; n < maxSteps && ui(() -> scroll.getScrollY() < scroll.limit()); n++) {
+                key(KeyEvent.KEYCODE_DPAD_DOWN);
+                await(() -> scroll.motion == null);
+            }
+            check(
+                    "reading_reaches_bottom_with_body_focused",
+                    ui(() -> body.hasFocus() && scroll.getScrollY() == scroll.limit()));
+            key(KeyEvent.KEYCODE_DPAD_DOWN);
+            check(
+                    "reading_reaches_close_action_at_bottom",
+                    ui(
+                            () ->
+                                    a.appDialog
+                                            .getWindow()
+                                            .getDecorView()
+                                            .findViewWithTag("dialog-action:-1")
+                                            .hasFocus()));
+            key(KeyEvent.KEYCODE_BACK);
+            await(() -> a.appDialog == null && tag("update-view-all-notes").hasFocus());
+        } finally {
+            runOnMainSync(
+                    () -> {
+                        if (a.appDialog != null) a.appDialog.dismiss();
+                        updates.available = original;
+                    });
+        }
         runOnMainSync(() -> a.open(new MainActivity.Screen(a::home), false));
         await(() -> tag("home-video:11") != null);
         check(
