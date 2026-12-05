@@ -506,7 +506,13 @@ final class HomeAmbient extends View {
             hasDeferredColors = true;
             return;
         }
-        if (left == first && right == second) return;
+        if (left == first && right == second) {
+            if (a.reduced && morphProgress < 1f) {
+                snapColors(first, second);
+                syncMotionLoop();
+            }
+            return;
+        }
         applied++;
         startLeft = curLeft;
         startRight = curRight;
@@ -516,6 +522,7 @@ final class HomeAmbient extends View {
         targetMid = deriveTertiary(first, second);
         if (a.reduced) {
             snapColors(first, second);
+            syncMotionLoop();
             if (!a.isTvDevice() && a.root != null) {
                 com.pilipala.glass.GlassworkSurface.invalidateBackdrop(a.root);
             }
