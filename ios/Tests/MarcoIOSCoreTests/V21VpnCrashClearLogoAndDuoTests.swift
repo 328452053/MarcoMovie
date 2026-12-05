@@ -41,24 +41,22 @@ final class V21VpnCrashClearLogoAndDuoTests: XCTestCase {
     // MARK: - 1. VPN Switch Crash Root-Cause Prevention
 
     func testV21QuickJSBridgeCancelInFlightPreservesLiveVmRotatesSessionsAndClosesSafelyAfterTimers() throws {
-        let bridge = try QuickJSBridge(siteKey: "v21_vpn_site", networkSession: nil)
+        let bridge = try QuickJSBridge()
         let sessionBefore = bridge.defaultSessionIdentityForTesting
         XCTAssertNotNil(sessionBefore)
 
         // Schedule timers inside JS, then simulate a VPN transition cancelling in-flight ops & rotating URLSessions
         // WITHOUT tearing down the active QuickJS runtime.
-        let op1 = bridge.allocateOperationId()
-        _ = try bridge.runOperationSync(opId: op1) {
-            try bridge.eval(
-                """
-                globalThis.__v21_fired = 0;
-                setTimeout(function() { globalThis.__v21_fired += 1; }, 5000);
-                setInterval(function() { globalThis.__v21_fired += 1; }, 5000);
-                "armed";
-                """,
-                filename: "v21_timer_probe.js"
-            )
-        }
+        let armed = try bridge.evaluate(
+            """
+            globalThis.__v21_fired = 0;
+            setTimeout(function() { globalThis.__v21_fired += 1; }, 5000);
+            setInterval(function() { globalThis.__v21_fired += 1; }, 5000);
+            "armed";
+            """,
+            filename: "v21_timer_probe.js"
+        )
+        XCTAssertEqual(armed, "armed")
 
         bridge.cancelInFlightOperationsAndRotateSessions()
 
@@ -67,11 +65,8 @@ final class V21VpnCrashClearLogoAndDuoTests: XCTestCase {
         XCTAssertNotEqual(sessionBefore, sessionAfter, "VPN transition must rotate QuickJSBridge URLSession pool")
 
         // The live VM must STILL be usable after VPN transition without re-instantiation!
-        let op2 = bridge.allocateOperationId()
-        let evalAfterVpn = try bridge.runOperationSync(opId: op2) {
-            try bridge.eval("1 + 41", filename: "v21_post_vpn.js")
-        }
-        XCTAssertEqual(evalAfterVpn.toInt32(), 42, "Active QuickJS VM must stay healthy across VPN transitions")
+        let evalAfterVpn = try bridge.evaluate("1 + 41", filename: "v21_post_vpn.js")
+        XCTAssertEqual(evalAfterVpn, "42", "Active QuickJS VM must stay healthy across VPN transitions")
 
         // Repeated close() with residual closures/timers must never crash or assert in JS_FreeRuntime
         bridge.close()
@@ -84,9 +79,7 @@ final class V21VpnCrashClearLogoAndDuoTests: XCTestCase {
             initialSnapshot: NetworkEnvironmentSnapshot(
                 isSatisfied: true,
                 activeTunnelInterfaces: [],
-                interfaceTypes: ["wifi"],
-                usesExpensive: false,
-                usesConstrained: false
+                primaryInterfaceNames: ["en0"]
             )
         )
 
@@ -104,15 +97,13 @@ final class V21VpnCrashClearLogoAndDuoTests: XCTestCase {
 
         // Trigger VPN toggle from a background queue
         DispatchQueue.global(qos: .userInitiated).async {
-            coordinator.simulatePathUpdateForTesting(
-                NetworkEnvironmentSnapshot(
+            coordinator.simulateTransitionForTesting(
+                to: NetworkEnvironmentSnapshot(
                     isSatisfied: true,
                     activeTunnelInterfaces: ["utun4"],
-                    interfaceTypes: ["wifi"],
-                    usesExpensive: false,
-                    usesConstrained: false
+                    primaryInterfaceNames: ["en0"]
                 ),
-                debounceSeconds: 0.0
+                trigger: "v21_vpn_toggle_test"
             )
         }
 
@@ -138,8 +129,8 @@ final class V21VpnCrashClearLogoAndDuoTests: XCTestCase {
     }
 
     func testV21PythonAndCatpawRuntimeHostResetSingleFlightCoalescing() async {
-        let pythonHost = PythonSourceHost(storage: StorageService())
-        let catpawHost = CatpawSourceHost(storage: StorageService())
+        let pythonHost = PythonSourceHost()
+        let catpawHost = CatpawSourceHost()
 
         await withTaskGroup(of: Void.self) { group in
             for _ in 0..<4 {
@@ -277,21 +268,30 @@ final class V21VpnCrashClearLogoAndDuoTests: XCTestCase {
         <html><head><title>三体（刘慈欣创作的长篇科幻小说）_百度百科</title></head>
         <body><dt>出版社</dt><dd>重庆出版社</dd><dt>ISBN</dt><dd>9787536692930</dd><dt>页数</dt><dd>302页</dd></body></html>
         """
-        XCTAssertTrue(BookCoverArtworkFilter.isLikelyBaiduBaikeBookPage(html: bookBaikeHtml))
+        XCTAssertTrue(
+            BookCoverArtworkFilter.isLikelyBaiduBaikeBookPage(
+                pageTitle: "三体（刘慈欣创作的长篇科幻小说）_百度百科",
+                htmlPrefix: bookBaikeHtml
+            )
+        )
 
         let dramaBaikeHtml = """
         <html><head><title>三体（2023年杨磊执导的电视剧）_百度百科</title></head>
         <body><dt>导演</dt><dd>杨磊</dd><dt>主演</dt><dd>张鲁一、于和伟</dd><dt>集数</dt><dd>30集</dd></body></html>
         """
-        XCTAssertFalse(BookCoverArtworkFilter.isLikelyBaiduBaikeBookPage(html: dramaBaikeHtml))
+        XCTAssertFalse(
+            BookCoverArtworkFilter.isLikelyBaiduBaikeBookPage(
+                pageTitle: "三体（2023年杨磊执导的电视剧）_百度百科",
+                htmlPrefix: dramaBaikeHtml
+            )
+        )
 
         // Douban Rexxar / Suggest item filtering
         XCTAssertTrue(
             BookCoverArtworkFilter.isBlockedDoubanItem(
                 targetType: "book",
-                layout: "subject",
-                url: bookUrl,
-                posterUrl: "https://img1.doubanio.com/view/subject/l/public/s2768378.jpg",
+                itemUrl: bookUrl,
+                coverUrl: "https://img1.doubanio.com/view/subject/l/public/s2768378.jpg",
                 title: "三体",
                 subtitle: "刘慈欣 / 重庆出版社"
             )
@@ -299,9 +299,8 @@ final class V21VpnCrashClearLogoAndDuoTests: XCTestCase {
         XCTAssertFalse(
             BookCoverArtworkFilter.isBlockedDoubanItem(
                 targetType: "tv",
-                layout: "subject",
-                url: "https://movie.douban.com/subject/26647087/",
-                posterUrl: "https://img1.doubanio.com/view/photo/s_ratio_poster/public/p2886495023.jpg",
+                itemUrl: "https://movie.douban.com/subject/26647087/",
+                coverUrl: "https://img1.doubanio.com/view/photo/s_ratio_poster/public/p2886495023.jpg",
                 title: "三体",
                 subtitle: "2023 / 中国大陆 / 科幻"
             )
