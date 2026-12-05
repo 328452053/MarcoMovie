@@ -90,8 +90,7 @@ final class SourceController {
                 || HttpT4Engine.eligible(s)
                 || s.supported()
                 || (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
-                        && ((CspEngine.eligible(s)
-                                        && !s.primaryJar(cfg).isEmpty())
+                        && ((CspEngine.eligible(s) && !s.primaryJar(cfg).isEmpty())
                                 || ((JsEngine.eligible(s) || DrpyEngine.eligible(s))
                                         && cfg != null)));
     }
@@ -620,9 +619,9 @@ final class SourceController {
                         () -> {
                             try {
                                 if (a.detailCache.get(key) != null) return;
-                                String disk = usableDetailResponse(readDetailDiskCache(a, site, id));
-                                if (disk != null
-                                        && epoch == a.engineEpoch) {
+                                String disk =
+                                        usableDetailResponse(readDetailDiskCache(a, site, id));
+                                if (disk != null && epoch == a.engineEpoch) {
                                     a.detailCache.put(key, disk);
                                     return;
                                 }
@@ -630,7 +629,9 @@ final class SourceController {
                                         a.detailFlights.get(
                                                 key,
                                                 () -> {
-                                                    String cached = usableDetailResponse(a.detailCache.get(key));
+                                                    String cached =
+                                                            usableDetailResponse(
+                                                                    a.detailCache.get(key));
                                                     if (cached != null) return cached;
                                                     long[] phases = new long[2];
                                                     String fetched =
@@ -639,7 +640,8 @@ final class SourceController {
                                                                     () -> source.detail(id));
                                                     if (fetched != null
                                                             && epoch == a.engineEpoch
-                                                            && usableDetailResponse(fetched) != null) {
+                                                            && usableDetailResponse(fetched)
+                                                                    != null) {
                                                         a.detailCache.put(key, fetched);
                                                         if (!privateAtStart && !a.privateMode) {
                                                             writeDetailDiskCache(
@@ -657,7 +659,9 @@ final class SourceController {
         if (raw == null) return null;
         try {
             Cms.Listing listing = Cms.listing(raw);
-            return !listing.videos.isEmpty() && Cms.hasReadyLines(listing.videos.get(0)) ? raw : null;
+            return !listing.videos.isEmpty() && Cms.hasReadyLines(listing.videos.get(0))
+                    ? raw
+                    : null;
         } catch (Exception invalid) {
             return null;
         }
@@ -678,8 +682,12 @@ final class SourceController {
     }
 
     static void loadDetail(
-            MainActivity a, Cms.Site site, String id, MainActivity.Done<Cms.Video> done,
-            MainActivity.Done<Throwable> onError, boolean refresh) {
+            MainActivity a,
+            Cms.Site site,
+            String id,
+            MainActivity.Done<Cms.Video> done,
+            MainActivity.Done<Throwable> onError,
+            boolean refresh) {
         final int ticket = a.generation, epoch = a.engineEpoch;
         final TvSearchContext detailContext =
                 new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
@@ -693,9 +701,13 @@ final class SourceController {
                                 timing.dispatched = SystemClock.elapsedRealtime();
                                 final boolean skipDetailCache =
                                         refresh || site != null && site.isNetdiskSite();
-                                String raw = skipDetailCache ? null : usableDetailResponse(a.detailCache.get(key));
+                                String raw =
+                                        skipDetailCache
+                                                ? null
+                                                : usableDetailResponse(a.detailCache.get(key));
                                 if (raw == null && !skipDetailCache) {
-                                    String disk = usableDetailResponse(readDetailDiskCache(a, site, id));
+                                    String disk =
+                                            usableDetailResponse(readDetailDiskCache(a, site, id));
                                     if (disk != null) {
                                         raw = disk;
                                         if (detailContext.matches(
@@ -714,7 +726,9 @@ final class SourceController {
                                                         String cached =
                                                                 skipDetailCache
                                                                         ? null
-                                                                        : usableDetailResponse(a.detailCache.get(key));
+                                                                        : usableDetailResponse(
+                                                                                a.detailCache.get(
+                                                                                        key));
                                                         if (cached != null) return cached;
                                                         SourceEngine source =
                                                                 engine(a, site, detailContext);
@@ -2635,28 +2649,70 @@ final class SourceController {
 
         if (a.config != null) {
             try {
-                List<LiveCatalog.Source> embedded = LiveCatalog.sources(a.config.raw, a.configOrigin);
-                if (!embedded.isEmpty()) panel.addView(liveDialogAction(a, "管理订阅自带直播源", false, () -> {
-                    LinearLayout feedList = a.vertical();
-                    for (LiveCatalog.Source feed : embedded) {
-                        String id = LiveController.liveFeedId(feed);
-                        android.widget.Button choice = a.navButton("", "feed-" + id, () -> {});
-                        Runnable label = () -> choice.setText((a.prefs.getStringSet(Prefs.TV_DISABLED_LIVE_FEEDS,
-                                java.util.Collections.emptySet()).contains(id) ? "已停用 · " : "已启用 · ") + feed.owner + " · " + feed.name);
-                        label.run();
-                        choice.setOnClickListener(v -> {
-                            java.util.Set<String> disabled = new java.util.HashSet<>(a.prefs.getStringSet(
-                                    Prefs.TV_DISABLED_LIVE_FEEDS, java.util.Collections.emptySet()));
-                            if (!disabled.remove(id)) disabled.add(id);
-                            a.prefs.edit().putStringSet(Prefs.TV_DISABLED_LIVE_FEEDS, disabled).apply();
-                            LiveController.invalidateFeedCache();
-                            label.run();
-                        });
-                        feedList.addView(choice);
-                    }
-                    new AppDialog.Builder(a).setTitle("订阅自带直播源").setView(feedList).setPositiveButton("完成", null).show();
-                }));
-            } catch (Exception ignored) { }
+                List<LiveCatalog.Source> embedded =
+                        LiveCatalog.sources(a.config.raw, a.configOrigin);
+                if (!embedded.isEmpty())
+                    panel.addView(
+                            liveDialogAction(
+                                    a,
+                                    "管理订阅自带直播源",
+                                    false,
+                                    () -> {
+                                        LinearLayout feedList = a.vertical();
+                                        for (LiveCatalog.Source feed : embedded) {
+                                            String id = LiveController.liveFeedId(feed);
+                                            android.widget.Button choice =
+                                                    a.navButton("", "feed-" + id, () -> {});
+                                            Runnable label =
+                                                    () ->
+                                                            choice.setText(
+                                                                    (a.prefs
+                                                                                            .getStringSet(
+                                                                                                    Prefs
+                                                                                                            .TV_DISABLED_LIVE_FEEDS,
+                                                                                                    java
+                                                                                                            .util
+                                                                                                            .Collections
+                                                                                                            .emptySet())
+                                                                                            .contains(
+                                                                                                    id)
+                                                                                    ? "已停用 · "
+                                                                                    : "已启用 · ")
+                                                                            + feed.owner
+                                                                            + " · "
+                                                                            + feed.name);
+                                            label.run();
+                                            choice.setOnClickListener(
+                                                    v -> {
+                                                        java.util.Set<String> disabled =
+                                                                new java.util.HashSet<>(
+                                                                        a.prefs.getStringSet(
+                                                                                Prefs
+                                                                                        .TV_DISABLED_LIVE_FEEDS,
+                                                                                java.util
+                                                                                        .Collections
+                                                                                        .emptySet()));
+                                                        if (!disabled.remove(id)) disabled.add(id);
+                                                        a.prefs
+                                                                .edit()
+                                                                .putStringSet(
+                                                                        Prefs
+                                                                                .TV_DISABLED_LIVE_FEEDS,
+                                                                        disabled)
+                                                                .apply();
+                                                        LiveController.invalidateFeedCache();
+                                                        label.run();
+                                                    });
+                                            feedList.addView(choice);
+                                        }
+                                        new AppDialog.Builder(a)
+                                                .setTitle("订阅自带直播源")
+                                                .setView(feedList)
+                                                .setPositiveButton("完成", null)
+                                                .show();
+                                    }));
+            } catch (Exception ignored) {
+            }
         }
         String epgCur = a.prefs.getString(Prefs.LIVE_EPG_URL, "");
         panel.addView(

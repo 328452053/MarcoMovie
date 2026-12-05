@@ -107,10 +107,7 @@ final class AccountPanel {
             int visibleH, int headH, int footerH, int verticalGapsPx, int outerMarginYPx) {
         int budget = Math.max(0, visibleH - Math.max(0, outerMarginYPx));
         int avail =
-                budget
-                        - Math.max(0, headH)
-                        - Math.max(0, footerH)
-                        - Math.max(0, verticalGapsPx);
+                budget - Math.max(0, headH) - Math.max(0, footerH) - Math.max(0, verticalGapsPx);
         return Math.max(0, avail);
     }
 
@@ -162,8 +159,7 @@ final class AccountPanel {
                 lp.dimAmount = .58f;
                 win.setAttributes(lp);
             }
-            final View restoreTarget =
-                    savedTvFocusRef != null ? savedTvFocusRef.get() : null;
+            final View restoreTarget = savedTvFocusRef != null ? savedTvFocusRef.get() : null;
             final View fallback = decor.findViewWithTag("account-drive:quark");
             decor.post(
                     () -> {
@@ -181,8 +177,7 @@ final class AccountPanel {
         }
     }
 
-    private static View buildTvSectionHeader(
-            MainActivity a, String title, String subtitle) {
+    private static View buildTvSectionHeader(MainActivity a, String title, String subtitle) {
         LinearLayout row = a.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(a.dp(2), a.dp(4), a.dp(2), a.dp(6));
@@ -957,7 +952,8 @@ final class AccountPanel {
         final Cms.Site[] activeSiteRef =
                 new Cms.Site[] {allConfigCenters.isEmpty() ? null : allConfigCenters.get(0)};
 
-        int panelW = Math.min(a.dp(1080), a.windowWidth() - Math.min(a.dp(72), a.windowWidth() / 10));
+        int panelW =
+                Math.min(a.dp(1080), a.windowWidth() - Math.min(a.dp(72), a.windowWidth() / 10));
         int panelH = a.windowHeight() - Math.min(a.dp(48), a.windowHeight() / 10);
         int gridColumns = Math.max(1, Math.min(3, (panelW - a.dp(48)) / a.dp(208)));
         LinearLayout panel = a.vertical();
@@ -974,7 +970,10 @@ final class AccountPanel {
                         new int[] {0xf724242b, 0xfa15161b});
         cardBg.setCornerRadius(a.dp(24));
         cardBg.setStroke(Math.max(1, a.dp(0.9f)), 0x34ffffff);
-        panel.setBackground(a.isTvDevice() ? TvGlassTier.createLiquidPanel(a, a.dp(24), TvGlassTier.currentTier(a)) : cardBg);
+        panel.setBackground(
+                a.isTvDevice()
+                        ? TvGlassTier.createLiquidPanel(a, a.dp(24), TvGlassTier.currentTier(a))
+                        : cardBg);
 
         // Header row: title + storage permission pill
         LinearLayout headRow = a.row();
@@ -1046,8 +1045,7 @@ final class AccountPanel {
         final Runnable[] reloadEmbeddedConfigRef = new Runnable[1];
 
         body.addView(
-                buildTvSectionHeader(
-                        a, "核心网盘账号区", "支持跨源自动同步 · 按菜单键/长按可填 Cookie"),
+                buildTvSectionHeader(a, "核心网盘账号区", "支持跨源自动同步 · 按菜单键/长按可填 Cookie"),
                 new LinearLayout.LayoutParams(-1, -2));
         final LinearLayout multiSubMergeSlot = a.vertical();
         multiSubMergeSlot.setClipChildren(false);
@@ -1157,10 +1155,15 @@ final class AccountPanel {
                         String stateBadge = loggedIn ? "已配置 · 点击重新扫码" : "未登录 · 点击扫码登录";
                         android.text.SpannableString label =
                                 new android.text.SpannableString(titleLine + "\n" + stateBadge);
-                        label.setSpan(new android.text.style.StyleSpan(Typeface.BOLD),
-                                0, titleLine.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                        label.setSpan(new android.text.style.RelativeSizeSpan(.76f),
-                                titleLine.length() + 1, label.length(),
+                        label.setSpan(
+                                new android.text.style.StyleSpan(Typeface.BOLD),
+                                0,
+                                titleLine.length(),
+                                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        label.setSpan(
+                                new android.text.style.RelativeSizeSpan(.76f),
+                                titleLine.length() + 1,
+                                label.length(),
                                 android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                         btn.setText(label);
                         btn.setSelected(loggedIn);
@@ -1170,8 +1173,7 @@ final class AccountPanel {
 
         // Section 2: Utility Action Row (keeps AccountPanel open!)
         body.addView(
-                buildTvSectionHeader(
-                        a, "全局顺序与同步工具区", "多源凭据同步与网盘优先级排序"),
+                buildTvSectionHeader(a, "全局顺序与同步工具区", "多源凭据同步与网盘优先级排序"),
                 new LinearLayout.LayoutParams(-1, -2));
         String[] labels = {"同步到全部源", "Cookie 凭据", "网盘优先顺序", "网盘搜索顺序"};
         String[] actions = {"syncAllSources", "pushCkShow", "panSortShow", "panSourceSortShow"};
@@ -1195,8 +1197,7 @@ final class AccountPanel {
                                     }
                                     PluginDialogStyler.clearDirectDriveForward();
                                     PluginDialogStyler.watch(a);
-                                    new SettingsScreen(a)
-                                            .accountAction(action, activeSiteRef[0]);
+                                    new SettingsScreen(a).accountAction(action, activeSiteRef[0]);
                                 });
                     });
             UiCompat.setDefaultFocusHighlightEnabled(item, false);
@@ -1236,8 +1237,7 @@ final class AccountPanel {
 
         // Section 3: Embedded Auto-Compatible Subscription Source Config Center & Extensions
         body.addView(
-                buildTvSectionHeader(
-                        a, "订阅源配置扩展区", "源内扩展菜单、AList 挂载与本机配置"),
+                buildTvSectionHeader(a, "订阅源配置扩展区", "源内扩展菜单、AList 挂载与本机配置"),
                 new LinearLayout.LayoutParams(-1, -2));
         final LinearLayout configEmbedBox = a.vertical();
         configEmbedBox.setTag("account-config-center-embed");

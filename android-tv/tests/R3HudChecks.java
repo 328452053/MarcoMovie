@@ -463,14 +463,15 @@ public final class R3HudChecks {
                 syncClockStart > 0 && syncClockEnd > syncClockStart
                         ? chromeSrc.substring(syncClockStart, syncClockEnd)
                         : "";
+        String clockCalls = syncClockBody.replaceAll("\\s+", "");
         int suppressIdx =
-                syncClockBody.indexOf(
-                        "shouldSuppressLiveHudRedraws(true, hdrSurfaceActive, a.controlsVisible);");
-        int bringIdx = syncClockBody.indexOf("tvTopRightHud.bringToFront()");
+                clockCalls.indexOf(
+                        "shouldSuppressLiveHudRedraws(true,hdrSurfaceActive,a.controlsVisible);");
+        int bringIdx = clockCalls.indexOf("tvTopRightHud.bringToFront()");
         check(
                 chromeSrc.contains("shouldRefreshHudText(lastHudProgressKey, key,")
-                        && syncClockBody.contains("shouldRefreshHudText(lastPersistentClockText, now,")
-                        && syncClockBody.contains("wasHudHidden || (hudProgressView")
+                        && clockCalls.contains("shouldRefreshHudText(lastPersistentClockText,now,")
+                        && clockCalls.contains("wasHudHidden||(hudProgressView")
                         && suppressIdx > 0
                         && bringIdx > suppressIdx
                         && syncClockBody.contains("shouldBringTopRightHudToFront(")
@@ -487,16 +488,23 @@ public final class R3HudChecks {
             for (boolean multi : new boolean[] {false, true}) {
                 java.util.List<String> mounted =
                         TvPlayerToolbarOrder.visibleOrderForSession(saved, modern, false, multi);
-                check(!mounted.contains(TvPlayerToolbarOrder.KEY_DANMAKU)
+                check(
+                        !mounted.contains(TvPlayerToolbarOrder.KEY_DANMAKU)
                                 && mounted.contains(TvPlayerToolbarOrder.KEY_MORE),
-                        "Removed danmu stays out of saved TV toolbar for modern=" + modern + ", multi=" + multi);
+                        "Removed danmu stays out of saved TV toolbar for modern="
+                                + modern
+                                + ", multi="
+                                + multi);
             }
         }
-        String controls = readJava("PlaybackControls.java");
-        check(!controls.contains("registerHiddenAction(TvPlayerToolbarOrder.KEY_DANMAKU")
-                        && controls.contains("!renderedTvToolbarOrder.equals(TvPlayerToolbarOrder.saved(")
-                        && controls.contains("buttons.get(key) != anchor")
-                        && controls.contains("actions.add(() -> danmaku(() -> more(danmuFallbackIdx)))"),
+        String controls = readJava("PlaybackControls.java").replaceAll("\\s+", "");
+        check(
+                !controls.contains("registerHiddenAction(TvPlayerToolbarOrder.KEY_DANMAKU")
+                        && controls.contains(
+                                "!renderedTvToolbarOrder.equals(TvPlayerToolbarOrder.saved(")
+                        && controls.contains("buttons.get(key)!=anchor")
+                        && controls.contains(
+                                "actions.add(()->danmaku(()->more(danmuFallbackIdx)))"),
                 "Reopening the toolbar reconciles its saved arrangement and only current buttons own tooltips");
     }
 

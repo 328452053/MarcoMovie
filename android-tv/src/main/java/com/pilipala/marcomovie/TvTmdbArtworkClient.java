@@ -453,9 +453,7 @@ final class TvTmdbArtworkClient {
             if (outcome != null && outcome.result != null && outcome.result.hasAnyArtwork()) {
                 return outcome.result;
             }
-            if (outcome != null
-                    && outcome.interrupted
-                    && !isCallerCancelled(callerScope)) {
+            if (outcome != null && outcome.interrupted && !isCallerCancelled(callerScope)) {
                 FetchOutcome retry =
                         executeInFlight(
                                 cacheKey,
@@ -625,7 +623,9 @@ final class TvTmdbArtworkClient {
                 // and verified alternative/original titles (Douban sub_title / English filename).
                 Set<String> altQueries = new LinkedHashSet<>();
                 String sequelPrefix = ImmersivePoster.extractSequelPrefixBeforeSubtitle(title);
-                if (sequelPrefix != null && !sequelPrefix.isEmpty() && !sequelPrefix.equals(title)) {
+                if (sequelPrefix != null
+                        && !sequelPrefix.isEmpty()
+                        && !sequelPrefix.equals(title)) {
                     altQueries.add(sequelPrefix);
                 }
                 String strippedBase = stripSeasonQualifier(title);
@@ -664,14 +664,11 @@ final class TvTmdbArtworkClient {
                             httpGetApiJsonDetailed(altUrl, bearer ? apiKey : "", 1800, 2200);
                     if (altRes.transientFailure) {
                         return new FetchOutcome(
-                                null,
-                                false,
-                                altRes.interrupted || isCallerCancelled(callerScope));
+                                null, false, altRes.interrupted || isCallerCancelled(callerScope));
                     }
                     if (!altRes.isDefinitiveNotFound()) {
                         if (!altRes.isSuccessJson() || !hasValidTmdbSearchResults(altRes.body)) {
-                            return new FetchOutcome(
-                                    null, false, isCallerCancelled(callerScope));
+                            return new FetchOutcome(null, false, isCallerCancelled(callerScope));
                         }
                         best = parseTmdbSearchBest(altRes.body, alt, year, likelyTvSeries);
                         if (best == null) {
@@ -694,7 +691,8 @@ final class TvTmdbArtworkClient {
                             + "/"
                             + tmdbId
                             // An explicit detail language also filters appended images server-side.
-                            // Keep localized search, but request the full image set for logo fallback.
+                            // Keep localized search, but request the full image set for logo
+                            // fallback.
                             + "?append_to_response=images"
                             + (bearer ? "" : "&api_key=" + URLEncoder.encode(apiKey, "UTF-8"));
             ApiJsonResponse detailRes =
@@ -899,8 +897,7 @@ final class TvTmdbArtworkClient {
                         "tv".equals(mediaType)
                                 ? item.optString("first_air_date", "")
                                 : item.optString("release_date", "");
-                int itemYear =
-                        date.length() >= 4 ? parseYearInt(date.substring(0, 4)) : 0;
+                int itemYear = date.length() >= 4 ? parseYearInt(date.substring(0, 4)) : 0;
                 if (wantYear > 0 && itemYear > 0) {
                     int diff = Math.abs(wantYear - itemYear);
                     if (diff == 0) {
@@ -911,7 +908,8 @@ final class TvTmdbArtworkClient {
                             && (targetIsSequel || matchedViaBaseTitle)
                             && wantYear > itemYear
                             && (wantYear - itemYear) <= 12) {
-                        // Valid parent TV series premiere date for a later season (e.g. 2019 -> S2 2024)
+                        // Valid parent TV series premiere date for a later season (e.g. 2019 -> S2
+                        // 2024)
                         score += 15;
                     } else if (itemYear > wantYear + 2) {
                         // Future remake/reboot cannot be the parent series of an earlier release
@@ -1038,15 +1036,20 @@ final class TvTmdbArtworkClient {
                         if (ar >= 1.75d && ar <= 5.5d) score += 16.0;
                         else if (ar >= 1.35d && ar < 1.75d) score += 10.0;
                         else if (ar >= 0.85d && ar < 1.35d) score += 4.0;
-                        score += Math.max(0.0, Math.min(15.0, l.optDouble("vote_average", 0.0) * 1.5));
+                        score +=
+                                Math.max(
+                                        0.0,
+                                        Math.min(15.0, l.optDouble("vote_average", 0.0) * 1.5));
                         score += Math.max(0.0, Math.min(6.0, l.optInt("vote_count", 0) * 0.4));
 
                         if (language > bestLogoLanguage || score > bestLogoScore) {
                             bestLogoLanguage = language;
                             bestLogoScore = score;
                             // TMDB serves a PNG rendition of an SVG at the same path stem.
-                            bestLogoPath = fp.toLowerCase(Locale.ROOT).endsWith(".svg")
-                                    ? fp.substring(0, fp.length() - 4) + ".png" : fp;
+                            bestLogoPath =
+                                    fp.toLowerCase(Locale.ROOT).endsWith(".svg")
+                                            ? fp.substring(0, fp.length() - 4) + ".png"
+                                            : fp;
                             bestLogoW = w;
                         }
                     }
@@ -1145,7 +1148,8 @@ final class TvTmdbArtworkClient {
         String lower = host.toLowerCase(Locale.ROOT);
         GOOD_HOST_IP.remove(lower, ip);
         if (BAD_HOST_IP_UNTIL.size() > 128) BAD_HOST_IP_UNTIL.clear();
-        BAD_HOST_IP_UNTIL.put(badIpKey(lower, ip), Long.valueOf(System.currentTimeMillis() + BAD_IP_TTL_MS));
+        BAD_HOST_IP_UNTIL.put(
+                badIpKey(lower, ip), Long.valueOf(System.currentTimeMillis() + BAD_IP_TTL_MS));
     }
 
     static void markLastHostIpFailed(String host) {
@@ -1243,7 +1247,8 @@ final class TvTmdbArtworkClient {
                         : originalHost;
         if ("https".equalsIgnoreCase(url.getProtocol())) {
             URL rewritten = new URL("https", ipLiteral, port, url.getFile());
-            HttpsURLConnection https = (HttpsURLConnection) ProxyAddress.openHttpConnection(rewritten);
+            HttpsURLConnection https =
+                    (HttpsURLConnection) ProxyAddress.openHttpConnection(rewritten);
             SSLSocketFactory baseFactory = HttpsURLConnection.getDefaultSSLSocketFactory();
             if (Build.VERSION.SDK_INT < 24) {
                 SSLSocketFactory compat = Cms.buildCompositeIsrgSocketFactory();
@@ -1273,13 +1278,19 @@ final class TvTmdbArtworkClient {
     }
 
     /** Relative paths are produced by the TV episode metadata resolver, never by a source. */
-    static JSONObject requestEpisodeMetadata(Context ctx, String relativePath, String language) throws Exception {
+    static JSONObject requestEpisodeMetadata(Context ctx, String relativePath, String language)
+            throws Exception {
         String key = getApiKey(ctx);
         if (key.length() < 16) return null;
         boolean bearer = isBearerToken(key);
-        String address = getApiBaseUrl(ctx) + "/3" + relativePath
-                + (relativePath.contains("?") ? "&" : "?") + "language=" + ("en-US".equals(language) ? "en-US" : "zh-CN")
-                + (bearer ? "" : "&api_key=" + URLEncoder.encode(key, "UTF-8"));
+        String address =
+                getApiBaseUrl(ctx)
+                        + "/3"
+                        + relativePath
+                        + (relativePath.contains("?") ? "&" : "?")
+                        + "language="
+                        + ("en-US".equals(language) ? "en-US" : "zh-CN")
+                        + (bearer ? "" : "&api_key=" + URLEncoder.encode(key, "UTF-8"));
         ApiJsonResponse response = httpGetApiJsonDetailed(address, bearer ? key : "", 2200, 2800);
         if (response.isDefinitiveNotFound()) return new JSONObject();
         return response.isSuccessJson() ? new JSONObject(response.body) : null;
@@ -1460,7 +1471,8 @@ final class TvTmdbArtworkClient {
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestProperty("Accept", "image/webp,image/png,image/jpeg,*/*;q=0.8");
                 conn.setRequestProperty("User-Agent", Cms.USER_AGENT);
-                Map<String, String> embyHeaders = ImageLoader.resolveEmbyImageHeaders(ctx, currentUrl);
+                Map<String, String> embyHeaders =
+                        ImageLoader.resolveEmbyImageHeaders(ctx, currentUrl);
                 for (Map.Entry<String, String> h : embyHeaders.entrySet()) {
                     conn.setRequestProperty(h.getKey(), h.getValue());
                 }
@@ -1534,14 +1546,7 @@ final class TvTmdbArtworkClient {
 
         final EditText keyInput = buildField(a, getApiKey(a), "留空则停用 TMDB（使用豆瓣/B站免 Key 竞速）", true);
         body.addView(
-                TvQrInputHelper.wrap(
-                        a,
-                        keyInput,
-                        "TMDB API Key",
-                        false,
-                        true,
-                        false,
-                        null),
+                TvQrInputHelper.wrap(a, keyInput, "TMDB API Key", false, true, false, null),
                 new LinearLayout.LayoutParams(-1, -2));
         a.gap(body, 12);
 
@@ -1550,8 +1555,7 @@ final class TvTmdbArtworkClient {
         body.addView(apiProxyLabel);
         a.gap(body, 6);
 
-        final EditText apiProxyInput =
-                buildField(a, getApiProxy(a), "留空直连官方接口（内置 DoH 解析）", false);
+        final EditText apiProxyInput = buildField(a, getApiProxy(a), "留空直连官方接口（内置 DoH 解析）", false);
         body.addView(
                 TvQrInputHelper.wrap(a, apiProxyInput, "TMDB API 反代域名"),
                 new LinearLayout.LayoutParams(-1, -2));
@@ -1595,9 +1599,7 @@ final class TvTmdbArtworkClient {
                             String probeUrl =
                                     base
                                             + "/3/configuration"
-                                            + (bearer
-                                                    ? ""
-                                                    : "?api_key=" + safeUrlEncode(k));
+                                            + (bearer ? "" : "?api_key=" + safeUrlEncode(k));
                             a.worker.execute(
                                     () -> {
                                         String res =

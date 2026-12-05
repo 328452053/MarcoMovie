@@ -76,7 +76,8 @@ public final class MainActivity extends Activity {
             new Runnable() {
                 public void run() {
                     if (!foreground) return;
-                    if (!layoutReady || isOwnModalDialogShowing()
+                    if (!layoutReady
+                            || isOwnModalDialogShowing()
                             || (lastUserInteractionUptimeMs > 0L
                                     && SystemClock.uptimeMillis() - lastUserInteractionUptimeMs
                                             < 3500L)) {
@@ -360,7 +361,11 @@ public final class MainActivity extends Activity {
     final Map<ViewGroup, Integer> savedOnboardingFocusability = new IdentityHashMap<>();
     final Map<View, Boolean> savedOnboardingViewFocusable = new IdentityHashMap<>();
     StartupIntro startupIntro;
-    long startupCreatedAt, startupFirstFrameAt, startupReadMs, startupNavigationAt, startupContentAt;
+    long startupCreatedAt,
+            startupFirstFrameAt,
+            startupReadMs,
+            startupNavigationAt,
+            startupContentAt;
     long startupSourceStartMs, startupCuratedBuildMs;
     int startupDramaCards;
     long startupCacheWaitMs, startupBuildMs;
@@ -609,7 +614,8 @@ public final class MainActivity extends Activity {
             boolean granted =
                     grantResults != null
                             && grantResults.length > 0
-                            && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+                            && grantResults[0]
+                                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
             LocalConfigBrowser.resumeAfterPermission(this, granted);
             return;
         }
@@ -1318,14 +1324,19 @@ public final class MainActivity extends Activity {
                         }
                         // Resolving enabled sources gates every actionable home entry. The
                         // general worker pool runs at background priority alongside cache jobs.
-                        startupSourceThread = new Thread(() -> {
-                            try {
-                                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT);
-                            } catch (SecurityException ignored) {
-                                // Some vendor builds keep the priority inherited from the UI thread.
-                            }
-                            loadStartupSources(priorBootCrashes);
-                        }, "tv-startup-sources");
+                        startupSourceThread =
+                                new Thread(
+                                        () -> {
+                                            try {
+                                                android.os.Process.setThreadPriority(
+                                                        android.os.Process.THREAD_PRIORITY_DEFAULT);
+                                            } catch (SecurityException ignored) {
+                                                // Some vendor builds keep the priority inherited
+                                                // from the UI thread.
+                                            }
+                                            loadStartupSources(priorBootCrashes);
+                                        },
+                                        "tv-startup-sources");
                         startupSourceThread.start();
                     }
                 });
@@ -1352,10 +1363,12 @@ public final class MainActivity extends Activity {
         final String cachedSite = prefs.getString(Prefs.SELECTED_SITE, "");
         Future<HomeScreen.StartupCache> homeCache = null;
         if (isTvDevice() && !privateMode && !cachedSite.isEmpty()) {
-            homeCache = worker.submit(() -> {
-                prewarmWatchHistoryCacheAsync();
-                return HomeScreen.readStartupCache(this, cachedSite);
-            });
+            homeCache =
+                    worker.submit(
+                            () -> {
+                                prewarmWatchHistoryCacheAsync();
+                                return HomeScreen.readStartupCache(this, cachedSite);
+                            });
         }
         String configOrigin = prefs.getString("origin", "");
         Cms.Config config = null;
@@ -1371,7 +1384,8 @@ public final class MainActivity extends Activity {
                             multiSourceStore.buildEffectiveConfig(
                                     lib,
                                     prefs.getString(Prefs.PREFERRED_SITE, ""),
-                                    (cfg, site) -> SourceController.available(this, cfg, site), msState);
+                                    (cfg, site) -> SourceController.available(this, cfg, site),
+                                    msState);
                     if (built.totalSubscriptionCount == 0) {
                         config = null;
                         configOrigin = "";
@@ -1439,25 +1453,30 @@ public final class MainActivity extends Activity {
         }
         final HomeScreen.StartupCache localCache = prepared;
         final long waited = SystemClock.elapsedRealtime() - waitStart;
-        ui.post(() -> {
-            if (isFinishing() || isDestroyed()) return;
-            startupSourceStartMs = start - startupCreatedAt;
-            startupReadMs = readElapsed;
-            startupCacheWaitMs = waited;
-            startupHomeCache = localCache;
-            pendingStartupHome = () -> {
-                // A restore interrupted while committing preferences may replay a different UI scale.
-                if (!privateMode && prefs.getInt(Prefs.UI_SCALE_PERCENT, 100) != attachedScalePercent) {
-                    recreate();
-                    return;
-                }
-                this.config = loaded;
-                this.configOrigin = origin;
-                if (applyDefault) SourcePreferences.restoreDefault(this);
-                finishStartup(priorBootCrashes);
-            };
-            openStartupHomeIfResumed();
-        });
+        ui.post(
+                () -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    startupSourceStartMs = start - startupCreatedAt;
+                    startupReadMs = readElapsed;
+                    startupCacheWaitMs = waited;
+                    startupHomeCache = localCache;
+                    pendingStartupHome =
+                            () -> {
+                                // A restore interrupted while committing preferences may replay a
+                                // different UI scale.
+                                if (!privateMode
+                                        && prefs.getInt(Prefs.UI_SCALE_PERCENT, 100)
+                                                != attachedScalePercent) {
+                                    recreate();
+                                    return;
+                                }
+                                this.config = loaded;
+                                this.configOrigin = origin;
+                                if (applyDefault) SourcePreferences.restoreDefault(this);
+                                finishStartup(priorBootCrashes);
+                            };
+                    openStartupHomeIfResumed();
+                });
     }
 
     private void openStartupHomeIfResumed() {
@@ -1475,11 +1494,11 @@ public final class MainActivity extends Activity {
 
     private void finishStartup(int priorBootCrashes) {
         if (isTvDevice() && !prefs.getBoolean("tv_top_nav_default_v1", false)) {
-            prefs.edit()
-                    .putInt(Prefs.TV_NAVIGATION_MODE, 0)
-                    .putInt(Prefs.TV_DOCK_POSITION, 1)
-                    .putBoolean("tv_top_nav_default_v1", true)
-                    .apply();
+            SharedPreferences.Editor migration = prefs.edit();
+            if (!prefs.contains(Prefs.TV_NAVIGATION_MODE)) {
+                migration.putInt(Prefs.TV_NAVIGATION_MODE, 0).putInt(Prefs.TV_DOCK_POSITION, 1);
+            }
+            migration.putBoolean("tv_top_nav_default_v1", true).apply();
         }
         WatchHistory.historyCorrupted = prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false);
         if (WatchHistory.historyCorrupted) {
@@ -1511,8 +1530,7 @@ public final class MainActivity extends Activity {
         }
         if (startupIntro != null) startupIntro.cancel();
         String crashedSite = prefs.getString(Prefs.LOADING_SITE, "");
-        boolean recoveredFromCrash =
-                crashedSite != null && !crashedSite.isEmpty();
+        boolean recoveredFromCrash = crashedSite != null && !crashedSite.isEmpty();
         if (recoveredFromCrash || priorBootCrashes >= 2) {
             String selected = prefs.getString(Prefs.SELECTED_SITE, "");
             if (HomeScreen.canRestoreDeferredLibrary(
@@ -1523,12 +1541,8 @@ public final class MainActivity extends Activity {
                 clearRecoveredCrashSite(prefs);
             }
         }
-        if (!reduced
-                && !recoveredFromCrash
-                && priorBootCrashes == 0
-                && config != null) {
-            final String savedKey =
-                    prefs.getString(Prefs.SELECTED_SITE, "");
+        if (!reduced && !recoveredFromCrash && priorBootCrashes == 0 && config != null) {
+            final String savedKey = prefs.getString(Prefs.SELECTED_SITE, "");
             if (savedKey != null && !savedKey.isEmpty()) {
                 for (final Cms.Site s : config.sites) {
                     if (s != null
@@ -1552,29 +1566,20 @@ public final class MainActivity extends Activity {
         startupBuildMs = SystemClock.elapsedRealtime() - buildStart;
         startupHomeCache = null;
         layoutReady = true;
-        ui.postDelayed(
-                () -> clearStartupBootGuard(getCacheDir()), 3500);
+        ui.postDelayed(() -> clearStartupBootGuard(getCacheDir()), 3500);
         ui.postDelayed(
                 () -> {
                     if (isFinishing() || isDestroyed()) return;
-                    worker.execute(
-                            () ->
-                                    MagnetStream.cleanStaleSessions(
-                                            MainActivity.this));
-                    TvCacheManager.runStartupAutoCleanAsync(
-                            MainActivity.this);
+                    worker.execute(() -> MagnetStream.cleanStaleSessions(MainActivity.this));
+                    TvCacheManager.runStartupAutoCleanAsync(MainActivity.this);
                     if (isTvDevice() && !privateMode) {
-                        CatalogScreen.prewarmTvHistoryThemeAsync(
-                                MainActivity.this);
+                        CatalogScreen.prewarmTvHistoryThemeAsync(MainActivity.this);
                     }
                     if (!privateMode) {
-                        CloudSyncDialog.pullOnStartup(
-                                MainActivity.this);
-                        CrashReportDialog.maybePromptOnStartup(
-                                MainActivity.this);
+                        CloudSyncDialog.pullOnStartup(MainActivity.this);
+                        CrashReportDialog.maybePromptOnStartup(MainActivity.this);
                         if (priorBootCrashes < 2) {
-                            SourceController.runDailyAutoUpdateIfNeeded(
-                                    MainActivity.this, false);
+                            SourceController.runDailyAutoUpdateIfNeeded(MainActivity.this, false);
                         }
                     }
                 },
@@ -1585,25 +1590,27 @@ public final class MainActivity extends Activity {
             toast("检测到连续异常退出，已清理临时缓存并重置片源");
         } else if (priorBootCrashes == 1) {
             toast("检测到上次异常退出，已自动清理临时缓存");
-        } else if (!privateMode
-                && OnboardingScreen.shouldShow(MainActivity.this)) {
+        } else if (!privateMode && OnboardingScreen.shouldShow(MainActivity.this)) {
             showOnboarding(false);
         } else if (!privateMode
                 && isTvDevice()
-                && TvOfficialNotice.shouldShowOnLaunch(
-                        MainActivity.this)) {
+                && TvOfficialNotice.shouldShowOnLaunch(MainActivity.this)) {
             TvOfficialNotice.showFirstLaunchDialog(MainActivity.this);
         }
     }
 
-    static boolean startupHomeReady(boolean libraryReady, boolean libraryOnDemand,
-            boolean visibleRecommendation) {
+    static boolean startupHomeReady(
+            boolean libraryReady, boolean libraryOnDemand, boolean visibleRecommendation) {
         return libraryReady || (libraryOnDemand && visibleRecommendation);
     }
 
     private static boolean visibleStartupAction(View action, Rect visible) {
-        return action != null && action.isClickable() && action.isFocusable() && action.isEnabled()
-                && action.isShown() && action.getGlobalVisibleRect(visible);
+        return action != null
+                && action.isClickable()
+                && action.isFocusable()
+                && action.isEnabled()
+                && action.isShown()
+                && action.getGlobalVisibleRect(visible);
     }
 
     private static boolean visibleStartupRecommendation(HomeScreen home, Rect visible) {
@@ -1618,39 +1625,73 @@ public final class MainActivity extends Activity {
     private void observeStartupDraw() {
         View decor = getWindow().getDecorView();
         final Rect visible = new Rect();
-        decor.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
-            @Override public boolean onPreDraw() {
-                if (startupFirstFrameAt == 0) startupFirstFrameAt = SystemClock.elapsedRealtime();
-                boolean modal = appDialog != null && appDialog.isShowing();
-                View focus = modal ? appDialog.getCurrentFocus() : getCurrentFocus();
-                if (!layoutReady || !foreground || startupIntro != null || current == null
-                        || focus == null || !focus.isShown() || !focus.isFocusable()) return true;
-                if (startupNavigationAt == 0) startupNavigationAt = SystemClock.elapsedRealtime();
-                if (!current.home && activeOnboarding == null && !modal) return true;
-                if (current.homeState != null && activeOnboarding == null && !modal) {
-                    HomeScreen home = current.retainedHome;
-                    boolean libraryOnDemand = home != null && home.libraryAction != null
-                            && home.libraryAction.isShown() && home.libraryAction.isEnabled();
-                    if (!startupHomeReady(current.homeState.ready, libraryOnDemand,
-                            !current.homeState.ready && libraryOnDemand
-                                    && visibleStartupRecommendation(home, visible))) return true;
-                }
-                startupContentAt = SystemClock.elapsedRealtime();
-                decor.getViewTreeObserver().removeOnPreDrawListener(this);
-                if (android.util.Log.isLoggable("MarcoStartupPerf", android.util.Log.DEBUG)) {
-                    android.util.Log.i("MarcoStartupPerf",
-                            "first_frame_ms=" + (startupFirstFrameAt - startupCreatedAt)
-                            + " nav_ms=" + (startupNavigationAt - startupCreatedAt)
-                            + " home_ms=" + (startupContentAt - startupCreatedAt)
-                            + " source_read_ms=" + startupReadMs
-                            + " cache_wait_ms=" + startupCacheWaitMs + " home_build_ms=" + startupBuildMs
-                            + " source_start_ms=" + startupSourceStartMs + " curated_build_ms=" + startupCuratedBuildMs
-                            + " first_shelf_cards=" + startupDramaCards);
-                }
-                reportFullyDrawn();
-                return true;
-            }
-        });
+        decor.getViewTreeObserver()
+                .addOnPreDrawListener(
+                        new ViewTreeObserver.OnPreDrawListener() {
+                            @Override
+                            public boolean onPreDraw() {
+                                if (startupFirstFrameAt == 0)
+                                    startupFirstFrameAt = SystemClock.elapsedRealtime();
+                                boolean modal = appDialog != null && appDialog.isShowing();
+                                View focus =
+                                        modal ? appDialog.getCurrentFocus() : getCurrentFocus();
+                                if (!layoutReady
+                                        || !foreground
+                                        || startupIntro != null
+                                        || current == null
+                                        || focus == null
+                                        || !focus.isShown()
+                                        || !focus.isFocusable()) return true;
+                                if (startupNavigationAt == 0)
+                                    startupNavigationAt = SystemClock.elapsedRealtime();
+                                if (!current.home && activeOnboarding == null && !modal)
+                                    return true;
+                                if (current.homeState != null
+                                        && activeOnboarding == null
+                                        && !modal) {
+                                    HomeScreen home = current.retainedHome;
+                                    boolean libraryOnDemand =
+                                            home != null
+                                                    && home.libraryAction != null
+                                                    && home.libraryAction.isShown()
+                                                    && home.libraryAction.isEnabled();
+                                    if (!startupHomeReady(
+                                            current.homeState.ready,
+                                            libraryOnDemand,
+                                            !current.homeState.ready
+                                                    && libraryOnDemand
+                                                    && visibleStartupRecommendation(home, visible)))
+                                        return true;
+                                }
+                                startupContentAt = SystemClock.elapsedRealtime();
+                                decor.getViewTreeObserver().removeOnPreDrawListener(this);
+                                if (android.util.Log.isLoggable(
+                                        "MarcoStartupPerf", android.util.Log.DEBUG)) {
+                                    android.util.Log.i(
+                                            "MarcoStartupPerf",
+                                            "first_frame_ms="
+                                                    + (startupFirstFrameAt - startupCreatedAt)
+                                                    + " nav_ms="
+                                                    + (startupNavigationAt - startupCreatedAt)
+                                                    + " home_ms="
+                                                    + (startupContentAt - startupCreatedAt)
+                                                    + " source_read_ms="
+                                                    + startupReadMs
+                                                    + " cache_wait_ms="
+                                                    + startupCacheWaitMs
+                                                    + " home_build_ms="
+                                                    + startupBuildMs
+                                                    + " source_start_ms="
+                                                    + startupSourceStartMs
+                                                    + " curated_build_ms="
+                                                    + startupCuratedBuildMs
+                                                    + " first_shelf_cards="
+                                                    + startupDramaCards);
+                                }
+                                reportFullyDrawn();
+                                return true;
+                            }
+                        });
     }
 
     @Override
@@ -3130,7 +3171,9 @@ public final class MainActivity extends Activity {
             }
         }
         if (current != null && current.home) {
-            if (isTvDevice() && current.retainedHome != null && current.retainedHome.returnLibraryToCategories()) return;
+            if (isTvDevice()
+                    && current.retainedHome != null
+                    && current.retainedHome.returnLibraryToCategories()) return;
             if (!isTvDevice() && MobileShell.activeTab == 4) {
                 if (MobileIosSettings.navigateBack(this)) {
                     return;
@@ -3176,9 +3219,10 @@ public final class MainActivity extends Activity {
 
     private long firstBackUp, lastBackUp = -1;
     private int quickBackCount;
-    private final Runnable pendingExitConfirmation = () -> {
-        if (!isFinishing() && hasWindowFocus()) showExitConfirmation();
-    };
+    private final Runnable pendingExitConfirmation =
+            () -> {
+                if (!isFinishing() && hasWindowFocus()) showExitConfirmation();
+            };
 
     boolean handleQuickExit(KeyEvent event) {
         if (event == null || !isTvDevice()) return false;
@@ -4635,7 +4679,10 @@ public final class MainActivity extends Activity {
         generation++;
         releasePlayer();
         pendingHistoryMigration = null;
-        if (layoutReady && !privateMode && !switchingPrivacy && (isFinishing() || activeActivity == null)) {
+        if (layoutReady
+                && !privateMode
+                && !switchingPrivacy
+                && (isFinishing() || activeActivity == null)) {
             CloudSyncDialog.pushOnExit(this);
         }
         closeEngines();

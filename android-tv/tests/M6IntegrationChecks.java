@@ -218,7 +218,8 @@ final class M6IntegrationChecks {
         check(
                 miniSrc.contains("TvArtisticTitleView titleView = new TvArtisticTitleView(a);")
                         && miniSrc.contains("titleView.setCompactMode(true);")
-                        && miniSrc.contains("TvInPlayerSourceSwitcher.buildMiniSwitchButton(a, controls)")
+                        && miniSrc.contains(
+                                "TvInPlayerSourceSwitcher.buildMiniSwitchButton(a, controls)")
                         && miniSrc.contains("switchSourceBtn.setNextFocusUpId(aboveActionId)"),
                 "MiniDetails mounts compact TvArtisticTitleView and wires TvInPlayerSourceSwitcher");
         check(
@@ -234,7 +235,8 @@ final class M6IntegrationChecks {
                         && homeSrc.contains("VideoFilterDialog.show("),
                 "HomeScreen wires HomeDock insets/revealTopBarFromUp, passes artwork to openCurated, and delegates filter dialog");
         check(
-                ctrlSrc.contains("TvInPlayerSourceSwitcher.chooseLineOrSource(a, this, onCancelBack);")
+                ctrlSrc.contains(
+                                "TvInPlayerSourceSwitcher.chooseLineOrSource(a, this, onCancelBack);")
                         && ctrlSrc.contains("if (a.controlsVisible) a.showControls(false);"),
                 "PlaybackControls delegates non-live chooseLine to TvInPlayerSourceSwitcher and hides controls before live drawer");
 
@@ -248,7 +250,8 @@ final class M6IntegrationChecks {
                 TvV17Theme.BACKGROUND == 0xff0d0f14,
                 "TvV17Theme.BACKGROUND canonical color is 0xff0d0f14");
 
-        // 7. M7 Remediation: SeriesScrapeStore <-> ImmersivePoster artwork override & cache invalidation seam
+        // 7. M7 Remediation: SeriesScrapeStore <-> ImmersivePoster artwork override & cache
+        // invalidation seam
         Context ctx = createInMemoryPrefsContext();
         ImmersivePoster.clearBundleCache();
 
@@ -301,9 +304,7 @@ final class M6IntegrationChecks {
         // Removing override invalidates ARTWORK_BUNDLE_CACHE immediately
         SeriesScrapeStore.remove(ctx, "wogg", "vod_42", "庆余年");
         ImmersivePoster.ArtworkBundle b3 = ImmersivePoster.peekResolvedArtwork(ctx, probeItem);
-        check(
-                b3 == null,
-                "SeriesScrapeStore.remove invalidates ARTWORK_BUNDLE_CACHE immediately");
+        check(b3 == null, "SeriesScrapeStore.remove invalidates ARTWORK_BUNDLE_CACHE immediately");
 
         // TvSeriesScrapeDialog save + saveArtworkOverride(cand.title) sequence resolves cleanly
         SeriesScrapeStore.OverrideRecord dlgRec = new SeriesScrapeStore.OverrideRecord();
@@ -316,8 +317,7 @@ final class M6IntegrationChecks {
         Cms.Video santiItem = new Cms.Video();
         santiItem.id = "vod_55";
         santiItem.title = "三体";
-        ImmersivePoster.ArtworkBundle bSanti =
-                ImmersivePoster.peekResolvedArtwork(ctx, santiItem);
+        ImmersivePoster.ArtworkBundle bSanti = ImmersivePoster.peekResolvedArtwork(ctx, santiItem);
         check(
                 bSanti != null
                         && "https://santi.example.invalid/bg.jpg".equals(bSanti.backdropUrl)
@@ -343,7 +343,8 @@ final class M6IntegrationChecks {
                         && homeSrc.contains("removeOnGlobalFocusChangeListener(homeFocusListener)"),
                 "TvDetailHost refreshes artwork on scrape update & ViewTreeObserver listeners detach on exit");
 
-        // 8. M7 Real-Device Visual Fixes: TvV17DetailScreen scroll below topbar & SettingsScreen 110%/120% rail scroll
+        // 8. M7 Real-Device Visual Fixes: TvV17DetailScreen scroll below topbar & SettingsScreen
+        // 110%/120% rail scroll
         int detTop100 = TvV17DetailScreen.computeScrollTopMarginPx(132);
         int detTop110 = TvV17DetailScreen.computeScrollTopMarginPx(145);
         int detTop120 = TvV17DetailScreen.computeScrollTopMarginPx(158);
@@ -379,8 +380,10 @@ final class M6IntegrationChecks {
                 "SettingsScreen computes non-negative scrollable rail budget beneath pinned footer at 120% scale");
         check(
                 setSrc.contains("railScroll.setTag(\"tv-settings-left-rail-scroll\");")
-                        && setSrc.contains("navigation.addView(railScroll, new LinearLayout.LayoutParams(-1, 0, 1f));")
-                        && setSrc.contains("tvCategory(railList, spec.index, spec.title, spec.navTag);")
+                        && setSrc.contains(
+                                "navigation.addView(railScroll, new LinearLayout.LayoutParams(-1, 0, 1f));")
+                        && setSrc.contains(
+                                "tvCategory(railList, spec.index, spec.title, spec.navTag);")
                         && setSrc.contains("brandFoot.setTag(\"tv-settings-brand-foot\");")
                         && setSrc.indexOf("navigation.addView(railScroll,")
                                 < setSrc.indexOf("navigation.addView(brandFoot,"),

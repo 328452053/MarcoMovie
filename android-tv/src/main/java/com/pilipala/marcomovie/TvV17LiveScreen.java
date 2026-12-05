@@ -63,7 +63,8 @@ final class TvV17LiveScreen {
         final int channelIndex;
         final String channelOrderKey;
 
-        ReturnFocusMatch(int groupIndex, String groupName, int channelIndex, String channelOrderKey) {
+        ReturnFocusMatch(
+                int groupIndex, String groupName, int channelIndex, String channelOrderKey) {
             this.groupIndex = groupIndex;
             this.groupName = groupName == null ? "" : groupName;
             this.channelIndex = channelIndex;
@@ -144,7 +145,9 @@ final class TvV17LiveScreen {
             String sourceUrl, String groupName, String orderKey, LiveCatalog.Channel channel) {
         if (channel == null) return;
         String streamUrl =
-                channel.streams != null && !channel.streams.isEmpty() && channel.streams.get(0) != null
+                channel.streams != null
+                                && !channel.streams.isEmpty()
+                                && channel.streams.get(0) != null
                         ? channel.streams.get(0).url
                         : "";
         lastReturnFocus =
@@ -164,7 +167,8 @@ final class TvV17LiveScreen {
         String matchedGroup = "";
         String matchedOrderKey = "";
         if (session != null && session.groups != null) {
-            // Preserve the user's entry group (e.g. ★ 收藏频道) if the active channel still belongs to it.
+            // Preserve the user's entry group (e.g. ★ 收藏频道) if the active channel still belongs to
+            // it.
             if (!preferredGroup.isEmpty()) {
                 for (LiveCatalog.Group g : session.groups) {
                     if (g != null && preferredGroup.equals(g.name)) {
@@ -325,7 +329,8 @@ final class TvV17LiveScreen {
             addHeaderPill(header, searchBtn);
 
             LinearLayout reorderBtn =
-                    headerActionPill("↕ 排台", "v17-live-reorder", this::toggleReorderModeFromCurrent);
+                    headerActionPill(
+                            "↕ 排台", "v17-live-reorder", this::toggleReorderModeFromCurrent);
             reorderHeaderLabel = (TextView) reorderBtn.getChildAt(0);
             addHeaderPill(header, reorderBtn);
 
@@ -581,9 +586,7 @@ final class TvV17LiveScreen {
 
         inspectorFavBtn =
                 buildInspectorActionPill(
-                        "★ 收藏",
-                        "v17-live-inspector-fav",
-                        () -> toggleFavoriteForInspected());
+                        "★ 收藏", "v17-live-inspector-fav", () -> toggleFavoriteForInspected());
         inspectorFavBtnLabel = (TextView) inspectorFavBtn.getChildAt(0);
         LinearLayout.LayoutParams favBtnLp = new LinearLayout.LayoutParams(0, a.dp(32), 1f);
         favBtnLp.rightMargin = a.dp(6);
@@ -591,9 +594,7 @@ final class TvV17LiveScreen {
 
         inspectorReorderBtn =
                 buildInspectorActionPill(
-                        "↕ 排台",
-                        "v17-live-inspector-reorder",
-                        this::toggleReorderModeFromCurrent);
+                        "↕ 排台", "v17-live-inspector-reorder", this::toggleReorderModeFromCurrent);
         inspectorReorderBtnLabel = (TextView) inspectorReorderBtn.getChildAt(0);
         LinearLayout.LayoutParams reBtnLp = new LinearLayout.LayoutParams(0, a.dp(32), 1f);
         actionRow.addView(inspectorReorderBtn, reBtnLp);
@@ -646,10 +647,7 @@ final class TvV17LiveScreen {
                     FocusMotion.unclipAncestors(pill);
                     pill.setBackground(
                             TvV17Surface.rounded(
-                                    focused ? TvV17Theme.FOCUS : 0x22ffffff,
-                                    a.dp(10),
-                                    0,
-                                    0));
+                                    focused ? TvV17Theme.FOCUS : 0x22ffffff, a.dp(10), 0, 0));
                     tv.setTextColor(focused ? TvV17Theme.FOCUS_TEXT : 0xebffffff);
                 });
         pill.setOnKeyListener(
@@ -1173,7 +1171,9 @@ final class TvV17LiveScreen {
             final boolean shouldScrollToTarget = target != firstChannelFocusTarget;
             a.ui.post(
                     () -> {
-                        if (shouldScrollToTarget && channelScroll != null && target.isAttachedToWindow()) {
+                        if (shouldScrollToTarget
+                                && channelScroll != null
+                                && target.isAttachedToWindow()) {
                             int targetTop = 0;
                             View cur = target;
                             while (cur != null && cur != channelScroll) {
@@ -1182,8 +1182,7 @@ final class TvV17LiveScreen {
                                 cur = (View) cur.getParent();
                             }
                             int viewH = channelScroll.getHeight();
-                            int scrollY =
-                                    Math.max(0, targetTop - Math.max(a.dp(88), viewH / 3));
+                            int scrollY = Math.max(0, targetTop - Math.max(a.dp(88), viewH / 3));
                             channelScroll.scrollTo(0, scrollY);
                         }
                         target.requestFocus();
@@ -1256,8 +1255,7 @@ final class TvV17LiveScreen {
             long nowMs = System.currentTimeMillis();
             String tvgName = channel.options.get("tvg-name");
             liveProg =
-                    a.liveSession.epgGuide.currentProgram(
-                            channel.id, tvgName, channel.name, nowMs);
+                    a.liveSession.epgGuide.currentProgram(channel.id, tvgName, channel.name, nowMs);
             if (liveProg == null) {
                 List<LiveEpgService.Program> up =
                         a.liveSession.epgGuide.upcomingPrograms(
@@ -1293,16 +1291,13 @@ final class TvV17LiveScreen {
                         ? "移动中"
                         : (LiveEpgService.supportsCatchup(channel)
                                 ? "回看"
-                                : (channel.streams.size() > 1
-                                        ? channel.streams.size() + "线"
-                                        : ""));
+                                : (channel.streams.size() > 1 ? channel.streams.size() + "线" : ""));
         if (!metaLabel.isEmpty()) {
             metaPill = a.text(metaLabel, 10.5f, isGrabbed ? 0xff06231a : 0xff8ec5ff);
             metaPill.setTypeface(null, Typeface.BOLD);
             metaPill.setPadding(a.dp(7), a.dp(3), a.dp(7), a.dp(3));
             metaPill.setBackground(
-                    TvV17Surface.rounded(
-                            isGrabbed ? 0xff34d399 : 0x2260a5fa, a.dp(999), 0, 0));
+                    TvV17Surface.rounded(isGrabbed ? 0xff34d399 : 0x2260a5fa, a.dp(999), 0, 0));
             LinearLayout.LayoutParams mpLp = new LinearLayout.LayoutParams(-2, -2);
             mpLp.leftMargin = a.dp(6);
             card.addView(metaPill, mpLp);
@@ -1344,10 +1339,7 @@ final class TvV17LiveScreen {
                         subView.setTextColor(focused ? 0xff064e3b : 0xffa7f3d0);
                         logoBox.setBackground(
                                 TvV17Surface.rounded(
-                                        focused ? 0x2006231a : 0x22ffffff,
-                                        a.dp(11),
-                                        0,
-                                        0));
+                                        focused ? 0x2006231a : 0x22ffffff, a.dp(11), 0, 0));
                         mono.setTextColor(focused ? 0xff06231a : 0xffd0e2ff);
                     } else {
                         card.setBackground(
@@ -1643,11 +1635,14 @@ final class TvV17LiveScreen {
     }
 
     private void toggleReorderModeFromCurrent() {
-        if (displayGroups.isEmpty() || activeGroupIdx < 0 || activeGroupIdx >= displayGroups.size()) {
+        if (displayGroups.isEmpty()
+                || activeGroupIdx < 0
+                || activeGroupIdx >= displayGroups.size()) {
             return;
         }
         LiveCatalog.Group curGroup = displayGroups.get(activeGroupIdx);
-        if (LivePreferences.SEARCH_GROUP_NAME.equals(curGroup.name) || curGroup.channels.isEmpty()) {
+        if (LivePreferences.SEARCH_GROUP_NAME.equals(curGroup.name)
+                || curGroup.channels.isEmpty()) {
             a.toast("当前分组暂不支持排台");
             return;
         }
@@ -1670,11 +1665,14 @@ final class TvV17LiveScreen {
     }
 
     private void openQrOrderForActiveGroup() {
-        if (displayGroups.isEmpty() || activeGroupIdx < 0 || activeGroupIdx >= displayGroups.size()) {
+        if (displayGroups.isEmpty()
+                || activeGroupIdx < 0
+                || activeGroupIdx >= displayGroups.size()) {
             return;
         }
         LiveCatalog.Group curGroup = displayGroups.get(activeGroupIdx);
-        if (LivePreferences.SEARCH_GROUP_NAME.equals(curGroup.name) || curGroup.channels.isEmpty()) {
+        if (LivePreferences.SEARCH_GROUP_NAME.equals(curGroup.name)
+                || curGroup.channels.isEmpty()) {
             a.toast("搜索结果不支持扫码排台");
             return;
         }
@@ -1820,31 +1818,44 @@ final class TvV17LiveScreen {
         sourceRail = a.row();
         sourceRail.setGravity(Gravity.CENTER_VERTICAL);
         strip.addView(sourceRail);
-        java.util.LinkedHashMap<String,List<Integer>> owners = new java.util.LinkedHashMap<>();
+        java.util.LinkedHashMap<String, List<Integer>> owners = new java.util.LinkedHashMap<>();
         for (int i = 0; i < sources.size(); i++) {
             String owner = sources.get(i).owner;
             List<Integer> ids = owners.get(owner);
-            if (ids == null) { ids = new ArrayList<>(); owners.put(owner, ids); }
+            if (ids == null) {
+                ids = new ArrayList<>();
+                owners.put(owner, ids);
+            }
             ids.add(i);
         }
-        for (java.util.Map.Entry<String,List<Integer>> entry : owners.entrySet()) {
+        for (java.util.Map.Entry<String, List<Integer>> entry : owners.entrySet()) {
             final List<Integer> ids = entry.getValue();
             final String name = entry.getKey();
-            LinearLayout pill = headerActionPill(truncateLabel(name, 14) +
-                    (ids.size() > 1 ? " · " + ids.size() + " ▾" : ""), "v17-live-owner",
-                    () -> {
-                        if (ids.size() == 1) { selectFeed(ids.get(0)); return; }
-                        String[] labels = new String[ids.size()];
-                        for (int i = 0; i < labels.length; i++)
-                            labels[i] = sources.get(ids.get(i)).name;
-                        new AppDialog.Builder(a).setTitle(name + " · 直播源")
-                                .setSingleChoiceItems(labels, ids.indexOf(activeSourceIdx),
-                                        (d, i) -> selectFeed(ids.get(i)))
-                                .setNegativeButton("返回", null).show();
-                    });
+            LinearLayout pill =
+                    headerActionPill(
+                            truncateLabel(name, 14)
+                                    + (ids.size() > 1 ? " · " + ids.size() + " ▾" : ""),
+                            "v17-live-owner",
+                            () -> {
+                                if (ids.size() == 1) {
+                                    selectFeed(ids.get(0));
+                                    return;
+                                }
+                                String[] labels = new String[ids.size()];
+                                for (int i = 0; i < labels.length; i++)
+                                    labels[i] = sources.get(ids.get(i)).name;
+                                new AppDialog.Builder(a)
+                                        .setTitle(name + " · 直播源")
+                                        .setSingleChoiceItems(
+                                                labels,
+                                                ids.indexOf(activeSourceIdx),
+                                                (d, i) -> selectFeed(ids.get(i)))
+                                        .setNegativeButton("返回", null)
+                                        .show();
+                            });
             pill.setContentDescription(name);
-            ((TextView)pill.getChildAt(0)).setEllipsize(TextUtils.TruncateAt.END);
-            ((TextView)pill.getChildAt(0)).setMaxWidth(a.dp(180));
+            ((TextView) pill.getChildAt(0)).setEllipsize(TextUtils.TruncateAt.END);
+            ((TextView) pill.getChildAt(0)).setMaxWidth(a.dp(180));
             addHeaderPill(sourceRail, pill);
         }
         shell.addView(strip, new LinearLayout.LayoutParams(-1, a.dp(44)));

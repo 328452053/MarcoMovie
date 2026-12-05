@@ -172,7 +172,8 @@ final class LiveSession {
             return out;
         }
 
-        Map<String, LiveCatalog.Channel> favByKey = new LinkedHashMap<String, LiveCatalog.Channel>();
+        Map<String, LiveCatalog.Channel> favByKey =
+                new LinkedHashMap<String, LiveCatalog.Channel>();
         List<LiveCatalog.Group> visible = new ArrayList<LiveCatalog.Group>(raw.groups.size());
 
         for (LiveCatalog.Group g : raw.groups) {
@@ -191,7 +192,8 @@ final class LiveSession {
                     String key = channelFavoriteKey(ch);
                     if (!key.isEmpty() && favSet.contains(key)) {
                         LiveCatalog.Channel prev = favByKey.get(key);
-                        boolean prevEmpty = prev == null || prev.streams == null || prev.streams.isEmpty();
+                        boolean prevEmpty =
+                                prev == null || prev.streams == null || prev.streams.isEmpty();
                         boolean curPlayable = ch.streams != null && !ch.streams.isEmpty();
                         if (prev == null || (prevEmpty && curPlayable)) {
                             favByKey.put(key, ch);
@@ -212,8 +214,7 @@ final class LiveSession {
             }
             if (!favGroup.channels.isEmpty()) {
                 List<LiveCatalog.Channel> orderedFavs =
-                        applyGroupChannelOrder(
-                                favGroup.channels, orders.get(FAVORITES_GROUP_NAME));
+                        applyGroupChannelOrder(favGroup.channels, orders.get(FAVORITES_GROUP_NAME));
                 favGroup.channels.clear();
                 favGroup.channels.addAll(orderedFavs);
                 out.add(favGroup);

@@ -18,7 +18,10 @@ public final class LiveCatalog {
         public String name = "直播", url = "", origin = "";
         public String owner = "当前订阅";
         private String feedKey = "";
-        public String selectionKey() { return feedKey.isEmpty() ? url : feedKey; }
+
+        public String selectionKey() {
+            return feedKey.isEmpty() ? url : feedKey;
+        }
 
         public int timeoutMs = 15000;
         public Object inline;
@@ -124,15 +127,19 @@ public final class LiveCatalog {
         return out;
     }
 
-    public static void appendSubscriptionFeeds(JSONArray merged, Object lives, String owner, String origin,
-            String spider) throws Exception {
+    public static void appendSubscriptionFeeds(
+            JSONArray merged, Object lives, String owner, String origin, String spider)
+            throws Exception {
         if (lives == null || lives == JSONObject.NULL) return;
-        JSONArray entries = lives instanceof JSONArray ? (JSONArray) lives : new JSONArray().put(lives);
+        JSONArray entries =
+                lives instanceof JSONArray ? (JSONArray) lives : new JSONArray().put(lives);
         for (int i = 0; i < entries.length(); i++) {
             Object raw = entries.opt(i);
             if (!(raw instanceof JSONObject || raw instanceof String)) continue;
-            JSONObject feed = raw instanceof JSONObject ? new JSONObject(raw.toString())
-                    : new JSONObject().put("url", raw).put("name", "直播 " + (i + 1));
+            JSONObject feed =
+                    raw instanceof JSONObject
+                            ? new JSONObject(raw.toString())
+                            : new JSONObject().put("url", raw).put("name", "直播 " + (i + 1));
             if (!feed.has("_mmLiveOwner")) feed.put("_mmLiveOwner", owner);
             if (!feed.has("_mmLiveBase")) feed.put("_mmLiveBase", origin);
             if (!feed.optString("api").isEmpty() && feed.optString("jar").isEmpty())
@@ -165,7 +172,10 @@ public final class LiveCatalog {
                 s.origin = j.optString("_mmLiveBase", s.origin);
                 s.owner = j.optString("_mmLiveOwner", s.owner);
                 if (s.owner.trim().isEmpty()) s.owner = "当前订阅";
-                s.feedKey = "feed:" + UUID.nameUUIDFromBytes((s.origin + "\n" + j.toString()).getBytes("UTF-8"));
+                s.feedKey =
+                        "feed:"
+                                + UUID.nameUUIDFromBytes(
+                                        (s.origin + "\n" + j.toString()).getBytes("UTF-8"));
                 s.options.putAll(attributes(j));
                 s.options.remove("_mmLiveOwner");
                 s.options.remove("_mmLiveBase");
@@ -887,7 +897,11 @@ public final class LiveCatalog {
             directory.url = url;
             directory.origin = scoped.origin;
             directory.owner = scoped.owner;
-            directory.feedKey = "dir:" + UUID.nameUUIDFromBytes((scoped.selectionKey() + "\n" + entry.toString()).getBytes("UTF-8"));
+            directory.feedKey =
+                    "dir:"
+                            + UUID.nameUUIDFromBytes(
+                                    (scoped.selectionKey() + "\n" + entry.toString())
+                                            .getBytes("UTF-8"));
             directory.timeoutMs = scoped.timeoutMs;
             directory.headers.putAll(scoped.headers);
             directory.options.putAll(scoped.options);

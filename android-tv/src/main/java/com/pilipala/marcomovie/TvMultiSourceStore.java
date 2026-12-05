@@ -2034,8 +2034,12 @@ final class TvMultiSourceStore {
         }
     }
 
-    EffectiveBuild buildEffectiveConfig(ConfigLibrary library, String preferredSiteKey,
-            SiteAvailability availability, State before) throws Exception {
+    EffectiveBuild buildEffectiveConfig(
+            ConfigLibrary library,
+            String preferredSiteKey,
+            SiteAvailability availability,
+            State before)
+            throws Exception {
         boolean restoreActive = ConfigLibrary.isRestoreActiveInProcess(directory.getParentFile());
         VerifiedBodies verified = new VerifiedBodies();
         if (!restoreActive && library != null && !before.subscriptions.isEmpty()) {
@@ -2060,9 +2064,10 @@ final class TvMultiSourceStore {
         }
         // A recovery or simultaneous library refresh may have advanced either snapshot.
         State st = readState();
-        List<ConfigLibrary.Entry> libEntries = library != null ? library.entries() : Collections.emptyList();
-        return buildEffectiveConfigInternal(library, st, libEntries, preferredSiteKey, availability,
-                !restoreActive, verified);
+        List<ConfigLibrary.Entry> libEntries =
+                library != null ? library.entries() : Collections.emptyList();
+        return buildEffectiveConfigInternal(
+                library, st, libEntries, preferredSiteKey, availability, !restoreActive, verified);
     }
 
     /**
@@ -2093,7 +2098,8 @@ final class TvMultiSourceStore {
             List<ConfigLibrary.Entry> libEntries,
             String preferredSiteKey,
             SiteAvailability availability,
-            boolean persistDerivedState, VerifiedBodies verified)
+            boolean persistDerivedState,
+            VerifiedBodies verified)
             throws Exception {
         final long startRevision = st.revision;
         List<SubscriptionRecord> enabledSubs = new ArrayList<>();
@@ -2193,8 +2199,11 @@ final class TvMultiSourceStore {
                 String raw = verified.read(library, entry);
                 JSONObject[] sourceObject = new JSONObject[1];
                 Cms.Config parsed = Cms.parseConfig(raw, rec.origin, sourceObject);
-                LoadedSub ls = new LoadedSub(rec, parsed,
-                        sourceObject[0] == null ? new JSONObject() : sourceObject[0]);
+                LoadedSub ls =
+                        new LoadedSub(
+                                rec,
+                                parsed,
+                                sourceObject[0] == null ? new JSONObject() : sourceObject[0]);
                 parsed.raw = null;
                 rec.totalSiteCount = ls.realVodSiteCount;
                 loaded.add(ls);
@@ -2283,7 +2292,9 @@ final class TvMultiSourceStore {
                 String effJar = (site.jar != null && !site.jar.isEmpty()) ? site.jar : ls.spider;
                 if (!effJar.isEmpty()) copy.put("jar", effJar);
                 copy.remove(Cms.Site.OWNER_SPIDER_FIELD);
-                if (multiSub && !ls.spider.isEmpty() && !ls.spider.equals(effJar)
+                if (multiSub
+                        && !ls.spider.isEmpty()
+                        && !ls.spider.equals(effJar)
                         && CspEngine.eligible(site)) {
                     copy.put(Cms.Site.OWNER_SPIDER_FIELD, ls.spider);
                 }
@@ -2333,7 +2344,8 @@ final class TvMultiSourceStore {
                     if (!ad.isEmpty() && seenAds.add(ad)) mergedAds.put(ad);
                 }
             }
-            LiveCatalog.appendSubscriptionFeeds(mergedLives, ls.rawLives, rec.name, rec.origin, ls.spider);
+            LiveCatalog.appendSubscriptionFeeds(
+                    mergedLives, ls.rawLives, rec.name, rec.origin, ls.spider);
         }
 
         JSONObject root = new JSONObject();
@@ -2506,8 +2518,7 @@ final class TvMultiSourceStore {
                             : st.findById(st.currentSubscriptionId);
             boolean curStHasAvailableSites =
                     curStSub != null
-                            && hasAvailableSiteForSub(
-                                    built, keyToSub, curStSub.id, availability);
+                            && hasAvailableSiteForSub(built, keyToSub, curStSub.id, availability);
             boolean preserveStSub =
                     curStSub != null
                             && curStSub.enabled
@@ -2516,15 +2527,11 @@ final class TvMultiSourceStore {
                                             && !chosenSub.equals(st.currentSubscriptionId)));
             effectiveReturnedSub = preserveStSub ? st.currentSubscriptionId : chosenSub;
             String persistedStableKey =
-                    preserveStSub && !chosenSub.equals(effectiveReturnedSub)
-                            ? ""
-                            : chosenKey;
+                    preserveStSub && !chosenSub.equals(effectiveReturnedSub) ? "" : chosenKey;
             st.currentStableSiteKey = persistedStableKey;
             st.currentSubscriptionId = effectiveReturnedSub;
             st.currentRawSiteKey =
-                    persistedStableKey.isEmpty()
-                            ? ""
-                            : mapGet(keyToRaw, persistedStableKey, "");
+                    persistedStableKey.isEmpty() ? "" : mapGet(keyToRaw, persistedStableKey, "");
         }
 
         return new EffectiveBuild(
@@ -2547,7 +2554,8 @@ final class TvMultiSourceStore {
             Cms.Config built,
             Map<String, String> keyToSub,
             Map<String, String> keyToRaw,
-            Map<String, Set<String>> loadedRawKeysBySubId, VerifiedBodies verified) {
+            Map<String, Set<String>> loadedRawKeysBySubId,
+            VerifiedBodies verified) {
         if (built == null || built.sites == null || built.sites.isEmpty()) return;
         Map<String, Set<String>> subAliasByStableKey = new HashMap<>();
         for (Map.Entry<String, AliasTarget> entry : st.legacyAliases.entrySet()) {
@@ -2858,8 +2866,7 @@ final class TvMultiSourceStore {
         }
     }
 
-    List<WarehouseOption> listSwitchableWarehouses(
-            ConfigLibrary library, Cms.Config activeConfig) {
+    List<WarehouseOption> listSwitchableWarehouses(ConfigLibrary library, Cms.Config activeConfig) {
         List<WarehouseOption> out = new ArrayList<>();
         State st = readState();
         if (st.initialized && !st.subscriptions.isEmpty()) {
@@ -2979,8 +2986,7 @@ final class TvMultiSourceStore {
                         if (entry != null) {
                             JSONObject rawRoot = parseRootOrEmpty(library.raw(entry));
                             String leafOrigin =
-                                    rawRoot.optString(
-                                                    com.pilipala.source.Warehouse.ORIGIN, "")
+                                    rawRoot.optString(com.pilipala.source.Warehouse.ORIGIN, "")
                                             .trim();
                             JSONArray depots =
                                     rawRoot.optJSONArray(com.pilipala.source.Warehouse.DEPOTS);
@@ -2991,7 +2997,8 @@ final class TvMultiSourceStore {
                                     if (leafOrigin.equals(dep.optString("url", "").trim())) {
                                         String dName = dep.optString("name", "").trim();
                                         if (!dName.isEmpty()) {
-                                            return active.name.isEmpty() || active.name.equals(dName)
+                                            return active.name.isEmpty()
+                                                            || active.name.equals(dName)
                                                     ? dName
                                                     : (active.name + " · " + dName);
                                         }

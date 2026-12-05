@@ -85,18 +85,22 @@ final class TvV17DetailScreen {
         int activePage = 0;
         int columns = 5;
         boolean descending = false;
-        int focusedTier3ControlIdx = 0; // 0..pageCount-1 = ranges, pageCount = order, pageCount+1 = scrape
+        int focusedTier3ControlIdx =
+                0; // 0..pageCount-1 = ranges, pageCount = order, pageCount+1 = scrape
         int focusedEpisodeIndex = 0; // index within active page [0..pageItems-1]
 
         int currentSection = SECTION_PRIMARY;
-        int focusedPrimaryIdx = 0; // 0 = play, 1 = favorite, 2 = all-source-search, 3 = scrape, 4 = seasons
+        int focusedPrimaryIdx =
+                0; // 0 = play, 1 = favorite, 2 = all-source-search, 3 = scrape, 4 = seasons
         int primaryCount = 4;
 
         void setSources(List<String> keys, int activeIdx) {
             sourceKeys.clear();
             if (keys != null) sourceKeys.addAll(keys);
             activeSourceIdx =
-                    (activeIdx >= 0 && activeIdx < sourceKeys.size()) ? activeIdx : (sourceKeys.isEmpty() ? -1 : 0);
+                    (activeIdx >= 0 && activeIdx < sourceKeys.size())
+                            ? activeIdx
+                            : (sourceKeys.isEmpty() ? -1 : 0);
             int maxTier1 = sourceKeys.size();
             if (focusedTier1Idx > maxTier1) focusedTier1Idx = Math.max(0, maxTier1);
         }
@@ -168,7 +172,12 @@ final class TvV17DetailScreen {
             }
             if (currentSection == SECTION_TIER3_CONTROLS) {
                 int ranges = rangePillCount();
-                int idx = Math.max(0, Math.min(focusedTier3ControlIdx, Math.max(0, tier3ControlCount() - 1)));
+                int idx =
+                        Math.max(
+                                0,
+                                Math.min(
+                                        focusedTier3ControlIdx,
+                                        Math.max(0, tier3ControlCount() - 1)));
                 if (idx < ranges) return "episodes-range:" + idx;
                 if (idx == ranges) return "episodes-order";
                 return "episodes-scrape";
@@ -208,9 +217,7 @@ final class TvV17DetailScreen {
                 if (tier3ControlCount() > 0) {
                     currentSection = SECTION_TIER3_CONTROLS;
                     focusedTier3ControlIdx =
-                            rangePillCount() > 0
-                                    ? Math.min(activePage, rangePillCount() - 1)
-                                    : 0;
+                            rangePillCount() > 0 ? Math.min(activePage, rangePillCount() - 1) : 0;
                 } else if (currentPageItemCount() > 0) {
                     currentSection = SECTION_TIER3_GRID;
                     focusedEpisodeIndex = 0;
@@ -583,7 +590,8 @@ final class TvV17DetailScreen {
         content.setClipToPadding(false);
         scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
 
-        // Pinned top bar + top legibility scrim above scroll (scroll clipped below topBarSafeInsetPx)
+        // Pinned top bar + top legibility scrim above scroll (scroll clipped below
+        // topBarSafeInsetPx)
         topScrim = new View(a);
         topScrim.setFocusable(false);
         topScrim.setClickable(false);
@@ -594,8 +602,7 @@ final class TvV17DetailScreen {
         topScrim.setBackground(scrimBg);
         view.addView(
                 topScrim,
-                new FrameLayout.LayoutParams(
-                        -1, topBarSafeInsetPx + a.dp(18), Gravity.TOP));
+                new FrameLayout.LayoutParams(-1, topBarSafeInsetPx + a.dp(18), Gravity.TOP));
 
         topBarContainer = new FrameLayout(a);
         topBarContainer.setTag("detail-top-bar");
@@ -605,10 +612,14 @@ final class TvV17DetailScreen {
         back = DetailScreen.glassNavButton(a, "‹ 返回", "detail-back", false, actions::back);
         back.setId(View.generateViewId());
         topBarContainer.addView(
-                back, new FrameLayout.LayoutParams(-2, a.dp(38), Gravity.START | Gravity.CENTER_VERTICAL));
+                back,
+                new FrameLayout.LayoutParams(
+                        -2, a.dp(38), Gravity.START | Gravity.CENTER_VERTICAL));
         final android.view.ViewTreeObserver.OnGlobalFocusChangeListener backFocusScrollSync =
                 (oldFocus, newFocus) -> {
-                    if (newFocus == back && !suppressBackScrollOnFocus && scroll.isAttachedToWindow()) {
+                    if (newFocus == back
+                            && !suppressBackScrollOnFocus
+                            && scroll.isAttachedToWindow()) {
                         scroll.moveTo(0);
                     }
                 };
@@ -637,9 +648,7 @@ final class TvV17DetailScreen {
                         setTopBarSafeInset(h);
                     }
                 });
-        view.addView(
-                topBarContainer,
-                new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+        view.addView(topBarContainer, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
         int initialBreathingPx =
                 computeInnerBreathingHeightPx(a.windowHeight(), topBarSafeInsetPx, density);
@@ -750,10 +759,15 @@ final class TvV17DetailScreen {
         buttonsLp.topMargin = a.dp(14);
         heroColumn.addView(buttonsRow, buttonsLp);
 
-        play = DetailScreen.heroPlayButton(a, playLabel, "detail-play", () -> {
-            if (heroRetriesSource) retryPendingSource();
-            else actions.play();
-        });
+        play =
+                DetailScreen.heroPlayButton(
+                        a,
+                        playLabel,
+                        "detail-play",
+                        () -> {
+                            if (heroRetriesSource) retryPendingSource();
+                            else actions.play();
+                        });
         play.setId(View.generateViewId());
         play.setEnabled(playEnabled);
         play.setSingleLine(true);
@@ -812,9 +826,7 @@ final class TvV17DetailScreen {
                                     && this.video.title != null
                                     && !this.video.title.trim().isEmpty()) {
                                 TvDetailAllSourceSearchDialog.show(
-                                        host,
-                                        this.video.title,
-                                        (s, v) -> host.openListing(s, v));
+                                        host, this.video.title, (s, v) -> host.openListing(s, v));
                             }
                         });
         allSourceSearchBtn.setId(View.generateViewId());
@@ -897,10 +909,15 @@ final class TvV17DetailScreen {
         seasonBtnLp.leftMargin = a.dp(10);
         buttonsRow.addView(seasonsBtn, seasonBtnLp);
 
-        // Deprecated popup detour buttons kept GONE so inline 3-tier workbench owns lines/sources/episodes
+        // Deprecated popup detour buttons kept GONE so inline 3-tier workbench owns
+        // lines/sources/episodes
         episodesBtn =
                 DetailScreen.glassNavButton(
-                        a, episodesButtonLabel, "detail-episodes-trigger", false, actions::episodes);
+                        a,
+                        episodesButtonLabel,
+                        "detail-episodes-trigger",
+                        false,
+                        actions::episodes);
         episodesBtn.setId(View.generateViewId());
         episodesBtn.setVisibility(View.GONE);
 
@@ -1132,14 +1149,16 @@ final class TvV17DetailScreen {
                         "line-preferred",
                         false,
                         () -> {
-                            if (this.video == null || this.video.lines == null || this.video.lines.isEmpty())
-                                return;
+                            if (this.video == null
+                                    || this.video.lines == null
+                                    || this.video.lines.isEmpty()) return;
                             SourcePreferences.chooseLine(
                                     a,
                                     this.video,
                                     () -> {
                                         int targetIdx = SourcePreferences.lineIndex(a, this.video);
-                                        selectInlineLine(targetIdx, 0, true, "detail-line:" + targetIdx);
+                                        selectInlineLine(
+                                                targetIdx, 0, true, "detail-line:" + targetIdx);
                                     });
                         });
         preferredLineBtn.setId(View.generateViewId());
@@ -1202,23 +1221,32 @@ final class TvV17DetailScreen {
         tier3Cells.setClipChildren(false);
         tier3Cells.setClipToPadding(false);
         tier3Section.addView(tier3Cells, new LinearLayout.LayoutParams(-1, -2));
-        tier3Cells.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            if (r <= l || r - l == or - ol || workbenchState.totalEpisodes == 0
-                    || !host.prefs.getBoolean(Prefs.TV_EPISODE_CARDS, true)
-                    || DetailScreen.episodeColumns(host, r - l) == workbenchState.columns) return;
-            v.post(() -> {
-                if (!v.isAttachedToWindow() || !tier3Section.isShown()
-                        || DetailScreen.episodeColumns(host, v.getWidth()) == workbenchState.columns)
-                    return;
-                View focused = tier3Section.findFocus();
-                String keep = focused != null && focused.getTag() instanceof String
-                        ? (String) focused.getTag() : null;
-                renderTier3Episodes(keep);
-                wireWorkbenchFocusLinks();
-                View target = keep == null ? null : tier3Section.findViewWithTag(keep);
-                if (target != null && !target.hasFocus()) target.requestFocus();
-            });
-        });
+        tier3Cells.addOnLayoutChangeListener(
+                (v, l, t, r, b, ol, ot, or, ob) -> {
+                    if (r <= l
+                            || r - l == or - ol
+                            || workbenchState.totalEpisodes == 0
+                            || !host.prefs.getBoolean(Prefs.TV_EPISODE_CARDS, true)
+                            || DetailScreen.episodeColumns(host, r - l) == workbenchState.columns)
+                        return;
+                    v.post(
+                            () -> {
+                                if (!v.isAttachedToWindow()
+                                        || !tier3Section.isShown()
+                                        || DetailScreen.episodeColumns(host, v.getWidth())
+                                                == workbenchState.columns) return;
+                                View focused = tier3Section.findFocus();
+                                String keep =
+                                        focused != null && focused.getTag() instanceof String
+                                                ? (String) focused.getTag()
+                                                : null;
+                                renderTier3Episodes(keep);
+                                wireWorkbenchFocusLinks();
+                                View target =
+                                        keep == null ? null : tier3Section.findViewWithTag(keep);
+                                if (target != null && !target.hasFocus()) target.requestFocus();
+                            });
+                });
 
         // 7. Display-Only Cast Strip
         castSection = a.vertical();
@@ -1285,7 +1313,8 @@ final class TvV17DetailScreen {
                     }
                 };
         if (showArtwork) {
-            cover.load(artwork, video.title, video.year, video.actor, video.director, true, likelyTv);
+            cover.load(
+                    artwork, video.title, video.year, video.actor, video.director, true, likelyTv);
         }
 
         ImmersivePoster.resolveSubjectDetails(
@@ -1426,12 +1455,7 @@ final class TvV17DetailScreen {
                             || (video.tag != null && video.tag.contains("剧"));
             cover.setVideoIdentity(siteK, video.id);
             cover.reloadBackdrop(
-                    targetArtwork,
-                    video.title,
-                    video.year,
-                    video.actor,
-                    video.director,
-                    likelyTv);
+                    targetArtwork, video.title, video.year, video.actor, video.director, likelyTv);
         }
     }
 
@@ -1440,10 +1464,7 @@ final class TvV17DetailScreen {
         if (artisticTitleView instanceof TvArtisticTitleView) {
             ((TvArtisticTitleView) artisticTitleView)
                     .setTitleContent(
-                            headerTitleText,
-                            headerSubtitleText,
-                            headerYearText,
-                            headerLogoUrl);
+                            headerTitleText, headerSubtitleText, headerYearText, headerLogoUrl);
             return;
         }
         try {
@@ -1564,7 +1585,8 @@ final class TvV17DetailScreen {
                                 lastFocusedTier1Id = pill.getId();
                                 ensureHorizontalReveal(tier1Scroll, pill);
                             }
-                            DetailScreen.styleAppleShelfPill(host, pill, focused, pill.isSelected());
+                            DetailScreen.styleAppleShelfPill(
+                                    host, pill, focused, pill.isSelected());
                         });
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, aDp(40));
                 lp.leftMargin = aDp(10);
@@ -1590,7 +1612,10 @@ final class TvV17DetailScreen {
         if (cand == null || cand.site == null) return "";
         StringBuilder sb = new StringBuilder();
         if (isActive) sb.append("● ");
-        sb.append(cand.site.name == null || cand.site.name.trim().isEmpty() ? cand.site.key : cand.site.name.trim());
+        sb.append(
+                cand.site.name == null || cand.site.name.trim().isEmpty()
+                        ? cand.site.key
+                        : cand.site.name.trim());
         List<String> meta = new ArrayList<>();
         if (cand.qualityTag != null && !cand.qualityTag.isEmpty()) meta.add(cand.qualityTag);
         if (cand.deliveryTag != null && !cand.deliveryTag.isEmpty()) meta.add(cand.deliveryTag);
@@ -1619,8 +1644,7 @@ final class TvV17DetailScreen {
     }
 
     private void rebuildInlineLineAndEpisodeTiers(String focusTag) {
-        boolean playable =
-                video != null && video.lines != null && !video.lines.isEmpty();
+        boolean playable = video != null && video.lines != null && !video.lines.isEmpty();
         if (!playable) {
             lastFocusedEpisodeCard = null;
             tier3Cells.removeAllViews();
@@ -1638,7 +1662,8 @@ final class TvV17DetailScreen {
                         currentBookmark,
                         host.prefs != null ? host.prefs.getString(Prefs.PREFERRED_LINE, "") : "",
                         host.current == null ? null : host.current.selection,
-                        host.prefs != null && host.prefs.getBoolean(Prefs.EPISODES_DESCENDING, false));
+                        host.prefs != null
+                                && host.prefs.getBoolean(Prefs.EPISODES_DESCENDING, false));
         activeInlineLineIdx = Math.max(0, Math.min(sel[0], video.lines.size() - 1));
         activeInlinePage = Math.max(0, sel[1]);
         renderTier2Lines();
@@ -1647,24 +1672,40 @@ final class TvV17DetailScreen {
 
     private String focusTagAfterRefresh(Cms.Site nextSite, Cms.Video nextVideo) {
         View card = tier3Cells.findFocus();
-        Cms.Episode focused = card instanceof TvEpisodeFocusCard
-                ? ((TvEpisodeFocusCard) card).boundEpisode() : null;
-        if (focused == null || video == null || activeInlineLineIdx < 0
+        Cms.Episode focused =
+                card instanceof TvEpisodeFocusCard
+                        ? ((TvEpisodeFocusCard) card).boundEpisode()
+                        : null;
+        if (focused == null
+                || video == null
+                || activeInlineLineIdx < 0
                 || activeInlineLineIdx >= video.lines.size()) return null;
-        return refreshedEpisodeTag(site, video, video.lines.get(activeInlineLineIdx), focused,
-                nextSite, nextVideo);
+        return refreshedEpisodeTag(
+                site, video, video.lines.get(activeInlineLineIdx), focused, nextSite, nextVideo);
     }
 
     // A resolved detail may reorder episodes or renew their signed URLs. Never reuse the old
     // numeric grid tag across a source switch or when a repeated label is ambiguous.
-    static String refreshedEpisodeTag(Cms.Site previousSite, Cms.Video previous, Cms.Line oldLine,
-            Cms.Episode focused, Cms.Site nextSite, Cms.Video next) {
-        if (previousSite == null || nextSite == null || previous == null || next == null
-                || oldLine == null || focused == null) return null;
-        if (previousSite != nextSite && (previousSite.key == null || previousSite.key.isEmpty()
-                || !previousSite.key.equals(nextSite.key))) return null;
-        if (previous != next && (previous.id == null || previous.id.isEmpty()
-                || !previous.id.equals(next.id))) return null;
+    static String refreshedEpisodeTag(
+            Cms.Site previousSite,
+            Cms.Video previous,
+            Cms.Line oldLine,
+            Cms.Episode focused,
+            Cms.Site nextSite,
+            Cms.Video next) {
+        if (previousSite == null
+                || nextSite == null
+                || previous == null
+                || next == null
+                || oldLine == null
+                || focused == null) return null;
+        if (previousSite != nextSite
+                && (previousSite.key == null
+                        || previousSite.key.isEmpty()
+                        || !previousSite.key.equals(nextSite.key))) return null;
+        if (previous != next
+                && (previous.id == null || previous.id.isEmpty() || !previous.id.equals(next.id)))
+            return null;
         for (Cms.Line line : next.lines) {
             if (line == null || !Objects.equals(line.name, oldLine.name)) continue;
             String prefix = "episode:" + (line.name == null ? "" : line.name) + ":";
@@ -1673,8 +1714,9 @@ final class TvV17DetailScreen {
                 Cms.Episode episode = line.episodes.get(i);
                 if (episode == focused) return prefix + i;
                 if (episode == null || !Objects.equals(focused.name, episode.name)) continue;
-                if (focused.url != null && !focused.url.isEmpty() && focused.url.equals(episode.url))
-                    return prefix + i;
+                if (focused.url != null
+                        && !focused.url.isEmpty()
+                        && focused.url.equals(episode.url)) return prefix + i;
                 labelMatches++;
                 labelIndex = i;
             }
@@ -1752,13 +1794,15 @@ final class TvV17DetailScreen {
                         if (focus
                                 && host.isTvDevice()
                                 && index != activeInlineLineIdx
-                                && SystemClock.uptimeMillis() - lastTier2HorizontalDpadTime < 350L) {
+                                && SystemClock.uptimeMillis() - lastTier2HorizontalDpadTime
+                                        < 350L) {
                             choice.postDelayed(
                                     () -> {
                                         if (choice.hasFocus()
                                                 && UiCompat.isAttached(choice)
                                                 && index != activeInlineLineIdx) {
-                                            selectInlineLine(index, 0, true, "detail-line:" + index);
+                                            selectInlineLine(
+                                                    index, 0, true, "detail-line:" + index);
                                         }
                                     },
                                     125);
@@ -1772,8 +1816,7 @@ final class TvV17DetailScreen {
         }
     }
 
-    private void selectInlineLine(
-            int lineIndex, int page, boolean keepLineFocus, String focusTag) {
+    private void selectInlineLine(int lineIndex, int page, boolean keepLineFocus, String focusTag) {
         if (video == null || video.lines == null || video.lines.isEmpty()) return;
         activeInlineLineIdx = Math.max(0, Math.min(lineIndex, video.lines.size() - 1));
         activeInlinePage = Math.max(0, page);
@@ -1785,7 +1828,10 @@ final class TvV17DetailScreen {
                     safeLineName, EpisodeSelection.boundPage(activeInlinePage, epCount), epCount);
         }
         // Update line caption/badges ONLY — never overwrite detail-play resume listener!
-        if (currentBookmark == null && line != null && line.episodes != null && !line.episodes.isEmpty()) {
+        if (currentBookmark == null
+                && line != null
+                && line.episodes != null
+                && !line.episodes.isEmpty()) {
             String cap = formatEpisodeFileCaption(line, line.episodes.get(0));
             episodeFileView.setText(cap);
             episodeFileView.setVisibility(cap.isEmpty() ? View.GONE : View.VISIBLE);
@@ -1815,18 +1861,22 @@ final class TvV17DetailScreen {
     private void renderPendingLinkActions() {
         tier3CountView.setText("该线路待补链");
         addPendingLinkAction("重试本源", "episode-pending-retry", this::retryPendingSource);
-        addPendingLinkAction("找其它片源", "episode-pending-find", () -> {
-            if (allSourceSearchAction != null) allSourceSearchAction.run();
-        });
+        addPendingLinkAction(
+                "找其它片源",
+                "episode-pending-find",
+                () -> {
+                    if (allSourceSearchAction != null) allSourceSearchAction.run();
+                });
     }
 
     private void addPendingLinkAction(String text, String tag, Runnable onClick) {
         Button button = DetailScreen.makeCompactShelfAction(host, text, tag, false, onClick);
         button.setId(View.generateViewId());
-        button.setOnFocusChangeListener((v, focus) -> {
-            if (focus) ensureHorizontalReveal(tier3ControlScroll, button);
-            DetailScreen.styleAppleShelfPill(host, button, focus, false);
-        });
+        button.setOnFocusChangeListener(
+                (v, focus) -> {
+                    if (focus) ensureHorizontalReveal(tier3ControlScroll, button);
+                    DetailScreen.styleAppleShelfPill(host, button, focus, false);
+                });
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, aDp(34));
         if (!tier3ControlButtons.isEmpty()) params.leftMargin = aDp(8);
         tier3ControlStrip.addView(button, params);
@@ -1834,24 +1884,40 @@ final class TvV17DetailScreen {
     }
 
     private void retryPendingSource() {
-        if (pendingRetryBusy || site == null || video == null || video.id == null || video.id.trim().isEmpty()) return;
+        if (pendingRetryBusy
+                || site == null
+                || video == null
+                || video.id == null
+                || video.id.trim().isEmpty()) return;
         final Cms.Site requestedSite = site;
         final Cms.Video requestedVideo = video;
         pendingRetryBusy = true;
         setSourceLoading("正在重新读取本源…");
-        SourceController.loadDetail(host, requestedSite, requestedVideo.id, next -> {
-            pendingRetryBusy = false;
-            if (site != requestedSite || video != requestedVideo || !UiCompat.isAttached(view)) return;
-            if (next == null) {
-                setSourceFailure("本源没有返回剧集，可以重试或查找其它片源");
-                return;
-            }
-            host.open(new MainActivity.Screen(() -> host.detail(requestedSite, requestedVideo, next)), false);
-        }, error -> {
-            pendingRetryBusy = false;
-            if (site == requestedSite && video == requestedVideo && UiCompat.isAttached(view))
-                setSourceFailure("本源暂时无法刷新，可以重试或查找其它片源");
-        }, true);
+        SourceController.loadDetail(
+                host,
+                requestedSite,
+                requestedVideo.id,
+                next -> {
+                    pendingRetryBusy = false;
+                    if (site != requestedSite
+                            || video != requestedVideo
+                            || !UiCompat.isAttached(view)) return;
+                    if (next == null) {
+                        setSourceFailure("本源没有返回剧集，可以重试或查找其它片源");
+                        return;
+                    }
+                    host.open(
+                            new MainActivity.Screen(
+                                    () -> host.detail(requestedSite, requestedVideo, next)),
+                            false);
+                },
+                error -> {
+                    pendingRetryBusy = false;
+                    if (site == requestedSite
+                            && video == requestedVideo
+                            && UiCompat.isAttached(view)) setSourceFailure("本源暂时无法刷新，可以重试或查找其它片源");
+                },
+                true);
     }
 
     private void renderTier3Episodes(String focusTag) {
@@ -1943,7 +2009,12 @@ final class TvV17DetailScreen {
                                 segLabel,
                                 "episodes-range:" + p,
                                 p == safePage,
-                                () -> selectInlineLine(activeInlineLineIdx, targetPage, false, "episodes-range:" + targetPage));
+                                () ->
+                                        selectInlineLine(
+                                                activeInlineLineIdx,
+                                                targetPage,
+                                                false,
+                                                "episodes-range:" + targetPage));
                 seg.setId(View.generateViewId());
                 seg.setOnFocusChangeListener(
                         (v, focus) -> {
@@ -1966,7 +2037,10 @@ final class TvV17DetailScreen {
                         () -> {
                             boolean next = !descending;
                             if (host.prefs != null) {
-                                host.prefs.edit().putBoolean(Prefs.EPISODES_DESCENDING, next).apply();
+                                host.prefs
+                                        .edit()
+                                        .putBoolean(Prefs.EPISODES_DESCENDING, next)
+                                        .apply();
                             }
                             selectInlineLine(activeInlineLineIdx, 0, false, "episodes-order");
                         });
@@ -2022,10 +2096,13 @@ final class TvV17DetailScreen {
 
         int contentWidth = tier3Cells.getWidth();
         if (contentWidth <= 0)
-            contentWidth = host.windowWidth() - content.getPaddingLeft() - content.getPaddingRight();
-        TvCompactEpisodeGrid compact = TvCompactEpisodeGrid.forPage(
-                host, scrapedLine, orderedIndices, start, end, hasOverrideOrScrambled);
-        final int columns = compact == null ? DetailScreen.episodeColumns(host, contentWidth) : compact.columns;
+            contentWidth =
+                    host.windowWidth() - content.getPaddingLeft() - content.getPaddingRight();
+        TvCompactEpisodeGrid compact =
+                TvCompactEpisodeGrid.forPage(
+                        host, scrapedLine, orderedIndices, start, end, hasOverrideOrScrambled);
+        final int columns =
+                compact == null ? DetailScreen.episodeColumns(host, contentWidth) : compact.columns;
         workbenchState.descending = descending;
         workbenchState.selectLine(activeInlineLineIdx, totalEpisodes, safePage, columns);
 
@@ -2047,20 +2124,32 @@ final class TvV17DetailScreen {
             final Cms.Episode episode = line.episodes.get(originalIndex);
             final TvSeriesScraper.ScrapedEpisode scrapedEp =
                     scrapedLine.atSourceIndex(originalIndex);
-            View card = DetailScreen.episodeCard(
-                    host, site, video, line, originalIndex, episode, scrapedEp,
-                    hasOverrideOrScrambled, bookmarkedEpisode, false, compact, (v, focused) -> {
-                        if (!focused) return;
-                        lastFocusedEpisodeCard = v;
-                        for (Button control : tier3ControlButtons) control.setNextFocusDownId(v.getId());
-                    });
-            if (card instanceof TvEpisodeFocusCard && totalEpisodes > 1
+            View card =
+                    DetailScreen.episodeCard(
+                            host,
+                            site,
+                            video,
+                            line,
+                            originalIndex,
+                            episode,
+                            scrapedEp,
+                            hasOverrideOrScrambled,
+                            bookmarkedEpisode,
+                            false,
+                            compact,
+                            (v, focused) -> {
+                                if (!focused) return;
+                                lastFocusedEpisodeCard = v;
+                                for (Button control : tier3ControlButtons)
+                                    control.setNextFocusDownId(v.getId());
+                            });
+            if (card instanceof TvEpisodeFocusCard
+                    && totalEpisodes > 1
                     && TvEpisodeFocusCard.inWarmRow(i - start, columns))
                 ((TvEpisodeFocusCard) card).warmFirstRowArtwork();
             LinearLayout.LayoutParams cell =
                     new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            cell.setMargins(
-                    col == 0 ? 0 : aDp(5), aDp(5), col == columns - 1 ? 0 : aDp(5), aDp(6));
+            cell.setMargins(col == 0 ? 0 : aDp(5), aDp(5), col == columns - 1 ? 0 : aDp(5), aDp(6));
             row.addView(card, cell);
             rowButtons.add(card);
             if (focusTag != null && focusTag.equals(card.getTag())) card.requestFocus();
@@ -2097,31 +2186,36 @@ final class TvV17DetailScreen {
         List<Button> primaryButtons = new ArrayList<>();
         if (play.getVisibility() == View.VISIBLE && play.isEnabled()) primaryButtons.add(play);
         if (favorite.getVisibility() == View.VISIBLE) primaryButtons.add(favorite);
-        if (allSourceSearchBtn.getVisibility() == View.VISIBLE) primaryButtons.add(allSourceSearchBtn);
+        if (allSourceSearchBtn.getVisibility() == View.VISIBLE)
+            primaryButtons.add(allSourceSearchBtn);
         if (scrapeBtn.getVisibility() == View.VISIBLE) primaryButtons.add(scrapeBtn);
         if (seasonsBtn.getVisibility() == View.VISIBLE) primaryButtons.add(seasonsBtn);
         workbenchState.primaryCount = primaryButtons.size();
 
         int primaryEntryId =
-                (lastFocusedPrimaryId != View.NO_ID && isVisibleButton(primaryButtons, lastFocusedPrimaryId))
+                (lastFocusedPrimaryId != View.NO_ID
+                                && isVisibleButton(primaryButtons, lastFocusedPrimaryId))
                         ? lastFocusedPrimaryId
                         : (play.isEnabled() && play.getVisibility() == View.VISIBLE
                                 ? play.getId()
                                 : favorite.getId());
         int tier1EntryId =
-                (lastFocusedTier1Id != View.NO_ID && isVisibleButton(tier1Buttons, lastFocusedTier1Id))
+                (lastFocusedTier1Id != View.NO_ID
+                                && isVisibleButton(tier1Buttons, lastFocusedTier1Id))
                         ? lastFocusedTier1Id
                         : (tier1Buttons.isEmpty() ? View.NO_ID : tier1Buttons.get(0).getId());
         int tier2EntryId =
-                (lastFocusedTier2Id != View.NO_ID && isVisibleButton(tier2Buttons, lastFocusedTier2Id))
+                (lastFocusedTier2Id != View.NO_ID
+                                && isVisibleButton(tier2Buttons, lastFocusedTier2Id))
                         ? lastFocusedTier2Id
                         : (tier2Buttons.isEmpty() ? View.NO_ID : tier2Buttons.get(0).getId());
         int tier3ControlsEntryId = resolveTier3ControlsEntryId();
-        int tier3GridEntryId = lastFocusedEpisodeCard != null
-                ? lastFocusedEpisodeCard.getId()
-                : !tier3GridRows.isEmpty() && !tier3GridRows.get(0).isEmpty()
-                        ? tier3GridRows.get(0).get(0).getId()
-                        : View.NO_ID;
+        int tier3GridEntryId =
+                lastFocusedEpisodeCard != null
+                        ? lastFocusedEpisodeCard.getId()
+                        : !tier3GridRows.isEmpty() && !tier3GridRows.get(0).isEmpty()
+                                ? tier3GridRows.get(0).get(0).getId()
+                                : View.NO_ID;
 
         int belowBackId =
                 synopsisMoreBtn.getVisibility() == View.VISIBLE
@@ -2175,7 +2269,9 @@ final class TvV17DetailScreen {
             preferredLineBtn.setNextFocusDownId(
                     tier2EntryId != View.NO_ID
                             ? tier2EntryId
-                            : (belowTier2Id != View.NO_ID ? belowTier2Id : preferredLineBtn.getId()));
+                            : (belowTier2Id != View.NO_ID
+                                    ? belowTier2Id
+                                    : preferredLineBtn.getId()));
             preferredLineBtn.setNextFocusLeftId(preferredLineBtn.getId());
             preferredLineBtn.setNextFocusRightId(preferredLineBtn.getId());
         }
@@ -2188,8 +2284,7 @@ final class TvV17DetailScreen {
             for (int c = 0; c < row.size(); c++) {
                 View btn = row.get(c);
                 btn.setNextFocusLeftId(c == 0 ? btn.getId() : row.get(c - 1).getId());
-                btn.setNextFocusRightId(
-                        c == row.size() - 1 ? btn.getId() : row.get(c + 1).getId());
+                btn.setNextFocusRightId(c == row.size() - 1 ? btn.getId() : row.get(c + 1).getId());
                 if (r == 0) {
                     int upId =
                             tier3ControlsEntryId != View.NO_ID
@@ -2248,13 +2343,23 @@ final class TvV17DetailScreen {
             warehousePill.setTextColor(0xff0b0e14);
             warehousePill.setTypeface(null, Typeface.BOLD);
             float scale = host.reduced ? 1f : 1.035f;
-            warehousePill.animate().scaleX(scale).scaleY(scale).setDuration(host.reduced ? 0 : 130).start();
+            warehousePill
+                    .animate()
+                    .scaleX(scale)
+                    .scaleY(scale)
+                    .setDuration(host.reduced ? 0 : 130)
+                    .start();
         } else {
             d.setColor(0x30293d5a);
             d.setStroke(Math.max(1, aDp(1)), 0x688ab4f8);
             warehousePill.setTextColor(0xffeaf2ff);
             warehousePill.setTypeface(null, Typeface.BOLD);
-            warehousePill.animate().scaleX(1f).scaleY(1f).setDuration(host.reduced ? 0 : 130).start();
+            warehousePill
+                    .animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(host.reduced ? 0 : 130)
+                    .start();
         }
         warehousePill.setBackground(d);
         warehousePill.setPadding(aDp(16), aDp(7), aDp(16), aDp(7));
@@ -2291,17 +2396,28 @@ final class TvV17DetailScreen {
     }
 
     enum SourceHero {
-        PLAY(""), LOADING("正在获取线路…"), RETRY("重试本源"), UNAVAILABLE("暂无可用线路");
+        PLAY(""),
+        LOADING("正在获取线路…"),
+        RETRY("重试本源"),
+        UNAVAILABLE("暂无可用线路");
         final String label;
-        SourceHero(String label) { this.label = label; }
+
+        SourceHero(String label) {
+            this.label = label;
+        }
     }
 
-    static SourceHero sourceHero(Cms.Site site, Cms.Video video, boolean hasPlayAction, boolean finished) {
+    static SourceHero sourceHero(
+            Cms.Site site, Cms.Video video, boolean hasPlayAction, boolean finished) {
         if (hasPlayAction && Cms.hasPlayableLines(video)) return SourceHero.PLAY;
         if (!finished) return SourceHero.LOADING;
-        return site != null && !TvCuratedHome.isCuratedSite(site)
-                && video != null && video.id != null && !video.id.trim().isEmpty()
-                ? SourceHero.RETRY : SourceHero.UNAVAILABLE;
+        return site != null
+                        && !TvCuratedHome.isCuratedSite(site)
+                        && video != null
+                        && video.id != null
+                        && !video.id.trim().isEmpty()
+                ? SourceHero.RETRY
+                : SourceHero.UNAVAILABLE;
     }
 
     void setSourceLoading(String message) {
@@ -2314,7 +2430,8 @@ final class TvV17DetailScreen {
 
     private void setSourceRequestStatus(String message, boolean finished) {
         setLoadingStatus(message);
-        SourceHero action = sourceHero(site, video, play.isEnabled() && !heroRetriesSource, finished);
+        SourceHero action =
+                sourceHero(site, video, play.isEnabled() && !heroRetriesSource, finished);
         if (action == SourceHero.PLAY) return;
         heroRetriesSource = action == SourceHero.RETRY;
         play.setEnabled(heroRetriesSource);
@@ -2354,7 +2471,8 @@ final class TvV17DetailScreen {
 
     void setSourceSwitchAction(String label, Runnable action) {
         this.switchSourceAction = action;
-        // Popup switchSourceBtn remains hidden on TvV17DetailScreen; Tier 1 inline rail owns source switching.
+        // Popup switchSourceBtn remains hidden on TvV17DetailScreen; Tier 1 inline rail owns source
+        // switching.
         switchSourceBtn.setVisibility(View.GONE);
         wireWorkbenchFocusLinks();
     }
@@ -2381,8 +2499,10 @@ final class TvV17DetailScreen {
             String episodesButtonLabel,
             String episodeFileCaption,
             String historyCaption) {
-        String focusTag = focusTagAfterRefresh(
-                resolvedSite == null ? site : resolvedSite, resolvedVideo == null ? video : resolvedVideo);
+        String focusTag =
+                focusTagAfterRefresh(
+                        resolvedSite == null ? site : resolvedSite,
+                        resolvedVideo == null ? video : resolvedVideo);
         if (resolvedSite != null) this.site = resolvedSite;
         if (resolvedVideo != null) this.video = resolvedVideo;
         if (this.video != null) {
@@ -2437,7 +2557,8 @@ final class TvV17DetailScreen {
         if (this.video != null && cover.getVisibility() == View.VISIBLE) {
             if (this.video.poster != null
                     && !this.video.poster.trim().isEmpty()
-                    && (cover.backdrop.rawBitmap == null || cover.backdrop.rawBitmap.isRecycled())) {
+                    && (cover.backdrop.rawBitmap == null
+                            || cover.backdrop.rawBitmap.isRecycled())) {
                 host.poster(this.video.poster.trim(), cover.image, true);
             }
             if (this.video.backdrop != null && !this.video.backdrop.trim().isEmpty()) {
@@ -2870,7 +2991,8 @@ final class TvV17DetailScreen {
         scrollCueBobAnim.setDuration(900L);
         scrollCueBobAnim.setRepeatMode(android.animation.ValueAnimator.REVERSE);
         scrollCueBobAnim.setRepeatCount(android.animation.ValueAnimator.INFINITE);
-        scrollCueBobAnim.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+        scrollCueBobAnim.setInterpolator(
+                new android.view.animation.AccelerateDecelerateInterpolator());
         scrollCueBobAnim.start();
     }
 

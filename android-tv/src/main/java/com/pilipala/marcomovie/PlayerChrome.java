@@ -489,10 +489,7 @@ final class PlayerChrome {
             String lineName,
             String epName,
             boolean live) {
-        if (live
-                && (trackBadges == null || trackBadges.isEmpty())
-                && videoW <= 0
-                && videoH <= 0) {
+        if (live && (trackBadges == null || trackBadges.isEmpty()) && videoW <= 0 && videoH <= 0) {
             return java.util.Collections.singletonList("直播频道");
         }
         java.util.List<StartSpecBanner.Badge> fused =
@@ -783,7 +780,8 @@ final class PlayerChrome {
             style1ResolutionSubline = a.text("", 11f, 0xa8e2e8f2);
             style1ResolutionSubline.setTag("player-resolution-subline");
             style1ResolutionSubline.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, u * 11.2f);
-            style1ResolutionSubline.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            style1ResolutionSubline.setTypeface(
+                    Typeface.create("sans-serif-medium", Typeface.NORMAL));
             style1ResolutionSubline.setFontFeatureSettings("tnum");
             style1ResolutionSubline.setIncludeFontPadding(false);
             style1ResolutionSubline.setSingleLine(true);
@@ -848,7 +846,8 @@ final class PlayerChrome {
             FocusMotion.applyZeroShadowOutline(dock);
 
             // Row 1: Stacked 2-tier header — artistic ClearLogo lifted on top (badges on right),
-            // full-width route/episode filename cleanly below so ultra-long filenames never truncate
+            // full-width route/episode filename cleanly below so ultra-long filenames never
+            // truncate
             modernHeaderRow = a.vertical();
             modernHeaderRow.setClipChildren(false);
             modernHeaderRow.setClipToPadding(false);
@@ -1589,8 +1588,7 @@ final class PlayerChrome {
         int measuredHeight = 0;
         if (heading != null) {
             if (heading.getLayoutParams() instanceof FrameLayout.LayoutParams) {
-                FrameLayout.LayoutParams hLp =
-                        (FrameLayout.LayoutParams) heading.getLayoutParams();
+                FrameLayout.LayoutParams hLp = (FrameLayout.LayoutParams) heading.getLayoutParams();
                 topMargin = hLp.topMargin;
             }
             if (headingVisible && laidOutBottom <= 0 && heading.getMeasuredHeight() <= 0) {
@@ -1634,20 +1632,25 @@ final class PlayerChrome {
     private boolean tvTouchActive;
 
     void enableTvTouch(FrameLayout playbackLayer) {
-        Button back = DetailScreen.glassNavButton(a, "‹ 返回", "tv-touch-player-back",
-                false, () -> {
-                    if (a.playerLocked || a.playbackLoading != null) {
-                        a.onBackPressed();
-                    } else if (a.isLive() || a.isCast() || terminalError) {
-                        a.leavePlayback();
-                    } else {
-                        a.minimizePlayback();
-                    }
-                });
+        Button back =
+                DetailScreen.glassNavButton(
+                        a,
+                        "‹ 返回",
+                        "tv-touch-player-back",
+                        false,
+                        () -> {
+                            if (a.playerLocked || a.playbackLoading != null) {
+                                a.onBackPressed();
+                            } else if (a.isLive() || a.isCast() || terminalError) {
+                                a.leavePlayback();
+                            } else {
+                                a.minimizePlayback();
+                            }
+                        });
         back.setFocusable(false);
         back.setVisibility(View.GONE);
-        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-2, a.dp(44),
-                Gravity.TOP | Gravity.LEFT);
+        FrameLayout.LayoutParams position =
+                new FrameLayout.LayoutParams(-2, a.dp(44), Gravity.TOP | Gravity.LEFT);
         position.setMargins(a.dp(26), a.dp(24), 0, 0);
         overlay.addView(back, position);
         tvTouchBack = back;
@@ -1656,28 +1659,33 @@ final class PlayerChrome {
         touchTarget.setTag("tv-player-touch-target");
         touchTarget.setFocusable(false);
         touchTarget.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        playbackLayer.addView(touchTarget, playbackLayer.indexOfChild(overlay),
+        playbackLayer.addView(
+                touchTarget,
+                playbackLayer.indexOfChild(overlay),
                 new FrameLayout.LayoutParams(-1, -1));
-        touchTarget.setOnClickListener(v -> {
-            if (a.miniMode) {
-                a.expandPlayback();
-            } else {
-                boolean show = !tvTouchActive || !a.controlsVisible || progressOnlyMode;
-                if (a.playerLocked) {
-                    PlaybackController.toggleUnlockButton(a);
-                    return;
-                }
-                tvTouchActive = true;
-                a.showControls(show);
-                updateTvTouchBack();
-            }
-        });
+        touchTarget.setOnClickListener(
+                v -> {
+                    if (a.miniMode) {
+                        a.expandPlayback();
+                    } else {
+                        boolean show = !tvTouchActive || !a.controlsVisible || progressOnlyMode;
+                        if (a.playerLocked) {
+                            PlaybackController.toggleUnlockButton(a);
+                            return;
+                        }
+                        tvTouchActive = true;
+                        a.showControls(show);
+                        updateTvTouchBack();
+                    }
+                });
     }
 
     private void updateTvTouchBack() {
         if (tvTouchBack != null) {
-            tvTouchBack.setVisibility(tvTouchActive && a.controlsVisible && !progressOnlyMode
-                    && !a.miniMode ? View.VISIBLE : View.GONE);
+            tvTouchBack.setVisibility(
+                    tvTouchActive && a.controlsVisible && !progressOnlyMode && !a.miniMode
+                            ? View.VISIBLE
+                            : View.GONE);
         }
     }
 
@@ -2415,9 +2423,7 @@ final class PlayerChrome {
         String lineName =
                 a.activeLine != null && a.activeLine.name != null ? a.activeLine.name : "";
         String epName =
-                a.activeEpisode != null && a.activeEpisode.name != null
-                        ? a.activeEpisode.name
-                        : "";
+                a.activeEpisode != null && a.activeEpisode.name != null ? a.activeEpisode.name : "";
         if (a.isTvDevice() && badgeRow != null) {
             renderBadgePills(
                     buildHudBadgeLabels(
@@ -2577,8 +2583,7 @@ final class PlayerChrome {
         }
         bindModernArtisticTitle(chromeVideo, episode);
         if (a.isTvDevice() && badgeRow != null) {
-            renderBadgePills(
-                    buildHudBadgeLabels(null, 0, 0, lineName, epName, isLiveStream));
+            renderBadgePills(buildHudBadgeLabels(null, 0, 0, lineName, epName, isLiveStream));
         }
         resolution.setText("分辨率读取中");
         String loadingSub =
@@ -2667,8 +2672,10 @@ final class PlayerChrome {
         }
         boolean hudEnabled =
                 a.isTvDevice() && a.prefs.getBoolean(Prefs.TV_PLAYER_TOP_RIGHT_HUD, true);
-        if (tvTopRightHud == null || hudProgressView == null
-                || !shouldShowTvTopRightHud(true, hudEnabled, a.miniMode, a.controlsVisible)) return;
+        if (tvTopRightHud == null
+                || hudProgressView == null
+                || !shouldShowTvTopRightHud(true, hudEnabled, a.miniMode, a.controlsVisible))
+            return;
         String elapsed;
         String total;
         if (isLiveStream) {
@@ -2736,7 +2743,8 @@ final class PlayerChrome {
                         tvTopRightHud.bringToFront();
                     }
                     boolean needsInitialProgress =
-                            wasHudHidden || (hudProgressView != null && hudProgressView.length() == 0);
+                            wasHudHidden
+                                    || (hudProgressView != null && hudProgressView.length() == 0);
                     if (a.player != null && a.prepared && needsInitialProgress) {
                         int rawPos = a.player.getCurrentPosition();
                         int displayPos =
@@ -2749,7 +2757,8 @@ final class PlayerChrome {
             }
             if (showHud
                     && persistentClock != null
-                    && shouldRefreshHudText(lastPersistentClockText, now, persistentClock.length() > 0)) {
+                    && shouldRefreshHudText(
+                            lastPersistentClockText, now, persistentClock.length() > 0)) {
                 lastPersistentClockText = now;
                 persistentClock.setText(styledWallTime(now));
             }

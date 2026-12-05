@@ -48,18 +48,25 @@ public final class TvR2ArtworkChecks {
 
     private static JSONObject logo(String path, String lang, String region, boolean popular)
             throws Exception {
-        return new JSONObject().put("file_path", path)
+        return new JSONObject()
+                .put("file_path", path)
                 .put("iso_639_1", lang == null ? JSONObject.NULL : lang)
                 .put("iso_3166_1", region == null ? JSONObject.NULL : region)
-                .put("width", popular ? 900 : 260).put("height", popular ? 240 : 210)
-                .put("vote_average", popular ? 10 : 0).put("vote_count", popular ? 99999 : 0);
+                .put("width", popular ? 900 : 260)
+                .put("height", popular ? 240 : 210)
+                .put("vote_average", popular ? 10 : 0)
+                .put("vote_count", popular ? 99999 : 0);
     }
 
     private static String selectedLogo(JSONObject... candidates) throws Exception {
         JSONArray logos = new JSONArray();
         for (JSONObject candidate : candidates) logos.put(candidate);
-        String json = new JSONObject().put("id", 1).put("original_language", "en")
-                .put("images", new JSONObject().put("logos", logos)).toString();
+        String json =
+                new JSONObject()
+                        .put("id", 1)
+                        .put("original_language", "en")
+                        .put("images", new JSONObject().put("logos", logos))
+                        .toString();
         return TvTmdbArtworkClient.parseTmdbDetailsJson("1", "movie", json, "").logoUrl;
     }
 
@@ -69,32 +76,59 @@ public final class TvR2ArtworkChecks {
         for (int i = 1; i < language.length; i++) {
             JSONObject preferred = logo("/preferred.jpg", language[i - 1], country[i - 1], false);
             JSONObject popular = logo("/popular.png", language[i], country[i], true);
-            check(selectedLogo(popular, preferred).endsWith("/preferred.jpg")
+            check(
+                    selectedLogo(popular, preferred).endsWith("/preferred.jpg")
                             && selectedLogo(preferred, popular).endsWith("/preferred.jpg"),
                     "Logo language outranks format, size, votes and response order at tier " + i);
         }
-        for (String tag : new String[]{"zh-CN", "ZH_sg", "zh-Hans", "zh-Hans-TW", "cn-Hans"}) {
-            check(selectedLogo(logo("/hk.png", "zh", "HK", true),
-                    logo("/mainland.svg", tag, null, false)).endsWith("/mainland.png"),
+        for (String tag : new String[] {"zh-CN", "ZH_sg", "zh-Hans", "zh-Hans-TW", "cn-Hans"}) {
+            check(
+                    selectedLogo(
+                                    logo("/hk.png", "zh", "HK", true),
+                                    logo("/mainland.svg", tag, null, false))
+                            .endsWith("/mainland.png"),
                     tag + " wins over traditional and requests a TV-decodable PNG rendition");
         }
-        for (String tag : new String[]{"zh-TW", "zh_HK", "zh-Hant", "hk", "tw"}) {
-            check(selectedLogo(logo("/generic.png", "zh", null, true),
-                    logo("/traditional.png", tag, null, false)).endsWith("/traditional.png"),
+        for (String tag : new String[] {"zh-TW", "zh_HK", "zh-Hant", "hk", "tw"}) {
+            check(
+                    selectedLogo(
+                                    logo("/generic.png", "zh", null, true),
+                                    logo("/traditional.png", tag, null, false))
+                            .endsWith("/traditional.png"),
                     tag + " wins over undifferentiated Chinese");
         }
-        check(selectedLogo(logo("/sg.png", "zh", "sg", false), logo("/tw.png", "zh", "TW", true))
-                .endsWith("/sg.png"), "Separate SG region promotes a simplified logo");
-        check(selectedLogo(logo("/cantonese.png", "cn", null, true), logo("/mainland.png", "zh", "CN", false))
-                .endsWith("/mainland.png"), "Cantonese without a region or script cannot beat explicit zh-CN");
-        check(selectedLogo(logo("/generic.png", "zh", null, true), logo("/hk.png", "cn", "HK", false))
-                .endsWith("/hk.png"), "Cantonese with an explicit HK region is traditional");
-        check(selectedLogo(logo("/blank.png", "", "CN", true), logo("/ja.png", "ja-JP", null, false))
-                .endsWith("/ja.png"), "A region without an image language is still untagged");
-        check(selectedLogo(logo("/low.png", "zh", null, false), logo("/best.png", "zh", null, true))
-                .endsWith("/best.png"), "Quality breaks ties between generic Chinese logos");
-        check(selectedLogo(logo("/kept.png", "zh", null, false),
-                logo("", "zh", "CN", true)).endsWith("/kept.png"), "Ignore candidates without art");
+        check(
+                selectedLogo(logo("/sg.png", "zh", "sg", false), logo("/tw.png", "zh", "TW", true))
+                        .endsWith("/sg.png"),
+                "Separate SG region promotes a simplified logo");
+        check(
+                selectedLogo(
+                                logo("/cantonese.png", "cn", null, true),
+                                logo("/mainland.png", "zh", "CN", false))
+                        .endsWith("/mainland.png"),
+                "Cantonese without a region or script cannot beat explicit zh-CN");
+        check(
+                selectedLogo(
+                                logo("/generic.png", "zh", null, true),
+                                logo("/hk.png", "cn", "HK", false))
+                        .endsWith("/hk.png"),
+                "Cantonese with an explicit HK region is traditional");
+        check(
+                selectedLogo(
+                                logo("/blank.png", "", "CN", true),
+                                logo("/ja.png", "ja-JP", null, false))
+                        .endsWith("/ja.png"),
+                "A region without an image language is still untagged");
+        check(
+                selectedLogo(
+                                logo("/low.png", "zh", null, false),
+                                logo("/best.png", "zh", null, true))
+                        .endsWith("/best.png"),
+                "Quality breaks ties between generic Chinese logos");
+        check(
+                selectedLogo(logo("/kept.png", "zh", null, false), logo("", "zh", "CN", true))
+                        .endsWith("/kept.png"),
+                "Ignore candidates without art");
     }
 
     public static void main(String[] args) throws Exception {
@@ -103,17 +137,22 @@ public final class TvR2ArtworkChecks {
         String cacheYear = "2024";
         String currentKey = TvClearLogoResolver.logoCacheKey(cacheTitle, cacheYear);
         String oldKey = TvClearLogoResolver.logoCacheKey(cacheTitle, "");
-        Path legacy = cache.resolve("tv_clearlogo_v3_" + Integer.toHexString(oldKey.hashCode()) + ".png");
+        Path legacy =
+                cache.resolve("tv_clearlogo_v3_" + Integer.toHexString(oldKey.hashCode()) + ".png");
         Path selected = cache.resolve(TvClearLogoResolver.logoDiskFileName(currentKey, true));
         try {
             Files.write(legacy, new byte[600]);
-            check(TvClearLogoResolver.findDiskLogo(cache.toFile(), cacheTitle, cacheYear, true).isEmpty(),
+            check(
+                    TvClearLogoResolver.findDiskLogo(cache.toFile(), cacheTitle, cacheYear, true)
+                            .isEmpty(),
                     "Legacy automatic title logo cannot end a new TMDB lookup");
-            check(TvClearLogoResolver.findDiskLogo(cache.toFile(), cacheTitle, cacheYear, false)
+            check(
+                    TvClearLogoResolver.findDiskLogo(cache.toFile(), cacheTitle, cacheYear, false)
                             .endsWith(legacy.getFileName().toString()),
                     "Legacy yearless artwork still available for local display and key-free playback");
             Files.write(selected, new byte[600]);
-            check(TvClearLogoResolver.findDiskLogo(cache.toFile(), cacheTitle, cacheYear, true)
+            check(
+                    TvClearLogoResolver.findDiskLogo(cache.toFile(), cacheTitle, cacheYear, true)
                             .endsWith(selected.getFileName().toString()),
                     "A newly selected TMDB title logo is usable from disk on the next start");
         } finally {
@@ -261,12 +300,13 @@ public final class TvR2ArtworkChecks {
                         && !restored.isEmpty(),
                 "SeriesScrapeStore.OverrideRecord persists & restores backdropUrl and logoUrl");
 
-        // 6. ImageLoader: upgradePosterUrl, pool expansion, negative cache, 0x0 reuse, ClearLogo ARGB_8888
+        // 6. ImageLoader: upgradePosterUrl, pool expansion, negative cache, 0x0 reuse, ClearLogo
+        // ARGB_8888
         check(
                 "https://image.tmdb.org/t/p/w780/p.jpg"
-                        .equals(
-                                ImageLoader.upgradePosterUrl(
-                                        "https://image.tmdb.org/t/p/w342/p.jpg", false))
+                                .equals(
+                                        ImageLoader.upgradePosterUrl(
+                                                "https://image.tmdb.org/t/p/w342/p.jpg", false))
                         && "https://image.tmdb.org/t/p/w1280/b.jpg"
                                 .equals(
                                         ImageLoader.upgradePosterUrl(
@@ -304,7 +344,8 @@ public final class TvR2ArtworkChecks {
                         && loaderSrc.contains("LAST_CACHE_KEY_BY_URL.get(address)"),
                 "ImageLoader includes loadTransparentArtworkBitmap, disk index, and LAST_CACHE_KEY_BY_URL reuse");
 
-        // 7. HomeScreen zero delays, HeroCrossfadeDrawable, TvArtisticTitleView, DoubanScoreRepository
+        // 7. HomeScreen zero delays, HeroCrossfadeDrawable, TvArtisticTitleView,
+        // DoubanScoreRepository
         check(
                 HomeScreen.curatedCatalogRefreshDelayMs(false, false) == 0L
                         && HomeScreen.curatedCatalogRefreshDelayMs(true, true) == 0L
@@ -377,8 +418,7 @@ public final class TvR2ArtworkChecks {
                             }));
         }
         check(
-                readyLatch.await(3, TimeUnit.SECONDS)
-                        && factoryEntered.await(3, TimeUnit.SECONDS),
+                readyLatch.await(3, TimeUnit.SECONDS) && factoryEntered.await(3, TimeUnit.SECONDS),
                 "SingleFlight 6 callers aligned and factory started");
         long waitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
         while (System.nanoTime() < waitDeadline) {
@@ -439,7 +479,8 @@ public final class TvR2ArtworkChecks {
                         && titleSrc.contains("maxTextHeightPx"),
                 "Hero non-fullBleed budget and TvArtisticTitleView max logo/text height caps enforced");
 
-        // 10. SeriesScrapeStore override precedence over Emby + TMDB priority-1 upgrade & bundle cache clear
+        // 10. SeriesScrapeStore override precedence over Emby + TMDB priority-1 upgrade & bundle
+        // cache clear
         String[] embyPair =
                 new String[] {
                     "https://emby.example.test/emby/Items/9/Images/Backdrop?maxWidth=1920#mm-emby=a1",
@@ -505,7 +546,8 @@ public final class TvR2ArtworkChecks {
                 "TvTmdbArtworkClient.clearCache/saveConfig invalidates ImmersivePoster bundle cache & race upgrades priority-1 TMDB hit");
 
         // 11. Challenger R2 Regression Checks (4 confirmed bugs + TvArtisticTitleView clamp safety)
-        // 11a. Interrupted/cancelled or transient-error resolveArtwork must NOT poison NEGATIVE_CACHE_UNTIL
+        // 11a. Interrupted/cancelled or transient-error resolveArtwork must NOT poison
+        // NEGATIVE_CACHE_UNTIL
         TvTmdbArtworkClient.clearCache();
         final AtomicInteger searchHits = new AtomicInteger(0);
         final CountDownLatch slowSearchStarted = new CountDownLatch(1);
@@ -532,7 +574,8 @@ public final class TvR2ArtworkChecks {
                         return;
                     }
                     if (mode == 1) {
-                        byte[] resp = "{\"status_message\":\"busy\"}".getBytes(StandardCharsets.UTF_8);
+                        byte[] resp =
+                                "{\"status_message\":\"busy\"}".getBytes(StandardCharsets.UTF_8);
                         ex.sendResponseHeaders(503, resp.length);
                         try (OutputStream os = ex.getResponseBody()) {
                             os.write(resp);
@@ -603,7 +646,8 @@ public final class TvR2ArtworkChecks {
                             && (mockBase + "/t/p/w1280/ok_bd.jpg").equals(recovered.backdropUrl)
                             && (mockBase + "/t/p/original/ok_logo.png").equals(recovered.logoUrl),
                     "Cancelled/transient resolveArtwork does NOT poison NEGATIVE_CACHE_UNTIL");
-            check(detailQuery.get().contains("append_to_response=images")
+            check(
+                    detailQuery.get().contains("append_to_response=images")
                             && !detailQuery.get().contains("language="),
                     "Movie and TV shared detail request leaves appended logo languages unfiltered");
         } finally {
@@ -658,12 +702,15 @@ public final class TvR2ArtworkChecks {
                                 .equals(
                                         TvTmdbArtworkClient.normalizeProxyBase(
                                                 "proxy.example.test/tmdb/"))
-                        && "".equals(
-                                TvTmdbArtworkClient.normalizeProxyBase("ftp://proxy.example.test"))
+                        && ""
+                                .equals(
+                                        TvTmdbArtworkClient.normalizeProxyBase(
+                                                "ftp://proxy.example.test"))
                         && "".equals(TvTmdbArtworkClient.normalizeProxyBase("https:///onlypath")),
                 "TvTmdbArtworkClient.normalizeProxyBase normalizes uppercase schemes and rejects invalid URLs");
 
-        // 11d. 0x0 -> 320x480 LAST_CACHE_KEY_BY_URL reuse for 500x750 & 600x900 on 240x350 / 200x292 cards
+        // 11d. 0x0 -> 320x480 LAST_CACHE_KEY_BY_URL reuse for 500x750 & 600x900 on 240x350 /
+        // 200x292 cards
         LruCache<String, Bitmap> posterCache = new LruCache<>(32);
         String url500 = "https://img1.doubanio.com/view/photo/l_ratio_poster/public/p500.jpg";
         Bitmap bmp500 = Bitmap.createBitmap(500, 750, Bitmap.Config.RGB_565);
@@ -711,7 +758,8 @@ public final class TvR2ArtworkChecks {
                 "ImageLoader.startPosterLoad downscales oversized TV cards and TvArtisticTitleView delegates compact caps cleanly");
 
         // 12. Iteration 4 Surgical Fix Regressions
-        // 12a. [T1-truncated-search-json-poison]: truncated JSON & error envelope without "results" must NOT poison NEGATIVE_CACHE_UNTIL; valid {"results":[]} MUST poison
+        // 12a. [T1-truncated-search-json-poison]: truncated JSON & error envelope without "results"
+        // must NOT poison NEGATIVE_CACHE_UNTIL; valid {"results":[]} MUST poison
         TvTmdbArtworkClient.clearCache();
         final AtomicInteger searchPoisonMode = new AtomicInteger(0);
         final AtomicInteger searchPoisonHits = new AtomicInteger(0);
@@ -780,7 +828,8 @@ public final class TvR2ArtworkChecks {
                             && rAfterTrunc != null
                             && searchPoisonHits.get() > hitsAfterTrunc
                             && (mockBase + "/t/p/w1280/rec_bd.jpg").equals(rAfterTrunc.backdropUrl)
-                            && (mockBase + "/t/p/original/rec_logo.png").equals(rAfterTrunc.logoUrl),
+                            && (mockBase + "/t/p/original/rec_logo.png")
+                                    .equals(rAfterTrunc.logoUrl),
                     "HTTP 200 truncated search JSON does NOT poison NEGATIVE_CACHE_UNTIL");
 
             // Reverse-proxy error JSON lacking "results" on HTTP 200
@@ -797,7 +846,8 @@ public final class TvR2ArtworkChecks {
                     rErrEnv == null
                             && rAfterErrEnv != null
                             && searchPoisonHits.get() > hitsAfterErrEnv
-                            && (mockBase + "/t/p/w1280/rec_bd.jpg").equals(rAfterErrEnv.backdropUrl),
+                            && (mockBase + "/t/p/w1280/rec_bd.jpg")
+                                    .equals(rAfterErrEnv.backdropUrl),
                     "HTTP 200 error JSON lacking results array does NOT poison NEGATIVE_CACHE_UNTIL");
 
             // Valid empty {"results":[]} still negative-caches
@@ -820,7 +870,8 @@ public final class TvR2ArtworkChecks {
             TvTmdbArtworkClient.clearCache();
         }
 
-        // 12b. [T1-interrupted-singleflight-overlap]: external f1.cancel(true) must NOT cause overlapping caller f2 to return null
+        // 12b. [T1-interrupted-singleflight-overlap]: external f1.cancel(true) must NOT cause
+        // overlapping caller f2 to return null
         TvTmdbArtworkClient.clearCache();
         final AtomicInteger overlapSearchHits = new AtomicInteger(0);
         final CountDownLatch overlapFirstStarted = new CountDownLatch(1);
@@ -876,7 +927,12 @@ public final class TvR2ArtworkChecks {
                     overlapExec.submit(
                             () ->
                                     TvTmdbArtworkClient.resolveArtworkWithConfig(
-                                            testKey, mockBase, mockBase, "OverlapShow", "2024", true));
+                                            testKey,
+                                            mockBase,
+                                            mockBase,
+                                            "OverlapShow",
+                                            "2024",
+                                            true));
             check(
                     overlapFirstStarted.await(3, TimeUnit.SECONDS),
                     "Overlap flight f1 entered slow search");
@@ -934,11 +990,13 @@ public final class TvR2ArtworkChecks {
             TvTmdbArtworkClient.clearCache();
         }
 
-        // 12c. TvArtisticTitleView.setCompactMode(true) -> setCompactMode(false) resets non-explicit maxTextHeightPx
+        // 12c. TvArtisticTitleView.setCompactMode(true) -> setCompactMode(false) resets
+        // non-explicit maxTextHeightPx
         float testDensity = 2f;
         int compactTextPx = TvArtisticTitleView.resolveTextHeightCapPx(0, false, true, testDensity);
         int resetTextPx =
-                TvArtisticTitleView.resolveTextHeightCapPx(compactTextPx, false, false, testDensity);
+                TvArtisticTitleView.resolveTextHeightCapPx(
+                        compactTextPx, false, false, testDensity);
         int compactLogoPx =
                 TvArtisticTitleView.resolveLogoHeightCapPx(
                         Math.round(88f * testDensity), false, true, testDensity);
@@ -961,7 +1019,8 @@ public final class TvR2ArtworkChecks {
                 "TvArtisticTitleView.setCompactMode(true -> false) resets non-explicit caps and preserves explicit maxTextHeightPx");
 
         // 13. Iteration 5 Surgical Fix Regressions (1G, 2D, 3D)
-        // 13a. [1G] /3/tv/8801 HTTP 200 error envelope without id/images must NOT poison NEGATIVE_CACHE_UNTIL; valid empty detail MUST poison
+        // 13a. [1G] /3/tv/8801 HTTP 200 error envelope without id/images must NOT poison
+        // NEGATIVE_CACHE_UNTIL; valid empty detail MUST poison
         check(
                 TvTmdbArtworkClient.parseTmdbDetailsJson(
                                 "8801",
@@ -971,7 +1030,8 @@ public final class TvR2ArtworkChecks {
                         == null,
                 "parseTmdbDetailsJson rejects JSON lacking id and images");
         TvTmdbArtworkClient.clearCache();
-        final AtomicInteger detailErrMode = new AtomicInteger(0); // 0=err200, 1=valid200, 2=empty200
+        final AtomicInteger detailErrMode =
+                new AtomicInteger(0); // 0=err200, 1=valid200, 2=empty200
         final AtomicInteger detailErrHits = new AtomicInteger(0);
         final AtomicInteger detailEmptyHits = new AtomicInteger(0);
         HttpServer detailErrServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -1071,7 +1131,8 @@ public final class TvR2ArtworkChecks {
             TvTmdbArtworkClient.clearCache();
         }
 
-        // 13b. [2D] RequestScope.submit + cancel(false) disconnects socket without thread interrupt; overlapping caller 2 recovers cleanly
+        // 13b. [2D] RequestScope.submit + cancel(false) disconnects socket without thread
+        // interrupt; overlapping caller 2 recovers cleanly
         TvTmdbArtworkClient.clearCache();
         final AtomicInteger scopeSearchHits = new AtomicInteger(0);
         final CountDownLatch scopeReqStarted = new CountDownLatch(1);
@@ -1196,17 +1257,20 @@ public final class TvR2ArtworkChecks {
             TvTmdbArtworkClient.clearCache();
         }
 
-        // 13c. [3D] TvArtisticTitleView explicit large caps (90dp/75dp) clamp on setCompactMode(true) and restore on setCompactMode(false)
+        // 13c. [3D] TvArtisticTitleView explicit large caps (90dp/75dp) clamp on
+        // setCompactMode(true) and restore on setCompactMode(false)
         String updatedTitleSrc = readTvSrc("TvArtisticTitleView.java");
         int explicit90TextPx = Math.round(90f * testDensity); // 180px
         int explicit75LogoPx = Math.round(75f * testDensity); // 150px
         int clampedTextPx =
-                TvArtisticTitleView.resolveTextHeightCapPx(explicit90TextPx, true, true, testDensity);
+                TvArtisticTitleView.resolveTextHeightCapPx(
+                        explicit90TextPx, true, true, testDensity);
         int restoredTextPx =
                 TvArtisticTitleView.resolveTextHeightCapPx(
                         explicit90TextPx, true, false, testDensity);
         int clampedLogoPx =
-                TvArtisticTitleView.resolveLogoHeightCapPx(explicit75LogoPx, true, true, testDensity);
+                TvArtisticTitleView.resolveLogoHeightCapPx(
+                        explicit75LogoPx, true, true, testDensity);
         int restoredLogoPx =
                 TvArtisticTitleView.resolveLogoHeightCapPx(
                         explicit75LogoPx, true, false, testDensity);

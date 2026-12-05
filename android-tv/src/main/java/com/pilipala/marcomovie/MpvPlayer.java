@@ -115,14 +115,15 @@ public final class MpvPlayer extends MoviePlayer {
         }
 
         void enqueueCommand(long gen, java.util.concurrent.Executor worker, Runnable command) {
-            worker.execute(() -> {
-                synchronized (nativeLock) {
-                    synchronized (stateLock) {
-                        if (!active || generation != gen) return;
-                    }
-                    command.run();
-                }
-            });
+            worker.execute(
+                    () -> {
+                        synchronized (nativeLock) {
+                            synchronized (stateLock) {
+                                if (!active || generation != gen) return;
+                            }
+                            command.run();
+                        }
+                    });
         }
 
         java.util.concurrent.Future<?> scheduleDestroy(
@@ -429,22 +430,36 @@ public final class MpvPlayer extends MoviePlayer {
     }
 
     private final Context context;
+
     private static String hdmiPassthroughFormats(AudioManager audio) {
         if (audio == null) return "";
         java.util.Set<String> supported = new java.util.LinkedHashSet<>();
-        for (android.media.AudioDeviceInfo out : audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+        for (android.media.AudioDeviceInfo out :
+                audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
             int type = out.getType();
-            if (type != android.media.AudioDeviceInfo.TYPE_HDMI && type != android.media.AudioDeviceInfo.TYPE_HDMI_ARC
+            if (type != android.media.AudioDeviceInfo.TYPE_HDMI
+                    && type != android.media.AudioDeviceInfo.TYPE_HDMI_ARC
                     && type != android.media.AudioDeviceInfo.TYPE_HDMI_EARC) continue;
             for (int encoding : out.getEncodings()) {
                 switch (encoding) {
-                    case android.media.AudioFormat.ENCODING_AC3: supported.add("ac3"); break;
+                    case android.media.AudioFormat.ENCODING_AC3:
+                        supported.add("ac3");
+                        break;
                     case android.media.AudioFormat.ENCODING_E_AC3:
-                    case android.media.AudioFormat.ENCODING_E_AC3_JOC: supported.add("eac3"); break;
-                    case android.media.AudioFormat.ENCODING_DTS: supported.add("dts"); break;
-                    case android.media.AudioFormat.ENCODING_DTS_HD: supported.add("dts-hd"); break;
-                    case android.media.AudioFormat.ENCODING_DOLBY_TRUEHD: supported.add("truehd"); break;
-                    default: break;
+                    case android.media.AudioFormat.ENCODING_E_AC3_JOC:
+                        supported.add("eac3");
+                        break;
+                    case android.media.AudioFormat.ENCODING_DTS:
+                        supported.add("dts");
+                        break;
+                    case android.media.AudioFormat.ENCODING_DTS_HD:
+                        supported.add("dts-hd");
+                        break;
+                    case android.media.AudioFormat.ENCODING_DOLBY_TRUEHD:
+                        supported.add("truehd");
+                        break;
+                    default:
+                        break;
                 }
             }
         }
@@ -652,9 +667,12 @@ public final class MpvPlayer extends MoviePlayer {
                         observedSeekSerial = issuedSeekSerial;
                     } else if (eventId == MPVLib.MPV_EVENT_PLAYBACK_RESTART) {
                         long serial = issuedSeekSerial;
-                        if (serial > 0 && serial == requestedSeekSerial
+                        if (serial > 0
+                                && serial == requestedSeekSerial
                                 && mpvPendingSeekGen > completedSeekGeneration()) {
-                            LIFECYCLE.enqueueCommand(lifecycleGen, MPV_DESTROY_POOL,
+                            LIFECYCLE.enqueueCommand(
+                                    lifecycleGen,
+                                    MPV_DESTROY_POOL,
                                     () -> handlePlaybackRestart(serial));
                         }
                     }
@@ -806,8 +824,10 @@ public final class MpvPlayer extends MoviePlayer {
                 MPVLib.setOptionString("hr-seek-framedrop", "yes");
                 MPVLib.setOptionString("framedrop", "vo");
                 MPVLib.setOptionString("audio-pitch-correction", "yes");
-                String passthrough = prefs.getBoolean(Prefs.TV_MPV_PASSTHROUGH, false)
-                        ? hdmiPassthroughFormats(audio) : "";
+                String passthrough =
+                        prefs.getBoolean(Prefs.TV_MPV_PASSTHROUGH, false)
+                                ? hdmiPassthroughFormats(audio)
+                                : "";
                 if (passthrough.isEmpty()) MPVLib.setOptionString("af", "scaletempo");
                 else MPVLib.setOptionString("audio-spdif", passthrough);
                 MPVLib.setOptionString("sub-auto", "no");
@@ -1383,21 +1403,30 @@ public final class MpvPlayer extends MoviePlayer {
                     mpvPendingSeekGen = beginSeek(clamped, prePos);
                     final long serial = ++requestedSeekSerial;
                     double seconds = clamped / 1000.0;
-                    LIFECYCLE.enqueueCommand(lifecycleGen, MPV_DESTROY_POOL, () -> {
-                        if (released || serial != requestedSeekSerial) return;
-                        issuedSeekSerial = serial;
-                        try {
-                            MPVLib.command(new String[] {
-                                    "seek", String.format(Locale.ROOT, "%.3f", seconds), "absolute"
-                            });
-                        } catch (RuntimeException e) {
-                            main.post(() -> {
+                    LIFECYCLE.enqueueCommand(
+                            lifecycleGen,
+                            MPV_DESTROY_POOL,
+                            () -> {
                                 if (released || serial != requestedSeekSerial) return;
-                                lastError = "MPV_SEEK_FAILED";
-                                if (errorListener != null) errorListener.onError(this, -1, 0);
+                                issuedSeekSerial = serial;
+                                try {
+                                    MPVLib.command(
+                                            new String[] {
+                                                "seek",
+                                                String.format(Locale.ROOT, "%.3f", seconds),
+                                                "absolute"
+                                            });
+                                } catch (RuntimeException e) {
+                                    main.post(
+                                            () -> {
+                                                if (released || serial != requestedSeekSerial)
+                                                    return;
+                                                lastError = "MPV_SEEK_FAILED";
+                                                if (errorListener != null)
+                                                    errorListener.onError(this, -1, 0);
+                                            });
+                                }
                             });
-                        }
-                    });
                     return null;
                 });
     }

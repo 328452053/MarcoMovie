@@ -899,8 +899,10 @@ final class NetdiskQrBubble {
             String initialStatus) {
         final int bubbleSide = a.dp(204);
         final int pad = a.dp(8);
-        String hint = initialStatus != null && !initialStatus.trim().isEmpty()
-                ? initialStatus.trim() : session.driveLabel + " · 扫码登录";
+        String hint =
+                initialStatus != null && !initialStatus.trim().isEmpty()
+                        ? initialStatus.trim()
+                        : session.driveLabel + " · 扫码登录";
         TextView statusTv = a.text(hint, 10.5f, MainActivity.WHITE);
         statusTv.setGravity(Gravity.CENTER);
         statusTv.setSingleLine(true);
@@ -910,8 +912,12 @@ final class NetdiskQrBubble {
         int captionHeight = (int) Math.ceil(font.descent - font.ascent) + a.dp(4);
         int captionGap = a.dp(4);
         int margin = a.dp(14);
-        final int bubbleW = Math.min(bubbleSide, Math.min(a.windowWidth() - 2 * margin,
-                a.windowHeight() - 2 * margin - captionHeight - captionGap));
+        final int bubbleW =
+                Math.min(
+                        bubbleSide,
+                        Math.min(
+                                a.windowWidth() - 2 * margin,
+                                a.windowHeight() - 2 * margin - captionHeight - captionGap));
         final int qrSize = bubbleW - pad * 2;
         final int bubbleH = bubbleW + captionHeight + captionGap;
 
@@ -944,7 +950,10 @@ final class NetdiskQrBubble {
         cardBg.setColor(0xf5191d28);
         cardBg.setCornerRadius(a.dp(16));
         cardBg.setStroke(Math.max(1, a.dp(1)), 0x46ffffff);
-        card.setBackground(a.isTvDevice() ? TvGlassTier.createLiquidPanel(a, a.dp(16), TvGlassTier.currentTier(a)) : cardBg);
+        card.setBackground(
+                a.isTvDevice()
+                        ? TvGlassTier.createLiquidPanel(a, a.dp(16), TvGlassTier.currentTier(a))
+                        : cardBg);
         card.setFocusable(true);
         card.setFocusableInTouchMode(true);
         UiCompat.setDefaultFocusHighlightEnabled(card, false);

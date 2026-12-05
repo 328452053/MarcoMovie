@@ -152,8 +152,7 @@ final class CatalogScreen {
                         pill.setClickable(true);
                         UiCompat.setDefaultFocusHighlightEnabled(pill, false);
                         final GradientDrawable bg =
-                                TvV17Surface.rounded(
-                                        TvV17Theme.SURFACE_CARD, a.dp(14), 0, 0);
+                                TvV17Surface.rounded(TvV17Theme.SURFACE_CARD, a.dp(14), 0, 0);
                         pill.setBackground(bg);
                         pill.setTextColor(TvV17Theme.TEXT);
                         a.pressFeedback(pill);
@@ -161,10 +160,7 @@ final class CatalogScreen {
                                 v ->
                                         a.open(
                                                 new MainActivity.Screen(
-                                                        () ->
-                                                                videos(
-                                                                        a, s, c.id, c.name, 1,
-                                                                        null)),
+                                                        () -> videos(a, s, c.id, c.name, 1, null)),
                                                 true));
                         final FocusMotion.SpringHandle spring =
                                 FocusMotion.bindCustomSpring(
@@ -885,12 +881,7 @@ final class CatalogScreen {
         // Always bypass stale detail cache when resuming from Watch History so expired token URLs
         // are refreshed live from the source.
         String staleCacheKey =
-                a.engineEpoch
-                        + ":"
-                        + resolvedSite.key.length()
-                        + ":"
-                        + resolvedSite.key
-                        + targetId;
+                a.engineEpoch + ":" + resolvedSite.key.length() + ":" + resolvedSite.key + targetId;
         a.detailCache.remove(staleCacheKey);
         SourceController.invalidateDetailDiskCache(a, resolvedSite, targetId);
         SourceController.loadDetail(
@@ -1588,7 +1579,9 @@ final class CatalogScreen {
     private static int historyColumns(MainActivity a) {
         int available = Math.max(1, a.windowWidth() - a.dp(92));
         int preferred = a.prefs.getInt(Prefs.HOME_COLUMNS, 5);
-        return Math.max(1, Math.min(Math.min(8, Math.max(4, preferred)), available / Math.max(1, a.dp(132))));
+        return Math.max(
+                1,
+                Math.min(Math.min(8, Math.max(4, preferred)), available / Math.max(1, a.dp(132))));
     }
 
     static void prewarmTvHistoryThemeAsync(final MainActivity a) {
@@ -1606,10 +1599,8 @@ final class CatalogScreen {
                                     Class.forName(TvHistoryCardView.class.getName());
                                     Class.forName(TvHistoryCardHolder.class.getName());
                                     Class.forName(TvHistoryGridAdapter.class.getName());
-                                    final int columns =
-                                            historyColumns(a);
-                                    final int availPx =
-                                            Math.max(1, a.windowWidth() - a.dp(92));
+                                    final int columns = historyColumns(a);
+                                    final int availPx = Math.max(1, a.windowWidth() - a.dp(92));
                                     final int cellPx = Math.max(a.dp(116), availPx / columns);
                                     final int sideMargin = a.dp(4);
                                     final int padH = a.dp(5);
@@ -1851,7 +1842,8 @@ final class CatalogScreen {
         hostBody.addView(headerBox, hbLp);
 
         // Dedicated clipping viewport ensures scrolled history rows clip cleanly beneath the
-        // sticky header title & action buttons while preserving 12dp inner focus-halo breathing room.
+        // sticky header title & action buttons while preserving 12dp inner focus-halo breathing
+        // room.
         FrameLayout gridViewport = new FrameLayout(a);
         gridViewport.setTag("history-tv-grid-viewport");
         gridViewport.setClipChildren(true);
@@ -2041,8 +2033,7 @@ final class CatalogScreen {
                             return;
                         }
                         try {
-                            final int columns =
-                                    historyColumns(a);
+                            final int columns = historyColumns(a);
                             final int availPx = Math.max(1, a.windowWidth() - a.dp(92));
                             final int cellPx = Math.max(a.dp(116), availPx / columns);
                             final int sideMargin = a.dp(4);
@@ -2195,7 +2186,11 @@ final class CatalogScreen {
             if (oldHost != null) oldHost.lastFingerprint = "";
             a.renderPage("", "");
             a.body.setPadding(a.dp(48), a.dp(24), a.dp(48), a.dp(36));
-            addModernHeader(a, "观看历史", "暂无记录", buildHeaderPill(a, "‹ 返回", "history-back", a::onBackPressed));
+            addModernHeader(
+                    a,
+                    "观看历史",
+                    "暂无记录",
+                    buildHeaderPill(a, "‹ 返回", "history-back", a::onBackPressed));
             boolean corrupted =
                     WatchHistory.isCorrupted()
                             || a.prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false);

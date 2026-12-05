@@ -424,8 +424,7 @@ final class HomeAmbient extends View {
                     double satBoost = hsv[1] * hsv[1] * 3.8;
                     double midBright = Math.max(0.28, 1.0 - Math.abs(hsv[2] - 0.50) * 0.72);
                     double w =
-                            (hsv[1] < 0.18f && hsv[2] > 0.72f ? 0.02 : 0.05)
-                                    + satBoost * midBright;
+                            (hsv[1] < 0.18f && hsv[2] > 0.72f ? 0.02 : 0.05) + satBoost * midBright;
                     red += Color.red(c) * w;
                     green += Color.green(c) * w;
                     blue += Color.blue(c) * w;
@@ -507,7 +506,13 @@ final class HomeAmbient extends View {
             hasDeferredColors = true;
             return;
         }
-        if (left == first && right == second) return;
+        if (left == first && right == second) {
+            if (a.reduced && morphProgress < 1f) {
+                snapColors(first, second);
+                syncMotionLoop();
+            }
+            return;
+        }
         applied++;
         startLeft = curLeft;
         startRight = curRight;
@@ -517,6 +522,7 @@ final class HomeAmbient extends View {
         targetMid = deriveTertiary(first, second);
         if (a.reduced) {
             snapColors(first, second);
+            syncMotionLoop();
             if (!a.isTvDevice() && a.root != null) {
                 com.pilipala.glass.GlassworkSurface.invalidateBackdrop(a.root);
             }
@@ -685,7 +691,8 @@ final class HomeAmbient extends View {
     }
 
     private boolean shouldAnimate() {
-        if (navigationPaused || stagePaused
+        if (navigationPaused
+                || stagePaused
                 || !isAttachedToWindow()
                 || getVisibility() != View.VISIBLE
                 || getWindowVisibility() != View.VISIBLE

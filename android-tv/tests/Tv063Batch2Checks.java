@@ -258,11 +258,14 @@ public final class Tv063Batch2Checks {
 
         String dockSrc =
                 readSrc("android-tv/src/main/java/com/pilipala/marcomovie/HomeDock.java")
-                        .replaceAll("\\s+", " ");
+                        .replaceAll("\\s+", "");
         check(
-                dockSrc.contains("wrapHorizontalIndex(i, items.length, true)")
-                        && dockSrc.contains("wrapHorizontalIndex(i, items.length, false)")
-                        && dockSrc.contains("horizontalPress.target(index, items.length"),
+                dockSrc.contains("wrapHorizontalIndex(i,items.length,true)")
+                        && dockSrc.contains("wrapHorizontalIndex(i,items.length,false)")
+                        && dockSrc.contains(
+                                "horizontalPress.target(index,items.length,key==KeyEvent.KEYCODE_DPAD_LEFT,"
+                                        + "event.getRepeatCount(),event.getDownTime(),android.os.SystemClock.uptimeMillis())")
+                        && dockSrc.contains("if(next!=index)items[next].requestFocus()"),
                 "HomeDock routes repeated horizontal keys through the bounded repeat handler");
     }
 
