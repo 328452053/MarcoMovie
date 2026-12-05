@@ -150,8 +150,13 @@ final class TvEpisodeMetadata {
     TvEpisodeMetadata withFallback(TvEpisodeMetadata other) {
         if (other == EMPTY) return this;
         TvEpisodeMetadata combined = fill(other.title, other.overview, other.stillUrl);
-        return new TvEpisodeMetadata(combined.title, combined.overview, combined.stillUrl,
-                clipUrl, frameUrls, temporarilyUnavailable
+        return new TvEpisodeMetadata(
+                combined.title,
+                combined.overview,
+                combined.stillUrl,
+                clipUrl,
+                frameUrls,
+                temporarilyUnavailable
                         && (combined.overview.isEmpty() || combined.stillUrl.isEmpty()),
                 broadcastFacts.isEmpty() ? other.broadcastFacts : broadcastFacts);
     }
@@ -224,17 +229,28 @@ final class TvEpisodeMetadata {
                     && video.tvdbSeriesId.isEmpty()
                     && video.imdbSeriesId.isEmpty()) return source;
             boolean failed = false;
-            access = () -> !Thread.currentThread().isInterrupted() && externalAllowed(
-                            a.privateMode, a.switchingPrivacy,
-                            a.prefs.getBoolean(Prefs.TV_EPISODE_METADATA, true), site);
-            TvPublicEpisodeCache disk = new TvPublicEpisodeCache(a.getCacheDir(), access,
-                    video, names, identity[0], identity[1]);
+            access =
+                    () ->
+                            !Thread.currentThread().isInterrupted()
+                                    && externalAllowed(
+                                            a.privateMode,
+                                            a.switchingPrivacy,
+                                            a.prefs.getBoolean(Prefs.TV_EPISODE_METADATA, true),
+                                            site);
+            TvPublicEpisodeCache disk =
+                    new TvPublicEpisodeCache(
+                            a.getCacheDir(), access, video, names, identity[0], identity[1]);
             boolean tmdbEnabled = TvTmdbArtworkClient.hasValidApiKey(a);
-            TvPublicEpisodeCache tmdbDisk = tmdbEnabled && TvTmdbArtworkClient.getApiProxy(a).isEmpty()
-                    && TvTmdbArtworkClient.getImageProxy(a).isEmpty() ? disk : null;
+            TvPublicEpisodeCache tmdbDisk =
+                    tmdbEnabled
+                                    && TvTmdbArtworkClient.getApiProxy(a).isEmpty()
+                                    && TvTmdbArtworkClient.getImageProxy(a).isEmpty()
+                            ? disk
+                            : null;
             // Retrieve verified rows before a fresh search/cross-provider lookup can time out.
-            TvEpisodeMetadata fresh = source.withFallback(
-                    disk.remembered(tmdbDisk != null, TvPublicEpisodeCache.FRESH));
+            TvEpisodeMetadata fresh =
+                    source.withFallback(
+                            disk.remembered(tmdbDisk != null, TvPublicEpisodeCache.FRESH));
             if (fresh.complete()) return access.allowed() ? fresh : fromSource(ep);
             remembered = disk.remembered(tmdbDisk != null, TvPublicEpisodeCache.RETAIN);
             if (tmdbEnabled) {
@@ -257,7 +273,12 @@ final class TvEpisodeMetadata {
                     if (!video.tvmazeSeriesId.isEmpty()) {
                         source =
                                 TvEpisodeMaze.season(
-                                        source, video.tvmazeSeriesId, identity[0], identity[1], "", disk);
+                                        source,
+                                        video.tvmazeSeriesId,
+                                        identity[0],
+                                        identity[1],
+                                        "",
+                                        disk);
                     } else if (!video.imdbSeriesId.isEmpty() || !video.tvdbSeriesId.isEmpty()) {
                         JSONObject ids =
                                 new JSONObject()
@@ -294,8 +315,11 @@ final class TvEpisodeMetadata {
                     failed = true;
                 }
             }
-            if (!externalAllowed(a.privateMode, a.switchingPrivacy,
-                    a.prefs.getBoolean(Prefs.TV_EPISODE_METADATA, true), site)) return fromSource(ep);
+            if (!externalAllowed(
+                    a.privateMode,
+                    a.switchingPrivacy,
+                    a.prefs.getBoolean(Prefs.TV_EPISODE_METADATA, true),
+                    site)) return fromSource(ep);
             source = source.withFallback(remembered);
             return failed && (source.overview.isEmpty() || source.stillUrl.isEmpty())
                     ? source.failed()
@@ -303,7 +327,8 @@ final class TvEpisodeMetadata {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } catch (Exception unreachable) {
-            return access != null && !access.allowed() ? fromSource(ep)
+            return access != null && !access.allowed()
+                    ? fromSource(ep)
                     : source.failed().withFallback(remembered);
         }
         return source;
@@ -435,9 +460,13 @@ final class TvEpisodeMetadata {
         if (!zh.overview.isEmpty()) return zh;
         try {
             TvEpisodeMetadata raw =
-                    fromSeason(EMPTY, tmdb(ctx, path, "en-US"), id, seasonNumber, identity[1], images);
-            TvEpisodeMetadata en = EMPTY.fill(raw.title,
-                    raw.overview.isEmpty() ? "" : "英文简介 · " + raw.overview, raw.stillUrl);
+                    fromSeason(
+                            EMPTY, tmdb(ctx, path, "en-US"), id, seasonNumber, identity[1], images);
+            TvEpisodeMetadata en =
+                    EMPTY.fill(
+                            raw.title,
+                            raw.overview.isEmpty() ? "" : "英文简介 · " + raw.overview,
+                            raw.stillUrl);
             if (disk != null) disk.save("tmdb", "en-US", id, seasonNumber, en);
             return zh.withFallback(en);
         } catch (java.io.IOException unavailable) {

@@ -70,7 +70,8 @@ final class TvLocalEpisodeSample {
     }
 
     /** MediaMetadataRetriever duplicates the checked file descriptor during setDataSource. */
-    static void setSource(Context context, String address, MediaMetadataRetriever probe) throws Exception {
+    static void setSource(Context context, String address, MediaMetadataRetriever probe)
+            throws Exception {
         Uri uri = Uri.parse(address);
         if ("file".equalsIgnoreCase(uri.getScheme())) {
             File file = new File(uri.getPath());
@@ -82,11 +83,13 @@ final class TvLocalEpisodeSample {
             }
             return;
         }
-        try (AssetFileDescriptor afd = context.getContentResolver().openAssetFileDescriptor(uri, "r")) {
+        try (AssetFileDescriptor afd =
+                context.getContentResolver().openAssetFileDescriptor(uri, "r")) {
             if (afd == null || !OsConstants.S_ISREG(Os.fstat(afd.getFileDescriptor()).st_mode))
                 throw new IOException("Not a regular local document");
             if (afd.getDeclaredLength() >= 0) {
-                probe.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getDeclaredLength());
+                probe.setDataSource(
+                        afd.getFileDescriptor(), afd.getStartOffset(), afd.getDeclaredLength());
             } else if (afd.getStartOffset() == 0) {
                 probe.setDataSource(afd.getFileDescriptor());
             } else throw new IOException("Unbounded document segment");

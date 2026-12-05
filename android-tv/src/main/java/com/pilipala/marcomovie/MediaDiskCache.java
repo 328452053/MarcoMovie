@@ -428,8 +428,14 @@ public final class MediaDiskCache {
                         // Retry once at the exact client position; a matching range now covers it.
                         up.close();
                         return streamContiguousMiss(
-                                session, entryDir, meta, startPos, endPos,
-                                firstMissBlock, lastMissBlock, out);
+                                session,
+                                entryDir,
+                                meta,
+                                startPos,
+                                endPos,
+                                firstMissBlock,
+                                lastMissBlock,
+                                out);
                     }
                     alignEnd = cr[1];
                 }
@@ -661,7 +667,8 @@ public final class MediaDiskCache {
                                     rawIn, (int) Math.min((long) BLOCK_SIZE, meta.contentLength));
                     meta.cappedRanges = cr[1] < Math.min(BLOCK_SIZE, meta.contentLength) - 1L;
                     if (cr[0] != 0L) throw new IOException("Unexpected upstream probe offset");
-                    if (maxBytes > 0 && firstBlock.length == Math.min(BLOCK_SIZE, meta.contentLength)) {
+                    if (maxBytes > 0
+                            && firstBlock.length == Math.min(BLOCK_SIZE, meta.contentLength)) {
                         writeAtomically(new File(entryDir, "b_0.bin"), firstBlock);
                     }
                     saveMeta(entryDir, meta);

@@ -22,11 +22,14 @@ final class TvNativeSearchPage {
     // The Android 9 crash stacks identified several entries from the same downloaded JAR.
     // A site label, warehouse display name or another csp_ class name is not a package identity.
     static final class Family {
-        interface Cache { String contentId(String declaration); }
+        interface Cache {
+            String contentId(String declaration);
+        }
+
         private final Set<String> anchors = new HashSet<>();
         private final Set<String> normalized = new HashSet<>();
         private final Set<String> digests = new HashSet<>();
-        private final Map<String,String> recentSelections = new HashMap<>();
+        private final Map<String, String> recentSelections = new HashMap<>();
         private long retryAfter;
 
         Family(Cms.Config cfg) {
@@ -41,7 +44,8 @@ final class TvNativeSearchPage {
 
         synchronized boolean contains(String declaration, Cache cache, long now) {
             if (declaration == null || declaration.isEmpty() || anchors.isEmpty()) return false;
-            if (anchors.contains(declaration) || normalized.contains(normalize(declaration))) return true;
+            if (anchors.contains(declaration) || normalized.contains(normalize(declaration)))
+                return true;
             if (now >= retryAfter) {
                 retryAfter = now + 5000;
                 recentSelections.clear();
@@ -63,21 +67,29 @@ final class TvNativeSearchPage {
             String address = parts[0];
             try {
                 URI uri = URI.create(address).normalize();
-                // Scheme and authority host are case-insensitive. Preserve path, credentials and query.
+                // Scheme and authority host are case-insensitive. Preserve path, credentials and
+                // query.
                 String host = uri.getHost();
                 if (host != null && uri.getScheme() != null) {
-                    StringBuilder key = new StringBuilder(uri.getScheme().toLowerCase(Locale.ROOT)).append("://");
+                    StringBuilder key =
+                            new StringBuilder(uri.getScheme().toLowerCase(Locale.ROOT))
+                                    .append("://");
                     if (uri.getRawUserInfo() != null) key.append(uri.getRawUserInfo()).append('@');
                     key.append(host.toLowerCase(Locale.ROOT));
                     int port = uri.getPort();
-                    if (port >= 0 && !(port == 80 && "http".equalsIgnoreCase(uri.getScheme()))
-                            && !(port == 443 && "https".equalsIgnoreCase(uri.getScheme()))) key.append(':').append(port);
+                    if (port >= 0
+                            && !(port == 80 && "http".equalsIgnoreCase(uri.getScheme()))
+                            && !(port == 443 && "https".equalsIgnoreCase(uri.getScheme())))
+                        key.append(':').append(port);
                     key.append(uri.getRawPath());
                     if (uri.getRawQuery() != null) key.append('?').append(uri.getRawQuery());
                     address = key.toString();
                 } else address = uri.toString();
-            } catch (IllegalArgumentException ignored) {}
-            return parts.length == 1 ? address : address + ";md5;" + parts[1].toLowerCase(Locale.ROOT);
+            } catch (IllegalArgumentException ignored) {
+            }
+            return parts.length == 1
+                    ? address
+                    : address + ";md5;" + parts[1].toLowerCase(Locale.ROOT);
         }
     }
 

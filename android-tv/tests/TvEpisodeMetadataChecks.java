@@ -551,73 +551,158 @@ public final class TvEpisodeMetadataChecks {
         String still = "https://image.tmdb.org/t/p/w300/exact1.jpg";
         String plot = "这是第一集的已核实剧情。";
         TvEpisodeMetadata empty = TvEpisodeMetadata.EMPTY;
-        TvPublicEpisodeCache cache = new TvPublicEpisodeCache(directory, () -> true, video,
-                Collections.singletonList(video.title), 1, 1);
+        TvPublicEpisodeCache cache =
+                new TvPublicEpisodeCache(
+                        directory, () -> true, video, Collections.singletonList(video.title), 1, 1);
         if (seed) {
-            JSONObject item = new JSONObject().put("show_id",731).put("season_number",1)
-                    .put("episode_number",1).put("name","开场").put("overview",plot)
-                    .put("still_path","/exact1.jpg").put("air_date","2026-11-06").put("runtime",46);
-            JSONObject season = new JSONObject().put("season_number",1).put("episodes",new JSONArray().put(item));
-            TvEpisodeMetadata original = TvEpisodeMetadata.fromSeason(empty, season, "731", 1, 1,
-                    "https://image.tmdb.org");
-            cache.save("tmdb","zh-CN","731",1,original);
+            JSONObject item =
+                    new JSONObject()
+                            .put("show_id", 731)
+                            .put("season_number", 1)
+                            .put("episode_number", 1)
+                            .put("name", "开场")
+                            .put("overview", plot)
+                            .put("still_path", "/exact1.jpg")
+                            .put("air_date", "2026-11-06")
+                            .put("runtime", 46);
+            JSONObject season =
+                    new JSONObject()
+                            .put("season_number", 1)
+                            .put("episodes", new JSONArray().put(item));
+            TvEpisodeMetadata original =
+                    TvEpisodeMetadata.fromSeason(
+                            empty, season, "731", 1, 1, "https://image.tmdb.org");
+            cache.save("tmdb", "zh-CN", "731", 1, original);
             Cms.Video mazeShow = new Cms.Video();
             mazeShow.tvmazeSeriesId = "908";
-            TvPublicEpisodeCache maze = new TvPublicEpisodeCache(directory, () -> true, mazeShow,
-                    Collections.<String>emptyList(), 1, 1);
-            JSONObject mazeRow = new JSONObject().put("showId","908").put("season",1).put("number",1)
-                    .put("type","regular").put("summary","Real episode one")
-                    .put("still","https://static.tvmaze.com/uploads/images/medium_landscape/1/2.jpg");
-            maze.save("tvmaze","en-US","908",1,TvEpisodeMaze.fromRows(empty,new JSONArray().put(mazeRow),"908",1,1));
+            TvPublicEpisodeCache maze =
+                    new TvPublicEpisodeCache(
+                            directory, () -> true, mazeShow, Collections.<String>emptyList(), 1, 1);
+            JSONObject mazeRow =
+                    new JSONObject()
+                            .put("showId", "908")
+                            .put("season", 1)
+                            .put("number", 1)
+                            .put("type", "regular")
+                            .put("summary", "Real episode one")
+                            .put(
+                                    "still",
+                                    "https://static.tvmaze.com/uploads/images/medium_landscape/1/2.jpg");
+            maze.save(
+                    "tvmaze",
+                    "en-US",
+                    "908",
+                    1,
+                    TvEpisodeMaze.fromRows(empty, new JSONArray().put(mazeRow), "908", 1, 1));
             return;
         }
         // New JVM, with no first-process memory cache and no network access.
         Cms.Video mazeShow = new Cms.Video();
         mazeShow.tvmazeSeriesId = "908";
-        TvPublicEpisodeCache maze = new TvPublicEpisodeCache(directory, () -> true, mazeShow,
-                Collections.<String>emptyList(), 1, 1);
+        TvPublicEpisodeCache maze =
+                new TvPublicEpisodeCache(
+                        directory, () -> true, mazeShow, Collections.<String>emptyList(), 1, 1);
         TvEpisodeMetadata restoredMaze = maze.remembered(false, TvPublicEpisodeCache.FRESH);
-        expect(restoredMaze.overview.equals("英文简介 · Real episode one") && restoredMaze.stillUrl.endsWith("/1/2.jpg"),
+        expect(
+                restoredMaze.overview.equals("英文简介 · Real episode one")
+                        && restoredMaze.stillUrl.endsWith("/1/2.jpg"),
                 "lookup before network also restores TVmaze by exact ID, with English label");
-        expect(cache.remembered(false,TvPublicEpisodeCache.FRESH) == empty, "disabling TMDB prevents its saved rows from being served");
-        TvEpisodeMetadata recalled = cache.read("tmdb","zh-CN",TvPublicEpisodeCache.FRESH);
-        expect(still.equals(recalled.stillUrl) && plot.equals(recalled.overview)
-                && recalled.broadcastFacts.contains("46 分钟"), "cold restart restores exact public episode");
-        TvEpisodeMetadata sparse = empty.withBroadcastFacts(new JSONObject().put("date","2026-11-06")
-                .put("minutes",46),"date","minutes");
-        cache.save("tmdb","zh-CN","731",1,sparse);
-        TvEpisodeMetadata merged = sparse.withFallback(cache.read("tmdb","zh-CN",TvPublicEpisodeCache.RETAIN));
-        expect(still.equals(merged.stillUrl) && plot.equals(merged.overview), "facts-only refresh cannot erase a real image or plot");
-        cache.save("tmdb","zh-CN","731",1,empty.fill("","更新后的第一集小结。",""));
-        TvEpisodeMetadata updated = cache.read("tmdb","zh-CN",TvPublicEpisodeCache.FRESH);
-        expect(updated.overview.equals("更新后的第一集小结。") && updated.stillUrl.equals(still),
+        expect(
+                cache.remembered(false, TvPublicEpisodeCache.FRESH) == empty,
+                "disabling TMDB prevents its saved rows from being served");
+        TvEpisodeMetadata recalled = cache.read("tmdb", "zh-CN", TvPublicEpisodeCache.FRESH);
+        expect(
+                still.equals(recalled.stillUrl)
+                        && plot.equals(recalled.overview)
+                        && recalled.broadcastFacts.contains("46 分钟"),
+                "cold restart restores exact public episode");
+        TvEpisodeMetadata sparse =
+                empty.withBroadcastFacts(
+                        new JSONObject().put("date", "2026-11-06").put("minutes", 46),
+                        "date",
+                        "minutes");
+        cache.save("tmdb", "zh-CN", "731", 1, sparse);
+        TvEpisodeMetadata merged =
+                sparse.withFallback(cache.read("tmdb", "zh-CN", TvPublicEpisodeCache.RETAIN));
+        expect(
+                still.equals(merged.stillUrl) && plot.equals(merged.overview),
+                "facts-only refresh cannot erase a real image or plot");
+        cache.save("tmdb", "zh-CN", "731", 1, empty.fill("", "更新后的第一集小结。", ""));
+        TvEpisodeMetadata updated = cache.read("tmdb", "zh-CN", TvPublicEpisodeCache.FRESH);
+        expect(
+                updated.overview.equals("更新后的第一集小结。") && updated.stillUrl.equals(still),
                 "a confirmed new plot replaces the old plot without dropping its image");
-        expect(cache.read("tmdb","en-US",TvPublicEpisodeCache.RETAIN)==empty
-                && cache.read("tvmaze","en-US",TvPublicEpisodeCache.RETAIN)==empty,"language and provider isolation");
-        for (int[] pair : Arrays.asList(new int[]{2,1},new int[]{1,2},new int[]{-1,1}))
-            expect(new TvPublicEpisodeCache(directory,()->true,video,Collections.singletonList(video.title),pair[0],pair[1])
-                    .read("tmdb","zh-CN",TvPublicEpisodeCache.FRESH)==empty,"season and episode isolation");
-        TvPublicEpisodeCache blocked = new TvPublicEpisodeCache(directory,()->false,video,
-                Collections.singletonList(video.title),1,1);
-        expect(blocked.read("tmdb","zh-CN",TvPublicEpisodeCache.RETAIN)==empty,"private/disabled cannot read");
-        blocked.save("tmdb","zh-CN","731",1,empty.fill("","blocked",""));
-        cache.save("tmdb","zh-CN","999",1,empty.fill("","wrong show",""));
-        expect(cache.read("tmdb","zh-CN",TvPublicEpisodeCache.FRESH).overview.equals(updated.overview),
+        expect(
+                cache.read("tmdb", "en-US", TvPublicEpisodeCache.RETAIN) == empty
+                        && cache.read("tvmaze", "en-US", TvPublicEpisodeCache.RETAIN) == empty,
+                "language and provider isolation");
+        for (int[] pair : Arrays.asList(new int[] {2, 1}, new int[] {1, 2}, new int[] {-1, 1}))
+            expect(
+                    new TvPublicEpisodeCache(
+                                            directory,
+                                            () -> true,
+                                            video,
+                                            Collections.singletonList(video.title),
+                                            pair[0],
+                                            pair[1])
+                                    .read("tmdb", "zh-CN", TvPublicEpisodeCache.FRESH)
+                            == empty,
+                    "season and episode isolation");
+        TvPublicEpisodeCache blocked =
+                new TvPublicEpisodeCache(
+                        directory,
+                        () -> false,
+                        video,
+                        Collections.singletonList(video.title),
+                        1,
+                        1);
+        expect(
+                blocked.read("tmdb", "zh-CN", TvPublicEpisodeCache.RETAIN) == empty,
+                "private/disabled cannot read");
+        blocked.save("tmdb", "zh-CN", "731", 1, empty.fill("", "blocked", ""));
+        cache.save("tmdb", "zh-CN", "999", 1, empty.fill("", "wrong show", ""));
+        expect(
+                cache.read("tmdb", "zh-CN", TvPublicEpisodeCache.FRESH)
+                        .overview
+                        .equals(updated.overview),
                 "private/disabled and wrong show cannot write");
-        String signed = still+"?token=do-not-persist";
-        cache.save("tmdb","en-US","731",1,empty.fill("","",signed));
-        expect(cache.read("tmdb","en-US",TvPublicEpisodeCache.FRESH)==empty
-                && TvPublicEpisodeCache.safeStill("tvmaze","https://static.tvmaze.com/uploads/images/medium_landscape/1/2.jpg?sig=x").isEmpty()
-                && TvPublicEpisodeCache.safeStill("tmdb","https://private.invalid/pic.jpg").isEmpty(),
+        String signed = still + "?token=do-not-persist";
+        cache.save("tmdb", "en-US", "731", 1, empty.fill("", "", signed));
+        expect(
+                cache.read("tmdb", "en-US", TvPublicEpisodeCache.FRESH) == empty
+                        && TvPublicEpisodeCache.safeStill(
+                                        "tvmaze",
+                                        "https://static.tvmaze.com/uploads/images/medium_landscape/1/2.jpg?sig=x")
+                                .isEmpty()
+                        && TvPublicEpisodeCache.safeStill("tmdb", "https://private.invalid/pic.jpg")
+                                .isEmpty(),
                 "signed, private and nonprovider images are never persisted");
-        video.tmdbSeriesId="";
-        TvPublicEpisodeCache nameKey = new TvPublicEpisodeCache(directory,()->true,video,Collections.singletonList(video.title),-1,1);
-        nameKey.save("tmdb","zh-CN","731",1,empty.fill("",plot,still));
-        expect(nameKey.read("tmdb","zh-CN",TvPublicEpisodeCache.FRESH).overview.equals(plot),"verified single-season exact named show can be recalled");
-        video.year="";
-        TvPublicEpisodeCache weak = new TvPublicEpisodeCache(directory,()->true,video,Collections.singletonList(video.title),-1,1);
-        weak.save("tmdb","zh-CN","731",1,empty.fill("",plot,still));
-        expect(weak.read("tmdb","zh-CN",TvPublicEpisodeCache.FRESH)==empty,"unqualified title does not persist a mapping");
+        video.tmdbSeriesId = "";
+        TvPublicEpisodeCache nameKey =
+                new TvPublicEpisodeCache(
+                        directory,
+                        () -> true,
+                        video,
+                        Collections.singletonList(video.title),
+                        -1,
+                        1);
+        nameKey.save("tmdb", "zh-CN", "731", 1, empty.fill("", plot, still));
+        expect(
+                nameKey.read("tmdb", "zh-CN", TvPublicEpisodeCache.FRESH).overview.equals(plot),
+                "verified single-season exact named show can be recalled");
+        video.year = "";
+        TvPublicEpisodeCache weak =
+                new TvPublicEpisodeCache(
+                        directory,
+                        () -> true,
+                        video,
+                        Collections.singletonList(video.title),
+                        -1,
+                        1);
+        weak.save("tmdb", "zh-CN", "731", 1, empty.fill("", plot, still));
+        expect(
+                weak.read("tmdb", "zh-CN", TvPublicEpisodeCache.FRESH) == empty,
+                "unqualified title does not persist a mapping");
     }
 
     public static void main(String[] args) throws Exception {

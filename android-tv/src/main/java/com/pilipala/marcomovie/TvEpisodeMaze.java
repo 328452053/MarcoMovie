@@ -21,7 +21,11 @@ final class TvEpisodeMaze {
     private TvEpisodeMaze() {}
 
     static TvEpisodeMetadata resolve(
-            TvEpisodeMetadata original, Cms.Video video, List<String> names, int season, int number,
+            TvEpisodeMetadata original,
+            Cms.Video video,
+            List<String> names,
+            int season,
+            int number,
             TvPublicEpisodeCache disk)
             throws Exception {
         if (season == 0 || number <= 0) return original;
@@ -85,7 +89,11 @@ final class TvEpisodeMaze {
     }
 
     static TvEpisodeMetadata resolveExternal(
-            TvEpisodeMetadata original, JSONObject ids, String bound, int season, int number,
+            TvEpisodeMetadata original,
+            JSONObject ids,
+            String bound,
+            int season,
+            int number,
             TvPublicEpisodeCache disk)
             throws Exception {
         String query = externalQuery(ids, bound);
@@ -103,7 +111,11 @@ final class TvEpisodeMaze {
     }
 
     static TvEpisodeMetadata season(
-            TvEpisodeMetadata original, String id, int season, int number, String year,
+            TvEpisodeMetadata original,
+            String id,
+            int season,
+            int number,
+            String year,
             TvPublicEpisodeCache disk)
             throws Exception {
         if (!id.matches("[1-9][0-9]{0,9}")) return original;
@@ -111,12 +123,13 @@ final class TvEpisodeMaze {
         JSONArray seasons = meta.optJSONArray("rows");
         String seasonId = seasonId(seasons, season, year);
         if (seasonId.isEmpty()) return original;
-        TvEpisodeMetadata row = fromRows(
-                TvEpisodeMetadata.EMPTY,
-                document("/seasons/" + seasonId + "/episodes").optJSONArray("rows"),
-                id,
-                season < 0 ? 1 : season,
-                number);
+        TvEpisodeMetadata row =
+                fromRows(
+                        TvEpisodeMetadata.EMPTY,
+                        document("/seasons/" + seasonId + "/episodes").optJSONArray("rows"),
+                        id,
+                        season < 0 ? 1 : season,
+                        number);
         if (disk != null) disk.save("tvmaze", "en-US", id, season < 0 ? 1 : season, row);
         return original.withFallback(row);
     }
@@ -245,8 +258,9 @@ final class TvEpisodeMaze {
                 JSONObject links = obj.optJSONObject("_links");
                 JSONObject show = links == null ? null : links.optJSONObject("show");
                 String href = TvEpisodeMetadata.text(show, "href");
-                if (!href.startsWith(ORIGIN + "/") ||
-                        !href.substring(ORIGIN.length()).matches("/shows/[1-9][0-9]{0,9}")) continue;
+                if (!href.startsWith(ORIGIN + "/")
+                        || !href.substring(ORIGIN.length()).matches("/shows/[1-9][0-9]{0,9}"))
+                    continue;
                 JSONObject image = obj.optJSONObject("image");
                 String pic = TvEpisodeMetadata.text(image, "medium");
                 if (pic.isEmpty()) pic = TvEpisodeMetadata.text(image, "original");

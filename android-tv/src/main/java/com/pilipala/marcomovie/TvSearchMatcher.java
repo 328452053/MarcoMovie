@@ -162,7 +162,8 @@ final class TvSearchMatcher {
         }
     }
 
-    private static final class SourceVideoOrder implements SearchVariants.VideoMatch, SearchVariants.VideoRanker {
+    private static final class SourceVideoOrder
+            implements SearchVariants.VideoMatch, SearchVariants.VideoRanker {
         public boolean test(Cms.Video video) {
             return isSourceVideo(video);
         }
@@ -175,8 +176,11 @@ final class TvSearchMatcher {
     static final SearchVariants.VideoMatch SOURCE_VIDEOS = new SourceVideoOrder();
 
     static boolean isSourceVideo(Cms.Video video) {
-        return video != null && video.id != null && !video.id.isEmpty()
-                && !video.id.startsWith("msearch:") && video.title != null
+        return video != null
+                && video.id != null
+                && !video.id.isEmpty()
+                && !video.id.startsWith("msearch:")
+                && video.title != null
                 && !video.title.trim().isEmpty();
     }
 
@@ -187,7 +191,8 @@ final class TvSearchMatcher {
         LinkedHashSet<HitId> seen = new LinkedHashSet<>();
         for (GlobalSearchScreen.SourceResult group : sources) {
             if (group == null || group.site == null || group.videos == null) continue;
-            if (activeFilter != null && !activeFilter.isEmpty()
+            if (activeFilter != null
+                    && !activeFilter.isEmpty()
                     && !activeFilter.equals(group.site.key)) continue;
             for (Cms.Video video : group.videos) {
                 if (!isSourceVideo(video)) continue;

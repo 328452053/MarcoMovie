@@ -36,18 +36,26 @@ final class StartupIntro extends FrameLayout {
         addView(artwork, new FrameLayout.LayoutParams(width, height, Gravity.CENTER));
     }
 
-    @Override protected void onAttachedToWindow() {
+    @Override
+    protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        if (host.layoutIntro && !host.reduced && host.prefs.getBoolean(Prefs.STARTUP_ANIMATION, true)) {
-            // A short lift in the silver highlights keeps the film perforations and lettering still.
+        if (host.layoutIntro
+                && !host.reduced
+                && host.prefs.getBoolean(Prefs.STARTUP_ANIMATION, true)) {
+            // A short lift in the silver highlights keeps the film perforations and lettering
+            // still.
             highlight = ValueAnimator.ofInt(0, 30, 0);
             highlight.setDuration(410);
-            highlight.addUpdateListener(animation -> {
-                int light = (int) animation.getAnimatedValue();
-                if (light == 0) artwork.clearColorFilter();
-                else artwork.setColorFilter(new LightingColorFilter(0xffffffff,
-                        android.graphics.Color.rgb(light, light, light)));
-            });
+            highlight.addUpdateListener(
+                    animation -> {
+                        int light = (int) animation.getAnimatedValue();
+                        if (light == 0) artwork.clearColorFilter();
+                        else
+                            artwork.setColorFilter(
+                                    new LightingColorFilter(
+                                            0xffffffff,
+                                            android.graphics.Color.rgb(light, light, light)));
+                    });
             highlight.start();
         }
     }
@@ -66,7 +74,8 @@ final class StartupIntro extends FrameLayout {
         if (host.startupIntro == this) host.startupIntro = null;
     }
 
-    @Override protected void onDetachedFromWindow() {
+    @Override
+    protected void onDetachedFromWindow() {
         stopMotion();
         if (host.startupIntro == this) host.startupIntro = null;
         super.onDetachedFromWindow();

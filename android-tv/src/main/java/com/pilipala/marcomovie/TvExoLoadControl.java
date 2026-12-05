@@ -18,9 +18,16 @@ final class TvExoLoadControl extends DefaultLoadControl {
     private int selectedBytes;
 
     TvExoLoadControl(MoviePlayer.LoadControlProfile profile, int memoryClassMb, boolean lowRam) {
-        super(new DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
-                profile.minBufferMs, profile.maxBufferMs, profile.startBufferMs, profile.rebufferMs,
-                C.LENGTH_UNSET, profile.prioritizeTimeOverSize, 0, false);
+        super(
+                new DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+                profile.minBufferMs,
+                profile.maxBufferMs,
+                profile.startBufferMs,
+                profile.rebufferMs,
+                C.LENGTH_UNSET,
+                profile.prioritizeTimeOverSize,
+                0,
+                false);
         this.baseBytes = profile.targetBufferBytes;
         this.memoryClassMb = memoryClassMb;
         this.lowRam = lowRam;
@@ -31,7 +38,8 @@ final class TvExoLoadControl extends DefaultLoadControl {
         demandingVideo = false;
         if (progressiveVod) {
             for (ExoTrackSelection selection : selections) {
-                if (selection == null || selection.getTrackGroup().type != C.TRACK_TYPE_VIDEO) continue;
+                if (selection == null || selection.getTrackGroup().type != C.TRACK_TYPE_VIDEO)
+                    continue;
                 Format video = selection.getSelectedFormat();
                 demandingVideo = isDemandingVideo(video.width, video.height, video.bitrate);
                 if (demandingVideo) break;
@@ -58,8 +66,10 @@ final class TvExoLoadControl extends DefaultLoadControl {
     public boolean shouldStartPlayback(Parameters p) {
         if (!super.shouldStartPlayback(p)) return false;
         if (!progressiveVod || !demandingVideo || p.playbackSpeed > 1f) return true;
-        long playoutUs = Util.getPlayoutDurationForMediaDuration(p.bufferedDurationUs, p.playbackSpeed);
-        return hasMovieReserve(p.rebuffering, playoutUs, getAllocator().getTotalBytesAllocated(), selectedBytes);
+        long playoutUs =
+                Util.getPlayoutDurationForMediaDuration(p.bufferedDurationUs, p.playbackSpeed);
+        return hasMovieReserve(
+                p.rebuffering, playoutUs, getAllocator().getTotalBytesAllocated(), selectedBytes);
     }
 
     static boolean hasMovieReserve(boolean rebuffering, long playoutUs, int allocated, int target) {

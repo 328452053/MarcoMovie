@@ -123,8 +123,14 @@ public final class SearchCaseProbe extends Instrumentation {
                                 return a.searchScreen != null
                                         && a.searchScreen != previous
                                         && a.searchScreen.keys != null
-                                        && a.getWindow().getDecorView().findViewWithTag("search-match:EXACT") == null
-                                        && a.getWindow().getDecorView().findViewWithTag("search-match:FUZZY") == null;
+                                        && a.getWindow()
+                                                        .getDecorView()
+                                                        .findViewWithTag("search-match:EXACT")
+                                                == null
+                                        && a.getWindow()
+                                                        .getDecorView()
+                                                        .findViewWithTag("search-match:FUZZY")
+                                                == null;
                             }));
         }
         check("all_search_keys_across_poster_columns", ui(() -> completeKeyboard(a.searchScreen)));

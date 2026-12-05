@@ -37,41 +37,56 @@ public final class HomeRefreshChecks {
         down.consider("same-index", 849, 1049, 0, 1920);
         down.consider("below", 1606, 1806, 0, 1920);
         down.consider("hidden", 1928, 2128, 0, 1920);
-        check("below".equals(down.target), "Right six then Down lands below x=1699, not back at x=949");
+        check(
+                "below".equals(down.target),
+                "Right six then Down lands below x=1699, not back at x=949");
 
         HomeScreen.ShelfColumn<String> up = new HomeScreen.ShelfColumn<>(1606, 1806, 0, 1920);
         up.consider("history", 35, 235, 0, 1920);
         up.consider("inner scrolled out", 428, 540, 580, 1920);
         up.consider("drama", 1599, 1799, 580, 1920);
-        check("drama".equals(up.target), "Up returns to the nearest currently visible drama across a fixed history column");
+        check(
+                "drama".equals(up.target),
+                "Up returns to the nearest currently visible drama across a fixed history column");
 
         HomeScreen.ShelfColumn<String> history = new HomeScreen.ShelfColumn<>(100, 254, 20, 910);
         history.consider("drama outside own viewport", 101, 255, 345, 910);
         history.consider("history beside drama", 114, 294, 20, 910);
         history.consider("drama beside history", 358, 508, 345, 910);
-        check("history beside drama".equals(history.target), "Mixed first row respects the drama lane clipping and card widths");
+        check(
+                "history beside drama".equals(history.target),
+                "Mixed first row respects the drama lane clipping and card widths");
 
-        HomeScreen.ShelfColumn<String> changedOffset = new HomeScreen.ShelfColumn<>(610, 770, 0, 960);
+        HomeScreen.ShelfColumn<String> changedOffset =
+                new HomeScreen.ShelfColumn<>(610, 770, 0, 960);
         changedOffset.consider("old-index", 66, 226, 0, 960);
         changedOffset.consider("new-position", 599, 777, 0, 960);
-        check("new-position".equals(changedOffset.target), "Different destination scroll offset changes the selected movie");
+        check(
+                "new-position".equals(changedOffset.target),
+                "Different destination scroll offset changes the selected movie");
 
         HomeScreen.ShelfColumn<String> edge = new HomeScreen.ShelfColumn<>(924, 1090, 0, 960);
         edge.consider("edge sliver", 947, 1107, 0, 960);
         edge.consider("readable edge", 772, 932, 0, 960);
-        check("readable edge".equals(edge.target), "Partially clipped source picks a readable edge destination");
+        check(
+                "readable edge".equals(edge.target),
+                "Partially clipped source picks a readable edge destination");
 
         HomeScreen.ShelfColumn<String> overlap = new HomeScreen.ShelfColumn<>(400, 600, 0, 1000);
         overlap.consider("narrow", 420, 460, 0, 1000);
         overlap.consider("wide", 480, 640, 0, 1000);
-        check("wide".equals(overlap.target), "Equidistant centers prefer the larger actual overlap");
+        check(
+                "wide".equals(overlap.target),
+                "Equidistant centers prefer the larger actual overlap");
 
         HomeScreen.ShelfColumn<String> empty = new HomeScreen.ShelfColumn<>(150, 250, 0, 960);
         empty.consider("outside left", -190, -5, 0, 960);
         empty.consider("outside right", 960, 1024, 0, 960);
         check(empty.target == null, "Fully clipped cards never receive vertical focus");
         empty.consider("only visible piece", -110, 20, 0, 960);
-        check("only visible piece".equals(empty.target), "An exceptionally narrow viewport still has a reachable edge");
+        check(
+                "only visible piece".equals(empty.target),
+                "An exceptionally narrow viewport still has a reachable edge");
     }
 
     public static void main(String[] args) throws Exception {
@@ -106,31 +121,45 @@ public final class HomeRefreshChecks {
         check(
                 !HomeScreen.canRestoreDeferredLibrary(true, sources, "cms", "cms"),
                 "Eager HTTP source retains ordinary recovery");
-        check(HomeScreen.initialDramaCards(14, true, 1920, 300) == 8,
+        check(
+                HomeScreen.initialDramaCards(14, true, 1920, 300) == 8,
                 "Full HD first paint binds all seven potentially visible posters plus one buffer");
-        check(HomeScreen.initialDramaCards(14, true, 1280, 170) == 9,
+        check(
+                HomeScreen.initialDramaCards(14, true, 1280, 170) == 9,
                 "720p first paint retains a partially visible right-hand card plus a buffer");
-        check(HomeScreen.initialDramaCards(4, true, 1920, 300) == 4
+        check(
+                HomeScreen.initialDramaCards(4, true, 1920, 300) == 4
                         && HomeScreen.initialDramaCards(14, false, 1920, 300) == 14,
                 "Short shelves and focus restoration keep every real card immediately");
-        check(HomeScreen.initialDramaCards(14, true, 0, 300) == 14
+        check(
+                HomeScreen.initialDramaCards(14, true, 0, 300) == 14
                         && HomeScreen.initialDramaCards(14, true, 1920, 0) == 14,
                 "Unknown card or viewport geometry never hides a potential first-frame card");
-        check(HomeScreen.deferStartupMovieShelf(true, true, 610, 540, null),
+        check(
+                HomeScreen.deferStartupMovieShelf(true, true, 610, 540, null),
                 "Cold hero can draw before building the movie shelf below the first row");
-        check(!HomeScreen.deferStartupMovieShelf(false, true, 610, 540, null)
+        check(
+                !HomeScreen.deferStartupMovieShelf(false, true, 610, 540, null)
                         && !HomeScreen.deferStartupMovieShelf(true, true, 610, 800, null)
                         && !HomeScreen.deferStartupMovieShelf(true, false, 610, 540, null)
-                        && !HomeScreen.deferStartupMovieShelf(true, true, 610, 540, "home-curated-movie:4"),
+                        && !HomeScreen.deferStartupMovieShelf(
+                                true, true, 610, 540, "home-curated-movie:4"),
                 "Warm, visible and restored-focus shelves retain their immediate navigation");
-        java.util.concurrent.ThreadPoolExecutor artworkPool = new java.util.concurrent.ThreadPoolExecutor(
-                10, 10, 1L, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<Runnable>());
+        java.util.concurrent.ThreadPoolExecutor artworkPool =
+                new java.util.concurrent.ThreadPoolExecutor(
+                        10,
+                        10,
+                        1L,
+                        java.util.concurrent.TimeUnit.SECONDS,
+                        new java.util.concurrent.LinkedBlockingQueue<Runnable>());
         try {
             MainActivity.resizeStartupArtworkPool(artworkPool, 12);
-            check(artworkPool.getCorePoolSize() == 12 && artworkPool.getMaximumPoolSize() == 12,
+            check(
+                    artworkPool.getCorePoolSize() == 12 && artworkPool.getMaximumPoolSize() == 12,
                     "Regular TV can raise the startup artwork pool before initializing its disk indexes");
             MainActivity.resizeStartupArtworkPool(artworkPool, 8);
-            check(artworkPool.getCorePoolSize() == 8 && artworkPool.getMaximumPoolSize() == 8,
+            check(
+                    artworkPool.getCorePoolSize() == 8 && artworkPool.getMaximumPoolSize() == 8,
                     "Low-memory TV can lower the pool while preserving valid executor limits");
         } finally {
             artworkPool.shutdownNow();

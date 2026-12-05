@@ -586,9 +586,15 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                 try {
                     return delegate.createAdapter(config);
                 } catch (MediaCodec.CodecException error) {
-                    if (retriedAllocation || config.surface == null || !config.surface.isValid()
-                            || !retryUhdAllocation(error.getErrorCode(), config.codecInfo.hardwareAccelerated,
-                                    config.codecInfo.mimeType, config.format.width, config.format.height)) {
+                    if (retriedAllocation
+                            || config.surface == null
+                            || !config.surface.isValid()
+                            || !retryUhdAllocation(
+                                    error.getErrorCode(),
+                                    config.codecInfo.hardwareAccelerated,
+                                    config.codecInfo.mimeType,
+                                    config.format.width,
+                                    config.format.height)) {
                         throw error;
                     }
                     retriedAllocation = true;
@@ -607,10 +613,13 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
         };
     }
 
-    static boolean retryUhdAllocation(int errorCode, boolean hardware, String mime,
-            int width, int height) {
-        return (errorCode == MediaCodec.CodecException.ERROR_INSUFFICIENT_RESOURCE || errorCode == -12)
-                && hardware && MimeTypes.VIDEO_H265.equals(mime) && (width >= 3840 || height >= 2160);
+    static boolean retryUhdAllocation(
+            int errorCode, boolean hardware, String mime, int width, int height) {
+        return (errorCode == MediaCodec.CodecException.ERROR_INSUFFICIENT_RESOURCE
+                        || errorCode == -12)
+                && hardware
+                && MimeTypes.VIDEO_H265.equals(mime)
+                && (width >= 3840 || height >= 2160);
     }
 
     @Override

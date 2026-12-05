@@ -491,7 +491,8 @@ public final class HomeProbe extends Instrumentation {
             key(KeyEvent.KEYCODE_DPAD_LEFT);
             await(() -> a.current.homeState.ready && a.current.homeState.category.equals("c1"));
             check("left_focus_selects_movie", ui(() -> tag("home-tab:1").hasFocus()));
-            check("reduced_motion_draws_a_visible_stationary_poster_rim",
+            check(
+                    "reduced_motion_draws_a_visible_stationary_poster_rim",
                     ui(this::reducedPosterDrawsFocus));
             SystemClock.sleep(400);
             runOnMainSync(() -> tag("home-tab:2").requestFocus());
@@ -849,10 +850,12 @@ public final class HomeProbe extends Instrumentation {
             SystemClock.sleep(300);
             check("scrolled_down_before_return", ui(() -> a.scroll.getScrollY() > a.dp(100)));
             for (int i = 0; i < 3; i++) fastUp();
-            check("rapid_up_returns_to_category_without_opening_filters",
+            check(
+                    "rapid_up_returns_to_category_without_opening_filters",
                     ui(() -> tag("home-tab:2").hasFocus() && !a.current.homeState.filtersExpanded));
             key(KeyEvent.KEYCODE_DPAD_CENTER);
-            check("confirm_after_rapid_return_keeps_filters_closed",
+            check(
+                    "confirm_after_rapid_return_keeps_filters_closed",
                     ui(() -> !a.current.homeState.filtersExpanded));
             runOnMainSync(() -> tag("home-video:14").requestFocus());
             SystemClock.sleep(300);

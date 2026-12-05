@@ -13,6 +13,7 @@ final class TvEpisodePickerView extends LinearLayout {
             setOrientation(VERTICAL);
         }
     }
+
     final Grid grid;
     private final MainActivity host;
 
@@ -33,17 +34,27 @@ final class TvEpisodePickerView extends LinearLayout {
             action.run();
             return;
         }
-        grid.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-            @Override
-            public void onLayoutChange(View v, int left, int top, int right, int bottom,
-                    int oldLeft, int oldTop, int oldRight, int oldBottom) {
-                if (right <= left) return;
-                v.removeOnLayoutChangeListener(this);
-                v.post(() -> {
-                    if (v.isAttachedToWindow()) action.run();
+        grid.addOnLayoutChangeListener(
+                new View.OnLayoutChangeListener() {
+                    @Override
+                    public void onLayoutChange(
+                            View v,
+                            int left,
+                            int top,
+                            int right,
+                            int bottom,
+                            int oldLeft,
+                            int oldTop,
+                            int oldRight,
+                            int oldBottom) {
+                        if (right <= left) return;
+                        v.removeOnLayoutChangeListener(this);
+                        v.post(
+                                () -> {
+                                    if (v.isAttachedToWindow()) action.run();
+                                });
+                    }
                 });
-            }
-        });
     }
 
     @Override

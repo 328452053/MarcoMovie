@@ -46,17 +46,23 @@ public final class PhoneticPrivacyChecks {
         PhoneticHost.assets = Paths.get(args[0], "android-tv/src/main/assets");
         PhoneticHost secret = host(true);
         List<String> queries = new ArrayList<>();
-        TvSearchPages result = TvSearchPages.firstVideos(
-                "dldl", Collections.singletonList("dldl"), TvSearchMatcher.SOURCE_VIDEOS,
-                (term, page) -> {
-                    queries.add(term);
-                    Cms.Listing reply = new Cms.Listing();
-                    reply.page = page;
-                    reply.pageCount = 1;
-                    reply.videos.addAll(videos(SECRET));
-                    return reply;
-                }, 24, 0);
-        check(result.videos.size() == 1 && queries.equals(Collections.singletonList("dldl")),
+        TvSearchPages result =
+                TvSearchPages.firstVideos(
+                        "dldl",
+                        Collections.singletonList("dldl"),
+                        TvSearchMatcher.SOURCE_VIDEOS,
+                        (term, page) -> {
+                            queries.add(term);
+                            Cms.Listing reply = new Cms.Listing();
+                            reply.page = page;
+                            reply.pageCount = 1;
+                            reply.videos.addAll(videos(SECRET));
+                            return reply;
+                        },
+                        24,
+                        0);
+        check(
+                result.videos.size() == 1 && queries.equals(Collections.singletonList("dldl")),
                 "private search sends only the submitted keyword and accepts the site result");
         check(
                 absent(secret.phonetic, SECRET, "dldl"),

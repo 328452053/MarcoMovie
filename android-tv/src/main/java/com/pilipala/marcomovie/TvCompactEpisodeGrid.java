@@ -15,19 +15,28 @@ final class TvCompactEpisodeGrid {
 
     private TvCompactEpisodeGrid(int longest, boolean hasSpecs, boolean longTitle) {
         columns = longest >= 24 ? 3 : longest >= 13 ? 4 : longest >= 7 ? 5 : 6;
-        gravity = columns <= 4 || hasSpecs || longTitle ? Gravity.START | Gravity.CENTER_VERTICAL : Gravity.CENTER;
+        gravity =
+                columns <= 4 || hasSpecs || longTitle
+                        ? Gravity.START | Gravity.CENTER_VERTICAL
+                        : Gravity.CENTER;
         minHeightDp = hasSpecs ? 62 : 52;
     }
 
-    static TvCompactEpisodeGrid forPage(MainActivity host, TvSeriesScraper.ScrapedLine line,
-            List<Integer> order, int start, int end, boolean scrapedOrder) {
+    static TvCompactEpisodeGrid forPage(
+            MainActivity host,
+            TvSeriesScraper.ScrapedLine line,
+            List<Integer> order,
+            int start,
+            int end,
+            boolean scrapedOrder) {
         if (host.prefs.getBoolean(Prefs.TV_EPISODE_CARDS, true)) return null;
         int longest = 0;
         boolean hasSpecs = false, longTitle = false;
         for (int i = start; i < end; i++) {
             TvSeriesScraper.ScrapedEpisode episode = line.atSourceIndex(order.get(i));
             String label = TvSeriesScraper.formatGridEpisodeLabel(episode, false, scrapedOrder);
-            String[] parts = TvSeriesScraper.formatGridEpisodeCardParts(episode, false, scrapedOrder);
+            String[] parts =
+                    TvSeriesScraper.formatGridEpisodeCardParts(episode, false, scrapedOrder);
             if (label != null) longest = Math.max(longest, label.length());
             hasSpecs |= !parts[1].isEmpty();
             longTitle |= parts[0].length() > 12;
@@ -35,8 +44,13 @@ final class TvCompactEpisodeGrid {
         return new TvCompactEpisodeGrid(longest, hasSpecs, longTitle);
     }
 
-    Button button(MainActivity host, String tag, String name, String[] parts,
-            boolean bookmarked, Runnable action) {
+    Button button(
+            MainActivity host,
+            String tag,
+            String name,
+            String[] parts,
+            boolean bookmarked,
+            Runnable action) {
         Button button = host.button(parts[0], tag, action);
         button.setContentDescription(name);
         button.setSingleLine(false);
@@ -52,13 +66,13 @@ final class TvCompactEpisodeGrid {
         return button;
     }
 
-    static void style(MainActivity host, Button button, String[] parts, boolean focus, boolean bookmarked) {
+    static void style(
+            MainActivity host, Button button, String[] parts, boolean focus, boolean bookmarked) {
         styleAppleEpisodeCard(host, button, focus, bookmarked);
         bindEpisodeCardText(button, parts[0], parts[1], focus);
     }
 
-    static void bindEpisodeCardText(
-            Button b, String titlePart, String specPart, boolean focused) {
+    static void bindEpisodeCardText(Button b, String titlePart, String specPart, boolean focused) {
         String safeTitle = titlePart == null ? "" : titlePart;
         String safeSpec = specPart == null ? "" : specPart.trim();
         if (safeSpec.isEmpty()) {
@@ -121,5 +135,4 @@ final class TvCompactEpisodeGrid {
         b.setBackground(d);
         b.setPadding(a.dp(13), a.dp(10), a.dp(13), a.dp(10));
     }
-
 }

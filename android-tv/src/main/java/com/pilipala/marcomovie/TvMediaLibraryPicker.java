@@ -16,10 +16,12 @@ final class TvMediaLibraryPicker {
         if (a.privateMode) return;
         new AppDialog.Builder(a)
                 .setTitle("片库视图")
-                .setItems(new String[] {"媒体库", "订阅片源"}, (d, i) -> {
-                    if (i == 0) show(a);
-                    else SourcePicker.showManageSubscriptions(a);
-                })
+                .setItems(
+                        new String[] {"媒体库", "订阅片源"},
+                        (d, i) -> {
+                            if (i == 0) show(a);
+                            else SourcePicker.showManageSubscriptions(a);
+                        })
                 .setNegativeButton("返回", null)
                 .show();
     }
@@ -46,7 +48,8 @@ final class TvMediaLibraryPicker {
     }
 
     private static boolean accountReference(String api) {
-        return api != null && api.startsWith(EmbyLibrary.PREFIX)
+        return api != null
+                && api.startsWith(EmbyLibrary.PREFIX)
                 && api.length() > EmbyLibrary.PREFIX.length();
     }
 
@@ -74,7 +77,9 @@ final class TvMediaLibraryPicker {
             actions.add(() -> browse(a, site, mount.rootPath, site.name));
         }
         for (Cms.Site site : current) {
-            if (site != null && site.api != null && site.api.startsWith(AlistEngine.PREFIX)
+            if (site != null
+                    && site.api != null
+                    && site.api.startsWith(AlistEngine.PREFIX)
                     && mounts.add(site.api)) {
                 String name = site.name == null || site.name.trim().isEmpty() ? "AList" : site.name;
                 labels.add(name + " · 需在电视挂载");
@@ -82,14 +87,20 @@ final class TvMediaLibraryPicker {
             }
         }
         labels.add("本地与移动硬盘");
-        actions.add(() -> a.open(new MainActivity.Screen(() -> new TvLocalDriveScreen(a).show()), true));
+        actions.add(
+                () ->
+                        a.open(
+                                new MainActivity.Screen(() -> new TvLocalDriveScreen(a).show()),
+                                true));
         labels.add("连接 Emby（在此电视登录）");
         actions.add(() -> EmbyEngine.connect(a));
         labels.add("管理 AList 网盘");
         actions.add(() -> AlistAccounts.openManager(a));
         labels.add("切换到订阅片源");
         actions.add(() -> SourcePicker.showManageSubscriptions(a));
-        new AppDialog.Builder(a).setTitle("媒体库").wrapChoices()
+        new AppDialog.Builder(a)
+                .setTitle("媒体库")
+                .wrapChoices()
                 .setItems(labels.toArray(new String[0]), (d, i) -> actions.get(i).run())
                 .setNegativeButton("返回", null)
                 .show();

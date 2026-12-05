@@ -32,16 +32,34 @@ public final class TvSearchHostChecks {
     }
 
     static void checkNativeSearchPage() throws Exception {
-        for (String owner : Arrays.asList("GlobalSearchScreen", "TvDetailAllSourceSearchDialog",
-                "TvDetailHost", "TvInPlayerSourceSwitcher", "CatalogScreen", "PlaybackController",
-                "DetailScreen")) {
-            java.nio.file.Path ownerFile = java.nio.file.Paths.get("android-tv", "src", "main",
-                    "java", "com", "pilipala", "marcomovie", owner + ".java");
-            String source = new String(java.nio.file.Files.readAllBytes(ownerFile), StandardCharsets.UTF_8);
-            check(source.contains("TvNativeCheckClient.fetchPage(") && !source.contains("eng.search("),
+        for (String owner :
+                Arrays.asList(
+                        "GlobalSearchScreen",
+                        "TvDetailAllSourceSearchDialog",
+                        "TvDetailHost",
+                        "TvInPlayerSourceSwitcher",
+                        "CatalogScreen",
+                        "PlaybackController",
+                        "DetailScreen")) {
+            java.nio.file.Path ownerFile =
+                    java.nio.file.Paths.get(
+                            "android-tv",
+                            "src",
+                            "main",
+                            "java",
+                            "com",
+                            "pilipala",
+                            "marcomovie",
+                            owner + ".java");
+            String source =
+                    new String(java.nio.file.Files.readAllBytes(ownerFile), StandardCharsets.UTF_8);
+            check(
+                    source.contains("TvNativeCheckClient.fetchPage(")
+                            && !source.contains("eng.search("),
                     owner + " routes background TV search through the private-process selector");
         }
-        check(TvNativeSearchPage.affected(3, "csp_Bili")
+        check(
+                TvNativeSearchPage.affected(3, "csp_Bili")
                         && !TvNativeSearchPage.affected(3, "csp_BiliOther")
                         && !TvNativeSearchPage.affected(1, "csp_Bili")
                         && !TvNativeSearchPage.affected(3, null),
@@ -54,13 +72,20 @@ public final class TvSearchHostChecks {
         config.sites.add(bili);
         TvNativeSearchPage.Family family = new TvNativeSearchPage.Family(config);
         TvNativeSearchPage.Family.Cache empty = d -> null;
-        check(family.contains("https://one.example/base.jar;MD5;aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", empty, 0),
+        check(
+                family.contains(
+                        "https://one.example/base.jar;MD5;aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        empty,
+                        0),
                 "Different native entries with the same normalized package stay outside the UI process");
-        check(!family.contains("https://two.example/base.jar", empty, 0),
+        check(
+                !family.contains("https://two.example/base.jar", empty, 0),
                 "The same site or package filename from another warehouse is not an identity");
-        check(!family.contains("//two.example/base.jar", empty, 0),
+        check(
+                !family.contains("//two.example/base.jar", empty, 0),
                 "A scheme-relative declaration preserves its original scope without an exception");
-        check(TvNativeSearchPage.canRun(200, 199) && !TvNativeSearchPage.canRun(200, 200),
+        check(
+                TvNativeSearchPage.canRun(200, 199) && !TvNativeSearchPage.canRun(200, 200),
                 "An isolated page that has already expired cannot begin plugin work");
         Thread.currentThread().interrupt();
         try {
@@ -68,37 +93,64 @@ public final class TvSearchHostChecks {
         } finally {
             Thread.interrupted();
         }
-        check(!family.contains("https://one.example/base.jar;md5;bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", empty, 0),
+        check(
+                !family.contains(
+                        "https://one.example/base.jar;md5;bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        empty,
+                        0),
                 "A distinct declared digest must not match based on its filename");
-        TvNativeSearchPage.Family.Cache cached = declaration ->
-                declaration.equals(bili.jar) || declaration.equals("https://mirror.example/plugin.jar") ? "verified-content" : null;
-        check(family.contains("https://mirror.example/plugin.jar", cached, 6000),
+        TvNativeSearchPage.Family.Cache cached =
+                declaration ->
+                        declaration.equals(bili.jar)
+                                        || declaration.equals("https://mirror.example/plugin.jar")
+                                ? "verified-content"
+                                : null;
+        check(
+                family.contains("https://mirror.example/plugin.jar", cached, 6000),
                 "Verified cached package aliases are recognized even after a first cold lookup");
-        check(!new TvNativeSearchPage.Family(new Cms.Config()).contains(bili.jar, cached, 6000),
+        check(
+                !new TvNativeSearchPage.Family(new Cms.Config()).contains(bili.jar, cached, 6000),
                 "A source replacement starts with a separate family index");
-        String raw = new JSONObject().put("page", 2).put("pagecount", 5)
-                .put("list", new JSONArray().put(new JSONObject()
-                        .put("vod_id", "v2").put("vod_name", "片中").put("vod_remarks", "第2集")))
-                .toString();
+        String raw =
+                new JSONObject()
+                        .put("page", 2)
+                        .put("pagecount", 5)
+                        .put(
+                                "list",
+                                new JSONArray()
+                                        .put(
+                                                new JSONObject()
+                                                        .put("vod_id", "v2")
+                                                        .put("vod_name", "片中")
+                                                        .put("vod_remarks", "第2集")))
+                        .toString();
         java.io.ByteArrayOutputStream packet = new java.io.ByteArrayOutputStream();
         TvNativeSearchPage.write(raw, packet);
         byte[] body = packet.toByteArray();
         String parsed = TvNativeSearchPage.read(new java.io.ByteArrayInputStream(body));
         Cms.Listing result = Cms.listing(parsed);
-        check(parsed.equals(raw) && result.page == 2 && result.pageCount == 5
-                        && result.videos.size() == 1 && "v2".equals(result.videos.get(0).id),
+        check(
+                parsed.equals(raw)
+                        && result.page == 2
+                        && result.pageCount == 5
+                        && result.videos.size() == 1
+                        && "v2".equals(result.videos.get(0).id),
                 "real search page, UTF-8 fields and pagination survive private-process transport");
-        for (int n : new int[]{0, 3, body.length - 1}) {
+        for (int n : new int[] {0, 3, body.length - 1}) {
             try {
                 TvNativeSearchPage.read(new java.io.ByteArrayInputStream(body, 0, n));
                 throw new AssertionError("accepted an incomplete native search page");
-            } catch (java.io.EOFException expected) { checks++; }
+            } catch (java.io.EOFException expected) {
+                checks++;
+            }
         }
         byte[] oversize = java.nio.ByteBuffer.allocate(4).putInt(Cms.MAX_JSON + 1).array();
         try {
             TvNativeSearchPage.read(new java.io.ByteArrayInputStream(oversize));
             throw new AssertionError("accepted an invalid page length");
-        } catch (java.io.IOException expected) { checks++; }
+        } catch (java.io.IOException expected) {
+            checks++;
+        }
     }
 
     public static void main(String[] args) throws Exception {

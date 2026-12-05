@@ -243,14 +243,17 @@ public final class Tv063Batch2Checks {
         }
         check(earliestMoveMs >= 200, "Rapid repeats are absorbed before the repeat interval");
         check(index == 8 && moves == 3, "Held RIGHT stops at the last item without wrapping");
-        check(press.target(8, 9, false, 0, 2500L, 2500L) == 0,
+        check(
+                press.target(8, 9, false, 0, 2500L, 2500L) == 0,
                 "A new RIGHT press at the boundary can still wrap");
-        check(press.target(3, 9, true, 0, 2510L, 2510L) == 2
+        check(
+                press.target(3, 9, true, 0, 2510L, 2510L) == 2
                         && press.target(2, 9, true, 1, 2510L, 2750L) == 1
                         && press.target(1, 9, true, 2, 2510L, 3000L) == 0
                         && press.target(0, 9, true, 3, 2510L, 3250L) == 0,
                 "Held LEFT stops at the first item and reversing direction responds immediately");
-        check(press.target(2, 9, false, 120, 500L, 3500L) == 2,
+        check(
+                press.target(2, 9, false, 120, 500L, 3500L) == 2,
                 "A delayed repeat from an older press cannot move the current focus");
 
         String dockSrc =

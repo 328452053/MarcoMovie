@@ -40,13 +40,23 @@ final class TvScrollView extends ScrollView {
 
         // All rows are vertically ordered. Between two edge crossings, their retained display
         // list is identical; checking four boundaries avoids walking every row for each pixel.
-        static boolean sameRange(int top, int bottom, int previousBottom, int firstBottom,
-                int lastTop, int nextTop) {
-            return previousBottom < top && top <= firstBottom && lastTop <= bottom && bottom < nextTop;
+        static boolean sameRange(
+                int top,
+                int bottom,
+                int previousBottom,
+                int firstBottom,
+                int lastTop,
+                int nextTop) {
+            return previousBottom < top
+                    && top <= firstBottom
+                    && lastTop <= bottom
+                    && bottom < nextTop;
         }
 
         private void updateRange(int top, int bottom, boolean invalidateChanged) {
-            if (lastFirst >= 0 && sameRange(top, bottom, previousBottom, firstBottom, lastTop, nextTop)) return;
+            if (lastFirst >= 0
+                    && sameRange(top, bottom, previousBottom, firstBottom, lastTop, nextTop))
+                return;
             if (lastFirst == -1 && previousBottom < top && bottom < nextTop) return;
             int first = -1, last = -1;
             previousBottom = Integer.MIN_VALUE;
@@ -76,19 +86,22 @@ final class TvScrollView extends ScrollView {
         }
 
         void syncViewportRange() {
-            if (viewport == null || viewport.getHeight() <= 0 || getOrientation() != VERTICAL) return;
+            if (viewport == null || viewport.getHeight() <= 0 || getOrientation() != VERTICAL)
+                return;
             int offset = computeOffsetYInViewport();
             if (offset == Integer.MIN_VALUE) return;
             int top = viewport.getScrollY() - offset;
             updateRange(top - overscanPx, top + viewport.getHeight() + overscanPx, true);
         }
 
-        @Override protected void onAttachedToWindow() {
+        @Override
+        protected void onAttachedToWindow() {
             super.onAttachedToWindow();
             if (viewport != null) viewport.registerCullingGroup(this);
         }
 
-        @Override protected void onDetachedFromWindow() {
+        @Override
+        protected void onDetachedFromWindow() {
             if (viewport != null) viewport.cullingGroups.remove(this);
             super.onDetachedFromWindow();
         }
@@ -125,8 +138,10 @@ final class TvScrollView extends ScrollView {
     final MainActivity a;
     final MotionSpring spring = new MotionSpring(0, 25, .4f);
     final Rect tempRect = new Rect();
+
     /** Keep the entire focused episode art, title and summary on screen with minimal movement. */
-    static int episodeRevealTarget(int reference, int height, int maxY, int top, int bottom, int margin) {
+    static int episodeRevealTarget(
+            int reference, int height, int maxY, int top, int bottom, int margin) {
         int target;
         if (bottom - top > height - 2 * margin) target = top - margin;
         else target = Math.min(top - margin, Math.max(reference, bottom + margin - height));
@@ -134,13 +149,15 @@ final class TvScrollView extends ScrollView {
     }
 
     private boolean revealEpisodeCard(View focused) {
-        if (!(focused instanceof TvEpisodeFocusCard) || focused.getHeight() <= 0 || getHeight() <= 0)
-            return false;
+        if (!(focused instanceof TvEpisodeFocusCard)
+                || focused.getHeight() <= 0
+                || getHeight() <= 0) return false;
         tempRect.set(0, 0, focused.getWidth(), focused.getHeight());
         offsetDescendantRectToMyCoords(focused, tempRect);
         int reference = motion == null ? getScrollY() : goal;
-        int target = episodeRevealTarget(reference, getHeight(), limit(),
-                tempRect.top, tempRect.bottom, a.dp(12));
+        int target =
+                episodeRevealTarget(
+                        reference, getHeight(), limit(), tempRect.top, tempRect.bottom, a.dp(12));
         if (target != reference) moveTo(target);
         return true;
     }

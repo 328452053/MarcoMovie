@@ -259,11 +259,16 @@ public class MoviePlayer {
         }
 
         void record(String decoderName, String diagnostic, Throwable cause) {
-            name = decoderName != null && decoderName.length() <= 128
-                            && decoderName.matches("(?i)(omx|c2)(\\.[a-z0-9_-]+){2,}")
-                    ? decoderName : "unknown";
-            if (diagnostic != null && diagnostic.length() <= 48
-                    && diagnostic.matches("android\\.media\\.MediaCodec\\.error_(neg_)?[0-9]{1,10}"))
+            name =
+                    decoderName != null
+                                    && decoderName.length() <= 128
+                                    && decoderName.matches("(?i)(omx|c2)(\\.[a-z0-9_-]+){2,}")
+                            ? decoderName
+                            : "unknown";
+            if (diagnostic != null
+                    && diagnostic.length() <= 48
+                    && diagnostic.matches(
+                            "android\\.media\\.MediaCodec\\.error_(neg_)?[0-9]{1,10}"))
                 code = diagnostic;
             else if (cause instanceof android.media.MediaCodec.CodecException) code = "codec_error";
             else if (cause instanceof IllegalArgumentException) code = "invalid_argument";
@@ -296,18 +301,32 @@ public class MoviePlayer {
     }
 
     private void checkDecoderStartup() {
-        if (released || exo == null || decoderStartupStall.reported
-                || readySent || firstFrameMs >= 0 || !hardwareInitFailed
-                || videoOutputListener == null || !isSoftwareVideoDecoderName(videoDecoder)
+        if (released
+                || exo == null
+                || decoderStartupStall.reported
+                || readySent
+                || firstFrameMs >= 0
+                || !hardwareInitFailed
+                || videoOutputListener == null
+                || !isSoftwareVideoDecoderName(videoDecoder)
                 || exo.getPlaybackState() != Player.STATE_BUFFERING) return;
         androidx.media3.common.Format format = exo.getVideoFormat();
-        if (format != null && (!MimeTypes.VIDEO_H265.equals(format.sampleMimeType)
-                || (format.width > 0 && format.height > 0
-                    && format.width < 3840 && format.height < 2160))) return;
-        boolean eligible = currentSurface != null && currentSurface.isValid() && format != null
-                && (format.width >= 3840 || format.height >= 2160);
-        if (decoderStartupStall.observe(android.os.SystemClock.elapsedRealtime(),
-                eligible, exo.isLoading(), exo.getTotalBufferedDuration())) {
+        if (format != null
+                && (!MimeTypes.VIDEO_H265.equals(format.sampleMimeType)
+                        || (format.width > 0
+                                && format.height > 0
+                                && format.width < 3840
+                                && format.height < 2160))) return;
+        boolean eligible =
+                currentSurface != null
+                        && currentSurface.isValid()
+                        && format != null
+                        && (format.width >= 3840 || format.height >= 2160);
+        if (decoderStartupStall.observe(
+                android.os.SystemClock.elapsedRealtime(),
+                eligible,
+                exo.isLoading(),
+                exo.getTotalBufferedDuration())) {
             videoOutputListener.onVideoDecoderStartupStalled(this);
         } else {
             main.postDelayed(checkDecoderStartup, 2000);
@@ -316,9 +335,13 @@ public class MoviePlayer {
 
     private static boolean isSoftwareVideoDecoderName(String name) {
         String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
-        return lower.contains("ffmpeg") || lower.contains("dav1d") || lower.contains("libvpx")
-                || lower.startsWith("c2.android.") || lower.startsWith("omx.google.");
+        return lower.contains("ffmpeg")
+                || lower.contains("dav1d")
+                || lower.contains("libvpx")
+                || lower.startsWith("c2.android.")
+                || lower.startsWith("omx.google.");
     }
+
     private int lastHttpStatus, lastErrorTrack;
     private volatile boolean lastTlsError;
     private volatile Surface currentSurface;
@@ -664,12 +687,18 @@ public class MoviePlayer {
 
                                 @Override
                                 public void onVideoCodecError(EventTime time, Exception error) {
-                                    if (released || !(error instanceof DecoderInitializationException)) return;
-                                    DecoderInitializationException failure = (DecoderInitializationException) error;
+                                    if (released
+                                            || !(error instanceof DecoderInitializationException))
+                                        return;
+                                    DecoderInitializationException failure =
+                                            (DecoderInitializationException) error;
                                     if (failure.codecInfo != null) {
-                                        videoInitFailure.record(failure.codecInfo.name,
-                                                failure.diagnosticInfo, failure.getCause());
-                                        if (failure.codecInfo.hardwareAccelerated) hardwareInitFailed = true;
+                                        videoInitFailure.record(
+                                                failure.codecInfo.name,
+                                                failure.diagnosticInfo,
+                                                failure.getCause());
+                                        if (failure.codecInfo.hardwareAccelerated)
+                                            hardwareInitFailed = true;
                                     }
                                 }
 
@@ -1056,17 +1085,22 @@ public class MoviePlayer {
     /** Only an already selected, clear SDR video track may supply a watched-episode tile. */
     boolean canRememberVisibleFrame() {
         if (exo == null) return false;
-        return onMain(() -> {
-            if (released || exo.isCurrentMediaItemLive() || hdrVideo) return false;
-            androidx.media3.common.Format f = exo.getVideoFormat();
-            MediaItem current = exo.getCurrentMediaItem();
-            return current != null && current.localConfiguration != null
-                    && current.localConfiguration.drmConfiguration == null && f != null
-                    && f.width > 0 && f.height > 0 && f.drmInitData == null
-                    && f.cryptoType == androidx.media3.common.C.CRYPTO_TYPE_NONE
-                    && !androidx.media3.common.ColorInfo.isTransferHdr(f.colorInfo)
-                    && !MimeTypes.VIDEO_DOLBY_VISION.equals(f.sampleMimeType);
-        });
+        return onMain(
+                () -> {
+                    if (released || exo.isCurrentMediaItemLive() || hdrVideo) return false;
+                    androidx.media3.common.Format f = exo.getVideoFormat();
+                    MediaItem current = exo.getCurrentMediaItem();
+                    return current != null
+                            && current.localConfiguration != null
+                            && current.localConfiguration.drmConfiguration == null
+                            && f != null
+                            && f.width > 0
+                            && f.height > 0
+                            && f.drmInitData == null
+                            && f.cryptoType == androidx.media3.common.C.CRYPTO_TYPE_NONE
+                            && !androidx.media3.common.ColorInfo.isTransferHdr(f.colorInfo)
+                            && !MimeTypes.VIDEO_DOLBY_VISION.equals(f.sampleMimeType);
+                });
     }
 
     public boolean isHdrVideo() {
