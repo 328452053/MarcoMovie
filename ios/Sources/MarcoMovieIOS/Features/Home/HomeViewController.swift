@@ -4555,26 +4555,26 @@ public final class HomeViewController: UIViewController,
         let video = heroSlides[idx]
         let slideIsCurated = heroSlidesAreCuratedFallback || video.id.hasPrefix("curated:")
         if slideIsCurated {
-            openCuratedVideo(video)
+            openCuratedVideo(video, sourceView: duoSplitHeroSlideView)
         } else {
-            openVideoDetail(video)
+            openDetail(for: video, site: nil, sourceView: duoSplitHeroSlideView)
         }
     }
 
     @objc private func handleDuoSplitHeroSwipeLeft() {
         guard isDuoSplitStageActive, heroSlides.count > 1 else { return }
         lastManualHeroSwipeAt = CACurrentMediaTime()
-        activeHeroSlideIndex = (activeHeroSlideIndex + 1) % heroSlides.count
+        let nextIndex = (activeHeroSlideIndex + 1) % heroSlides.count
+        handleActiveHeroSlideChanged(index: nextIndex)
         refreshDuoSplitHeroSlide()
-        applyAmbientColorForHeroIndex(activeHeroSlideIndex)
     }
 
     @objc private func handleDuoSplitHeroSwipeRight() {
         guard isDuoSplitStageActive, heroSlides.count > 1 else { return }
         lastManualHeroSwipeAt = CACurrentMediaTime()
-        activeHeroSlideIndex = (activeHeroSlideIndex - 1 + heroSlides.count) % heroSlides.count
+        let prevIndex = (activeHeroSlideIndex - 1 + heroSlides.count) % heroSlides.count
+        handleActiveHeroSlideChanged(index: prevIndex)
         refreshDuoSplitHeroSlide()
-        applyAmbientColorForHeroIndex(activeHeroSlideIndex)
     }
 
     // MARK: - Public Controls (Called by Coordinator & Dock Long-Press Menus)
