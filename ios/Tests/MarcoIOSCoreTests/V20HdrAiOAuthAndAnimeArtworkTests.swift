@@ -190,7 +190,7 @@ final class V20HdrAiOAuthAndAnimeArtworkTests: XCTestCase {
     // MARK: - 1. Version & Dynamic Emby/Plex Client Version + PlaybackPreferences
 
     func testDynamicClientAppVersionAndEmbyAuthorizationHeader() {
-        let version = MediaLibraryConnectors.clientAppVersion
+        let version = ExternalMediaLibraryDispatcher.clientAppVersion
         XCTAssertFalse(version.isEmpty, "clientAppVersion must never be empty")
         XCTAssertNotEqual(version, "0.8.0", "clientAppVersion must not stay pinned to stale 0.8.0")
 
@@ -202,7 +202,7 @@ final class V20HdrAiOAuthAndAnimeArtworkTests: XCTestCase {
             XCTAssertEqual(version, bundled)
         }
 
-        let authHeader = MediaLibraryConnectors.embyAuthorizationHeader(
+        let authHeader = ExternalMediaLibraryDispatcher.embyAuthorizationHeader(
             deviceId: "v20-ipad-pro",
             token: "emby-session-token-1"
         )
@@ -214,7 +214,7 @@ final class V20HdrAiOAuthAndAnimeArtworkTests: XCTestCase {
         XCTAssertTrue(authHeader.contains("DeviceId=\"v20-ipad-pro\""))
         XCTAssertTrue(authHeader.contains("Token=\"emby-session-token-1\""))
 
-        let anonHeader = MediaLibraryConnectors.embyAuthorizationHeader(deviceId: "   ", token: "")
+        let anonHeader = ExternalMediaLibraryDispatcher.embyAuthorizationHeader(deviceId: "   ", token: "")
         XCTAssertTrue(anonHeader.contains("DeviceId=\"marco-ios-v12\""))
         XCTAssertFalse(anonHeader.contains("Token="))
     }
@@ -1387,15 +1387,15 @@ final class V20HdrAiOAuthAndAnimeArtworkTests: XCTestCase {
         // Scenario A: Fast low-priority tencent (20ms) loses to higher-priority tmdb (120ms) within 0.35s window.
         let windowA = AnimePosterSelectionWindow(windowSeconds: 0.35)
         let winnerA = await windowA.selectBest(channels: [
-            (.tencent, {
+            (.tencent, { @Sendable in
                 try? await Task.sleep(nanoseconds: 20_000_000)
                 return "https://tencent.marco.test/poster.jpg"
             }),
-            (.tmdb, {
+            (.tmdb, { @Sendable in
                 try? await Task.sleep(nanoseconds: 120_000_000)
                 return "https://tmdb.marco.test/poster.jpg"
             }),
-            (.bilibiliSeason, {
+            (.bilibiliSeason, { @Sendable in
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 return "https://bili.marco.test/too_slow.jpg"
             }),
@@ -1407,15 +1407,15 @@ final class V20HdrAiOAuthAndAnimeArtworkTests: XCTestCase {
         let start = Date()
         let windowB = AnimePosterSelectionWindow(windowSeconds: 1.2)
         let winnerB = await windowB.selectBest(channels: [
-            (.bilibiliSeason, {
+            (.bilibiliSeason, { @Sendable in
                 try? await Task.sleep(nanoseconds: 40_000_000)
                 return "https://bili.marco.test/season_official.jpg"
             }),
-            (.tmdb, {
+            (.tmdb, { @Sendable in
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 return "https://tmdb.marco.test/slow.jpg"
             }),
-            (.tencent, {
+            (.tencent, { @Sendable in
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 return "https://tencent.marco.test/slow.jpg"
             }),
