@@ -57,13 +57,14 @@ final class TvExoLoadControl extends DefaultLoadControl {
     @Override
     public boolean shouldStartPlayback(Parameters p) {
         if (!super.shouldStartPlayback(p)) return false;
-        if (!progressiveVod || !demandingVideo || !p.rebuffering) return true;
+        if (!progressiveVod || !demandingVideo || p.playbackSpeed > 1f) return true;
         long playoutUs = Util.getPlayoutDurationForMediaDuration(p.bufferedDurationUs, p.playbackSpeed);
-        return canResumeMovie(playoutUs, getAllocator().getTotalBytesAllocated(), selectedBytes);
+        return hasMovieReserve(p.rebuffering, playoutUs, getAllocator().getTotalBytesAllocated(), selectedBytes);
     }
 
-    static boolean canResumeMovie(long playoutUs, int allocated, int target) {
+    static boolean hasMovieReserve(boolean rebuffering, long playoutUs, int allocated, int target) {
         // LoadControl may already have stopped fetching at its byte limit on small heaps.
-        return playoutUs >= 2_500_000L || allocated >= target;
+        return playoutUs >= (rebuffering ? 5_000_000L : 2_000_000L)
+                || (target > 0 && allocated >= target);
     }
 }

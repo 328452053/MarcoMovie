@@ -60,10 +60,13 @@ public final class HighQualityUpgradeChecks {
                         && TvExoLoadControl.targetBytes(32 * mib, true, 256, false, 30L * mib) == 32 * mib
                         && TvExoLoadControl.targetBytes(32 * mib, false, 256, false, 210L * mib) == 32 * mib,
                 "small heaps, low headroom and ordinary playbacks retain their limits");
-        check(!TvExoLoadControl.canResumeMovie(1_000_000L, 12 * mib, 64 * mib)
-                        && TvExoLoadControl.canResumeMovie(2_500_000L, 31 * mib, 64 * mib)
-                        && TvExoLoadControl.canResumeMovie(900_000L, 16 * mib, 16 * mib),
-                "after starvation demanding VOD waits for a reserve or the safe byte ceiling");
+        check(!TvExoLoadControl.hasMovieReserve(false, 500_000L, 4 * mib, 64 * mib)
+                        && TvExoLoadControl.hasMovieReserve(false, 2_000_000L, 12 * mib, 64 * mib)
+                        && !TvExoLoadControl.hasMovieReserve(true, 2_500_000L, 31 * mib, 64 * mib)
+                        && TvExoLoadControl.hasMovieReserve(true, 5_000_000L, 31 * mib, 64 * mib)
+                        && TvExoLoadControl.hasMovieReserve(true, 900_000L, 16 * mib, 16 * mib)
+                        && !TvExoLoadControl.hasMovieReserve(true, 0L, 0, 0),
+                "demanding VOD starts with a reserve and waits longer after an underrun within its heap limit");
     }
 
     private static void testPrivateLibraryPicker() {
