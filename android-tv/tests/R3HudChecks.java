@@ -497,14 +497,14 @@ public final class R3HudChecks {
                                 + multi);
             }
         }
-        String controls = readJava("PlaybackControls.java");
+        String controls = readJava("PlaybackControls.java").replaceAll("\\s+", "");
         check(
                 !controls.contains("registerHiddenAction(TvPlayerToolbarOrder.KEY_DANMAKU")
                         && controls.contains(
                                 "!renderedTvToolbarOrder.equals(TvPlayerToolbarOrder.saved(")
-                        && controls.contains("buttons.get(key) != anchor")
+                        && controls.contains("buttons.get(key)!=anchor")
                         && controls.contains(
-                                "actions.add(() -> danmaku(() -> more(danmuFallbackIdx)))"),
+                                "actions.add(()->danmaku(()->more(danmuFallbackIdx)))"),
                 "Reopening the toolbar reconciles its saved arrangement and only current buttons own tooltips");
     }
 
