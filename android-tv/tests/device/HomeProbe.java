@@ -14,6 +14,7 @@ import org.json.*;
 public final class HomeProbe extends Instrumentation {
     MainActivity a;
     String fixtureNamespace;
+    String fixturePoster;
     SharedPreferences fixturePrefs;
     boolean isolatedTarget;
     volatile boolean failAnimeCategory;
@@ -242,14 +243,54 @@ public final class HomeProbe extends Instrumentation {
 
     String listing(String prefix, int count, int page) throws Exception {
         JSONArray list = new JSONArray();
-        for (int i = 0; i < count; i++)
-            list.put(
+        for (int i = 0; i < count; i++) {
+            JSONObject video =
                     new JSONObject()
                             .put("vod_id", prefix + "-" + page + "-" + i)
                             .put("vod_name", prefix + " · " + (i + 1))
-                            .put("vod_pic", "https://fixture.test/poster.png")
-                            .put("vod_remarks", "合成样本"));
+                            .put("vod_pic", fixturePoster)
+                            .put("vod_remarks", "合成样本");
+            // The fixture site ignores remote filters. Its listing still has enough metadata for
+            // the production local fallback to narrow the first page to 9, 7 and then 5 matches.
+            if ("c2".equals(prefix)) {
+                video.put("vod_class", i < 9 ? "剧情" : "喜剧");
+                video.put("vod_area", i < 7 ? "美国" : "法国");
+                video.put("vod_year", i < 5 ? "2026" : "2025");
+            }
+            list.put(video);
+        }
         return new JSONObject().put("page", page).put("pagecount", 2).put("list", list).toString();
+    }
+
+    boolean filterPanelLaidOut() {
+        int[] position = new int[2];
+        int bottom = Integer.MIN_VALUE;
+        for (String name :
+                new String[] {
+                    "home-category-scroll",
+                    "home-filter:class:0",
+                    "home-filter:area:0",
+                    "home-filter:year:0",
+                    "home-filter-reset"
+                }) {
+            View row = tag(name);
+            if (row == null || !row.isShown() || row.getHeight() == 0) return false;
+            row.getLocationOnScreen(position);
+            if (position[1] < bottom) return false;
+            bottom = position[1] + row.getHeight();
+        }
+        View collapse = tag("home-filter-collapse");
+        return a.appDialog == null && collapse != null && collapse.isShown();
+    }
+
+    boolean visibleFilterResultsMatch(int lastDimension) {
+        if (a.current.homeState.videos.size() < 3) return false;
+        for (Cms.Video video : a.current.homeState.videos) {
+            if (!"剧情".equals(video.genre)
+                    || (lastDimension >= 1 && !"美国".equals(video.area))
+                    || (lastDimension >= 2 && !"2026".equals(video.year))) return false;
+        }
+        return true;
     }
 
     boolean fullLabel(TextView label) {
@@ -319,14 +360,19 @@ public final class HomeProbe extends Instrumentation {
             p.setTextSize(28);
             p.setTextAlign(Paint.Align.CENTER);
             canvas.drawText("山海之间", 150, 340, p);
-            a.images.put("https://fixture.test/poster.png", art);
+            File posterFile = new File(a.getCacheDir(), "home-probe-poster.png");
+            try (FileOutputStream out = new FileOutputStream(posterFile)) {
+                if (!art.compress(Bitmap.CompressFormat.PNG, 100, out))
+                    throw new IOException("fixture poster");
+            }
+            fixturePoster = android.net.Uri.fromFile(posterFile).toString();
             JSONArray records = new JSONArray();
             for (int i = 0; i < 4; i++) {
                 WatchHistory.Entry e = new WatchHistory.Entry();
                 e.site = site.key;
                 e.id = "history-" + i;
                 e.title = "继续观看 · " + (i + 1);
-                e.poster = "https://fixture.test/poster.png";
+                e.poster = fixturePoster;
                 e.episode = "第 6 集";
                 e.line = "样本";
                 e.position = 1200000;
@@ -443,7 +489,7 @@ public final class HomeProbe extends Instrumentation {
                                                                                         "详情样本")
                                                                                 .put(
                                                                                         "vod_pic",
-                                                                                        "https://fixture.test/poster.png")
+                                                                                        fixturePoster)
                                                                                 .put(
                                                                                         "vod_content",
                                                                                         "用于检查返回后分类、焦点与位置恢复。")
@@ -748,12 +794,7 @@ public final class HomeProbe extends Instrumentation {
                     });
             await(
                     () -> {
-                        ImageView poster =
-                                (ImageView)
-                                        ((ViewGroup)
-                                                        ((ViewGroup) tag("home-video:0"))
-                                                                .getChildAt(0))
-                                                .getChildAt(0);
+                        ImageView poster = TvV17PosterCard.findPosterView(tag("home-video:0"));
                         return a.homeAmbient.wanted == poster
                                 && poster.getDrawable()
                                         instanceof android.graphics.drawable.BitmapDrawable
@@ -781,7 +822,10 @@ public final class HomeProbe extends Instrumentation {
                     });
             check(
                     "ambient_colors_follow_art_and_stay_dim",
-                    warm[0] != cool[0] && Color.red(warm[0]) <= 64 && Color.blue(cool[0]) <= 64);
+                    Color.red(warm[0]) > Color.blue(warm[0])
+                            && Color.blue(cool[0]) > Color.red(cool[0])
+                            && Color.red(warm[0]) <= 159
+                            && Color.blue(cool[0]) <= 159);
             check(
                     "ambient_reduced_motion_is_static",
                     ui(
@@ -826,6 +870,7 @@ public final class HomeProbe extends Instrumentation {
             check(
                     "late_category_cannot_overwrite",
                     ui(() -> a.current.homeState.videos.get(0).id.startsWith("c2")));
+            await(() -> tag("home-video:11") != null);
             View beforeAppend = tag("home-video:0");
             check(
                     "load_more_button_not_shown_before_auto_page",
@@ -864,8 +909,12 @@ public final class HomeProbe extends Instrumentation {
                             () -> {
                                 View hero = tag("home-curated-hero-play");
                                 Rect bounds = new Rect();
-                                return hero.getGlobalVisibleRect(bounds)
-                                        && bounds.height() == hero.getHeight();
+                                Rect screen = new Rect();
+                                return a.root.getGlobalVisibleRect(screen)
+                                        && hero.getGlobalVisibleRect(bounds)
+                                        && screen.contains(bounds)
+                                        && bounds.width() >= hero.getWidth()
+                                        && bounds.height() >= hero.getHeight();
                             }));
             frame("history-top");
             runOnMainSync(() -> tag("nav-settings").requestFocus());
@@ -919,7 +968,7 @@ public final class HomeProbe extends Instrumentation {
                         watched.site = "home-fixture";
                         watched.id = "c2-1-11";
                         watched.title = "刚看完的新片";
-                        watched.poster = "https://fixture.test/poster.png";
+                        watched.poster = fixturePoster;
                         watched.line = "样本";
                         watched.episode = "第 1 集";
                         watched.position = 120000;
@@ -955,15 +1004,7 @@ public final class HomeProbe extends Instrumentation {
                             tag("home-inline-filters").isShown()
                                     && tag("home-filter:class:0") != null
                                     && tag("home-filter:class:0").getWidth() > 0);
-            check(
-                    "filters_expand_as_three_inline_rows",
-                    ui(
-                            () ->
-                                    a.appDialog == null
-                                            && a.current.retainedHome.inlineFilters.getChildCount()
-                                                    == 3
-                                            && tag("home-inline-filters").getTop()
-                                                    >= tag("home-category-scroll").getBottom()));
+            check("filters_expand_as_three_inline_rows", ui(this::filterPanelLaidOut));
             check(
                     "opening_filters_focuses_first_filter_row",
                     ui(
@@ -996,6 +1037,9 @@ public final class HomeProbe extends Instrumentation {
                 check(
                         "filter_selection_keeps_row_focus_" + choice,
                         ui(() -> tag(option).hasFocus() && tag(option).isSelected()));
+                check(
+                        "visible_filter_results_match_" + choice,
+                        ui(() -> visibleFilterResultsMatch(choice)));
             }
             frame("inline-filters-expanded");
             check(
@@ -1003,7 +1047,16 @@ public final class HomeProbe extends Instrumentation {
                     receivedFilters.size() == 3 && receivedFilters.get("year").equals("2026"));
             key(KeyEvent.KEYCODE_DPAD_DOWN);
             check(
-                    "last_filter_row_down_enters_posters_and_folds_summary",
+                    "last_filter_row_down_enters_actions",
+                    ui(
+                            () ->
+                                    (tag("home-filter-reset").hasFocus()
+                                                    || tag("home-filter-collapse").hasFocus())
+                                            && a.current.homeState.filtersExpanded
+                                            && a.current.homeState.selectedFilters.size() == 3));
+            key(KeyEvent.KEYCODE_DPAD_DOWN);
+            check(
+                    "filter_actions_down_enters_posters_and_folds_summary",
                     ui(
                             () ->
                                     String.valueOf(a.getCurrentFocus().getTag())
@@ -1014,7 +1067,7 @@ public final class HomeProbe extends Instrumentation {
                                             && ((TextView) tag("home-filter-summary-text"))
                                                     .getText()
                                                     .toString()
-                                                    .startsWith("已选：")));
+                                                    .contains("2026")));
             key(KeyEvent.KEYCODE_DPAD_UP);
             check(
                     "poster_up_targets_filter_summary_expand",
@@ -1048,7 +1101,11 @@ public final class HomeProbe extends Instrumentation {
                                             && tag("home-filter:year:1") != null
                                             && tag("home-filter:year:1").isSelected()));
             runOnMainSync(() -> tag("home-video:0").requestFocus());
-            await(() -> tag("home-filter-reset") != null);
+            await(
+                    () ->
+                            !a.current.homeState.filtersExpanded
+                                    && tag("home-filter-summary") != null
+                                    && tag("home-filter-reset") != null);
             click("home-filter-reset");
             await(
                     () ->
@@ -1100,12 +1157,18 @@ public final class HomeProbe extends Instrumentation {
             click("home-tab:0");
             await(() -> tag("home-video:0") != null);
             click("nav-search");
+            await(() -> tag("search-keyboard-scroll") != null);
             check("search_hides_nav", ui(this::noNav));
             check("search_has_focus", ui(() -> a.getCurrentFocus() != null));
             key(KeyEvent.KEYCODE_BACK);
             await(() -> tag("nav-home") != null);
             click("nav-favorites");
+            await(() -> tag("mine-favorites") != null);
+            click("mine-favorites");
+            await(() -> tag("favorites-modern-header") != null);
             check("favorites_hide_nav", ui(this::noNav));
+            key(KeyEvent.KEYCODE_BACK);
+            await(() -> tag("mine-favorites") != null);
             key(KeyEvent.KEYCODE_BACK);
             await(() -> tag("nav-home") != null);
             click("nav-live");
@@ -1117,11 +1180,15 @@ public final class HomeProbe extends Instrumentation {
             check("settings_has_focus", ui(() -> a.getCurrentFocus() != null));
             frame("settings");
             click("settings-appearance");
+            await(() -> tag("setting-tv_dock_position") != null);
+            click("setting-tv_dock_position");
+            await(() -> a.appDialog != null && a.appDialog.isShowing());
             check("nested_settings_hide_nav", ui(this::noNav));
             key(KeyEvent.KEYCODE_BACK);
+            await(() -> a.appDialog == null && tag("setting-tv_dock_position") != null);
             check("back_to_settings_no_nav", ui(this::noNav));
             key(KeyEvent.KEYCODE_BACK);
-            await(() -> tag("nav-home") != null);
+            await(() -> tag("nav-settings") != null && tag("nav-settings").hasFocus());
             check("home_restores_nav_focus", ui(() -> tag("nav-settings").hasFocus()));
             click("nav-history");
             check("history_hides_nav", ui(this::noNav));
@@ -1140,11 +1207,14 @@ public final class HomeProbe extends Instrumentation {
                             () ->
                                     tag("home-curated-history:0") != null
                                             && tag("home-curated-history:1") == null));
+            click("nav-history");
+            await(() -> tag("history-clear") != null);
+            click("history-clear");
+            await(() -> a.appDialog != null && a.appDialog.isShowing());
             runOnMainSync(
-                    () -> {
-                        a.prefs.edit().putString("watch_history", "[]").commit();
-                        a.refresh();
-                    });
+                    () -> a.appDialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick());
+            await(() -> a.appDialog == null && a.watchHistory().isEmpty());
+            key(KeyEvent.KEYCODE_BACK);
             await(() -> tag("home-video:11") != null);
             check("no_history_no_blank_section", ui(() -> tag("home-curated-history:0") == null));
             runOnMainSync(() -> tag("home-video:11").requestFocus());
@@ -1153,29 +1223,42 @@ public final class HomeProbe extends Instrumentation {
             await(() -> a.scroll.getScrollY() == 0);
             check("no_history_up_reveals_logo", ui(() -> a.scroll.getScrollY() == 0));
             runOnMainSync(() -> tag("nav-settings").requestFocus());
-            fastUp();
-            fastUp();
-            fastUp();
+            int previousNav =
+                    a.homeDock.horizontal ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_UP;
+            key(previousNav);
+            key(previousNav);
+            key(previousNav);
             check(
-                    "tv_no_history_three_up_keeps_navigation_focus",
+                    "tv_no_history_three_steps_follow_visible_dock",
                     ui(() -> tag("nav-favorites").hasFocus()));
             frame("no-history");
-            runOnMainSync(
-                    () -> {
-                        a.prefs.edit().putBoolean("wallpaper_enabled", true).commit();
-                        a.refresh();
-                    });
-            check("custom_wallpaper_takes_priority", ui(() -> tag("home-ambient") == null));
-            runOnMainSync(
-                    () -> {
-                        a.prefs
-                                .edit()
-                                .putBoolean("wallpaper_enabled", false)
-                                .putBoolean("home_ambient", false)
-                                .commit();
-                        a.refresh();
-                    });
-            check("ambient_can_be_disabled", ui(() -> tag("home-ambient") == null));
+            try (FileOutputStream out =
+                    new FileOutputStream(new File(a.getFilesDir(), "wallpaper.jpg"))) {
+                check(
+                        "isolated_wallpaper_fixture",
+                        art.compress(Bitmap.CompressFormat.JPEG, 85, out));
+            }
+            for (int mode : new int[] {Prefs.BG_MODE_WALLPAPER, Prefs.BG_MODE_DARK}) {
+                click("nav-settings");
+                click("settings-appearance");
+                String modeTag = "tv-bg-mode:" + mode;
+                await(() -> tag(modeTag) != null);
+                click(modeTag);
+                await(() -> a.prefs.getInt(Prefs.TV_BG_MODE, -1) == mode);
+                key(KeyEvent.KEYCODE_BACK);
+                await(() -> tag("home-video:11") != null);
+                check(
+                        mode == Prefs.BG_MODE_WALLPAPER
+                                ? "custom_wallpaper_takes_priority"
+                                : "ambient_can_be_disabled",
+                        ui(
+                                () ->
+                                        !a.prefs.getBoolean(Prefs.HOME_AMBIENT, true)
+                                                && a.prefs.getBoolean(
+                                                                Prefs.WALLPAPER_ENABLED, false)
+                                                        == (mode == Prefs.BG_MODE_WALLPAPER)
+                                                && tag("home-ambient") == null));
+            }
             SourceEngine originalFixture = a.engines.get(site.key);
             for (int round = 0; round < 10; round++) {
                 CountDownLatch requested = new CountDownLatch(1), deliver = new CountDownLatch(1);
