@@ -868,11 +868,12 @@ public final class SearchViewController: UIViewController,
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        guard isViewLoaded else { return }
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
             || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
         {
             updateBottomInsets()
-            collectionView.collectionViewLayout.invalidateLayout()
+            collectionView?.collectionViewLayout.invalidateLayout()
         }
     }
 
@@ -881,14 +882,16 @@ public final class SearchViewController: UIViewController,
         with coordinator: UIViewControllerTransitionCoordinator
     ) {
         super.viewWillTransition(to: size, with: coordinator)
+        guard isViewLoaded else { return }
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self, self.isViewLoaded else { return }
             self.updateBottomInsets()
-            self.collectionView.collectionViewLayout.invalidateLayout()
+            self.collectionView?.collectionViewLayout.invalidateLayout()
         })
     }
 
     private func updateBottomInsets() {
+        guard isViewLoaded, let collectionView = collectionView else { return }
         let isRegular = traitCollection.horizontalSizeClass == .regular
         let baseBottom: CGFloat = isRegular ? 36 : 24
         let bottomInset = max(baseBottom, keyboardBottomOverlap + 12)

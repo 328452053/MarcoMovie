@@ -4262,8 +4262,9 @@ public final class HomeViewController: UIViewController,
         with coordinator: UIViewControllerTransitionCoordinator
     ) {
         super.viewWillTransition(to: size, with: coordinator)
+        guard isViewLoaded else { return }
         coordinator.animate(alongsideTransition: { [weak self] _ in
-            guard let self = self, size.width > 1.0 else { return }
+            guard let self = self, self.isViewLoaded, size.width > 1.0 else { return }
             self.lastLayoutBoundsWidth = size.width
             self.lastHeroPageWidth = size.width
             self.lastHeroHorizontalOffsetX = CGFloat(self.activeHeroSlideIndex) * size.width
@@ -4276,7 +4277,7 @@ public final class HomeViewController: UIViewController,
             self.view.layoutIfNeeded()
             self.realignVisibleHeroCellsAfterWidthChange(targetWidth: size.width, scrollToActiveSlide: true)
         }) { [weak self] _ in
-            guard let self = self else { return }
+            guard let self = self, self.isViewLoaded else { return }
             let finalSize: CGSize = (size.width > 1.0 && size.height > 1.0)
                 ? size
                 : self.view.bounds.size
@@ -4367,12 +4368,13 @@ public final class HomeViewController: UIViewController,
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        guard isViewLoaded else { return }
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
             || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
         {
             lastLayoutHeroHeight = heroHeightForCurrentTraits
             applyDuoSplitStageLayoutIfNeeded(targetSize: nil)
-            collectionView.collectionViewLayout.invalidateLayout()
+            collectionView?.collectionViewLayout.invalidateLayout()
             updateCollectionInsets()
             updateBrandTitleVisibility()
             updateFloatingHeaderControls()

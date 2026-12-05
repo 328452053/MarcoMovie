@@ -857,6 +857,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        guard isViewLoaded else { return }
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
             || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
         {
@@ -870,6 +871,7 @@ public final class CinemaPlayerViewController: UIViewController,
         with coordinator: UIViewControllerTransitionCoordinator
     ) {
         super.viewWillTransition(to: size, with: coordinator)
+        guard isViewLoaded else { return }
         if isReturningToMiniPortrait {
             let isNowPortrait = size.height >= size.width
             CATransaction.begin()

@@ -1100,6 +1100,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        guard isViewLoaded else { return }
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
             updateFocusTitleTypography()
             updateFocusTitleWidthConstraint()

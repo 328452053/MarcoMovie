@@ -521,6 +521,7 @@ public final class SettingsSplitViewController: UIViewController,
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        guard isViewLoaded else { return }
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
             || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
         {
@@ -533,8 +534,10 @@ public final class SettingsSplitViewController: UIViewController,
         with coordinator: UIViewControllerTransitionCoordinator
     ) {
         super.willTransition(to: newCollection, with: coordinator)
+        guard isViewLoaded else { return }
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-            self?.applyLayoutMode(for: newCollection)
+            guard let self = self, self.isViewLoaded else { return }
+            self.applyLayoutMode(for: newCollection)
         }
     }
 

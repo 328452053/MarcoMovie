@@ -1214,8 +1214,9 @@ public final class LiveTvViewController: UIViewController,
 
     public override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
+        guard isViewLoaded else { return }
         coordinator.animate(alongsideTransition: { [weak self] _ in
-            guard let self = self else { return }
+            guard let self = self, self.isViewLoaded else { return }
             self.applyAdaptiveLayout(for: self.traitCollection, targetSize: size)
             self.applyBottomInsets(targetSize: size)
             if self.isLiveMiniStageExpanded {
@@ -1236,14 +1237,15 @@ public final class LiveTvViewController: UIViewController,
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        guard isViewLoaded else { return }
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
             || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
         {
             applyAdaptiveLayout(for: traitCollection)
             applyBottomInsets()
-            groupTreeCollectionView.reloadData()
-            channelsCollectionView.collectionViewLayout.invalidateLayout()
-            channelsCollectionView.reloadData()
+            groupTreeCollectionView?.reloadData()
+            channelsCollectionView?.collectionViewLayout.invalidateLayout()
+            channelsCollectionView?.reloadData()
             if isLiveMiniStageExpanded {
                 liveMiniStageHeightConstraint?.constant = expandedLiveMiniStageHeight(for: view.bounds.size)
             }
@@ -1254,15 +1256,19 @@ public final class LiveTvViewController: UIViewController,
     }
 
     private func applyBottomInsets(targetSize: CGSize? = nil) {
+        guard isViewLoaded,
+              let groupTree = groupTreeCollectionView,
+              let channels = channelsCollectionView
+        else { return }
         let snapshot = MarcoFormFactorPostureCoordinator.shared.snapshot(for: self, overrideSize: targetSize)
         let bottomInset: CGFloat = snapshot.usesBottomFloatingDock ? 96.0 : 24.0
-        if abs(groupTreeCollectionView.contentInset.bottom - bottomInset) > 0.5 {
-            groupTreeCollectionView.contentInset.bottom = bottomInset
-            groupTreeCollectionView.verticalScrollIndicatorInsets.bottom = bottomInset
+        if abs(groupTree.contentInset.bottom - bottomInset) > 0.5 {
+            groupTree.contentInset.bottom = bottomInset
+            groupTree.verticalScrollIndicatorInsets.bottom = bottomInset
         }
-        if abs(channelsCollectionView.contentInset.bottom - bottomInset) > 0.5 {
-            channelsCollectionView.contentInset.bottom = bottomInset
-            channelsCollectionView.verticalScrollIndicatorInsets.bottom = bottomInset
+        if abs(channels.contentInset.bottom - bottomInset) > 0.5 {
+            channels.contentInset.bottom = bottomInset
+            channels.verticalScrollIndicatorInsets.bottom = bottomInset
         }
     }
 
@@ -1939,6 +1945,7 @@ public final class LiveTvViewController: UIViewController,
     }
 
     private func applyAdaptiveLayout(for traits: UITraitCollection, targetSize: CGSize? = nil) {
+        guard isViewLoaded else { return }
         let snapshot = MarcoFormFactorPostureCoordinator.shared.snapshot(for: self, overrideSize: targetSize)
         let isPadRegularNav = snapshot.usesTopGlassCapsuleNav
             || (!snapshot.isAnyDuoPosture && traits.horizontalSizeClass == .regular)

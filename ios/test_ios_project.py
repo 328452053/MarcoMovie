@@ -3177,6 +3177,29 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "V22IphoneDuoSixPosturesTests.swift must be registered in project.pbxproj",
         )
 
+        # 7. Every UIViewController trait/size-transition override must guard `isViewLoaded` so unloaded
+        #    tabs (e.g. LiveTvViewController before first tap) never dereference nil IUO outlets on rotation or Duo launch.
+        unguarded_vc_overrides: list[str] = []
+        for swift_file in sorted((IOS_DIR / "Sources" / "MarcoMovieIOS").rglob("*.swift")):
+            file_lines = swift_file.read_text(encoding="utf-8").splitlines()
+            for idx, line in enumerate(file_lines):
+                if re.search(r"override\s+func\s+(traitCollectionDidChange|viewWillTransition|willTransition)\b", line):
+                    cls_line = ""
+                    for back in range(idx, -1, -1):
+                        if re.search(r"\bclass\s+\w+", file_lines[back]):
+                            cls_line = file_lines[back]
+                            break
+                    if "ViewController" not in cls_line and "Coordinator" not in cls_line:
+                        continue
+                    snippet = "\n".join(file_lines[idx : min(len(file_lines), idx + 18)])
+                    if "isViewLoaded" not in snippet:
+                        unguarded_vc_overrides.append(f"{swift_file.relative_to(IOS_DIR)}:{idx + 1}")
+        self.assertEqual(
+            unguarded_vc_overrides,
+            [],
+            f"UIViewController trait/transition overrides missing isViewLoaded guard: {unguarded_vc_overrides}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

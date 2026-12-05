@@ -987,6 +987,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        guard isViewLoaded else { return }
         if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
             applyNoticeBannerAppearance()
             applyTabletopDeckAppearance()

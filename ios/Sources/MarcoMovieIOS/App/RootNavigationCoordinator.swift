@@ -316,7 +316,6 @@ public final class RootNavigationCoordinator: UIViewController,
         // active/inactive fold & occlusion regions and re-invokes layout when the Duo folds/unfolds.
         MarcoFormFactorPostureCoordinator.shared.touchReservedRegionsForUIKitTracking(on: view)
         super.updateViewConstraints()
-        view.setNeedsLayout()
     }
 
     public override func viewDidLayoutSubviews() {
@@ -327,6 +326,7 @@ public final class RootNavigationCoordinator: UIViewController,
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        guard isViewLoaded else { return }
         applyPostureChrome(overrideSize: nil, traits: traitCollection, animated: false, force: true)
     }
 
@@ -335,11 +335,14 @@ public final class RootNavigationCoordinator: UIViewController,
         with coordinator: UIViewControllerTransitionCoordinator
     ) {
         super.willTransition(to: newCollection, with: coordinator)
+        guard isViewLoaded else { return }
         coordinator.animate(alongsideTransition: { [weak self] _ in
-            self?.applyPostureChrome(overrideSize: nil, traits: newCollection, animated: false, force: true)
-            self?.view.layoutIfNeeded()
+            guard let self = self, self.isViewLoaded else { return }
+            self.applyPostureChrome(overrideSize: nil, traits: newCollection, animated: false, force: true)
+            self.view.layoutIfNeeded()
         }) { [weak self] _ in
-            self?.applyPostureChrome(overrideSize: nil, traits: newCollection, animated: false, force: true)
+            guard let self = self, self.isViewLoaded else { return }
+            self.applyPostureChrome(overrideSize: nil, traits: newCollection, animated: false, force: true)
         }
     }
 
@@ -348,12 +351,13 @@ public final class RootNavigationCoordinator: UIViewController,
         with coordinator: UIViewControllerTransitionCoordinator
     ) {
         super.viewWillTransition(to: size, with: coordinator)
+        guard isViewLoaded else { return }
         coordinator.animate(alongsideTransition: { [weak self] _ in
-            guard let self = self else { return }
+            guard let self = self, self.isViewLoaded else { return }
             self.applyPostureChrome(overrideSize: size, traits: self.traitCollection, animated: false, force: true)
             self.view.layoutIfNeeded()
         }) { [weak self] _ in
-            guard let self = self else { return }
+            guard let self = self, self.isViewLoaded else { return }
             self.applyPostureChrome(overrideSize: nil, traits: self.traitCollection, animated: false, force: true)
         }
     }
