@@ -827,6 +827,25 @@ public final class HomeProbe extends Instrumentation {
                             && Color.red(warm[0]) <= 159
                             && Color.blue(cool[0]) <= 159);
             check(
+                    "navigation_defers_new_poster_colors",
+                    ui(
+                            () -> {
+                                a.dispatchKeyEvent(
+                                        new KeyEvent(
+                                                KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT));
+                                a.dispatchKeyEvent(
+                                        new KeyEvent(
+                                                KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT));
+                                int left = a.homeAmbient.left;
+                                int right = a.homeAmbient.right;
+                                a.homeAmbient.transition(warm[0], cool[0]);
+                                return retained().isNavigating()
+                                        && !a.homeAmbient.loopRunning
+                                        && a.homeAmbient.left == left
+                                        && a.homeAmbient.right == right;
+                            }));
+            await(() -> !retained().isNavigating());
+            check(
                     "ambient_reduced_motion_is_static",
                     ui(
                             () -> {
@@ -843,6 +862,21 @@ public final class HomeProbe extends Instrumentation {
             check(
                     "ambient_pending_poster_remains_static",
                     ui(() -> !a.homeAmbient.loopRunning && a.homeAmbient.morphProgress >= 1f));
+            check(
+                    "reducing_motion_finishes_an_active_transition_to_the_same_colors",
+                    ui(
+                            () -> {
+                                a.reduced = false;
+                                a.homeAmbient.transition(cool[0], warm[0]);
+                                boolean transitioning = a.homeAmbient.morphProgress < 1f;
+                                a.reduced = true;
+                                a.homeAmbient.transition(cool[0], warm[0]);
+                                return transitioning
+                                        && !a.homeAmbient.loopRunning
+                                        && a.homeAmbient.morphProgress >= 1f
+                                        && a.homeAmbient.left == cool[0]
+                                        && a.homeAmbient.right == warm[0];
+                            }));
             runOnMainSync(() -> a.reduced = a.prefs.getBoolean("reduced", false));
             frame("overview");
             runOnMainSync(() -> tag("home-video:0").requestFocus());
