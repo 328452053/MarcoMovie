@@ -1115,7 +1115,7 @@ public final class RootNavigationCoordinator: UIViewController,
             dock.isHidden = true
             dock.alpha = 0
             dock.isUserInteractionEnabled = false
-            dock.applyScrollMorph(progress: 0)
+            dock.setCollapseProgress(0, animated: false)
             lastAppliedDockHidden = true
             topBar.isHidden = true
             topBar.setHiddenForPushedContent(true, animated: false)

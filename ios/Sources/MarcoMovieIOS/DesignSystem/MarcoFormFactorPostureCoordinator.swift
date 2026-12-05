@@ -576,7 +576,7 @@ public final class MarcoFormFactorPostureCoordinator {
     }
 
     private func copyReturnType(_ method: Method) -> String? {
-        guard let cStr = method_copyReturnType(method) else { return nil }
+        let cStr = method_copyReturnType(method)
         defer { free(cStr) }
         return String(cString: cStr)
     }
