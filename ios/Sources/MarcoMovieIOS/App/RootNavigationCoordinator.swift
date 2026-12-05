@@ -311,6 +311,14 @@ public final class RootNavigationCoordinator: UIViewController,
         applyPostureChrome(overrideSize: nil, traits: traitCollection, animated: false, force: false)
     }
 
+    public override func updateViewConstraints() {
+        // Read iOS 27.1+ `UIView.reservedRegionsOfKind:` inside `updateViewConstraints()` so UIKit tracks
+        // active/inactive fold & occlusion regions and re-invokes layout when the Duo folds/unfolds.
+        MarcoFormFactorPostureCoordinator.shared.touchReservedRegionsForUIKitTracking(on: view)
+        super.updateViewConstraints()
+        view.setNeedsLayout()
+    }
+
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         // Live re-query on every layout pass (never skips due to cached empty reservedRegions).

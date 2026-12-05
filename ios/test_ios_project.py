@@ -3049,17 +3049,60 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(token, duo_math_src, f"DuoPostureLayoutMath.swift missing V22 token {token}")
 
-        # 3. Runtime hardware reservedRegions(kind:options:) + UIHingeInteraction live coordinator
+        # 3. Crash-proof Objective-C++ foldable bridge (`MMFoldableDisplayBridge`) + live coordinator (zero unavailable UIHingeInteraction.init / raw Swift IMP casts)
+        fold_bridge_h = IOS_DIR / "Sources" / "MarcoNativeBridges" / "include" / "MMFoldableDisplayBridge.h"
+        fold_bridge_mm = IOS_DIR / "Sources" / "MarcoNativeBridges" / "MMFoldableDisplayBridge.mm"
+        umbrella_h = IOS_DIR / "Sources" / "MarcoNativeBridges" / "include" / "MarcoNativeBridges.h"
+        self.assertTrue(fold_bridge_h.is_file(), "MMFoldableDisplayBridge.h must exist")
+        self.assertTrue(fold_bridge_mm.is_file(), "MMFoldableDisplayBridge.mm must exist")
+        self.assertIn(
+            f"../{fold_bridge_mm.relative_to(IOS_DIR).as_posix()}",
+            referenced_paths,
+            "MMFoldableDisplayBridge.mm must be registered in project.pbxproj",
+        )
+        self.assertIn(
+            '#import "MMFoldableDisplayBridge.h"',
+            umbrella_h.read_text(encoding="utf-8"),
+            "MarcoNativeBridges.h must re-export MMFoldableDisplayBridge.h",
+        )
+        fold_bridge_h_src = fold_bridge_h.read_text(encoding="utf-8")
+        self.assertNotIn("UIKit", fold_bridge_h_src, "MMFoldableDisplayBridge.h must remain strictly UIKit-free")
+
+        fold_bridge_mm_src = fold_bridge_mm.read_text(encoding="utf-8")
+        for token in (
+            "reservedRegionsOfKind:",
+            "UIViewReservedRegionKind",
+            "divisionRegionKind",
+            "occlusionRegionKind",
+            "initWithUpdateHandler:",
+            "verticalBarEdge",
+            "@try",
+            "@catch",
+        ):
+            self.assertIn(token, fold_bridge_mm_src, f"MMFoldableDisplayBridge.mm missing real iOS 27.1+ token {token}")
+
         posture_coord_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoFormFactorPostureCoordinator.swift"
         ).read_text(encoding="utf-8")
         for token in (
-            "reservedRegionsForKind:options:",
-            "UIHingeInteraction",
-            "verticalBarEdge",
+            "MMFoldableQueryActiveReservedRegions",
+            "MMFoldableQueryVerticalBarEdge",
+            "MMFoldableAttachHingeInteraction",
+            "touchReservedRegionsForUIKitTracking",
             "asymmetricSafeEdgeThreshold",
         ):
             self.assertIn(token, posture_coord_src, f"MarcoFormFactorPostureCoordinator.swift missing V22 token {token}")
+        for forbidden in (
+            "nsObjectClass.init()",
+            "initWithDelegate:",
+            "unsafeBitCast(method_getImplementation",
+            "target.value(forKey:",
+        ):
+            self.assertNotIn(
+                forbidden,
+                posture_coord_src,
+                f"MarcoFormFactorPostureCoordinator.swift must NOT retain iPhone Duo launch-crash pattern: {forbidden}",
+            )
 
         # 4. Dual-edge 48pt-axis vertical dock with outer-landscape compact density mode
         dock_src = (
@@ -3083,6 +3126,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "centerAxisFromPhysicalEdge",
             "duoBookVerticalSideDock",
             "duoTabletop",
+            "touchReservedRegionsForUIKitTracking",
         ):
             self.assertIn(token, root_nav_src, f"RootNavigationCoordinator.swift missing V22 token {token}")
 
