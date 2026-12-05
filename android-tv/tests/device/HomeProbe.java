@@ -104,16 +104,16 @@ public final class HomeProbe extends Instrumentation {
     }
 
     boolean ui(Callable<Boolean> call) {
-        boolean[] out = {false};
-        runOnMainSync(
-                () -> {
-                    try {
-                        out[0] = call.call();
-                    } catch (Exception e) {
-                        throw new RuntimeException(e);
-                    }
-                });
-        return out[0];
+        FutureTask<Boolean> task = new FutureTask<>(call);
+        runOnMainSync(task);
+        try {
+            return task.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        } catch (ExecutionException e) {
+            throw new AssertionError(e.getCause());
+        }
     }
 
     void check(String name, boolean value) throws Exception {
@@ -135,13 +135,15 @@ public final class HomeProbe extends Instrumentation {
     }
 
     void click(String name) {
-        runOnMainSync(
-                () -> {
-                    View v = tag(name);
-                    if (v == null) throw new AssertionError(name);
-                    v.requestFocus();
-                    v.performClick();
-                });
+        boolean clicked =
+                ui(
+                        () -> {
+                            View v = tag(name);
+                            if (v == null) return false;
+                            v.requestFocus();
+                            return v.performClick();
+                        });
+        if (!clicked) throw new AssertionError("Unavailable click target: " + name);
         SystemClock.sleep(200);
     }
 
@@ -460,6 +462,9 @@ public final class HomeProbe extends Instrumentation {
             await(() -> tag("home-video:11") != null);
             SystemClock.sleep(300);
             check(
+                    "startup_keeps_saved_left_navigation",
+                    ui(() -> a.homeDock.tvLeft && a.useLeftDock()));
+            check(
                     "initial_category_is_recommended",
                     ui(
                             () ->
@@ -520,21 +525,28 @@ public final class HomeProbe extends Instrumentation {
                     "confirm_after_focus_does_not_reload",
                     categoryRequests.get() == requestsAfterFocus);
             check(
-                    "category_selection_is_immediate",
+                    "category_focus_highlight_moves_before_loading",
                     ui(
                             () -> {
-                                tag("home-tab:1").requestFocus();
-                                return a.current.homeState.category.equals("c1")
-                                        && tag("home-tab:1").isSelected();
+                                View movie = tag("home-tab:1");
+                                movie.requestFocus();
+                                return movie.hasFocus()
+                                        && a.current.retainedHome.filters.selection.target == movie
+                                        && a.current.homeState.category.equals("c2");
                             }));
             runOnMainSync(() -> tag("source-switcher").requestFocus());
             SystemClock.sleep(250);
             check(
-                    "leaving_category_keeps_immediate_selection",
+                    "leaving_before_dwell_preserves_previous_category",
                     ui(
                             () ->
-                                    a.current.homeState.category.equals("c1")
+                                    a.current.homeState.category.equals("c2")
                                             && tag("source-switcher").hasFocus()));
+            runOnMainSync(() -> tag("home-tab:1").requestFocus());
+            await(
+                    () ->
+                            a.current.homeState.category.equals("c1")
+                                    && tag("home-tab:1").isSelected());
             check(
                     "concrete_category_collapses_inline_filters_by_default",
                     ui(

@@ -1494,11 +1494,11 @@ public final class MainActivity extends Activity {
 
     private void finishStartup(int priorBootCrashes) {
         if (isTvDevice() && !prefs.getBoolean("tv_top_nav_default_v1", false)) {
-            prefs.edit()
-                    .putInt(Prefs.TV_NAVIGATION_MODE, 0)
-                    .putInt(Prefs.TV_DOCK_POSITION, 1)
-                    .putBoolean("tv_top_nav_default_v1", true)
-                    .apply();
+            SharedPreferences.Editor migration = prefs.edit();
+            if (!prefs.contains(Prefs.TV_NAVIGATION_MODE)) {
+                migration.putInt(Prefs.TV_NAVIGATION_MODE, 0).putInt(Prefs.TV_DOCK_POSITION, 1);
+            }
+            migration.putBoolean("tv_top_nav_default_v1", true).apply();
         }
         WatchHistory.historyCorrupted = prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false);
         if (WatchHistory.historyCorrupted) {

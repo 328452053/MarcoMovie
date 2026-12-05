@@ -203,6 +203,7 @@ public final class LoadingProbe extends Instrumentation {
                     new Intent(context, MainActivity.class)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             if (!launched.await(20, TimeUnit.SECONDS)) throw new AssertionError("launch");
+            check("clean_tv_defaults_to_top_navigation", ui(a::useTopDock));
             site = new Cms.Site();
             site.key = "loading-fixture";
             site.name = "加载测试";

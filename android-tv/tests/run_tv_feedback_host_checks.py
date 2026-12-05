@@ -21,7 +21,7 @@ class FocusSlice {
  class TextView extends View {TextView(int t,int h,boolean c){super(t,h,c);}int getLineHeight(){return 24;}}
  class TvEpisodeFocusCard extends View {TvEpisodeFocusCard(int top,int height){super(top,height,true);}}
  final Host a=new Host();static class Host{int dp(int x){return x;}}
- long lastReadingStep;Object motion;int goal,scroll;int getScrollY(){return scroll;}int getHeight(){return 600;}
+ long lastReadingStep;Object motion;View readingFooter;int goal,scroll;int getScrollY(){return scroll;}int getHeight(){return 600;}
  int limit(){return 3000;}int bound(int y){return Math.max(0,Math.min(limit(),y));}void moveTo(int y){goal=bound(y);}
  void reveal(View v){if(!revealEpisodeCard(v))goal=bound(v.top+v.height-600+14);}
  void offsetDescendantRectToMyCoords(View v,Rect r){r.top=v.top;r.bottom=v.top+v.height;}
@@ -57,6 +57,11 @@ class FeedbackHostChecks {
   check(episode.requests==1 && s.goal==300,"fully visible episode card gets focus without moving the viewport");
   s.scroll=s.goal=0;s.readingKey(e,130,first,episode);
   check(episode.requests==2 && s.goal==212,"offscreen episode reveals its entire card with the production margin");
+  FocusSlice.View footer=s.new View(0,48,true);s.readingFooter=footer;
+  s.motion=new Object();s.scroll=2800;s.goal=s.limit();s.readingKey(e,130,prose,null);
+  check(footer.requests==0,"a moving final page keeps reading focus until it arrives");
+  s.motion=null;s.scroll=s.goal=s.limit();s.readingKey(e,130,prose,null);
+  check(footer.requests==1,"DOWN at the settled end transfers focus to the fixed close button");
   SuggestionSlice g=new SuggestionSlice();check(g.acceptsTitleSuggestions(7,"dldl"),"current query publishes suggestions");
   check(!g.acceptsTitleSuggestions(6,"dldl"),"superseded worker cannot publish");
   g.valid=false;check(!g.acceptsTitleSuggestions(7,"dldl"),"closed page or changed context cannot publish");g.valid=true;
