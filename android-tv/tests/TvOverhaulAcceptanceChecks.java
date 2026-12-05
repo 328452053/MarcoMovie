@@ -616,11 +616,11 @@ public final class TvOverhaulAcceptanceChecks {
                         + "\"original_language\":\"zh\",\"origin_country\":[\"CN\"],"
                         + "\"images\":{\"backdrops\":[{\"file_path\":\"/bd.jpg\",\"width\":1920,\"height\":1080,\"iso_639_1\":null}],"
                         + "\"logos\":[{\"file_path\":\"/en_only.png\",\"width\":1000,\"height\":400,\"iso_639_1\":\"en\",\"vote_average\":9.0}]}}";
-        TvTmdbArtworkClient.ArtworkResult cnNoEn =
+        TvTmdbArtworkClient.ArtworkResult cnFallback =
                 TvTmdbArtworkClient.parseTmdbDetailsJson("999001", "tv", cnOnlyEnLogoJson, "");
         check(
-                cnNoEn != null && cnNoEn.logoUrl.isEmpty(),
-                "Chinese-origin drama never falls back to an English TMDB ClearLogo");
+                cnFallback != null && cnFallback.logoUrl.endsWith("/en_only.png"),
+                "Chinese-origin drama follows the same fallback order when no Chinese logo is available");
 
         String wrongShortSearchJson =
                 "{\"results\":["
