@@ -754,6 +754,7 @@ public final class SearchViewController: UIViewController,
     private let emptyStateView = UIStackView()
     private let emptyTitleLabel = UILabel()
     private let emptySubtitleLabel = UILabel()
+    private var networkObserver: NSObjectProtocol?
 
     // MARK: - Locked Public API
 
@@ -772,6 +773,9 @@ public final class SearchViewController: UIViewController,
         pendingHitFlushWorkItem?.cancel()
         searchTask?.cancel()
         for t in retryTasks.values { t.cancel() }
+        if let observer = networkObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -814,7 +818,24 @@ public final class SearchViewController: UIViewController,
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(handleStateOrPrivacyChanged), name: .marcoPrivacyDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateOrPrivacyChanged), name: .marcoStateDidChange, object: nil)
-        nc.addObserver(self, selector: #selector(handleNetworkEnvironmentDidChange), name: .marcoNetworkEnvironmentDidChange, object: nil)
+        networkObserver = nc.addObserver(
+            forName: .marcoNetworkEnvironmentDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, let cv = self.collectionView else { return }
+                for cell in cv.visibleCells {
+                    if let posterCell = cell as? PosterCardCell {
+                        posterCell.reloadArtworkIfNeeded()
+                    } else if let landscapeCell = cell as? LandscapeCardCell {
+                        landscapeCell.reloadArtworkIfNeeded()
+                    } else if let workCell = cell as? AggregatedWorkCardCell {
+                        workCell.reloadArtworkIfNeeded()
+                    }
+                }
+            }
+        }
         nc.addObserver(self, selector: #selector(handleKeyboardWillChangeFrame(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         nc.addObserver(self, selector: #selector(handleKeyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
 
@@ -826,21 +847,6 @@ public final class SearchViewController: UIViewController,
             applySearchQuery(pendingQuery)
         } else {
             applySnapshot()
-        }
-    }
-
-    @objc private func handleNetworkEnvironmentDidChange() {
-        Task { @MainActor [weak self] in
-            guard let self = self, let cv = self.collectionView else { return }
-            for cell in cv.visibleCells {
-                if let posterCell = cell as? PosterCardCell {
-                    posterCell.reloadArtworkIfNeeded()
-                } else if let landscapeCell = cell as? LandscapeCardCell {
-                    landscapeCell.reloadArtworkIfNeeded()
-                } else if let workCell = cell as? AggregatedWorkCardCell {
-                    workCell.reloadArtworkIfNeeded()
-                }
-            }
         }
     }
 

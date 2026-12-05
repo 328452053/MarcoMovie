@@ -71,6 +71,7 @@ private final class Stage2CapsuleButton: UIButton {
 ///   3. First-screen direct `选集` section (multi-season + pagination + pills + 16:9 stills)
 ///   4. `演职员` (`CastAvatarSectionView`)
 public final class SplitMiniPlayerViewController: UIViewController,
+    MarcoFixedDarkAppearance,
     DynamicIslandSplitStageTransitionable,
     UICollectionViewDataSource,
     UICollectionViewDelegateFlowLayout,
@@ -171,6 +172,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private var artworkLoadGeneration: UInt64 = 0
     private var stateObserver: NSObjectProtocol?
     private var postureObserver: NSObjectProtocol?
+    private var networkObserver: NSObjectProtocol?
+    private var networkRecoveryDebounceTask: Task<Void, Never>?
     private weak var previousPopGestureDelegate: UIGestureRecognizerDelegate?
 
     // MARK: - DynamicIslandSplitStageTransitionable Containers
@@ -425,12 +428,16 @@ public final class SplitMiniPlayerViewController: UIViewController,
         miniResolveTask?.cancel()
         depotSwitchTask?.cancel()
         depotSearchTask?.cancel()
+        networkRecoveryDebounceTask?.cancel()
         posterToken?.cancel()
         failoverToastHideWorkItem?.cancel()
         if let observer = stateObserver {
             NotificationCenter.default.removeObserver(observer)
         }
         if let observer = postureObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = networkObserver {
             NotificationCenter.default.removeObserver(observer)
         }
         if !isSessionHandedOffToFullscreen {
@@ -748,6 +755,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        overrideUserInterfaceStyle = .dark
         if #available(iOS 18.0, *) {
             preferredTransition = nil
         }
@@ -807,10 +815,44 @@ public final class SplitMiniPlayerViewController: UIViewController,
             }
         }
 
+        networkObserver = NotificationCenter.default.addObserver(
+            forName: .marcoNetworkEnvironmentDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleNetworkEnvironmentRecovery()
+            }
+        }
+
         loadScrapeOverrides()
         applyInitialLineAndEpisodeSelection()
         renderAllSections()
         startStage2Pipeline()
+    }
+
+    private func scheduleNetworkEnvironmentRecovery() {
+        networkRecoveryDebounceTask?.cancel()
+        networkRecoveryDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled, let self = self, self.isViewLoaded, self.view.window != nil else {
+                return
+            }
+            StylizedTitleLogoService.shared.clearMissCache(for: self.video, override: self.activeSeriesOverride)
+            if self.video.lines.isEmpty || self.orderedEpisodeIndices.isEmpty {
+                self.fetchDetailForCurrentSite()
+                if self.aggregatedSources.count <= 1 && !self.isLiveRoomDetail {
+                    self.discoverAdditionalCrossSiteSourcesInBackground()
+                }
+            } else if self.hasPlaybackErroredForCurrentLoad
+                || !self.miniPlaybackErrorGlassCard.isHidden
+                || !self.sharedPlaybackSession.isStreamLoaded
+            {
+                self.handleMiniPlaybackErrorRetryTapped()
+            }
+            self.renderMiniStagePosterArtwork()
+            self.renderCompactHeader()
+        }
     }
 
     public override func viewWillAppear(_ animated: Bool) {
@@ -1020,6 +1062,13 @@ public final class SplitMiniPlayerViewController: UIViewController,
             let leftColumnW = floor(w * 0.60)
             return min(max(round(leftColumnW * 9.0 / 16.0), 220.0), round(h * 0.54))
         }
+        if snapshot.isDuoInnerLandscape && w >= 680.0 {
+            let leftColumnW = floor(w * 0.58)
+            return min(max(round(leftColumnW * 9.0 / 16.0), 210.0), round(h * 0.54))
+        }
+        if snapshot.isDuoInnerPortrait {
+            return max(240.0, min(round(w * 9.0 / 16.0), round(h * 0.42)))
+        }
         if snapshot.isPad || UIDevice.current.userInterfaceIdiom == .pad {
             return max(220.0, min(round(w * 9.0 / 16.0), round(h * 0.40)))
         }
@@ -1064,12 +1113,12 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private func padLandscapeDrawerEpisodeCardLayout(paneWidth: CGFloat, margin: CGFloat) -> (size: CGSize, columns: Int) {
-        let safePaneW = max(300.0, paneWidth)
+        let safePaneW = max(260.0, paneWidth)
         let usableW = max(220.0, safePaneW - margin * 2.0)
-        if usableW >= 420.0 {
+        if usableW >= 360.0 {
             let spacing: CGFloat = 12.0
-            let cardW = max(160.0, floor((usableW - spacing) / 2.0))
-            let stillH = max(92.0, min(140.0, round(cardW * 9.0 / 16.0)))
+            let cardW = max(150.0, floor((usableW - spacing) / 2.0))
+            let stillH = max(88.0, min(140.0, round(cardW * 9.0 / 16.0)))
             return (CGSize(width: cardW, height: stillH + 84.0), 2)
         }
         let cardW = floor(usableW)
@@ -1121,10 +1170,14 @@ public final class SplitMiniPlayerViewController: UIViewController,
             if needsInvalidate {
                 stillsFlow.invalidateLayout()
             }
-        } else if snapshot.posture == .padLandscape && totalW >= 820.0 {
-            // iPad Landscape 60/40 Cinema Split: right 40% drawer renders vertical episode still cards cleanly
-            let leftW = floor(totalW * 0.60)
-            let rightW = max(320.0, totalW - leftW)
+        } else if (snapshot.posture == .padLandscape && totalW >= 820.0)
+            || (snapshot.isDuoInnerLandscape && totalW >= 680.0)
+        {
+            // iPad Landscape (60/40) & iPhone Duo Inner Landscape (58/42) Cinema Split:
+            // right drawer renders adaptive vertical episode still cards cleanly without hinge gap
+            let splitRatio: CGFloat = snapshot.isDuoInnerLandscape ? 0.58 : 0.60
+            let leftW = floor(totalW * splitRatio)
+            let rightW = max(280.0, totalW - leftW)
             let drawerLayout = padLandscapeDrawerEpisodeCardLayout(paneWidth: rightW, margin: margin)
             let cardSize = drawerLayout.size
             let cols = drawerLayout.columns
@@ -1164,9 +1217,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
             if needsInvalidate {
                 stillsFlow.invalidateLayout()
             }
-        } else if snapshot.isPad {
-            // iPad Portrait: 2-column vertical episode still card grid directly below 34pt capsule jump bar
-            let cardSize = padPortraitEpisodeCardSize(containerWidth: max(totalW, 700.0), margin: margin)
+        } else if snapshot.isPad || snapshot.isDuoInnerPortrait {
+            // iPad Portrait & Duo Inner Portrait: 2-column vertical episode still card grid directly below 34pt capsule jump bar
+            let cardSize = padPortraitEpisodeCardSize(containerWidth: max(totalW, 560.0), margin: margin)
             let targetInset = UIEdgeInsets(top: 4, left: margin, bottom: 16, right: margin)
             var needsInvalidate = false
             if stillsFlow.scrollDirection != .vertical {
@@ -1205,7 +1258,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
             }
         } else {
             let cardSize = CGSize(width: 220.0, height: 212.0)
-            let targetH: CGFloat = 216.0
+            let targetH: CGFloat = currentPageEpisodeIndices.isEmpty ? 0.0 : 216.0
             let targetInset = UIEdgeInsets(
                 top: 0,
                 left: margin,
@@ -1301,7 +1354,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let wantDuoDualPane = snapshot.isDuoUnfoldedDualCabin
         let wantTabletop = snapshot.isDuoTabletop
         let totalW = snapshot.bounds.width > 1 ? snapshot.bounds.width : max(view.bounds.width, 1.0)
-        let wantPadLandscapeDualColumn = !wantDuoDualPane && !wantTabletop && snapshot.posture == .padLandscape && totalW >= 820.0
+        let wantPadLandscapeDualColumn = !wantDuoDualPane
+            && !wantTabletop
+            && ((snapshot.posture == .padLandscape && totalW >= 820.0)
+                || (snapshot.isDuoInnerLandscape && totalW >= 680.0))
 
         if wantDuoDualPane {
             let leadingRect = snapshot.leadingPaneRect
@@ -1349,10 +1405,11 @@ public final class SplitMiniPlayerViewController: UIViewController,
             isPadLandscapeDualColumnActive = false
             isDuoTabletopLayoutActive = false
         } else if wantPadLandscapeDualColumn {
-            // Native iPadOS Landscape Dual-Column Cinema Split:
-            // Left 60%: pinned 16:9 mini-player stage + scrollable ClearLogo / synopsis / cast
-            // Right 40%: independent scrollable drawer (routeControlCard -> sourceResourceTitleBar -> episodes)
-            let leftW = floor(totalW * 0.60)
+            // Native iPadOS Landscape (60/40) & iPhone Duo Inner Landscape (58/42) Dual-Column Cinema Split:
+            // Left: pinned 16:9 mini-player stage + scrollable ClearLogo / synopsis / cast
+            // Right: independent scrollable drawer (routeControlCard -> sourceResourceTitleBar -> episodes)
+            let splitRatio: CGFloat = snapshot.isDuoInnerLandscape ? 0.58 : 0.60
+            let leftW = floor(totalW * splitRatio)
             let leftTrailingConstant = -max(0.0, totalW - leftW)
 
             miniContainerTabletopHeightConstraint?.isActive = false
@@ -5214,7 +5271,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
             isPrivate: activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked,
             maxWidth: max(180, availableLeftWidth),
             maxHeight: 50,
-            alignment: .left
+            alignment: .left,
+            ignoreMissCache: true
         )
     }
 
@@ -6325,13 +6383,16 @@ public final class SplitMiniPlayerViewController: UIViewController,
                     : max(280.0, totalW * 0.48)
                 return duoBookEpisodeCardSize(paneWidth: trailingW, margin: currentHorizontalMargin)
             }
-            if snapshot.posture == .padLandscape && totalW >= 820.0 {
-                let leftW = floor(totalW * 0.60)
-                let rightW = max(320.0, totalW - leftW)
+            if (snapshot.posture == .padLandscape && totalW >= 820.0)
+                || (snapshot.isDuoInnerLandscape && totalW >= 680.0)
+            {
+                let splitRatio: CGFloat = snapshot.isDuoInnerLandscape ? 0.58 : 0.60
+                let leftW = floor(totalW * splitRatio)
+                let rightW = max(280.0, totalW - leftW)
                 return padLandscapeDrawerEpisodeCardLayout(paneWidth: rightW, margin: currentHorizontalMargin).size
             }
-            if snapshot.isPad {
-                return padPortraitEpisodeCardSize(containerWidth: max(totalW, 700.0), margin: currentHorizontalMargin)
+            if snapshot.isPad || snapshot.isDuoInnerPortrait {
+                return padPortraitEpisodeCardSize(containerWidth: max(totalW, 560.0), margin: currentHorizontalMargin)
             }
             return CGSize(width: 220, height: 212)
         }

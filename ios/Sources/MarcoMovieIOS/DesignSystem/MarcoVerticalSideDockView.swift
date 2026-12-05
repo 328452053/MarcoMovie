@@ -241,6 +241,7 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
     // MARK: - Setup
 
     private func setupHierarchy() {
+        overrideUserInterfaceStyle = .dark
         backgroundColor = .clear
         isOpaque = false
         clipsToBounds = false
@@ -343,26 +344,46 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
             navStackView.addArrangedSubview(button)
         }
 
-        let topClearance = topActionsSurface.topAnchor.constraint(
+        let availableBandGuide = UILayoutGuide()
+        let dockClusterGuide = UILayoutGuide()
+        glassContainerView.contentView.addLayoutGuide(availableBandGuide)
+        glassContainerView.contentView.addLayoutGuide(dockClusterGuide)
+
+        let topClearance = availableBandGuide.topAnchor.constraint(
             equalTo: glassContainerView.contentView.topAnchor,
-            constant: 52.0
+            constant: 64.0
         )
-        let navBottomLimit = navCapsuleSurface.bottomAnchor.constraint(
-            lessThanOrEqualTo: glassContainerView.contentView.bottomAnchor,
-            constant: -18.0
-        )
-        let navThumbBottom = navCapsuleSurface.bottomAnchor.constraint(
+        let navBottomLimit = availableBandGuide.bottomAnchor.constraint(
             equalTo: glassContainerView.contentView.bottomAnchor,
-            constant: -36.0
+            constant: -24.0
         )
-        navThumbBottom.priority = .defaultHigh
+        let clusterCenterY = dockClusterGuide.centerYAnchor.constraint(
+            equalTo: availableBandGuide.centerYAnchor
+        )
+        clusterCenterY.priority = .defaultHigh
+        let capsuleGap = navCapsuleSurface.topAnchor.constraint(
+            equalTo: topActionsSurface.bottomAnchor,
+            constant: Self.minimumCapsuleSpacing
+        )
+        capsuleGap.priority = .defaultHigh
 
         topClearanceConstraint = topClearance
         navBottomLimitConstraint = navBottomLimit
-        navThumbZoneBottomConstraint = navThumbBottom
+        navThumbZoneBottomConstraint = clusterCenterY
 
         NSLayoutConstraint.activate([
             topClearance,
+            navBottomLimit,
+            availableBandGuide.leadingAnchor.constraint(equalTo: glassContainerView.contentView.leadingAnchor),
+            availableBandGuide.trailingAnchor.constraint(equalTo: glassContainerView.contentView.trailingAnchor),
+
+            dockClusterGuide.topAnchor.constraint(equalTo: topActionsSurface.topAnchor),
+            dockClusterGuide.bottomAnchor.constraint(equalTo: navCapsuleSurface.bottomAnchor),
+            dockClusterGuide.leadingAnchor.constraint(equalTo: glassContainerView.contentView.leadingAnchor),
+            dockClusterGuide.trailingAnchor.constraint(equalTo: glassContainerView.contentView.trailingAnchor),
+            clusterCenterY,
+
+            topActionsSurface.topAnchor.constraint(greaterThanOrEqualTo: availableBandGuide.topAnchor),
             topActionsSurface.leadingAnchor.constraint(equalTo: glassContainerView.contentView.leadingAnchor),
             topActionsSurface.trailingAnchor.constraint(equalTo: glassContainerView.contentView.trailingAnchor),
 
@@ -387,10 +408,10 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
                 greaterThanOrEqualTo: topActionsSurface.bottomAnchor,
                 constant: Self.minimumCapsuleSpacing
             ),
+            capsuleGap,
             navCapsuleSurface.leadingAnchor.constraint(equalTo: glassContainerView.contentView.leadingAnchor),
             navCapsuleSurface.trailingAnchor.constraint(equalTo: glassContainerView.contentView.trailingAnchor),
-            navBottomLimit,
-            navThumbBottom,
+            navCapsuleSurface.bottomAnchor.constraint(lessThanOrEqualTo: availableBandGuide.bottomAnchor),
 
             navStackView.topAnchor.constraint(
                 equalTo: navCapsuleSurface.contentView.topAnchor,
@@ -634,7 +655,13 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
 
     private func recomputeVerticalClearance() {
         let cameraMaxY = lastPostureSnapshot?.topRightCameraReservedRect.maxY ?? 0.0
-        let requiredWindowTopY = max(cameraMaxY, safeAreaInsets.top) + 8.0
+        let isDuoLandscape = lastPostureSnapshot?.posture == .duoInnerLandscape
+        let requiredWindowTopY: CGFloat
+        if isDuoLandscape {
+            requiredWindowTopY = max(cameraMaxY, max(safeAreaInsets.top, 28.0) + 24.0) + 12.0
+        } else {
+            requiredWindowTopY = max(cameraMaxY, safeAreaInsets.top) + 8.0
+        }
         // If mounted starting below y == 0 (e.g. framed directly at verticalSideDockRect),
         // avoid double-offsetting while still preserving >= 8pt clearance.
         let originOffsetY = (superview != nil && frame.minY > 0.5) ? frame.minY : 0.0
@@ -645,15 +672,10 @@ public final class MarcoVerticalSideDockView: UIView, UIPointerInteractionDelega
             topConstraint.constant = localTopClearance
         }
 
-        let minBottomClearance = max(safeAreaInsets.bottom, 16.0) + 8.0
-        let preferredThumbBottom = max(safeAreaInsets.bottom, 18.0) + 28.0
+        let minBottomClearance = max(safeAreaInsets.bottom, 16.0) + 12.0
         if let bottomLimit = navBottomLimitConstraint,
            abs(bottomLimit.constant - (-minBottomClearance)) > 0.5 {
             bottomLimit.constant = -minBottomClearance
-        }
-        if let thumbBottom = navThumbZoneBottomConstraint,
-           abs(thumbBottom.constant - (-preferredThumbBottom)) > 0.5 {
-            thumbBottom.constant = -preferredThumbBottom
         }
     }
 

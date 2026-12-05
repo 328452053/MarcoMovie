@@ -937,7 +937,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         sessionLock.unlock()
 
         for oldSession in oldSessions {
-            oldSession.invalidateAndCancel()
+            oldSession.marcoCancelTasksAndGracefullyInvalidate()
         }
 
         // Clear negative/miss caches so previously blocked covers retry cleanly on the new network path.
@@ -4432,6 +4432,11 @@ public final class PosterImageLoader: @unchecked Sendable {
             else {
                 return nil
             }
+            if let cg = fetched.image.cgImage,
+               await BookCoverArtworkFilter.isBookCoverByVisionOcrAsync(cgImage: cg)
+            {
+                return nil
+            }
         } else {
             let normalized = fetched.image.imageOrientation == .up
                 ? fetched.image
@@ -6779,6 +6784,12 @@ public final class PosterImageLoader: @unchecked Sendable {
         ) else {
             return []
         }
+        guard !BookCoverArtworkFilter.isLikelyBaiduBaikeBookPage(
+            pageTitle: rawPageTitle,
+            htmlPrefix: html
+        ) else {
+            return []
+        }
 
         let blocked = ["icon", "logo", "avatar", "qrcode", "badge", ".svg", ".gif"]
         var seen = Set<String>()
@@ -7100,6 +7111,12 @@ public final class PosterImageLoader: @unchecked Sendable {
             if blockedTokens.contains(where: { metaLower.contains($0) }) {
                 continue
             }
+            if BookCoverArtworkFilter.containsBookCoverMarker(in: metaLower)
+                || BookCoverArtworkFilter.isBookCoverUrl(murl)
+                || BookCoverArtworkFilter.isBookCoverUrl(pageUrl)
+            {
+                continue
+            }
 
             guard SeriesScraperService.isAllowedArtworkCandidate(
                 wantMotionComic: wantMotionComic,
@@ -7162,28 +7179,29 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         let effectiveYear = (CanonicalTitleCleaner.extractYear(from: title, fallbackYear: year) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let bookNeg = BookCoverArtworkFilter.bingNegativeQuerySuffix
         let queryText: String
         let qftFilter: String
         if preferPortrait {
             if wantMotionComic {
                 queryText = effectiveYear.isEmpty
-                    ? "\(cleanTitle) 动态漫画 高清 竖版 海报 -倒计时 -距离上线"
-                    : "\(cleanTitle) \(effectiveYear) 动态漫画 高清 竖版 海报 -倒计时 -距离上线"
+                    ? "\(cleanTitle) 动态漫画 高清 竖版 海报 -倒计时 -距离上线\(bookNeg)"
+                    : "\(cleanTitle) \(effectiveYear) 动态漫画 高清 竖版 海报 -倒计时 -距离上线\(bookNeg)"
             } else {
                 queryText = effectiveYear.isEmpty
-                    ? "\(cleanTitle) 高清 竖版 海报 电影 -动态漫画 -动态漫 -漫剧 -倒计时 -距离上线"
-                    : "\(cleanTitle) \(effectiveYear) 高清 竖版 海报 -动态漫画 -动态漫 -漫剧 -倒计时 -距离上线"
+                    ? "\(cleanTitle) 高清 竖版 海报 电影 -动态漫画 -动态漫 -漫剧 -倒计时 -距离上线\(bookNeg)"
+                    : "\(cleanTitle) \(effectiveYear) 高清 竖版 海报 -动态漫画 -动态漫 -漫剧 -倒计时 -距离上线\(bookNeg)"
             }
             qftFilter = "+filterui:aspect-tall+filterui:imagesize-large"
         } else {
             if wantMotionComic {
                 queryText = effectiveYear.isEmpty
-                    ? "\(cleanTitle) 动态漫画 高清 横版 壁纸 1080p -倒计时 -距离上线"
-                    : "\(cleanTitle) \(effectiveYear) 动态漫画 高清 横版 壁纸 -倒计时 -距离上线"
+                    ? "\(cleanTitle) 动态漫画 高清 横版 壁纸 1080p -倒计时 -距离上线\(bookNeg)"
+                    : "\(cleanTitle) \(effectiveYear) 动态漫画 高清 横版 壁纸 -倒计时 -距离上线\(bookNeg)"
             } else {
                 queryText = effectiveYear.isEmpty
-                    ? "\(cleanTitle) 高清 剧照 横版 壁纸 1080p -动态漫画 -动态漫 -漫剧 -倒计时 -距离上线"
-                    : "\(cleanTitle) \(effectiveYear) 高清 剧照 横版 壁纸 -动态漫画 -动态漫 -漫剧 -倒计时 -距离上线"
+                    ? "\(cleanTitle) 高清 剧照 横版 壁纸 1080p -动态漫画 -动态漫 -漫剧 -倒计时 -距离上线\(bookNeg)"
+                    : "\(cleanTitle) \(effectiveYear) 高清 剧照 横版 壁纸 -动态漫画 -动态漫 -漫剧 -倒计时 -距离上线\(bookNeg)"
             }
             qftFilter = "+filterui:aspect-wide+filterui:imagesize-large"
         }
@@ -7456,7 +7474,15 @@ public final class PosterImageLoader: @unchecked Sendable {
         else {
             return false
         }
-        return await isPortraitUprightVerifiedAsync(normalized)
+        guard await isPortraitUprightVerifiedAsync(normalized) else {
+            return false
+        }
+        if let cg = normalized.cgImage,
+           await BookCoverArtworkFilter.isBookCoverByVisionOcrAsync(cgImage: cg)
+        {
+            return false
+        }
+        return true
     }
 
     private static func autoCorrectSidewaysPortraitIfNeededAsync(
@@ -7542,13 +7568,20 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         for entry in rawItems {
             let target = (entry["target"] as? [String: Any]) ?? entry
-            let layout = ((entry["layout"] as? String) ?? "").lowercased()
             let targetType = ((entry["target_type"] as? String)
                 ?? (target["type"] as? String)
                 ?? (entry["type"] as? String)
                 ?? "").lowercased()
-            if !targetType.isEmpty && targetType != "movie" && targetType != "tv" && layout != "subject" {
-                continue
+            let itemUrl = ((target["url"] as? String) ?? (entry["url"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            var rawImg = (target["cover_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if rawImg.isEmpty, let picDict = target["pic"] as? [String: Any] {
+                rawImg = ((picDict["large"] as? String) ?? (picDict["normal"] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if rawImg.isEmpty {
+                rawImg = (target["img"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             }
 
             let subjectId = extractDoubanSubjectId(from: target) ?? extractDoubanSubjectId(from: entry)
@@ -7556,6 +7589,15 @@ public final class PosterImageLoader: @unchecked Sendable {
             let candSub = ((target["sub_title"] as? String) ?? (target["card_subtitle"] as? String) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !candTitle.isEmpty || !candSub.isEmpty else { continue }
+            guard !BookCoverArtworkFilter.isBlockedDoubanItem(
+                targetType: targetType,
+                itemUrl: itemUrl,
+                coverUrl: rawImg,
+                title: candTitle,
+                subtitle: candSub
+            ) else {
+                continue
+            }
             guard SeriesScraperService.isAllowedArtworkCandidate(
                 wantMotionComic: wantMotionComic,
                 candidateTitle: candTitle,
@@ -7591,14 +7633,6 @@ public final class PosterImageLoader: @unchecked Sendable {
                 score += 5
             }
 
-            var rawImg = (target["cover_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if rawImg.isEmpty, let picDict = target["pic"] as? [String: Any] {
-                rawImg = ((picDict["large"] as? String) ?? (picDict["normal"] as? String) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            if rawImg.isEmpty {
-                rawImg = (target["img"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            }
             let lowerImg = rawImg.lowercased()
             if lowerImg.contains("movie_default") || lowerImg.contains("tv_default") || lowerImg.contains("/icon/u") {
                 rawImg = ""
@@ -7828,6 +7862,18 @@ public final class PosterImageLoader: @unchecked Sendable {
                         guard let subjectId = Self.extractDoubanSubjectId(from: item) else { continue }
                         let candTitle = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                         let candSub = (item["sub_title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let itemType = ((item["type"] as? String) ?? "").lowercased()
+                        let itemUrl = (item["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let itemImg = (item["img"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        guard !BookCoverArtworkFilter.isBlockedDoubanItem(
+                            targetType: itemType,
+                            itemUrl: itemUrl,
+                            coverUrl: itemImg,
+                            title: candTitle,
+                            subtitle: candSub
+                        ) else {
+                            continue
+                        }
                         guard SeriesScraperService.isAllowedArtworkCandidate(
                             wantMotionComic: wantMotionComic,
                             candidateTitle: candTitle,
@@ -7851,7 +7897,6 @@ public final class PosterImageLoader: @unchecked Sendable {
                                 score -= 15
                             }
                         }
-                        let itemType = ((item["type"] as? String) ?? "").lowercased()
                         if itemType == "movie" || itemType == "tv" {
                             score += 5
                         }
@@ -7968,6 +8013,11 @@ public final class PosterImageLoader: @unchecked Sendable {
                 } else {
                     return nil
                 }
+            }
+            if let finalCg = candidateImage.cgImage,
+               await BookCoverArtworkFilter.isBookCoverByVisionOcrAsync(cgImage: finalCg)
+            {
+                return nil
             }
         }
         guard Self.isStrictPortraitReplacementSize(candidateImage) else {
@@ -8169,9 +8219,20 @@ public final class PosterImageLoader: @unchecked Sendable {
                     let candTitle = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let candSub = (item["sub_title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let rawImg = (item["img"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let itemType = ((item["type"] as? String) ?? "").lowercased()
+                    let itemUrl = (item["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     guard !rawImg.isEmpty else { continue }
                     let lowerImg = rawImg.lowercased()
                     if lowerImg.contains("movie_default") || lowerImg.contains("tv_default") || lowerImg.contains("/icon/u") {
+                        continue
+                    }
+                    guard !BookCoverArtworkFilter.isBlockedDoubanItem(
+                        targetType: itemType,
+                        itemUrl: itemUrl,
+                        coverUrl: rawImg,
+                        title: candTitle,
+                        subtitle: candSub
+                    ) else {
                         continue
                     }
                     guard SeriesScraperService.isAllowedArtworkCandidate(
@@ -8197,7 +8258,6 @@ public final class PosterImageLoader: @unchecked Sendable {
                             score -= 15
                         }
                     }
-                    let itemType = ((item["type"] as? String) ?? "").lowercased()
                     if itemType == "movie" || itemType == "tv" {
                         score += 5
                     }

@@ -336,7 +336,7 @@ public final class CmsClient: @unchecked Sendable {
         self.gatewayClient = gatewayClient ?? SpiderGatewayClient(session: session)
 
         self.networkTransitionToken = networkCoordinator.registerTransitionHandler { [weak self] _ in
-            self?.resetNetworkConnectionsAndPools(drainScriptHosts: true)
+            self?.resetNetworkConnectionsAndPools(drainScriptHosts: false)
         }
     }
 
@@ -348,7 +348,7 @@ public final class CmsClient: @unchecked Sendable {
             sessionLock.lock()
             let owned = sessionStorage
             sessionLock.unlock()
-            owned.invalidateAndCancel()
+            owned.marcoCancelTasksAndGracefullyInvalidate()
         }
         revokeAllBlurayIsoLeases()
     }
@@ -362,8 +362,12 @@ public final class CmsClient: @unchecked Sendable {
     }
 
     /// Immediately rotates internal `URLSession` pools (`CmsClient`, `ResilientHttpClient`,
-    /// `SpiderGatewayClient`) and drains active JS/DRPY/CatPaw/Python runtime pools in <10ms.
-    public func resetNetworkConnectionsAndPools(drainScriptHosts: Bool = true) {
+    /// `SpiderGatewayClient`) using graceful `getAllTasks` cancellation + delayed invalidation.
+    /// On VPN transitions (`drainScriptHosts == false`), active JS / DRPY QuickJS VMs are kept
+    /// alive — only in-flight opIds are cancelled and their URLSession pools rotated — preventing
+    /// mid-evaluation QuickJS teardown crashes. CatPaw and Python hosts own their own coalesced
+    /// network-transition handlers so they are not reset twice.
+    public func resetNetworkConnectionsAndPools(drainScriptHosts: Bool = false) {
         resilientClient.rotateSessionsOnNetworkTransition()
         gatewayClient.rotateNetworkSession()
 
@@ -372,11 +376,33 @@ public final class CmsClient: @unchecked Sendable {
             let oldSession = sessionStorage
             sessionStorage = Self.makeEphemeralSession(timeoutSeconds: timeoutSeconds)
             sessionLock.unlock()
-            oldSession.invalidateAndCancel()
+            oldSession.marcoCancelTasksAndGracefullyInvalidate()
         }
 
         if drainScriptHosts {
-            abortInFlightScriptHosts(resetRuntimePools: true)
+            abortInFlightScriptHosts(resetRuntimePools: false)
+        } else {
+            cancelInFlightScriptOperationsAndRotateSessions()
+        }
+    }
+
+    /// Cancels in-flight QuickJS / DRPY operations and rotates each active host's `URLSession` pool
+    /// without evicting or destroying the live QuickJS runtime.
+    public func cancelInFlightScriptOperationsAndRotateSessions() {
+        jsHostLock.lock()
+        let jsHosts = Array(jsHostsBySiteKey.values)
+        let drpyHosts = Array(drpyHostsBySiteKey.values)
+        let inFlightTasks = inFlightScriptHostTasks.values.map(\.task)
+        jsHostLock.unlock()
+
+        for task in inFlightTasks {
+            task.cancel()
+        }
+        for host in jsHosts {
+            host.cancelInFlightOperationsAndRotateSessions()
+        }
+        for host in drpyHosts {
+            host.cancelInFlightOperationsAndRotateSessions()
         }
     }
 

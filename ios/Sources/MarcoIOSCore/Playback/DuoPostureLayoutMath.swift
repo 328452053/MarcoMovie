@@ -310,22 +310,20 @@ public struct DuoPostureMetrics: Equatable, Hashable, Sendable {
     }
 
     public var isDuoUnfoldedDualCabin: Bool {
-        posture == .duoInnerLandscape || isDuoBook
+        isDuoBook
     }
 
     public var usesVerticalSideDock: Bool {
-        false
+        posture == .duoInnerLandscape
     }
 
     public var usesBottomFloatingDock: Bool {
-        posture == .compactPhone || posture == .duoOuterCompact
+        posture == .compactPhone || posture == .duoOuterCompact || posture == .duoInnerPortrait
     }
 
     public var usesTopGlassCapsuleNav: Bool {
         posture == .padPortrait
             || posture == .padLandscape
-            || posture == .duoInnerLandscape
-            || posture == .duoInnerPortrait
             || isDuoBook
     }
 
@@ -344,6 +342,12 @@ public enum DuoPostureLayoutMath {
     public static let defaultVerticalDockWidth: Double = 56.0
     /// Trailing edge margin (points) between the vertical Liquid Glass dock and the screen edge.
     public static let defaultVerticalDockTrailingMargin: Double = 10.0
+    /// Maximum width (points) of the centered bottom floating Liquid Glass dock on `.duoInnerPortrait` & compact phones.
+    public static let duoInnerPortraitBottomDockMaxWidth: Double = 430.0
+    /// Default trailing clearance (points) reserved on `.duoInnerPortrait` / `.duoInnerLandscape` Row 1 to avoid the top-right status time & ring-signal cluster (`112~132pt`).
+    public static let duoTopRightStatusAvoidanceDefault: Double = 124.0
+    public static let duoTopRightStatusAvoidanceMin: Double = 112.0
+    public static let duoTopRightStatusAvoidanceMax: Double = 132.0
     /// Default vertical hinge occlusion band width in points.
     public static let defaultVerticalHingeWidth: Double = 24.0
     /// Wider center hinge avoidance band width (points) in partially folded Book posture.
@@ -582,6 +586,45 @@ public enum DuoPostureLayoutMath {
         return clearance + 8.0
     }
 
+    /// Trailing edge clearance (points from screen trailing edge) for Row-1 floating controls on unfolded
+    /// iPhone Duo postures (`.duoInnerPortrait` / `.duoInnerLandscape`), automatically avoiding the top-right
+    /// system clock & ring-signal / front-camera reserved region (`112~132pt` or `topRightCameraReservedRect`).
+    public static func duoTopRowTrailingAvoidance(
+        for metrics: DuoPostureMetrics,
+        boundsWidth: Double? = nil
+    ) -> Double {
+        guard metrics.posture == .duoInnerPortrait || metrics.posture == .duoInnerLandscape else {
+            return metrics.horizontalContentMargin
+        }
+        let w = max(boundsWidth ?? metrics.bounds.width, metrics.bounds.width)
+        let cameraRect = metrics.topRightCameraReservedRect
+        if !cameraRect.isEmpty, w > 0.0 {
+            let reservedFromRight = max(0.0, w - cameraRect.minX) + 10.0
+            return max(duoTopRightStatusAvoidanceMin, reservedFromRight)
+        }
+        return duoTopRightStatusAvoidanceDefault
+    }
+
+    /// Physical top offset (points from view top edge) anchoring Row-1 controls (left Brand/Back and right
+    /// `[多仓][源管理][配置]` / `[下载][收藏]`) strictly horizontally level with the system status bar clock (`14:29`)
+    /// on unfolded iPhone Duo displays (`.duoInnerPortrait` / `.duoInnerLandscape`).
+    public static func duoTopRowPhysicalTop(
+        for metrics: DuoPostureMetrics,
+        safeAreaTop: Double,
+        controlHeight: Double = 40.0
+    ) -> Double {
+        let topSafe = max(0.0, safeAreaTop.isFinite ? safeAreaTop : 0.0)
+        let h = max(24.0, controlHeight.isFinite ? controlHeight : 40.0)
+        let cameraRect = metrics.topRightCameraReservedRect
+        if !cameraRect.isEmpty {
+            return max(6.0, cameraRect.midY - h * 0.5)
+        }
+        if topSafe > h + 8.0 {
+            return min(14.0, max(6.0, (topSafe - h) * 0.5))
+        }
+        return 6.0
+    }
+
     /// Computes whether the Home floating header (`MarcoMovie` left + `[多仓][源管理][配置]` right) fits on a single row
     /// alongside the centered top floating capsule or drops cleanly onto a second row below the capsule.
     public static func homeHeaderLayout(
@@ -736,7 +779,6 @@ public enum DuoPostureLayoutMath {
         safeAreaRight: Double,
         detectedReservedRegions: [DuoReservedRegion]
     ) -> DuoPostureMetrics {
-        _ = safeAreaRight
         let w = bounds.width
         let h = bounds.height
 
@@ -744,41 +786,32 @@ public enum DuoPostureLayoutMath {
             $0.kind == .topRightCameraOrDynamicIsland && !$0.rect.isEmpty
         })?.rect ?? .zero
 
-        // Divide full width cleanly (~50/50 with 16pt cabin gap); vertical side dock is decommissioned.
-        let cabinGap = min(16.0, w * 0.10)
-        let paneW = max(0.0, (w - cabinGap) * 0.5)
-        let leadingRect = DuoLayoutRect(x: 0.0, y: 0.0, width: paneW, height: h)
-        let trailingX = paneW + cabinGap
-        let trailingRect = DuoLayoutRect(
-            x: trailingX,
-            y: 0.0,
-            width: max(0.0, w - trailingX),
-            height: h
+        // V21 iPhone Duo Inner Landscape (flat unfolded):
+        // - 100% full-bleed single immersive stage (ZERO fake dual-cabin split, ZERO top glass capsule bar)
+        // - Right-edge vertical Liquid Glass dock (56pt width, pinned to trailing edge, vertically centered below top-right status/camera zone)
+        let dockW = min(defaultVerticalDockWidth, w)
+        let dockTrailingMargin = max(safeAreaRight, defaultVerticalDockTrailingMargin)
+        let topStatusZoneBottom = max(
+            detectedCamera.maxY,
+            max(safeAreaTop, 28.0) + 24.0
+        ) + 12.0
+        let bottomMargin = max(safeAreaBottom, 16.0) + 12.0
+        let availableDockBandH = max(0.0, h - topStatusZoneBottom - bottomMargin)
+        let dockH = min(310.0, availableDockBandH)
+        let dockY = topStatusZoneBottom + max(0.0, (availableDockBandH - dockH) * 0.5)
+        let dockX = max(0.0, w - dockTrailingMargin - dockW)
+        let verticalDockRect = DuoLayoutRect(
+            x: dockX,
+            y: dockY,
+            width: dockW,
+            height: dockH
         )
+        let rightInsetForDock = w > 0.0 ? (max(0.0, w - verticalDockRect.minX) + 8.0) : 0.0
 
-        let clearance = padStatusBarClearance(
-            physicalSafeAreaTop: safeAreaTop,
-            statusBarFrameHeight: 24.0,
-            isStatusBarHidden: false
-        )
-        let desiredNavW = min(max(w - 280.0, 320.0), 440.0)
-        let navW = min(desiredNavW, max(0.0, w - 32.0))
-        let navX = (w - navW) * 0.5
-        let topNavRect = DuoLayoutRect(
-            x: navX,
-            y: padTopCapsuleMinY(statusBarClearance: clearance),
-            width: navW,
-            height: 46.0
-        )
-
-        // Single-pane modal anchored cleanly inside trailingPaneRect.
-        let trailingW = trailingRect.width
-        let modalInsetX = min(16.0, trailingW * 0.5)
-        let modalW = max(0.0, trailingW - modalInsetX * 2.0)
         let availableH = max(0.0, h - safeAreaTop - safeAreaBottom)
-        let desiredModalH = min(max(availableH - 40.0, 320.0), 660.0)
-        let modalH = min(desiredModalH, max(0.0, availableH - 16.0))
-        let modalX = trailingRect.minX + modalInsetX
+        let modalW = max(0.0, min(620.0, w - rightInsetForDock - 32.0))
+        let modalH = max(0.0, min(660.0, availableH - 40.0))
+        let modalX = max(16.0, ((w - rightInsetForDock) - modalW) * 0.5)
         let modalY = safeAreaTop + max(0.0, (availableH - modalH) * 0.5)
         let modalRect = DuoLayoutRect(x: modalX, y: modalY, width: modalW, height: modalH)
 
@@ -786,20 +819,20 @@ public enum DuoPostureLayoutMath {
             posture: .duoInnerLandscape,
             bounds: bounds,
             hingeOcclusionRect: .zero,
-            leadingPaneRect: leadingRect,
-            trailingPaneRect: trailingRect,
+            leadingPaneRect: bounds,
+            trailingPaneRect: .zero,
             topCinemaPaneRect: bounds,
             bottomDeckPaneRect: .zero,
-            topNavAnchorRect: topNavRect,
+            topNavAnchorRect: .zero,
             singlePaneModalRect: modalRect,
             horizontalContentMargin: 20.0,
-            duoGridColumnsPerPane: 2,
+            duoGridColumnsPerPane: 0,
             partialFoldMode: .none,
-            verticalBarEdge: .none,
+            verticalBarEdge: .trailing,
             reservedRegions: detectedReservedRegions,
             topRightCameraReservedRect: detectedCamera,
-            verticalSideDockRect: .zero,
-            contentRightInsetForVerticalDock: 0.0,
+            verticalSideDockRect: verticalDockRect,
+            contentRightInsetForVerticalDock: rightInsetForDock,
             evenGridColumns: 4
         )
     }
@@ -813,21 +846,8 @@ public enum DuoPostureLayoutMath {
         let w = bounds.width
         let h = bounds.height
 
-        let clearance = padStatusBarClearance(
-            physicalSafeAreaTop: safeAreaTop,
-            statusBarFrameHeight: 24.0,
-            isStatusBarHidden: false
-        )
-        let desiredNavW = min(max(w - 280.0, 320.0), 440.0)
-        let navW = min(desiredNavW, max(0.0, w - 32.0))
-        let navX = (w - navW) * 0.5
-        let topNavRect = DuoLayoutRect(
-            x: navX,
-            y: padTopCapsuleMinY(statusBarClearance: clearance),
-            width: navW,
-            height: 46.0
-        )
-
+        // V21 iPhone Duo Inner Portrait (flat unfolded):
+        // - Centered bottom floating Liquid Glass dock (maxWidth 430pt), ZERO top glass capsule bar.
         let availableH = max(0.0, h - safeAreaTop - safeAreaBottom)
         let modalW = max(0.0, min(620.0, w - 32.0))
         let modalH = max(0.0, min(660.0, availableH - 40.0))
@@ -847,10 +867,10 @@ public enum DuoPostureLayoutMath {
             trailingPaneRect: .zero,
             topCinemaPaneRect: bounds,
             bottomDeckPaneRect: .zero,
-            topNavAnchorRect: topNavRect,
+            topNavAnchorRect: .zero,
             singlePaneModalRect: modalRect,
             horizontalContentMargin: 20.0,
-            duoGridColumnsPerPane: 2,
+            duoGridColumnsPerPane: 0,
             partialFoldMode: .none,
             verticalBarEdge: .none,
             reservedRegions: detectedReservedRegions,

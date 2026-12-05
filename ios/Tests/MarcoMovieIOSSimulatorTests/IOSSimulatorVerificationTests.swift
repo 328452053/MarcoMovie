@@ -4403,23 +4403,27 @@ final class IOSSimulatorVerificationTests: XCTestCase {
 
         lightDetailVC.updateAtmosphereInkForTesting(1.0)
         XCTAssertEqual(
+            lightDetailVC.overrideUserInterfaceStyle,
+            .dark,
+            "V21 VideoDetailViewController must remain permanently fixed .dark cinema polarity even inside a Light Mode host window"
+        )
+        XCTAssertEqual(
             lightDetailVC.statusBannerOverrideStyleForTesting,
-            .unspecified,
-            "Scrolled onto light canvas (fadeProgress=1.0), status banner must clear override to .unspecified"
+            .dark,
+            "V21 fixed dark cinema VideoDetailViewController keeps status banner in .dark polarity across all scroll positions"
         )
         XCTAssertEqual(
             lightDetailVC.noticeBannerOverrideStyleForTesting,
-            .unspecified,
-            "Scrolled onto light canvas (fadeProgress=1.0), notice banner must clear override to .unspecified"
+            .dark,
+            "V21 fixed dark cinema VideoDetailViewController keeps notice banner in .dark polarity across all scroll positions"
         )
 
-        // Verify SplitMiniPlayerViewController Light Mode notice banner renders legible dark ink
+        // Verify SplitMiniPlayerViewController enforces V21 fixed dark cinema polarity with luminous legible ink
         let lightStage2VC = SplitMiniPlayerViewController(
             store: AppStateStore.shared,
             site: SimulatorDemoFixtures.demoSite,
             video: SimulatorDemoFixtures.featuredVideo
         )
-        lightStage2VC.overrideUserInterfaceStyle = .light
         let lightStage2Nav = UINavigationController(rootViewController: lightStage2VC)
         lightStage2Nav.overrideUserInterfaceStyle = .light
         _ = await mountInWindow(
@@ -4430,21 +4434,26 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             wantLandscape: wantLandscape
         )
         await settle(seconds: 0.20)
-        lightStage2VC.showNoticeBannerForTesting("浅色小窗提示横幅可读性验证", showAction: true)
+        XCTAssertEqual(
+            lightStage2VC.overrideUserInterfaceStyle,
+            .dark,
+            "V21 SplitMiniPlayerViewController must enforce fixed .dark cinema polarity even inside a Light Mode host window"
+        )
+        lightStage2VC.showNoticeBannerForTesting("深色影院小窗提示横幅可读性验证", showAction: true)
         XCTAssertFalse(lightStage2VC.noticeBannerCardForTesting.isHidden)
-        XCTAssertEqual(lightStage2VC.noticeLabelForTesting.text, "浅色小窗提示横幅可读性验证")
-        var nr: CGFloat = 1.0
-        var ng: CGFloat = 1.0
-        var nb: CGFloat = 1.0
-        var na: CGFloat = 1.0
+        XCTAssertEqual(lightStage2VC.noticeLabelForTesting.text, "深色影院小窗提示横幅可读性验证")
+        var nr: CGFloat = 0.0
+        var ng: CGFloat = 0.0
+        var nb: CGFloat = 0.0
+        var na: CGFloat = 0.0
         lightStage2VC.noticeLabelForTesting.textColor
-            .resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+            .resolvedColor(with: lightStage2VC.traitCollection)
             .getRed(&nr, green: &ng, blue: &nb, alpha: &na)
         let noticeInkLuma = 0.2126 * nr + 0.7152 * ng + 0.0722 * nb
-        XCTAssertLessThan(
+        XCTAssertGreaterThan(
             noticeInkLuma,
-            0.35,
-            "SplitMiniPlayerViewController Light Mode notice banner text must use dark readable ink (luma=\(noticeInkLuma))"
+            0.60,
+            "V21 fixed-dark SplitMiniPlayerViewController notice banner text must render crisp luminous light ink (luma=\(noticeInkLuma))"
         )
 
         // 3. Track 3 (VideoDetailViewController Guide Source Removal)
@@ -5851,7 +5860,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             try await captureWindow(window, filename: "\(prefix)_23_duo_outer_vertical_dock.png", settleSeconds: 0.35)
         }
 
-        // 4b. Duo Inner Landscape (820 × 740) — Regular horizontal size class uses centered top glass capsule + full-bleed dual cabin
+        // 4b. Duo Inner Landscape (820 × 740) — V21 Right-edge vertical Liquid Glass dock (56pt, vertically centered below status area, auto-hides on Detail) + 100% full-bleed stage + ZERO top glass capsule
         NSLog("[SIM16] 4b-duoInnerLandscape-resize")
         UIView.performWithoutAnimation {
             window.frame = duoInnerLandscapeBounds
@@ -5879,26 +5888,106 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         NSLog("[SIM16] 4b-duoInnerLandscape-assert")
         let duoInnerLandscapeSnapshot = duoCoordinator.currentPostureSnapshotForTesting
         XCTAssertEqual(duoInnerLandscapeSnapshot.posture, .duoInnerLandscape)
-        XCTAssertFalse(duoInnerLandscapeSnapshot.usesVerticalSideDock)
-        XCTAssertTrue(duoInnerLandscapeSnapshot.usesTopGlassCapsuleNav)
+        XCTAssertTrue(duoInnerLandscapeSnapshot.usesVerticalSideDock, "V21 Duo Inner Landscape must enable right vertical dock")
+        XCTAssertFalse(duoInnerLandscapeSnapshot.usesTopGlassCapsuleNav, "V21 Duo Inner Landscape must NEVER use top glass capsule nav")
         XCTAssertFalse(duoInnerLandscapeSnapshot.usesBottomFloatingDock)
+        XCTAssertFalse(duoInnerLandscapeSnapshot.isDuoUnfoldedDualCabin, "V21 flat unfolded Duo Inner Landscape must render 100% full-bleed single stage")
         XCTAssertEqual(
             duoCoordinator.currentShellModeDescriptionForTesting,
-            "padTopCapsule",
-            "Duo Inner Landscape regular-width posture must activate padTopCapsule shell mode"
+            "duoVerticalSideDock",
+            "V21 Duo Inner Landscape posture must activate duoVerticalSideDock shell mode"
         )
         let duoInnerTopBar = try XCTUnwrap(
             duoCoordinator.padTopTabBarViewForTesting,
-            "Duo Inner Landscape must mount MarcoPadTopTabBarView"
+            "Root coordinator retains MarcoPadTopTabBarView for Book/iPad postures"
         )
-        XCTAssertFalse(duoInnerTopBar.isHidden, "Duo Inner Landscape must keep MarcoPadTopTabBarView visible")
-        XCTAssertFalse(duoInnerTopBar.isVisuallyHiddenForTesting)
+        XCTAssertTrue(duoInnerTopBar.isHidden || duoInnerTopBar.isVisuallyHiddenForTesting, "Top glass capsule must stay hidden in Duo Inner Landscape")
+        let duoVerticalDock = try XCTUnwrap(
+            duoCoordinator.verticalSideDockViewForTesting,
+            "V21 Duo Inner Landscape must mount MarcoVerticalSideDockView"
+        )
+        XCTAssertFalse(duoVerticalDock.isHidden, "Vertical side dock must be visible on Duo Inner Landscape Home")
+        XCTAssertFalse(duoVerticalDock.isVisuallyHiddenForTesting, "Vertical side dock must not be visually hidden on Duo Inner Landscape Home")
+        let vDockFrame = duoVerticalDock.convert(duoVerticalDock.bounds, to: window)
+        XCTAssertEqual(vDockFrame.width, MarcoVerticalSideDockView.dockWidth, accuracy: 1.0, "Vertical side dock width must be strictly 56pt")
+        XCTAssertGreaterThanOrEqual(
+            duoVerticalDock.topActionSurfaceFrameInSelfForTesting.minY,
+            56.0,
+            "Vertical side dock capsules must sit strictly below top-right status/camera zone"
+        )
+        if let innerHomeVC = findDescendant(ofType: HomeViewController.self, in: duoCoordinator),
+           let firstPill = innerHomeVC.topRightPillViewsForTesting.first,
+           let lastPill = innerHomeVC.topRightPillViewsForTesting.last
+        {
+            let lastPillFrame = lastPill.convert(lastPill.bounds, to: window)
+            XCTAssertLessThanOrEqual(
+                lastPillFrame.maxX,
+                window.bounds.width - 110.0,
+                "V21 Duo Inner Landscape Home right pills (\(lastPillFrame)) must avoid top-right status/signal cluster (>= 112pt)"
+            )
+            if let brandHeader = findSubview(ofType: MarcoBrandHeaderView.self, in: innerHomeVC.view), !brandHeader.isHidden {
+                let brandFrame = brandHeader.convert(brandHeader.bounds, to: window)
+                let firstPillFrame = firstPill.convert(firstPill.bounds, to: window)
+                XCTAssertLessThanOrEqual(
+                    abs(brandFrame.midY - firstPillFrame.midY),
+                    8.0,
+                    "V21 Duo Home left brand (\(brandFrame)) and right pills (\(firstPillFrame)) must sit horizontally level on Row 1"
+                )
+            }
+        }
         if let innerNav = duoCoordinator.currentActiveNavigationController() {
             XCTAssertEqual(
                 innerNav.additionalSafeAreaInsets.right,
                 0.0,
                 accuracy: 0.01,
-                "Duo Inner Landscape active nav must keep additionalSafeAreaInsets.right == 0"
+                "Duo Inner Landscape active nav must keep additionalSafeAreaInsets.right == 0 for 100% full-bleed Hero"
+            )
+            // Pushing Detail must auto-collapse right vertical dock while keeping top-right [下载][收藏] visible & avoiding status zone
+            let landscapeDetailVC = VideoDetailViewController(
+                store: AppStateStore.shared,
+                site: SimulatorDemoFixtures.demoSite,
+                video: SimulatorDemoFixtures.featuredVideo,
+                initialSources: [],
+                autoResumeHistory: nil
+            )
+            innerNav.pushViewController(landscapeDetailVC, animated: false)
+            await settle(seconds: 0.45)
+            UIView.performWithoutAnimation {
+                window.setNeedsLayout()
+                window.layoutIfNeeded()
+                landscapeDetailVC.view.setNeedsLayout()
+                landscapeDetailVC.view.layoutIfNeeded()
+            }
+            XCTAssertTrue(
+                duoVerticalDock.isVisuallyHiddenForTesting,
+                "V21 right vertical dock must auto-collapse when secondary Detail page is pushed"
+            )
+            XCTAssertFalse(
+                landscapeDetailVC.isDuoBookDualPaneActiveForTesting,
+                "V21 flat unfolded Duo Inner Landscape Detail must render full-bleed single stage (not dual-cabin)"
+            )
+            XCTAssertFalse(
+                landscapeDetailVC.headerDownloadButtonForTesting.isHidden,
+                "V21 Detail top-right Download capsule must stay visible in Duo Inner Landscape"
+            )
+            XCTAssertFalse(
+                landscapeDetailVC.headerFavoriteButtonForTesting.isHidden,
+                "V21 Detail top-right Favorite capsule must stay visible in Duo Inner Landscape"
+            )
+            let favFrame = landscapeDetailVC.headerFavoriteButtonForTesting.convert(
+                landscapeDetailVC.headerFavoriteButtonForTesting.bounds,
+                to: window
+            )
+            XCTAssertLessThanOrEqual(
+                favFrame.maxX,
+                window.bounds.width - 110.0,
+                "V21 Duo Detail top-right Favorite pill (\(favFrame)) must clear top-right status/signal area"
+            )
+            innerNav.popToRootViewController(animated: false)
+            await settle(seconds: 0.25)
+            XCTAssertFalse(
+                duoVerticalDock.isVisuallyHiddenForTesting,
+                "V21 right vertical dock must restore cleanly after popping back to Duo Inner Landscape Home"
             )
         }
         XCTAssertTrue(
@@ -5910,7 +5999,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             try await captureWindow(window, filename: "\(prefix)_24_duo_inner_landscape_vertical_dock.png", settleSeconds: 0.35)
         }
 
-        // 4c. Duo Inner Portrait (780 × 820) — Regular horizontal size class keeps centered top glass capsule
+        // 4c. Duo Inner Portrait (780 × 820) — V21 Centered bottom floating Liquid Glass dock (maxWidth 430pt), ZERO top capsule nav
         NSLog("[SIM16] 4c-duoInnerPortrait")
         MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.duoInnerPortrait)
         UIView.performWithoutAnimation {
@@ -5924,16 +6013,29 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let duoInnerPortraitSnapshot = duoCoordinator.currentPostureSnapshotForTesting
         XCTAssertEqual(duoInnerPortraitSnapshot.posture, .duoInnerPortrait)
         XCTAssertFalse(duoInnerPortraitSnapshot.usesVerticalSideDock)
-        XCTAssertTrue(duoInnerPortraitSnapshot.usesTopGlassCapsuleNav)
-        XCTAssertFalse(duoInnerPortraitSnapshot.usesBottomFloatingDock)
+        XCTAssertFalse(duoInnerPortraitSnapshot.usesTopGlassCapsuleNav, "V21 Duo Inner Portrait must NEVER use top glass capsule nav")
+        XCTAssertTrue(duoInnerPortraitSnapshot.usesBottomFloatingDock, "V21 Duo Inner Portrait must enable centered bottom floating dock")
         XCTAssertEqual(
             duoCoordinator.currentShellModeDescriptionForTesting,
-            "padTopCapsule",
-            "Duo Inner Portrait regular-width posture must use padTopCapsule shell mode"
+            "compactDock",
+            "V21 Duo Inner Portrait posture must use compactDock shell mode (bottom floating dock)"
         )
-        XCTAssertFalse(duoInnerTopBar.isHidden, "Top glass capsule must remain visible in Duo Inner Portrait")
-        XCTAssertFalse(duoInnerTopBar.isVisuallyHiddenForTesting, "Top glass capsule must not be visually hidden in Duo Inner Portrait")
-        XCTAssertTrue(duoOuterDock.isHidden || duoOuterDock.alpha < 0.05, "Compact bottom dock must hide in Duo Inner Portrait")
+        XCTAssertTrue(duoInnerTopBar.isHidden || duoInnerTopBar.isVisuallyHiddenForTesting, "Top glass capsule must stay hidden in Duo Inner Portrait")
+        XCTAssertTrue(duoVerticalDock.isHidden || duoVerticalDock.isVisuallyHiddenForTesting, "Vertical side dock must stay hidden in Duo Inner Portrait")
+        XCTAssertFalse(duoOuterDock.isHidden, "Centered bottom floating dock must be visible in Duo Inner Portrait")
+        XCTAssertGreaterThan(duoOuterDock.alpha, 0.9, "Centered bottom floating dock must be visually visible in Duo Inner Portrait")
+        let portraitDockFrame = duoOuterDock.convert(duoOuterDock.bounds, to: window)
+        XCTAssertLessThanOrEqual(
+            portraitDockFrame.width,
+            431.0,
+            "V21 Duo Inner Portrait bottom floating dock width must be capped at 430pt (got \(portraitDockFrame.width))"
+        )
+        XCTAssertEqual(
+            portraitDockFrame.midX,
+            window.bounds.midX,
+            accuracy: 2.0,
+            "V21 Duo Inner Portrait bottom floating dock must be horizontally centered"
+        )
         XCTAssertTrue(
             findChildDescendant(ofType: UITabBarController.self, in: duoCoordinator) === persistentDuoTabController,
             "Duo Inner Landscape -> Inner Portrait must preserve exact same UITabBarController instance"

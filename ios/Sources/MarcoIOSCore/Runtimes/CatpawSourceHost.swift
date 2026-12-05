@@ -507,15 +507,34 @@ public actor CatpawSourceHost {
         networkResetCount
     }
 
+    private var inFlightNetworkResetTask: Task<Void, Never>?
+
     /// Rotates the Swift loopback `URLSession` and signals the embedded Node.js `host.cjs`
     /// (`POST /<secret>/_reset_network`) to destroy `http.globalAgent`, `https.globalAgent`,
     /// and `undici` idle keep-alive sockets across the main thread and every active worker isolate.
+    /// Single-flight coalesced so rapid VPN toggles never race session rotation or `_reset_network`.
     public func resetNetworkPools() async {
+        if let existing = inFlightNetworkResetTask {
+            await existing.value
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self = self else { return }
+            await self.performResetNetworkPoolsLocked()
+        }
+        inFlightNetworkResetTask = task
+        await task.value
+        if inFlightNetworkResetTask == task {
+            inFlightNetworkResetTask = nil
+        }
+    }
+
+    private func performResetNetworkPoolsLocked() async {
         networkResetCount += 1
         if !customSessionInjected {
             let old = session
             session = Self.makeLoopbackSession()
-            old.invalidateAndCancel()
+            old.marcoCancelTasksAndGracefullyInvalidate()
         }
         guard let activeBase = baseUrl,
               let resetUrl = URL(string: "\(activeBase.absoluteString)/_reset_network")

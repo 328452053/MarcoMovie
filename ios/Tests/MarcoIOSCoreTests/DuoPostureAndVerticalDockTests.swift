@@ -121,33 +121,31 @@ final class DuoPostureAndVerticalDockTests: XCTestCase {
 
             XCTAssertEqual(metrics.posture, .duoInnerLandscape)
             XCTAssertEqual(metrics.partialFoldMode, .none)
-            XCTAssertEqual(metrics.verticalBarEdge, .none)
+            XCTAssertEqual(metrics.verticalBarEdge, .trailing)
             XCTAssertTrue(metrics.isDuoInnerLandscape)
-            XCTAssertTrue(metrics.isDuoUnfoldedDualCabin)
-            XCTAssertFalse(metrics.usesVerticalSideDock)
+            XCTAssertFalse(metrics.isDuoUnfoldedDualCabin, "Flat unfolded .duoInnerLandscape must render 100% full-bleed single stage (only isDuoBook splits)")
+            XCTAssertTrue(metrics.usesVerticalSideDock, ".duoInnerLandscape must activate right-edge vertical dock")
             XCTAssertFalse(metrics.usesBottomFloatingDock)
-            XCTAssertTrue(metrics.usesTopGlassCapsuleNav)
+            XCTAssertFalse(metrics.usesTopGlassCapsuleNav, ".duoInnerLandscape must never use top glass capsule nav")
             XCTAssertFalse(metrics.hasVerticalHinge)
             XCTAssertEqual(metrics.evenGridColumns, 4)
-            XCTAssertEqual(metrics.duoGridColumnsPerPane, 2)
-            XCTAssertEqual(metrics.verticalSideDockRect, .zero)
-            XCTAssertEqual(metrics.contentRightInsetForVerticalDock, 0.0, accuracy: 1e-6)
+            XCTAssertEqual(metrics.topNavAnchorRect, .zero)
 
-            // Centered top glass capsule nav clears status bar cleanly
-            XCTAssertEqual(metrics.topNavAnchorRect.midX, metrics.bounds.midX, accuracy: 1e-6)
-            XCTAssertEqual(metrics.topNavAnchorRect.height, 46.0, accuracy: 1e-6)
-            XCTAssertGreaterThanOrEqual(metrics.topNavAnchorRect.minY, 32.0)
+            // Right-edge 56pt vertical dock sits strictly below top-right status area
+            XCTAssertEqual(metrics.verticalSideDockRect.width, DuoPostureLayoutMath.defaultVerticalDockWidth, accuracy: 1e-6)
+            XCTAssertGreaterThan(metrics.verticalSideDockRect.height, 120.0)
+            XCTAssertGreaterThanOrEqual(metrics.verticalSideDockRect.minY, 64.0)
+            XCTAssertLessThanOrEqual(metrics.verticalSideDockRect.maxX, w - DuoPostureLayoutMath.defaultVerticalDockTrailingMargin + 1e-6)
+            XCTAssertGreaterThan(metrics.contentRightInsetForVerticalDock, 60.0)
 
-            // Dual cabins split full usable width [0, w] cleanly with zero right dock occlusion
-            XCTAssertEqual(metrics.leadingPaneRect.minX, 0.0, accuracy: 1e-6)
-            XCTAssertFalse(metrics.leadingPaneRect.intersects(metrics.trailingPaneRect))
-            XCTAssertGreaterThan(metrics.trailingPaneRect.minX, metrics.leadingPaneRect.maxX)
-            XCTAssertEqual(metrics.trailingPaneRect.maxX, w, accuracy: 1e-6)
-            XCTAssertEqual(metrics.leadingPaneRect.width, metrics.trailingPaneRect.width, accuracy: 1e-6)
+            // Full-bleed single stage (leadingPaneRect == bounds, trailingPaneRect == .zero)
+            XCTAssertEqual(metrics.leadingPaneRect, metrics.bounds)
+            XCTAssertEqual(metrics.trailingPaneRect, .zero)
 
-            // Single-pane modal sits strictly inside trailingPaneRect
-            XCTAssertGreaterThanOrEqual(metrics.singlePaneModalRect.minX, metrics.trailingPaneRect.minX)
-            XCTAssertLessThanOrEqual(metrics.singlePaneModalRect.maxX, metrics.trailingPaneRect.maxX)
+            // Top-row trailing avoidance reserves 112~132pt for top-right status clock/ring-signal cluster
+            let trailingAvoid = DuoPostureLayoutMath.duoTopRowTrailingAvoidance(for: metrics)
+            XCTAssertGreaterThanOrEqual(trailingAvoid, 112.0)
+            XCTAssertLessThanOrEqual(trailingAvoid, 132.0)
         }
     }
 
@@ -168,16 +166,15 @@ final class DuoPostureAndVerticalDockTests: XCTestCase {
         XCTAssertEqual(metrics.partialFoldMode, .none)
         XCTAssertEqual(metrics.verticalBarEdge, .none)
         XCTAssertTrue(metrics.isDuoInnerPortrait)
-        XCTAssertTrue(metrics.usesTopGlassCapsuleNav)
-        XCTAssertFalse(metrics.usesBottomFloatingDock)
+        XCTAssertFalse(metrics.usesTopGlassCapsuleNav, ".duoInnerPortrait must never use top glass capsule nav")
+        XCTAssertTrue(metrics.usesBottomFloatingDock, ".duoInnerPortrait must use centered bottom floating dock (maxWidth 430pt)")
         XCTAssertFalse(metrics.usesVerticalSideDock)
         XCTAssertFalse(metrics.isDuoUnfoldedDualCabin)
         XCTAssertEqual(metrics.evenGridColumns, 4)
         XCTAssertEqual(metrics.verticalSideDockRect, .zero)
         XCTAssertEqual(metrics.contentRightInsetForVerticalDock, 0.0, accuracy: 1e-6)
-        XCTAssertEqual(metrics.topNavAnchorRect.midX, metrics.bounds.midX, accuracy: 1e-6)
-        XCTAssertEqual(metrics.topNavAnchorRect.height, 46.0, accuracy: 1e-6)
-        XCTAssertGreaterThanOrEqual(metrics.topNavAnchorRect.minY, 32.0)
+        XCTAssertEqual(metrics.topNavAnchorRect, .zero)
+        XCTAssertEqual(DuoPostureLayoutMath.duoInnerPortraitBottomDockMaxWidth, 430.0, accuracy: 1e-6)
     }
 
     // MARK: - 4. Partially Folded Tabletop (Simulated & Runtime-Reflected Horizontal Crease)

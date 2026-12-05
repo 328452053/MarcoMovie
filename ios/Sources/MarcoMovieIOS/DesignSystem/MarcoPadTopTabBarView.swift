@@ -173,6 +173,7 @@ public final class MarcoPadTopTabBarView: UIView, UIPointerInteractionDelegate {
     // MARK: - Setup
 
     private func setupHierarchy() {
+        overrideUserInterfaceStyle = .dark
         backgroundColor = .clear
         isOpaque = false
         clipsToBounds = false

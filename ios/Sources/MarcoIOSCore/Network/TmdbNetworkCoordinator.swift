@@ -37,6 +37,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     public static let coldStartProbeTimeoutSeconds: TimeInterval = 0.8
     public static let noVpnDirectProbeTimeoutSeconds: TimeInterval = 1.8
     public static let clearLogoHardTimeoutSeconds: TimeInterval = 1.6
+    public static let clearLogoMetadataTimeoutSeconds: TimeInterval = 3.0
+    public static let clearLogoImageDownloadTimeoutSeconds: TimeInterval = 3.5
     public static let directProbeTimeoutSeconds: TimeInterval = 2.6
     public static let customMirrorTimeoutSeconds: TimeInterval = 3.0
     public static let circuitBreakerDurationSeconds: TimeInterval = 120.0
@@ -45,7 +47,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     private static let recentApiSuccessWindowSeconds: TimeInterval = 300.0
     private static let sharedImagesCacheLimit = 64
     private static let sharedImagesCacheTtlSeconds: TimeInterval = 900.0
-    public static let sharedIncludeImageLanguage = "zh,cn,null,en,ja"
+    public static let sharedIncludeImageLanguage = "zh,cn,tw,hk,null,en,ja,ko"
     private static let officialApiBaseUrl = "https://api.themoviedb.org"
     private static let officialApiBackupHost = "api.tmdb.org"
     private static let officialImageBaseUrl = "https://image.tmdb.org"
@@ -60,7 +62,11 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             options: []
         ),
         try! NSRegularExpression(
-            pattern: #"[\s·\-_:：\(\[\（【]*Season\s*0?\d+[\s\)\]\）】]*$"#,
+            pattern: #"[\s·\-_:：\(\[\（【]*(?:Season|Part)\s*0?\d+[\s\)\]\）】]*$"#,
+            options: [.caseInsensitive]
+        ),
+        try! NSRegularExpression(
+            pattern: #"[\s·\-_:：\(\[\（【]*S0?[1-9]\d?[\s\)\]\）】]*$"#,
             options: [.caseInsensitive]
         ),
         try! NSRegularExpression(

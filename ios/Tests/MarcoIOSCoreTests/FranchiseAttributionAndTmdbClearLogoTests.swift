@@ -354,16 +354,16 @@ final class FranchiseAttributionAndTmdbClearLogoTests: XCTestCase {
         )
         XCTAssertNotNil(resolvedA)
         XCTAssertFalse(sawW1280.withLock { $0 }, "TMDB ClearLogo must NEVER request invalid /t/p/w1280/ bucket")
-        XCTAssertTrue(sawOriginal.withLock { $0 }, "TMDB ClearLogo must request /t/p/original/ first")
-        XCTAssertFalse(sawW500.withLock { $0 })
-        XCTAssertEqual(resolvedA?.sourceUrl, "https://image.tmdb.org/t/p/original/br2049_logo.png")
+        XCTAssertTrue(sawW500.withLock { $0 }, "V21 TMDB ClearLogo must request fast /t/p/w500/ first")
+        XCTAssertFalse(sawOriginal.withLock { $0 }, "When w500 succeeds, slow /t/p/original/ fallback should not be needed")
+        XCTAssertEqual(resolvedA?.sourceUrl, "https://image.tmdb.org/t/p/w500/br2049_logo.png")
         XCTAssertFalse(TmdbNetworkCoordinator.shared.isCircuitOpen(for: .image))
 
-        // 1B. When /t/p/original/ returns HTTP 400, NEVER trip .image breaker & immediately fall back to w500
+        // 1B. When /t/p/w500/ returns HTTP 400/404, NEVER trip .image breaker & immediately fall back to /t/p/original/
         for statusCode in [400, 404] {
             TmdbNetworkCoordinator.shared.resetCircuitBreakers()
-            let sawOrigFail = FranchiseLockedBox(false)
-            let sawFallback500 = FranchiseLockedBox(false)
+            let sawW500Fail = FranchiseLockedBox(false)
+            let sawFallbackOriginal = FranchiseLockedBox(false)
             let movieId = 60200 + statusCode
             let title = statusCode == 400 ? "降临" : "火星救援"
             let originalTitle = statusCode == 400 ? "Arrival" : "The Martian"
@@ -405,12 +405,12 @@ final class FranchiseAttributionAndTmdbClearLogoTests: XCTestCase {
                         ],
                     ])
                 }
-                if url.path.hasSuffix("/t/p/original/fb_\(statusCode).png") {
-                    sawOrigFail.withLock { $0 = true }
+                if url.path.hasSuffix("/t/p/w500/fb_\(statusCode).png") {
+                    sawW500Fail.withLock { $0 = true }
                     return .text("Client Error \(statusCode)", statusCode: statusCode)
                 }
-                if url.path.hasSuffix("/t/p/w500/fb_\(statusCode).png") {
-                    sawFallback500.withLock { $0 = true }
+                if url.path.hasSuffix("/t/p/original/fb_\(statusCode).png") {
+                    sawFallbackOriginal.withLock { $0 = true }
                     return .data(fallbackLogoPng, statusCode: 200, contentType: "image/png")
                 }
                 return .text("Not Found", statusCode: 404)
@@ -429,10 +429,10 @@ final class FranchiseAttributionAndTmdbClearLogoTests: XCTestCase {
                 isPrivate: false,
                 session: session
             )
-            XCTAssertNotNil(resolved, "HTTP \(statusCode) on /t/p/original/ must immediately fall back to /t/p/w500/")
-            XCTAssertTrue(sawOrigFail.withLock { $0 })
-            XCTAssertTrue(sawFallback500.withLock { $0 })
-            XCTAssertEqual(resolved?.sourceUrl, "https://image.tmdb.org/t/p/w500/fb_\(statusCode).png")
+            XCTAssertNotNil(resolved, "HTTP \(statusCode) on /t/p/w500/ must immediately fall back to /t/p/original/")
+            XCTAssertTrue(sawW500Fail.withLock { $0 })
+            XCTAssertTrue(sawFallbackOriginal.withLock { $0 })
+            XCTAssertEqual(resolved?.sourceUrl, "https://image.tmdb.org/t/p/original/fb_\(statusCode).png")
             XCTAssertFalse(
                 TmdbNetworkCoordinator.shared.isCircuitOpen(for: .image),
                 "HTTP \(statusCode) must NEVER trip .image circuit breaker"

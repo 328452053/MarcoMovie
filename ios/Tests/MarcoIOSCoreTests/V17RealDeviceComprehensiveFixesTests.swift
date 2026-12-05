@@ -1701,8 +1701,8 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(landscapeCardW, 236.0)
         XCTAssertLessThanOrEqual(landscapeCardW, 276.0)
 
-        // 5E. ALL postures: zero vertical side dock, native bottom dock (compact) vs top glass capsule (regular/iPad)
-        let postureSamples: [(expected: MarcoDevicePosture, metrics: DuoPostureMetrics, expectBottomDock: Bool, expectTopCapsule: Bool)] = [
+        // 5E. Posture matrix: V21 Duo Inner Landscape uses right vertical dock, Duo Inner Portrait uses bottom dock, iPad & Duo Book use top glass capsule
+        let postureSamples: [(expected: MarcoDevicePosture, metrics: DuoPostureMetrics, expectVerticalDock: Bool, expectBottomDock: Bool, expectTopCapsule: Bool)] = [
             (
                 .compactPhone,
                 DuoPostureLayoutMath.resolvePosture(
@@ -1710,7 +1710,7 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
                     isPadIdiom: false, horizontalRegular: false, verticalCompact: false,
                     safeAreaTop: 59, safeAreaBottom: 34
                 ),
-                true, false
+                false, true, false
             ),
             (
                 .duoOuterCompact,
@@ -1720,7 +1720,7 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
                     safeAreaTop: 44, safeAreaBottom: 24,
                     detectedVerticalBarEdge: .trailing
                 ),
-                true, false
+                false, true, false
             ),
             (
                 .duoInnerLandscape,
@@ -1729,7 +1729,7 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
                     isPadIdiom: false, horizontalRegular: true, verticalCompact: false,
                     safeAreaTop: 0, safeAreaBottom: 20
                 ),
-                false, true
+                true, false, false
             ),
             (
                 .duoInnerPortrait,
@@ -1738,7 +1738,7 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
                     isPadIdiom: false, horizontalRegular: true, verticalCompact: false,
                     safeAreaTop: 0, safeAreaBottom: 20
                 ),
-                false, true
+                false, true, false
             ),
             (
                 .duoPartiallyFolded,
@@ -1748,7 +1748,7 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
                     safeAreaTop: 24, safeAreaBottom: 20,
                     simulatedOverride: .duoBookFolded
                 ),
-                false, true
+                false, false, true
             ),
             (
                 .duoPartiallyFolded,
@@ -1758,7 +1758,7 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
                     safeAreaTop: 24, safeAreaBottom: 20,
                     simulatedOverride: .duoTabletop
                 ),
-                false, false
+                false, false, false
             ),
             (
                 .padPortrait,
@@ -1767,7 +1767,7 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
                     isPadIdiom: true, horizontalRegular: true, verticalCompact: false,
                     safeAreaTop: 0, safeAreaBottom: 20
                 ),
-                false, true
+                false, false, true
             ),
             (
                 .padLandscape,
@@ -1776,17 +1776,23 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
                     isPadIdiom: true, horizontalRegular: true, verticalCompact: false,
                     safeAreaTop: 0, safeAreaBottom: 20
                 ),
-                false, true
+                false, false, true
             ),
         ]
 
         for sample in postureSamples {
             let m = sample.metrics
             XCTAssertEqual(m.posture, sample.expected)
-            XCTAssertFalse(m.usesVerticalSideDock, "Vertical side dock must be disabled on posture \(m.posture)")
-            XCTAssertEqual(m.verticalBarEdge, .none, "verticalBarEdge must be .none on posture \(m.posture)")
-            XCTAssertEqual(m.contentRightInsetForVerticalDock, 0.0, accuracy: 1e-6)
-            XCTAssertEqual(m.verticalSideDockRect, .zero)
+            XCTAssertEqual(m.usesVerticalSideDock, sample.expectVerticalDock, "Mismatch usesVerticalSideDock on posture \(m.posture)")
+            if sample.expectVerticalDock {
+                XCTAssertEqual(m.verticalBarEdge, .trailing)
+                XCTAssertEqual(m.verticalSideDockRect.width, DuoPostureLayoutMath.defaultVerticalDockWidth, accuracy: 1e-6)
+                XCTAssertGreaterThan(m.contentRightInsetForVerticalDock, 60.0)
+            } else {
+                XCTAssertEqual(m.verticalBarEdge, .none, "verticalBarEdge must be .none on posture \(m.posture)")
+                XCTAssertEqual(m.contentRightInsetForVerticalDock, 0.0, accuracy: 1e-6)
+                XCTAssertEqual(m.verticalSideDockRect, .zero)
+            }
             XCTAssertEqual(m.usesBottomFloatingDock, sample.expectBottomDock, "Mismatch usesBottomFloatingDock on \(m.posture)")
             XCTAssertEqual(m.usesTopGlassCapsuleNav, sample.expectTopCapsule, "Mismatch usesTopGlassCapsuleNav on \(m.posture)")
             if m.isPad {

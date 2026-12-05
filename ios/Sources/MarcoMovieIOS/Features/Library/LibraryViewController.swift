@@ -1389,6 +1389,7 @@ public final class FavoritesCollectionViewController: UIViewController,
     private var dataSource: UICollectionViewDiffableDataSource<Int, FavoriteItem>!
     private var needsDataRefresh = false
     private var hasLoadedInitialData = false
+    private var networkObserver: NSObjectProtocol?
 
     public init(store: AppStateStore = .shared) {
         self.store = store
@@ -1401,6 +1402,9 @@ public final class FavoritesCollectionViewController: UIViewController,
     }
 
     deinit {
+        if let observer = networkObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -1415,23 +1419,25 @@ public final class FavoritesCollectionViewController: UIViewController,
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoStateDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoPrivacyDidChange, object: nil)
-        nc.addObserver(self, selector: #selector(handleNetworkEnvironmentDidChange), name: .marcoNetworkEnvironmentDidChange, object: nil)
-        hasLoadedInitialData = true
-        needsDataRefresh = false
-        reloadFavorites()
-    }
-
-    @objc private func handleNetworkEnvironmentDidChange() {
-        Task { @MainActor [weak self] in
-            guard let self = self, let cv = self.collectionView else { return }
-            for cell in cv.visibleCells {
-                if let posterCell = cell as? PosterCardCell {
-                    posterCell.reloadArtworkIfNeeded()
-                } else if let landscapeCell = cell as? LandscapeCardCell {
-                    landscapeCell.reloadArtworkIfNeeded()
+        networkObserver = nc.addObserver(
+            forName: .marcoNetworkEnvironmentDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, let cv = self.collectionView else { return }
+                for cell in cv.visibleCells {
+                    if let posterCell = cell as? PosterCardCell {
+                        posterCell.reloadArtworkIfNeeded()
+                    } else if let landscapeCell = cell as? LandscapeCardCell {
+                        landscapeCell.reloadArtworkIfNeeded()
+                    }
                 }
             }
         }
+        hasLoadedInitialData = true
+        needsDataRefresh = false
+        reloadFavorites()
     }
 
     public override func viewWillAppear(_ animated: Bool) {
@@ -1667,6 +1673,7 @@ public final class WatchHistoryListViewController: UIViewController,
     private let undoToastButton = UIButton(type: .system)
     private var lastDeletedHistory: WatchHistoryItem?
     private var undoHideTask: Task<Void, Never>?
+    private var networkObserver: NSObjectProtocol?
 
     public init(store: AppStateStore = .shared) {
         self.store = store
@@ -1680,6 +1687,9 @@ public final class WatchHistoryListViewController: UIViewController,
 
     deinit {
         undoHideTask?.cancel()
+        if let observer = networkObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -1696,23 +1706,25 @@ public final class WatchHistoryListViewController: UIViewController,
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoStateDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoPrivacyDidChange, object: nil)
-        nc.addObserver(self, selector: #selector(handleNetworkEnvironmentDidChange), name: .marcoNetworkEnvironmentDidChange, object: nil)
-        hasLoadedInitialData = true
-        needsDataRefresh = false
-        reloadHistory()
-    }
-
-    @objc private func handleNetworkEnvironmentDidChange() {
-        Task { @MainActor [weak self] in
-            guard let self = self, let cv = self.collectionView else { return }
-            for cell in cv.visibleCells {
-                if let historyCell = cell as? HistoryPosterWallCell {
-                    historyCell.reloadArtworkIfNeeded()
-                } else if let posterCell = cell as? PosterCardCell {
-                    posterCell.reloadArtworkIfNeeded()
+        networkObserver = nc.addObserver(
+            forName: .marcoNetworkEnvironmentDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, let cv = self.collectionView else { return }
+                for cell in cv.visibleCells {
+                    if let historyCell = cell as? HistoryPosterWallCell {
+                        historyCell.reloadArtworkIfNeeded()
+                    } else if let posterCell = cell as? PosterCardCell {
+                        posterCell.reloadArtworkIfNeeded()
+                    }
                 }
             }
         }
+        hasLoadedInitialData = true
+        needsDataRefresh = false
+        reloadHistory()
     }
 
     public override func viewWillAppear(_ animated: Bool) {
@@ -3171,6 +3183,8 @@ public final class LibraryViewController: UIViewController,
 
     // MARK: - Init
 
+    private var networkObserver: NSObjectProtocol?
+
     public init(store: AppStateStore = .shared) {
         self.store = store
         super.init(nibName: nil, bundle: nil)
@@ -3182,6 +3196,9 @@ public final class LibraryViewController: UIViewController,
     }
 
     deinit {
+        if let observer = networkObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -3349,14 +3366,16 @@ public final class LibraryViewController: UIViewController,
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoStateDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoPrivacyDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoDownloadsDidChange, object: nil)
-        nc.addObserver(self, selector: #selector(handleNetworkEnvironmentDidChange), name: .marcoNetworkEnvironmentDidChange, object: nil)
-    }
-
-    @objc private func handleNetworkEnvironmentDidChange() {
-        Task { @MainActor [weak self] in
-            guard let self = self else { return }
-            for cell in self.tableView.visibleCells {
-                (cell as? MineRecentWatchStripCell)?.reloadVisibleArtworkIfNeeded()
+        networkObserver = nc.addObserver(
+            forName: .marcoNetworkEnvironmentDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                for cell in self.tableView.visibleCells {
+                    (cell as? MineRecentWatchStripCell)?.reloadVisibleArtworkIfNeeded()
+                }
             }
         }
     }

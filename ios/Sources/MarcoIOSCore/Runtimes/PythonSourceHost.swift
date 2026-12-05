@@ -988,6 +988,7 @@ public actor PythonSourceHost {
     private var lastSyncedCredentialsFingerprint: String?
     private var lastSyncedSandboxDir: String?
     private var networkResetCount: Int = 0
+    private var inFlightNetworkResetTask: Task<Void, Never>?
 
     public init(
         transport: PythonNativeBridgeTransport? = nil,
@@ -1019,7 +1020,24 @@ public actor PythonSourceHost {
 
     /// Cancels all active in-flight Python spider calls immediately and closes open sessions
     /// so urllib3 / requests / httpx keep-alive pools pinned to dead VPN tunnels are purged.
+    /// Single-flight coalesced so burst VPN transitions never race `cancelCall` with `closeAll`.
     public func resetNetworkPools() async {
+        if let existing = inFlightNetworkResetTask {
+            await existing.value
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self = self else { return }
+            await self.performResetNetworkPoolsLocked()
+        }
+        inFlightNetworkResetTask = task
+        await task.value
+        if inFlightNetworkResetTask == task {
+            inFlightNetworkResetTask = nil
+        }
+    }
+
+    private func performResetNetworkPoolsLocked() async {
         networkResetCount += 1
         let activeSnapshot = activeCallIdsBySessionId
         activeCallIdsBySessionId.removeAll()

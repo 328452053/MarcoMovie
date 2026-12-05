@@ -369,8 +369,8 @@ public final class AiOAuthCoordinator: @unchecked Sendable {
 
     public static func copilotHeaders() -> [String: String] {
         [
-            "Editor-Version": "MarcoMovie/0.8.1",
-            "Editor-Plugin-Version": "MarcoMovie/0.8.1",
+            "Editor-Version": "MarcoMovie/0.8.2",
+            "Editor-Plugin-Version": "MarcoMovie/0.8.2",
             "Copilot-Integration-Id": "vscode-chat",
         ]
     }

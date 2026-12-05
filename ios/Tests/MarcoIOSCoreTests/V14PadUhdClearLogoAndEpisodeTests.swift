@@ -498,12 +498,12 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
             session: sessionA
         )
         XCTAssertNotNil(resolvedA)
-        XCTAssertTrue(sawOriginal.withLock { $0 }, "TMDB ClearLogo must request /t/p/original/ first")
-        XCTAssertFalse(sawW500.withLock { $0 }, "When original succeeds, w500 fallback should not be needed")
-        XCTAssertTrue(resolvedA?.sourceUrl.contains("/t/p/original/v14_retina_logo.png") == true)
+        XCTAssertTrue(sawW500.withLock { $0 }, "V21 TMDB ClearLogo must request fast /t/p/w500/ first")
+        XCTAssertFalse(sawOriginal.withLock { $0 }, "When w500 succeeds, /t/p/original/ fallback should not be needed")
+        XCTAssertTrue(resolvedA?.sourceUrl.contains("/t/p/w500/v14_retina_logo.png") == true)
         XCTAssertGreaterThan(resolvedA?.pixelWidth ?? 0, 800)
 
-        // 3B. When original returns 404, TMDB ClearLogo must automatically fall back to w500
+        // 3B. When w500 returns 404, TMDB ClearLogo must automatically fall back to original
         let sawFallbackOriginal = V14LockedBox(false)
         let sawFallbackW500 = V14LockedBox(false)
         let sdLogoPng = try makeCoreTextWordmarkPng(text: "INCEPTION", width: 520, height: 140, fontSize: 62.0)
@@ -529,12 +529,12 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
                     ],
                 ])
             }
-            if url.path.hasSuffix("/t/p/original/v14_fallback_logo.png") {
-                sawFallbackOriginal.withLock { $0 = true }
-                return .text("Not Found", statusCode: 404)
-            }
             if url.path.hasSuffix("/t/p/w500/v14_fallback_logo.png") {
                 sawFallbackW500.withLock { $0 = true }
+                return .text("Not Found", statusCode: 404)
+            }
+            if url.path.hasSuffix("/t/p/original/v14_fallback_logo.png") {
+                sawFallbackOriginal.withLock { $0 = true }
                 return .data(sdLogoPng, statusCode: 200, contentType: "image/png")
             }
             return .text("Not Found", statusCode: 404)
@@ -552,9 +552,9 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
             session: sessionB
         )
         XCTAssertNotNil(resolvedB)
-        XCTAssertTrue(sawFallbackOriginal.withLock { $0 }, "TMDB ClearLogo must try /t/p/original/ first")
-        XCTAssertTrue(sawFallbackW500.withLock { $0 }, "TMDB ClearLogo must fall back to w500 when original returns 404")
-        XCTAssertTrue(resolvedB?.sourceUrl.contains("/t/p/w500/v14_fallback_logo.png") == true)
+        XCTAssertTrue(sawFallbackW500.withLock { $0 }, "V21 TMDB ClearLogo must try fast /t/p/w500/ first")
+        XCTAssertTrue(sawFallbackOriginal.withLock { $0 }, "V21 TMDB ClearLogo must fall back to /t/p/original/ when w500 returns 404")
+        XCTAssertTrue(resolvedB?.sourceUrl.contains("/t/p/original/v14_fallback_logo.png") == true)
         #endif
         #endif
     }

@@ -898,7 +898,8 @@ public final class CinemaDepthTitleView: UIView {
         maxWidth: CGFloat = 320,
         maxHeight: CGFloat = 78,
         alignment: NSTextAlignment = .center,
-        forceRetryWithEnrichedMetadata: Bool = false
+        forceRetryWithEnrichedMetadata: Bool = false,
+        ignoreMissCache: Bool = false
     ) {
         let cacheStore = CinemaDecodedLogoCacheStore.shared
         let keys = cacheStore.makeDecodedLogoKeys(for: video, override: override)
@@ -1019,7 +1020,8 @@ public final class CinemaDepthTitleView: UIView {
                     override: override,
                     headers: headers,
                     tmdbApiKey: tmdbApiKey,
-                    isPrivate: isPrivate
+                    isPrivate: isPrivate,
+                    ignoreMissCache: ignoreMissCache
                 )
                 wasAlreadyInRawCache = false
             }

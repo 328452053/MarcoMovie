@@ -189,8 +189,8 @@ def parse_version_tuple(version_str: str) -> tuple[int, int, int]:
 
 
 def read_ios_edition_version(path: Path = EDITION_VERSIONS_PATH) -> tuple[str, str]:
-    version = "0.8.1"
-    build = "108"
+    version = "0.8.2"
+    build = "109"
     if path.is_file():
         data = json.loads(path.read_text(encoding="utf-8")).get("ios", {})
         version = str(data.get("versionName") or version)
@@ -583,6 +583,49 @@ def png_dimensions(path: Path) -> tuple[int, int]:
 # ==============================================================================
 
 
+def _patch_quickjs_free_runtime(quickjs_c_path: Path) -> None:
+    """Harden `JS_FreeRuntime` in the synced iOS QuickJS copy so interrupted
+    VPN teardown never aborts the process on residual `rt->gc_obj_list` nodes.
+    Never modifies the upstream `flutter/` copy."""
+    src = quickjs_c_path.read_text(encoding="utf-8")
+    marker = "/* Marco V21 QuickJS runtime teardown hardening"
+    if marker in src:
+        return
+
+    old_head = (
+        "    rt->in_free = true;\n"
+        "    JS_FreeValueRT(rt, rt->current_exception);\n"
+    )
+    new_head = (
+        "    rt->in_free = true;\n"
+        "    rt->interrupt_handler = NULL;\n"
+        "    rt->interrupt_opaque = NULL;\n"
+        "    JS_FreeValueRT(rt, rt->current_exception);\n"
+        "    rt->current_exception = JS_NULL;\n"
+    )
+    if old_head not in src:
+        raise RuntimeError(f"Expected JS_FreeRuntime header not found in {quickjs_c_path}")
+    src = src.replace(old_head, new_head, 1)
+
+    old_assert = "    assert(list_empty(&rt->gc_obj_list));\n"
+    new_cleanup = (
+        "    /* Marco V21 QuickJS runtime teardown hardening: safely unlink residual gc_obj_list nodes */\n"
+        "    if (!list_empty(&rt->gc_obj_list)) {\n"
+        "        JS_RunGC(rt);\n"
+        "        if (!list_empty(&rt->gc_obj_list)) {\n"
+        "            list_for_each_safe(el, el1, &rt->gc_obj_list) {\n"
+        "                list_del(el);\n"
+        "                init_list_head(el);\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+    )
+    if old_assert not in src:
+        raise RuntimeError(f"Expected gc_obj_list assert not found in {quickjs_c_path}")
+    src = src.replace(old_assert, new_cleanup, 1)
+    quickjs_c_path.write_text(src, encoding="utf-8")
+
+
 def sync_quickjs_sources(
     src_dir: Path = QUICKJS_SRC_DIR,
     dst_dir: Path = CQUICKJS_DST_DIR,
@@ -601,6 +644,8 @@ def sync_quickjs_sources(
             raise FileNotFoundError(f"Missing QuickJS C file: {src}")
         dst = dst_dir / c_name
         shutil.copy2(src, dst)
+        if c_name == "quickjs.c":
+            _patch_quickjs_free_runtime(dst)
         copied.append(dst)
 
     for h_file in sorted(src_dir.glob("*.h")):

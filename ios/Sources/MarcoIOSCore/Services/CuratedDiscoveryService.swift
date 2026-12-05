@@ -91,7 +91,7 @@ private final class CuratedDiscoveryStateBox: @unchecked Sendable {
         let old = doubanSession
         doubanSession = Self.makeDoubanSession()
         lock.unlock()
-        old.invalidateAndCancel()
+        old.marcoCancelTasksAndGracefullyInvalidate()
     }
 
     func reset() {

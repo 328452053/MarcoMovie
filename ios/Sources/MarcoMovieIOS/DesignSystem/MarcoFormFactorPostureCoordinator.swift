@@ -64,6 +64,10 @@ public final class MarcoFormFactorPostureCoordinator {
         }()
 
         let resolvedWindowScene = windowScene ?? window?.windowScene
+        let detectedVerticalBarEdge = probeVerticalBarEdge(
+            from: traitCollection,
+            windowScene: resolvedWindowScene
+        )
         let detectedRegions = probeReservedRegions(
             from: resolvedWindowScene,
             window: window,
@@ -80,7 +84,7 @@ public final class MarcoFormFactorPostureCoordinator {
             safeAreaBottom: Double(safeAreaInsets.bottom),
             safeAreaRight: Double(safeAreaInsets.right),
             hingeWidth: DuoPostureLayoutMath.defaultVerticalHingeWidth,
-            detectedVerticalBarEdge: nil,
+            detectedVerticalBarEdge: detectedVerticalBarEdge,
             detectedReservedRegions: detectedRegions,
             simulatedOverride: effectiveOverride
         )
