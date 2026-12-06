@@ -659,6 +659,9 @@ final class TvSeriesScrapeDialog {
                         }
                     }
 
+                    boolean sameWork =
+                            cand.subjectId.equals(record.subjectId)
+                                    && cand.source.equals(record.metadataSource);
                     record.matchedTitle = cand.title;
                     record.metadataSource = cand.source;
                     record.subjectId = cand.subjectId;
@@ -683,8 +686,15 @@ final class TvSeriesScrapeDialog {
                             if (tmdb.hasLogo()) logoUrl = tmdb.logoUrl;
                         }
                     }
+                    if (logoUrl.isEmpty()) {
+                        String galleryUrl =
+                                TvClearLogoResolver.findPreferredGalleryLogo(
+                                        cand.title, year, !"movie".equals(cand.kind));
+                        if (galleryUrl != null && !galleryUrl.isEmpty()) logoUrl = galleryUrl;
+                        else if (sameWork) logoUrl = record.logoUrl;
+                    }
                     record.backdropUrl = backdropUrl == null ? "" : backdropUrl;
-                    record.logoUrl = logoUrl == null ? "" : logoUrl;
+                    record.logoUrl = logoUrl;
                     SeriesScrapeStore.save(a, siteKey, videoId, rawTitle, record);
                     if (!record.backdropUrl.isEmpty() || !record.logoUrl.isEmpty()) {
                         SeriesScrapeStore.saveArtworkOverride(

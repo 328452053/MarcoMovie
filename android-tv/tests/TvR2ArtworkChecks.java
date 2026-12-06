@@ -62,6 +62,14 @@ public final class TvR2ArtworkChecks {
         return selectedLogo("FROM", "FROM", "FROM", "en", candidates);
     }
 
+    private static JSONObject tvTranslation(String language, String region, String name)
+            throws Exception {
+        return new JSONObject()
+                .put("iso_639_1", language)
+                .put("iso_3166_1", region)
+                .put("data", new JSONObject().put("name", name));
+    }
+
     private static String selectedLogo(
             String display,
             String localized,
@@ -147,6 +155,11 @@ public final class TvR2ArtworkChecks {
         check(
                 selectedLogo("FROM 第二季", "From", "FROM", "en", english).endsWith("/original.png"),
                 "Season qualifiers and case preserve a retained English release title");
+        check(
+                selectedLogo("1883 第一季", "1883", "1883", "en", english).endsWith("/original.png")
+                        && selectedLogo("1923", "黄石前传", "1923", "en", english).isEmpty()
+                        && selectedLogo("222", "222", "2:22", "en", english).isEmpty(),
+                "Verified numeric release titles qualify while translated and different numeric titles do not");
         JSONObject korean =
                 new JSONObject()
                         .put("id", 3)
@@ -178,6 +191,29 @@ public final class TvR2ArtworkChecks {
                                 .logoUrl
                                 .isEmpty(),
                 "A non-English production needs the mainland title to match its registered English release title");
+        JSONArray translations = korean.getJSONObject("translations").getJSONArray("translations");
+        translations.put(tvTranslation("zh", "TW", "異能")).put(tvTranslation("zh", "CN", "Moving"));
+        check(
+                TvTmdbArtworkClient.parseTmdbDetailsJson(
+                                "3", "tv", korean.toString(), "", "Moving", "")
+                        .logoUrl
+                        .endsWith("/original.png"),
+                "The mainland release title can confirm a registered English name despite a Taiwanese translation");
+        translations.put(tvTranslation("zh", "CN", "异能"));
+        TvTmdbArtworkClient.ArtworkResult mainland =
+                TvTmdbArtworkClient.parseTmdbDetailsJson(
+                        "3", "tv", korean.toString(), "", "Moving", "Moving");
+        check(
+                mainland.logoUrl.isEmpty() && "异能".equals(mainland.localizedWebLogoTitle),
+                "A mainland translation overrides an untranslated search field and redirects the fallback search");
+        korean.remove("translations");
+        korean.put("name", "异能").put("original_name", "Moving").put("original_language", "en");
+        check(
+                TvTmdbArtworkClient.parseTmdbDetailsJson(
+                                "3", "tv", korean.toString(), "", "Moving", "Moving")
+                        .logoUrl
+                        .isEmpty(),
+                "The localized detail title protects translated works when the translations array is unavailable");
         String bilingualCard =
                 "<a m=\"{&quot;t&quot;:&quot;FROM official English logo&quot;,&quot;turl&quot;:&quot;https://tse1-mm.cn.bing.net/th/id/OIP.EnglishFixtureId&quot;}\"></a>"
                         + "<a m=\"{&quot;t&quot;:&quot;FROM 简体中文片名 logo&quot;,&quot;turl&quot;:&quot;https://tse1-mm.cn.bing.net/th/id/OIP.ChineseFixtureId&quot;}\"></a>";
@@ -276,7 +312,7 @@ public final class TvR2ArtworkChecks {
                             && "熊家餐馆".equals(translated.localizedWebLogoTitle)
                             && retained != null
                             && retained.logoUrl.endsWith("/english.png"),
-                    "Production search and detail requests preserve the zh-CN title even when the unlocalized response is English");
+                    "Localized search and detail distinguish mainland translations from retained English titles");
             AtomicInteger probes = new AtomicInteger();
             TvTmdbArtworkClient.ArtworkResult promoted =
                     TvTmdbArtworkClient.preferSimplifiedLogo(
@@ -310,6 +346,25 @@ public final class TvR2ArtworkChecks {
                                     == promoted
                             && probes.get() == 1,
                     "A verified simplified web logo outranks eligible English TMDB artwork for every caller with one probe");
+            TvTmdbArtworkClient.clearCache();
+            AtomicInteger galleryAttempts = new AtomicInteger();
+            TvTmdbArtworkClient.GalleryLogoProbe recoveringGallery =
+                    (type, id) ->
+                            galleryAttempts.incrementAndGet() == 1 ? null : "/recovered-cn.png";
+            TvTmdbArtworkClient.ArtworkResult duringOutage =
+                    TvTmdbArtworkClient.preferSimplifiedLogo(
+                            retained, "FROM", recoveringGallery, ignored -> "");
+            TvTmdbArtworkClient.ArtworkResult afterRecovery =
+                    TvTmdbArtworkClient.preferSimplifiedLogo(
+                            retained, "FROM", recoveringGallery, ignored -> "");
+            check(
+                    duringOutage != null
+                            && !duringOutage.hasLogo()
+                            && retained.backdropUrl.equals(duringOutage.backdropUrl)
+                            && afterRecovery.simplifiedLogo
+                            && "/recovered-cn.png".equals(afterRecovery.logoUrl)
+                            && galleryAttempts.get() == 2,
+                    "A temporary gallery outage preserves the backdrop and retries the same show before sealing a non-mainland selection");
             TvTmdbArtworkClient.clearCache();
             check(
                     TvTmdbArtworkClient.preferSimplifiedLogo(retained, "FROM", ignored -> "")
@@ -783,7 +838,7 @@ public final class TvR2ArtworkChecks {
                         return;
                     }
                     byte[] resp =
-                            ("{\"results\":[{\"id\":9001,\"media_type\":\"tv\",\"name\":\"中断恢复剧\","
+                            ("{\"results\":[{\"id\":9001,\"media_type\":\"tv\",\"original_language\":\"ko\",\"name\":\"中断恢复剧\","
                                             + "\"first_air_date\":\"2024-05-01\",\"backdrop_path\":\"/ok_bd.jpg\"}]}")
                                     .getBytes(StandardCharsets.UTF_8);
                     ex.sendResponseHeaders(200, resp.length);
@@ -847,9 +902,12 @@ public final class TvR2ArtworkChecks {
                             && (mockBase + "/t/p/original/ok_logo.png").equals(recovered.logoUrl),
                     "Cancelled/transient resolveArtwork does NOT poison NEGATIVE_CACHE_UNTIL");
             check(
-                    detailQuery.get().contains("append_to_response=images")
-                            && !detailQuery.get().contains("language="),
-                    "Movie and TV shared detail request leaves appended logo languages unfiltered");
+                    detailQuery.get().contains("append_to_response=images,translations")
+                            && detailQuery.get().contains("language=zh-CN")
+                            && detailQuery
+                                    .get()
+                                    .contains("include_image_language=zh,en,null,cn,ko"),
+                    "Localized detail requests include Chinese and English logos as well as untagged and original-language backdrops");
         } finally {
             cancelExec.shutdownNow();
             tmdbMock.stop(0);
@@ -1324,6 +1382,26 @@ public final class TvR2ArtworkChecks {
                             && cachedEmptyDetail == null
                             && detailEmptyHits.get() == hitsAfterEmptyDetail,
                     "[1G] Valid empty detail JSON {\"id\":8802,\"images\":{\"backdrops\":[],\"logos\":[]}} still negative-caches");
+            TvTmdbArtworkClient.ArtworkResult knownIdentity =
+                    TvTmdbArtworkClient.resolveMetadataWithConfig(
+                            testKey, mockBase, mockBase, "DetailEmptyShow", "2024", true, null);
+            AtomicInteger webRequests = new AtomicInteger();
+            TvTmdbArtworkClient.ArtworkResult regional =
+                    TvTmdbArtworkClient.preferSimplifiedLogo(
+                            knownIdentity,
+                            "DetailEmptyShow",
+                            (kind, id) -> "tv".equals(kind) && "8802".equals(id) ? "/cn.png" : "",
+                            ignored -> {
+                                webRequests.incrementAndGet();
+                                return "/web.png";
+                            });
+            check(
+                    regional != null
+                            && regional.simplifiedLogo
+                            && "/cn.png".equals(regional.logoUrl)
+                            && webRequests.get() == 0
+                            && detailEmptyHits.get() == hitsAfterEmptyDetail,
+                    "A verified TMDB ID with no API images goes directly to the matching mainland gallery before Bing");
         } finally {
             detailErrServer.stop(0);
             TvTmdbArtworkClient.clearCache();

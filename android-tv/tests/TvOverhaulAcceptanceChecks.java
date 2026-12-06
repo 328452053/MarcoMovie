@@ -305,7 +305,8 @@ public final class TvOverhaulAcceptanceChecks {
         List<String> logoCands =
                 TvClearLogoResolver.parseBingClearLogoCandidates(bingLogoHtml, "漫长的季节");
         check(
-                logoCands.contains(
+                logoCands.get(0).equals("https://i0.hdslb.com/bfs/archive/mcdjj_logo.png")
+                        && logoCands.contains(
                                 "https://tse1-mm.cn.bing.net/th/id/OIP.CleanLogo998877HaEK?o=7&pid=1.7")
                         && logoCands.contains("https://i0.hdslb.com/bfs/archive/mcdjj_logo.png")
                         && !logoCands.toString().contains("BadCctvLogo1111HaEK")
@@ -694,6 +695,48 @@ public final class TvOverhaulAcceptanceChecks {
                         && TvClearLogoResolver.matchesClearLogoCaption(
                                 "《宝珠》简体中文剧名透明logo png", "宝珠", "宝珠", "宝珠"),
                 "Bing caption verifier rejects wrong quoted titles and English logo captions for short Chinese titles");
+
+        check(
+                TvClearLogoResolver.matchesClearLogoCaption(
+                                "《可能的爱》官方片名字标 透明PNG", "可能的爱", "可能的爱", "可能的爱")
+                        && !TvClearLogoResolver.matchesClearLogoCaption(
+                                "《每时每刻》英文版片名手写字标", "每时每刻", "每时每刻", "每时每刻")
+                        && !TvClearLogoResolver.matchesClearLogoCaption(
+                                "《每时每刻》剧照海报", "每时每刻", "每时每刻", "每时每刻"),
+                "Web title lettering accepts an exact credited Chinese wordmark and rejects English artwork or stills");
+
+        Cms.Video genreMovie = new Cms.Video();
+        genreMovie.tag = "剧情 / 喜剧";
+        check(
+                !ImmersivePoster.likelySeries(genreMovie),
+                "Drama and comedy film genres use the movie gallery");
+        genreMovie.tag = "剧情 / 欧美剧";
+        check(
+                ImmersivePoster.likelySeries(genreMovie),
+                "A series category still uses the TV gallery");
+        java.nio.file.Path previousCache = java.nio.file.Files.createTempDirectory("tv076-logo");
+        String previousKey = TvClearLogoResolver.logoCacheKey("可能的爱", "2026");
+        java.nio.file.Path oldLogo =
+                previousCache.resolve(
+                        "tv_clearlogo_v6_web_"
+                                + Integer.toHexString(previousKey.hashCode())
+                                + ".png");
+        try {
+            java.nio.file.Files.write(oldLogo, new byte[512]);
+            check(
+                    TvClearLogoResolver.findDiskLogo(previousCache.toFile(), "可能的爱", "2026", false)
+                                    .isEmpty()
+                            && TvClearLogoResolver.previousDiskLogo(
+                                            previousCache.toFile(), "可能的爱", "2026", false)
+                                    .endsWith(oldLogo.getFileName().toString())
+                            && TvClearLogoResolver.previousDiskLogo(
+                                            previousCache.toFile(), "可能的爱", "2025", false)
+                                    .isEmpty(),
+                    "0.7.6 artwork remains available for the same work after a failed refresh, without preventing a new lookup");
+        } finally {
+            java.nio.file.Files.deleteIfExists(oldLogo);
+            java.nio.file.Files.deleteIfExists(previousCache);
+        }
 
         // 5b. Detail Backdrop scroll round-trip brightness & scrim invariance
         String posterSrc = readTvSrc("ImmersivePoster.java");

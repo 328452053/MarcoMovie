@@ -101,6 +101,20 @@ final class TvTmdbArtworkClient {
         boolean hasAnyArtwork() {
             return hasBackdrop() || hasLogo();
         }
+
+        ArtworkResult withLogo(String url, boolean simplified) {
+            return new ArtworkResult(
+                    tmdbId,
+                    mediaType,
+                    backdropUrl,
+                    backdropOriginalUrl,
+                    url,
+                    localizedWebLogoTitle,
+                    simplified,
+                    width,
+                    height,
+                    fetchedAtMs);
+        }
     }
 
     private static final LruCache<String, ArtworkResult> ARTWORK_CACHE = new LruCache<>(128);
@@ -120,7 +134,7 @@ final class TvTmdbArtworkClient {
     private static volatile String lastProbeError = "";
     private static volatile okhttp3.OkHttpClient tmdbOkClient;
 
-    private static okhttp3.OkHttpClient getTmdbOkHttpClient() {
+    static okhttp3.OkHttpClient getTmdbOkHttpClient() {
         okhttp3.OkHttpClient existing = tmdbOkClient;
         if (existing != null) return existing;
         synchronized (TvTmdbArtworkClient.class) {
@@ -394,7 +408,7 @@ final class TvTmdbArtworkClient {
             List<String> altTitles) {
         if (ctx == null || !hasValidApiKey(ctx)) return null;
         ArtworkResult metadata =
-                resolveArtworkWithConfig(
+                resolveMetadataWithConfig(
                         getApiKey(ctx),
                         getApiBaseUrl(ctx),
                         getImageBaseUrl(ctx),
@@ -402,16 +416,32 @@ final class TvTmdbArtworkClient {
                         cleanYear,
                         likelyTvSeries,
                         altTitles);
-        return preferSimplifiedLogo(metadata, cleanTitle, TvClearLogoResolver::probeSimplifiedLogo);
+        return preferSimplifiedLogo(
+                metadata,
+                cleanTitle,
+                TvPublicLogoGallery::findSimplifiedLogoById,
+                TvClearLogoResolver::probeSimplifiedLogo);
     }
 
     interface SimplifiedLogoProbe {
         String find(String title);
     }
 
+    interface GalleryLogoProbe {
+        String find(String mediaType, String tmdbId);
+    }
+
     static ArtworkResult preferSimplifiedLogo(
             ArtworkResult metadata, String displayTitle, SimplifiedLogoProbe probe) {
-        if (metadata == null || !metadata.hasLogo() || metadata.simplifiedLogo) return metadata;
+        return preferSimplifiedLogo(metadata, displayTitle, (kind, id) -> "", probe);
+    }
+
+    static ArtworkResult preferSimplifiedLogo(
+            ArtworkResult metadata,
+            String displayTitle,
+            GalleryLogoProbe gallery,
+            SimplifiedLogoProbe web) {
+        if (metadata == null || metadata.simplifiedLogo) return metadata;
         ArtworkResult cached = LOCALIZED_LOGOS.get(metadata);
         if (cached != null) return cached;
         String query =
@@ -430,22 +460,26 @@ final class TvTmdbArtworkClient {
                     () -> {
                         ArtworkResult done = LOCALIZED_LOGOS.get(metadata);
                         if (done != null) return done;
-                        String replacement = probe.find(query);
-                        if (Thread.currentThread().isInterrupted()) return null;
+                        String replacement = gallery.find(metadata.mediaType, metadata.tmdbId);
+                        if (isCallerCancelled(RequestScope.current())) return null;
+                        boolean galleryUnavailable = replacement == null;
+                        if (galleryUnavailable || replacement.isEmpty()) {
+                            try {
+                                replacement = web.find(query);
+                            } catch (RuntimeException unavailable) {
+                                replacement = null;
+                            }
+                        }
+                        if (isCallerCancelled(RequestScope.current())) return null;
+                        boolean noReplacement = replacement == null || replacement.isEmpty();
+                        if (galleryUnavailable && noReplacement) {
+                            // A temporary outage cannot make an English or regionless logo the
+                            // persisted selection. Keep the backdrop and allow the next lookup.
+                            return metadata.hasLogo() ? metadata.withLogo("", false) : metadata;
+                        }
+                        if (replacement == null) return metadata;
                         ArtworkResult selected =
-                                replacement.isEmpty()
-                                        ? metadata
-                                        : new ArtworkResult(
-                                                metadata.tmdbId,
-                                                metadata.mediaType,
-                                                metadata.backdropUrl,
-                                                metadata.backdropOriginalUrl,
-                                                replacement,
-                                                metadata.localizedWebLogoTitle,
-                                                true,
-                                                metadata.width,
-                                                metadata.height,
-                                                metadata.fetchedAtMs);
+                                noReplacement ? metadata : metadata.withLogo(replacement, true);
                         LOCALIZED_LOGOS.put(metadata, selected);
                         return selected;
                     });
@@ -453,7 +487,7 @@ final class TvTmdbArtworkClient {
             Thread.currentThread().interrupt();
             return null;
         } catch (Exception unavailable) {
-            return metadata;
+            return metadata.hasLogo() ? metadata.withLogo("", false) : metadata;
         }
     }
 
@@ -469,6 +503,26 @@ final class TvTmdbArtworkClient {
     }
 
     static ArtworkResult resolveArtworkWithConfig(
+            String rawApiKey,
+            String rawApiBase,
+            String rawImageBase,
+            String cleanTitle,
+            String cleanYear,
+            boolean likelyTvSeries,
+            List<String> altTitles) {
+        ArtworkResult result =
+                resolveMetadataWithConfig(
+                        rawApiKey,
+                        rawApiBase,
+                        rawImageBase,
+                        cleanTitle,
+                        cleanYear,
+                        likelyTvSeries,
+                        altTitles);
+        return result != null && result.hasAnyArtwork() ? result : null;
+    }
+
+    static ArtworkResult resolveMetadataWithConfig(
             String rawApiKey,
             String rawApiBase,
             String rawImageBase,
@@ -492,7 +546,7 @@ final class TvTmdbArtworkClient {
                         .toLowerCase(Locale.ROOT);
         long now = System.currentTimeMillis();
         ArtworkResult cached = ARTWORK_CACHE.get(cacheKey);
-        if (cached != null && (now - cached.fetchedAtMs) < CACHE_TTL_MS) {
+        if (isFresh(cached, now)) {
             return cached;
         }
         Long negUntil = NEGATIVE_CACHE_UNTIL.get(cacheKey);
@@ -514,7 +568,7 @@ final class TvTmdbArtworkClient {
                             year,
                             likelyTvSeries,
                             sanitizedAlts);
-            if (outcome != null && outcome.result != null && outcome.result.hasAnyArtwork()) {
+            if (outcome != null && outcome.result != null) {
                 return outcome.result;
             }
             if (outcome != null && outcome.interrupted && !isCallerCancelled(callerScope)) {
@@ -528,7 +582,7 @@ final class TvTmdbArtworkClient {
                                 year,
                                 likelyTvSeries,
                                 sanitizedAlts);
-                if (retry != null && retry.result != null && retry.result.hasAnyArtwork()) {
+                if (retry != null && retry.result != null) {
                     return retry.result;
                 }
             }
@@ -584,7 +638,7 @@ final class TvTmdbArtworkClient {
                 () -> {
                     ArtworkResult recheck = ARTWORK_CACHE.get(cacheKey);
                     long cur = System.currentTimeMillis();
-                    if (recheck != null && (cur - recheck.fetchedAtMs) < CACHE_TTL_MS) {
+                    if (isFresh(recheck, cur)) {
                         return new FetchOutcome(recheck, false, false);
                     }
                     Long neg = NEGATIVE_CACHE_UNTIL.get(cacheKey);
@@ -606,7 +660,7 @@ final class TvTmdbArtworkClient {
                                     altTitles);
                     if (fetched != null
                             && fetched.result != null
-                            && fetched.result.hasAnyArtwork()) {
+                            && !isCallerCancelled(flightScope)) {
                         ARTWORK_CACHE.put(cacheKey, fetched.result);
                         NEGATIVE_CACHE_UNTIL.remove(cacheKey);
                         return fetched;
@@ -622,6 +676,13 @@ final class TvTmdbArtworkClient {
                             ? fetched
                             : new FetchOutcome(null, false, isCallerCancelled(flightScope));
                 });
+    }
+
+    private static boolean isFresh(ArtworkResult result, long now) {
+        // A confirmed identity with no API artwork is still usable for the regional gallery.
+        return result != null
+                && now - result.fetchedAtMs
+                        < (result.hasAnyArtwork() ? CACHE_TTL_MS : NEGATIVE_TTL_MS);
     }
 
     private static boolean isCallerCancelled(RequestScope scope) {
@@ -754,11 +815,11 @@ final class TvTmdbArtworkClient {
                             + mediaType
                             + "/"
                             + tmdbId
-                            // An explicit detail language also filters appended images server-side.
-                            // Keep localized search, but request the full image set for logo
-                            // fallback.
-                            + "?append_to_response=images"
-                            + (englishTitleKey(title).isEmpty() ? "" : ",translations")
+                            // The detail language also filters appended images. Keep Chinese and
+                            // English artwork plus the untagged, usually textless, backdrops.
+                            + "?language=zh-CN&append_to_response=images,translations"
+                            + "&include_image_language=zh,en,null,cn"
+                            + (best[3].isEmpty() ? "" : "," + best[3])
                             + (bearer ? "" : "&api_key=" + URLEncoder.encode(apiKey, "UTF-8"));
             ApiJsonResponse detailRes =
                     httpGetApiJsonDetailed(detailUrl, bearer ? apiKey : "", 2200, 2800);
@@ -776,11 +837,8 @@ final class TvTmdbArtworkClient {
             ArtworkResult parsed =
                     parseTmdbDetailsJson(
                             tmdbId, mediaType, detailRes.body, imageBase, title, best[2]);
-            if (parsed != null && parsed.hasAnyArtwork()) {
-                return new FetchOutcome(parsed, false, false);
-            }
             boolean intr = isCallerCancelled(callerScope);
-            return new FetchOutcome(null, parsed != null && !intr, intr);
+            return new FetchOutcome(intr ? null : parsed, false, intr);
         } catch (Exception e) {
             boolean intr =
                     isCallerCancelled(callerScope)
@@ -868,6 +926,7 @@ final class TvTmdbArtworkClient {
             String bestType = "";
             String bestId = "";
             String localizedTitle = "";
+            String backdropLanguage = "";
             int bestScore = Integer.MIN_VALUE;
 
             for (int i = 0; i < Math.min(12, results.length()); i++) {
@@ -994,10 +1053,16 @@ final class TvTmdbArtworkClient {
                     bestType = mediaType;
                     bestId = String.valueOf(idNum);
                     localizedTitle = name;
+                    String originalLanguage = safeIso(item.optString("original_language", ""));
+                    backdropLanguage =
+                            originalLanguage.matches("[a-z]{2,3}")
+                                            && !originalLanguage.matches("zh|en|cn")
+                                    ? originalLanguage
+                                    : "";
                 }
             }
             if (bestScore < 45 || bestId.isEmpty()) return null;
-            return new String[] {bestType, bestId, localizedTitle};
+            return new String[] {bestType, bestId, localizedTitle, backdropLanguage};
         } catch (Exception ignored) {
             return null;
         }
@@ -1039,7 +1104,7 @@ final class TvTmdbArtworkClient {
                         JSONObject b = backdrops.optJSONObject(i);
                         if (b == null) continue;
                         String fp = b.optString("file_path", "").trim();
-                        if (fp.isEmpty() || fp.endsWith(".svg")) continue;
+                        if (b.isNull("file_path") || fp.isEmpty() || fp.endsWith(".svg")) continue;
                         int w = b.optInt("width", 0);
                         int h = b.optInt("height", 0);
                         double ar = h > 0 ? ((double) w / h) : b.optDouble("aspect_ratio", 0.0);
@@ -1073,7 +1138,7 @@ final class TvTmdbArtworkClient {
             }
             if (bestBackdropPath.isEmpty()) {
                 String rootBackdrop = root.optString("backdrop_path", "").trim();
-                if (!rootBackdrop.isEmpty()) {
+                if (!root.isNull("backdrop_path") && !rootBackdrop.isEmpty()) {
                     bestBackdropPath = rootBackdrop;
                     bestBackdropW = 1280;
                     bestBackdropH = 720;
@@ -1081,30 +1146,30 @@ final class TvTmdbArtworkClient {
             }
 
             String bestLogoPath = "";
-            // The detail response is unlocalized to keep every image. Only the zh-CN search
-            // response can establish whether the mainland title retained the original name.
+            String titleField = "tv".equals(mediaType) ? "name" : "title";
+            JSONObject translations = root.optJSONObject("translations");
+            JSONArray rows =
+                    translations == null ? null : translations.optJSONArray("translations");
+            String mainlandTitle =
+                    mainlandReleaseTitle(
+                            rows, titleField, localizedTitle, titleValue(root, titleField));
             boolean allowEnglish =
                     usesOriginalEnglishTitle(
                             displayedTitle,
-                            localizedTitle,
-                            root.optString(
-                                    "tv".equals(mediaType) ? "original_name" : "original_title",
-                                    ""),
+                            mainlandTitle,
+                            titleValue(root, "original_" + titleField),
                             root.optString("original_language", ""));
             if (!allowEnglish && !englishTitleKey(displayedTitle).isEmpty()) {
                 // Some non-English-language productions use their official English release
                 // name in mainland China. A verified English translation supplies that name.
-                JSONObject translations = root.optJSONObject("translations");
-                JSONArray rows =
-                        translations == null ? null : translations.optJSONArray("translations");
                 for (int i = 0; rows != null && i < rows.length(); i++) {
                     JSONObject row = rows.optJSONObject(i);
                     JSONObject data = row == null ? null : row.optJSONObject("data");
                     if (data != null
                             && usesOriginalEnglishTitle(
                                     displayedTitle,
-                                    localizedTitle,
-                                    data.optString("tv".equals(mediaType) ? "name" : "title", ""),
+                                    mainlandTitle,
+                                    titleValue(data, titleField),
                                     row.optString("iso_639_1", ""))) {
                         allowEnglish = true;
                         break;
@@ -1181,7 +1246,7 @@ final class TvTmdbArtworkClient {
                     backdropUrl,
                     backdropOrigUrl,
                     logoUrl,
-                    allowEnglish || containsCjk(localizedTitle) ? localizedTitle : "",
+                    allowEnglish || containsCjk(mainlandTitle) ? mainlandTitle : "",
                     bestLogoLanguage == LOGO_SIMPLIFIED,
                     bestBackdropW,
                     bestBackdropH,
@@ -1195,6 +1260,32 @@ final class TvTmdbArtworkClient {
     private static final int LOGO_ENGLISH = 2;
     private static final int LOGO_GENERIC_CHINESE = 3;
     private static final int LOGO_SIMPLIFIED = 4;
+
+    private static String titleValue(JSONObject object, String field) {
+        return object == null || object.isNull(field) ? "" : object.optString(field, "").trim();
+    }
+
+    private static String mainlandReleaseTitle(
+            JSONArray rows, String titleField, String searchTitle, String detailTitle) {
+        String mainland = "";
+        for (int i = 0; rows != null && i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null
+                    || !"zh".equals(safeIso(row.optString("iso_639_1")))
+                    || !"cn".equals(safeIso(row.optString("iso_3166_1")))) continue;
+            String title = titleValue(row.optJSONObject("data"), titleField);
+            if (containsCjk(title)) return title;
+            if (mainland.isEmpty()) mainland = title;
+        }
+        // TMDB can populate an untranslated zh-CN field with the original title. An actual
+        // translated name from either zh-CN response takes precedence over that fallback.
+        if (containsCjk(searchTitle)) return searchTitle;
+        if (containsCjk(detailTitle)) return detailTitle;
+        if (!mainland.isEmpty()) return mainland;
+        return searchTitle == null || searchTitle.trim().isEmpty()
+                ? detailTitle
+                : searchTitle.trim();
+    }
 
     static boolean usesOriginalEnglishTitle(
             String displayed, String localized, String original, String originalLanguage) {
@@ -1210,6 +1301,8 @@ final class TvTmdbArtworkClient {
         String normalized = java.text.Normalizer.normalize(title, java.text.Normalizer.Form.NFKD);
         normalized = CN_SEASON_QUALIFIER.matcher(normalized).replaceAll(" ");
         normalized = EN_SEASON_QUALIFIER.matcher(normalized).replaceAll(" ");
+        // Preserve numerically named releases such as 1883 and distinguish 2:22 from 222.
+        if (normalized.trim().matches("[0-9][0-9 :./-]*")) return normalized.trim();
         String key = normalized.toLowerCase(Locale.ROOT).replaceAll("[\\p{M}\\p{P}\\p{S}\\s]+", "");
         return key.matches("[a-z0-9]*[a-z][a-z0-9]*") && !"null".equals(key) ? key : "";
     }

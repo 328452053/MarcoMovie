@@ -516,9 +516,9 @@ final class TvV17DetailScreen {
         // Full-bleed cinema backdrop with Apple TV+ left-aligned directional vignette
         cover = new ImmersivePoster(a, "detail-cover");
         cover.immersiveMode = true;
-        cover.setVideoIdentity(site.key, video.id);
+        cover.setVideoIdentity(site.key, video);
         SeriesScrapeStore.OverrideRecord initScrapeOv =
-                SeriesScrapeStore.load(a, site.key, video.id, video.title);
+                SeriesScrapeStore.load(a, site.key, video.id, video.title, video.year);
         if (initScrapeOv != null && !initScrapeOv.backdropUrl.isEmpty()) {
             lastOverrideBackdrop = initScrapeOv.backdropUrl;
         }
@@ -1297,9 +1297,7 @@ final class TvV17DetailScreen {
         rebuildNameplateBadges();
         populateCast(ImmersivePoster.parseCastNamesFallback(video.director, video.actor));
 
-        boolean likelyTv =
-                ImmersivePoster.likelySeries(video)
-                        || (video.tag != null && video.tag.contains("剧"));
+        boolean likelyTv = ImmersivePoster.likelySeries(video);
         String artwork =
                 verifiedBackdrop != null && !verifiedBackdrop.trim().isEmpty()
                         ? verifiedBackdrop.trim()
@@ -1450,10 +1448,8 @@ final class TvV17DetailScreen {
                     !nextBackdrop.isEmpty()
                             ? nextBackdrop
                             : (video.poster == null ? "" : video.poster);
-            boolean likelyTv =
-                    ImmersivePoster.likelySeries(video)
-                            || (video.tag != null && video.tag.contains("剧"));
-            cover.setVideoIdentity(siteK, video.id);
+            boolean likelyTv = ImmersivePoster.likelySeries(video);
+            cover.setVideoIdentity(siteK, video);
             cover.reloadBackdrop(
                     targetArtwork, video.title, video.year, video.actor, video.director, likelyTv);
         }
@@ -2506,7 +2502,7 @@ final class TvV17DetailScreen {
         if (resolvedSite != null) this.site = resolvedSite;
         if (resolvedVideo != null) this.video = resolvedVideo;
         if (this.video != null) {
-            cover.setVideoIdentity(this.site != null ? this.site.key : "", this.video.id);
+            cover.setVideoIdentity(this.site != null ? this.site.key : "", this.video);
             if (this.video.backdrop != null && !this.video.backdrop.trim().isEmpty()) {
                 cover.setKnownBackdropUrl(this.video.backdrop);
             }

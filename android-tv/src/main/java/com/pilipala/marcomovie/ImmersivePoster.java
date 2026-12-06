@@ -451,7 +451,11 @@ final class ImmersivePoster extends FrameLayout {
     AmbientListener onAmbientChanged;
     LogoListener onLogoResolved;
 
-    void setVideoIdentity(String siteKey, String videoId) {
+    private String currentDoubanId = "";
+
+    void setVideoIdentity(String siteKey, Cms.Video video) {
+        String videoId = video.id;
+        currentDoubanId = extractDirectDoubanId(video);
         this.currentSiteKey = siteKey == null ? "" : siteKey.trim();
         this.currentVideoId = videoId == null ? "" : videoId.trim();
     }
@@ -618,6 +622,9 @@ final class ImmersivePoster extends FrameLayout {
                         || (officialDetails != null && officialDetails.episodesCount > 1);
         java.util.List<String> nextAlts = collectArtworkAltTitles(video, officialDetails);
         boolean yearImproved = !nextYear.isEmpty() && !nextYear.equals(currentYear);
+        String subjectId = extractDirectDoubanId(video);
+        boolean subjectImproved = !subjectId.isEmpty() && !subjectId.equals(currentDoubanId);
+        if (subjectImproved) currentDoubanId = subjectId;
         boolean tvImproved = nextLikelyTv && !currentLikelyTv;
         boolean altsImproved = false;
         if (!nextAlts.isEmpty()) {
@@ -635,7 +642,7 @@ final class ImmersivePoster extends FrameLayout {
 
         boolean needsBackdrop = backdrop.wideBitmap == null || backdrop.wideBitmap.isRecycled();
         if (!needsBackdrop && !needsLogo) return;
-        if (!yearImproved && !tvImproved && !altsImproved) return;
+        if (!yearImproved && !tvImproved && !altsImproved && !subjectImproved) return;
 
         if (needsBackdrop) {
             resolveHdBackdrop(
@@ -655,6 +662,7 @@ final class ImmersivePoster extends FrameLayout {
             if (!cleanTitle.isEmpty()) {
                 final Cms.Video stub = new Cms.Video();
                 stub.id = currentVideoId;
+                stub.doubanId = currentDoubanId;
                 stub.title = currentTitle;
                 stub.year = currentYear;
                 stub.poster = currentAddress;
@@ -989,15 +997,21 @@ final class ImmersivePoster extends FrameLayout {
 
     static boolean likelySeries(Cms.Video item) {
         if (item == null) return false;
-        if ("电影".equals(item.tag)) return false;
-        if (item.tag != null
-                && (item.tag.contains("剧")
-                        || item.tag.contains("动漫")
-                        || item.tag.contains("番")
-                        || item.tag.contains("综艺")
-                        || item.tag.contains("连续"))) {
-            return true;
-        }
+        String tag = item.tag == null ? "" : item.tag;
+        if (tag.contains("电影")) return false;
+        // Film genres such as 剧情 and 喜剧 also contain 剧.
+        String category =
+                tag.replace("剧情", "")
+                        .replace("喜剧", "")
+                        .replace("悲剧", "")
+                        .replace("歌剧", "")
+                        .replace("戏剧", "")
+                        .replace("舞剧", "");
+        if (category.contains("剧")
+                || tag.contains("动漫")
+                || tag.contains("番")
+                || tag.contains("综艺")
+                || tag.contains("连续")) return true;
         if (item.remarks != null
                 && (item.remarks.contains("集")
                         || item.remarks.contains("期")
@@ -1205,7 +1219,7 @@ final class ImmersivePoster extends FrameLayout {
         ArtworkBundle bundle = cachedArtworkBundle(cleanTitle, cleanYear);
         if (context != null) {
             SeriesScrapeStore.OverrideRecord ov =
-                    SeriesScrapeStore.load(context, siteKey, item.id, item.title);
+                    SeriesScrapeStore.load(context, siteKey, item.id, item.title, item.year);
             if (ov != null && (!ov.backdropUrl.isEmpty() || !ov.logoUrl.isEmpty())) {
                 String effBackdrop =
                         !ov.backdropUrl.isEmpty()
@@ -1371,11 +1385,9 @@ final class ImmersivePoster extends FrameLayout {
         if (item != null && item.poster != null && item.poster.contains("fixture.test")) return;
         if (heroCallback == null && directLogoListener == null) {
             TvClearLogoResolver.prewarmClearLogoAsync(
-                    a, siteKey, item, cleanTitle, cleanYear, likelyTvSeries);
+                    a, siteKey, item, cleanTitle, cleanYear, likelyTvSeries, altTitles);
             return;
         }
-        boolean hasAlts = altTitles != null && !altTitles.isEmpty();
-        if (!hasAlts && TvClearLogoResolver.isNegativeCached(cleanTitle, cleanYear)) return;
         TvClearLogoResolver.LOGO_POOL.execute(
                 () -> {
                     if (generation != a.generation || a.isFinishing()) return;
@@ -1391,7 +1403,9 @@ final class ImmersivePoster extends FrameLayout {
                                     likelyTvSeries,
                                     altTitles);
                     if (logoUri == null || logoUri.isEmpty()) return;
-                    mergeResolvedLogoIntoBundle(cleanTitle, cleanYear, logoUri);
+                    if (TvClearLogoResolver.isCurrentSelection(cleanTitle, cleanYear, logoUri)) {
+                        mergeResolvedLogoIntoBundle(cleanTitle, cleanYear, logoUri);
+                    }
                     final String readyLogo = logoUri;
                     a.ui.post(
                             () -> {
@@ -1821,7 +1835,7 @@ final class ImmersivePoster extends FrameLayout {
 
         // Tier 0: Saved SeriesScrapeStore override (backdropUrl + logoUrl)
         SeriesScrapeStore.OverrideRecord ov =
-                SeriesScrapeStore.load(a, siteKey, item.id, item.title);
+                SeriesScrapeStore.load(a, siteKey, item.id, item.title, item.year);
         if (ov != null) {
             if (!ov.logoUrl.isEmpty()) overrideLogo = ov.logoUrl;
             if (!ov.backdropUrl.isEmpty()) overrideBackdrop = ov.backdropUrl;
@@ -2417,6 +2431,7 @@ final class ImmersivePoster extends FrameLayout {
                         : new java.util.ArrayList<>(altTitles);
         final Cms.Video stub = new Cms.Video();
         stub.id = videoIdSnap;
+        stub.doubanId = currentDoubanId;
         stub.title = rawTitle;
         stub.year = rawYear;
         stub.actor = rawActor;
@@ -2459,7 +2474,8 @@ final class ImmersivePoster extends FrameLayout {
                         logoToken,
                         null,
                         onLogoResolved,
-                        this);
+                        this,
+                        altTitlesSnap);
             }
             return;
         }
@@ -2481,7 +2497,8 @@ final class ImmersivePoster extends FrameLayout {
                             hdRevision,
                             null,
                             onLogoResolved,
-                            this);
+                            this,
+                            altTitlesSnap);
                 }
             }
             return;
@@ -2514,7 +2531,8 @@ final class ImmersivePoster extends FrameLayout {
                     token,
                     null,
                     onLogoResolved,
-                    this);
+                    this,
+                    altTitlesSnap);
         }
         final LogoListener earlyDetailLogoCb =
                 onLogoResolved == null
@@ -2536,7 +2554,8 @@ final class ImmersivePoster extends FrameLayout {
                     if (token != hdRevision || generation != a.generation) return;
                     try {
                         SeriesScrapeStore.OverrideRecord ovCheck =
-                                SeriesScrapeStore.load(a, siteKeySnap, videoIdSnap, rawTitle);
+                                SeriesScrapeStore.load(
+                                        a, siteKeySnap, videoIdSnap, rawTitle, cleanYear);
                         boolean hasBackdropOverride =
                                 ovCheck != null && !ovCheck.backdropUrl.isEmpty();
                         // Also check if posterUrl itself is an explicit landscape URL cached on
@@ -2579,7 +2598,8 @@ final class ImmersivePoster extends FrameLayout {
                                             token,
                                             null,
                                             onLogoResolved,
-                                            this);
+                                            this,
+                                            altTitlesSnap);
                                 }
                                 return;
                             }
@@ -2788,7 +2808,8 @@ final class ImmersivePoster extends FrameLayout {
                                 // A configured key can still yield the listing's 3:2 fallback;
                                 // compare the displayed bitmap.
                                 SeriesScrapeStore.OverrideRecord override =
-                                        SeriesScrapeStore.load(a, "", item.id, item.title);
+                                        SeriesScrapeStore.load(
+                                                a, "", item.id, item.title, item.year);
                                 if (override != null && !override.backdropUrl.isEmpty()) return;
                                 String referer =
                                         "https://m.douban.com/movie/subject/" + subjectId + "/";
@@ -2823,7 +2844,9 @@ final class ImmersivePoster extends FrameLayout {
                                     if (seq[0] != token
                                             || generation != a.generation
                                             || a.privateMode) return;
-                                    override = SeriesScrapeStore.load(a, "", item.id, item.title);
+                                    override =
+                                            SeriesScrapeStore.load(
+                                                    a, "", item.id, item.title, item.year);
                                     if (override != null && !override.backdropUrl.isEmpty()) return;
                                     int c0 = HomeAmbient.sample(wide, 0);
                                     int c1 =
