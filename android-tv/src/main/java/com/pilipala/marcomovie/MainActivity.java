@@ -373,6 +373,8 @@ public final class MainActivity extends Activity {
     private Runnable pendingStartupHome;
     private Thread startupSourceThread;
     private boolean startupResumed;
+    private static boolean codecWarmupSubmitted;
+    private volatile boolean codecWarmupAllowed;
     private int attachedScalePercent;
     HomeAmbient homeAmbient;
     HomeDock homeDock;
@@ -1689,9 +1691,72 @@ public final class MainActivity extends Activity {
                                                     + startupDramaCards);
                                 }
                                 reportFullyDrawn();
+                                if (current.home && !modal && activeOnboarding == null) {
+                                    schedulePlaybackCodecWarmup(decor);
+                                }
                                 return true;
                             }
                         });
+    }
+
+    private void schedulePlaybackCodecWarmup(View decor) {
+        if (codecWarmupSubmitted) return;
+        codecWarmupAllowed = true;
+        // The pre-draw observer has found the real home content. Leave the entire next second
+        // to rendering and remote input, then only dispatch from an idle main queue.
+        decor.postDelayed(
+                () ->
+                        Looper.myQueue()
+                                .addIdleHandler(
+                                        () -> {
+                                            if (codecWarmupSubmitted
+                                                    || !codecWarmupAllowed
+                                                    || !startupResumed
+                                                    || !hasWindowFocus()
+                                                    || isOwnModalDialogShowing()
+                                                    || current == null
+                                                    || !current.home
+                                                    || playbackLoading != null
+                                                    || isRecentlyInteracting(1000L)) return false;
+                                            int engine = prefs.getInt(Prefs.PLAYER_ENGINE, 0);
+                                            if ((engine != 0 && engine != 2)
+                                                    || (engine == 0
+                                                            && prefs.getBoolean(
+                                                                    Prefs.TUNNELED_PLAYBACK,
+                                                                    false))) return false;
+                                            codecWarmupSubmitted = true;
+                                            worker.execute(this::warmPlaybackCodecs);
+                                            return false;
+                                        }),
+                1000L);
+    }
+
+    private void warmPlaybackCodecs() {
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            if (!codecWarmupAllowed
+                    || am == null
+                    || am.isLowRamDevice()
+                    || am.getMemoryClass() <= 128) return;
+            ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+            am.getMemoryInfo(memory);
+            Runtime heap = Runtime.getRuntime();
+            if (memory.lowMemory
+                    || memory.availMem <= memory.threshold
+                    || heap.maxMemory() - (heap.totalMemory() - heap.freeMemory())
+                            < 32L * 1024 * 1024) return;
+            // Media3 serializes codec queries. Do not put a second query in front of playback
+            // if a user navigates, presses a key or backgrounds the app during the first query.
+            for (String mime : new String[] {"video/avc", "audio/mp4a-latm"}) {
+                if (!codecWarmupAllowed || isRecentlyInteracting(1000L)) return;
+                androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(
+                        mime, false, false);
+            }
+        } catch (androidx.media3.exoplayer.mediacodec.MediaCodecUtil.DecoderQueryException
+                | RuntimeException
+                | LinkageError ignored) {
+            // The playback renderer will perform its usual decoder selection on demand.
+        }
     }
 
     @Override
@@ -2684,6 +2749,7 @@ public final class MainActivity extends Activity {
     }
 
     void open(Screen s, boolean history) {
+        codecWarmupAllowed = false;
         dismissOnboarding();
         cancelActiveTransition();
         boolean detailToPlayer =
@@ -4008,6 +4074,7 @@ public final class MainActivity extends Activity {
     }
 
     void openPlayer(Cms.Site s, Cms.Video v, Cms.Episode e) {
+        codecWarmupAllowed = false;
         PlaybackController.openPlayer(this, s, v, e);
     }
 
@@ -4586,6 +4653,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        codecWarmupAllowed = false;
         if (playbackControls != null) playbackControls.cancelCommittedSeekPreview();
         startupResumed = false;
         clearStartupBootGuard(getCacheDir());
