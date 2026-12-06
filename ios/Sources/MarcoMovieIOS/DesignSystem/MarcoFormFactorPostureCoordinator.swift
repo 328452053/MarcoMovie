@@ -312,9 +312,23 @@ public final class MarcoFormFactorPostureCoordinator {
         return nil
     }
 
-    /// Live-probes active iOS 27.1+ `UIView.reservedRegionsOfKind:` on BOTH `window` and `rootView`
-    /// via `MMFoldableQueryActiveReservedRegions`, distinguishing active `.division` 40pt fold creases
-    /// from `.occlusion` camera/status regions. NEVER caches empty probe results.
+    /// Computes the bounding union `CGRect` across all active top-edge `.occlusion` reserved regions
+    /// (instead of collapsing to `.first`), matching `DuoPostureLayoutMath.topEdgeOcclusionUnion`.
+    public func topEdgeOcclusionUnionRect(
+        from regions: [DuoReservedRegion],
+        bounds: CGSize
+    ) -> CGRect {
+        let unionRect = DuoPostureLayoutMath.topEdgeOcclusionUnion(
+            from: regions,
+            boundsHeight: Double(bounds.height)
+        )
+        return CGRect(x: unionRect.x, y: unionRect.y, width: unionRect.width, height: unionRect.height)
+    }
+
+    /// Live-probes ALL active iOS 27.1+ `UIView.reservedRegionsOfKind:` on BOTH `window` and `rootView`
+    /// via `MMFoldableQueryActiveReservedRegions`, preserving every active `.occlusion` rect (for bounding
+    /// union in `DuoPostureLayoutMath.topEdgeOcclusionUnion`) and `.division` 40pt fold creases.
+    /// NEVER caches empty probe results.
     public func probeReservedRegions(
         from windowScene: UIWindowScene?,
         window: UIWindow?,

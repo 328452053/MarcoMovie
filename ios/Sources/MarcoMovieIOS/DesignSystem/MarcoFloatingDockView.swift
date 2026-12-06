@@ -1938,7 +1938,6 @@ public final class MarcoFloatingDockView: UIView {
         }
 
         applyScrollMorph(progress: collapseProgress)
-        hasAppliedInitialMorph = true
         CATransaction.commit()
     }
 
@@ -2062,7 +2061,10 @@ public final class MarcoFloatingDockView: UIView {
 
     private func applyScrollMorph(progress rawProgress: CGFloat, allowHiding: Bool = true) {
         let p = max(0.0, min(rawProgress, 1.0))
-        guard bounds.width > 1.0, logoButton.bounds.width > 1.0 else { return }
+        guard bounds.width > 1.0, logoButton.bounds.width > 1.0 else {
+            hasAppliedInitialMorph = false
+            return
+        }
 
         let settledCollapsed = p >= 0.995
         let settledExpanded = p <= 0.005
@@ -2107,6 +2109,7 @@ public final class MarcoFloatingDockView: UIView {
         tabCapsule.isUserInteractionEnabled = !settledCollapsed && p < 0.35
         searchButton.isUserInteractionEnabled = !settledCollapsed && p < 0.5
         logoButton.isUserInteractionEnabled = settledCollapsed || p >= 0.5
+        hasAppliedInitialMorph = true
     }
 
     // MARK: - Collapsed Logo 3-Section Inline UIMenu (Aligned with MarcoLiquidGlass.swift:5216-5260)

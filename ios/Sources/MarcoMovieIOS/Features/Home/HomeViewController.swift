@@ -755,17 +755,27 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
     private func resolvedPostureSnapshot() -> MarcoPostureSnapshot {
         let b = contentView.bounds
-        let winSize = window?.bounds.size ?? UIScreen.main.bounds.size
+        let resolvedWindow: UIWindow? = {
+            if let attached = window {
+                return attached
+            }
+            let activeWindows = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap { $0.windows }
+            return activeWindows.first(where: { $0.isKeyWindow }) ?? activeWindows.first
+        }()
+        let winSize = resolvedWindow?.bounds.size ?? UIScreen.main.bounds.size
         let probeW = winSize.width > 1 ? winSize.width : (b.width > 1 ? b.width : 390)
         let probeH = winSize.height > 1 ? winSize.height : (b.height > 1 ? b.height : 844)
-        let physicalInsets = window?.safeAreaInsets ?? .zero
+        let physicalInsets = resolvedWindow?.safeAreaInsets ?? .zero
+        let effectiveTraits = window != nil ? traitCollection : (resolvedWindow?.traitCollection ?? traitCollection)
         return MarcoFormFactorPostureCoordinator.shared.snapshot(
             for: CGSize(width: probeW, height: probeH),
-            traitCollection: traitCollection,
+            traitCollection: effectiveTraits,
             safeAreaInsets: physicalInsets,
-            windowScene: window?.windowScene,
-            window: window,
-            rootView: window?.rootViewController?.view
+            windowScene: resolvedWindow?.windowScene,
+            window: resolvedWindow,
+            rootView: resolvedWindow?.rootViewController?.view
         )
     }
 
@@ -962,6 +972,13 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             verticalScrollOffset: lastVerticalOffset,
             tilt: lastTilt
         )
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            refreshForPostureChange()
+        }
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -3823,7 +3840,8 @@ private final class HomeTimeoutRaceGate<T: Sendable>: @unchecked Sendable {
 
 public final class HomeViewController: UIViewController,
     UICollectionViewDelegate,
-    UICollectionViewDataSourcePrefetching
+    UICollectionViewDataSourcePrefetching,
+    MarcoVerticalDockContextActionHandler
 {
     private enum SectionKind: Hashable {
         case hero
@@ -4021,6 +4039,7 @@ public final class HomeViewController: UIViewController,
     private var leftHeaderDuoCenterYConstraint: NSLayoutConstraint?
     private var rightPillsDuoCenterYConstraint: NSLayoutConstraint?
     private var leftHeaderDuoLeadingConstraint: NSLayoutConstraint?
+    private var leftHeaderDuoTrailingAvoidConstraint: NSLayoutConstraint?
     private var rightPillsDuoTrailingConstraint: NSLayoutConstraint?
     private var duoBookLeftMaxXConstraint: NSLayoutConstraint?
     private var duoBookRightMinXConstraint: NSLayoutConstraint?
@@ -4214,6 +4233,11 @@ public final class HomeViewController: UIViewController,
             DeviceTiltParallaxDriver.shared.unregister(id: "home.hero")
         }
         currentHeroTiltOffset = .zero
+    }
+
+    public override func updateViewConstraints() {
+        MarcoFormFactorPostureCoordinator.shared.touchReservedRegionsForUIKitTracking(on: view)
+        super.updateViewConstraints()
     }
 
     public override func viewDidLayoutSubviews() {
@@ -4613,16 +4637,23 @@ public final class HomeViewController: UIViewController,
         configPill.isCompactOuterMode = compactOuterPills
 
         if snapshot.isAnyDuoPosture {
-            // V22 6-Posture pixel-exact Row-1 alignment with system status clock (`17:36`):
-            // - Inner Landscape & Book: centerY = 38pt, dock-side avoidance = max(safeEdge, 84) + 16 = 100pt
-            // - Inner Portrait & Tabletop: centerY = 42pt, right avoidance = 148pt
-            // - Outer Portrait: centerY = 34pt, compact brandHeaderView + compact pills inside left 382pt safe zone
-            // - Outer Landscape: centerY = 32pt, leading/trailing mirrored to `.leading`/`.trailing` vertical bar edge
+            // V23 official iOS 27.1 calibrated 6-Posture Row-1 alignment:
+            // - Folded Outer Portrait/Landscape (`isDuoOuter`): hide horizontal `[多仓][源管理][配置]` pills and route
+            //   them into `MarcoVerticalSideDockView` (4 buttons on outer portrait, 3 compact buttons on outer landscape);
+            //   keep Logo aligned strictly to `rowCenterY = 46/40pt` and clear of `topRowTrailingAvoidance` (`208/100pt`).
+            // - Unfolded Inner Landscape, Inner Portrait, Book & Tabletop: align Logo + `[多仓][源管理][配置]`
+            //   strictly to `43pt` with `topRowTrailingAvoidance = 156pt` (expanded by `.occlusion` union).
+            let header = snapshot.statusHeaderGeometry
+            let hideHorizontalRightPills = snapshot.isDuoOuter
+
             brandHeaderView.isHidden = false
             brandHeaderView.compact = snapshot.isDuoOuter || snapshot.isDuoBook || (effectiveW > 0 && effectiveW < 480)
             brandHeaderView.showsWordmark = (effectiveW <= 0 || effectiveW >= 360)
 
-            let targetCenterY = CGFloat(DuoPostureLayoutMath.duoTopRowTargetCenterY(for: snapshot.metrics))
+            rightPillsContainer.isHidden = hideHorizontalRightPills
+            rightPillsContainer.isUserInteractionEnabled = !hideHorizontalRightPills
+
+            let targetCenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : DuoPostureLayoutMath.duoTopRowTargetCenterY(for: snapshot.metrics))
             let targetLeading = CGFloat(DuoPostureLayoutMath.duoTopRowLeadingAvoidance(
                 for: snapshot.metrics,
                 safeAreaLeft: Double(physicalInsets.left)
@@ -4657,8 +4688,19 @@ public final class HomeViewController: UIViewController,
                 c.isActive = true
             }
 
+            if hideHorizontalRightPills {
+                headerMidGapConstraint?.isActive = false
+                if let c = leftHeaderDuoTrailingAvoidConstraint {
+                    if abs(c.constant - (-targetTrailing)) > 0.25 { c.constant = -targetTrailing }
+                    c.isActive = true
+                }
+            } else {
+                leftHeaderDuoTrailingAvoidConstraint?.isActive = false
+                headerMidGapConstraint?.isActive = true
+            }
+
             // Book mode splits top bar cleanly across left (`0..455pt`) and right (`495..867pt`) pages without crossing crease.
-            if snapshot.isDuoBook, snapshot.leadingPaneRect.width > 120.0, snapshot.trailingPaneRect.width > 120.0 {
+            if !hideHorizontalRightPills, snapshot.isDuoBook, snapshot.leadingPaneRect.width > 120.0, snapshot.trailingPaneRect.width > 120.0 {
                 let leftMaxX = max(120.0, snapshot.leadingPaneRect.maxX - 16.0)
                 let rightMinX = snapshot.trailingPaneRect.minX + 12.0
                 if let c = duoBookLeftMaxXConstraint {
@@ -4684,16 +4726,23 @@ public final class HomeViewController: UIViewController,
                 rightPillsContainer.spacing = pillGap
             }
             brandHeaderView.refreshState()
+            if snapshot.usesVerticalSideDock {
+                marcoRootCoordinator?.refreshVerticalSideDockContext()
+            }
             return
         }
 
         // Standard iPhone & iPadOS header placement (restores standard safeArea top/edge constraints)
+        rightPillsContainer.isHidden = false
+        rightPillsContainer.isUserInteractionEnabled = true
         leftHeaderDuoCenterYConstraint?.isActive = false
         rightPillsDuoCenterYConstraint?.isActive = false
         leftHeaderDuoLeadingConstraint?.isActive = false
+        leftHeaderDuoTrailingAvoidConstraint?.isActive = false
         rightPillsDuoTrailingConstraint?.isActive = false
         duoBookLeftMaxXConstraint?.isActive = false
         duoBookRightMinXConstraint?.isActive = false
+        headerMidGapConstraint?.isActive = true
         leftHeaderTopConstraint?.isActive = true
         leftHeaderMinTopConstraint?.isActive = true
         rightPillsTopConstraint?.isActive = true
@@ -4754,6 +4803,116 @@ public final class HomeViewController: UIViewController,
             rightPillsStack.spacing = pillGap
             rightPillsContainer.spacing = pillGap
         }
+    }
+
+    // MARK: - MarcoVerticalDockContextActionHandler (V23 Folded Outer Cover Vertical Action Rail)
+
+    public func verticalDockCustomTopActionItems(for snapshot: MarcoPostureSnapshot) -> [MarcoVerticalDockActionItem] {
+        if snapshot.isDuoOuterCompact {
+            // Outer Cover Portrait (standard 56pt vertical rail): 4 buttons (`多仓 / 源管理 / 配置 / 搜索`)
+            return [
+                MarcoVerticalDockActionItem(
+                    id: "home.depot",
+                    symbolName: "archivebox.fill",
+                    accessibilityLabel: "多仓管理",
+                    accessibilityIdentifier: "marco.home.vertical_dock.depot",
+                    onTap: { [weak self] in
+                        self?.presentMultiDepotPicker()
+                    }
+                ),
+                MarcoVerticalDockActionItem(
+                    id: "home.site",
+                    symbolName: "rectangle.stack.badge.play",
+                    accessibilityLabel: "源管理",
+                    accessibilityIdentifier: "marco.home.vertical_dock.site",
+                    onTap: { [weak self] in
+                        self?.presentSitePicker()
+                    }
+                ),
+                MarcoVerticalDockActionItem(
+                    id: "home.config",
+                    symbolName: "slider.horizontal.3",
+                    accessibilityLabel: "配置中心",
+                    accessibilityIdentifier: "marco.home.vertical_dock.config",
+                    onTap: { [weak self] in
+                        guard let self = self else { return }
+                        ConfigCenterViewController.presentSheet(from: self, store: self.store)
+                    }
+                ),
+                MarcoVerticalDockActionItem(
+                    id: "home.search",
+                    symbolName: "magnifyingglass",
+                    accessibilityLabel: "搜索影片",
+                    accessibilityIdentifier: "marco.home.vertical_dock.search",
+                    onTap: { [weak self] in
+                        if let onRequestSearch = self?.onRequestSearch {
+                            onRequestSearch()
+                        } else {
+                            self?.marcoRootCoordinator?.openSearch(withQuery: nil)
+                        }
+                    }
+                ),
+            ]
+        }
+
+        if snapshot.isDuoOuterLandscape {
+            // Outer Cover Landscape (compact 52pt vertical rail, total cluster <= 310pt):
+            // 3 compact buttons (`源管理 / 搜索 / 更多 UIMenu`)
+            let moreActions: [UIAction] = [
+                UIAction(
+                    title: "多仓管理",
+                    image: MarcoSymbols.image("archivebox.fill", pointSize: 15, weight: .medium)
+                ) { [weak self] _ in
+                    self?.presentMultiDepotPicker()
+                },
+                UIAction(
+                    title: "配置中心",
+                    image: MarcoSymbols.image("slider.horizontal.3", pointSize: 15, weight: .medium)
+                ) { [weak self] _ in
+                    guard let self = self else { return }
+                    ConfigCenterViewController.presentSheet(from: self, store: self.store)
+                },
+                UIAction(
+                    title: "刷新首页",
+                    image: MarcoSymbols.image("arrow.clockwise", pointSize: 15, weight: .medium)
+                ) { [weak self] _ in
+                    self?.refreshHomeContent()
+                },
+            ]
+            return [
+                MarcoVerticalDockActionItem(
+                    id: "home.site",
+                    symbolName: "rectangle.stack.badge.play",
+                    accessibilityLabel: "源管理",
+                    accessibilityIdentifier: "marco.home.vertical_dock.site",
+                    onTap: { [weak self] in
+                        self?.presentSitePicker()
+                    }
+                ),
+                MarcoVerticalDockActionItem(
+                    id: "home.search",
+                    symbolName: "magnifyingglass",
+                    accessibilityLabel: "搜索影片",
+                    accessibilityIdentifier: "marco.home.vertical_dock.search",
+                    onTap: { [weak self] in
+                        if let onRequestSearch = self?.onRequestSearch {
+                            onRequestSearch()
+                        } else {
+                            self?.marcoRootCoordinator?.openSearch(withQuery: nil)
+                        }
+                    }
+                ),
+                MarcoVerticalDockActionItem(
+                    id: "home.more",
+                    symbolName: "ellipsis",
+                    accessibilityLabel: "更多首页操作",
+                    accessibilityIdentifier: "marco.home.vertical_dock.more",
+                    menu: UIMenu(title: "首页操作", children: moreActions)
+                ),
+            ]
+        }
+
+        return []
     }
 
     public func refreshHomeContent() {
@@ -4863,7 +5022,8 @@ public final class HomeViewController: UIViewController,
     }
 
     public var rightPillsContainerFrameForTesting: CGRect {
-        rightPillsContainer.convert(rightPillsContainer.bounds, to: view)
+        guard !rightPillsContainer.isHidden else { return .zero }
+        return rightPillsContainer.convert(rightPillsContainer.bounds, to: view)
     }
 
     public var isHeroUsingWidescreenCompositeForTesting: Bool {
@@ -5247,7 +5407,9 @@ public final class HomeViewController: UIViewController,
         duoRightCenterY.isActive = false
         let duoLeftLeading = leftHeaderStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20.0)
         duoLeftLeading.isActive = false
-        let duoRightTrailing = rightPillsContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -100.0)
+        let duoLeftTrailingAvoid = leftHeaderStack.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -208.0)
+        duoLeftTrailingAvoid.isActive = false
+        let duoRightTrailing = rightPillsContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -156.0)
         duoRightTrailing.isActive = false
         let bookLeftMaxX = leftHeaderStack.trailingAnchor.constraint(lessThanOrEqualTo: view.leadingAnchor, constant: 439.0)
         bookLeftMaxX.isActive = false
@@ -5264,6 +5426,7 @@ public final class HomeViewController: UIViewController,
         leftHeaderDuoCenterYConstraint = duoLeftCenterY
         rightPillsDuoCenterYConstraint = duoRightCenterY
         leftHeaderDuoLeadingConstraint = duoLeftLeading
+        leftHeaderDuoTrailingAvoidConstraint = duoLeftTrailingAvoid
         rightPillsDuoTrailingConstraint = duoRightTrailing
         duoBookLeftMaxXConstraint = bookLeftMaxX
         duoBookRightMinXConstraint = bookRightMinX
@@ -8388,7 +8551,7 @@ public final class HomeViewController: UIViewController,
         // 3. Forward scroll offset to compact floating dock scroll-shrink morph
         marcoRootCoordinator?.updateHomeScrollOffset(
             effectiveOffsetY,
-            isDragging: scrollView.isDragging || scrollView.isTracking
+            isDragging: scrollView.isDragging || scrollView.isTracking || scrollView.isDecelerating
         )
 
         // 4. Hero 3-plane 120Hz pure-GPU CATransform3D vertical parallax + top-anchored pull elastic zoom

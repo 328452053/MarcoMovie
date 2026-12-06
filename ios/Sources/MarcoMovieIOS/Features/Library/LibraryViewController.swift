@@ -3144,9 +3144,11 @@ public final class LibraryViewController: UIViewController,
 
     private var compactHeaderConstraints: [NSLayoutConstraint] = []
     private var duoHeaderCenterYConstraint: NSLayoutConstraint?
+    private var duoHeaderHeightConstraint: NSLayoutConstraint?
     private var duoHeaderLeadingConstraint: NSLayoutConstraint?
     private var duoHeaderTrailingConstraint: NSLayoutConstraint?
     private var compactTableTopConstraint: NSLayoutConstraint?
+    private var duoTableTopConstraint: NSLayoutConstraint?
     private var regularTableTopConstraint: NSLayoutConstraint?
     private var tableLeadingConstraint: NSLayoutConstraint?
     private var tableTrailingConstraint: NSLayoutConstraint?
@@ -3294,6 +3296,11 @@ public final class LibraryViewController: UIViewController,
         }
     }
 
+    public override func updateViewConstraints() {
+        MarcoFormFactorPostureCoordinator.shared.touchReservedRegionsForUIKitTracking(on: view)
+        super.updateViewConstraints()
+    }
+
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         applyAdaptiveHeaderLayout(for: traitCollection)
@@ -3337,6 +3344,7 @@ public final class LibraryViewController: UIViewController,
 
         let guide = view.safeAreaLayoutGuide
         compactTableTopConstraint = tableView.topAnchor.constraint(equalTo: inlineHeaderView.bottomAnchor, constant: 4)
+        duoTableTopConstraint = tableView.topAnchor.constraint(equalTo: view.topAnchor, constant: 74.0)
         regularTableTopConstraint = tableView.topAnchor.constraint(equalTo: guide.topAnchor)
 
         compactHeaderConstraints = [
@@ -3345,10 +3353,13 @@ public final class LibraryViewController: UIViewController,
             inlineHeaderView.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
         ]
 
-        let duoCY = inlineHeaderView.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 38.0)
-        let duoLead = inlineHeaderView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16.0)
-        let duoTrail = inlineHeaderView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -100.0)
+        let duoCY = inlineHeaderView.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 43.0)
+        let duoH = inlineHeaderView.heightAnchor.constraint(equalToConstant: 44.0)
+        duoH.priority = UILayoutPriority(999)
+        let duoLead = inlineHeaderView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20.0)
+        let duoTrail = inlineHeaderView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -156.0)
         duoHeaderCenterYConstraint = duoCY
+        duoHeaderHeightConstraint = duoH
         duoHeaderLeadingConstraint = duoLead
         duoHeaderTrailingConstraint = duoTrail
 
@@ -3395,12 +3406,15 @@ public final class LibraryViewController: UIViewController,
         isRegularHeaderLayoutActive = isPadRegularNav
 
         inlineHeaderView.isHidden = isPadRegularNav
-        compactTableTopConstraint?.isActive = !isPadRegularNav
         regularTableTopConstraint?.isActive = isPadRegularNav
 
         if snapshot.isAnyDuoPosture && !isPadRegularNav {
             NSLayoutConstraint.deactivate(compactHeaderConstraints)
-            let row1CenterY = snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 38.0
+            compactTableTopConstraint?.isActive = false
+            let header = snapshot.statusHeaderGeometry
+            let row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 43.0))
+            let statusBandH = CGFloat(header.statusBandHeight)
+            let belowStatusMinY = max(CGFloat(header.contentBelowStatusMinY), row1CenterY + statusBandH * 0.5 + 4.0)
             let physSafeLeft = view.window?.safeAreaInsets.left ?? view.safeAreaInsets.left
             let physSafeRight = view.window?.safeAreaInsets.right ?? view.safeAreaInsets.right
             let dockBand = CGFloat(DuoPostureLayoutMath.defaultVerticalDockPhysicalBandWidth)
@@ -3409,19 +3423,23 @@ public final class LibraryViewController: UIViewController,
             let leadAvoid: CGFloat
             let trailAvoid: CGFloat
             if snapshot.usesVerticalSideDock && snapshot.verticalBarEdge == .leading {
-                leadAvoid = max(max(physSafeLeft, dockBand) + dockGap, snapshot.topRowLeadingAvoidance)
-                trailAvoid = max(16.0, snapshot.topRowTrailingAvoidance)
+                leadAvoid = max(max(physSafeLeft, dockBand) + dockGap, CGFloat(header.topRowLeadingAvoidance))
+                trailAvoid = max(20.0, CGFloat(header.topRowTrailingAvoidance))
             } else if snapshot.usesVerticalSideDock {
-                leadAvoid = max(16.0, snapshot.topRowLeadingAvoidance)
-                trailAvoid = max(max(physSafeRight, dockBand) + dockGap, snapshot.topRowTrailingAvoidance)
+                leadAvoid = max(20.0, CGFloat(header.topRowLeadingAvoidance))
+                trailAvoid = max(max(physSafeRight, dockBand) + dockGap, CGFloat(header.topRowTrailingAvoidance))
             } else {
-                leadAvoid = max(20.0, snapshot.topRowLeadingAvoidance)
-                trailAvoid = max(20.0, snapshot.topRowTrailingAvoidance)
+                leadAvoid = max(20.0, CGFloat(header.topRowLeadingAvoidance))
+                trailAvoid = max(20.0, CGFloat(header.topRowTrailingAvoidance))
             }
 
             if let cy = duoHeaderCenterYConstraint {
                 if abs(cy.constant - row1CenterY) > 0.5 { cy.constant = row1CenterY }
                 cy.isActive = true
+            }
+            if let h = duoHeaderHeightConstraint {
+                if abs(h.constant - statusBandH) > 0.5 { h.constant = statusBandH }
+                h.isActive = true
             }
             if let lead = duoHeaderLeadingConstraint {
                 if abs(lead.constant - leadAvoid) > 0.5 { lead.constant = leadAvoid }
@@ -3430,6 +3448,10 @@ public final class LibraryViewController: UIViewController,
             if let trail = duoHeaderTrailingConstraint {
                 if abs(trail.constant - (-trailAvoid)) > 0.5 { trail.constant = -trailAvoid }
                 trail.isActive = true
+            }
+            if let tableTop = duoTableTopConstraint {
+                if abs(tableTop.constant - belowStatusMinY) > 0.5 { tableTop.constant = belowStatusMinY }
+                tableTop.isActive = true
             }
 
             // Guarantee non-double-indented clearance on the vertical dock edge (`max(physicalSafeEdge, 84pt) + 16pt`
@@ -3449,8 +3471,11 @@ public final class LibraryViewController: UIViewController,
             }
         } else {
             duoHeaderCenterYConstraint?.isActive = false
+            duoHeaderHeightConstraint?.isActive = false
             duoHeaderLeadingConstraint?.isActive = false
             duoHeaderTrailingConstraint?.isActive = false
+            duoTableTopConstraint?.isActive = false
+            compactTableTopConstraint?.isActive = !isPadRegularNav
             NSLayoutConstraint.activate(compactHeaderConstraints)
             tableView.insetsContentViewsToSafeArea = true
             if let tl = tableLeadingConstraint, abs(tl.constant - 0.0) > 0.5 {

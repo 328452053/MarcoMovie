@@ -43,6 +43,15 @@ public struct MarcoPostureSnapshot: Equatable, Hashable, Sendable {
     public var topRowCenterY: CGFloat { CGFloat(metrics.topRowCenterY) }
     public var topRowLeadingAvoidance: CGFloat { CGFloat(metrics.topRowLeadingAvoidance) }
     public var topRowTrailingAvoidance: CGFloat { CGFloat(metrics.topRowTrailingAvoidance) }
+    public var statusHeaderGeometry: DuoStatusHeaderGeometry { metrics.statusHeaderGeometry }
+    public var statusBandHeight: CGFloat { CGFloat(metrics.statusHeaderGeometry.statusBandHeight) }
+    public var verticalRailWidth: CGFloat { CGFloat(metrics.statusHeaderGeometry.verticalRailWidth) }
+    public var verticalRailEdgeOffset: CGFloat { CGFloat(metrics.statusHeaderGeometry.verticalRailEdgeOffset) }
+    public var verticalRailLowerBias: CGFloat { CGFloat(metrics.statusHeaderGeometry.verticalRailLowerBias) }
+    public var verticalRailTopClearance: CGFloat { CGFloat(metrics.statusHeaderGeometry.verticalRailTopClearance) }
+    public var leadingBackButtonSize: CGFloat { CGFloat(metrics.statusHeaderGeometry.leadingBackButtonSize) }
+    public var contentBelowStatusMinY: CGFloat { CGFloat(metrics.statusHeaderGeometry.contentBelowStatusMinY) }
+    public var topEdgeOcclusionUnionRect: CGRect { Self.cgRect(metrics.statusHeaderGeometry.topEdgeOcclusionUnionRect) }
     public var duoGridColumnsPerPane: Int { metrics.duoGridColumnsPerPane }
     public var evenGridColumns: Int { metrics.evenGridColumns }
 

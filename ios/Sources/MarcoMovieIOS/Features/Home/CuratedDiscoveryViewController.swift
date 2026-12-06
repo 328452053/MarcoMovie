@@ -4636,6 +4636,8 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
 
     private let stageHostContainer = UIView()
     private var stageTopConstraint: NSLayoutConstraint?
+    private var stageLeadingConstraint: NSLayoutConstraint?
+    private var stageTrailingConstraint: NSLayoutConstraint?
     private var stageBottomConstraint: NSLayoutConstraint?
 
     private let topChromeContainer = CuratedChromePassthroughView()
@@ -4648,13 +4650,40 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
     private let topicMenuTitleLabel = UILabel()
     private let topicMenuChevron = UIImageView()
 
+    // V23 Duo vertical Liquid Glass rail (`56/52pt` width locked to `48pt` camera axis, lower-biased `0.62/0.58`)
+    private let curatedVerticalRailSurface = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 26, isInteractive: true)
+    private let curatedVerticalRailStack = UIStackView()
+    private let curatedVerticalTopicButton = UIButton(type: .custom)
+    private let curatedVerticalSearchButton = UIButton(type: .custom)
+    private let curatedVerticalRefreshButton = UIButton(type: .custom)
+    private var curatedVerticalRailButtonSizeConstraints: [NSLayoutConstraint] = []
+    private var curatedVerticalRailTopConstraint: NSLayoutConstraint?
+    private var curatedVerticalRailLeadingConstraint: NSLayoutConstraint?
+    private var curatedVerticalRailTrailingConstraint: NSLayoutConstraint?
+    private var curatedVerticalRailWidthConstraint: NSLayoutConstraint?
+
     private let captionStack = UIStackView()
     private let headerTitleLabel = UILabel()
     private let headerSubtitleLabel = UILabel()
+    private var topChromeStandardConstraints: [NSLayoutConstraint] = []
+    private var topChromeDuoConstraints: [NSLayoutConstraint] = []
+    private var backStandardConstraints: [NSLayoutConstraint] = []
+    private var backDuoCenterYConstraint: NSLayoutConstraint?
+    private var backDuoLeadingConstraint: NSLayoutConstraint?
+    private var backWidthConstraint: NSLayoutConstraint?
+    private var backHeightConstraint: NSLayoutConstraint?
+    private var topicStandardConstraints: [NSLayoutConstraint] = []
+    private var topicDuoCenterYConstraint: NSLayoutConstraint?
+    private var topicDuoTrailingConstraint: NSLayoutConstraint?
     private var captionRegularConstraints: [NSLayoutConstraint] = []
     private var captionCompactLandscapeConstraints: [NSLayoutConstraint] = []
+    private var captionDuoTopConstraint: NSLayoutConstraint?
+    private var captionDuoLeadingConstraint: NSLayoutConstraint?
+    private var captionDuoTrailingConstraint: NSLayoutConstraint?
+    private var captionDuoCenterXConstraint: NSLayoutConstraint?
     private var lastLayoutWasCompactVertical: Bool?
     private var lastLayoutWasRegularHorizontal: Bool?
+    private var lastCuratedPostureKey: String = ""
 
     // MARK: - Spatial Stage Cache & Multi-Touch Gestures
 
@@ -4672,7 +4701,7 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
     private var lastPreheatedFocusedVideoId: String?
     private var loadTask: Task<Void, Never>?
 
-    // MARK: - Testing & QA Compatibility Hooks (V5 + V6)
+    // MARK: - Testing & QA Compatibility Hooks (V5 + V6 + V23)
 
     public var has3DHelixEntryForTesting: Bool { false }
 
@@ -4684,6 +4713,18 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
 
     public var topicMenuButtonForTesting: UIButton {
         topicMenuButton
+    }
+
+    public var curatedVerticalRailSurfaceForTesting: UIView {
+        curatedVerticalRailSurface
+    }
+
+    public var backGlassButtonFrameForTesting: CGRect {
+        backGlassButton.convert(backGlassButton.bounds, to: view)
+    }
+
+    public var captionStackFrameForTesting: CGRect {
+        captionStack.convert(captionStack.bounds, to: view)
     }
 
     public var registeredMultiTouchGesturesForTesting: [UIGestureRecognizer] {
@@ -4777,12 +4818,19 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
             name: .marcoStateDidChange,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleDevicePostureDidChange),
+            name: .marcoDevicePostureDidChange,
+            object: nil
+        )
     }
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         navigationController?.setNavigationBarHidden(true, animated: animated)
         marcoRootCoordinator?.setDockOwner(.curated, animated: animated)
+        updateLayoutMetricsForTraits(force: true)
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
@@ -4793,13 +4841,18 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
         }
     }
 
+    public override func updateViewConstraints() {
+        MarcoFormFactorPostureCoordinator.shared.touchReservedRegionsForUIKitTracking(on: view)
+        super.updateViewConstraints()
+    }
+
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         topFeatherLayer.frame = topFeatherView.bounds
         CATransaction.commit()
-        updateLayoutMetricsForTraits()
+        updateLayoutMetricsForTraits(force: false)
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -4808,8 +4861,29 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
             || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
         {
-            updateLayoutMetricsForTraits()
+            updateLayoutMetricsForTraits(force: true)
         }
+    }
+
+    public override func viewWillTransition(
+        to size: CGSize,
+        with coordinator: UIViewControllerTransitionCoordinator
+    ) {
+        super.viewWillTransition(to: size, with: coordinator)
+        guard isViewLoaded else { return }
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            guard let self = self, self.isViewLoaded else { return }
+            self.updateLayoutMetricsForTraits(targetSize: size, force: true)
+            self.view.layoutIfNeeded()
+        }) { [weak self] _ in
+            guard let self = self, self.isViewLoaded else { return }
+            self.updateLayoutMetricsForTraits(force: true)
+        }
+    }
+
+    @objc private func handleDevicePostureDidChange() {
+        guard isViewLoaded else { return }
+        updateLayoutMetricsForTraits(force: true)
     }
 
     // MARK: - Hierarchy Setup (Transparent Immersive Top Chrome + Full-Bleed Dynamic Glow)
@@ -4850,7 +4924,7 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
         topChromeContainer.layer.zPosition = 260
         view.addSubview(topChromeContainer)
 
-        // Top-Left: Floating 40x40 frosted glass `<` back button (chevron.backward)
+        // Top-Left: Floating frosted glass `<` back button (40pt standard / 48 or 44pt calibrated on Duo)
         backGlassButton.translatesAutoresizingMaskIntoConstraints = false
         backGlassButton.overrideUserInterfaceStyle = .dark
         backGlassButton.isAccessibilityElement = true
@@ -4903,6 +4977,49 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
         topicMenuStack.addArrangedSubview(topicMenuTitleLabel)
         topicMenuStack.addArrangedSubview(topicMenuChevron)
 
+        // Layer 4: V23 Duo vertical Liquid Glass rail (`56/52pt`, locked to `48pt` camera axis, lower-biased)
+        curatedVerticalRailSurface.translatesAutoresizingMaskIntoConstraints = false
+        curatedVerticalRailSurface.overrideUserInterfaceStyle = .dark
+        curatedVerticalRailSurface.layer.zPosition = 280
+        curatedVerticalRailSurface.isHidden = true
+        curatedVerticalRailSurface.accessibilityIdentifier = "marco.curated.vertical_rail"
+        view.addSubview(curatedVerticalRailSurface)
+
+        curatedVerticalRailStack.translatesAutoresizingMaskIntoConstraints = false
+        curatedVerticalRailStack.axis = .vertical
+        curatedVerticalRailStack.alignment = .center
+        curatedVerticalRailStack.distribution = .equalSpacing
+        curatedVerticalRailStack.spacing = 4
+        curatedVerticalRailSurface.contentView.addSubview(curatedVerticalRailStack)
+
+        configureVerticalRailButton(
+            curatedVerticalTopicButton,
+            symbolName: "square.stack.3d.up.fill",
+            accessibilityLabel: "切换精选专题",
+            accessibilityIdentifier: "marco.curated.vertical_rail.topic",
+            action: nil,
+            isMenuPrimaryAction: true
+        )
+        configureVerticalRailButton(
+            curatedVerticalSearchButton,
+            symbolName: "magnifyingglass",
+            accessibilityLabel: "搜索影片",
+            accessibilityIdentifier: "marco.curated.vertical_rail.search",
+            action: #selector(handleVerticalRailSearchTapped),
+            isMenuPrimaryAction: false
+        )
+        configureVerticalRailButton(
+            curatedVerticalRefreshButton,
+            symbolName: "arrow.clockwise",
+            accessibilityLabel: "刷新专题",
+            accessibilityIdentifier: "marco.curated.vertical_rail.refresh",
+            action: #selector(handleVerticalRailRefreshTapped),
+            isMenuPrimaryAction: false
+        )
+        for btn in [curatedVerticalTopicButton, curatedVerticalSearchButton, curatedVerticalRefreshButton] {
+            curatedVerticalRailStack.addArrangedSubview(btn)
+        }
+
         // Subtle floating title + subtitle caption (zero background box)
         captionStack.translatesAutoresizingMaskIntoConstraints = false
         captionStack.axis = .vertical
@@ -4934,12 +5051,52 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
             equalTo: view.safeAreaLayoutGuide.topAnchor,
             constant: 102
         )
+        let stageLead = stageHostContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor)
+        let stageTrail = stageHostContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor)
         let bottomConstraint = stageHostContainer.bottomAnchor.constraint(
             equalTo: view.safeAreaLayoutGuide.bottomAnchor,
             constant: -72
         )
         stageTopConstraint = topConstraint
+        stageLeadingConstraint = stageLead
+        stageTrailingConstraint = stageTrail
         stageBottomConstraint = bottomConstraint
+
+        topChromeStandardConstraints = [
+            topChromeContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            topChromeContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            topChromeContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            topChromeContainer.heightAnchor.constraint(equalToConstant: 104),
+        ]
+        topChromeDuoConstraints = [
+            topChromeContainer.topAnchor.constraint(equalTo: view.topAnchor),
+            topChromeContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            topChromeContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            topChromeContainer.heightAnchor.constraint(equalToConstant: 168),
+        ]
+
+        let backW = backGlassButton.widthAnchor.constraint(equalToConstant: 40)
+        let backH = backGlassButton.heightAnchor.constraint(equalToConstant: 40)
+        backWidthConstraint = backW
+        backHeightConstraint = backH
+
+        backStandardConstraints = [
+            backGlassButton.topAnchor.constraint(equalTo: topChromeContainer.topAnchor, constant: 8),
+            backGlassButton.leadingAnchor.constraint(equalTo: topChromeContainer.leadingAnchor, constant: 14),
+        ]
+        let backDuoCenterY = backGlassButton.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 43)
+        let backDuoLeading = backGlassButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20)
+        backDuoCenterYConstraint = backDuoCenterY
+        backDuoLeadingConstraint = backDuoLeading
+
+        topicStandardConstraints = [
+            topicMenuButton.topAnchor.constraint(equalTo: topChromeContainer.topAnchor, constant: 8),
+            topicMenuButton.trailingAnchor.constraint(equalTo: topChromeContainer.trailingAnchor, constant: -14),
+        ]
+        let topicDuoCenterY = topicMenuButton.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 43)
+        let topicDuoTrailing = topicMenuButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -156)
+        topicDuoCenterYConstraint = topicDuoCenterY
+        topicDuoTrailingConstraint = topicDuoTrailing
 
         captionRegularConstraints = [
             captionStack.topAnchor.constraint(equalTo: backGlassButton.bottomAnchor, constant: 6),
@@ -4953,6 +5110,24 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
             captionStack.leadingAnchor.constraint(greaterThanOrEqualTo: backGlassButton.trailingAnchor, constant: 10),
             captionStack.trailingAnchor.constraint(lessThanOrEqualTo: topicMenuButton.leadingAnchor, constant: -10),
         ]
+        let cDuoTop = captionStack.topAnchor.constraint(equalTo: view.topAnchor, constant: 86)
+        let cDuoLead = captionStack.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 20)
+        let cDuoTrail = captionStack.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -20)
+        let cDuoCenterX = captionStack.centerXAnchor.constraint(equalTo: view.centerXAnchor)
+        cDuoCenterX.priority = .defaultHigh
+        captionDuoTopConstraint = cDuoTop
+        captionDuoLeadingConstraint = cDuoLead
+        captionDuoTrailingConstraint = cDuoTrail
+        captionDuoCenterXConstraint = cDuoCenterX
+
+        let railTop = curatedVerticalRailSurface.topAnchor.constraint(equalTo: view.topAnchor, constant: 182)
+        let railLead = curatedVerticalRailSurface.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20)
+        let railTrail = curatedVerticalRailSurface.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20)
+        let railWidth = curatedVerticalRailSurface.widthAnchor.constraint(equalToConstant: 56)
+        curatedVerticalRailTopConstraint = railTop
+        curatedVerticalRailLeadingConstraint = railLead
+        curatedVerticalRailTrailingConstraint = railTrail
+        curatedVerticalRailWidthConstraint = railWidth
 
         NSLayoutConstraint.activate([
             ambientGlowView.topAnchor.constraint(equalTo: view.topAnchor),
@@ -4966,27 +5141,18 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
             topFeatherView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 108),
 
             topConstraint,
-            stageHostContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
-            stageHostContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            stageLead,
+            stageTrail,
             bottomConstraint,
 
-            topChromeContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            topChromeContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
-            topChromeContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-            topChromeContainer.heightAnchor.constraint(equalToConstant: 104),
-
-            backGlassButton.topAnchor.constraint(equalTo: topChromeContainer.topAnchor, constant: 8),
-            backGlassButton.leadingAnchor.constraint(equalTo: topChromeContainer.leadingAnchor, constant: 14),
-            backGlassButton.widthAnchor.constraint(equalToConstant: 40),
-            backGlassButton.heightAnchor.constraint(equalToConstant: 40),
+            backW,
+            backH,
 
             backIconView.centerXAnchor.constraint(equalTo: backGlassButton.contentView.centerXAnchor, constant: -1),
             backIconView.centerYAnchor.constraint(equalTo: backGlassButton.contentView.centerYAnchor),
             backIconView.widthAnchor.constraint(equalToConstant: 18),
             backIconView.heightAnchor.constraint(equalToConstant: 18),
 
-            topicMenuButton.topAnchor.constraint(equalTo: topChromeContainer.topAnchor, constant: 8),
-            topicMenuButton.trailingAnchor.constraint(equalTo: topChromeContainer.trailingAnchor, constant: -14),
             topicMenuButton.heightAnchor.constraint(equalToConstant: 40),
 
             topicMenuGlass.topAnchor.constraint(equalTo: topicMenuButton.topAnchor),
@@ -5001,20 +5167,197 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
 
             topicMenuChevron.widthAnchor.constraint(equalToConstant: 12),
             topicMenuChevron.heightAnchor.constraint(equalToConstant: 14),
-        ])
 
-        updateLayoutMetricsForTraits()
+            railTop,
+            railTrail,
+            railWidth,
+            curatedVerticalRailStack.topAnchor.constraint(equalTo: curatedVerticalRailSurface.contentView.topAnchor, constant: 6),
+            curatedVerticalRailStack.bottomAnchor.constraint(equalTo: curatedVerticalRailSurface.contentView.bottomAnchor, constant: -6),
+            curatedVerticalRailStack.leadingAnchor.constraint(equalTo: curatedVerticalRailSurface.contentView.leadingAnchor, constant: 6),
+            curatedVerticalRailStack.trailingAnchor.constraint(equalTo: curatedVerticalRailSurface.contentView.trailingAnchor, constant: -6),
+        ])
+        NSLayoutConstraint.activate(topChromeStandardConstraints)
+        NSLayoutConstraint.activate(backStandardConstraints)
+        NSLayoutConstraint.activate(topicStandardConstraints)
+
+        updateLayoutMetricsForTraits(force: true)
         refreshTopicMenuChrome()
     }
 
-    private func updateLayoutMetricsForTraits() {
+    private func configureVerticalRailButton(
+        _ button: UIButton,
+        symbolName: String,
+        accessibilityLabel: String,
+        accessibilityIdentifier: String,
+        action: Selector?,
+        isMenuPrimaryAction: Bool
+    ) {
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.backgroundColor = .clear
+        button.tintColor = .white
+        button.accessibilityLabel = accessibilityLabel
+        button.accessibilityIdentifier = accessibilityIdentifier
+        button.showsMenuAsPrimaryAction = isMenuPrimaryAction
+        let symbol = MarcoSymbols.image(symbolName, pointSize: 16, weight: .semibold)?.withRenderingMode(.alwaysTemplate)
+        button.setImage(symbol, for: .normal)
+        if let action {
+            button.addTarget(self, action: action, for: .touchUpInside)
+        }
+        let w = button.widthAnchor.constraint(equalToConstant: 40)
+        let h = button.heightAnchor.constraint(equalToConstant: 40)
+        curatedVerticalRailButtonSizeConstraints.append(contentsOf: [w, h])
+        NSLayoutConstraint.activate([w, h])
+    }
+
+    @objc private func handleVerticalRailSearchTapped() {
+        MarcoHaptics.selection()
+        if let onRequestSearch {
+            onRequestSearch("")
+        } else {
+            marcoRootCoordinator?.openSearch(withQuery: nil)
+        }
+    }
+
+    @objc private func handleVerticalRailRefreshTapped() {
+        MarcoHaptics.selection()
+        refreshLiveIfNeeded(force: true)
+    }
+
+    private func updateLayoutMetricsForTraits(targetSize: CGSize? = nil, force: Bool = false) {
+        let snapshot = MarcoFormFactorPostureCoordinator.shared.snapshot(for: self, overrideSize: targetSize)
         let isCompactV = traitCollection.verticalSizeClass == .compact
         let isRegularH = traitCollection.horizontalSizeClass == .regular
-        if lastLayoutWasCompactVertical == isCompactV && lastLayoutWasRegularHorizontal == isRegularH {
+        let effectiveW = targetSize?.width ?? (view.bounds.width > 1 ? view.bounds.width : snapshot.bounds.width)
+        let effectiveH = targetSize?.height ?? (view.bounds.height > 1 ? view.bounds.height : snapshot.bounds.height)
+        let key = "\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(snapshot.verticalBarEdge.rawValue)|\(Int(effectiveW.rounded()))x\(Int(effectiveH.rounded()))|\(isCompactV)|\(isRegularH)"
+        if !force && key == lastCuratedPostureKey && lastLayoutWasCompactVertical == isCompactV && lastLayoutWasRegularHorizontal == isRegularH {
             return
         }
+        lastCuratedPostureKey = key
         lastLayoutWasCompactVertical = isCompactV
         lastLayoutWasRegularHorizontal = isRegularH
+
+        if snapshot.isAnyDuoPosture {
+            let header = snapshot.statusHeaderGeometry
+            let backSize = CGFloat(header.leadingBackButtonSize)
+            let rowCenterY = CGFloat(header.rowCenterY)
+            let leadingAvoid = CGFloat(header.topRowLeadingAvoidance)
+            let trailingAvoid = CGFloat(header.topRowTrailingAvoidance)
+            let belowStatusMinY = CGFloat(header.contentBelowStatusMinY)
+            let useVerticalRail = snapshot.usesVerticalSideDock
+
+            NSLayoutConstraint.deactivate(topChromeStandardConstraints)
+            NSLayoutConstraint.activate(topChromeDuoConstraints)
+            NSLayoutConstraint.deactivate(backStandardConstraints)
+            backWidthConstraint?.constant = backSize
+            backHeightConstraint?.constant = backSize
+            backDuoCenterYConstraint?.constant = rowCenterY
+            backDuoLeadingConstraint?.constant = leadingAvoid
+            backDuoCenterYConstraint?.isActive = true
+            backDuoLeadingConstraint?.isActive = true
+
+            NSLayoutConstraint.deactivate(captionRegularConstraints)
+            NSLayoutConstraint.deactivate(captionCompactLandscapeConstraints)
+            captionDuoTopConstraint?.constant = max(belowStatusMinY, rowCenterY + backSize * 0.5 + 8.0)
+
+            let railSideInset: CGFloat = useVerticalRail
+                ? CGFloat(DuoPostureLayoutMath.defaultVerticalDockPhysicalBandWidth + DuoPostureLayoutMath.defaultVerticalDockContentGap)
+                : 20.0
+            let isLeadingEdge = useVerticalRail && snapshot.verticalBarEdge == .leading
+            captionDuoLeadingConstraint?.constant = isLeadingEdge ? railSideInset : 20.0
+            captionDuoTrailingConstraint?.constant = -(useVerticalRail && !isLeadingEdge ? railSideInset : 20.0)
+            captionDuoCenterXConstraint?.constant = useVerticalRail ? (isLeadingEdge ? railSideInset * 0.5 : -railSideInset * 0.5) : 0.0
+            captionDuoTopConstraint?.isActive = true
+            captionDuoLeadingConstraint?.isActive = true
+            captionDuoTrailingConstraint?.isActive = true
+            captionDuoCenterXConstraint?.isActive = true
+
+            headerSubtitleLabel.isHidden = snapshot.isDuoOuterLandscape
+            headerTitleLabel.font = UIFont.systemFont(ofSize: snapshot.isDuoOuter ? 18.0 : 21.0, weight: .bold)
+
+            if useVerticalRail {
+                NSLayoutConstraint.deactivate(topicStandardConstraints)
+                topicDuoCenterYConstraint?.isActive = false
+                topicDuoTrailingConstraint?.isActive = false
+                topicMenuButton.isHidden = true
+                topicMenuButton.isUserInteractionEnabled = false
+
+                curatedVerticalRailSurface.isHidden = false
+                let railW = CGFloat(header.verticalRailWidth)
+                let edgeOffset = CGFloat(header.verticalRailEdgeOffset)
+                let isCompactRail = header.isCompactRailDensity
+                let btnSize: CGFloat = isCompactRail ? 36.0 : 40.0
+                for c in curatedVerticalRailButtonSizeConstraints where abs(c.constant - btnSize) > 0.1 {
+                    c.constant = btnSize
+                }
+                curatedVerticalRailStack.spacing = isCompactRail ? 3.0 : 4.0
+                curatedVerticalRailSurface.cornerRadius = railW * 0.5
+                curatedVerticalRailWidthConstraint?.constant = railW
+
+                if isLeadingEdge {
+                    curatedVerticalRailTrailingConstraint?.isActive = false
+                    curatedVerticalRailLeadingConstraint?.constant = edgeOffset
+                    curatedVerticalRailLeadingConstraint?.isActive = true
+                } else {
+                    curatedVerticalRailLeadingConstraint?.isActive = false
+                    curatedVerticalRailTrailingConstraint?.constant = -edgeOffset
+                    curatedVerticalRailTrailingConstraint?.isActive = true
+                }
+
+                let estimatedRailH = 12.0 + btnSize * 3.0 + curatedVerticalRailStack.spacing * 2.0
+                let topClearance = CGFloat(header.verticalRailTopClearance)
+                let bottomMargin: CGFloat = isCompactRail
+                    ? (max(view.safeAreaInsets.bottom, 12.0) + 8.0)
+                    : (max(view.safeAreaInsets.bottom, 16.0) + 12.0)
+                let availableBandH = max(0.0, effectiveH - topClearance - bottomMargin)
+                let railTopY = topClearance + max(0.0, (availableBandH - estimatedRailH) * CGFloat(header.verticalRailLowerBias))
+                curatedVerticalRailTopConstraint?.constant = railTopY
+
+                let extraLead = snapshot.additionalLeadingInsetInsideSafeArea(physicalSafeLeft: view.safeAreaInsets.left, defaultMargin: 0)
+                let extraTrail = snapshot.additionalTrailingInsetInsideSafeArea(physicalSafeRight: view.safeAreaInsets.right, defaultMargin: 0)
+                stageLeadingConstraint?.constant = isLeadingEdge ? extraLead : 0
+                stageTrailingConstraint?.constant = isLeadingEdge ? 0 : -extraTrail
+            } else {
+                curatedVerticalRailSurface.isHidden = true
+                topicMenuButton.isHidden = false
+                topicMenuButton.isUserInteractionEnabled = true
+                NSLayoutConstraint.deactivate(topicStandardConstraints)
+                topicDuoCenterYConstraint?.constant = rowCenterY
+                topicDuoTrailingConstraint?.constant = -trailingAvoid
+                topicDuoCenterYConstraint?.isActive = true
+                topicDuoTrailingConstraint?.isActive = true
+                stageLeadingConstraint?.constant = 0
+                stageTrailingConstraint?.constant = 0
+            }
+
+            let safeTop = view.safeAreaInsets.top
+            let captionHeight: CGFloat = headerSubtitleLabel.isHidden ? 28.0 : 44.0
+            let targetStageMinY = max(belowStatusMinY, rowCenterY + backSize * 0.5 + 8.0) + captionHeight + 8.0
+            stageTopConstraint?.constant = max(48.0, targetStageMinY - safeTop)
+            stageBottomConstraint?.constant = snapshot.usesBottomFloatingDock ? -76.0 : -16.0
+            return
+        }
+
+        // Standard iPhone / iPadOS layout
+        curatedVerticalRailSurface.isHidden = true
+        topicMenuButton.isHidden = false
+        topicMenuButton.isUserInteractionEnabled = true
+        NSLayoutConstraint.deactivate(topChromeDuoConstraints)
+        NSLayoutConstraint.activate(topChromeStandardConstraints)
+        backDuoCenterYConstraint?.isActive = false
+        backDuoLeadingConstraint?.isActive = false
+        backWidthConstraint?.constant = 40
+        backHeightConstraint?.constant = 40
+        NSLayoutConstraint.activate(backStandardConstraints)
+        topicDuoCenterYConstraint?.isActive = false
+        topicDuoTrailingConstraint?.isActive = false
+        NSLayoutConstraint.activate(topicStandardConstraints)
+        captionDuoTopConstraint?.isActive = false
+        captionDuoLeadingConstraint?.isActive = false
+        captionDuoTrailingConstraint?.isActive = false
+        captionDuoCenterXConstraint?.isActive = false
+        stageLeadingConstraint?.constant = 0
+        stageTrailingConstraint?.constant = 0
 
         if isCompactV {
             NSLayoutConstraint.deactivate(captionRegularConstraints)
@@ -5046,7 +5389,9 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
                 self?.switchToTopic(topic.id, animated: true)
             }
         }
-        topicMenuButton.menu = UIMenu(title: "切换专题舞台", children: actions)
+        let topicMenu = UIMenu(title: "切换专题舞台", children: actions)
+        topicMenuButton.menu = topicMenu
+        curatedVerticalTopicButton.menu = topicMenu
 
         if activePresetId == initialPresetId, let customTitle = customTitle, !customTitle.isEmpty {
             headerTitleLabel.text = customTitle
@@ -5092,9 +5437,15 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         let pt = gestureRecognizer.location(in: topChromeContainer)
         if backGlassButton.frame.insetBy(dx: -8, dy: -8).contains(pt)
-            || topicMenuButton.frame.insetBy(dx: -8, dy: -8).contains(pt)
+            || (!topicMenuButton.isHidden && topicMenuButton.frame.insetBy(dx: -8, dy: -8).contains(pt))
         {
             return false
+        }
+        if !curatedVerticalRailSurface.isHidden {
+            let railPt = gestureRecognizer.location(in: curatedVerticalRailSurface)
+            if curatedVerticalRailSurface.bounds.insetBy(dx: -10, dy: -10).contains(railPt) {
+                return false
+            }
         }
         return true
     }

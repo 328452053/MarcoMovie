@@ -972,8 +972,10 @@ public final class LiveTvViewController: UIViewController,
     private var regularHeaderConstraints: [NSLayoutConstraint] = []
     private var duoHeaderConstraints: [NSLayoutConstraint] = []
     private var duoInlineHeaderCenterYConstraint: NSLayoutConstraint?
+    private var duoInlineHeaderHeightConstraint: NSLayoutConstraint?
     private var duoInlineHeaderLeadingConstraint: NSLayoutConstraint?
     private var duoSourcePickerTrailingConstraint: NSLayoutConstraint?
+    private var duoSearchTopConstraint: NSLayoutConstraint?
     private var duoSearchLeadingConstraint: NSLayoutConstraint?
     private var duoSearchTrailingConstraint: NSLayoutConstraint?
     private var probeSafeHorizontalConstraints: [NSLayoutConstraint] = []
@@ -1200,6 +1202,11 @@ public final class LiveTvViewController: UIViewController,
         }
     }
 
+    public override func updateViewConstraints() {
+        MarcoFormFactorPostureCoordinator.shared.touchReservedRegionsForUIKitTracking(on: view)
+        super.updateViewConstraints()
+    }
+
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         applyAdaptiveLayout(for: traitCollection)
@@ -1386,19 +1393,25 @@ public final class LiveTvViewController: UIViewController,
             sourcePickerGlass.widthAnchor.constraint(lessThanOrEqualToConstant: 260),
         ]
 
-        let duoCY = inlineHeaderView.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 38.0)
-        let duoLead = inlineHeaderView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16.0)
-        let duoTrail = sourcePickerGlass.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -100.0)
+        let duoCY = inlineHeaderView.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 43.0)
+        let duoH = inlineHeaderView.heightAnchor.constraint(equalToConstant: 44.0)
+        duoH.priority = UILayoutPriority(999)
+        let duoLead = inlineHeaderView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20.0)
+        let duoTrail = sourcePickerGlass.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -156.0)
+        let duoSearchTop = inlineSearchBar.topAnchor.constraint(equalTo: view.topAnchor, constant: 74.0)
         let duoSearchLead = inlineSearchBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12.0)
         let duoSearchTrail = inlineSearchBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -100.0)
         duoInlineHeaderCenterYConstraint = duoCY
+        duoInlineHeaderHeightConstraint = duoH
         duoInlineHeaderLeadingConstraint = duoLead
         duoSourcePickerTrailingConstraint = duoTrail
+        duoSearchTopConstraint = duoSearchTop
         duoSearchLeadingConstraint = duoSearchLead
         duoSearchTrailingConstraint = duoSearchTrail
 
         duoHeaderConstraints = [
             duoCY,
+            duoH,
             duoLead,
             inlineHeaderView.trailingAnchor.constraint(lessThanOrEqualTo: sourcePickerGlass.leadingAnchor, constant: -8),
 
@@ -1406,7 +1419,7 @@ public final class LiveTvViewController: UIViewController,
             duoTrail,
             sourcePickerGlass.widthAnchor.constraint(lessThanOrEqualToConstant: 210),
 
-            inlineSearchBar.topAnchor.constraint(equalTo: inlineHeaderView.bottomAnchor, constant: 6),
+            duoSearchTop,
             duoSearchLead,
             duoSearchTrail,
         ]
@@ -1960,7 +1973,10 @@ public final class LiveTvViewController: UIViewController,
             NSLayoutConstraint.activate(duoHeaderConstraints)
             inlineHeaderView.isHidden = false
 
-            let row1CenterY = snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 38.0
+            let header = snapshot.statusHeaderGeometry
+            let row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 43.0))
+            let statusBandH = CGFloat(header.statusBandHeight)
+            let belowStatusMinY = max(CGFloat(header.contentBelowStatusMinY), row1CenterY + statusBandH * 0.5 + 4.0)
             let physSafeLeft = view.window?.safeAreaInsets.left ?? view.safeAreaInsets.left
             let physSafeRight = view.window?.safeAreaInsets.right ?? view.safeAreaInsets.right
             let dockBand = CGFloat(DuoPostureLayoutMath.defaultVerticalDockPhysicalBandWidth)
@@ -1973,19 +1989,25 @@ public final class LiveTvViewController: UIViewController,
                 ? (max(physSafeRight, dockBand) + dockGap)
                 : 0.0
 
-            let headerLead = max(contentLeadClear, max(16.0, snapshot.topRowLeadingAvoidance))
-            let headerTrail = max(contentTrailClear, max(16.0, snapshot.topRowTrailingAvoidance))
+            let headerLead = max(contentLeadClear, max(20.0, CGFloat(header.topRowLeadingAvoidance)))
+            let headerTrail = max(contentTrailClear, max(20.0, CGFloat(header.topRowTrailingAvoidance)))
             let searchLead = max(contentLeadClear, 12.0)
             let searchTrail = max(contentTrailClear, 12.0)
 
             if let cy = duoInlineHeaderCenterYConstraint, abs(cy.constant - row1CenterY) > 0.5 {
                 cy.constant = row1CenterY
             }
+            if let h = duoInlineHeaderHeightConstraint, abs(h.constant - statusBandH) > 0.5 {
+                h.constant = statusBandH
+            }
             if let lead = duoInlineHeaderLeadingConstraint, abs(lead.constant - headerLead) > 0.5 {
                 lead.constant = headerLead
             }
             if let trail = duoSourcePickerTrailingConstraint, abs(trail.constant - (-headerTrail)) > 0.5 {
                 trail.constant = -headerTrail
+            }
+            if let stTop = duoSearchTopConstraint, abs(stTop.constant - belowStatusMinY) > 0.5 {
+                stTop.constant = belowStatusMinY
             }
             if let sl = duoSearchLeadingConstraint, abs(sl.constant - searchLead) > 0.5 {
                 sl.constant = searchLead

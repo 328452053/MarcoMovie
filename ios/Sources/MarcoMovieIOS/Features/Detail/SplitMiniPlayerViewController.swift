@@ -200,6 +200,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private var floatingBackDuoCenterYConstraint: NSLayoutConstraint?
     private var floatingBackLeadingConstraint: NSLayoutConstraint?
     private var floatingBackDuoLeadingConstraint: NSLayoutConstraint?
+    private var floatingBackWidthConstraint: NSLayoutConstraint?
+    private var floatingBackHeightConstraint: NSLayoutConstraint?
 
     // Dual-Column Trailing Pane (Duo Book 50/50 & iPad Landscape 60/40 Cinema Split Drawer)
     private let duoRightScrollView = UIScrollView()
@@ -945,6 +947,11 @@ public final class SplitMiniPlayerViewController: UIViewController,
         })
     }
 
+    public override func updateViewConstraints() {
+        MarcoFormFactorPostureCoordinator.shared.touchReservedRegionsForUIKitTracking(on: view)
+        super.updateViewConstraints()
+    }
+
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         // Run posture/inset update BEFORE stage height sync so trailing constraint is up-to-date,
@@ -1426,8 +1433,13 @@ public final class SplitMiniPlayerViewController: UIViewController,
             let leftTrailingConstant = -max(0.0, totalW - leftW)
 
             miniContainerTabletopHeightConstraint?.isActive = false
-            miniStageFlushTopConstraint?.isActive = false
-            miniStageSafeTopConstraint?.isActive = true
+            if snapshot.isAnyDuoPosture {
+                miniStageSafeTopConstraint?.isActive = false
+                miniStageFlushTopConstraint?.isActive = true
+            } else {
+                miniStageFlushTopConstraint?.isActive = false
+                miniStageSafeTopConstraint?.isActive = true
+            }
             miniStageHeightConstraint?.isActive = true
 
             lowerTopTabletopConstraint?.isActive = false
@@ -1506,8 +1518,13 @@ public final class SplitMiniPlayerViewController: UIViewController,
             restoreStandardMainStackSectionsIfNeeded()
 
             miniContainerTabletopHeightConstraint?.isActive = false
-            miniStageFlushTopConstraint?.isActive = false
-            miniStageSafeTopConstraint?.isActive = true
+            if snapshot.isAnyDuoPosture {
+                miniStageSafeTopConstraint?.isActive = false
+                miniStageFlushTopConstraint?.isActive = true
+            } else {
+                miniStageFlushTopConstraint?.isActive = false
+                miniStageSafeTopConstraint?.isActive = true
+            }
             miniStageHeightConstraint?.isActive = true
 
             if let c = miniContainerLeadingConstraint, abs(c.constant - 0.0) > 0.5 { c.constant = 0.0 }
@@ -1540,12 +1557,16 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
         applyDuoPostureLayoutIfNeeded(for: snapshot)
 
-        // V22 Duo Row-1 floating `<` Back alignment (42pt on Tabletop/InnerPortrait, 38pt on Book/InnerLandscape, 34pt/32pt on Outer).
-        if snapshot.isDuoTabletop || snapshot.isDuoBook {
+        // V23 Full 6-Posture Duo Row-1 floating `<` Back alignment (`46pt` outer portrait, `40pt` outer landscape, `43pt` inner & hover).
+        if snapshot.isAnyDuoPosture {
+            let header = snapshot.statusHeaderGeometry
             floatingBackTopConstraint?.isActive = false
             floatingBackLeadingConstraint?.isActive = false
-            let row1CenterY = snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 38.0
-            let leadX = max(14.0, snapshot.isDuoBook ? 16.0 : margin)
+            let row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 43.0))
+            let leadX = max(20.0, CGFloat(header.topRowLeadingAvoidance))
+            let backSize = CGFloat(header.leadingBackButtonSize)
+            if let w = floatingBackWidthConstraint, abs(w.constant - backSize) > 0.5 { w.constant = backSize }
+            if let h = floatingBackHeightConstraint, abs(h.constant - backSize) > 0.5 { h.constant = backSize }
             if let cy = floatingBackDuoCenterYConstraint {
                 if abs(cy.constant - row1CenterY) > 0.5 { cy.constant = row1CenterY }
                 cy.isActive = true
@@ -1557,6 +1578,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
         } else {
             floatingBackDuoCenterYConstraint?.isActive = false
             floatingBackDuoLeadingConstraint?.isActive = false
+            if let w = floatingBackWidthConstraint, abs(w.constant - 40.0) > 0.5 { w.constant = 40.0 }
+            if let h = floatingBackHeightConstraint, abs(h.constant - 40.0) > 0.5 { h.constant = 40.0 }
             floatingBackTopConstraint?.isActive = true
             floatingBackLeadingConstraint?.isActive = true
         }
@@ -1599,8 +1622,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
             scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: topPad, left: 0, bottom: bottomPad, right: 0)
         }
 
-        let rightTopPad: CGFloat = snapshot.isDuoBook
-            ? 24.0
+        let rightTopPad: CGFloat = (snapshot.isDuoBook || snapshot.isDuoInnerLandscape)
+            ? max(CGFloat(snapshot.statusHeaderGeometry.contentBelowStatusMinY), 74.0)
             : (view.safeAreaInsets.top + 12.0)
         if abs(duoRightScrollView.contentInset.top - rightTopPad) > 0.5
             || abs(duoRightScrollView.contentInset.bottom - bottomPad) > 0.5
@@ -2024,6 +2047,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
         backHeight.priority = .defaultHigh
         let backWidth = floatingBackGlass.widthAnchor.constraint(equalToConstant: 40)
         backWidth.priority = .defaultHigh
+        floatingBackHeightConstraint = backHeight
+        floatingBackWidthConstraint = backWidth
 
         let barBottom = miniBottomBarStack.bottomAnchor.constraint(equalTo: miniPlayerOverlayControlsView.bottomAnchor, constant: -10)
         barBottom.priority = .defaultHigh

@@ -36,6 +36,115 @@ public struct DuoLayoutRect: Equatable, Hashable, Sendable {
             && minY < other.maxY
             && maxY > other.minY
     }
+
+    /// Bounding box union of two rectangles, returning the non-empty operand when one is empty.
+    public func union(_ other: DuoLayoutRect) -> DuoLayoutRect {
+        if isEmpty { return other }
+        if other.isEmpty { return self }
+        let uMinX = min(minX, other.minX)
+        let uMinY = min(minY, other.minY)
+        let uMaxX = max(maxX, other.maxX)
+        let uMaxY = max(maxY, other.maxY)
+        return DuoLayoutRect(
+            x: uMinX,
+            y: uMinY,
+            width: max(0.0, uMaxX - uMinX),
+            height: max(0.0, uMaxY - uMinY)
+        )
+    }
+}
+
+/// Platform-agnostic interface orientation policy resolved from device idiom and Duo posture.
+/// Maps directly onto `UIInterfaceOrientationMask` in `RootNavigationCoordinator`:
+/// - `.all`: iPadOS & Apple Silicon Mac
+/// - `.allButUpsideDown`: All 6 iPhone Duo postures (including folded outer portrait/landscape rotation)
+/// - `.portrait`: Standard single-screen straight iPhone
+public enum DuoSupportedOrientationPolicy: String, CaseIterable, Hashable, Sendable {
+    case portrait
+    case allButUpsideDown
+    case all
+}
+
+/// Calibrated iOS 27.1+ iPhone Duo top status-bar, camera-axis, and vertical rail geometry ruler.
+public struct DuoStatusHeaderGeometry: Equatable, Hashable, Sendable {
+    /// Target centerY (points from physical top edge) aligned with hardware camera / status axis
+    /// (`46pt` outer portrait, `40pt` outer landscape, `43pt` unfolded inner & hover).
+    public let rowCenterY: Double
+    /// Status / camera band height (`54pt` outer portrait, `46pt` outer landscape, `44pt` inner & hover).
+    public let statusBandHeight: Double
+    /// Row-1 leading edge avoidance from physical leading edge (`20pt` standard; mirrored when `verticalRailEdge == .leading`).
+    public let topRowLeadingAvoidance: Double
+    /// Row-1 trailing edge avoidance from physical trailing edge (`208pt` outer portrait, `156pt` inner/hover, `100pt` outer landscape dock edge, or wider from `.occlusion` union).
+    public let topRowTrailingAvoidance: Double
+    /// Vertical side rail width (`56pt` standard, `52pt` compact outer landscape, `0pt` when no vertical rail).
+    public let verticalRailWidth: Double
+    /// Physical center axis distance (points from attached screen edge) locking vertical rails to the `48pt` camera axis.
+    public let verticalRailCenterAxisFromEdge: Double
+    /// Outer margin from attached physical edge (`20pt` for 56pt rail, `22pt` for 52pt rail).
+    public let verticalRailEdgeOffset: Double
+    /// Lower-weighted thumb-zone vertical bias inside the safe vertical rail band (`0.62` standard, `0.58` compact outer landscape).
+    public let verticalRailLowerBias: Double
+    /// Minimum top clearance (points from physical top edge) for vertical rails (`182pt` outer portrait, `96pt` outer landscape, `136pt` inner/book, expanded by `.occlusion` union).
+    public let verticalRailTopClearance: Double
+    /// Top-left `<` back button diameter (`48pt` outer portrait, `44pt` outer landscape & inner/hover).
+    public let leadingBackButtonSize: Double
+    /// Minimum Y (points from physical top edge) below the status/camera band for search bars & secondary content (`86pt` outer portrait, `76pt` outer landscape, `74pt` inner/hover, expanded by `.occlusion` union).
+    public let contentBelowStatusMinY: Double
+    /// Bounding union of ALL active top-edge `.occlusion` reserved regions (`.zero` when none reported).
+    public let topEdgeOcclusionUnionRect: DuoLayoutRect
+    /// Physical edge (`.leading` / `.trailing` / `.none`) hosting the vertical camera/status rail.
+    public let verticalRailEdge: DuoVerticalBarEdge
+    /// Whether the posture uses compact outer-landscape rail density (`52pt` width, `0.58` lower bias).
+    public let isCompactRailDensity: Bool
+
+    public static let standardNone = DuoStatusHeaderGeometry(
+        rowCenterY: 0.0,
+        statusBandHeight: 44.0,
+        topRowLeadingAvoidance: 16.0,
+        topRowTrailingAvoidance: 16.0,
+        verticalRailWidth: 0.0,
+        verticalRailCenterAxisFromEdge: 48.0,
+        verticalRailEdgeOffset: 0.0,
+        verticalRailLowerBias: 0.62,
+        verticalRailTopClearance: 0.0,
+        leadingBackButtonSize: 40.0,
+        contentBelowStatusMinY: 0.0,
+        topEdgeOcclusionUnionRect: .zero,
+        verticalRailEdge: .none,
+        isCompactRailDensity: false
+    )
+
+    public init(
+        rowCenterY: Double,
+        statusBandHeight: Double,
+        topRowLeadingAvoidance: Double,
+        topRowTrailingAvoidance: Double,
+        verticalRailWidth: Double,
+        verticalRailCenterAxisFromEdge: Double = 48.0,
+        verticalRailEdgeOffset: Double,
+        verticalRailLowerBias: Double,
+        verticalRailTopClearance: Double,
+        leadingBackButtonSize: Double,
+        contentBelowStatusMinY: Double,
+        topEdgeOcclusionUnionRect: DuoLayoutRect = .zero,
+        verticalRailEdge: DuoVerticalBarEdge = .none,
+        isCompactRailDensity: Bool = false
+    ) {
+        self.rowCenterY = rowCenterY
+        self.statusBandHeight = statusBandHeight
+        self.topRowLeadingAvoidance = topRowLeadingAvoidance
+        self.topRowTrailingAvoidance = topRowTrailingAvoidance
+        self.verticalRailWidth = verticalRailWidth
+        self.verticalRailCenterAxisFromEdge = verticalRailCenterAxisFromEdge
+        self.verticalRailEdgeOffset = verticalRailEdgeOffset
+        self.verticalRailLowerBias = verticalRailLowerBias
+        self.verticalRailTopClearance = verticalRailTopClearance
+        self.leadingBackButtonSize = leadingBackButtonSize
+        self.contentBelowStatusMinY = contentBelowStatusMinY
+        self.topEdgeOcclusionUnionRect = topEdgeOcclusionUnionRect
+        self.verticalRailEdge = verticalRailEdge
+        self.isCompactRailDensity = isCompactRailDensity
+    }
 }
 
 /// Edge where the Apple HIG iPhone Duo vertical Liquid Glass control bar is docked.
@@ -255,14 +364,16 @@ public struct DuoPostureMetrics: Equatable, Hashable, Sendable {
     public let verticalSideDockCompactMode: Bool
     /// Vertical dock center-axis distance from its attached physical screen edge (48pt).
     public let verticalSideDockCenterAxisFromEdge: Double
-    /// Row-1 controls target centerY from physical top edge aligned with system status clock (`38`/`42`/`34`/`32pt`).
+    /// Row-1 controls target centerY from physical top edge aligned with calibrated hardware camera/status axis (`46`/`40`/`43pt`).
     public let topRowCenterY: Double
-    /// Row-1 leading edge avoidance from physical leading edge.
+    /// Row-1 leading edge avoidance from physical leading edge (`20pt` standard; mirrored when `verticalBarEdge == .leading`).
     public let topRowLeadingAvoidance: Double
-    /// Row-1 trailing edge avoidance from physical trailing edge (`100pt` dock edge / `148pt` portrait & tabletop / mirrored).
+    /// Row-1 trailing edge avoidance from physical trailing edge (`208pt` outer portrait / `156pt` inner & hover / `100pt` outer landscape dock edge).
     public let topRowTrailingAvoidance: Double
     /// Book mode right pane rect when the right vertical dock is collapsed (e.g. VideoDetail `495..927pt`).
     public let detailTrailingPaneRect: DuoLayoutRect
+    /// Calibrated iOS 27.1+ Duo status header, camera-axis, and vertical rail geometry ruler.
+    public let statusHeaderGeometry: DuoStatusHeaderGeometry
 
     public init(
         posture: MarcoDevicePosture,
@@ -290,7 +401,8 @@ public struct DuoPostureMetrics: Equatable, Hashable, Sendable {
         topRowCenterY: Double = 0.0,
         topRowLeadingAvoidance: Double = 0.0,
         topRowTrailingAvoidance: Double = 0.0,
-        detailTrailingPaneRect: DuoLayoutRect = .zero
+        detailTrailingPaneRect: DuoLayoutRect = .zero,
+        statusHeaderGeometry: DuoStatusHeaderGeometry? = nil
     ) {
         self.posture = posture
         self.bounds = bounds
@@ -318,6 +430,18 @@ public struct DuoPostureMetrics: Equatable, Hashable, Sendable {
         self.topRowLeadingAvoidance = topRowLeadingAvoidance
         self.topRowTrailingAvoidance = topRowTrailingAvoidance
         self.detailTrailingPaneRect = detailTrailingPaneRect
+        self.statusHeaderGeometry = statusHeaderGeometry ?? DuoPostureLayoutMath.makeStatusHeaderGeometry(
+            posture: posture,
+            partialFoldMode: partialFoldMode,
+            bounds: bounds,
+            verticalBarEdge: verticalBarEdge,
+            topRowCenterY: topRowCenterY,
+            topRowLeadingAvoidance: topRowLeadingAvoidance,
+            topRowTrailingAvoidance: topRowTrailingAvoidance,
+            verticalSideDockTopClearance: verticalSideDockTopClearance,
+            verticalSideDockCompactMode: verticalSideDockCompactMode,
+            topEdgeOcclusionUnionRect: topRightCameraReservedRect
+        )
     }
 
     public var isPad: Bool {
@@ -364,8 +488,8 @@ public struct DuoPostureMetrics: Equatable, Hashable, Sendable {
         isDuoOuter || isDuoInnerLandscape || isDuoInnerPortrait || isDuoPartiallyFolded
     }
 
-    /// V22: Outer portrait, outer landscape, inner landscape, and Book folded all anchor the vertical side dock
-    /// along the 48pt status-bar axis (`.leading` or `.trailing`).
+    /// V22/V23: Outer portrait, outer landscape, inner landscape, and Book folded all anchor the vertical side dock
+    /// along the 48pt status-bar / camera axis (`.leading` or `.trailing`).
     public var usesVerticalSideDock: Bool {
         posture == .duoOuterCompact
             || posture == .duoOuterLandscape
@@ -373,7 +497,7 @@ public struct DuoPostureMetrics: Equatable, Hashable, Sendable {
             || isDuoBook
     }
 
-    /// V22: Standard compact iPhone, unfolded inner portrait, and Tabletop (laptop hover) use the centered
+    /// V22/V23: Standard compact iPhone, unfolded inner portrait, and Tabletop (laptop hover) use the centered
     /// bottom floating dock (maxWidth 430pt). Outer portrait/landscape NEVER show the bottom floating dock.
     public var usesBottomFloatingDock: Bool {
         posture == .compactPhone
@@ -381,7 +505,7 @@ public struct DuoPostureMetrics: Equatable, Hashable, Sendable {
             || isDuoTabletop
     }
 
-    /// V22: Top floating glass capsule navigation belongs exclusively to iPadOS (`padPortrait` / `padLandscape`).
+    /// V22/V23: Top floating glass capsule navigation belongs exclusively to iPadOS (`padPortrait` / `padLandscape`).
     public var usesTopGlassCapsuleNav: Bool {
         posture == .padPortrait || posture == .padLandscape
     }
@@ -432,7 +556,7 @@ public struct DuoPostureMetrics: Equatable, Hashable, Sendable {
     }
 }
 
-/// Deterministic Apple HIG posture resolver and pixel-exact V22 iPhone Duo 6-posture layout math
+/// Deterministic Apple HIG posture resolver and calibrated V23 iOS 27.1+ iPhone Duo 6-posture layout math
 /// shared across Core tests and UIKit shells.
 public enum DuoPostureLayoutMath {
     /// Standard width (points) for the iPhone Duo vertical Liquid Glass control bar (`20 + 56/2 = 48pt` axis).
@@ -443,7 +567,7 @@ public enum DuoPostureLayoutMath {
     public static let compactOuterLandscapeVerticalDockButtonSize: Double = 36.0
     /// Maximum total cluster height (points) for `.duoOuterLandscape` compact vertical dock.
     public static let compactOuterLandscapeVerticalDockMaxHeight: Double = 310.0
-    /// Physical center axis (points from the attached edge) aligning the vertical dock to the hardware status bar column.
+    /// Physical center axis (points from the attached edge) aligning the vertical dock to the hardware camera / status column.
     public static let verticalDockCenterAxisFromEdge: Double = 48.0
     /// Edge offset (points) from the physical edge for standard 56pt vertical dock (`trailing = -20pt` / `leading = +20pt`).
     public static let defaultVerticalDockTrailingMargin: Double = 20.0
@@ -458,27 +582,51 @@ public enum DuoPostureLayoutMath {
     /// Minimum left/right delta (points) ensuring symmetric Dynamic Island landscape insets (`59/59`) never trigger Duo edge detection.
     public static let asymmetricSafeEdgeMinDelta: Double = 20.0
 
-    /// Per-posture minimum top clearance (points from physical top) for the vertical side dock.
+    /// Per-posture minimum top clearance (points from physical top) for vertical side rails.
     public static let duoOuterPortraitDockTopClearance: Double = 182.0
     public static let duoOuterLandscapeDockTopClearance: Double = 96.0
     public static let duoInnerLandscapeDockTopClearance: Double = 136.0
 
-    /// Per-posture Row-1 controls centerY (points from physical top) aligned with the system time (`17:36`).
-    public static let duoInnerLandscapeRow1CenterY: Double = 38.0
-    public static let duoInnerPortraitRow1CenterY: Double = 42.0
-    public static let duoOuterPortraitRow1CenterY: Double = 34.0
-    public static let duoOuterLandscapeRow1CenterY: Double = 32.0
+    /// V23 calibrated vertical rail lower-weighted thumb-zone bias (`0.62` standard, `0.58` compact outer landscape).
+    public static let duoDefaultVerticalRailLowerBias: Double = 0.62
+    public static let duoOuterLandscapeVerticalRailLowerBias: Double = 0.58
+
+    /// V23 calibrated Row-1 controls centerY (points from physical top) aligned with hardware camera / status axis (`46`/`40`/`43pt`).
+    public static let duoOuterPortraitRow1CenterY: Double = 46.0
+    public static let duoOuterLandscapeRow1CenterY: Double = 40.0
+    public static let duoInnerLandscapeRow1CenterY: Double = 43.0
+    public static let duoInnerPortraitRow1CenterY: Double = 43.0
+
+    /// V23 calibrated status / camera band heights (`54`/`46`/`44pt`).
+    public static let duoOuterPortraitStatusBandHeight: Double = 54.0
+    public static let duoOuterLandscapeStatusBandHeight: Double = 46.0
+    public static let duoInnerStatusBandHeight: Double = 44.0
+
+    /// V23 calibrated top-left `<` back button diameters (`48pt` outer portrait, `44pt` outer landscape & inner/hover).
+    public static let duoOuterPortraitBackButtonSize: Double = 48.0
+    public static let duoDefaultBackButtonSize: Double = 44.0
+
+    /// V23 calibrated content / search bar minimum Y below top status/camera band (`86`/`76`/`74pt`).
+    public static let duoOuterPortraitContentBelowStatusMinY: Double = 86.0
+    public static let duoOuterLandscapeContentBelowStatusMinY: Double = 76.0
+    public static let duoInnerContentBelowStatusMinY: Double = 74.0
 
     /// Maximum width (points) of the centered bottom floating Liquid Glass dock on `.duoInnerPortrait`, `.duoTabletop` & compact phones.
     public static let duoInnerPortraitBottomDockMaxWidth: Double = 430.0
-    /// Row-1 trailing clearance (points) on `.duoInnerPortrait` / `.duoTabletop` clearing the 134pt horizontal `17:36` + ring cluster.
-    public static let duoInnerPortraitTopRightAvoidance: Double = 148.0
-    /// Target safe-zone width (points) for compact outer portrait Row-1 (`482 - 100 = 382pt`).
-    public static let duoOuterPortraitSafeZoneMaxWidth: Double = 382.0
+    /// V23 calibrated Row-1 trailing avoidance on outer portrait (`208pt`) clearing the extended top-right camera + status cluster.
+    public static let duoOuterPortraitTopRightAvoidance: Double = 208.0
+    /// V23 calibrated Row-1 trailing avoidance on unfolded inner & hover postures (`156pt`).
+    public static let duoInnerTopRightAvoidance: Double = 156.0
+    /// V23 calibrated Row-1 trailing avoidance alias retained for `.duoInnerPortrait` / `.duoTabletop` (`156pt`).
+    public static let duoInnerPortraitTopRightAvoidance: Double = 156.0
+    /// Target safe-zone width (points) for outer portrait Row-1 (`482 - 208 = 274pt`).
+    public static let duoOuterPortraitSafeZoneMaxWidth: Double = 274.0
+    /// Standard leading margin (points) for Row-1 controls on Duo (`20pt`).
+    public static let duoDefaultTopRowLeadingAvoidance: Double = 20.0
     /// Legacy alias constants retained for source compatibility.
-    public static let duoTopRightStatusAvoidanceDefault: Double = 148.0
+    public static let duoTopRightStatusAvoidanceDefault: Double = 156.0
     public static let duoTopRightStatusAvoidanceMin: Double = 100.0
-    public static let duoTopRightStatusAvoidanceMax: Double = 148.0
+    public static let duoTopRightStatusAvoidanceMax: Double = 208.0
 
     /// Physical 40pt active `.division` fold band width/height on iPhone Duo (`455..495pt` on 950pt long edge).
     public static let defaultFoldDivisionBandSize: Double = 40.0
@@ -500,6 +648,180 @@ public enum DuoPostureLayoutMath {
     public static let duoBookMinShortSide: Double = 600.0
     /// Legacy reference minimum aspect ratio for unfolded display heuristics.
     public static let duoBookMinAspectRatio: Double = 0.72
+
+    /// Resolves supported interface orientation policy for a given posture and idiom:
+    /// - iPad / Mac: `.all`
+    /// - Any of the 6 iPhone Duo postures (including folded outer portrait/landscape): `.allButUpsideDown`
+    /// - Standard single-screen straight iPhone (`.compactPhone`): `.portrait`
+    public static func supportedOrientationPolicy(
+        for metrics: DuoPostureMetrics,
+        isPadIdiom: Bool = false
+    ) -> DuoSupportedOrientationPolicy {
+        if isPadIdiom || metrics.isPad {
+            return .all
+        }
+        if metrics.isAnyDuoPosture {
+            return .allButUpsideDown
+        }
+        return .portrait
+    }
+
+    /// Computes the bounding union of ALL active top-edge `.occlusion` (`topRightCameraOrDynamicIsland`)
+    /// reserved regions instead of taking only `.first` (so split iOS 27.1+ camera punch-hole + top status/clock
+    /// occlusion clusters are avoided as one complete bounding box).
+    public static func topEdgeOcclusionUnion(
+        from regions: [DuoReservedRegion],
+        boundsHeight: Double
+    ) -> DuoLayoutRect {
+        let clampedH = boundsHeight.isFinite ? max(0.0, boundsHeight) : 0.0
+        let maxTopMinY = clampedH > 0.0 ? max(180.0, clampedH * 0.28) : Double.greatestFiniteMagnitude
+        let maxTopMaxY = clampedH > 0.0 ? max(200.0, clampedH * 0.45) : Double.greatestFiniteMagnitude
+        var combined = DuoLayoutRect.zero
+        for region in regions where region.kind == .topRightCameraOrDynamicIsland && !region.rect.isEmpty {
+            let r = region.rect
+            guard r.minY <= maxTopMinY && r.maxY <= maxTopMaxY else { continue }
+            combined = combined.union(r)
+        }
+        return combined
+    }
+
+    /// Returns the calibrated V23 `DuoStatusHeaderGeometry` for a resolved `DuoPostureMetrics` snapshot.
+    public static func statusHeaderGeometry(for metrics: DuoPostureMetrics) -> DuoStatusHeaderGeometry {
+        metrics.statusHeaderGeometry
+    }
+
+    /// Builds calibrated V23 `DuoStatusHeaderGeometry` incorporating top-edge `.occlusion` union expansion.
+    public static func makeStatusHeaderGeometry(
+        posture: MarcoDevicePosture,
+        partialFoldMode: DuoPartialFoldSplitMode,
+        bounds: DuoLayoutRect,
+        verticalBarEdge: DuoVerticalBarEdge,
+        topRowCenterY: Double,
+        topRowLeadingAvoidance: Double,
+        topRowTrailingAvoidance: Double,
+        verticalSideDockTopClearance: Double,
+        verticalSideDockCompactMode: Bool,
+        topEdgeOcclusionUnionRect: DuoLayoutRect
+    ) -> DuoStatusHeaderGeometry {
+        let isBook = (posture == .duoPartiallyFolded && partialFoldMode == .bookVertical)
+        let isTabletop = (posture == .duoPartiallyFolded && partialFoldMode == .tabletopHorizontal)
+        let isDuo = posture == .duoOuterCompact
+            || posture == .duoOuterLandscape
+            || posture == .duoInnerLandscape
+            || posture == .duoInnerPortrait
+            || posture == .duoPartiallyFolded
+        guard isDuo else {
+            return DuoStatusHeaderGeometry(
+                rowCenterY: topRowCenterY,
+                statusBandHeight: 44.0,
+                topRowLeadingAvoidance: topRowLeadingAvoidance > 0.0 ? topRowLeadingAvoidance : 16.0,
+                topRowTrailingAvoidance: topRowTrailingAvoidance > 0.0 ? topRowTrailingAvoidance : 16.0,
+                verticalRailWidth: 0.0,
+                verticalRailCenterAxisFromEdge: verticalDockCenterAxisFromEdge,
+                verticalRailEdgeOffset: 0.0,
+                verticalRailLowerBias: duoDefaultVerticalRailLowerBias,
+                verticalRailTopClearance: 0.0,
+                leadingBackButtonSize: 40.0,
+                contentBelowStatusMinY: 0.0,
+                topEdgeOcclusionUnionRect: topEdgeOcclusionUnionRect,
+                verticalRailEdge: .none,
+                isCompactRailDensity: false
+            )
+        }
+
+        let isOuterPortrait = (posture == .duoOuterCompact)
+        let isOuterLandscape = (posture == .duoOuterLandscape)
+        let usesVerticalRail = isOuterPortrait || isOuterLandscape || posture == .duoInnerLandscape || isBook
+        let isCompactRail = isOuterLandscape || verticalSideDockCompactMode
+
+        let calibratedCenterY: Double
+        let calibratedBandHeight: Double
+        let calibratedBelowStatusMinY: Double
+        let calibratedBackSize: Double
+        let calibratedDockTop: Double
+
+        if isOuterPortrait {
+            calibratedCenterY = duoOuterPortraitRow1CenterY
+            calibratedBandHeight = duoOuterPortraitStatusBandHeight
+            calibratedBelowStatusMinY = duoOuterPortraitContentBelowStatusMinY
+            calibratedBackSize = duoOuterPortraitBackButtonSize
+            calibratedDockTop = duoOuterPortraitDockTopClearance
+        } else if isOuterLandscape {
+            calibratedCenterY = duoOuterLandscapeRow1CenterY
+            calibratedBandHeight = duoOuterLandscapeStatusBandHeight
+            calibratedBelowStatusMinY = duoOuterLandscapeContentBelowStatusMinY
+            calibratedBackSize = duoDefaultBackButtonSize
+            calibratedDockTop = duoOuterLandscapeDockTopClearance
+        } else {
+            calibratedCenterY = (posture == .duoInnerPortrait || isTabletop)
+                ? duoInnerPortraitRow1CenterY
+                : duoInnerLandscapeRow1CenterY
+            calibratedBandHeight = duoInnerStatusBandHeight
+            calibratedBelowStatusMinY = duoInnerContentBelowStatusMinY
+            calibratedBackSize = duoDefaultBackButtonSize
+            calibratedDockTop = usesVerticalRail ? duoInnerLandscapeDockTopClearance : 0.0
+        }
+
+        let resolvedCenterY = topRowCenterY > 0.0 ? topRowCenterY : calibratedCenterY
+        let occlusionBelowY: Double = (!topEdgeOcclusionUnionRect.isEmpty && topEdgeOcclusionUnionRect.maxY <= max(bounds.height * 0.45, 200.0))
+            ? (topEdgeOcclusionUnionRect.maxY + 12.0)
+            : 0.0
+        let resolvedBelowStatusMinY = max(calibratedBelowStatusMinY, occlusionBelowY)
+
+        let railWidth: Double = usesVerticalRail
+            ? (isCompactRail ? compactOuterLandscapeVerticalDockWidth : defaultVerticalDockWidth)
+            : 0.0
+        let railEdgeOffset: Double = usesVerticalRail
+            ? max(4.0, verticalDockCenterAxisFromEdge - railWidth * 0.5)
+            : 0.0
+        let lowerBias: Double = isCompactRail
+            ? duoOuterLandscapeVerticalRailLowerBias
+            : duoDefaultVerticalRailLowerBias
+        let resolvedRailTopClearance: Double = usesVerticalRail
+            ? max(verticalSideDockTopClearance, calibratedDockTop, occlusionBelowY)
+            : 0.0
+
+        let w = bounds.width
+        let occTrailingAvoid: Double = (!topEdgeOcclusionUnionRect.isEmpty && w > 0.0 && topEdgeOcclusionUnionRect.maxX >= w * 0.5)
+            ? (max(0.0, w - topEdgeOcclusionUnionRect.minX) + 12.0)
+            : 0.0
+        let occLeadingAvoid: Double = (!topEdgeOcclusionUnionRect.isEmpty && w > 0.0 && topEdgeOcclusionUnionRect.minX <= w * 0.5 && topEdgeOcclusionUnionRect.maxX <= w * 0.65)
+            ? (max(0.0, topEdgeOcclusionUnionRect.maxX) + 12.0)
+            : 0.0
+
+        let resolvedLeadingAvoid: Double
+        let resolvedTrailingAvoid: Double
+        if usesVerticalRail && verticalBarEdge == .leading {
+            let leadingBaseline: Double = isOuterPortrait
+                ? duoOuterPortraitTopRightAvoidance
+                : (isOuterLandscape ? (defaultVerticalDockPhysicalBandWidth + defaultVerticalDockContentGap) : duoInnerTopRightAvoidance)
+            resolvedLeadingAvoid = max(leadingBaseline, topRowLeadingAvoidance, occLeadingAvoid)
+            resolvedTrailingAvoid = max(duoDefaultTopRowLeadingAvoidance, topRowTrailingAvoidance, occTrailingAvoid)
+        } else {
+            let trailingBaseline: Double = isOuterPortrait
+                ? duoOuterPortraitTopRightAvoidance
+                : (isOuterLandscape ? (defaultVerticalDockPhysicalBandWidth + defaultVerticalDockContentGap) : duoInnerTopRightAvoidance)
+            resolvedLeadingAvoid = max(duoDefaultTopRowLeadingAvoidance, topRowLeadingAvoidance, occLeadingAvoid)
+            resolvedTrailingAvoid = max(trailingBaseline, topRowTrailingAvoidance, occTrailingAvoid)
+        }
+
+        return DuoStatusHeaderGeometry(
+            rowCenterY: resolvedCenterY,
+            statusBandHeight: calibratedBandHeight,
+            topRowLeadingAvoidance: resolvedLeadingAvoid,
+            topRowTrailingAvoidance: resolvedTrailingAvoid,
+            verticalRailWidth: railWidth,
+            verticalRailCenterAxisFromEdge: verticalDockCenterAxisFromEdge,
+            verticalRailEdgeOffset: railEdgeOffset,
+            verticalRailLowerBias: lowerBias,
+            verticalRailTopClearance: resolvedRailTopClearance,
+            leadingBackButtonSize: calibratedBackSize,
+            contentBelowStatusMinY: resolvedBelowStatusMinY,
+            topEdgeOcclusionUnionRect: topEdgeOcclusionUnionRect,
+            verticalRailEdge: usesVerticalRail ? (verticalBarEdge == .leading ? .leading : .trailing) : .none,
+            isCompactRailDensity: isCompactRail
+        )
+    }
 
     /// Infers an asymmetric hardware vertical bar edge (`.leading` / `.trailing`) from `traitCollection.verticalBarEdge`
     /// and asymmetric physical `safeAreaInsets` (`safeLeft >= 56` -> `.leading`, `safeRight >= 56` -> `.trailing`).
@@ -837,26 +1159,28 @@ public enum DuoPostureLayoutMath {
     }
 
     /// Leading edge clearance (points from physical leading edge) for Row-1 floating controls on all 6 Duo postures.
-    /// Mirrors to `max(safeLeft, 84) + 16 = 100pt` whenever `verticalBarEdge == .leading`.
+    /// Mirrors to calibrated dock/status avoidance (`208pt` outer portrait / `156pt` inner & Book / `100pt` outer landscape)
+    /// whenever `verticalBarEdge == .leading`, expanded by any leading top-edge `.occlusion` union.
     public static func duoTopRowLeadingAvoidance(
         for metrics: DuoPostureMetrics,
         safeAreaLeft: Double = 0.0
     ) -> Double {
         let safeLeft = max(0.0, safeAreaLeft.isFinite ? safeAreaLeft : 0.0)
+        guard metrics.isAnyDuoPosture else {
+            return metrics.topRowLeadingAvoidance > 0.0 ? metrics.topRowLeadingAvoidance : metrics.horizontalContentMargin
+        }
+        let headerLeading = metrics.statusHeaderGeometry.topRowLeadingAvoidance
         if metrics.usesVerticalSideDock && metrics.verticalBarEdge == .leading {
-            return max(metrics.topRowLeadingAvoidance, max(safeLeft, defaultVerticalDockPhysicalBandWidth) + defaultVerticalDockContentGap)
+            let dockAvoid = max(safeLeft, defaultVerticalDockPhysicalBandWidth) + defaultVerticalDockContentGap
+            return max(headerLeading, metrics.topRowLeadingAvoidance, dockAvoid)
         }
-        if metrics.topRowLeadingAvoidance > 0.0 {
-            return metrics.topRowLeadingAvoidance
-        }
-        return metrics.horizontalContentMargin
+        return max(headerLeading, metrics.topRowLeadingAvoidance, duoDefaultTopRowLeadingAvoidance)
     }
 
     /// Trailing edge clearance (points from physical trailing edge) for Row-1 floating controls across all 6 Duo postures:
-    /// - Inner Landscape & Book (`.trailing`): `max(safeRight, 84) + 16 = 100pt` (or wider if top-right occlusion extends further)
-    /// - Inner Portrait & Tabletop: `>= 148pt` (clearing 134pt horizontal `17:36` + ring cluster)
-    /// - Outer Portrait (`.trailing`): `max(safeRight, 84) + 16 = 100pt` (keeps compact header inside left `382pt` safe zone on 482pt display)
-    /// - Outer Landscape: mirrored (`100pt` when `.trailing`, `16pt` when `.leading`)
+    /// - Outer Portrait (`.trailing`): `>= 208pt` (clearing extended top-right camera + status cluster, expanded by `.occlusion` union)
+    /// - Inner Landscape, Book, Inner Portrait & Tabletop: `>= 156pt` (expanded by `.occlusion` union)
+    /// - Outer Landscape: mirrored (`>= 100pt` when `.trailing`, `>= 20pt` when `.leading`, expanded by `.occlusion` union)
     public static func duoTopRowTrailingAvoidance(
         for metrics: DuoPostureMetrics,
         boundsWidth: Double? = nil,
@@ -867,30 +1191,30 @@ public enum DuoPostureLayoutMath {
         }
         let w = max(boundsWidth ?? metrics.bounds.width, metrics.bounds.width)
         let safeRight = max(0.0, safeAreaRight.isFinite ? safeAreaRight : 0.0)
-        let cameraRect = metrics.topRightCameraReservedRect
-        let cameraFromRight: Double = {
-            guard !cameraRect.isEmpty, w > 0.0, cameraRect.maxX >= w * 0.5 else { return 0.0 }
-            return max(0.0, w - cameraRect.minX) + 10.0
-        }()
+        let headerTrailing = metrics.statusHeaderGeometry.topRowTrailingAvoidance
+        let occlusionAvoid = occlusionEdgeAvoidances(
+            rect: metrics.topRightCameraReservedRect,
+            boundsWidth: w
+        ).trailing
 
         if metrics.isDuoInnerPortrait || metrics.isDuoTabletop {
-            return max(duoInnerPortraitTopRightAvoidance, cameraFromRight)
+            return max(duoInnerTopRightAvoidance, headerTrailing, metrics.topRowTrailingAvoidance, occlusionAvoid)
         }
 
         if metrics.usesVerticalSideDock {
             if metrics.verticalBarEdge == .leading {
-                // Mirrored: vertical status/dock bar is on the leading edge, so trailing uses clean standard margin.
-                return metrics.topRowTrailingAvoidance > 0.0 ? metrics.topRowTrailingAvoidance : metrics.horizontalContentMargin
+                // Mirrored: vertical status/dock bar is on the leading edge, so trailing uses clean margin unless occluded.
+                return max(duoDefaultTopRowLeadingAvoidance, headerTrailing, metrics.topRowTrailingAvoidance, occlusionAvoid)
             }
             let dockAvoid = max(safeRight, defaultVerticalDockPhysicalBandWidth) + defaultVerticalDockContentGap
-            return max(dockAvoid, metrics.topRowTrailingAvoidance, cameraFromRight)
+            return max(dockAvoid, headerTrailing, metrics.topRowTrailingAvoidance, occlusionAvoid)
         }
 
-        return max(metrics.horizontalContentMargin, cameraFromRight)
+        return max(metrics.horizontalContentMargin, headerTrailing, occlusionAvoid)
     }
 
     /// Physical top offset (points from view top edge) anchoring Row-1 controls strictly level with the
-    /// hardware status bar clock (`17:36`) across all 6 iPhone Duo postures.
+    /// hardware status bar / camera axis (`46/40/43pt`) across all 6 iPhone Duo postures.
     public static func duoTopRowPhysicalTop(
         for metrics: DuoPostureMetrics,
         safeAreaTop: Double,
@@ -963,6 +1287,20 @@ public enum DuoPostureLayoutMath {
 
     // MARK: - Reserved Region & Vertical Side Dock Geometry Helpers
 
+    private static func occlusionEdgeAvoidances(
+        rect: DuoLayoutRect,
+        boundsWidth: Double
+    ) -> (leading: Double, trailing: Double) {
+        guard !rect.isEmpty, boundsWidth > 0.0 else { return (0.0, 0.0) }
+        let trailingAvoid: Double = (rect.maxX >= boundsWidth * 0.5)
+            ? (max(0.0, boundsWidth - rect.minX) + 12.0)
+            : 0.0
+        let leadingAvoid: Double = (rect.minX <= boundsWidth * 0.5 && rect.maxX <= boundsWidth * 0.65)
+            ? (max(0.0, rect.maxX) + 12.0)
+            : 0.0
+        return (leadingAvoid, trailingAvoid)
+    }
+
     private static func mergedReservedRegions(
         base: [DuoReservedRegion],
         synthesizing kind: DuoReservedRegionKind,
@@ -1019,7 +1357,8 @@ public enum DuoPostureLayoutMath {
         let availableBandH = max(0.0, h - topClearance - bottomMargin)
         let maxDockH = compact ? compactOuterLandscapeVerticalDockMaxHeight : 310.0
         let dockH = min(maxDockH, availableBandH)
-        let dockY = topClearance + max(0.0, (availableBandH - dockH) * 0.5)
+        let lowerBias = compact ? duoOuterLandscapeVerticalRailLowerBias : duoDefaultVerticalRailLowerBias
+        let dockY = topClearance + max(0.0, (availableBandH - dockH) * lowerBias)
 
         let dockRect = DuoLayoutRect(x: dockX, y: dockY, width: dockW, height: dockH)
         let physicalEdgeSafe = (effectiveEdge == .leading) ? safeAreaLeft : safeAreaRight
@@ -1051,9 +1390,10 @@ public enum DuoPostureLayoutMath {
             width: bounds.width,
             height: modalHeight
         )
-        let detectedCamera = detectedReservedRegions.first(where: {
-            $0.kind == .topRightCameraOrDynamicIsland && !$0.rect.isEmpty
-        })?.rect ?? .zero
+        let detectedCamera = topEdgeOcclusionUnion(
+            from: detectedReservedRegions,
+            boundsHeight: bounds.height
+        )
 
         return DuoPostureMetrics(
             posture: .compactPhone,
@@ -1078,8 +1418,8 @@ public enum DuoPostureLayoutMath {
     }
 
     /// Posture 1: Folded Outer Cover Portrait (`.duoOuterCompact`)
-    /// - Vertical side dock (56pt, center axis 48pt -> edgeOffset 20pt), top clearance >= 182pt, bottom dock HIDDEN
-    /// - Row-1 centerY = 34pt; compact brandHeaderView + compact pills inside left 382pt safe zone (`w - 100pt`)
+    /// - Vertical side dock (56pt, center axis 48pt -> edgeOffset 20pt, lower bias 0.62), top clearance >= 182pt, bottom dock HIDDEN
+    /// - Row-1 centerY = 46pt, statusBandHeight = 54pt, trailing avoidance >= 208pt (mirrored when `.leading`)
     private static func makeDuoOuterCompactMetrics(
         bounds: DuoLayoutRect,
         safeAreaTop: Double,
@@ -1093,9 +1433,10 @@ public enum DuoPostureLayoutMath {
         let h = bounds.height
         let edge: DuoVerticalBarEdge = (verticalBarEdge == .leading) ? .leading : .trailing
 
-        let detectedCamera = detectedReservedRegions.first(where: {
-            $0.kind == .topRightCameraOrDynamicIsland && !$0.rect.isEmpty
-        })?.rect ?? .zero
+        let detectedCamera = topEdgeOcclusionUnion(
+            from: detectedReservedRegions,
+            boundsHeight: h
+        )
 
         let dock = makeVerticalSideDockGeometry(
             boundsWidth: w,
@@ -1119,8 +1460,13 @@ public enum DuoPostureLayoutMath {
             height: modalHeight
         )
 
-        let topLeading = edge == .leading ? dock.leftContentInset : 12.0
-        let topTrailing = edge == .trailing ? dock.rightContentInset : 12.0
+        let occ = occlusionEdgeAvoidances(rect: detectedCamera, boundsWidth: w)
+        let topLeading = edge == .leading
+            ? max(dock.leftContentInset, duoOuterPortraitTopRightAvoidance, occ.leading)
+            : max(duoDefaultTopRowLeadingAvoidance, occ.leading)
+        let topTrailing = edge == .trailing
+            ? max(dock.rightContentInset, duoOuterPortraitTopRightAvoidance, occ.trailing)
+            : max(duoDefaultTopRowLeadingAvoidance, occ.trailing)
 
         return DuoPostureMetrics(
             posture: .duoOuterCompact,
@@ -1152,9 +1498,9 @@ public enum DuoPostureLayoutMath {
     }
 
     /// Posture 2: Folded Outer Cover Landscape (`.duoOuterLandscape`)
-    /// - Compact vertical side dock (52pt width, 36pt buttons, total height <= 310pt, center axis 48pt -> edgeOffset 22pt)
+    /// - Compact vertical side dock (52pt width, 36pt buttons, total height <= 310pt, center axis 48pt -> edgeOffset 22pt, lower bias 0.58)
     /// - Top clearance >= 96pt; supports both `.leading` and `.trailing` rotation mirroring; bottom dock HIDDEN
-    /// - Row-1 centerY = 32pt with mirrored leading/trailing clearance
+    /// - Row-1 centerY = 40pt, statusBandHeight = 46pt with mirrored leading/trailing clearance
     private static func makeDuoOuterLandscapeMetrics(
         bounds: DuoLayoutRect,
         safeAreaTop: Double,
@@ -1168,9 +1514,10 @@ public enum DuoPostureLayoutMath {
         let h = bounds.height
         let edge: DuoVerticalBarEdge = (verticalBarEdge == .leading) ? .leading : .trailing
 
-        let detectedCamera = detectedReservedRegions.first(where: {
-            $0.kind == .topRightCameraOrDynamicIsland && !$0.rect.isEmpty
-        })?.rect ?? .zero
+        let detectedCamera = topEdgeOcclusionUnion(
+            from: detectedReservedRegions,
+            boundsHeight: h
+        )
 
         let dock = makeVerticalSideDockGeometry(
             boundsWidth: w,
@@ -1192,8 +1539,13 @@ public enum DuoPostureLayoutMath {
         let modalY = safeAreaTop + max(12.0, (availableH - modalH) * 0.5)
         let modalRect = DuoLayoutRect(x: modalX, y: modalY, width: modalW, height: modalH)
 
-        let topLeading = edge == .leading ? dock.leftContentInset : 16.0
-        let topTrailing = edge == .trailing ? dock.rightContentInset : 16.0
+        let occ = occlusionEdgeAvoidances(rect: detectedCamera, boundsWidth: w)
+        let topLeading = edge == .leading
+            ? max(dock.leftContentInset, occ.leading)
+            : max(duoDefaultTopRowLeadingAvoidance, occ.leading)
+        let topTrailing = edge == .trailing
+            ? max(dock.rightContentInset, occ.trailing)
+            : max(duoDefaultTopRowLeadingAvoidance, occ.trailing)
 
         return DuoPostureMetrics(
             posture: .duoOuterLandscape,
@@ -1225,8 +1577,8 @@ public enum DuoPostureLayoutMath {
     }
 
     /// Posture 5: Unfolded Inner Landscape (`.duoInnerLandscape`)
-    /// - Standard 56pt vertical side dock aligned to 48pt status axis (`trailing = -20pt` / `leading = +20pt`), top clearance >= 136pt
-    /// - Row-1 centerY = 38pt, dock-side avoidance = `max(safeEdge, 84) + 16 = 100pt`
+    /// - Standard 56pt vertical side dock aligned to 48pt status axis (`trailing = -20pt` / `leading = +20pt`, lower bias 0.62), top clearance >= 136pt
+    /// - Row-1 centerY = 43pt, statusBandHeight = 44pt, dock-side avoidance >= 156pt
     /// - Full-bleed Hero extending beneath smoked glass dock; content clears dock without double inset
     private static func makeDuoInnerLandscapeMetrics(
         bounds: DuoLayoutRect,
@@ -1241,9 +1593,10 @@ public enum DuoPostureLayoutMath {
         let h = bounds.height
         let edge: DuoVerticalBarEdge = (verticalBarEdge == .leading) ? .leading : .trailing
 
-        let detectedCamera = detectedReservedRegions.first(where: {
-            $0.kind == .topRightCameraOrDynamicIsland && !$0.rect.isEmpty
-        })?.rect ?? .zero
+        let detectedCamera = topEdgeOcclusionUnion(
+            from: detectedReservedRegions,
+            boundsHeight: h
+        )
 
         let dock = makeVerticalSideDockGeometry(
             boundsWidth: w,
@@ -1265,8 +1618,13 @@ public enum DuoPostureLayoutMath {
         let modalY = safeAreaTop + max(0.0, (availableH - modalH) * 0.5)
         let modalRect = DuoLayoutRect(x: modalX, y: modalY, width: modalW, height: modalH)
 
-        let topLeading = edge == .leading ? dock.leftContentInset : 20.0
-        let topTrailing = edge == .trailing ? dock.rightContentInset : 20.0
+        let occ = occlusionEdgeAvoidances(rect: detectedCamera, boundsWidth: w)
+        let topLeading = edge == .leading
+            ? max(dock.leftContentInset, duoInnerTopRightAvoidance, occ.leading)
+            : max(duoDefaultTopRowLeadingAvoidance, occ.leading)
+        let topTrailing = edge == .trailing
+            ? max(dock.rightContentInset, duoInnerTopRightAvoidance, occ.trailing)
+            : max(duoDefaultTopRowLeadingAvoidance, occ.trailing)
 
         return DuoPostureMetrics(
             posture: .duoInnerLandscape,
@@ -1299,7 +1657,7 @@ public enum DuoPostureLayoutMath {
 
     /// Posture 6: Unfolded Inner Portrait (`.duoInnerPortrait`)
     /// - Centered bottom floating Liquid Glass dock (`maxWidth 430pt`), ZERO vertical dock, ZERO top glass capsule
-    /// - Row-1 centerY = 42pt, right status avoidance = 148pt (clearing 134pt horizontal `17:36` + ring)
+    /// - Row-1 centerY = 43pt, statusBandHeight = 44pt, right status avoidance >= 156pt
     /// - 2:3 non-collage portrait Hero + 4-column grid
     private static func makeDuoInnerPortraitMetrics(
         bounds: DuoLayoutRect,
@@ -1317,9 +1675,11 @@ public enum DuoPostureLayoutMath {
         let modalY = safeAreaTop + max(0.0, (availableH - modalH) * 0.5)
         let modalRect = DuoLayoutRect(x: modalX, y: modalY, width: modalW, height: modalH)
 
-        let detectedCamera = detectedReservedRegions.first(where: {
-            $0.kind == .topRightCameraOrDynamicIsland && !$0.rect.isEmpty
-        })?.rect ?? .zero
+        let detectedCamera = topEdgeOcclusionUnion(
+            from: detectedReservedRegions,
+            boundsHeight: h
+        )
+        let occ = occlusionEdgeAvoidances(rect: detectedCamera, boundsWidth: w)
 
         return DuoPostureMetrics(
             posture: .duoInnerPortrait,
@@ -1345,16 +1705,16 @@ public enum DuoPostureLayoutMath {
             verticalSideDockCompactMode: false,
             verticalSideDockCenterAxisFromEdge: verticalDockCenterAxisFromEdge,
             topRowCenterY: duoInnerPortraitRow1CenterY,
-            topRowLeadingAvoidance: 20.0,
-            topRowTrailingAvoidance: duoInnerPortraitTopRightAvoidance
+            topRowLeadingAvoidance: max(duoDefaultTopRowLeadingAvoidance, occ.leading),
+            topRowTrailingAvoidance: max(duoInnerTopRightAvoidance, occ.trailing)
         )
     }
 
     /// Posture 4: Partially Folded Book Vertical (`.duoPartiallyFolded` + `.bookVertical`)
     /// - 40pt vertical division crease (`x = 455..495pt` on 950pt width) with ZERO controls/text
     /// - Left page `0..455pt`; right page `495..867pt` (with right 84pt vertical dock), or `495..927pt` on Detail (no right dock)
-    /// - Retains right 84pt vertical side dock (`56pt` centered at 48pt axis -> `trailing = -20pt`, top clearance >= 136pt)
-    /// - Row-1 centerY = 38pt, top bar split across left & right pages without crossing crease
+    /// - Retains right 84pt vertical side dock (`56pt` centered at 48pt axis -> `trailing = -20pt`, lower bias 0.62, top clearance >= 136pt)
+    /// - Row-1 centerY = 43pt, trailing avoidance >= 156pt, top bar split across left & right pages without crossing crease
     private static func makeDuoBookFoldedMetrics(
         bounds: DuoLayoutRect,
         safeAreaTop: Double,
@@ -1383,9 +1743,10 @@ public enum DuoPostureLayoutMath {
             hingeRect = DuoLayoutRect(x: hingeX, y: 0.0, width: hingeW, height: h)
         }
 
-        let detectedCamera = detectedReservedRegions.first(where: {
-            $0.kind == .topRightCameraOrDynamicIsland && !$0.rect.isEmpty
-        })?.rect ?? .zero
+        let detectedCamera = topEdgeOcclusionUnion(
+            from: detectedReservedRegions,
+            boundsHeight: h
+        )
 
         let dock = makeVerticalSideDockGeometry(
             boundsWidth: w,
@@ -1458,8 +1819,13 @@ public enum DuoPostureLayoutMath {
             rect: hingeRect
         )
 
-        let topLeading = edge == .leading ? dock.leftContentInset : 20.0
-        let topTrailing = edge == .trailing ? dock.rightContentInset : 20.0
+        let occ = occlusionEdgeAvoidances(rect: detectedCamera, boundsWidth: w)
+        let topLeading = edge == .leading
+            ? max(dock.leftContentInset, duoInnerTopRightAvoidance, occ.leading)
+            : max(duoDefaultTopRowLeadingAvoidance, occ.leading)
+        let topTrailing = edge == .trailing
+            ? max(dock.rightContentInset, duoInnerTopRightAvoidance, occ.trailing)
+            : max(duoDefaultTopRowLeadingAvoidance, occ.trailing)
 
         return DuoPostureMetrics(
             posture: .duoPartiallyFolded,
@@ -1495,7 +1861,7 @@ public enum DuoPostureLayoutMath {
     /// - 40pt horizontal division crease (`y = 455..495pt` on 950pt height) with ZERO controls/text
     /// - Upper pane (`0..455pt`): pure showcase (455pt Home Hero / Detail Poster+Title+Play / 16:9 Player)
     /// - Lower pane (`495..950pt`): independent scrollable console + centered bottom `MarcoFloatingDockView` (maxWidth 430pt; NO `MarcoPadTopTabBarView`)
-    /// - Row-1 centerY = 42pt, right status avoidance = 148pt
+    /// - Row-1 centerY = 43pt, right status avoidance >= 156pt
     private static func makeDuoTabletopMetrics(
         bounds: DuoLayoutRect,
         safeAreaTop: Double,
@@ -1539,9 +1905,11 @@ public enum DuoPostureLayoutMath {
             height: modalH
         )
 
-        let detectedCamera = detectedReservedRegions.first(where: {
-            $0.kind == .topRightCameraOrDynamicIsland && !$0.rect.isEmpty
-        })?.rect ?? .zero
+        let detectedCamera = topEdgeOcclusionUnion(
+            from: detectedReservedRegions,
+            boundsHeight: h
+        )
+        let occ = occlusionEdgeAvoidances(rect: detectedCamera, boundsWidth: w)
         let regions = mergedReservedRegions(
             base: detectedReservedRegions,
             synthesizing: .horizontalFoldCrease,
@@ -1572,8 +1940,8 @@ public enum DuoPostureLayoutMath {
             verticalSideDockCompactMode: false,
             verticalSideDockCenterAxisFromEdge: verticalDockCenterAxisFromEdge,
             topRowCenterY: duoInnerPortraitRow1CenterY,
-            topRowLeadingAvoidance: 20.0,
-            topRowTrailingAvoidance: duoInnerPortraitTopRightAvoidance
+            topRowLeadingAvoidance: max(duoDefaultTopRowLeadingAvoidance, occ.leading),
+            topRowTrailingAvoidance: max(duoInnerTopRightAvoidance, occ.trailing)
         )
     }
 
@@ -1611,9 +1979,10 @@ public enum DuoPostureLayoutMath {
         let modalY = safeAreaTop + max(0.0, (availableH - modalH) * 0.5)
         let modalRect = DuoLayoutRect(x: modalX, y: modalY, width: modalW, height: modalH)
 
-        let detectedCamera = detectedReservedRegions.first(where: {
-            $0.kind == .topRightCameraOrDynamicIsland && !$0.rect.isEmpty
-        })?.rect ?? .zero
+        let detectedCamera = topEdgeOcclusionUnion(
+            from: detectedReservedRegions,
+            boundsHeight: h
+        )
 
         return DuoPostureMetrics(
             posture: posture,

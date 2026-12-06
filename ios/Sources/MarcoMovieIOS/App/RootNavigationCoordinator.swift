@@ -219,6 +219,9 @@ public final class RootNavigationCoordinator: UIViewController,
     private var lastAppliedDockCollapseTarget: CGFloat?
     private var lastAppliedTopBarHidden: Bool?
     private var lastAppliedVerticalDockHidden: Bool?
+    private var lastChromeUsesBottomDock: Bool?
+    private var suppressNonDraggingScrollCollapseUntil: CFTimeInterval = 0
+    private var lastAppliedOrientationPolicy: DuoSupportedOrientationPolicy?
     private var lastAppliedPostureKey: String = ""
     private var lastBroadcastPostureSnapshot: MarcoPostureSnapshot?
     private var isHandlingPostureNotification = false
@@ -302,6 +305,7 @@ public final class RootNavigationCoordinator: UIViewController,
         super.viewDidAppear(animated)
         MarcoFormFactorPostureCoordinator.shared.attachLivePostureMonitoring(to: view)
         applyPostureChrome(overrideSize: nil, traits: traitCollection, animated: false, force: false)
+        refreshSupportedInterfaceOrientationsIfNeeded(force: true)
         scheduleTabPrewarmIfNeeded()
         setNeedsStatusBarAppearanceUpdate()
     }
@@ -336,6 +340,7 @@ public final class RootNavigationCoordinator: UIViewController,
     ) {
         super.willTransition(to: newCollection, with: coordinator)
         guard isViewLoaded else { return }
+        suppressNonDraggingScrollCollapseUntil = CACurrentMediaTime() + 0.65
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self, self.isViewLoaded else { return }
             self.applyPostureChrome(overrideSize: nil, traits: newCollection, animated: false, force: true)
@@ -352,6 +357,7 @@ public final class RootNavigationCoordinator: UIViewController,
     ) {
         super.viewWillTransition(to: size, with: coordinator)
         guard isViewLoaded else { return }
+        suppressNonDraggingScrollCollapseUntil = CACurrentMediaTime() + 0.65
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self, self.isViewLoaded else { return }
             self.applyPostureChrome(overrideSize: size, traits: self.traitCollection, animated: false, force: true)
@@ -367,10 +373,24 @@ public final class RootNavigationCoordinator: UIViewController,
         isHandlingPostureNotification = true
         defer { isHandlingPostureNotification = false }
         applyPostureChrome(overrideSize: nil, traits: traitCollection, animated: false, force: true)
+        refreshSupportedInterfaceOrientationsIfNeeded(force: true)
         view.setNeedsLayout()
     }
 
     // MARK: - Status Bar & Orientation Policy
+
+    private func refreshSupportedInterfaceOrientationsIfNeeded(force: Bool = false) {
+        let posture = resolveCurrentPostureSnapshot()
+        let policy = DuoPostureLayoutMath.supportedOrientationPolicy(
+            for: posture.metrics,
+            isPadIdiom: UIDevice.current.userInterfaceIdiom == .pad
+        )
+        guard force || policy != lastAppliedOrientationPolicy else { return }
+        lastAppliedOrientationPolicy = policy
+        if #available(iOS 16.0, *) {
+            setNeedsUpdateOfSupportedInterfaceOrientations()
+        }
+    }
 
     public override var prefersStatusBarHidden: Bool {
         false
@@ -389,14 +409,18 @@ public final class RootNavigationCoordinator: UIViewController,
     }
 
     public override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            return .all
-        }
         let posture = resolveCurrentPostureSnapshot()
-        if posture.isAnyDuoPosture {
+        switch DuoPostureLayoutMath.supportedOrientationPolicy(
+            for: posture.metrics,
+            isPadIdiom: UIDevice.current.userInterfaceIdiom == .pad
+        ) {
+        case .all:
             return .all
+        case .allButUpsideDown:
+            return .allButUpsideDown
+        case .portrait:
+            return .portrait
         }
-        return .portrait
     }
 
     public override var shouldAutorotate: Bool {
@@ -510,6 +534,14 @@ public final class RootNavigationCoordinator: UIViewController,
     public func updateHomeScrollOffset(_ offsetY: CGFloat, isDragging: Bool) {
         lastHomeScrollOffsetY = offsetY
         guard resolveCurrentPostureSnapshot().usesBottomFloatingDock, dockOwner == .home else { return }
+        if !isDragging && CACurrentMediaTime() < suppressNonDraggingScrollCollapseUntil {
+            if homeDockCollapseProgress > 0.002 || (floatingDockView?.collapseProgress ?? 0) > 0.002 {
+                homeDockCollapseProgress = 0
+                lastAppliedDockCollapseTarget = 0
+                floatingDockView?.updateScrollCollapseProgress(0)
+            }
+            return
+        }
 
         let targetProgress: CGFloat
         if offsetY <= 24 {
@@ -524,9 +556,22 @@ public final class RootNavigationCoordinator: UIViewController,
         floatingDockView?.updateScrollCollapseProgress(targetProgress)
     }
 
+    /// Re-syncs contextual top buttons on `MarcoVerticalSideDockView` from the active top view controller.
+    public func refreshVerticalSideDockContext() {
+        guard isViewLoaded else { return }
+        let snapshot = resolveCurrentPostureSnapshot()
+        syncVerticalSideDockContext(for: snapshot)
+    }
+
     /// Executes a single `UIViewPropertyAnimator` settle snap once dragging/deceleration ends.
     public func settleHomeDockAfterDrag() {
         guard resolveCurrentPostureSnapshot().usesBottomFloatingDock, dockOwner == .home else { return }
+        if CACurrentMediaTime() < suppressNonDraggingScrollCollapseUntil {
+            homeDockCollapseProgress = 0
+            lastAppliedDockCollapseTarget = 0
+            floatingDockView?.settleCollapseProgress(0, animated: false)
+            return
+        }
         let snapped: CGFloat = (homeDockCollapseProgress >= 0.45 && lastHomeScrollOffsetY > 64) ? 1.0 : 0.0
         homeDockCollapseProgress = snapped
         lastAppliedDockCollapseTarget = snapped
@@ -1105,6 +1150,7 @@ public final class RootNavigationCoordinator: UIViewController,
             return
         }
         let postureSnapshotChanged = (lastBroadcastPostureSnapshot != nil && lastBroadcastPostureSnapshot != snapshot)
+        let previousUsedBottomDock = lastChromeUsesBottomDock
         lastAppliedPostureKey = postureKey
         lastBroadcastPostureSnapshot = snapshot
 
@@ -1115,15 +1161,19 @@ public final class RootNavigationCoordinator: UIViewController,
             bottomC.constant = -dockMargin
         }
 
-        // V22 6-Posture Native Apple UIKit Chrome Routing (zero teardown of persistent UITabBarController):
+        // V23 6-Posture Native Apple UIKit Chrome Routing (zero teardown of persistent UITabBarController):
         // - Vertical Side Dock (`usesVerticalSideDock`: `.duoOuterCompact`, `.duoOuterLandscape`, `.duoInnerLandscape`, Book):
         //   center axis strictly aligned to 48pt from `.leading`/`.trailing` physical edge (`±20pt` for 56pt / `±22pt` for 52pt),
         //   NEVER subtracting `safeRight=84pt`, bottom floating dock HIDDEN (never collapses to floating circular Logo!).
         // - Bottom Floating Dock (`usesBottomFloatingDock`: `.compactPhone`, `.duoInnerPortrait`, Tabletop):
-        //   centered bottom `MarcoFloatingDockView` (maxWidth 430pt), NEVER stuffing `MarcoPadTopTabBarView` under Tabletop crease!
+        //   centered bottom `MarcoFloatingDockView` (maxWidth 430pt), resetting stale collapse state on landscape->portrait return.
         // - Top Glass Capsule (`usesTopGlassCapsuleNav`: `.padPortrait`, `.padLandscape`):
         //   centered iPad `MarcoPadTopTabBarView`.
         if snapshot.usesVerticalSideDock {
+            lastChromeUsesBottomDock = false
+            homeDockCollapseProgress = 0
+            lastHomeScrollOffsetY = 0
+            lastAppliedDockCollapseTarget = 0
             dock.isHidden = true
             dock.alpha = 0
             dock.isUserInteractionEnabled = false
@@ -1134,8 +1184,7 @@ public final class RootNavigationCoordinator: UIViewController,
             lastAppliedTopBarHidden = true
 
             verticalDock.isHidden = false
-            verticalDock.applyPostureSnapshot(snapshot)
-            verticalDock.configureContext(showsBackButton: false, handler: nil)
+            syncVerticalSideDockContext(for: snapshot)
 
             let targetDockW: CGFloat = snapshot.verticalSideDockCompactMode
                 ? MarcoVerticalSideDockView.compactDockWidth
@@ -1166,6 +1215,17 @@ public final class RootNavigationCoordinator: UIViewController,
                 tabController.view.bringSubviewToFront(verticalDock)
             }
         } else if snapshot.usesBottomFloatingDock {
+            if previousUsedBottomDock == false {
+                // Returning from vertical-dock / landscape back to Inner Portrait or Tabletop:
+                // clear any stale collapse state and block non-dragging layout-scroll jitter from collapsing into circular `N`.
+                homeDockCollapseProgress = 0
+                lastHomeScrollOffsetY = 0
+                lastAppliedDockCollapseTarget = nil
+                suppressNonDraggingScrollCollapseUntil = CACurrentMediaTime() + 0.65
+                dock.settleCollapseProgress(0, animated: false)
+                dock.setNeedsLayout()
+            }
+            lastChromeUsesBottomDock = true
             dock.isHidden = false
             verticalDock.isHidden = true
             verticalDock.setHiddenForImmersiveContent(true, animated: false)
@@ -1178,9 +1238,14 @@ public final class RootNavigationCoordinator: UIViewController,
             }
         } else {
             // iPadOS `.padPortrait` / `.padLandscape`
+            lastChromeUsesBottomDock = false
+            homeDockCollapseProgress = 0
+            lastHomeScrollOffsetY = 0
+            lastAppliedDockCollapseTarget = 0
             dock.isHidden = true
             dock.alpha = 0
             dock.isUserInteractionEnabled = false
+            dock.setCollapseProgress(0, animated: false)
             lastAppliedDockHidden = true
             verticalDock.isHidden = true
             verticalDock.setHiddenForImmersiveContent(true, animated: false)
@@ -1216,12 +1281,23 @@ public final class RootNavigationCoordinator: UIViewController,
             applyChromeVisibility(for: snapshot, animated: animated)
         }
         syncPostureAdditionalSafeAreaInsets(snapshot: snapshot, traits: traits)
+        refreshSupportedInterfaceOrientationsIfNeeded(force: postureSnapshotChanged)
 
         if postureSnapshotChanged && !isHandlingPostureNotification {
             isHandlingPostureNotification = true
             NotificationCenter.default.post(name: .marcoDevicePostureDidChange, object: self)
             isHandlingPostureNotification = false
         }
+    }
+
+    private func syncVerticalSideDockContext(for snapshot: MarcoPostureSnapshot) {
+        guard let verticalDock = verticalSideDockView, snapshot.usesVerticalSideDock else { return }
+        let activeNav = currentActiveNavigationController()
+        let topVC = activeNav?.topViewController
+        let handler = topVC as? MarcoVerticalDockContextActionHandler
+        let showsBack = (activeNav?.viewControllers.count ?? 0) > 1
+        verticalDock.applyPostureSnapshot(snapshot)
+        verticalDock.configureContext(showsBackButton: showsBack, handler: handler)
     }
 
     private func isCompactLandscape(for traits: UITraitCollection? = nil) -> Bool {
@@ -1435,7 +1511,7 @@ public final class RootNavigationCoordinator: UIViewController,
             }
             if let verticalDock = verticalSideDockView {
                 verticalDock.isHidden = false
-                verticalDock.applyPostureSnapshot(snapshot)
+                syncVerticalSideDockContext(for: snapshot)
                 let activeNav = currentActiveNavigationController()
                 let isPushedOrImmersive = activeNav.map { isPushedOrImmersiveContent(in: $0) } ?? false
                 let shouldHideVerticalDock = !dockHideReasons.isEmpty || dockOwner == .hidden || isPushedOrImmersive

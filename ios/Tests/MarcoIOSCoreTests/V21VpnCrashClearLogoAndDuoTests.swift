@@ -348,15 +348,15 @@ final class V21VpnCrashClearLogoAndDuoTests: XCTestCase {
         let avoidanceWithCamera = DuoPostureLayoutMath.duoTopRowTrailingAvoidance(for: innerLandscape)
         XCTAssertGreaterThanOrEqual(avoidanceWithCamera, (820.0 - cameraRect.minX) + 10.0 - 1e-6)
 
-        // Row-1 physical top aligns horizontally level with V22 Inner Landscape system clock axis (centerY = 38pt)
+        // Row-1 physical top aligns horizontally level with V23 Inner Landscape status/camera axis (centerY = 43pt)
         let row1Top = DuoPostureLayoutMath.duoTopRowPhysicalTop(
             for: innerLandscape,
             safeAreaTop: 32.0,
             controlHeight: 40.0
         )
-        XCTAssertEqual(row1Top + 20.0, 38.0, accuracy: 1.0)
+        XCTAssertEqual(row1Top + 20.0, 43.0, accuracy: 1.0)
 
-        // Flat unfolded Duo Inner Portrait: bottom dock (maxWidth 430pt), no top capsule, no vertical dock, 148pt right avoidance
+        // Flat unfolded Duo Inner Portrait: bottom dock (maxWidth 430pt), no top capsule, no vertical dock, 156pt right avoidance
         let innerPortrait = DuoPostureLayoutMath.resolvePosture(
             boundsWidth: 678.0,
             boundsHeight: 950.0,
@@ -372,7 +372,7 @@ final class V21VpnCrashClearLogoAndDuoTests: XCTestCase {
         XCTAssertFalse(innerPortrait.usesTopGlassCapsuleNav)
         XCTAssertFalse(innerPortrait.isDuoUnfoldedDualCabin)
         let defaultAvoidance = DuoPostureLayoutMath.duoTopRowTrailingAvoidance(for: innerPortrait)
-        XCTAssertEqual(defaultAvoidance, 148.0, accuracy: 1e-6)
+        XCTAssertEqual(defaultAvoidance, 156.0, accuracy: 1e-6)
 
         // Physical half-folded Book retains dual-cabin split AND right 84pt vertical side dock
         let bookFolded = DuoPostureLayoutMath.resolvePosture(

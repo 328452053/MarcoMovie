@@ -1015,6 +1015,8 @@ public final class VideoDetailViewController: UIViewController,
     private var floatingBackLeadingConstraint: NSLayoutConstraint?
     private var floatingBackTopConstraint: NSLayoutConstraint?
     private var floatingBackMinTopConstraint: NSLayoutConstraint?
+    private var floatingBackWidthConstraint: NSLayoutConstraint?
+    private var floatingBackHeightConstraint: NSLayoutConstraint?
     private var topRightGlassTrailingConstraint: NSLayoutConstraint?
     private var floatingBackDuoCenterYConstraint: NSLayoutConstraint?
     private var floatingBackDuoLeadingConstraint: NSLayoutConstraint?
@@ -1036,6 +1038,18 @@ public final class VideoDetailViewController: UIViewController,
     ) { [weak self] in
         self?.handleToggleFavorite()
     }
+
+    // V23 Folded Outer Screen lightweight right vertical action rail (`56/52pt`, locked to `48pt` camera axis, lower-biased)
+    private let detailVerticalActionRail = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 26, isInteractive: true)
+    private let detailVerticalActionStack = UIStackView()
+    private let detailVerticalDownloadButton = UIButton(type: .custom)
+    private let detailVerticalFavoriteButton = UIButton(type: .custom)
+    private let detailVerticalMoreButton = UIButton(type: .custom)
+    private var detailVerticalRailButtonSizeConstraints: [NSLayoutConstraint] = []
+    private var detailVerticalRailTopConstraint: NSLayoutConstraint?
+    private var detailVerticalRailLeadingConstraint: NSLayoutConstraint?
+    private var detailVerticalRailTrailingConstraint: NSLayoutConstraint?
+    private var detailVerticalRailWidthConstraint: NSLayoutConstraint?
 
     // MARK: - Full-Bleed Hero Subviews
 
@@ -1522,7 +1536,12 @@ public final class VideoDetailViewController: UIViewController,
 
     public var topRightGlassFrameForTesting: CGRect {
         view.layoutIfNeeded()
+        guard !topRightGlassContainer.isHidden else { return .zero }
         return topRightGlassContainer.convert(topRightGlassContainer.bounds, to: view)
+    }
+
+    public var detailVerticalActionRailForTesting: UIView {
+        detailVerticalActionRail
     }
 
     public var duoTrailingScrollFrameForTesting: CGRect {
@@ -1801,6 +1820,11 @@ public final class VideoDetailViewController: UIViewController,
             self.updateHeroArtworkGeometry()
             self.reapplyHeroWidescreenCompositeIfNeeded()
         })
+    }
+
+    public override func updateViewConstraints() {
+        MarcoFormFactorPostureCoordinator.shared.touchReservedRegionsForUIKitTracking(on: view)
+        super.updateViewConstraints()
     }
 
     public override func viewDidLayoutSubviews() {
@@ -2494,10 +2518,16 @@ public final class VideoDetailViewController: UIViewController,
         applyDuoBookPostureLayoutIfNeeded(for: snapshot)
         updateHeroAlignmentForCurrentPosture(snapshot: snapshot)
 
-        // V21/V22: Never hide top-right `[下载][收藏]` capsules — vertical dock auto-collapses on pushed Detail.
-        topRightGlassContainer.isHidden = false
+        // V23: On folded outer cover (`isDuoOuter`), hide horizontal `[下载][收藏]` and route them into the
+        // lightweight `detailVerticalActionRail` locked to the `48pt` camera axis (56/52pt wide, lower-biased).
+        // On inner landscape/portrait & hover postures, keep horizontal `[下载][收藏]` visible and aligned at `43pt`
+        // clearing `topRowTrailingAvoidance = 156pt`.
+        let useOuterVerticalActionRail = snapshot.isDuoOuter
+        topRightGlassContainer.isHidden = useOuterVerticalActionRail
+        topRightGlassContainer.isUserInteractionEnabled = !useOuterVerticalActionRail
+        detailVerticalActionRail.isHidden = !useOuterVerticalActionRail
 
-        // V22: On all Duo postures (vertical dock hidden on pushed Detail), use physical symmetric `margin`
+        // V22/V23: On all Duo postures (vertical dock hidden on pushed Detail), use physical symmetric `margin`
         // (24pt on expanded landscape, 20pt on portrait/Book/Tabletop, 16pt on outer) so asymmetric `safeRight=84`
         // NEVER produces the IMG_0009 right black bar!
         let usePhysicalWrapperMargins = snapshot.isAnyDuoPosture
@@ -2536,31 +2566,32 @@ public final class VideoDetailViewController: UIViewController,
         }
 
         if snapshot.isAnyDuoPosture {
-            // V22 6-posture exact Row-1 alignment to system clock `17:36`:
-            // - Inner Landscape / Book: centerY = 38pt, right avoidance = max(safeRight, 84) + 16 = 100pt
-            // - Inner Portrait / Tabletop: centerY = 42pt, right avoidance = 148pt
-            // - Outer Portrait: centerY = 34pt, right avoidance = 100pt (stays inside left 382pt safe zone)
-            // - Outer Landscape: centerY = 32pt, leading/trailing mirrored to `.leading` / `.trailing`
+            // V23 official iOS 27.1 calibrated 6-posture Row-1 alignment (`46/40/43pt` & `208/156/100pt`).
+            let header = snapshot.statusHeaderGeometry
             floatingBackTopConstraint?.isActive = false
             floatingBackMinTopConstraint?.isActive = false
             floatingBackLeadingConstraint?.isActive = false
             topRightGlassTrailingConstraint?.isActive = false
 
-            let row1CenterY = snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 38.0
+            let row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 43.0))
+            let backSize = CGFloat(header.leadingBackButtonSize)
+            if let bw = floatingBackWidthConstraint, abs(bw.constant - backSize) > 0.5 { bw.constant = backSize }
+            if let bh = floatingBackHeightConstraint, abs(bh.constant - backSize) > 0.5 { bh.constant = backSize }
+
             let leadingAvoid: CGFloat
             let trailingAvoid: CGFloat
             if snapshot.isDuoOuterLandscape {
-                leadingAvoid = max(margin, snapshot.topRowLeadingAvoidance)
-                trailingAvoid = max(margin, snapshot.topRowTrailingAvoidance)
+                leadingAvoid = max(20.0, CGFloat(header.topRowLeadingAvoidance))
+                trailingAvoid = max(20.0, CGFloat(header.topRowTrailingAvoidance))
             } else if snapshot.isDuoBook {
                 let leftMin = snapshot.verticalBarEdge == .leading
-                    ? max(margin, snapshot.topRowLeadingAvoidance)
-                    : max(margin, snapshot.leadingPaneRect.minX + margin)
+                    ? max(20.0, CGFloat(header.topRowLeadingAvoidance))
+                    : max(20.0, snapshot.leadingPaneRect.minX + 20.0)
                 leadingAvoid = leftMin
-                trailingAvoid = max(margin, snapshot.topRowTrailingAvoidance)
+                trailingAvoid = max(20.0, CGFloat(header.topRowTrailingAvoidance))
             } else {
-                leadingAvoid = max(margin, snapshot.topRowLeadingAvoidance)
-                trailingAvoid = max(margin, snapshot.topRowTrailingAvoidance)
+                leadingAvoid = max(20.0, CGFloat(header.topRowLeadingAvoidance))
+                trailingAvoid = max(20.0, CGFloat(header.topRowTrailingAvoidance))
             }
 
             if let cy = floatingBackDuoCenterYConstraint {
@@ -2575,10 +2606,54 @@ public final class VideoDetailViewController: UIViewController,
                 if abs(trail.constant - (-trailingAvoid)) > 0.5 { trail.constant = -trailingAvoid }
                 trail.isActive = true
             }
+
+            if useOuterVerticalActionRail {
+                let railW = CGFloat(header.verticalRailWidth)
+                let edgeOffset = CGFloat(header.verticalRailEdgeOffset)
+                let isCompactRail = header.isCompactRailDensity
+                let btnSize: CGFloat = isCompactRail ? 36.0 : 40.0
+                for c in detailVerticalRailButtonSizeConstraints where abs(c.constant - btnSize) > 0.1 {
+                    c.constant = btnSize
+                }
+                detailVerticalActionStack.spacing = isCompactRail ? 3.0 : 4.0
+                detailVerticalActionRail.cornerRadius = railW * 0.5
+                if let rw = detailVerticalRailWidthConstraint, abs(rw.constant - railW) > 0.5 {
+                    rw.constant = railW
+                }
+
+                if snapshot.verticalBarEdge == .leading {
+                    detailVerticalRailTrailingConstraint?.isActive = false
+                    if let rl = detailVerticalRailLeadingConstraint {
+                        if abs(rl.constant - edgeOffset) > 0.5 { rl.constant = edgeOffset }
+                        rl.isActive = true
+                    }
+                } else {
+                    detailVerticalRailLeadingConstraint?.isActive = false
+                    if let rt = detailVerticalRailTrailingConstraint {
+                        if abs(rt.constant - (-edgeOffset)) > 0.5 { rt.constant = -edgeOffset }
+                        rt.isActive = true
+                    }
+                }
+
+                let effectiveH = targetSize?.height ?? (view.bounds.height > 1 ? view.bounds.height : snapshot.bounds.height)
+                let estimatedRailH = 12.0 + btnSize * 3.0 + detailVerticalActionStack.spacing * 2.0
+                let topClearance = CGFloat(header.verticalRailTopClearance)
+                let bottomMargin: CGFloat = isCompactRail
+                    ? (max(view.safeAreaInsets.bottom, 12.0) + 8.0)
+                    : (max(view.safeAreaInsets.bottom, 16.0) + 12.0)
+                let availableBandH = max(0.0, effectiveH - topClearance - bottomMargin)
+                let railTopY = topClearance + max(0.0, (availableBandH - estimatedRailH) * CGFloat(header.verticalRailLowerBias))
+                if let rTop = detailVerticalRailTopConstraint, abs(rTop.constant - railTopY) > 0.5 {
+                    rTop.constant = railTopY
+                }
+                detailVerticalMoreButton.menu = UIMenu(title: "影片操作", children: verticalDockOverflowMenuActions())
+            }
         } else {
             floatingBackDuoCenterYConstraint?.isActive = false
             floatingBackDuoLeadingConstraint?.isActive = false
             topRightGlassDuoTrailingConstraint?.isActive = false
+            if let bw = floatingBackWidthConstraint, abs(bw.constant - 40.0) > 0.5 { bw.constant = 40.0 }
+            if let bh = floatingBackHeightConstraint, abs(bh.constant - 40.0) > 0.5 { bh.constant = 40.0 }
 
             if let minC = floatingBackMinTopConstraint {
                 if abs(minC.constant - 8.0) > 0.5 { minC.constant = 8.0 }
@@ -2628,9 +2703,9 @@ public final class VideoDetailViewController: UIViewController,
             scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: topScrollInset, left: 0, bottom: bottomPad, right: 0)
         }
 
-        // In Book mode, clear Row-1 `[下载][收藏]` pills (centerY=38pt, maxY=58pt -> 76pt top inset).
+        // In Book mode, clear Row-1 `[下载][收藏]` pills (centerY=43pt, contentBelowStatusMinY=74pt -> >= 78pt top inset).
         let trailingTopPad: CGFloat = snapshot.isDuoBook
-            ? 76.0
+            ? max(CGFloat(snapshot.statusHeaderGeometry.contentBelowStatusMinY) + 4.0, 78.0)
             : (view.safeAreaInsets.top + (snapshot.usesTopGlassCapsuleNav ? 56.0 : 16.0))
         if abs(duoTrailingScrollView.contentInset.top - trailingTopPad) > 0.5
             || abs(duoTrailingScrollView.contentInset.bottom - bottomPad) > 0.5
@@ -3171,23 +3246,79 @@ public final class VideoDetailViewController: UIViewController,
         )
         topRightGlassTrailingConstraint = rightTrailing
 
-        // V22 Duo physical Row-1 constraints (exact centerY 38/42/34/32pt & physical edge avoidance 100/148pt, mirrored .leading/.trailing)
-        let duoCenterY = floatingBackGlass.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 38.0)
+        // V23 Duo physical Row-1 constraints (exact centerY 46/40/43pt & physical edge avoidance 208/156/100pt, mirrored .leading/.trailing)
+        let duoCenterY = floatingBackGlass.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 43.0)
         duoCenterY.priority = .required
         let duoLeading = floatingBackGlass.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20.0)
         duoLeading.priority = .required
-        let duoTrailing = topRightGlassContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -100.0)
+        let duoTrailing = topRightGlassContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -156.0)
         duoTrailing.priority = .required
         floatingBackDuoCenterYConstraint = duoCenterY
         floatingBackDuoLeadingConstraint = duoLeading
         topRightGlassDuoTrailingConstraint = duoTrailing
 
+        let backWidth = floatingBackGlass.widthAnchor.constraint(equalToConstant: 40)
+        let backHeight = floatingBackGlass.heightAnchor.constraint(equalToConstant: 40)
+        floatingBackWidthConstraint = backWidth
+        floatingBackHeightConstraint = backHeight
+
+        // V23 Folded Outer Screen lightweight vertical action rail (`56/52pt`, locked to `48pt` camera axis, lower-biased)
+        detailVerticalActionRail.translatesAutoresizingMaskIntoConstraints = false
+        detailVerticalActionRail.overrideUserInterfaceStyle = .dark
+        detailVerticalActionRail.isHidden = true
+        detailVerticalActionRail.accessibilityIdentifier = "marco.detail.vertical_action_rail"
+        view.addSubview(detailVerticalActionRail)
+
+        detailVerticalActionStack.translatesAutoresizingMaskIntoConstraints = false
+        detailVerticalActionStack.axis = .vertical
+        detailVerticalActionStack.alignment = .center
+        detailVerticalActionStack.distribution = .equalSpacing
+        detailVerticalActionStack.spacing = 4
+        detailVerticalActionRail.contentView.addSubview(detailVerticalActionStack)
+
+        configureDetailVerticalRailButton(
+            detailVerticalDownloadButton,
+            symbolName: "arrow.down.circle",
+            accessibilityLabel: "缓存下载",
+            accessibilityIdentifier: "marco.detail.vertical_rail.download",
+            action: #selector(handleDetailVerticalDownloadTapped),
+            isMenuPrimaryAction: false
+        )
+        configureDetailVerticalRailButton(
+            detailVerticalFavoriteButton,
+            symbolName: "heart",
+            accessibilityLabel: "收藏",
+            accessibilityIdentifier: "marco.detail.vertical_rail.favorite",
+            action: #selector(handleDetailVerticalFavoriteTapped),
+            isMenuPrimaryAction: false
+        )
+        configureDetailVerticalRailButton(
+            detailVerticalMoreButton,
+            symbolName: "ellipsis",
+            accessibilityLabel: "更多影片操作",
+            accessibilityIdentifier: "marco.detail.vertical_rail.more",
+            action: nil,
+            isMenuPrimaryAction: true
+        )
+        for btn in [detailVerticalDownloadButton, detailVerticalFavoriteButton, detailVerticalMoreButton] {
+            detailVerticalActionStack.addArrangedSubview(btn)
+        }
+
+        let railTop = detailVerticalActionRail.topAnchor.constraint(equalTo: view.topAnchor, constant: 182.0)
+        let railLeading = detailVerticalActionRail.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20.0)
+        let railTrailing = detailVerticalActionRail.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20.0)
+        let railWidth = detailVerticalActionRail.widthAnchor.constraint(equalToConstant: 56.0)
+        detailVerticalRailTopConstraint = railTop
+        detailVerticalRailLeadingConstraint = railLeading
+        detailVerticalRailTrailingConstraint = railTrailing
+        detailVerticalRailWidthConstraint = railWidth
+
         NSLayoutConstraint.activate([
             backTop,
             backMinTop,
             backLeading,
-            floatingBackGlass.widthAnchor.constraint(equalToConstant: 40),
-            floatingBackGlass.heightAnchor.constraint(equalToConstant: 40),
+            backWidth,
+            backHeight,
 
             floatingBackIconView.centerXAnchor.constraint(equalTo: floatingBackGlass.contentView.centerXAnchor, constant: -1),
             floatingBackIconView.centerYAnchor.constraint(equalTo: floatingBackGlass.contentView.centerYAnchor),
@@ -3201,7 +3332,50 @@ public final class VideoDetailViewController: UIViewController,
             rightStack.bottomAnchor.constraint(equalTo: topRightGlassContainer.contentView.bottomAnchor),
             rightStack.leadingAnchor.constraint(equalTo: topRightGlassContainer.contentView.leadingAnchor),
             rightStack.trailingAnchor.constraint(equalTo: topRightGlassContainer.contentView.trailingAnchor),
+
+            railTop,
+            railTrailing,
+            railWidth,
+            detailVerticalActionStack.topAnchor.constraint(equalTo: detailVerticalActionRail.contentView.topAnchor, constant: 6),
+            detailVerticalActionStack.bottomAnchor.constraint(equalTo: detailVerticalActionRail.contentView.bottomAnchor, constant: -6),
+            detailVerticalActionStack.leadingAnchor.constraint(equalTo: detailVerticalActionRail.contentView.leadingAnchor, constant: 6),
+            detailVerticalActionStack.trailingAnchor.constraint(equalTo: detailVerticalActionRail.contentView.trailingAnchor, constant: -6),
         ])
+    }
+
+    private func configureDetailVerticalRailButton(
+        _ button: UIButton,
+        symbolName: String,
+        accessibilityLabel: String,
+        accessibilityIdentifier: String,
+        action: Selector?,
+        isMenuPrimaryAction: Bool
+    ) {
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.backgroundColor = .clear
+        button.tintColor = .white
+        button.accessibilityLabel = accessibilityLabel
+        button.accessibilityIdentifier = accessibilityIdentifier
+        button.showsMenuAsPrimaryAction = isMenuPrimaryAction
+        let symbol = MarcoSymbols.image(symbolName, pointSize: 16.5, weight: .semibold)?.withRenderingMode(.alwaysTemplate)
+        button.setImage(symbol, for: .normal)
+        if let action {
+            button.addTarget(self, action: action, for: .touchUpInside)
+        }
+        let w = button.widthAnchor.constraint(equalToConstant: 40)
+        let h = button.heightAnchor.constraint(equalToConstant: 40)
+        detailVerticalRailButtonSizeConstraints.append(contentsOf: [w, h])
+        NSLayoutConstraint.activate([w, h])
+    }
+
+    @objc private func handleDetailVerticalDownloadTapped() {
+        MarcoHaptics.selection()
+        handleOpenDownloadPicker()
+    }
+
+    @objc private func handleDetailVerticalFavoriteTapped() {
+        MarcoHaptics.selection()
+        handleToggleFavorite()
     }
 
     private func setupStatusBanner() {
@@ -4989,6 +5163,17 @@ public final class VideoDetailViewController: UIViewController,
             symbolName: isFav ? "heart.fill" : "heart",
             active: isFav
         )
+        let favSymbol = MarcoSymbols.image(
+            isFav ? "heart.fill" : "heart",
+            pointSize: 16.5,
+            weight: .semibold
+        )?.withRenderingMode(.alwaysTemplate)
+        detailVerticalFavoriteButton.setImage(favSymbol, for: .normal)
+        detailVerticalFavoriteButton.tintColor = isFav
+            ? UIColor(red: 1.0, green: 0.30, blue: 0.42, alpha: 1.0)
+            : .white
+        detailVerticalFavoriteButton.accessibilityLabel = isFav ? "取消收藏" : "收藏"
+        detailVerticalMoreButton.menu = UIMenu(title: "影片操作", children: verticalDockOverflowMenuActions())
     }
 
     private func updateStatusBanner() {
