@@ -3830,7 +3830,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
     public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch section {
         case 2:
-            return "可选填写个人 TMDB v3 API Key 及自建 API / 图片镜像以加速高清 clearlogo 透明片名与分集剧照加载；留空默认官方直连（1.8 秒快速熔断），绝不内置第三方密钥。"
+            return "可选填写个人 TMDB v3 API Key 及自建 API / 图片镜像以加速高清 clearlogo 透明片名与分集剧照加载；留空默认官方直连（3.2 秒探测，连续 3 次失败熔断），绝不内置第三方密钥。"
         default:
             return nil
         }
@@ -3909,7 +3909,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                 let apiMirror = store.storage.tmdbApiMirror()
                 let cell = makeValueCell(
                     title: "TMDB API 镜像（可选）",
-                    detail: apiMirror.isEmpty ? "官方直连（1.8s 熔断）" : apiMirror,
+                    detail: apiMirror.isEmpty ? "官方直连（3.2s / 连续 3 次失败熔断）" : apiMirror,
                     accessory: .disclosureIndicator
                 )
                 cell.detailTextLabel?.lineBreakMode = .byTruncatingMiddle
@@ -4041,6 +4041,8 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                 self.store.storage.saveTmdbApiKey("")
                 TmdbNetworkCoordinator.shared.resetCircuitBreakers()
                 StylizedTitleLogoService.shared.clearAllCaches()
+                CinemaDepthTitleView.clearAllDecodedLogoCaches()
+                PosterImageLoader.shared.clearTransientFailureCachesForRefresh()
                 NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
                 self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
             })
@@ -4051,6 +4053,8 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             self.store.storage.saveTmdbApiKey(raw)
             TmdbNetworkCoordinator.shared.resetCircuitBreakers()
             StylizedTitleLogoService.shared.clearAllCaches()
+            CinemaDepthTitleView.clearAllDecodedLogoCaches()
+            PosterImageLoader.shared.clearTransientFailureCachesForRefresh()
             NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
             self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
         })
@@ -4061,7 +4065,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         let current = store.storage.tmdbApiMirror()
         let alert = UIAlertController(
             title: "TMDB API 镜像（可选）",
-            message: "填写您自建的 TMDB API 反向代理根地址（留空恢复官方直连与 1.8s 自动熔断）。",
+            message: "填写您自建的 TMDB API 反向代理根地址（留空恢复官方直连与 3.2s 探测、连续 3 次失败自动熔断）。",
             preferredStyle: .alert
         )
         alert.addTextField { field in
@@ -4082,6 +4086,8 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                 )
                 TmdbNetworkCoordinator.shared.resetCircuitBreakers()
                 StylizedTitleLogoService.shared.clearAllCaches()
+                CinemaDepthTitleView.clearAllDecodedLogoCaches()
+                PosterImageLoader.shared.clearTransientFailureCachesForRefresh()
                 NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
                 self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
             })
@@ -4102,6 +4108,8 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             )
             TmdbNetworkCoordinator.shared.resetCircuitBreakers()
             StylizedTitleLogoService.shared.clearAllCaches()
+            CinemaDepthTitleView.clearAllDecodedLogoCaches()
+            PosterImageLoader.shared.clearTransientFailureCachesForRefresh()
             NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
             self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
         })
@@ -4133,6 +4141,8 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                 )
                 TmdbNetworkCoordinator.shared.resetCircuitBreakers()
                 StylizedTitleLogoService.shared.clearAllCaches()
+                CinemaDepthTitleView.clearAllDecodedLogoCaches()
+                PosterImageLoader.shared.clearTransientFailureCachesForRefresh()
                 PosterImageLoader.shared.clearAllCaches { [weak self] in
                     self?.refreshCacheSize()
                 }
@@ -4156,6 +4166,8 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             )
             TmdbNetworkCoordinator.shared.resetCircuitBreakers()
             StylizedTitleLogoService.shared.clearAllCaches()
+            CinemaDepthTitleView.clearAllDecodedLogoCaches()
+            PosterImageLoader.shared.clearTransientFailureCachesForRefresh()
             PosterImageLoader.shared.clearAllCaches { [weak self] in
                 self?.refreshCacheSize()
             }
@@ -4389,14 +4401,14 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     }
 
     private var currentVersionString: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.5"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.6"
     }
 
     private var currentBuildNumber: Int {
         if let raw = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, let n = Int(raw) {
             return n
         }
-        return 112
+        return 113
     }
 
     public override func numberOfSections(in tableView: UITableView) -> Int { 2 }

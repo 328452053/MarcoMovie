@@ -118,24 +118,168 @@ public struct HeroArtworkAspectSpec: Equatable, Hashable, Sendable {
     }
 }
 
+/// Authoritative non-anime Hero poster channel priority tiers (strictly descending rank):
+/// `tmdb (500)` > `doubanOfficial (400)` > `bilibili/tencent/iqiyi (300)` > `baiduBaike (200)` > `doubanStill (100)`.
+public enum HeroPosterChannel: String, CaseIterable, Equatable, Hashable, Sendable {
+    case tmdb
+    case doubanOfficial
+    case bilibili
+    case tencent
+    case iqiyi
+    case baiduBaike
+    case doubanStill
+
+    public var priorityRank: Int {
+        switch self {
+        case .tmdb:
+            return 500
+        case .doubanOfficial:
+            return 400
+        case .bilibili, .tencent, .iqiyi:
+            return 300
+        case .baiduBaike:
+            return 200
+        case .doubanStill:
+            return 100
+        }
+    }
+}
+
+/// Concurrent bounded-window priority selector for non-anime Hero posters (UIKit-free, iOS 14+ / macOS 13+):
+/// - Launches all channel fetch closures concurrently in a single `TaskGroup`.
+/// - Returns immediately with zero extra wait if `.tmdb` succeeds OR once no pending
+///   channel has a higher `priorityRank` than the best valid candidate already received.
+/// - Otherwise collects valid candidates during the `windowSeconds` (1.4s) priority window,
+///   then cancels slower tasks and returns the highest-rank winner.
+/// - If nothing arrives before the window expires, keeps awaiting until the first valid candidate
+///   arrives (or all channels finish returning `nil`).
+public struct HeroPosterSelectionWindow: Sendable {
+    public static let defaultWindowSeconds: TimeInterval = 1.4
+
+    public let windowSeconds: TimeInterval
+
+    public init(windowSeconds: TimeInterval = Self.defaultWindowSeconds) {
+        self.windowSeconds = windowSeconds.isFinite ? min(max(0.0, windowSeconds), 60.0) : 0.0
+    }
+
+    public func selectBest<T: Sendable>(
+        channels: [(HeroPosterChannel, @Sendable () async -> T?)]
+    ) async -> (channel: HeroPosterChannel, value: T)? {
+        await Self.selectBest(windowSeconds: windowSeconds, channels: channels)
+    }
+
+    private enum SelectionEvent<Value: Sendable>: Sendable {
+        case channel(index: Int, channel: HeroPosterChannel, value: Value?)
+        case windowExpired
+    }
+
+    public static func selectBest<T: Sendable>(
+        windowSeconds: TimeInterval = HeroPosterSelectionWindow.defaultWindowSeconds,
+        channels: [(HeroPosterChannel, @Sendable () async -> T?)]
+    ) async -> (channel: HeroPosterChannel, value: T)? {
+        guard !channels.isEmpty, !Task.isCancelled else { return nil }
+        let clampedWindow = windowSeconds.isFinite ? min(max(0.0, windowSeconds), 60.0) : 0.0
+
+        return await withTaskGroup(of: SelectionEvent<T>.self) { group in
+            for (index, entry) in channels.enumerated() {
+                let channel = entry.0
+                let fetcher = entry.1
+                group.addTask {
+                    let result = await fetcher()
+                    return .channel(index: index, channel: channel, value: result)
+                }
+            }
+
+            if clampedWindow > 0.0 {
+                let windowNanos = UInt64(clampedWindow * 1_000_000_000)
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: windowNanos)
+                    return .windowExpired
+                }
+            }
+
+            var pendingRanksByIndex: [Int: Int] = [:]
+            pendingRanksByIndex.reserveCapacity(channels.count)
+            for (index, entry) in channels.enumerated() {
+                pendingRanksByIndex[index] = entry.0.priorityRank
+            }
+
+            var windowHasExpired = (clampedWindow <= 0.0)
+            var best: (channel: HeroPosterChannel, value: T)?
+
+            for await event in group {
+                if Task.isCancelled {
+                    group.cancelAll()
+                    return nil
+                }
+
+                switch event {
+                case .channel(let index, let channel, let value):
+                    pendingRanksByIndex.removeValue(forKey: index)
+
+                    if let valid = value {
+                        if best == nil || channel.priorityRank > best!.channel.priorityRank {
+                            best = (channel, valid)
+                        }
+                        if channel == .tmdb {
+                            group.cancelAll()
+                            return (channel, valid)
+                        }
+                    }
+
+                    if let currentBest = best {
+                        let highestRemainingRank = pendingRanksByIndex.values.max() ?? Int.min
+                        if windowHasExpired || highestRemainingRank <= currentBest.channel.priorityRank {
+                            group.cancelAll()
+                            return currentBest
+                        }
+                    }
+
+                    if pendingRanksByIndex.isEmpty {
+                        group.cancelAll()
+                        return best
+                    }
+
+                case .windowExpired:
+                    windowHasExpired = true
+                    if let currentBest = best {
+                        group.cancelAll()
+                        return currentBest
+                    }
+                    if pendingRanksByIndex.isEmpty {
+                        group.cancelAll()
+                        return nil
+                    }
+                }
+            }
+
+            group.cancelAll()
+            return best
+        }
+    }
+}
+
 /// Coordinates TMDB API and image requests with:
 /// - Optional user-configured reverse-proxy mirrors (`tmdbApiMirror` / `tmdbImageMirror`)
-/// - 2.6s direct probe timeout + bounded DoH direct-IP & official `api.tmdb.org` fallback before tripping breaker
-/// - Independent 2-minute reachability circuit breakers for `api.themoviedb.org` and `image.tmdb.org`
+/// - 4.5s direct probe timeout (3.2s keyless no-VPN) + bounded DoH direct-IP & official `api.tmdb.org` fallback
+/// - Independent 3-strike reachability circuit breakers for `api.themoviedb.org` and `image.tmdb.org`
+///   (30s cooldown when API key or custom mirror is configured; 120s keyless default; instant reset on any 2xx/4xx)
 /// - Automatic circuit-breaker reset on network interface/status transitions via `NWPathMonitor`
 public final class TmdbNetworkCoordinator: @unchecked Sendable {
     public static let shared = TmdbNetworkCoordinator()
 
     public static let coldStartProbeTimeoutSeconds: TimeInterval = 0.8
-    public static let noVpnDirectProbeTimeoutSeconds: TimeInterval = 1.8
+    public static let noVpnDirectProbeTimeoutSeconds: TimeInterval = 3.2
     public static let clearLogoHardTimeoutSeconds: TimeInterval = 1.6
-    public static let clearLogoMetadataTimeoutSeconds: TimeInterval = 3.0
-    public static let clearLogoImageDownloadTimeoutSeconds: TimeInterval = 3.5
-    public static let directProbeTimeoutSeconds: TimeInterval = 2.6
-    public static let customMirrorTimeoutSeconds: TimeInterval = 3.0
+    public static let clearLogoMetadataTimeoutSeconds: TimeInterval = 6.0
+    public static let clearLogoImageDownloadTimeoutSeconds: TimeInterval = 6.0
+    public static let directProbeTimeoutSeconds: TimeInterval = 4.5
+    public static let customMirrorTimeoutSeconds: TimeInterval = 4.5
     public static let circuitBreakerDurationSeconds: TimeInterval = 120.0
+    public static let configuredCircuitBreakerDurationSeconds: TimeInterval = 30.0
+    public static let circuitBreakerFailureThreshold: Int = 3
 
-    private static let dohFallbackTimeoutSeconds: TimeInterval = 3.0
+    private static let dohFallbackTimeoutSeconds: TimeInterval = 4.5
     private static let recentApiSuccessWindowSeconds: TimeInterval = 300.0
     private static let sharedImagesCacheLimit = 64
     private static let sharedImagesCacheTtlSeconds: TimeInterval = 900.0
@@ -358,6 +502,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     private let lock = NSLock()
     private var apiCircuitOpenUntil: Date?
     private var imageCircuitOpenUntil: Date?
+    private var apiConsecutiveFailures: Int = 0
+    private var imageConsecutiveFailures: Int = 0
+    private var _failureEventCount: UInt64 = 0
     private var lastApiSuccessAt: Date?
     private var _overrideApiMirror: String?
     private var _overrideImageMirror: String?
@@ -629,6 +776,57 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
     // MARK: - Circuit Breaker State
 
+    /// Monotonic counter incremented on every TMDB transport/timeout failure (including custom mirror
+    /// transport failures), allowing callers such as `StylizedTitleLogoService` to distinguish
+    /// transient timeouts from genuine empty results even before the 3-strike breaker trips.
+    public var failureEventCount: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return _failureEventCount
+    }
+
+    public func consecutiveFailureCount(for host: TmdbHostKind) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        switch host {
+        case .api:
+            return apiConsecutiveFailures
+        case .image:
+            return imageConsecutiveFailures
+        }
+    }
+
+    /// Returns shortened `30.0s` cooldown when a TMDB API key or custom API/image mirror is configured,
+    /// preserving `120.0s` (`circuitBreakerDurationSeconds`) for keyless direct environments.
+    public func effectiveCircuitBreakerDuration(
+        storage: IOSStorageManager = .shared,
+        hasConfiguredApiKey: Bool? = nil
+    ) -> TimeInterval {
+        let hasKey = hasConfiguredApiKey ?? !storage.tmdbApiKey().isEmpty
+        if hasKey || hasCustomApiMirror(storage: storage) || hasCustomImageMirror(storage: storage) {
+            return Self.configuredCircuitBreakerDurationSeconds
+        }
+        return Self.circuitBreakerDurationSeconds
+    }
+
+    /// Returns `4.5s` when VPN/proxy is active, a TMDB API key is configured, or (when requested)
+    /// `.api` succeeded recently; otherwise returns `3.2s` (`noVpnDirectProbeTimeoutSeconds`).
+    public func effectiveDirectProbeTimeoutSeconds(
+        hasConfiguredApiKey: Bool = false,
+        includeRecentApiSuccess: Bool = false,
+        storage: IOSStorageManager = .shared,
+        now: Date = Date()
+    ) -> TimeInterval {
+        if networkCoordinator.isVpnOrProxyActive
+            || hasConfiguredApiKey
+            || !storage.tmdbApiKey().isEmpty
+            || (includeRecentApiSuccess && hasRecentApiSuccess(now: now))
+        {
+            return Self.directProbeTimeoutSeconds
+        }
+        return Self.noVpnDirectProbeTimeoutSeconds
+    }
+
     public func isCircuitOpen(for host: TmdbHostKind, now: Date = Date()) -> Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -637,11 +835,13 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             guard let until = apiCircuitOpenUntil else { return false }
             if now < until { return true }
             apiCircuitOpenUntil = nil
+            apiConsecutiveFailures = 0
             return false
         case .image:
             guard let until = imageCircuitOpenUntil else { return false }
             if now < until { return true }
             imageCircuitOpenUntil = nil
+            imageConsecutiveFailures = 0
             return false
         }
     }
@@ -684,7 +884,23 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     }
 
     private static func isReachableHttpClientStatus(_ statusCode: Int) -> Bool {
-        (400..<500).contains(statusCode) && statusCode != 408 && statusCode != 429
+        (400..<500).contains(statusCode)
+    }
+
+    private static func urlHasNonEmptyApiKey(_ url: URL) -> Bool {
+        guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else {
+            return false
+        }
+        return items.contains { item in
+            item.name.caseInsensitiveCompare("api_key") == .orderedSame
+                && !(item.value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+    }
+
+    private func noteTransportFailureEvent() {
+        lock.lock()
+        _failureEventCount &+= 1
+        lock.unlock()
     }
 
     private struct ApiFallbackOutcome: Sendable {
@@ -697,14 +913,39 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let sawReachableClientStatus: Bool
     }
 
-    public func recordFailure(for host: TmdbHostKind, now: Date = Date()) {
-        let openUntil = now.addingTimeInterval(Self.circuitBreakerDurationSeconds)
+    public func recordFailure(
+        for host: TmdbHostKind,
+        now: Date = Date(),
+        storage: IOSStorageManager = .shared,
+        hasConfiguredApiKey: Bool? = nil
+    ) {
+        // Compute cooldown BEFORE acquiring `lock` so `hasCustomApiMirror`/`hasCustomImageMirror`
+        // cannot re-enter this non-recursive `NSLock`.
+        let cooldown = effectiveCircuitBreakerDuration(
+            storage: storage,
+            hasConfiguredApiKey: hasConfiguredApiKey
+        )
         lock.lock()
+        _failureEventCount &+= 1
         switch host {
         case .api:
-            apiCircuitOpenUntil = openUntil
+            if let until = apiCircuitOpenUntil, now >= until {
+                apiCircuitOpenUntil = nil
+                apiConsecutiveFailures = 0
+            }
+            apiConsecutiveFailures += 1
+            if apiConsecutiveFailures >= Self.circuitBreakerFailureThreshold {
+                apiCircuitOpenUntil = now.addingTimeInterval(cooldown)
+            }
         case .image:
-            imageCircuitOpenUntil = openUntil
+            if let until = imageCircuitOpenUntil, now >= until {
+                imageCircuitOpenUntil = nil
+                imageConsecutiveFailures = 0
+            }
+            imageConsecutiveFailures += 1
+            if imageConsecutiveFailures >= Self.circuitBreakerFailureThreshold {
+                imageCircuitOpenUntil = now.addingTimeInterval(cooldown)
+            }
         }
         lock.unlock()
         ensurePathMonitorStarted()
@@ -715,9 +956,26 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         lock.lock()
         switch host {
         case .api:
+            apiConsecutiveFailures = 0
             apiCircuitOpenUntil = nil
             lastApiSuccessAt = now
         case .image:
+            imageConsecutiveFailures = 0
+            imageCircuitOpenUntil = nil
+        }
+        lock.unlock()
+    }
+
+    /// Resets consecutive failure count and any open circuit breaker upon receiving ANY HTTP 4xx
+    /// client response from the host (proving network reachability without altering `lastApiSuccessAt`).
+    public func recordReachableHttpResponse(for host: TmdbHostKind) {
+        lock.lock()
+        switch host {
+        case .api:
+            apiConsecutiveFailures = 0
+            apiCircuitOpenUntil = nil
+        case .image:
+            imageConsecutiveFailures = 0
             imageCircuitOpenUntil = nil
         }
         lock.unlock()
@@ -728,6 +986,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         lock.lock()
         apiCircuitOpenUntil = nil
         imageCircuitOpenUntil = nil
+        apiConsecutiveFailures = 0
+        imageConsecutiveFailures = 0
         lastApiSuccessAt = nil
         imagesJsonCache.removeAll()
         imagesJsonCacheOrder.removeAll()
@@ -741,9 +1001,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
     // MARK: - Coordinated API & Image Fetches
 
-    /// Fetches TMDB API JSON payload with custom mirror routing, 2.6s direct fetch, DoH direct-IP +
-    /// official `api.tmdb.org` backup-domain fallback before tripping the 2-minute `.api` circuit breaker,
-    /// and 0ms short-circuit when the `.api` circuit is already open.
+    /// Fetches TMDB API JSON payload with custom mirror routing, 4.5s direct fetch (3.2s keyless no-VPN),
+    /// DoH direct-IP + official `api.tmdb.org` backup-domain fallback before counting toward the 3-strike
+    /// `.api` circuit breaker, and 0ms short-circuit when the `.api` circuit is already open.
     public func fetchApiData(
         urlString: String,
         session: URLSession,
@@ -760,7 +1020,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     }
 
     /// Fetches TMDB API JSON payload with optional v4 `Authorization: Bearer <token>` header,
-    /// custom mirror routing, 2.6s direct fetch, and DoH direct-IP + `api.tmdb.org` backup recovery.
+    /// custom mirror routing, 4.5s direct fetch (3.2s keyless no-VPN), and DoH direct-IP + `api.tmdb.org` backup recovery.
     public func fetchApiData(
         urlString: String,
         bearerToken: String?,
@@ -777,8 +1037,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             guard let mirrorUrl = rewriteApiUrl(urlString, storage: storage) else {
                 return nil
             }
-            let mirrorTimeout = clampedOverride.map { min(Self.customMirrorTimeoutSeconds, $0) }
-                ?? Self.customMirrorTimeoutSeconds
+            let mirrorTimeout = clampedOverride ?? Self.customMirrorTimeoutSeconds
             var req = URLRequest(
                 url: mirrorUrl,
                 cachePolicy: .reloadIgnoringLocalCacheData,
@@ -797,11 +1056,21 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                     session: session,
                     timeoutSeconds: mirrorTimeout
                 )
-                if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
-                    return data
+                if let http = resp as? HTTPURLResponse {
+                    if (200...299).contains(http.statusCode) {
+                        return data
+                    }
+                    if (500...599).contains(http.statusCode) {
+                        noteTransportFailureEvent()
+                    }
                 }
                 return nil
+            } catch is CancellationError {
+                return nil
             } catch {
+                if !Task.isCancelled {
+                    noteTransportFailureEvent()
+                }
                 return nil
             }
         }
@@ -815,7 +1084,14 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             return nil
         }
         let vpnActive = networkCoordinator.isVpnOrProxyActive
-        let baseProbeTimeout = vpnActive ? Self.directProbeTimeoutSeconds : Self.noVpnDirectProbeTimeoutSeconds
+        let hasApiKey = !trimmedBearer.isEmpty
+            || Self.urlHasNonEmptyApiKey(directUrl)
+            || !storage.tmdbApiKey().isEmpty
+        let baseProbeTimeout = effectiveDirectProbeTimeoutSeconds(
+            hasConfiguredApiKey: hasApiKey,
+            includeRecentApiSuccess: false,
+            storage: storage
+        )
         let probeTimeout = clampedOverride.map { min(baseProbeTimeout, $0) } ?? baseProbeTimeout
         let directStart = CFAbsoluteTimeGetCurrent()
         var req = URLRequest(
@@ -841,7 +1117,15 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                     recordSuccess(for: .api)
                     return data
                 }
-                // Server responded (e.g. 401/404): network is reachable, do not trip breaker.
+                if Self.isReachableHttpClientStatus(http.statusCode) {
+                    // Any HTTP 4xx proves network reachability: immediately clear consecutive failures & breaker.
+                    recordReachableHttpResponse(for: .api)
+                    return nil
+                }
+                if (500...599).contains(http.statusCode) {
+                    noteTransportFailureEvent()
+                }
+                // Non-2xx/non-4xx server response (e.g. 5xx): network is reachable, do not trip breaker.
                 return nil
             }
             return nil
@@ -859,10 +1143,11 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             let canTryBackupApi: Bool = allowSecondaryFallback
                 && (directHost == TmdbHostKind.api.officialHost)
             let backupUrl: URL? = canTryBackupApi ? Self.makeBackupApiUrl(from: directUrl) : nil
-            let baseBackupTimeout = vpnActive
+            let useElevatedTimeout = vpnActive || hasApiKey
+            let baseBackupTimeout = useElevatedTimeout
                 ? Self.directProbeTimeoutSeconds
                 : Self.noVpnDirectProbeTimeoutSeconds
-            let baseDohTimeout = vpnActive
+            let baseDohTimeout = useElevatedTimeout
                 ? Self.dohFallbackTimeoutSeconds
                 : Self.noVpnDirectProbeTimeoutSeconds
             let backupTimeout = remainingOverrideBudget.map { max(0.2, min(baseBackupTimeout, $0)) }
@@ -969,25 +1254,27 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 }
             }
 
-            if !sawReachableApiClientStatus && !Task.isCancelled {
-                recordFailure(for: .api)
+            if sawReachableApiClientStatus {
+                recordReachableHttpResponse(for: .api)
+            } else if !Task.isCancelled {
+                recordFailure(for: .api, storage: storage, hasConfiguredApiKey: hasApiKey)
             }
             return nil
         }
     }
 
     /// Fetches a TMDB image after normalizing it to `preferredSize` and swapping to any configured
-    /// custom image mirror, applying a 0.9s fast probe when VPN is inactive with no recent API
-    /// reachability (or 2.6s direct fetch + concurrent `media.themoviedb.org` / DoH recovery while
-    /// VPN is active, `.api` succeeded recently such as inside LiveContainer/transparent router VPN,
-    /// or direct transport failed fast within budget). HTTP 4xx client responses (e.g. 400/404)
-    /// prove CDN reachability and NEVER trip the `.image` circuit breaker.
+    /// custom image mirror, applying `3.2s` direct probe when VPN is inactive with no key/recent API
+    /// reachability (or `4.5s` direct fetch + concurrent `media.themoviedb.org` / DoH recovery when
+    /// VPN is active, a TMDB API key is configured, or `.api` succeeded recently). Any HTTP 4xx client
+    /// response proves CDN reachability and immediately resets consecutive `.image` failure count.
     public func fetchImageData(
         rawUrl: String,
         preferredSize: TmdbImageSize,
         session: URLSession,
         storage: IOSStorageManager = .shared,
-        overrideTimeoutSeconds: TimeInterval? = nil
+        overrideTimeoutSeconds: TimeInterval? = nil,
+        hasConfiguredApiKey: Bool? = nil
     ) async -> (Data, URLResponse)? {
         if Task.isCancelled { return nil }
 
@@ -1006,8 +1293,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let isOfficialImageHost = host == TmdbHostKind.image.officialHost
 
         if isUsingCustomMirror {
-            let mirrorTimeout = clampedOverride.map { min(Self.customMirrorTimeoutSeconds, $0) }
-                ?? Self.customMirrorTimeoutSeconds
+            let mirrorTimeout = clampedOverride ?? Self.customMirrorTimeoutSeconds
             var req = URLRequest(
                 url: url,
                 cachePolicy: .reloadIgnoringLocalCacheData,
@@ -1022,10 +1308,20 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                     session: session,
                     timeoutSeconds: mirrorTimeout
                 )
-                if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty {
-                    return (data, resp)
+                if let http = resp as? HTTPURLResponse {
+                    if (200...299).contains(http.statusCode), !data.isEmpty {
+                        return (data, resp)
+                    }
+                    if (500...599).contains(http.statusCode) {
+                        noteTransportFailureEvent()
+                    }
                 }
+            } catch is CancellationError {
+                return nil
             } catch {
+                if !Task.isCancelled {
+                    noteTransportFailureEvent()
+                }
                 return nil
             }
             return nil
@@ -1039,7 +1335,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
             let vpnActive = networkCoordinator.isVpnOrProxyActive
             let recentApiSuccess = hasRecentApiSuccess()
-            let baseProbeTimeout = (vpnActive || recentApiSuccess)
+            let resolvedHasApiKey = hasConfiguredApiKey ?? !storage.tmdbApiKey().isEmpty
+            let baseProbeTimeout: TimeInterval = (vpnActive || resolvedHasApiKey || recentApiSuccess)
                 ? Self.directProbeTimeoutSeconds
                 : Self.noVpnDirectProbeTimeoutSeconds
             let probeTimeout = clampedOverride.map { min(baseProbeTimeout, $0) } ?? baseProbeTimeout
@@ -1064,8 +1361,12 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                         recordSuccess(for: .image)
                         return (data, resp)
                     }
-                    // HTTP 400/404 (and other non-timeout server responses) prove the image CDN
-                    // is reachable over the network; return nil WITHOUT tripping `.image` breaker.
+                    if Self.isReachableHttpClientStatus(http.statusCode) {
+                        // Any HTTP 4xx proves the image CDN is reachable: immediately clear consecutive failures & breaker.
+                        recordReachableHttpResponse(for: .image)
+                    } else if (500...599).contains(http.statusCode) {
+                        noteTransportFailureEvent()
+                    }
                     return nil
                 }
                 return nil
@@ -1079,14 +1380,15 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 let hasOverrideBudget = remainingOverrideBudget.map { $0 >= 0.2 } ?? true
                 // Allow concurrent `media.themoviedb.org` + DoH fallback even when VPN is inactive
                 // so no-VPN iPad/iPhone clients can recover from DNS poisoning before tripping the breaker,
-                // while strictly respecting `overrideTimeoutSeconds` (e.g. ClearLogo's 1.6s hard cap).
+                // while strictly respecting `overrideTimeoutSeconds`.
                 let allowSecondaryFallback = hasOverrideBudget
                 let canUseDoh = allowSecondaryFallback && shouldAttemptDohFallback(for: session)
                 let backupImageUrl = allowSecondaryFallback ? Self.makeBackupImageUrl(from: url) : nil
-                let baseBackupTimeout: TimeInterval = (vpnActive || recentApiSuccess)
+                let useElevatedTimeout = vpnActive || recentApiSuccess || resolvedHasApiKey
+                let baseBackupTimeout: TimeInterval = useElevatedTimeout
                     ? Self.directProbeTimeoutSeconds
                     : Self.noVpnDirectProbeTimeoutSeconds
-                let baseDohTimeout: TimeInterval = (vpnActive || recentApiSuccess)
+                let baseDohTimeout: TimeInterval = useElevatedTimeout
                     ? Self.dohFallbackTimeoutSeconds
                     : Self.noVpnDirectProbeTimeoutSeconds
                 let backupTimeout: TimeInterval = remainingOverrideBudget.map { max(0.2, min(baseBackupTimeout, $0)) }
@@ -1200,8 +1502,10 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                     }
                 }
 
-                if !sawReachableHttpClientStatus && !Task.isCancelled {
-                    recordFailure(for: .image)
+                if sawReachableHttpClientStatus {
+                    recordReachableHttpResponse(for: .image)
+                } else if !Task.isCancelled {
+                    recordFailure(for: .image, storage: storage, hasConfiguredApiKey: resolvedHasApiKey)
                 }
                 return nil
             }
@@ -1938,7 +2242,10 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
         let clampedOverride = overrideTimeoutSeconds.map { max(0.1, $0) }
         let vpnActive = networkCoordinator.isVpnOrProxyActive
-        let baseProbeTimeout = vpnActive ? Self.directProbeTimeoutSeconds : Self.noVpnDirectProbeTimeoutSeconds
+        let baseProbeTimeout = effectiveDirectProbeTimeoutSeconds(
+            hasConfiguredApiKey: false,
+            includeRecentApiSuccess: false
+        )
         let probeTimeout = clampedOverride.map { min(baseProbeTimeout, $0) } ?? baseProbeTimeout
         let directStart = CFAbsoluteTimeGetCurrent()
         var req = URLRequest(
@@ -1962,6 +2269,11 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                     recordSuccess(for: .api)
                     return String(decoding: data, as: UTF8.self)
                 }
+                if Self.isReachableHttpClientStatus(http.statusCode) {
+                    recordReachableHttpResponse(for: .api)
+                } else if (500...599).contains(http.statusCode) {
+                    noteTransportFailureEvent()
+                }
                 return nil
             }
             return nil
@@ -1975,21 +2287,31 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             let hasOverrideBudget = remainingOverrideBudget.map { $0 >= 0.2 } ?? true
             let allowSecondaryFallback = hasOverrideBudget
             let eligible = Self.isFallbackEligibleError(error) || allowDohFallbackWithCustomProtocol
-            let maxFallbackTimeout = vpnActive ? Self.dohFallbackTimeoutSeconds : Self.noVpnDirectProbeTimeoutSeconds
+            let maxFallbackTimeout = (vpnActive || baseProbeTimeout >= Self.directProbeTimeoutSeconds)
+                ? Self.dohFallbackTimeoutSeconds
+                : Self.noVpnDirectProbeTimeoutSeconds
             let dohTimeout = remainingOverrideBudget.map { max(0.2, min(maxFallbackTimeout, $0)) }
                 ?? maxFallbackTimeout
+            var sawReachableWebClientStatus = false
             if allowSecondaryFallback && eligible && shouldAttemptDohFallback(for: session) {
                 if let (fallbackData, fallbackHttp) = await fetchViaDohFallback(
                     request: req,
                     host: Self.officialWebHost,
                     connectTimeoutSeconds: dohTimeout
-                ), (200...299).contains(fallbackHttp.statusCode), !fallbackData.isEmpty {
-                    recordSuccess(for: .api)
-                    return String(decoding: fallbackData, as: UTF8.self)
+                ) {
+                    if (200...299).contains(fallbackHttp.statusCode), !fallbackData.isEmpty {
+                        recordSuccess(for: .api)
+                        return String(decoding: fallbackData, as: UTF8.self)
+                    }
+                    if Self.isReachableHttpClientStatus(fallbackHttp.statusCode) {
+                        sawReachableWebClientStatus = true
+                    }
                 }
             }
 
-            if !Task.isCancelled {
+            if sawReachableWebClientStatus {
+                recordReachableHttpResponse(for: .api)
+            } else if !Task.isCancelled {
                 recordFailure(for: .api)
             }
             return nil
@@ -2611,16 +2933,16 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     }
 
     /// Pure, deterministic selector for clean textless TMDB key-art (`posters` & `backdrops`)
-    /// with V24 display-stage aspect-ratio matching (`HeroArtworkAspectBucket` + logarithmic crop loss):
+    /// with V25 Poster-First Anti-Still & Bayesian popularity matching (`HeroArtworkAspectBucket` + logarithmic crop loss):
     /// - When `targetAspectRatio` is `nil`: preserves strict legacy orientation gating (`.portrait` -> `posters[]`
     ///   ONLY; `.landscape` -> `backdrops[]` with `aspect >= 1.35` ONLY).
     /// - When `targetAspectRatio` is provided:
     ///   - `.portrait` (`< 0.82`): selects from `posters[]` scored by `abs(log(imgAspect / targetAspect))`.
-    ///   - `.nearSquare` (`0.82...1.22`, e.g. Duo outer/inner portrait `0.90–0.98`, Book detail `1.10`): evaluates
-    ///     combined `posters[]` + `backdrops[]` (`0.55...2.0` aspect) by `abs(log(imgAspect / targetAspect))`,
-    ///     naturally preferring `1:1` / `4:5` / `4:3` or least-cropped covers while keeping textless first.
+    ///   - `.nearSquare` (`0.82...1.22`, e.g. Duo outer/inner portrait `0.90–0.98`, Book detail `1.10`): strictly
+    ///     evaluates `posters[]` FIRST by logarithmic aspect fit (NEVER mixing `backdrops[]` ahead of or alongside
+    ///     `posters[]`), falling back to `backdrops[]` ONLY when `posters[]` yields zero valid candidates.
     ///   - `.landscape` (`> 1.22`, e.g. iPad portrait `1.46`, Tabletop `1.47`, landscape stages): selects from
-    ///     `backdrops[]` (`aspect >= 1.25`) scored by `abs(log(imgAspect / targetAspect))`.
+    ///     `backdrops[]` (`aspect >= 1.25`) scored by `abs(log(imgAspect / targetAspect))` + Bayesian `vote_count` popularity.
     /// - When `preferPortrait == true && requirePureTextlessPortrait == true`: ONLY selects entries
     ///   in `posters[]` where `iso_639_1` is `nil`/`NSNull`/empty (pure textless) AND
     ///   `Double(height) >= Double(width) * 1.12` (never returns text-bearing posters or landscape stills).
@@ -2677,23 +2999,46 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             return nil
 
         case .nearSquare:
-            let combinedEntries = rawPosters + rawBackdrops
-            let nearSquareCandidates = extractKeyArtCandidates(
-                from: combinedEntries,
+            // V25 Poster-First Anti-Still: NEVER mix `rawBackdrops` ahead of (or alongside) `rawPosters`.
+            // Evaluate `rawPosters` first by logarithmic aspect fit, falling back to `rawBackdrops`
+            // ONLY when `rawPosters` yields zero valid candidates.
+            let posterCandidates = extractKeyArtCandidates(
+                from: rawPosters,
                 isBackdrop: false,
                 targetAspect: resolvedTargetAspect,
                 allowNearSquareRange: true,
                 minLandscapeAspect: 1.25
             )
-            let textlessAll = nearSquareCandidates.filter { $0.isTextless }
-            let taggedAll = nearSquareCandidates.filter { !$0.isTextless }
-            if preferAnime {
-                return pickBestAnimeCandidate(in: nearSquareCandidates)?.filePath
+            if !posterCandidates.isEmpty {
+                let textlessPosters = posterCandidates.filter { $0.isTextless }
+                let taggedPosters = posterCandidates.filter { !$0.isTextless }
+                if preferAnime {
+                    return pickBestAnimeCandidate(in: posterCandidates)?.filePath
+                }
+                if let best = pickHighestQualityCandidate(in: textlessPosters) {
+                    return best.filePath
+                }
+                if let best = pickBestTaggedCandidate(in: taggedPosters) {
+                    return best.filePath
+                }
             }
-            if let best = pickHighestQualityCandidate(in: textlessAll) {
+
+            let fallbackBackdropCandidates = extractKeyArtCandidates(
+                from: rawBackdrops,
+                isBackdrop: true,
+                targetAspect: resolvedTargetAspect,
+                allowNearSquareRange: true,
+                minLandscapeAspect: 1.25
+            )
+            let textlessBackdrops = fallbackBackdropCandidates.filter { $0.isTextless }
+            let taggedBackdrops = fallbackBackdropCandidates.filter { !$0.isTextless }
+            if preferAnime {
+                return pickBestAnimeCandidate(in: fallbackBackdropCandidates)?.filePath
+            }
+            if let best = pickHighestQualityCandidate(in: textlessBackdrops) {
                 return best.filePath
             }
-            if let best = pickBestTaggedCandidate(in: taggedAll) {
+            if let best = pickBestTaggedCandidate(in: taggedBackdrops) {
                 return best.filePath
             }
             return nil
@@ -2833,6 +3178,25 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         return 0
     }
 
+    /// Bayesian popularity score for TMDB key-art (`posters[]` / `backdrops[]`) combining
+    /// shrunk rating (`m = 6.0`, `prior = 5.0`) with logarithmic `vote_count` volume weight so
+    /// high-vote official 1080p key-art beats 0-vote and 1-vote `10.0` 4K random stills.
+    public static func tmdbKeyArtBayesianPopularityScore(
+        voteAverage: Double,
+        voteCount: Int
+    ) -> Double {
+        let v = Double(max(0, voteCount))
+        let r = min(max(voteAverage.isFinite ? voteAverage : 0.0, 0.0), 10.0)
+        if v <= 0.0 {
+            return r * 0.4
+        }
+        let m = 6.0
+        let prior = 5.0
+        let bayesianRating = (v / (v + m)) * r + (m / (v + m)) * prior
+        let voteVolumeBonus = min(log10(v + 1.0) * 16.0, 30.0)
+        return bayesianRating * 2.2 + voteVolumeBonus
+    }
+
     private static func extractKeyArtCandidates(
         from entries: [[String: Any]],
         isBackdrop: Bool,
@@ -2901,7 +3265,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
             let pixels = Double(width) * Double(height)
             let cappedPixels = min(pixels, pixelCap)
-            let resolutionScore: Double = (cappedPixels / pixelCap) * 35.0
+            let resolutionScore: Double = (cappedPixels / pixelCap) * 22.0
 
             let aspectScore: Double
             if computedAspect > 0.0 {
@@ -2915,13 +3279,13 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             }
 
             let rawVoteAvg = (entry["vote_average"] as? NSNumber)?.doubleValue ?? 0.0
-            let clampedVoteAvg = min(max(rawVoteAvg, 0.0), 10.0)
-            let voteAvgScore: Double = clampedVoteAvg * 2.0
-
             let rawVoteCount = max(0, (entry["vote_count"] as? NSNumber)?.intValue ?? 0)
-            let voteCountScore: Double = min(log10(Double(rawVoteCount) + 1.0) * 6.0, 12.0)
+            let voteScore = tmdbKeyArtBayesianPopularityScore(
+                voteAverage: rawVoteAvg,
+                voteCount: rawVoteCount
+            )
 
-            let qualityScore = resolutionScore + aspectScore + voteAvgScore + voteCountScore
+            let qualityScore = resolutionScore + aspectScore + voteScore
             out.append(
                 KeyArtCandidate(
                     filePath: normalizedPath,
@@ -3151,6 +3515,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             lastPathFingerprint = fingerprint
             apiCircuitOpenUntil = nil
             imageCircuitOpenUntil = nil
+            apiConsecutiveFailures = 0
+            imageConsecutiveFailures = 0
             lastApiSuccessAt = nil
         }
         lock.unlock()

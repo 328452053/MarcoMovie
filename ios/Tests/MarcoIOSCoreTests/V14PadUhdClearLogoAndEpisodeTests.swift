@@ -855,8 +855,12 @@ final class V14PadUhdClearLogoAndEpisodeTests: XCTestCase {
         // 5C. End-to-end cookie warmup retry: cold first Bing query returns empty -> warms up cn.bing.com/ -> retry succeeds!
         #if canImport(CoreGraphics) && canImport(CoreText) && canImport(ImageIO) && canImport(Vision)
         let starfallPng = try makeCoreTextWordmarkPng(text: "STARFALL")
-        TmdbNetworkCoordinator.shared.recordFailure(for: .api)
-        TmdbNetworkCoordinator.shared.recordFailure(for: .image)
+        for _ in 0..<TmdbNetworkCoordinator.circuitBreakerFailureThreshold {
+            TmdbNetworkCoordinator.shared.recordFailure(for: .api)
+            TmdbNetworkCoordinator.shared.recordFailure(for: .image)
+        }
+        XCTAssertTrue(TmdbNetworkCoordinator.shared.isCircuitOpen(for: .api))
+        XCTAssertTrue(TmdbNetworkCoordinator.shared.isCircuitOpen(for: .image))
 
         let sawWarmupHome = V14LockedBox(false)
         let bingAsyncAttempts = V14LockedBox(0)

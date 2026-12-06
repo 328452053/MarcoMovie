@@ -1819,7 +1819,7 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
 
     func test06_ClearLogoOcrFestivalBlacklistDomesticChannelsMotionComicIsolationAndZeroHallucinationEpisodes() async throws {
         // 6A. Timeout constant & bidirectional motion-comic cache/artwork isolation
-        XCTAssertEqual(TmdbNetworkCoordinator.noVpnDirectProbeTimeoutSeconds, 1.8, accuracy: 1e-6)
+        XCTAssertEqual(TmdbNetworkCoordinator.noVpnDirectProbeTimeoutSeconds, 3.2, accuracy: 1e-6)
         XCTAssertEqual(StylizedTitleLogoService.currentCacheSchemaVersion, 4)
 
         let stdKey = StylizedTitleLogoService.normalizedTitleCacheKey(

@@ -3843,6 +3843,10 @@ public final class IOSStorageManager: @unchecked Sendable {
         } else {
             try? setCachedKeychainString(trimmed, forAccount: Self.tmdbApiKeyAccount)
         }
+        if self === Self.shared {
+            TmdbNetworkCoordinator.shared.resetCircuitBreakers()
+            StylizedTitleLogoService.shared.clearAllCaches()
+        }
     }
 
     public func privateTmdbApiKey() -> String {
@@ -3858,6 +3862,10 @@ public final class IOSStorageManager: @unchecked Sendable {
             try? deleteCachedKeychain(forAccount: Self.privateTmdbApiKeyAccount)
         } else {
             try? setCachedKeychainString(trimmed, forAccount: Self.privateTmdbApiKeyAccount)
+        }
+        if self === Self.shared {
+            TmdbNetworkCoordinator.shared.resetCircuitBreakers()
+            StylizedTitleLogoService.shared.clearAllCaches()
         }
     }
 
@@ -3891,6 +3899,10 @@ public final class IOSStorageManager: @unchecked Sendable {
         updatePreferences { prefs in
             prefs.tmdbApiMirror = cleanApi
             prefs.tmdbImageMirror = cleanImage
+        }
+        if self === Self.shared {
+            TmdbNetworkCoordinator.shared.resetCircuitBreakers()
+            StylizedTitleLogoService.shared.clearAllCaches()
         }
     }
 

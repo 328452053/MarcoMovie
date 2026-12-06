@@ -31,15 +31,18 @@ public struct MarcoPostureSnapshot: Equatable, Hashable, Sendable {
     public var topNavAnchorRect: CGRect { Self.cgRect(metrics.topNavAnchorRect) }
     public var singlePaneModalRect: CGRect { Self.cgRect(metrics.singlePaneModalRect) }
     public var topRightCameraReservedRect: CGRect { Self.cgRect(metrics.topRightCameraReservedRect) }
+    public var bottomEdgeCameraReservedRect: CGRect { Self.cgRect(metrics.bottomEdgeCameraReservedRect) }
     public var verticalSideDockRect: CGRect { Self.cgRect(metrics.verticalSideDockRect) }
 
     public var horizontalContentMargin: CGFloat { CGFloat(metrics.horizontalContentMargin) }
     public var contentLeftInsetForVerticalDock: CGFloat { CGFloat(metrics.contentLeftInsetForVerticalDock) }
     public var contentRightInsetForVerticalDock: CGFloat { CGFloat(metrics.contentRightInsetForVerticalDock) }
     public var verticalSideDockTopClearance: CGFloat { CGFloat(metrics.verticalSideDockTopClearance) }
+    public var verticalSideDockBottomClearance: CGFloat { CGFloat(metrics.verticalSideDockBottomClearance) }
     public var verticalSideDockCompactMode: Bool { metrics.verticalSideDockCompactMode }
     public var verticalSideDockCenterAxisFromEdge: CGFloat { CGFloat(metrics.verticalSideDockCenterAxisFromEdge) }
     public var verticalSideDockEdgeOffset: CGFloat { CGFloat(metrics.verticalSideDockEdgeOffset) }
+    public var interfaceOrientationHint: DuoInterfaceOrientationHint { metrics.interfaceOrientationHint }
     public var topRowCenterY: CGFloat { CGFloat(metrics.topRowCenterY) }
     public var topRowLeadingAvoidance: CGFloat { CGFloat(metrics.topRowLeadingAvoidance) }
     public var topRowTrailingAvoidance: CGFloat { CGFloat(metrics.topRowTrailingAvoidance) }
@@ -49,9 +52,12 @@ public struct MarcoPostureSnapshot: Equatable, Hashable, Sendable {
     public var verticalRailEdgeOffset: CGFloat { CGFloat(metrics.statusHeaderGeometry.verticalRailEdgeOffset) }
     public var verticalRailLowerBias: CGFloat { CGFloat(metrics.statusHeaderGeometry.verticalRailLowerBias) }
     public var verticalRailTopClearance: CGFloat { CGFloat(metrics.statusHeaderGeometry.verticalRailTopClearance) }
+    public var verticalRailBottomClearance: CGFloat { CGFloat(metrics.statusHeaderGeometry.verticalRailBottomClearance) }
     public var leadingBackButtonSize: CGFloat { CGFloat(metrics.statusHeaderGeometry.leadingBackButtonSize) }
     public var contentBelowStatusMinY: CGFloat { CGFloat(metrics.statusHeaderGeometry.contentBelowStatusMinY) }
     public var topEdgeOcclusionUnionRect: CGRect { Self.cgRect(metrics.statusHeaderGeometry.topEdgeOcclusionUnionRect) }
+    public var bottomEdgeOcclusionUnionRect: CGRect { Self.cgRect(metrics.statusHeaderGeometry.bottomEdgeOcclusionUnionRect) }
+    public var hasBottomRightCameraAvoidance: Bool { metrics.statusHeaderGeometry.hasBottomRightCameraAvoidance }
     public var duoGridColumnsPerPane: Int { metrics.duoGridColumnsPerPane }
     public var evenGridColumns: Int { metrics.evenGridColumns }
 

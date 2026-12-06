@@ -1201,7 +1201,10 @@ public final class RootNavigationCoordinator: UIViewController,
         let padClearance = resolvedPadStatusBarClearance()
         let capsuleMinY = CGFloat(DuoPostureLayoutMath.padTopCapsuleMinY(statusBarClearance: Double(padClearance)))
         let hRect = snapshot.hingeOcclusionRect
-        let postureKey = "\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(snapshot.verticalBarEdge.rawValue)|\(snapshot.verticalSideDockCompactMode)|\(Int(boundsW.rounded()))x\(Int(boundsH.rounded()))|\(Int(safeTop.rounded()))|\(Int(padClearance.rounded()))|\(Int(safeBottom.rounded()))|\(Int(safeLeft.rounded()))|\(Int(safeRight.rounded()))|\(Int(hRect.minX.rounded())):\(Int(hRect.minY.rounded())):\(Int(hRect.width.rounded())):\(Int(hRect.height.rounded()))|\(traits.verticalSizeClass.rawValue)"
+        let bOcc = snapshot.bottomEdgeOcclusionUnionRect
+        let vBottomClear = Int(snapshot.verticalRailBottomClearance.rounded())
+        let vLowerBias = Int((snapshot.verticalRailLowerBias * 100.0).rounded())
+        let postureKey = "\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(snapshot.verticalBarEdge.rawValue)|\(snapshot.verticalSideDockCompactMode)|\(snapshot.interfaceOrientationHint.rawValue)|\(vBottomClear)|\(vLowerBias)|\(Int(boundsW.rounded()))x\(Int(boundsH.rounded()))|\(Int(safeTop.rounded()))|\(Int(padClearance.rounded()))|\(Int(safeBottom.rounded()))|\(Int(safeLeft.rounded()))|\(Int(safeRight.rounded()))|\(Int(hRect.minX.rounded())):\(Int(hRect.minY.rounded())):\(Int(hRect.width.rounded())):\(Int(hRect.height.rounded()))|\(Int(bOcc.minX.rounded())):\(Int(bOcc.minY.rounded())):\(Int(bOcc.width.rounded())):\(Int(bOcc.height.rounded()))|\(traits.verticalSizeClass.rawValue)"
 
         if !force && postureKey == lastAppliedPostureKey {
             syncPostureAdditionalSafeAreaInsets(snapshot: snapshot, traits: traits)
@@ -1214,7 +1217,7 @@ public final class RootNavigationCoordinator: UIViewController,
 
         // Update centered bottom floating dock geometry (used only on `.compactPhone`, `.duoInnerPortrait`, and Tabletop)
         dock.isCompactLandscape = (snapshot.posture == .compactPhone) && isCompactLandscape(for: traits)
-        let dockMargin = dockBottomMarginForCurrentSafeArea(for: traits)
+        let dockMargin = dockBottomMarginForCurrentSafeArea(for: traits, snapshot: snapshot)
         if let bottomC = compactDockBottomConstraint, abs(bottomC.constant - (-dockMargin)) > 0.5 {
             bottomC.constant = -dockMargin
         }
@@ -1363,11 +1366,19 @@ public final class RootNavigationCoordinator: UIViewController,
         return resolved.verticalSizeClass == .compact
     }
 
-    private func dockBottomMarginForCurrentSafeArea(for traits: UITraitCollection? = nil) -> CGFloat {
-        if isCompactLandscape(for: traits) {
-            return max(view.safeAreaInsets.bottom - 6.0, 10.0)
-        }
-        return max(view.safeAreaInsets.bottom - 14.0, 12.0)
+    private func dockBottomMarginForCurrentSafeArea(
+        for traits: UITraitCollection? = nil,
+        snapshot: MarcoPostureSnapshot? = nil
+    ) -> CGFloat {
+        let resolvedSnapshot = snapshot ?? resolveCurrentPostureSnapshot(traits: traits)
+        let safeBottom = view.window?.safeAreaInsets.bottom ?? view.safeAreaInsets.bottom
+        return CGFloat(
+            DuoPostureLayoutMath.bottomFloatingDockBottomMargin(
+                for: resolvedSnapshot.metrics,
+                safeAreaBottom: Double(safeBottom),
+                isCompactLandscape: isCompactLandscape(for: traits)
+            )
+        )
     }
 
     // MARK: - Tab Switching & Search Push
@@ -1469,11 +1480,11 @@ public final class RootNavigationCoordinator: UIViewController,
         traits: UITraitCollection? = nil
     ) {
         let compactLandscape = isCompactLandscape(for: traits)
-        let margin = dockBottomMarginForCurrentSafeArea(for: traits)
+        let margin = dockBottomMarginForCurrentSafeArea(for: traits, snapshot: snapshot)
         let dockHeight = floatingDockView?.currentDockHeight
             ?? (compactLandscape ? MarcoFloatingDockView.compactLandscapeHeight : MarcoFloatingDockView.expandedHeight)
         let dockTopFromBottom = margin + dockHeight
-        let safeBottom = view.safeAreaInsets.bottom
+        let safeBottom = view.window?.safeAreaInsets.bottom ?? view.safeAreaInsets.bottom
         let minExtra: CGFloat = compactLandscape ? 54.0 : 62.0
         let extraPadding: CGFloat = compactLandscape ? 10.0 : 16.0
         let neededCompactDockExtra = max(dockTopFromBottom - safeBottom + extraPadding, minExtra)

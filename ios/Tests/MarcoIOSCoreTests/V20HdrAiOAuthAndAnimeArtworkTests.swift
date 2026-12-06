@@ -197,7 +197,7 @@ final class V20HdrAiOAuthAndAnimeArtworkTests: XCTestCase {
         let bundled = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if bundled.isEmpty {
-            XCTAssertEqual(version, "0.8.5", "CLI/unit-test fallback must resolve to 0.8.5")
+            XCTAssertEqual(version, "0.8.6", "CLI/unit-test fallback must resolve to 0.8.6")
         } else {
             XCTAssertEqual(version, bundled)
         }
@@ -208,7 +208,7 @@ final class V20HdrAiOAuthAndAnimeArtworkTests: XCTestCase {
         )
         XCTAssertTrue(authHeader.contains("Version=\"\(version)\""))
         if bundled.isEmpty {
-            XCTAssertTrue(authHeader.contains("Version=\"0.8.5\""))
+            XCTAssertTrue(authHeader.contains("Version=\"0.8.6\""))
         }
         XCTAssertFalse(authHeader.contains("Version=\"0.8.0\""))
         XCTAssertTrue(authHeader.contains("DeviceId=\"v20-ipad-pro\""))
@@ -1169,7 +1169,7 @@ final class V20HdrAiOAuthAndAnimeArtworkTests: XCTestCase {
         XCTAssertEqual(persistedBundle.accessToken, "ghu_marco_test_tok")
         XCTAssertEqual(persistedBundle.apiBaseUrlOverride, "https://api.githubcopilot.com")
         XCTAssertEqual(capturedCopilotHeaders.value["Authorization"], "token ghu_marco_test_tok")
-        XCTAssertEqual(capturedCopilotHeaders.value["Editor-Version"], "MarcoMovie/0.8.5")
+        XCTAssertEqual(capturedCopilotHeaders.value["Editor-Version"], "MarcoMovie/0.8.6")
         XCTAssertEqual(capturedCopilotHeaders.value["Copilot-Integration-Id"], "vscode-chat")
 
         let copilotInstance = AiProviderInstance(

@@ -962,6 +962,7 @@ public final class VideoDetailViewController: UIViewController,
     private var lastHeroTitleLayoutWidth: CGFloat = 0
     private var lastHeroTitleIsPad: Bool = false
     private var lastHeroTitleLeftAligned: Bool = false
+    private var lastHeroTitlePosture: MarcoDevicePosture?
     private var lastLoadedHeroAspectBucket: HeroArtworkAspectBucket?
     private var lastHeroCompositeStageSize: CGSize = .zero
     private var autoFallbackAttemptedSourceIds = Set<String>()
@@ -1856,7 +1857,7 @@ public final class VideoDetailViewController: UIViewController,
         updateScrollInsetsForCurrentTraits()
         let snapshot = currentPostureSnapshot()
         let heroAvailW = effectiveHeroSafeContentWidth()
-        let maxLabelW: CGFloat = (snapshot.posture == .duoOuterCompact)
+        let maxLabelW: CGFloat = (usesLeftAlignedHeroEditorial(for: snapshot) && !snapshot.isPad)
             ? max(120, min(560, heroAvailW))
             : max(120, min(560, heroAvailW - 40))
         if abs(synopsisLabel.preferredMaxLayoutWidth - maxLabelW) > 0.5 {
@@ -1948,14 +1949,15 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     /// Visible safe width for hero typography and ClearLogo.
-    /// V22/V24: `.duoOuterCompact` uses left-aligned editorial insets (`leading = 20pt`, clearing `56pt` vertical
-    /// action rail + `12pt` buffer); unfolded `.duoInnerLandscape` uses physical full width with symmetric `24pt` margins.
+    /// V24/V25: `.duoOuterCompact` and `.duoOuterLandscape` use left-aligned editorial insets (`leading = 20pt`,
+    /// clearing the vertical action rail + `12pt` buffer); unfolded `.duoInnerLandscape` uses physical full width
+    /// with `24pt` margins and left-aligned Hero typography.
     private func effectiveHeroSafeContentWidth(targetSize: CGSize? = nil) -> CGFloat {
         let snapshot = currentPostureSnapshot(targetSize: targetSize)
         if snapshot.isDuoBook && snapshot.leadingPaneRect.width > 1 {
             return snapshot.leadingPaneRect.width
         }
-        if snapshot.posture == .duoOuterCompact {
+        if snapshot.isDuoOuter {
             let insets = DuoPostureLayoutMath.duoOuterCompactEditorialHorizontalInsets(
                 for: snapshot.metrics,
                 safeAreaLeft: Double(view.safeAreaInsets.left),
@@ -2060,7 +2062,7 @@ public final class VideoDetailViewController: UIViewController,
 
     /// Unified portrait/landscape preference derived from the real rendered Detail Hero stage aspect spec.
     private var isPortraitHeroLayout: Bool {
-        currentHeroArtworkAspectSpec().preferPortrait
+        currentHeroArtworkAspectSpec().bucket != .landscape
     }
 
     private func heroStageSizeForComposition() -> CGSize {
@@ -2514,8 +2516,12 @@ public final class VideoDetailViewController: UIViewController,
 
     private func updateHeroAlignmentForCurrentPosture(snapshot: MarcoPostureSnapshot) {
         let useLeftAlignedPadHero = snapshot.isPad
-        let useLeftAlignedDuoOuterHero = (snapshot.posture == .duoOuterCompact) && !useLeftAlignedPadHero
-        let usePhysicalSymmetricHero = snapshot.isAnyDuoPosture && !useLeftAlignedPadHero && !useLeftAlignedDuoOuterHero
+        let useLeftAlignedDuoHero = (
+            snapshot.posture == .duoOuterCompact
+                || snapshot.posture == .duoInnerLandscape
+                || snapshot.posture == .duoOuterLandscape
+        ) && !useLeftAlignedPadHero
+        let usePhysicalSymmetricHero = snapshot.isAnyDuoPosture && !useLeftAlignedPadHero && !useLeftAlignedDuoHero
         let margin = resolvedHorizontalMargin(for: snapshot)
 
         let targetTopMin: CGFloat
@@ -2549,17 +2555,32 @@ public final class VideoDetailViewController: UIViewController,
             synopsisLabel.textAlignment = .left
             synopsisToggleHintLabel.textAlignment = .left
             matchedFileNameLabel.textAlignment = .left
-        } else if useLeftAlignedDuoOuterHero {
-            // V24 folded outer portrait (`.duoOuterCompact`) left-aligned editorial typography:
-            // collinear with top-left `<` back button (`leading = 20.0pt`), right edge clearing the
-            // `56pt` `detailVerticalActionRail` band + `12pt` buffer.
-            let insets = DuoPostureLayoutMath.duoOuterCompactEditorialHorizontalInsets(
-                for: snapshot.metrics,
-                safeAreaLeft: Double(view.safeAreaInsets.left),
-                safeAreaRight: Double(view.safeAreaInsets.right)
-            )
-            let leadingMargin = CGFloat(insets.leading)
-            let trailingMargin = CGFloat(insets.trailing)
+        } else if useLeftAlignedDuoHero {
+            // V24/V25 folded outer (`.duoOuterCompact`, `.duoOuterLandscape`) & unfolded inner landscape
+            // (`.duoInnerLandscape`) left-aligned editorial typography:
+            // - Outer cover clears the vertical action rail (`duoOuterCompactEditorialHorizontalInsets`, `leading = 20pt` / mirrored).
+            // - Inner landscape hides the vertical dock on Detail and aligns left to `duoDetailSymmetricalContentMargin = 24pt`.
+            let leadingMargin: CGFloat
+            let trailingMargin: CGFloat
+            if snapshot.isDuoOuter {
+                let insets = DuoPostureLayoutMath.duoOuterCompactEditorialHorizontalInsets(
+                    for: snapshot.metrics,
+                    safeAreaLeft: Double(view.safeAreaInsets.left),
+                    safeAreaRight: Double(view.safeAreaInsets.right)
+                )
+                leadingMargin = CGFloat(insets.leading)
+                trailingMargin = CGFloat(insets.trailing)
+            } else {
+                let spec = DuoPostureLayoutMath.heroEditorialLayoutSpec(
+                    for: snapshot.metrics,
+                    containerWidth: Double(snapshot.bounds.width),
+                    safeAreaLeft: Double(view.safeAreaInsets.left),
+                    safeAreaRight: Double(view.safeAreaInsets.right),
+                    clearsVerticalRail: false
+                )
+                leadingMargin = CGFloat(spec.leadingMargin)
+                trailingMargin = CGFloat(spec.trailingMargin)
+            }
             let widthDelta = -(leadingMargin + trailingMargin)
 
             heroContentLeadingPadConstraint?.isActive = false
@@ -2593,8 +2614,7 @@ public final class VideoDetailViewController: UIViewController,
             synopsisToggleHintLabel.textAlignment = .left
             matchedFileNameLabel.textAlignment = .left
         } else if usePhysicalSymmetricHero {
-            // V22 IMG_0009 fix: Center Hero strictly in physical viewport/pane (ignoring asymmetric safeRight=84)
-            // with symmetric `margin` (24pt on expanded landscape, 20pt on portrait/Book/Tabletop, 16pt on outer).
+            // V22/V25: Keep `.duoInnerPortrait`, `.duoTabletop`, and `.duoBook` centered symmetrically in physical pane.
             heroContentLeadingPadConstraint?.isActive = false
             heroContentCenterXConstraint?.isActive = false
             heroContentPhysicalLeadingFixedConstraint?.isActive = false
@@ -2769,11 +2789,14 @@ public final class VideoDetailViewController: UIViewController,
                 let effectiveH = targetSize?.height ?? (view.bounds.height > 1 ? view.bounds.height : snapshot.bounds.height)
                 let estimatedRailH = 12.0 + btnSize * 3.0 + detailVerticalActionStack.spacing * 2.0
                 let topClearance = CGFloat(header.verticalRailTopClearance)
-                let bottomMargin: CGFloat = isCompactRail
+                let baseBottomMargin: CGFloat = isCompactRail
                     ? (max(view.safeAreaInsets.bottom, 12.0) + 8.0)
                     : (max(view.safeAreaInsets.bottom, 16.0) + 12.0)
+                let bottomMargin = max(baseBottomMargin, CGFloat(header.verticalRailBottomClearance))
                 let availableBandH = max(0.0, effectiveH - topClearance - bottomMargin)
-                let railTopY = topClearance + max(0.0, (availableBandH - estimatedRailH) * CGFloat(header.verticalRailLowerBias))
+                let maxRailTopY = max(8.0, effectiveH - bottomMargin - estimatedRailH)
+                let rawRailTopY = topClearance + max(0.0, (availableBandH - estimatedRailH) * CGFloat(header.verticalRailLowerBias))
+                let railTopY = min(rawRailTopY, maxRailTopY)
                 if let rTop = detailVerticalRailTopConstraint, abs(rTop.constant - railTopY) > 0.5 {
                     rTop.constant = railTopY
                 }
@@ -4866,10 +4889,8 @@ public final class VideoDetailViewController: UIViewController,
         lastLoadedHeroAspectBucket = aspectSpec.bucket
         let preferPortrait = aspectSpec.preferPortrait
         let targetAspectRatio = aspectSpec.targetAspectRatio
-        let isLandscapeOrPad = (aspectSpec.bucket == .landscape)
-            || (!snapshot.isDuoUnfoldedDualCabin && isPad && !preferPortrait)
-            || traitCollection.verticalSizeClass == .compact
-            || !preferPortrait
+        let fallbackPreferPortrait = (aspectSpec.bucket != .landscape)
+        let isLandscapeOrPad = !fallbackPreferPortrait
         let primaryUrl: String = isLandscapeOrPad
             ? (!backdropUrl.isEmpty ? backdropUrl : posterUrl)
             : (!posterUrl.isEmpty ? posterUrl : backdropUrl)
@@ -4941,7 +4962,7 @@ public final class VideoDetailViewController: UIViewController,
                 year: lookupYear ?? "",
                 preferHighRes: true,
                 maxPixelDimension: heroMaxPixelDimension,
-                preferPortrait: preferPortrait,
+                preferPortrait: fallbackPreferPortrait,
                 wantMotionComic: wantMotionComic,
                 isAnime: isAnime
             ) {
@@ -4955,7 +4976,7 @@ public final class VideoDetailViewController: UIViewController,
                 year: lookupYear ?? "",
                 preferHighRes: false,
                 maxPixelDimension: 1280,
-                preferPortrait: preferPortrait,
+                preferPortrait: fallbackPreferPortrait,
                 wantMotionComic: wantMotionComic,
                 isAnime: isAnime
             ) {
@@ -5035,7 +5056,7 @@ public final class VideoDetailViewController: UIViewController,
             preferHighRes: true,
             maxPixelDimension: heroMaxPixelDimension,
             priority: .heroImmediate,
-            preferPortrait: preferPortrait,
+            preferPortrait: fallbackPreferPortrait,
             wantMotionComic: wantMotionComic,
             isAnime: isAnime,
             onHighResUpgrade: { [weak self] upgraded in
@@ -5239,7 +5260,10 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private func usesLeftAlignedHeroEditorial(for snapshot: MarcoPostureSnapshot) -> Bool {
-        snapshot.isPad || snapshot.posture == .duoOuterCompact
+        snapshot.isPad
+            || snapshot.posture == .duoOuterCompact
+            || snapshot.posture == .duoInnerLandscape
+            || snapshot.posture == .duoOuterLandscape
     }
 
     private func refreshHeroDepthTitleIfNeeded(targetSize: CGSize? = nil, force: Bool = false) {
@@ -5252,28 +5276,79 @@ public final class VideoDetailViewController: UIViewController,
             && abs(lastHeroTitleLayoutWidth - availableW) <= 4.0
             && lastHeroTitleIsPad == isPadTitle
             && lastHeroTitleLeftAligned == isLeftAligned
+            && lastHeroTitlePosture == snapshot.posture
         {
             return
         }
         lastHeroTitleLayoutWidth = availableW
         lastHeroTitleIsPad = isPadTitle
         lastHeroTitleLeftAligned = isLeftAligned
-        configureHeroDepthTitle(availableWidth: availableW, isPad: isPadTitle, leftAligned: isLeftAligned)
+        lastHeroTitlePosture = snapshot.posture
+        configureHeroDepthTitle(
+            availableWidth: availableW,
+            isPad: isPadTitle,
+            leftAligned: isLeftAligned,
+            snapshot: snapshot,
+            targetSize: targetSize
+        )
     }
 
-    private func configureHeroDepthTitle(availableWidth: CGFloat, isPad: Bool, leftAligned: Bool) {
+    private func configureHeroDepthTitle(
+        availableWidth: CGFloat,
+        isPad: Bool,
+        leftAligned: Bool,
+        snapshot: MarcoPostureSnapshot,
+        targetSize: CGSize? = nil
+    ) {
         let displayVideo = effectiveVideoForDisplay
         let isPriv = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
-        depthTitleView.preferredFallbackMaxFontSize = isPad ? 36.0 : (leftAligned ? 30.0 : 32.0)
+        let containerW = Double(effectiveHeroContainerWidth(targetSize: targetSize))
         let maxW: CGFloat
+        let maxH: CGFloat
+        let fallbackFont: CGFloat
         if isPad {
             maxW = min(max(availableWidth - currentHorizontalMargin * 2.0, 240.0), 560.0)
-        } else if leftAligned {
-            maxW = min(max(availableWidth, 160.0), 340.0)
+            maxH = 100.0
+            fallbackFont = 36.0
+        } else if snapshot.posture == .duoOuterCompact {
+            let spec = DuoPostureLayoutMath.heroEditorialLayoutSpec(
+                for: snapshot.metrics,
+                containerWidth: containerW,
+                safeAreaLeft: Double(view.safeAreaInsets.left),
+                safeAreaRight: Double(view.safeAreaInsets.right),
+                clearsVerticalRail: true
+            )
+            maxW = min(max(availableWidth, 160.0), min(CGFloat(spec.maxTitleWidth), 356.0))
+            maxH = 96.0
+            fallbackFont = 38.0
+        } else if snapshot.posture == .duoInnerLandscape {
+            let spec = DuoPostureLayoutMath.heroEditorialLayoutSpec(
+                for: snapshot.metrics,
+                containerWidth: containerW,
+                safeAreaLeft: Double(view.safeAreaInsets.left),
+                safeAreaRight: Double(view.safeAreaInsets.right),
+                clearsVerticalRail: false
+            )
+            maxW = min(max(availableWidth, 240.0), min(CGFloat(spec.maxTitleWidth), 560.0))
+            maxH = 104.0
+            fallbackFont = 42.0
+        } else if snapshot.posture == .duoOuterLandscape {
+            let spec = DuoPostureLayoutMath.heroEditorialLayoutSpec(
+                for: snapshot.metrics,
+                containerWidth: containerW,
+                safeAreaLeft: Double(view.safeAreaInsets.left),
+                safeAreaRight: Double(view.safeAreaInsets.right),
+                clearsVerticalRail: true
+            )
+            maxW = min(max(availableWidth, 200.0), min(CGFloat(spec.maxTitleWidth), 440.0))
+            maxH = 104.0
+            fallbackFont = 42.0
         } else {
             maxW = min(max(availableWidth - 44.0, 220.0), 360.0)
+            maxH = 74.0
+            fallbackFont = 32.0
         }
-        let maxH: CGFloat = isPad ? 100.0 : 74.0
+        depthTitleView.preferredFallbackMaxFontSize = fallbackFont
 
         depthTitleView.configure(
             video: displayVideo,
@@ -5296,8 +5371,14 @@ public final class VideoDetailViewController: UIViewController,
         lastHeroTitleLayoutWidth = availableW
         lastHeroTitleIsPad = snapshot.isPad
         lastHeroTitleLeftAligned = isLeftAligned
+        lastHeroTitlePosture = snapshot.posture
         updateHeroAlignmentForCurrentPosture(snapshot: snapshot)
-        configureHeroDepthTitle(availableWidth: availableW, isPad: snapshot.isPad, leftAligned: isLeftAligned)
+        configureHeroDepthTitle(
+            availableWidth: availableW,
+            isPad: snapshot.isPad,
+            leftAligned: isLeftAligned,
+            snapshot: snapshot
+        )
 
         mediaBadgeRow.alignment = isLeftAligned ? .left : .center
         mediaBadgeRow.onDarkBackdrop = isHeroOverCinemaBackdrop

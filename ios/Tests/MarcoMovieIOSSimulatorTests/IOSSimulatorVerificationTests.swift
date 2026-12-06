@@ -1696,6 +1696,14 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "StudioRibbonHelix interactivePopGestureRecognizer must retain a non-nil delegate"
         )
 
+        // V25 Item 5: iPhone & iPad enter StudioRibbonHelix at minimum card state (zoomLevel == 0.0)
+        XCTAssertEqual(
+            helixVC.currentZoomLevel,
+            0.0,
+            accuracy: 0.001,
+            "V25 StudioRibbonHelix must start at minimum card zoomLevel == 0.0 on iPhone and iPad (got \(helixVC.currentZoomLevel))"
+        )
+
         // Compact spiral zoom -> capture 13_studio_helix.png
         helixVC.setZoomLevelForTesting(0.18)
         helixVC.view.layoutIfNeeded()
@@ -2720,6 +2728,36 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             )
             let stateBefore = curatedVC.activeTopicInteractiveStateForTesting
             XCTAssertTrue(stateBefore.hasPrefix(pair.id))
+            // V25 Item 5: iPhone & iPad enter every Curated Discovery gallery stage at minimum card state
+            switch pair.id {
+            case "weekly_trending":
+                XCTAssertTrue(
+                    stateBefore.contains("zoom=0.00"),
+                    "V25 weekly_trending must start at zoom=0.00 (got \(stateBefore))"
+                )
+            case "cn_hot":
+                XCTAssertTrue(
+                    stateBefore.contains("spread=0.00"),
+                    "V25 cn_hot must start at spread=0.00 (got \(stateBefore))"
+                )
+            case "douban_top":
+                XCTAssertTrue(
+                    stateBefore.contains("mode=stepped_chronicle"),
+                    "V25 douban_top must start in non-expanded stepped_chronicle mode (got \(stateBefore))"
+                )
+            case "rotten_tomatoes":
+                XCTAssertTrue(
+                    stateBefore.contains("mode=lightbox|"),
+                    "V25 rotten_tomatoes must start in non-zoomed lightbox mode (got \(stateBefore))"
+                )
+            case "cn_variety":
+                XCTAssertTrue(
+                    stateBefore.contains("zoom=0.85"),
+                    "V25 cn_variety must start at spotlight zoom=0.85 (got \(stateBefore))"
+                )
+            default:
+                break
+            }
 
             curatedVC.applyTwoFingerPinchForTesting(scale: 1.45)
             curatedVC.view.layoutIfNeeded()
@@ -6077,10 +6115,20 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             let heroContentFrame = landscapeDetailVC.heroContentStackFrameForTesting
             if !heroContentFrame.isEmpty {
                 XCTAssertEqual(
-                    heroContentFrame.midX,
-                    landscapeDetailVC.view.bounds.midX,
-                    accuracy: 12.0,
-                    "V22 Duo Inner Landscape Detail Hero content (\(heroContentFrame)) must be centered symmetrically across full width"
+                    heroContentFrame.minX,
+                    24.0,
+                    accuracy: 6.0,
+                    "V25 Duo Inner Landscape Detail Hero content (\(heroContentFrame)) must be left-aligned at 24pt leading margin"
+                )
+                XCTAssertLessThanOrEqual(
+                    heroContentFrame.width,
+                    561.0,
+                    "V25 Duo Inner Landscape Detail Hero content width (\(heroContentFrame.width)) must stay within 560pt editorial cap"
+                )
+                XCTAssertLessThanOrEqual(
+                    heroContentFrame.maxX,
+                    landscapeDetailVC.view.bounds.width - 20.0,
+                    "V25 Duo Inner Landscape Detail Hero content (\(heroContentFrame)) must remain inside view trailing bounds"
                 )
             }
             innerNav.popToRootViewController(animated: false)

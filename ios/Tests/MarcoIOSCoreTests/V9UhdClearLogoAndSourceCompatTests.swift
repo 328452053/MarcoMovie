@@ -288,8 +288,8 @@ final class V9UhdClearLogoAndSourceCompatTests: XCTestCase {
     // MARK: - 1. TMDB Portrait Gate, Backup Host Recovery, Season Fallback & Origin Metadata
 
     func testTmdbStrictPortraitGateBackupDomainRecoveryAndSeasonFallback() async throws {
-        // 1A. Verify updated V9 TMDB constants
-        XCTAssertEqual(TmdbNetworkCoordinator.directProbeTimeoutSeconds, 2.6, accuracy: 0.001)
+        // 1A. Verify TMDB constants (V25 raised directProbeTimeoutSeconds to 4.5s; keyless cooldown stays 120.0s)
+        XCTAssertEqual(TmdbNetworkCoordinator.directProbeTimeoutSeconds, 4.5, accuracy: 0.001)
         XCTAssertEqual(TmdbNetworkCoordinator.circuitBreakerDurationSeconds, 120.0, accuracy: 0.001)
 
         // 1B. selectBestTextlessKeyArtPath strict portrait gate: NEVER falls back to horizontal backdrops

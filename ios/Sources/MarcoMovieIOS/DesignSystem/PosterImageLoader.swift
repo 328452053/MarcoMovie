@@ -4187,7 +4187,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                         isAnime: true
                     )
                 } else {
-                    urls = await self.fetchDoubanLandscapeStillUrls(
+                    urls = await self.fetchDoubanLandscapeWallpaperUrls(
                         title: primaryQueryTitle,
                         year: effectiveYear,
                         maxPixelDimension: plan.maxPixelDimension,
@@ -4249,138 +4249,128 @@ public final class PosterImageLoader: @unchecked Sendable {
                 channels: animeChannels
             )?.value
         } else {
-            // Phase 1 (Authoritative-ONLY concurrent race — ZERO Bing early preemption):
-            // Concurrently race ONLY official authoritative channels (TMDB, Douban, Bilibili PGC,
-            // Tencent Video, iQIYI, Baidu Baike). Whichever first delivers an image passing the
-            // strict decoded UHD pixel & aspect gate cancels the remaining Phase 1 channels.
-            phase1Winner = await withTaskGroup(of: UhdUpgradeCandidateResult?.self) { group in
-                // 1. Douban HD poster (`/view/photo/l/public/` + forced `Referer: https://movie.douban.com/`) & official landscape stills
-                group.addTask { [weak self] in
-                    guard let self = self, !Task.isCancelled else { return nil }
-                    let urls: [String]
-                    if plan.preferPortrait {
-                        urls = await self.fetchDoubanPortraitHdUrls(
-                            title: primaryQueryTitle,
-                            year: effectiveYear,
-                            maxPixelDimension: plan.maxPixelDimension,
-                            wantMotionComic: plan.wantMotionComic
-                        )
-                    } else {
-                        urls = await self.fetchDoubanLandscapeStillUrls(
-                            title: primaryQueryTitle,
-                            year: effectiveYear,
-                            maxPixelDimension: plan.maxPixelDimension,
-                            wantMotionComic: plan.wantMotionComic
-                        )
-                    }
-                    for url in urls.prefix(3) {
-                        if Task.isCancelled { return nil }
-                        if let verified = await self.fetchAndVerifyUhdCandidate(url, plan: plan) {
-                            return verified
-                        }
-                    }
-                    return nil
-                }
+            // Phase 1 (V25 Anti-Still 1.4s Priority Selection Window — ZERO blind first-to-finish preemption,
+            // ZERO Douban `type=S` scene stills, ZERO Bing):
+            // Strictly ranks `tmdb (500) > doubanOfficial (R/W, 400) > bilibili/tencent/iqiyi (300) > baiduBaike (200)`.
+            var heroChannels: [(HeroPosterChannel, @Sendable () async -> UhdUpgradeCandidateResult?)] = []
 
-                // 2. Bilibili PGC official cover / 16:9 horizontal cover
-                group.addTask { [weak self] in
+            if canUseTmdb {
+                heroChannels.append((.tmdb, { [weak self] in
                     guard let self = self, !Task.isCancelled else { return nil }
-                    guard let bilibiliUrl = await self.queryBilibiliPgcCoverUrl(
-                        title: primaryQueryTitle,
-                        year: effectiveYear,
-                        preferPortrait: plan.preferPortrait,
-                        wantMotionComic: plan.wantMotionComic
-                    ), !bilibiliUrl.isEmpty else {
+                    guard TmdbNetworkCoordinator.shared.canAttemptApi()
+                        && TmdbNetworkCoordinator.shared.isImageLikelyReachable()
+                    else {
                         return nil
                     }
-                    return await self.fetchAndVerifyUhdCandidate(bilibiliUrl, plan: plan)
-                }
-
-                // 3. Tencent Video (`v.qq.com`) official original cover `/0` & `1920x1080` landscape stills
-                group.addTask { [weak self] in
-                    guard let self = self, !Task.isCancelled else { return nil }
-                    let urls = await self.queryTencentVideoArtworkUrls(
+                    guard let tmdbUrl = await self.queryTmdbHeroPoster(
                         title: primaryQueryTitle,
                         year: effectiveYear,
                         preferPortrait: plan.preferPortrait,
-                        wantMotionComic: plan.wantMotionComic
-                    )
-                    for url in urls.prefix(3) {
-                        if Task.isCancelled { return nil }
-                        if let verified = await self.fetchAndVerifyUhdCandidate(url, plan: plan) {
-                            return verified
-                        }
+                        maxPixelDimension: plan.maxPixelDimension,
+                        wantMotionComic: plan.wantMotionComic,
+                        apiKey: tmdbKey
+                    ), !tmdbUrl.isEmpty else {
+                        return nil
                     }
-                    return nil
-                }
+                    return await self.fetchAndVerifyUhdCandidate(tmdbUrl, plan: plan)
+                }))
+            }
 
-                // 4. iQIYI official entry artwork (URLComponents-constructed search & Referer)
-                group.addTask { [weak self] in
-                    guard let self = self, !Task.isCancelled else { return nil }
-                    let urls = await self.queryIqiyiArtworkUrls(
+            heroChannels.append((.doubanOfficial, { [weak self] in
+                guard let self = self, !Task.isCancelled else { return nil }
+                let urls: [String]
+                if plan.preferPortrait {
+                    urls = await self.fetchDoubanPortraitHdUrls(
                         title: primaryQueryTitle,
                         year: effectiveYear,
-                        preferPortrait: plan.preferPortrait,
+                        maxPixelDimension: plan.maxPixelDimension,
                         wantMotionComic: plan.wantMotionComic
                     )
-                    for url in urls.prefix(3) {
-                        if Task.isCancelled { return nil }
-                        if let verified = await self.fetchAndVerifyUhdCandidate(url, plan: plan) {
-                            return verified
-                        }
-                    }
-                    return nil
-                }
-
-                // 5. Baidu Baike (`baike.baidu.com/item/...`) original-size poster (`bcebos.com/pic/...`)
-                group.addTask { [weak self] in
-                    guard let self = self, !Task.isCancelled else { return nil }
-                    let urls = await self.queryBaiduBaikePosterUrls(
+                } else {
+                    urls = await self.fetchDoubanLandscapeWallpaperUrls(
                         title: primaryQueryTitle,
                         year: effectiveYear,
-                        preferPortrait: plan.preferPortrait,
+                        maxPixelDimension: plan.maxPixelDimension,
                         wantMotionComic: plan.wantMotionComic
                     )
-                    for url in urls.prefix(3) {
-                        if Task.isCancelled { return nil }
-                        if let verified = await self.fetchAndVerifyUhdCandidate(url, plan: plan) {
-                            return verified
-                        }
-                    }
-                    return nil
                 }
-
-                // 6. TMDB official clean textless key-art (racing concurrently when reachable)
-                if canUseTmdb {
-                    group.addTask { [weak self] in
-                        guard let self = self, !Task.isCancelled else { return nil }
-                        guard TmdbNetworkCoordinator.shared.canAttemptApi()
-                            && TmdbNetworkCoordinator.shared.isImageLikelyReachable()
-                        else {
-                            return nil
-                        }
-                        guard let tmdbUrl = await self.queryTmdbHeroPoster(
-                            title: primaryQueryTitle,
-                            year: effectiveYear,
-                            preferPortrait: plan.preferPortrait,
-                            maxPixelDimension: plan.maxPixelDimension,
-                            wantMotionComic: plan.wantMotionComic,
-                            apiKey: tmdbKey
-                        ), !tmdbUrl.isEmpty else {
-                            return nil
-                        }
-                        return await self.fetchAndVerifyUhdCandidate(tmdbUrl, plan: plan)
-                    }
-                }
-
-                for await candidate in group {
-                    if let valid = candidate {
-                        group.cancelAll()
-                        return valid
+                for url in urls.prefix(3) {
+                    if Task.isCancelled { return nil }
+                    if let verified = await self.fetchAndVerifyUhdCandidate(url, plan: plan) {
+                        return verified
                     }
                 }
                 return nil
-            }
+            }))
+
+            heroChannels.append((.bilibili, { [weak self] in
+                guard let self = self, !Task.isCancelled else { return nil }
+                guard let bilibiliUrl = await self.queryBilibiliPgcCoverUrl(
+                    title: primaryQueryTitle,
+                    year: effectiveYear,
+                    preferPortrait: plan.preferPortrait,
+                    wantMotionComic: plan.wantMotionComic
+                ), !bilibiliUrl.isEmpty else {
+                    return nil
+                }
+                return await self.fetchAndVerifyUhdCandidate(bilibiliUrl, plan: plan)
+            }))
+
+            heroChannels.append((.tencent, { [weak self] in
+                guard let self = self, !Task.isCancelled else { return nil }
+                let urls = await self.queryTencentVideoArtworkUrls(
+                    title: primaryQueryTitle,
+                    year: effectiveYear,
+                    preferPortrait: plan.preferPortrait,
+                    wantMotionComic: plan.wantMotionComic
+                )
+                for url in urls.prefix(3) {
+                    if Task.isCancelled { return nil }
+                    if let verified = await self.fetchAndVerifyUhdCandidate(url, plan: plan) {
+                        return verified
+                    }
+                }
+                return nil
+            }))
+
+            heroChannels.append((.iqiyi, { [weak self] in
+                guard let self = self, !Task.isCancelled else { return nil }
+                let urls = await self.queryIqiyiArtworkUrls(
+                    title: primaryQueryTitle,
+                    year: effectiveYear,
+                    preferPortrait: plan.preferPortrait,
+                    wantMotionComic: plan.wantMotionComic
+                )
+                for url in urls.prefix(3) {
+                    if Task.isCancelled { return nil }
+                    if let verified = await self.fetchAndVerifyUhdCandidate(url, plan: plan) {
+                        return verified
+                    }
+                }
+                return nil
+            }))
+
+            heroChannels.append((.baiduBaike, { [weak self] in
+                guard let self = self, !Task.isCancelled else { return nil }
+                let urls = await self.queryBaiduBaikePosterUrls(
+                    title: primaryQueryTitle,
+                    year: effectiveYear,
+                    preferPortrait: plan.preferPortrait,
+                    wantMotionComic: plan.wantMotionComic
+                )
+                for url in urls.prefix(3) {
+                    if Task.isCancelled { return nil }
+                    if let verified = await self.fetchAndVerifyUhdCandidate(url, plan: plan) {
+                        return verified
+                    }
+                }
+                return nil
+            }))
+
+            phase1Winner = await HeroPosterSelectionWindow.selectBest(
+                windowSeconds: HeroPosterSelectionWindow.defaultWindowSeconds,
+                channels: heroChannels
+            )?.value
         }
 
         if Task.isCancelled {
@@ -4391,6 +4381,28 @@ public final class PosterImageLoader: @unchecked Sendable {
         if let verifiedWinner = phase1Winner {
             commitVerifiedUhdUpgrade(verifiedWinner, plan: plan, upgradeFailureKey: upgradeFailureKey)
             return
+        }
+
+        // Post-Phase-1 Landscape Last-Resort Douban Still Fallback (`type=S`, `.landscapeStillS`):
+        // Invoked ONLY when all Phase-1 official channels return `nil` on landscape stages.
+        if !plan.preferPortrait, !Task.isCancelled {
+            let stillUrls = await fetchDoubanLandscapeStillOnlyUrls(
+                title: primaryQueryTitle,
+                year: effectiveYear,
+                maxPixelDimension: plan.maxPixelDimension,
+                wantMotionComic: plan.wantMotionComic,
+                isAnime: plan.isAnime && !plan.wantMotionComic
+            )
+            for url in stillUrls.prefix(3) {
+                if Task.isCancelled {
+                    finishUhdUpgrade(plan: plan, upgraded: nil)
+                    return
+                }
+                if let verified = await fetchAndVerifyUhdCandidate(url, plan: plan) {
+                    commitVerifiedUhdUpgrade(verified, plan: plan, upgradeFailureKey: upgradeFailureKey)
+                    return
+                }
+            }
         }
 
         // Phase 2 (Last-Resort Bing Fallback): ONLY execute if ALL Phase 1 authoritative channels
@@ -5586,10 +5598,14 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         guard !Task.isCancelled else { return nil }
 
-        // 3. Phase 1 (Authoritative-ONLY Concurrent Race — ZERO Bing early preemption):
-        //    - Anime (`effectiveAnime && !effectiveMotionComic`): ~1.2s priority selection window strictly ordered
-        //      bilibiliSeason > tmdb(preferAnime: true) > bangumi > douban > iqiyi > tencent(width>=1200 + Vision clean).
-        //    - Non-anime / motion-comic: exact existing 6-channel authoritative first-winner race.
+        // 3. Phase 1 (Authoritative-ONLY Priority Selection Window — ZERO Bing early preemption, ZERO `type=S` stills):
+        //    - Anime (`effectiveAnime && !effectiveMotionComic`): ~1.2s `AnimePosterSelectionWindow` strictly ordered
+        //      bilibiliSeason > tmdb(preferAnime: true) > bangumi > douban(R/W) > iqiyi > tencent(width>=1200 + Vision clean).
+        //    - Non-anime / motion-comic: 1.4s `HeroPosterSelectionWindow` strictly ordered
+        //      tmdb (500) > doubanOfficial (R/W, 400) > bilibili/tencent/iqiyi (300) > baiduBaike (200).
+        //    - Both `.portrait` and `.nearSquare` (including `1.10` Book Detail) use official posters (`type=R`),
+        //      while `.landscape` Phase-1 uses official wallpapers (`type=W`) ONLY; `type=S` stills are split out
+        //      as post-Phase-1 last-resort landscape fallback before Bing.
         let canUseTmdb = (
             !tmdbApiKey.isEmpty
                 || TmdbNetworkCoordinator.shared.hasCustomApiMirror()
@@ -5597,6 +5613,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         )
             && TmdbNetworkCoordinator.shared.canAttemptApi()
             && TmdbNetworkCoordinator.shared.isImageLikelyReachable()
+        let doubanPhase1Pool: DoubanPhotoPool = (aspectBucket == .landscape) ? .officialWallpaperW : .officialPosterR
+        let posterFirstPreferPortrait = (aspectBucket != .landscape)
 
         let phase1Winner: TextlessKeyArtResult?
         if effectiveAnime && !effectiveMotionComic {
@@ -5607,7 +5625,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                 return await self.fetchBilibiliSeasonAnimeCover(
                     title: cleanTitle,
                     year: effectiveYear,
-                    preferPortrait: effectivePreferPortrait,
+                    preferPortrait: posterFirstPreferPortrait,
                     wantMotionComic: false,
                     maxPixelDimension: maxPixelDimension,
                     displayScale: displayScale,
@@ -5633,7 +5651,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                 }))
             }
 
-            if effectivePreferPortrait {
+            if posterFirstPreferPortrait {
                 animeChannels.append((.bangumi, { [weak self] in
                     guard let self = self else { return nil }
                     return await self.fetchBangumiAnimeCleanKeyArt(
@@ -5653,7 +5671,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 return await self.fetchDoubanCleanStillKeyArt(
                     title: cleanTitle,
                     year: effectiveYear,
-                    preferPortrait: effectivePreferPortrait,
+                    preferPortrait: posterFirstPreferPortrait,
+                    photoPool: doubanPhase1Pool,
                     wantMotionComic: false,
                     isAnime: true,
                     videoId: videoId,
@@ -5668,7 +5687,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                 return await self.fetchIqiyiCleanKeyArt(
                     title: cleanTitle,
                     year: effectiveYear,
-                    preferPortrait: effectivePreferPortrait,
+                    preferPortrait: posterFirstPreferPortrait,
                     wantMotionComic: false,
                     maxPixelDimension: maxPixelDimension,
                     displayScale: displayScale,
@@ -5681,7 +5700,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                 return await self.fetchTencentVideoCleanKeyArt(
                     title: cleanTitle,
                     year: effectiveYear,
-                    preferPortrait: effectivePreferPortrait,
+                    preferPortrait: posterFirstPreferPortrait,
                     wantMotionComic: false,
                     isAnime: true,
                     maxPixelDimension: maxPixelDimension,
@@ -5695,108 +5714,126 @@ public final class PosterImageLoader: @unchecked Sendable {
                 channels: animeChannels
             )?.value
         } else {
-            phase1Winner = await withTaskGroup(of: TextlessKeyArtResult?.self) { group in
-                // Channel 1: TMDB official posters[] / backdrops[] (aspect-bucket + logarithmic crop loss matched)
-                if canUseTmdb {
-                    group.addTask { [weak self] in
-                        guard let self = self else { return nil }
-                        return await self.fetchTmdbCleanTextlessKeyArt(
-                            title: cleanTitle,
-                            year: effectiveYear,
-                            preferPortrait: effectivePreferPortrait,
-                            wantMotionComic: effectiveMotionComic,
-                            apiKey: tmdbApiKey,
-                            maxPixelDimension: maxPixelDimension,
-                            displayScale: displayScale,
-                            requirePureTextlessPortrait: false,
-                            targetAspectRatio: targetAspectRatio
-                        )
-                    }
-                }
+            var heroChannels: [(HeroPosterChannel, @Sendable () async -> TextlessKeyArtResult?)] = []
 
-                // Channel 2: Douban HD direct `/view/photo/l/public/` portrait posters & W/S landscape stills (zero-VPN)
-                group.addTask { [weak self] in
+            // Channel 1 (Rank 500): TMDB official posters[] / backdrops[] (Poster-First .nearSquare + Bayesian vote_count)
+            if canUseTmdb {
+                heroChannels.append((.tmdb, { [weak self] in
                     guard let self = self else { return nil }
-                    return await self.fetchDoubanCleanStillKeyArt(
+                    return await self.fetchTmdbCleanTextlessKeyArt(
                         title: cleanTitle,
                         year: effectiveYear,
                         preferPortrait: effectivePreferPortrait,
                         wantMotionComic: effectiveMotionComic,
-                        videoId: videoId,
+                        apiKey: tmdbApiKey,
                         maxPixelDimension: maxPixelDimension,
                         displayScale: displayScale,
+                        requirePureTextlessPortrait: false,
                         targetAspectRatio: targetAspectRatio
                     )
-                }
-
-                // Channel 3: Bilibili PGC official cover / horizontal_cover_16_9 (zero-VPN)
-                group.addTask { [weak self] in
-                    guard let self = self else { return nil }
-                    return await self.fetchBilibiliPgcCleanKeyArt(
-                        title: cleanTitle,
-                        year: effectiveYear,
-                        preferPortrait: effectivePreferPortrait,
-                        wantMotionComic: effectiveMotionComic,
-                        maxPixelDimension: maxPixelDimension,
-                        displayScale: displayScale,
-                        targetAspectRatio: targetAspectRatio
-                    )
-                }
-
-                // Channel 4: Tencent Video (`v.qq.com`) official original `/0` covers & 1920x1080 landscape stills (zero-VPN)
-                group.addTask { [weak self] in
-                    guard let self = self else { return nil }
-                    return await self.fetchTencentVideoCleanKeyArt(
-                        title: cleanTitle,
-                        year: effectiveYear,
-                        preferPortrait: effectivePreferPortrait,
-                        wantMotionComic: effectiveMotionComic,
-                        maxPixelDimension: maxPixelDimension,
-                        displayScale: displayScale,
-                        targetAspectRatio: targetAspectRatio
-                    )
-                }
-
-                // Channel 5: iQIYI official entry artwork (URLComponents-constructed search & Referer, zero-VPN)
-                group.addTask { [weak self] in
-                    guard let self = self else { return nil }
-                    return await self.fetchIqiyiCleanKeyArt(
-                        title: cleanTitle,
-                        year: effectiveYear,
-                        preferPortrait: effectivePreferPortrait,
-                        wantMotionComic: effectiveMotionComic,
-                        maxPixelDimension: maxPixelDimension,
-                        displayScale: displayScale,
-                        targetAspectRatio: targetAspectRatio
-                    )
-                }
-
-                // Channel 6: Baidu Baike (`baike.baidu.com/item/...`) original-size poster (`bcebos.com/pic/...`, zero-VPN)
-                group.addTask { [weak self] in
-                    guard let self = self else { return nil }
-                    return await self.fetchBaiduBaikeCleanKeyArt(
-                        title: cleanTitle,
-                        year: effectiveYear,
-                        preferPortrait: effectivePreferPortrait,
-                        wantMotionComic: effectiveMotionComic,
-                        maxPixelDimension: maxPixelDimension,
-                        displayScale: displayScale,
-                        targetAspectRatio: targetAspectRatio
-                    )
-                }
-
-                for await candidate in group {
-                    if let valid = candidate {
-                        group.cancelAll()
-                        return valid
-                    }
-                }
-                return nil
+                }))
             }
+
+            // Channel 2 (Rank 400): Douban official posters (`type=R` for portrait & nearSquare) or official wallpapers (`type=W` ONLY for landscape)
+            heroChannels.append((.doubanOfficial, { [weak self] in
+                guard let self = self else { return nil }
+                return await self.fetchDoubanCleanStillKeyArt(
+                    title: cleanTitle,
+                    year: effectiveYear,
+                    preferPortrait: posterFirstPreferPortrait,
+                    photoPool: doubanPhase1Pool,
+                    wantMotionComic: effectiveMotionComic,
+                    videoId: videoId,
+                    maxPixelDimension: maxPixelDimension,
+                    displayScale: displayScale,
+                    targetAspectRatio: targetAspectRatio
+                )
+            }))
+
+            // Channel 3 (Rank 300): Bilibili PGC official cover / horizontal_cover_16_9 (zero-VPN)
+            heroChannels.append((.bilibili, { [weak self] in
+                guard let self = self else { return nil }
+                return await self.fetchBilibiliPgcCleanKeyArt(
+                    title: cleanTitle,
+                    year: effectiveYear,
+                    preferPortrait: posterFirstPreferPortrait,
+                    wantMotionComic: effectiveMotionComic,
+                    maxPixelDimension: maxPixelDimension,
+                    displayScale: displayScale,
+                    targetAspectRatio: targetAspectRatio
+                )
+            }))
+
+            // Channel 4 (Rank 300): Tencent Video (`v.qq.com`) official original `/0` covers & 1920x1080 landscape art (zero-VPN)
+            heroChannels.append((.tencent, { [weak self] in
+                guard let self = self else { return nil }
+                return await self.fetchTencentVideoCleanKeyArt(
+                    title: cleanTitle,
+                    year: effectiveYear,
+                    preferPortrait: posterFirstPreferPortrait,
+                    wantMotionComic: effectiveMotionComic,
+                    maxPixelDimension: maxPixelDimension,
+                    displayScale: displayScale,
+                    targetAspectRatio: targetAspectRatio
+                )
+            }))
+
+            // Channel 5 (Rank 300): iQIYI official entry artwork (URLComponents-constructed search & Referer, zero-VPN)
+            heroChannels.append((.iqiyi, { [weak self] in
+                guard let self = self else { return nil }
+                return await self.fetchIqiyiCleanKeyArt(
+                    title: cleanTitle,
+                    year: effectiveYear,
+                    preferPortrait: posterFirstPreferPortrait,
+                    wantMotionComic: effectiveMotionComic,
+                    maxPixelDimension: maxPixelDimension,
+                    displayScale: displayScale,
+                    targetAspectRatio: targetAspectRatio
+                )
+            }))
+
+            // Channel 6 (Rank 200): Baidu Baike (`baike.baidu.com/item/...`) original-size poster (`bcebos.com/pic/...`, zero-VPN)
+            heroChannels.append((.baiduBaike, { [weak self] in
+                guard let self = self else { return nil }
+                return await self.fetchBaiduBaikeCleanKeyArt(
+                    title: cleanTitle,
+                    year: effectiveYear,
+                    preferPortrait: posterFirstPreferPortrait,
+                    wantMotionComic: effectiveMotionComic,
+                    maxPixelDimension: maxPixelDimension,
+                    displayScale: displayScale,
+                    targetAspectRatio: targetAspectRatio
+                )
+            }))
+
+            phase1Winner = await HeroPosterSelectionWindow.selectBest(
+                windowSeconds: HeroPosterSelectionWindow.defaultWindowSeconds,
+                channels: heroChannels
+            )?.value
         }
 
         if let authoritativeWinner = phase1Winner {
             return authoritativeWinner
+        }
+
+        // 3b. Post-Phase-1 Landscape Last-Resort Douban Still Fallback (`type=S`, `.landscapeStillS`):
+        // Split strictly out of Phase 1 so scene stills NEVER preempt TMDB / Douban `type=W` / Bilibili /
+        // Tencent / iQIYI / Baidu Baike, and NEVER pollute `.portrait` or `.nearSquare` stages.
+        if aspectBucket == .landscape, !Task.isCancelled {
+            if let stillFallback = await fetchDoubanCleanStillKeyArt(
+                title: cleanTitle,
+                year: effectiveYear,
+                preferPortrait: false,
+                photoPool: .landscapeStillS,
+                wantMotionComic: effectiveMotionComic,
+                isAnime: effectiveAnime,
+                videoId: videoId,
+                maxPixelDimension: maxPixelDimension,
+                displayScale: displayScale,
+                targetAspectRatio: targetAspectRatio
+            ) {
+                return stillFallback
+            }
         }
 
         // 4. Phase 2 (Last-Resort Bing Fallback): ONLY execute if ALL Phase 1 authoritative channels
@@ -5804,8 +5841,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         guard !Task.isCancelled,
               Self.shouldAttemptBingFallback(
                   phase1ReturnedNil: true,
-                  preferPortrait: effectivePreferPortrait,
-                  hasQualifiedOriginalPortraitPoster: effectivePreferPortrait && hasOriginalPoster
+                  preferPortrait: posterFirstPreferPortrait,
+                  hasQualifiedOriginalPortraitPoster: posterFirstPreferPortrait && hasOriginalPoster
               )
         else {
             return nil
@@ -5814,7 +5851,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         return await fetchBingWallpaperCleanKeyArt(
             title: cleanTitle,
             year: effectiveYear,
-            preferPortrait: effectivePreferPortrait,
+            preferPortrait: posterFirstPreferPortrait,
             wantMotionComic: effectiveMotionComic,
             maxPixelDimension: maxPixelDimension,
             displayScale: displayScale,
@@ -6010,63 +6047,75 @@ public final class PosterImageLoader: @unchecked Sendable {
             .map(\.url)
     }
 
+    private enum DoubanPhotoPool: Sendable {
+        case officialPosterR
+        case officialWallpaperW
+        case landscapeStillS
+    }
+
     private func fetchDoubanRexxarPhotoUrls(
         subjectId: String,
-        preferPortrait: Bool,
+        photoPool: DoubanPhotoPool,
         preferRaw: Bool
     ) async -> [String] {
         guard !subjectId.isEmpty, !Task.isCancelled else { return [] }
         var candidateUrls: [String] = []
         var seenUrls = Set<String>()
-        let photoTypes: [String] = preferPortrait ? ["R"] : ["W", "S"]
+        let photoType: String
+        let extractPortrait: Bool
+        switch photoPool {
+        case .officialPosterR:
+            photoType = "R"
+            extractPortrait = true
+        case .officialWallpaperW:
+            photoType = "W"
+            extractPortrait = false
+        case .landscapeStillS:
+            photoType = "S"
+            extractPortrait = false
+        }
 
         for mediaKind in ["movie", "tv"] {
             if Task.isCancelled { return [] }
-            var matchedThisKind = false
-            for photoType in photoTypes {
-                if Task.isCancelled { return [] }
-                guard let apiUrl = URL(
-                    string: "https://m.douban.com/rexxar/api/v2/\(mediaKind)/\(subjectId)/photos?type=\(photoType)&count=12"
-                ) else {
-                    continue
-                }
-                var req = URLRequest(url: apiUrl, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 4.0)
-                req.httpMethod = "GET"
-                req.setValue(Self.mobileSafariUA, forHTTPHeaderField: "User-Agent")
-                req.setValue("https://m.douban.com/movie/subject/\(subjectId)/", forHTTPHeaderField: "Referer")
-                req.setValue("https://m.douban.com", forHTTPHeaderField: "Origin")
-                req.setValue("application/json", forHTTPHeaderField: "Accept")
-
-                guard let (data, response) = try? await standardSession.marcoData(for: req),
-                      !Task.isCancelled,
-                      let http = response as? HTTPURLResponse,
-                      (200...299).contains(http.statusCode),
-                      !data.isEmpty,
-                      let jsonObj = try? JSONSerialization.jsonObject(with: data)
-                else {
-                    continue
-                }
-                let extracted = Self.extractDoubanRexxarPhotoUrls(
-                    from: jsonObj,
-                    preferPortrait: preferPortrait,
-                    preferRaw: preferRaw
-                )
-                if !extracted.isEmpty {
-                    matchedThisKind = true
-                    for u in extracted where seenUrls.insert(u).inserted {
-                        candidateUrls.append(u)
-                    }
-                }
+            guard let apiUrl = URL(
+                string: "https://m.douban.com/rexxar/api/v2/\(mediaKind)/\(subjectId)/photos?type=\(photoType)&count=12"
+            ) else {
+                continue
             }
-            if matchedThisKind && !candidateUrls.isEmpty {
+            var req = URLRequest(url: apiUrl, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 4.0)
+            req.httpMethod = "GET"
+            req.setValue(Self.mobileSafariUA, forHTTPHeaderField: "User-Agent")
+            req.setValue("https://m.douban.com/movie/subject/\(subjectId)/", forHTTPHeaderField: "Referer")
+            req.setValue("https://m.douban.com", forHTTPHeaderField: "Origin")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+
+            guard let (data, response) = try? await standardSession.marcoData(for: req),
+                  !Task.isCancelled,
+                  let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  !data.isEmpty,
+                  let jsonObj = try? JSONSerialization.jsonObject(with: data)
+            else {
+                continue
+            }
+            let extracted = Self.extractDoubanRexxarPhotoUrls(
+                from: jsonObj,
+                preferPortrait: extractPortrait,
+                preferRaw: preferRaw
+            )
+            if !extracted.isEmpty {
+                for u in extracted where seenUrls.insert(u).inserted {
+                    candidateUrls.append(u)
+                }
                 break
             }
         }
         return candidateUrls
     }
 
-    /// Lightweight web `/subject/<id>/photos?type=S` HTML regex fallback used when Douban mobile Rexxar
-    /// returns empty for landscape stills. Always builds `/view/photo/l/public/` (never 403-prone `/raw/`).
+    /// Lightweight web `/subject/<id>/photos?type=S` HTML regex fallback used ONLY inside the post-Phase-1
+    /// `.landscapeStillS` last-resort pool when Douban mobile Rexxar `type=S` returns empty.
+    /// Always builds `/view/photo/l/public/` (never 403-prone `/raw/`).
     private func fetchDoubanWebLandscapeStillUrls(
         subjectId: String,
         preferRaw: Bool
@@ -6112,7 +6161,7 @@ public final class PosterImageLoader: @unchecked Sendable {
     }
 
     /// Resolves high-resolution Douban portrait poster URLs (`/view/photo/l/public/`) via
-    /// `subject_suggest` + Rexxar official main poster (`type=R` index 0) for iPhone/iPad Portrait UHD upgrades.
+    /// `subject_suggest` + Rexxar official main poster (`type=R` index 0) for Portrait / NearSquare upgrades.
     private func fetchDoubanPortraitHdUrls(
         title: String,
         year: String?,
@@ -6151,7 +6200,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         {
             let rexxarUrls = await fetchDoubanRexxarPhotoUrls(
                 subjectId: subjectId,
-                preferPortrait: true,
+                photoPool: .officialPosterR,
                 preferRaw: true
             )
             for u in rexxarUrls where seen.insert(u).inserted {
@@ -6161,9 +6210,40 @@ public final class PosterImageLoader: @unchecked Sendable {
         return Array(urls.prefix(3))
     }
 
-    /// Resolves high-resolution Douban landscape wallpaper/still URLs (`type=W` + `type=S`, with lightweight
-    /// web `/subject/<id>/photos?type=S` HTML regex fallback when Rexxar returns empty) for iPad/widescreen Hero upgrades.
-    private func fetchDoubanLandscapeStillUrls(
+    /// Resolves official Douban landscape wallpaper URLs (`type=W` ONLY — ZERO `type=S` scene stills)
+    /// for Phase-1 iPad/widescreen Hero upgrades.
+    private func fetchDoubanLandscapeWallpaperUrls(
+        title: String,
+        year: String?,
+        maxPixelDimension: CGFloat,
+        wantMotionComic: Bool = false,
+        isAnime: Bool = false
+    ) async -> [String] {
+        guard !Task.isCancelled else { return [] }
+        let effectiveYear = CanonicalTitleCleaner.extractYear(from: title, fallbackYear: year)
+        guard let subjectId = await resolveDoubanSubjectId(
+            title: title,
+            year: effectiveYear,
+            wantMotionComic: wantMotionComic,
+            isAnime: isAnime
+        ),
+              !subjectId.isEmpty,
+              !Task.isCancelled
+        else {
+            return []
+        }
+        let preferHdDirect = maxPixelDimension >= 1800
+        let urls = await fetchDoubanRexxarPhotoUrls(
+            subjectId: subjectId,
+            photoPool: .officialWallpaperW,
+            preferRaw: preferHdDirect
+        )
+        return Array(urls.prefix(4))
+    }
+
+    /// Resolves Douban landscape scene still URLs (`type=S` + web `/subject/<id>/photos?type=S` fallback)
+    /// strictly isolated for post-Phase-1 last-resort landscape fallback before Bing.
+    private func fetchDoubanLandscapeStillOnlyUrls(
         title: String,
         year: String?,
         maxPixelDimension: CGFloat,
@@ -6186,7 +6266,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         let preferHdDirect = maxPixelDimension >= 1800
         var urls = await fetchDoubanRexxarPhotoUrls(
             subjectId: subjectId,
-            preferPortrait: false,
+            photoPool: .landscapeStillS,
             preferRaw: preferHdDirect
         )
         if urls.isEmpty && !Task.isCancelled {
@@ -6199,6 +6279,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         title: String,
         year: String?,
         preferPortrait: Bool,
+        photoPool: DoubanPhotoPool? = nil,
         wantMotionComic: Bool = false,
         isAnime: Bool = false,
         videoId: String? = nil,
@@ -6212,10 +6293,11 @@ public final class PosterImageLoader: @unchecked Sendable {
         let effectiveYear = CanonicalTitleCleaner.extractYear(from: title, fallbackYear: year)
         let preferHdDirect = maxPixelDimension >= 1800
         let maxPxInt = Int(maxPixelDimension)
+        let resolvedPool: DoubanPhotoPool = photoPool ?? (preferPortrait ? .officialPosterR : .officialWallpaperW)
         var candidateUrls: [String] = []
         var seenUrls = Set<String>()
 
-        if preferPortrait {
+        if resolvedPool == .officialPosterR {
             if let officialMainPoster = await queryDoubanSuggestPoster(
                 title: title,
                 year: effectiveYear,
@@ -6244,17 +6326,17 @@ public final class PosterImageLoader: @unchecked Sendable {
             )
         }
 
-        // 2. Query mobile Rexxar JSON API with strict orientation pool selection:
-        //    - Portrait (`preferPortrait == true`): `type=R` index 0 ONLY (official main poster, `/view/photo/l/public/`).
-        //    - Landscape (`preferPortrait == false`): `type=W` (official wallpapers) + `type=S` (stills),
-        //      falling back to web `/subject/<id>/photos?type=S` HTML regex if Rexxar returns empty.
+        // 2. Query mobile Rexxar JSON API with strict V25 DoubanPhotoPool separation:
+        //    - `.officialPosterR` (`.portrait` & `.nearSquare`): `type=R` index 0 ONLY.
+        //    - `.officialWallpaperW` (`.landscape` Phase-1): `type=W` official wallpapers ONLY (ZERO `type=S`).
+        //    - `.landscapeStillS` (post-Phase-1 `.landscape` last-resort): `type=S` + web `photos?type=S` fallback.
         if let sid = subjectId, !sid.isEmpty, !Task.isCancelled {
             var rexxarUrls = await fetchDoubanRexxarPhotoUrls(
                 subjectId: sid,
-                preferPortrait: preferPortrait,
+                photoPool: resolvedPool,
                 preferRaw: preferHdDirect
             )
-            if !preferPortrait && rexxarUrls.isEmpty && !Task.isCancelled {
+            if resolvedPool == .landscapeStillS && rexxarUrls.isEmpty && !Task.isCancelled {
                 rexxarUrls = await fetchDoubanWebLandscapeStillUrls(subjectId: sid, preferRaw: preferHdDirect)
             }
             for u in rexxarUrls where seenUrls.insert(u).inserted {
@@ -6262,10 +6344,10 @@ public final class PosterImageLoader: @unchecked Sendable {
             }
         }
 
-        let topCandidates = Array(candidateUrls.prefix(preferPortrait ? 2 : 6))
+        let topCandidates = Array(candidateUrls.prefix(resolvedPool == .officialPosterR ? 2 : 6))
         guard !topCandidates.isEmpty, !Task.isCancelled else { return nil }
 
-        // 3. Parallel-race top orientation-filtered candidates (`/view/photo/l/public/` + forced `Referer: https://movie.douban.com/`)
+        // 3. Parallel-race top pool-filtered candidates (`/view/photo/l/public/` + forced `Referer: https://movie.douban.com/`)
         return await withTaskGroup(of: StillRaceOutcome.self) { group in
             for urlString in topCandidates {
                 group.addTask { [weak self] in
@@ -7094,7 +7176,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 if let (data, response) = await TmdbNetworkCoordinator.shared.fetchImageData(
                     rawUrl: keyArtUrl,
                     preferredSize: size,
-                    session: standardSession
+                    session: standardSession,
+                    hasConfiguredApiKey: !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ), !Task.isCancelled {
                     if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                         continue

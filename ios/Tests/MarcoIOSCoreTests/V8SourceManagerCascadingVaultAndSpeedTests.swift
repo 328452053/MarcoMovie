@@ -744,15 +744,28 @@ final class V8SourceManagerCascadingVaultAndSpeedTests: XCTestCase {
         XCTAssertEqual(tmdbSearchHits.count, 1, "Key-Art and ClearLogo must share ONE /3/search/multi call")
         XCTAssertEqual(tmdbImageApiHits.count, 1, "Key-Art and ClearLogo must share ONE /images call")
 
-        // 5E. TCP timeout trips TMDB circuit breaker immediately without futile DoH
+        // 5E. V25 3-strike policy: 1-2 consecutive TCP timeouts leave TMDB breaker closed; 3rd opens it
         let isolatedCoord = TmdbNetworkCoordinator(enablePathMonitor: false)
         V8MockURLProtocol.setHandler { _ in .fail(.timedOut) }
-        let failedData = await isolatedCoord.fetchApiData(
-            urlString: "https://api.themoviedb.org/3/search/multi?api_key=k&query=test",
-            session: session
-        )
-        XCTAssertNil(failedData)
-        XCTAssertTrue(isolatedCoord.isCircuitOpen(for: .api), "TCP timeout must immediately open TMDB API circuit breaker")
+        for attempt in 1...TmdbNetworkCoordinator.circuitBreakerFailureThreshold {
+            let failedData = await isolatedCoord.fetchApiData(
+                urlString: "https://api.themoviedb.org/3/search/multi?api_key=k&query=test\(attempt)",
+                session: session
+            )
+            XCTAssertNil(failedData)
+            XCTAssertEqual(isolatedCoord.consecutiveFailureCount(for: .api), attempt)
+            if attempt < TmdbNetworkCoordinator.circuitBreakerFailureThreshold {
+                XCTAssertFalse(
+                    isolatedCoord.isCircuitOpen(for: .api),
+                    "TCP timeout #\(attempt) must NOT prematurely open TMDB API circuit breaker"
+                )
+            } else {
+                XCTAssertTrue(
+                    isolatedCoord.isCircuitOpen(for: .api),
+                    "3rd consecutive TCP timeout must open TMDB API circuit breaker"
+                )
+            }
+        }
         #endif
     }
 

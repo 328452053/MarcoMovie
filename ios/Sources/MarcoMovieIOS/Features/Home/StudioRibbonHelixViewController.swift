@@ -888,9 +888,9 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     private var projectedMetrics: [ProjectedCardMetrics] = []
     private var cardSize: CGSize = CGSize(width: 176, height: 260)
 
-    private var zoomLevel: CGFloat = 0.42
+    private var zoomLevel: CGFloat = 0.0
     private var targetZoomLevel: CGFloat?
-    private var pinchStartZoomLevel: CGFloat = 0.42
+    private var pinchStartZoomLevel: CGFloat = 0.0
 
     private var scrollPosition: CGFloat = 0.0
     private var scrollVelocity: CGFloat = 0.0
@@ -1518,9 +1518,10 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
 
     private func updatePostureChromeLayout(targetSize: CGSize? = nil, force: Bool = false) {
         let snapshot = MarcoFormFactorPostureCoordinator.shared.snapshot(for: self, overrideSize: targetSize)
+        let header = snapshot.statusHeaderGeometry
         let effectiveW = targetSize?.width ?? (view.bounds.width > 1 ? view.bounds.width : snapshot.bounds.width)
         let effectiveH = targetSize?.height ?? (view.bounds.height > 1 ? view.bounds.height : snapshot.bounds.height)
-        let key = "\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(snapshot.verticalBarEdge.rawValue)|\(Int(effectiveW.rounded()))x\(Int(effectiveH.rounded()))|\(studioTabs.count)"
+        let key = "\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(snapshot.verticalBarEdge.rawValue)|\(snapshot.interfaceOrientationHint.rawValue)|\(Int(header.verticalRailBottomClearance.rounded()))|\(Int((header.verticalRailLowerBias * 100.0).rounded()))|\(Int(effectiveW.rounded()))x\(Int(effectiveH.rounded()))|\(studioTabs.count)"
         if !force && key == lastHelixPostureKey {
             if lensDialSwitcher.axis == .horizontal {
                 updateLensDialWidthConstraint()
@@ -1530,7 +1531,6 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         lastHelixPostureKey = key
 
         if snapshot.isAnyDuoPosture {
-            let header = snapshot.statusHeaderGeometry
             let backSize = CGFloat(header.leadingBackButtonSize)
             let rowCenterY = CGFloat(header.rowCenterY)
             let leadingAvoid = CGFloat(header.topRowLeadingAvoidance)
@@ -1556,7 +1556,16 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
                 let railW = CGFloat(header.verticalRailWidth)
                 let edgeOffset = CGFloat(header.verticalRailEdgeOffset)
                 lensDialSwitcher.axis = .vertical
-                let dialH = lensDialSwitcher.preferredHeightForVerticalAxis(width: railW)
+                let preferredDialH = lensDialSwitcher.preferredHeightForVerticalAxis(width: railW)
+                let topClearance = CGFloat(header.verticalRailTopClearance)
+                let baseBottomMargin: CGFloat = header.isCompactRailDensity
+                    ? (max(view.safeAreaInsets.bottom, 12.0) + 8.0)
+                    : (max(view.safeAreaInsets.bottom, 16.0) + 12.0)
+                let bottomMargin = max(baseBottomMargin, CGFloat(header.verticalRailBottomClearance))
+                let availableBandH = max(0.0, effectiveH - topClearance - bottomMargin)
+                let dialH: CGFloat = (availableBandH > 0.0)
+                    ? min(preferredDialH, max(120.0, availableBandH))
+                    : preferredDialH
                 lensDialWidthConstraint?.constant = railW
                 lensDialHeightConstraint?.constant = dialH
 
@@ -1570,12 +1579,9 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
                     lensDialDuoVerticalTrailingConstraint?.isActive = true
                 }
 
-                let topClearance = CGFloat(header.verticalRailTopClearance)
-                let bottomMargin: CGFloat = header.isCompactRailDensity
-                    ? (max(view.safeAreaInsets.bottom, 12.0) + 8.0)
-                    : (max(view.safeAreaInsets.bottom, 16.0) + 12.0)
-                let availableBandH = max(0.0, effectiveH - topClearance - bottomMargin)
-                let dialTopY = topClearance + max(0.0, (availableBandH - dialH) * CGFloat(header.verticalRailLowerBias))
+                let maxDialTopY = max(8.0, effectiveH - bottomMargin - dialH)
+                let rawDialTopY = topClearance + max(0.0, (availableBandH - dialH) * CGFloat(header.verticalRailLowerBias))
+                let dialTopY = min(rawDialTopY, maxDialTopY)
                 lensDialDuoVerticalTopConstraint?.constant = dialTopY
                 lensDialDuoVerticalTopConstraint?.isActive = true
             } else {
@@ -1808,7 +1814,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
 
     @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
         MarcoHaptics.light()
-        let nextTarget: CGFloat = (zoomLevel < 0.55) ? 0.96 : 0.16
+        let nextTarget: CGFloat = (zoomLevel < 0.55) ? 0.96 : 0.0
         if UIAccessibility.isReduceMotionEnabled {
             targetZoomLevel = nil
             zoomLevel = nextTarget

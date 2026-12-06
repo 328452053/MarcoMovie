@@ -1557,7 +1557,14 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         XCTAssertTrue(coordinator.canAttemptApi(storage: storage))
 
         let tripTime = Date()
-        coordinator.recordFailure(for: .api, now: tripTime)
+        for strike in 1...TmdbNetworkCoordinator.circuitBreakerFailureThreshold {
+            coordinator.recordFailure(for: .api, now: tripTime, storage: storage, hasConfiguredApiKey: false)
+            XCTAssertEqual(coordinator.consecutiveFailureCount(for: .api), strike)
+            if strike < TmdbNetworkCoordinator.circuitBreakerFailureThreshold {
+                XCTAssertFalse(coordinator.isCircuitOpen(for: .api, now: tripTime.addingTimeInterval(60)))
+                XCTAssertTrue(coordinator.canAttemptApi(storage: storage, now: tripTime.addingTimeInterval(60)))
+            }
+        }
         XCTAssertTrue(coordinator.isCircuitOpen(for: .api, now: tripTime.addingTimeInterval(60)))
         XCTAssertFalse(coordinator.canAttemptApi(storage: storage, now: tripTime.addingTimeInterval(60)))
         XCTAssertFalse(coordinator.isCircuitOpen(for: .image, now: tripTime.addingTimeInterval(60)))
@@ -1610,7 +1617,12 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
             TmdbNetworkCoordinator.shared.resetCircuitBreakers()
             TmdbNetworkCoordinator.shared.clearMirrorOverrides()
         }
-        TmdbNetworkCoordinator.shared.recordFailure(for: .image)
+        for strike in 1...TmdbNetworkCoordinator.circuitBreakerFailureThreshold {
+            TmdbNetworkCoordinator.shared.recordFailure(for: .image)
+            if strike < TmdbNetworkCoordinator.circuitBreakerFailureThreshold {
+                XCTAssertTrue(TmdbNetworkCoordinator.shared.isImageLikelyReachable())
+            }
+        }
         XCTAssertFalse(TmdbNetworkCoordinator.shared.isImageLikelyReachable())
         XCTAssertTrue(TmdbNetworkCoordinator.shared.canAttemptApi())
 
@@ -1890,9 +1902,12 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         XCTAssertTrue(mirroredKeyArtUrl?.contains("/t/p/w1280/") == true)
         XCTAssertFalse(mirroredKeyArtUrl?.contains("/original/") == true)
 
-        // Trip .api circuit breaker -> 0ms short-circuit (< 0.1s) with zero network requests
+        // Trip .api circuit breaker (V25 3 consecutive failures) -> 0ms short-circuit (< 0.1s) with zero network requests
         keyArtStorage.setTmdbMirrors(apiMirror: "", imageMirror: "")
-        TmdbNetworkCoordinator.shared.recordFailure(for: .api)
+        for _ in 0..<TmdbNetworkCoordinator.circuitBreakerFailureThreshold {
+            TmdbNetworkCoordinator.shared.recordFailure(for: .api)
+        }
+        XCTAssertTrue(TmdbNetworkCoordinator.shared.isCircuitOpen(for: .api))
         V7MockURLProtocol.setHandler { _ in
             V7MockHttpReply.text("Slow TMDB", statusCode: 200, delaySeconds: 2.0)
         }
@@ -2211,9 +2226,12 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         )
         #endif
 
-        // 8D-2. Open .api circuit breaker (0 TMDB hits): Stage B Bing rejects textless blank graphic
+        // 8D-2. Open .api circuit breaker (V25 3 consecutive failures, 0 TMDB hits): Stage B Bing rejects textless blank graphic
         // and accepts OCR-verified synthetic CoreText "STARFALL" PNG in < 2.5s.
-        TmdbNetworkCoordinator.shared.recordFailure(for: .api)
+        for _ in 0..<TmdbNetworkCoordinator.circuitBreakerFailureThreshold {
+            TmdbNetworkCoordinator.shared.recordFailure(for: .api)
+        }
+        XCTAssertTrue(TmdbNetworkCoordinator.shared.isCircuitOpen(for: .api))
         let breakerBlankBingUrl = "https://cdn.marco.test/logos/v7_breaker_blank.png"
         let breakerBlankBingHtml = """
         <a m="{&quot;murl&quot;:&quot;\(breakerBlankBingUrl)&quot;,&quot;t&quot;:&quot;STARFALL movie transparent clearlogo&quot;,&quot;desc&quot;:&quot;STARFALL title logo PNG&quot;}"></a>

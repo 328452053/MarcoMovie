@@ -235,7 +235,7 @@ public enum TransparentLogoValidator {
             }
         }
 
-        let ratioRange: ClosedRange<Double> = strict ? 0.20...0.97 : 0.15...0.97
+        let ratioRange: ClosedRange<Double> = strict ? 0.20...0.97 : 0.10...0.97
         guard ratioRange.contains(transparentRatio) else {
             return TransparentLogoValidationResult(
                 isValid: false,
@@ -261,7 +261,7 @@ public enum TransparentLogoValidator {
             )
         }
 
-        let aspectRange: ClosedRange<Double> = strict ? 1.05...8.5 : 1.0...12.0
+        let aspectRange: ClosedRange<Double> = strict ? 1.05...8.5 : 0.55...12.0
         guard aspectRange.contains(trimmedAspectRatio) else {
             return TransparentLogoValidationResult(
                 isValid: false,
@@ -1521,6 +1521,55 @@ public enum LogoTitleContentVerifier {
         #endif
     }
 
+    /// Lightweight Vision OCR for authoritative TMDB matched `logos[]`:
+    /// extracts text for Simplified-vs-Traditional script selection and watermark/festival laurel
+    /// interception while failing open (`""`) on heavy calligraphy / 3D wordmarks.
+    /// Untagged solid-box blank graphics with zero horizontal or vertical glyph structure return `("", false)`.
+    public static func recognizeLightweightTextForOfficialLogo(
+        imageData: Data,
+        includeJapaneseRecognition: Bool = false,
+        includeKoreanRecognition: Bool = false
+    ) -> (recognizedText: String, hasGlyphStructure: Bool) {
+        #if canImport(Vision) && canImport(CoreGraphics) && canImport(ImageIO)
+        guard let decoded = decodeForTitleOcr(from: imageData) else {
+            return ("", false)
+        }
+        guard decoded.hasGlyphStructure else {
+            return ("", false)
+        }
+        let primaryBackingDark = decoded.isLightForeground
+        guard let primaryImage = compositeOnBacking(cgImage: decoded.cgImage, darkBacking: primaryBackingDark) else {
+            return ("", true)
+        }
+        let primaryText = recognizeAccurateText(
+            in: primaryImage,
+            targetNeedsCjk: true,
+            includeJapaneseRecognition: includeJapaneseRecognition,
+            includeKoreanRecognition: includeKoreanRecognition
+        ) ?? ""
+        if !primaryText.isEmpty {
+            return (primaryText, true)
+        }
+        let alreadyMaxContrast = (primaryBackingDark && decoded.avgLuminance >= 205.0)
+            || (!primaryBackingDark && decoded.avgLuminance <= 50.0)
+        if !alreadyMaxContrast,
+           let secondaryImage = compositeOnBacking(cgImage: decoded.cgImage, darkBacking: !primaryBackingDark),
+           let secondaryText = recognizeAccurateText(
+               in: secondaryImage,
+               targetNeedsCjk: true,
+               includeJapaneseRecognition: includeJapaneseRecognition,
+               includeKoreanRecognition: includeKoreanRecognition
+           ),
+           !secondaryText.isEmpty
+        {
+            return (secondaryText, true)
+        }
+        return ("", true)
+        #else
+        return ("", true)
+        #endif
+    }
+
     // MARK: - Private Normalization & Vision Helpers
 
     private static func normalizeHalfwidthKatakanaAndFullwidthAscii(_ raw: String) -> String {
@@ -1866,6 +1915,40 @@ public enum LogoTitleContentVerifier {
                     break
                 }
             }
+            // Also probe 5 vertical columns so stacked / two-line / vertical calligraphy logos
+            // register glyph structure while single uniform solid rectangles remain featureless.
+            if maxAlphaRuns < 2 && maxContrastEdges < 2 {
+                let sampleCols = 5
+                for colStep in 1...sampleCols {
+                    let x = min(width - 1, max(0, (width * colStep) / (sampleCols + 1)))
+                    var inOpaque = false
+                    var alphaRuns = 0
+                    var contrastEdges = 0
+                    var prevLum: Int = -1
+                    for y in 0..<height {
+                        let off = y * bytesPerRow + x * 4
+                        let a = pixels[off + 3]
+                        let opaque = a > 40
+                        if opaque != inOpaque {
+                            if opaque { alphaRuns += 1 }
+                            inOpaque = opaque
+                            prevLum = -1
+                        }
+                        if opaque {
+                            let lum = (Int(pixels[off]) * 77 + Int(pixels[off + 1]) * 150 + Int(pixels[off + 2]) * 29) >> 8
+                            if prevLum >= 0 && abs(lum - prevLum) >= 32 {
+                                contrastEdges += 1
+                            }
+                            prevLum = lum
+                        }
+                    }
+                    if alphaRuns > maxAlphaRuns { maxAlphaRuns = alphaRuns }
+                    if contrastEdges > maxContrastEdges { maxContrastEdges = contrastEdges }
+                    if maxAlphaRuns >= 2 || maxContrastEdges >= 2 {
+                        break
+                    }
+                }
+            }
             hasGlyphStructure = (maxAlphaRuns >= 2 || maxContrastEdges >= 2)
         }
         let avgLuminance = visibleCount == 0 ? 255.0 : (luminanceSum / Double(visibleCount))
@@ -2063,6 +2146,140 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             return nil
         }
         return current
+    }
+
+    private static let subtitleSeparatorRegex = try! NSRegularExpression(
+        pattern: #"(?:[:：·•—–|｜]|\s-\s)"#,
+        options: []
+    )
+
+    /// Strips explicit subtitles following `:`, `：`, `·`, `•`, ` - `, `—`, `–`, `|`, `｜`, or
+    /// Chinese `之` (requiring prefix >= 2 Han chars and suffix >= 2 chars so titles such as
+    /// `天空之城` / `鬼灭之刃` stay intact). Returns `nil` if no distinct `>= 2` char main title is derived.
+    public static func deriveSubtitleStrippedTitle(from rawTitle: String) -> String? {
+        let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let trimChars = CharacterSet.whitespacesAndNewlines.union(
+            CharacterSet(charactersIn: "-–—_:：·•|｜/\\,，")
+        )
+
+        let parsedCore = CanonicalTitleCleaner.parse(trimmed).coreTitle
+            .trimmingCharacters(in: trimChars)
+        if parsedCore.count >= 2,
+           parsedCore.caseInsensitiveCompare(trimmed) != .orderedSame
+        {
+            return parsedCore
+        }
+
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        if let match = subtitleSeparatorRegex.firstMatch(in: trimmed, options: [], range: range),
+           let swiftRange = Range(match.range, in: trimmed)
+        {
+            let prefix = String(trimmed[..<swiftRange.lowerBound]).trimmingCharacters(in: trimChars)
+            if prefix.count >= 2,
+               prefix.caseInsensitiveCompare(trimmed) != .orderedSame
+            {
+                return prefix
+            }
+        }
+
+        if let zhiIndex = trimmed.firstIndex(of: "之") {
+            let prefix = String(trimmed[..<zhiIndex]).trimmingCharacters(in: trimChars)
+            let suffixStart = trimmed.index(after: zhiIndex)
+            let suffix = String(trimmed[suffixStart...]).trimmingCharacters(in: trimChars)
+            let prefixHanCount = prefix.unicodeScalars.filter {
+                (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value)
+            }.count
+            if prefixHanCount >= 2,
+               suffix.count >= 2,
+               prefix.caseInsensitiveCompare(trimmed) != .orderedSame
+            {
+                return prefix
+            }
+        }
+
+        return nil
+    }
+
+    /// Builds an ordered, deduplicated list of secondary TMDB search rescue queries when primary
+    /// Chinese TMDB search yields empty results or empty `logos[]`:
+    /// subtitle-stripped title -> season-stripped root -> explicit/Douban `originalTitle` ->
+    /// Douban `canonicalTitle` -> Latin/alternate `akaTitles`.
+    public static func buildTmdbRescueQueryTitles(
+        cleanedTitle: String,
+        originalTitle: String? = nil,
+        akaTitles: [String] = [],
+        doubanMetadata: DoubanFastMetadataResult? = nil
+    ) -> [String] {
+        let primaryTrimmed = cleanedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        var seenNormalized = Set<String>()
+        if !primaryTrimmed.isEmpty {
+            seenNormalized.insert(primaryTrimmed.lowercased())
+            let normKey = CuratedDiscoveryService.normalizeMatchKey(primaryTrimmed)
+            if !normKey.isEmpty {
+                seenNormalized.insert(normKey)
+            }
+        }
+
+        var results: [String] = []
+        func appendIfNovel(_ raw: String?) {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  trimmed.count >= 2
+            else {
+                return
+            }
+            let lower = trimmed.lowercased()
+            let normKey = CuratedDiscoveryService.normalizeMatchKey(trimmed)
+            if seenNormalized.contains(lower) || (!normKey.isEmpty && seenNormalized.contains(normKey)) {
+                return
+            }
+            seenNormalized.insert(lower)
+            if !normKey.isEmpty {
+                seenNormalized.insert(normKey)
+            }
+            results.append(trimmed)
+        }
+
+        if let subtitleStripped = deriveSubtitleStrippedTitle(from: primaryTrimmed) {
+            appendIfNovel(subtitleStripped)
+            if let seasonFromSub = deriveSeasonStrippedRootTitle(from: subtitleStripped) {
+                appendIfNovel(seasonFromSub)
+            }
+        }
+        if let seasonStripped = deriveSeasonStrippedRootTitle(from: primaryTrimmed) {
+            appendIfNovel(seasonStripped)
+            if let subFromSeason = deriveSubtitleStrippedTitle(from: seasonStripped) {
+                appendIfNovel(subFromSeason)
+            }
+        }
+        appendIfNovel(originalTitle)
+        if let orig = originalTitle {
+            appendIfNovel(deriveSubtitleStrippedTitle(from: orig))
+        }
+        appendIfNovel(doubanMetadata?.originalTitle)
+        if let dOrig = doubanMetadata?.originalTitle {
+            appendIfNovel(deriveSubtitleStrippedTitle(from: dOrig))
+        }
+        appendIfNovel(doubanMetadata?.canonicalTitle)
+        if let dCanon = doubanMetadata?.canonicalTitle {
+            appendIfNovel(deriveSubtitleStrippedTitle(from: dCanon))
+        }
+
+        let allAkas = akaTitles + (doubanMetadata?.akaTitles ?? [])
+        let latinAkas = allAkas.filter { title in
+            let asciiLetters = title.unicodeScalars.filter {
+                (0x41...0x5A).contains($0.value) || (0x61...0x7A).contains($0.value)
+            }.count
+            return asciiLetters >= 2
+        }
+        for aka in latinAkas {
+            appendIfNovel(aka)
+        }
+        for aka in allAkas {
+            appendIfNovel(aka)
+        }
+        return results
     }
 
     private static let bingCardRegex = try! NSRegularExpression(
@@ -2747,6 +2964,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     }
 
     private var missCache: [String: Date] = [:]
+    private var lastObservedTmdbConfigSignature: String?
     private var inFlightResolutions: [String: CoalescedLogoEntry] = [:]
     private var backgroundTmdbRefreshTasks: [String: BackgroundTmdbRefreshEntry] = [:]
     private var hasWarmedBingCookie: Bool = false
@@ -2782,8 +3000,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
         private static func makeApiSession() -> URLSession {
             let cfg = URLSessionConfiguration.ephemeral
-            cfg.timeoutIntervalForRequest = 6
-            cfg.timeoutIntervalForResource = 12
+            cfg.timeoutIntervalForRequest = 10
+            cfg.timeoutIntervalForResource = 15
             cfg.httpShouldSetCookies = false
             cfg.httpCookieAcceptPolicy = .never
             return URLSession(configuration: cfg)
@@ -3017,6 +3235,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         var bgRefreshes: [BackgroundTmdbRefreshEntry] = []
         lock.lock()
         missCache.removeAll()
+        lastObservedTmdbConfigSignature = nil
         hasWarmedBingCookie = false
         wikimediaResetGeneration &+= 1
         let resetGen = wikimediaResetGeneration
@@ -3219,6 +3438,22 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let key = keys.primaryKey
         let trimmedTmdbKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let coordinator = TmdbNetworkCoordinator.shared
+        let apiMirrorTag = coordinator.hasCustomApiMirror() ? coordinator.effectiveApiBaseUrl().lowercased() : ""
+        let imageMirrorTag = coordinator.hasCustomImageMirror() ? coordinator.effectiveImageBaseUrl().lowercased() : ""
+        let keyTag = trimmedTmdbKey.isEmpty ? "k0" : "k1_\(Self.sha256Hex(trimmedTmdbKey).prefix(8))"
+        let tmdbConfigSignature = "\(keyTag)|\(apiMirrorTag)|\(imageMirrorTag)"
+
+        var tmdbConfigChanged = false
+        if !isPrivate {
+            lock.lock()
+            if let previousSignature = lastObservedTmdbConfigSignature, previousSignature != tmdbConfigSignature {
+                tmdbConfigChanged = true
+                missCache = missCache.filter { $0.key.hasPrefix("priv|") }
+            }
+            lastObservedTmdbConfigSignature = tmdbConfigSignature
+            lock.unlock()
+        }
+
         let canUseTmdbChannel = !trimmedTmdbKey.isEmpty
             || coordinator.hasCustomApiMirror()
             || coordinator.supportsReadOnlyFallback
@@ -3226,10 +3461,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             && canUseTmdbChannel
             && coordinator.canAttemptApi()
             && coordinator.isImageLikelyReachable()
-        let scopePrefix = "\(isPrivate ? "priv" : "pub")|\(tmdbAvailable ? "1" : "0")"
+        let scopePrefix = "\(isPrivate ? "priv" : "pub")|\(tmdbAvailable ? "1" : "0")|\(keyTag)"
         let missKey = "\(scopePrefix)|\(key)"
+        let effectiveIgnoreMissCache = ignoreMissCache || tmdbConfigChanged
 
-        if ignoreMissCache {
+        if effectiveIgnoreMissCache {
             clearMissCache(for: video, override: override)
         } else if isRecentlyMissed(missKey) {
             return nil
@@ -3248,7 +3484,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 missKey: missKey,
                 isPrivate: isPrivate,
                 session: session,
-                ignoreMissCache: ignoreMissCache
+                ignoreMissCache: effectiveIgnoreMissCache
             )
         }
 
@@ -3310,7 +3546,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                     missKey: missKey,
                     isPrivate: isPrivate,
                     session: session,
-                    ignoreMissCache: ignoreMissCache
+                    ignoreMissCache: effectiveIgnoreMissCache
                 )
             }
         }
@@ -3515,13 +3751,16 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         //   3. iQIYI official transparent logo (`resolveFromIqiyiOfficialLogo`)
         //   4. Youku official drama transparent logo (`resolveFromYoukuOfficialLogo`, `titleImg`)
         //   5. `cn.bing.com` transparent PNG filtered channel (`resolveFromBing`, strict pure-text alpha + OCR verified)
-        //   6. TMDB decoupled-budget channel (`resolveFromTmdb`, JSON 3.0s + download 3.5s, w500-first)
+        //   6. TMDB decoupled-budget channel (`resolveFromTmdb`, JSON 6.0s + download 6.0s, w500-first)
         //   7. Wikimedia ONLY IF `coordinator.isOverseasReachableForClearLogo()` is true (hard timeout 1.6s)
         for (idx, candidate) in stagedCandidates.enumerated() {
             guard !Task.isCancelled else { return nil }
             let shouldQueryTmdb = canUseTmdbChannel
                 && coordinator.canAttemptApi()
                 && coordinator.isImageLikelyReachable()
+            if canUseTmdbChannel && !shouldQueryTmdb {
+                transientFailureBox.markTransientFailure()
+            }
             let shouldQueryWikimedia = coordinator.isOverseasReachableForClearLogo()
             let candExpectsChinese = Self.expectsChineseScript(
                 title: candidate,
@@ -3549,6 +3788,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 shouldQueryWikimedia: shouldQueryWikimedia,
                 originalTitleBox: originalTitleBox,
                 transientFailureBox: transientFailureBox,
+                doubanBridgeTask: doubanBridgeTask,
                 apiSession: apiSession,
                 bingSession: bingSession
             )
@@ -3596,6 +3836,9 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 let shouldQueryTmdb = canUseTmdbChannel
                     && coordinator.canAttemptApi()
                     && coordinator.isImageLikelyReachable()
+                if canUseTmdbChannel && !shouldQueryTmdb {
+                    transientFailureBox.markTransientFailure()
+                }
                 let shouldQueryWikimedia = coordinator.isOverseasReachableForClearLogo()
                 let bridgeExpectsChinese = Self.expectsChineseScript(
                     title: targetForBridge,
@@ -3627,6 +3870,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                     shouldQueryWikimedia: shouldQueryWikimedia,
                     originalTitleBox: originalTitleBox,
                     transientFailureBox: transientFailureBox,
+                    doubanBridgeTask: nil,
                     apiSession: apiSession,
                     bingSession: bingSession
                 )
@@ -3807,6 +4051,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         shouldQueryWikimedia: Bool,
         originalTitleBox: OriginalTitleBox,
         transientFailureBox: TransientFailureBox? = nil,
+        doubanBridgeTask: Task<DoubanFastMetadataResult?, Never>? = nil,
         apiSession: URLSession,
         bingSession: URLSession
     ) async -> (winner: StylizedLogoResolved?, survivingTmdbTask: Task<StylizedLogoResolved?, Never>?) {
@@ -3905,6 +4150,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let tmdbTask: Task<StylizedLogoResolved?, Never>? = shouldQueryTmdb ? Task<StylizedLogoResolved?, Never> { [self] in
             let res = await self.resolveFromTmdb(
                 cleanedTitle: cleanedTitle,
+                originalTitle: originalTitle,
                 akaTitles: akaTitles,
                 year: year,
                 videoArea: videoArea,
@@ -3915,6 +4161,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 apiKey: tmdbApiKey,
                 originalTitleBox: originalTitleBox,
                 transientFailureBox: transientFailureBox,
+                doubanBridgeTask: doubanBridgeTask,
                 session: apiSession
             )
             streamContinuation.yield(.channelResult(.tmdb, res))
@@ -5728,13 +5975,194 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
     // MARK: - Private Stage A / Stage B Channel Fetchers
 
+    private final class BoundedBridgeResumeBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<DoubanFastMetadataResult?, Never>?
+        private var timerTask: Task<Void, Never>?
+        private var settled = false
+        private var pendingValue: DoubanFastMetadataResult?
+
+        func attach(_ continuation: CheckedContinuation<DoubanFastMetadataResult?, Never>) {
+            lock.lock()
+            if settled {
+                let value = pendingValue
+                lock.unlock()
+                continuation.resume(returning: value)
+                return
+            }
+            self.continuation = continuation
+            lock.unlock()
+        }
+
+        func setTimerTask(_ task: Task<Void, Never>) {
+            lock.lock()
+            if settled {
+                lock.unlock()
+                task.cancel()
+                return
+            }
+            timerTask = task
+            lock.unlock()
+        }
+
+        func resume(_ value: DoubanFastMetadataResult?) {
+            lock.lock()
+            guard !settled else {
+                lock.unlock()
+                return
+            }
+            settled = true
+            pendingValue = value
+            let cont = continuation
+            let timer = timerTask
+            continuation = nil
+            timerTask = nil
+            lock.unlock()
+            timer?.cancel()
+            cont?.resume(returning: value)
+        }
+    }
+
+    private static func awaitDoubanBridgeBounded(
+        _ bridgeTask: Task<DoubanFastMetadataResult?, Never>,
+        maxWaitSeconds: TimeInterval
+    ) async -> DoubanFastMetadataResult? {
+        if Task.isCancelled { return nil }
+        let clampedWait = maxWaitSeconds.isFinite ? min(max(0.05, maxWaitSeconds), 60.0) : 0.05
+        let box = BoundedBridgeResumeBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                box.attach(continuation)
+                if Task.isCancelled {
+                    box.resume(nil)
+                    return
+                }
+                let timerTask = Task {
+                    try? await Task.sleep(nanoseconds: UInt64(clampedWait * 1_000_000_000))
+                    box.resume(nil)
+                }
+                box.setTimerTask(timerTask)
+                Task {
+                    let value = await bridgeTask.value
+                    box.resume(value)
+                }
+            }
+        } onCancel: {
+            box.resume(nil)
+        }
+    }
+
+    private static let tmdbFestivalLaurelBlacklist: [String] = [
+        "official selection", "film festival", "festival", "cannes",
+        "sundance", "venice film", "berlinale", "academy award",
+        "golden globe", "emmy award", "bafta", "palme d'or",
+        "nominee", "award winner", "in competition",
+        "戛纳", "威尼斯", "柏林", "奥斯卡", "金球奖", "艾美奖",
+    ]
+
+    /// Lightweight deterministic OCR gate for authoritative TMDB matched `logos[]`:
+    /// - Rejects untagged (`iso_639_1 == null`) blank solid-box graphics lacking glyph structure.
+    /// - Rejects watermark/spam tokens and film-festival laurels (unless present in target/original/aka titles).
+    /// - Rejects excessive non-title text blocks (`> 64` non-whitespace chars or `> 12` tokens).
+    /// - During Phase-1 (`requireChineseScript == true`), rejects English-only OCR so Phase-1 prefers Chinese
+    ///   logos while Phase-2 (`requireChineseScript == false`) can cleanly accept English/original logos.
+    /// - Accepts official TMDB calligraphy/3D wordmarks with empty OCR and cross-strait Chinese title variants.
+    public static func evaluateTmdbOfficialLogoOcr(
+        recognizedText: String,
+        hasGlyphStructure: Bool,
+        hasExplicitLanguageTag: Bool,
+        requireChineseScript: Bool,
+        targetTitle: String,
+        originalTitle: String? = nil,
+        akaTitles: [String] = []
+    ) -> (accepted: Bool, reason: String) {
+        let trimmed = recognizedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !hasGlyphStructure && trimmed.isEmpty && !hasExplicitLanguageTag {
+            return (false, "untagged_blank_graphic_rejected")
+        }
+
+        if !trimmed.isEmpty {
+            let lowerRec = trimmed.lowercased()
+            let compactRec = lowerRec.replacingOccurrences(of: " ", with: "")
+            let normalizedRec = LogoTitleContentVerifier.normalizeForTitleComparison(trimmed)
+
+            var targetParts: [String] = [targetTitle]
+            if let orig = originalTitle, !orig.isEmpty {
+                targetParts.append(orig)
+            }
+            targetParts.append(contentsOf: akaTitles)
+            let lowerTargetCombined = targetParts.joined(separator: " ").lowercased()
+            let compactTargetCombined = lowerTargetCombined.replacingOccurrences(of: " ", with: "")
+            let normalizedTargetCombined = targetParts
+                .map { LogoTitleContentVerifier.normalizeForTitleComparison($0) }
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+
+            for term in LogoTitleContentVerifier.watermarkBlacklist {
+                let lowerTerm = term.lowercased()
+                let compactTerm = lowerTerm.replacingOccurrences(of: " ", with: "")
+                let normTerm = LogoTitleContentVerifier.normalizeForTitleComparison(term)
+                let matchedRec = (!lowerTerm.isEmpty && lowerRec.contains(lowerTerm))
+                    || (!compactTerm.isEmpty && compactRec.contains(compactTerm))
+                    || (!normTerm.isEmpty && normalizedRec.contains(normTerm))
+                guard matchedRec else { continue }
+                let inTarget = (!lowerTerm.isEmpty && lowerTargetCombined.contains(lowerTerm))
+                    || (!compactTerm.isEmpty && compactTargetCombined.contains(compactTerm))
+                    || (!normTerm.isEmpty && normalizedTargetCombined.contains(normTerm))
+                if !inTarget {
+                    return (false, "tmdb_watermark_or_festival_rejected:\(term)")
+                }
+            }
+
+            for laurel in tmdbFestivalLaurelBlacklist {
+                let lowerLaurel = laurel.lowercased()
+                let compactLaurel = lowerLaurel.replacingOccurrences(of: " ", with: "")
+                let normLaurel = LogoTitleContentVerifier.normalizeForTitleComparison(laurel)
+                let matchedRec = (!lowerLaurel.isEmpty && lowerRec.contains(lowerLaurel))
+                    || (!compactLaurel.isEmpty && compactRec.contains(compactLaurel))
+                    || (!normLaurel.isEmpty && normalizedRec.contains(normLaurel))
+                guard matchedRec else { continue }
+                let inTarget = (!lowerLaurel.isEmpty && lowerTargetCombined.contains(lowerLaurel))
+                    || (!compactLaurel.isEmpty && compactTargetCombined.contains(compactLaurel))
+                    || (!normLaurel.isEmpty && normalizedTargetCombined.contains(normLaurel))
+                if !inTarget {
+                    return (false, "tmdb_watermark_or_festival_rejected:\(laurel)")
+                }
+            }
+
+            let nonWhitespaceCount = trimmed.unicodeScalars.filter {
+                !CharacterSet.whitespacesAndNewlines.contains($0)
+            }.count
+            let wordTokens = trimmed
+                .components(separatedBy: CharacterSet.whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+            if nonWhitespaceCount > 64 || wordTokens.count > 12 {
+                return (false, "tmdb_excessive_non_title_text")
+            }
+
+            if requireChineseScript {
+                let scriptOutcome = LogoScriptVerifier.evaluateRecognizedText(
+                    trimmed,
+                    expectsChineseScript: true
+                )
+                if !scriptOutcome.accepted {
+                    return (false, "tmdb_phase1_english_only")
+                }
+            }
+        }
+
+        return (true, "ok")
+    }
+
     /// Stage A — Tier 2A: TMDB `/3/{movie|tv}/{id}/images` `logos[]` (with built-in read-only fallback
-    /// and keyless mirror support). Uses decoupled budgets (3.0s JSON metadata query + independent 3.5s
-    /// image download), prioritizes fast `w500` ClearLogos with `original` fallback, enables calligraphy
-    /// tolerance on high-match language-tagged authoritative series/movies, and falls back to verified
-    /// original-language ClearLogos for foreign-origin works lacking a Chinese logo.
+    /// and keyless mirror support). Uses decoupled 6.0s metadata + 6.0s image download budgets,
+    /// prioritizes fast `w500` ClearLogos with `original` fallback, rescues empty Chinese TMDB searches
+    /// via subtitle-stripped and Douban original-title queries, uses lightweight Vision OCR for
+    /// Simplified-vs-Traditional preference and watermark/festival interception, and allows universal
+    /// Phase-2 fallback to high-popularity English/original ClearLogos when no Chinese logo exists.
     private func resolveFromTmdb(
         cleanedTitle: String,
+        originalTitle: String? = nil,
         akaTitles: [String] = [],
         year: String,
         videoArea: String,
@@ -5745,6 +6173,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         apiKey: String,
         originalTitleBox: OriginalTitleBox? = nil,
         transientFailureBox: TransientFailureBox? = nil,
+        doubanBridgeTask: Task<DoubanFastMetadataResult?, Never>? = nil,
         session: URLSession
     ) async -> StylizedLogoResolved? {
         if Task.isCancelled { return nil }
@@ -5752,36 +6181,108 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         guard coordinator.canAttemptApi(),
               coordinator.isImageLikelyReachable()
         else {
+            transientFailureBox?.markTransientFailure()
             return nil
         }
 
         let metadataBudget = TmdbNetworkCoordinator.clearLogoMetadataTimeoutSeconds
         let metadataStart = CFAbsoluteTimeGetCurrent()
-        guard let imagesRoot = await coordinator.fetchSharedImagesJson(
+        let failuresBeforeMetadata = coordinator.failureEventCount
+        var effectiveAkaTitles = akaTitles
+        var imagesRoot = await coordinator.fetchSharedImagesJson(
             title: cleanedTitle,
             year: year.isEmpty ? nil : year,
             apiKey: apiKey,
             session: session,
             overrideTimeoutSeconds: metadataBudget,
             preferAnime: !wantMotionComic && isAnime
-        ), !Task.isCancelled else {
+        )
+
+        // Secondary rescue when Chinese TMDB search yields empty results or empty `logos[]`:
+        // retry with subtitle-stripped main title and (when available) Douban original/canonical/aka titles.
+        let primaryLogosEmpty = ((imagesRoot?["logos"] as? [[String: Any]]) ?? []).isEmpty
+        if (imagesRoot == nil || primaryLogosEmpty),
+           !Task.isCancelled,
+           coordinator.canAttemptApi(),
+           coordinator.isImageLikelyReachable()
+        {
+            let remainingBeforeRescue = metadataBudget - (CFAbsoluteTimeGetCurrent() - metadataStart)
+            if remainingBeforeRescue >= 0.45 {
+                var rescueDoubanMeta: DoubanFastMetadataResult?
+                let hasExplicitOriginal = !(originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                if !hasExplicitOriginal,
+                   let bridgeTask = doubanBridgeTask,
+                   remainingBeforeRescue >= 1.2
+                {
+                    let bridgeCap = min(1.5, remainingBeforeRescue * 0.45)
+                    rescueDoubanMeta = await Self.awaitDoubanBridgeBounded(bridgeTask, maxWaitSeconds: bridgeCap)
+                    if let meta = rescueDoubanMeta {
+                        let bridgedOrig = meta.originalTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !bridgedOrig.isEmpty {
+                            originalTitleBox?.recordIfEmpty(bridgedOrig)
+                        }
+                        for aka in meta.akaTitles where !effectiveAkaTitles.contains(where: { $0.caseInsensitiveCompare(aka) == .orderedSame }) {
+                            effectiveAkaTitles.append(aka)
+                        }
+                    }
+                }
+
+                let rescueQueries = Self.buildTmdbRescueQueryTitles(
+                    cleanedTitle: cleanedTitle,
+                    originalTitle: originalTitle,
+                    akaTitles: effectiveAkaTitles,
+                    doubanMetadata: rescueDoubanMeta
+                )
+                for rescueTitle in rescueQueries.prefix(3) {
+                    if Task.isCancelled || !coordinator.canAttemptApi() || !coordinator.isImageLikelyReachable() {
+                        break
+                    }
+                    let rem = metadataBudget - (CFAbsoluteTimeGetCurrent() - metadataStart)
+                    if rem < 0.35 {
+                        break
+                    }
+                    if let rescuedRoot = await coordinator.fetchSharedImagesJson(
+                        title: rescueTitle,
+                        year: year.isEmpty ? nil : year,
+                        apiKey: apiKey,
+                        session: session,
+                        overrideTimeoutSeconds: rem,
+                        preferAnime: !wantMotionComic && isAnime
+                    ) {
+                        let rescuedLogos = (rescuedRoot["logos"] as? [[String: Any]]) ?? []
+                        if !rescuedLogos.isEmpty {
+                            imagesRoot = rescuedRoot
+                            break
+                        } else if imagesRoot == nil {
+                            imagesRoot = rescuedRoot
+                        }
+                    }
+                }
+            }
+        }
+
+        guard let resolvedImagesRoot = imagesRoot, !Task.isCancelled else {
             if !Task.isCancelled {
                 let elapsed = CFAbsoluteTimeGetCurrent() - metadataStart
-                if elapsed >= metadataBudget * 0.70 || !coordinator.canAttemptApi() {
+                if coordinator.failureEventCount > failuresBeforeMetadata
+                    || elapsed >= metadataBudget * 0.70
+                    || !coordinator.canAttemptApi()
+                    || !coordinator.isImageLikelyReachable()
+                {
                     transientFailureBox?.markTransientFailure()
                 }
             }
             return nil
         }
 
-        let tmdbOrigLang = imagesRoot["_marco_original_language"] as? String
-        let tmdbOriginCountries = (imagesRoot["_marco_origin_country"] as? [String]) ?? []
-        let tmdbGenreIds: [Int] = (imagesRoot["_marco_genre_ids"] as? [Int])
-            ?? ((imagesRoot["_marco_genre_ids"] as? [NSNumber])?.map(\.intValue) ?? [])
-        let tmdbMatchedTitle = (imagesRoot["_marco_matched_title"] as? String)?
+        let tmdbOrigLang = resolvedImagesRoot["_marco_original_language"] as? String
+        let tmdbOriginCountries = (resolvedImagesRoot["_marco_origin_country"] as? [String]) ?? []
+        let tmdbGenreIds: [Int] = (resolvedImagesRoot["_marco_genre_ids"] as? [Int])
+            ?? ((resolvedImagesRoot["_marco_genre_ids"] as? [NSNumber])?.map(\.intValue) ?? [])
+        let tmdbMatchedTitle = (resolvedImagesRoot["_marco_matched_title"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let tmdbOrigTitle: String? = {
-            let raw = (imagesRoot["_marco_original_title"] as? String)?
+            let raw = (resolvedImagesRoot["_marco_original_title"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return raw.isEmpty ? nil : raw
         }()
@@ -5812,8 +6313,17 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             tmdbOriginCountries: tmdbOriginCountries
         )
 
-        let logos = (imagesRoot["logos"] as? [[String: Any]]) ?? []
-        guard !logos.isEmpty else { return nil }
+        let logos = (resolvedImagesRoot["logos"] as? [[String: Any]]) ?? []
+        guard !logos.isEmpty else {
+            if !Task.isCancelled && (
+                coordinator.failureEventCount > failuresBeforeMetadata
+                    || !coordinator.canAttemptApi()
+                    || !coordinator.isImageLikelyReachable()
+            ) {
+                transientFailureBox?.markTransientFailure()
+            }
+            return nil
+        }
 
         var explicitLangByPath: [String: String] = [:]
         var explicitRegionByPath: [String: String] = [:]
@@ -5847,28 +6357,19 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         )
         let isChineseWorkByTmdb = Self.chineseOriginalLanguages.contains(baseOrigLang)
             || !upperCountries.isDisjoint(with: Self.chineseOriginCountryCodes)
-        let combinedAreaTag = "\(videoArea) \(videoTag)".lowercased()
-        let isExplicitChineseRegionMeta = Self.chineseRegionAreaTagCues.contains(where: { combinedAreaTag.contains($0) })
         let useJapaneseOcr = includeJapaneseRecognition
             || effectiveIsAnime
             || baseOrigLang == "ja"
             || AnimeContextResolver.containsJapaneseKana(tmdbOrigTitle ?? "")
             || AnimeContextResolver.containsJapaneseKana(cleanedTitle)
+        let useKoreanOcr = baseOrigLang == "ko" || upperCountries.contains("KR")
+        let hasConfiguredApiKey = !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let ocrAkaTitles = effectiveAkaTitles
 
-        let rootCleanedTitle = Self.deriveSeasonStrippedRootTitle(from: cleanedTitle) ?? cleanedTitle
-        let rootMatchedTitle = Self.deriveSeasonStrippedRootTitle(from: workFormTitle) ?? workFormTitle
-        let tmdbTitleMatchScore = max(
-            CuratedDiscoveryService.titleMatchScore(targetTitle: cleanedTitle, candidateTitle: workFormTitle),
-            CuratedDiscoveryService.titleMatchScore(targetTitle: rootCleanedTitle, candidateTitle: rootMatchedTitle)
-        )
-        let isHighConfidenceTmdbMatch = tmdbTitleMatchScore >= 85
-            || (!tmdbMatchedTitle.isEmpty
-                && CuratedDiscoveryService.normalizeMatchKey(rootMatchedTitle)
-                    == CuratedDiscoveryService.normalizeMatchKey(rootCleanedTitle))
-
-        // Independent image download clock (3.5s) decoupled from the 3.0s metadata query budget.
+        // Independent image download clock (6.0s) decoupled from the 6.0s metadata query budget.
         let downloadBudget = TmdbNetworkCoordinator.clearLogoImageDownloadTimeoutSeconds
         let downloadStart = CFAbsoluteTimeGetCurrent()
+        let imgFailuresBefore = coordinator.failureEventCount
 
         func isChineseTagPath(_ path: String) -> Bool {
             guard let lang = explicitLangByPath[path] else { return false }
@@ -5879,7 +6380,6 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             _ candidatePaths: [String],
             requireChineseScript: Bool,
             preferSimplifiedChineseOcr: Bool,
-            allowExplicitOriginalOrEnglishOcrBypass: Bool,
             targetTitleForOcr: String,
             originalTitleForOcr: String?
         ) async -> StylizedLogoResolved? {
@@ -5913,7 +6413,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                     rawUrl: rawW500Url,
                     preferredSize: .card,
                     session: session,
-                    overrideTimeoutSeconds: remainingForW500
+                    overrideTimeoutSeconds: remainingForW500,
+                    hasConfiguredApiKey: hasConfiguredApiKey
                 ),
                    !Task.isCancelled,
                    let http500 = resp500 as? HTTPURLResponse,
@@ -5932,7 +6433,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                             rawUrl: rawOriginalUrl,
                             preferredSize: .heroOriginal,
                             session: session,
-                            overrideTimeoutSeconds: remainingForOrig
+                            overrideTimeoutSeconds: remainingForOrig,
+                            hasConfiguredApiKey: hasConfiguredApiKey
                         ),
                            !Task.isCancelled,
                            let httpOrig = respOrig as? HTTPURLResponse,
@@ -5961,16 +6463,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
                 let explicitLang = explicitLangByPath[path] ?? ""
                 let explicitRegion = explicitRegionByPath[path] ?? ""
-                let explicitBaseLang = explicitLang.split(separator: "-").first.map(String.init) ?? explicitLang
                 let hasExplicitLanguageTag = !explicitLang.isEmpty
-                let allowCalligraphyTolerance = isHighConfidenceTmdbMatch && hasExplicitLanguageTag
-                let isExplicitOriginalOrEnglish = !explicitBaseLang.isEmpty
-                    && (explicitBaseLang == "en"
-                        || (!baseOrigLang.isEmpty && explicitBaseLang == baseOrigLang))
-                let effectiveExplicitFallbackBypass = allowExplicitOriginalOrEnglishOcrBypass
-                    && !requireChineseScript
-                    && isHighConfidenceTmdbMatch
-                    && isExplicitOriginalOrEnglish
 
                 let validated = await self.runLogoValidationOffPool(
                     needsVision: true,
@@ -5982,32 +6475,24 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                     ) else {
                         return nil
                     }
-                    let titleOutcome = LogoTitleContentVerifier.verify(
+                    let lightweightOcr = LogoTitleContentVerifier.recognizeLightweightTextForOfficialLogo(
                         imageData: valid.data,
-                        targetTitle: targetTitleForOcr,
-                        originalTitle: originalTitleForOcr,
-                        akaTitles: akaTitles,
-                        includeJapaneseRecognition: useJapaneseOcr
+                        includeJapaneseRecognition: useJapaneseOcr,
+                        includeKoreanRecognition: useKoreanOcr
                     )
-                    guard Self.shouldAcceptTitleVerificationOutcome(
-                        titleOutcome,
-                        imageData: valid.data,
-                        allowCalligraphyEmptyOcrBypass: allowCalligraphyTolerance,
+                    let eval = Self.evaluateTmdbOfficialLogoOcr(
+                        recognizedText: lightweightOcr.recognizedText,
+                        hasGlyphStructure: lightweightOcr.hasGlyphStructure,
+                        hasExplicitLanguageTag: hasExplicitLanguageTag,
+                        requireChineseScript: requireChineseScript,
                         targetTitle: targetTitleForOcr,
                         originalTitle: originalTitleForOcr,
-                        akaTitles: akaTitles,
-                        allowHighConfidenceExplicitOriginalOrEnglishBypass: effectiveExplicitFallbackBypass
-                    ) else {
+                        akaTitles: ocrAkaTitles
+                    )
+                    guard eval.accepted else {
                         return nil
                     }
-                    if requireChineseScript {
-                        let scriptOutcome = LogoScriptVerifier.evaluateRecognizedText(
-                            titleOutcome.recognizedText,
-                            expectsChineseScript: true
-                        )
-                        guard scriptOutcome.accepted else { return nil }
-                    }
-                    return (valid.data, valid.width, valid.height, titleOutcome.recognizedText)
+                    return (valid.data, valid.width, valid.height, lightweightOcr.recognizedText)
                 }
                 if let trimmed = validated {
                     let resolvedCandidate = StylizedLogoResolved(
@@ -6054,18 +6539,16 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             primaryPaths,
             requireChineseScript: primaryRequireZh,
             preferSimplifiedChineseOcr: true,
-            allowExplicitOriginalOrEnglishOcrBypass: !primaryRequireZh,
             targetTitleForOcr: cleanedTitle,
-            originalTitleForOcr: tmdbOrigTitle
+            originalTitleForOcr: tmdbOrigTitle ?? originalTitle
         ) {
             return resolved
         }
 
-        // Phase 2 (V24): When no valid Chinese ClearLogo exists, do NOT block fallback on missing `origin_country`.
-        // Unless explicitly confirmed as a domestic Chinese-origin work, fall back cleanly by Bayesian vote popularity
-        // + international readability to official English (`en`) or highest-popularity official original/international logo,
-        // enabling high-confidence explicit-language English/original OCR acceptance.
-        let allowPhase2Fallback = !isChineseWorkByTmdb && !isExplicitChineseRegionMeta
+        // Phase 2 (V25): Unblock non-Chinese fallback for ALL works (including Chinese-origin works lacking
+        // a valid Chinese ClearLogo), falling back by Bayesian vote popularity + international readability
+        // to official English (`en`) or highest-popularity official original/international logo.
+        let allowPhase2Fallback = true
         if allowPhase2Fallback && !Task.isCancelled {
             let triedSet = primaryRequireZh
                 ? Set(primaryPaths.filter { isChineseTagPath($0) })
@@ -6080,18 +6563,26 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 .prefix(5)
             )
             if !fallbackPaths.isEmpty {
-                let fallbackTarget = (tmdbOrigTitle?.isEmpty == false) ? tmdbOrigTitle! : cleanedTitle
+                let fallbackTarget = (tmdbOrigTitle?.isEmpty == false)
+                    ? tmdbOrigTitle!
+                    : ((originalTitle?.isEmpty == false) ? originalTitle! : cleanedTitle)
                 if let resolved = await tryCandidatePaths(
                     fallbackPaths,
                     requireChineseScript: false,
                     preferSimplifiedChineseOcr: false,
-                    allowExplicitOriginalOrEnglishOcrBypass: true,
                     targetTitleForOcr: fallbackTarget,
                     originalTitleForOcr: cleanedTitle
                 ) {
                     return resolved
                 }
             }
+        }
+        if !Task.isCancelled && (
+            coordinator.failureEventCount > imgFailuresBefore
+                || !coordinator.isImageLikelyReachable()
+                || !coordinator.canAttemptApi()
+        ) {
+            transientFailureBox?.markTransientFailure()
         }
         return nil
     }

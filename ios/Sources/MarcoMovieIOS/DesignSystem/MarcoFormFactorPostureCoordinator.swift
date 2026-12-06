@@ -141,6 +141,27 @@ public final class MarcoFormFactorPostureCoordinator {
 
     // MARK: - Snapshot Resolution
 
+    /// Maps `UIInterfaceOrientation` onto UIKit-free `DuoInterfaceOrientationHint`.
+    public static func interfaceOrientationHint(
+        from orientation: UIInterfaceOrientation?
+    ) -> DuoInterfaceOrientationHint {
+        guard let orientation else { return .unknown }
+        switch orientation {
+        case .portrait:
+            return .portrait
+        case .portraitUpsideDown:
+            return .portraitUpsideDown
+        case .landscapeLeft:
+            return .landscapeLeft
+        case .landscapeRight:
+            return .landscapeRight
+        case .unknown:
+            return .unknown
+        @unknown default:
+            return .unknown
+        }
+    }
+
     /// Resolves a live `MarcoPostureSnapshot` directly from explicit window bounds, trait collection,
     /// safe areas, and optional scene/window/rootView handles via `MMFoldableDisplayBridge`.
     /// Never caches empty `reservedRegions` results.
@@ -150,7 +171,8 @@ public final class MarcoFormFactorPostureCoordinator {
         safeAreaInsets: UIEdgeInsets = .zero,
         windowScene: UIWindowScene? = nil,
         window: UIWindow? = nil,
-        rootView: UIView? = nil
+        rootView: UIView? = nil,
+        interfaceOrientation: UIInterfaceOrientation? = nil
     ) -> MarcoPostureSnapshot {
         let isPadIdiom: Bool = {
             switch traitCollection.userInterfaceIdiom {
@@ -164,6 +186,8 @@ public final class MarcoFormFactorPostureCoordinator {
         }()
 
         let resolvedWindowScene = windowScene ?? window?.windowScene
+        let effectiveInterfaceOrientation = interfaceOrientation ?? resolvedWindowScene?.interfaceOrientation
+        let orientationHint = Self.interfaceOrientationHint(from: effectiveInterfaceOrientation)
         let detectedRegions = probeReservedRegions(
             from: resolvedWindowScene,
             window: window,
@@ -203,7 +227,8 @@ public final class MarcoFormFactorPostureCoordinator {
             detectedVerticalBarEdge: detectedVerticalBarEdge,
             detectedReservedRegions: detectedRegions,
             simulatedOverride: activeOverride,
-            confirmedDuoHardwareSession: (activeOverride == nil) ? hasConfirmedFoldableHardwareSession : false
+            confirmedDuoHardwareSession: (activeOverride == nil) ? hasConfirmedFoldableHardwareSession : false,
+            interfaceOrientation: orientationHint
         )
         if activeOverride == nil && !isPadIdiom && metrics.isAnyDuoPosture {
             hasConfirmedFoldableHardwareSession = true
@@ -357,9 +382,22 @@ public final class MarcoFormFactorPostureCoordinator {
         return CGRect(x: unionRect.x, y: unionRect.y, width: unionRect.width, height: unionRect.height)
     }
 
+    /// Computes the bounding union `CGRect` across all active lower-half (`.bottomEdgeCameraOcclusion`)
+    /// reserved regions, matching `DuoPostureLayoutMath.bottomEdgeOcclusionUnion`.
+    public func bottomEdgeOcclusionUnionRect(
+        from regions: [DuoReservedRegion],
+        bounds: CGSize
+    ) -> CGRect {
+        let unionRect = DuoPostureLayoutMath.bottomEdgeOcclusionUnion(
+            from: regions,
+            boundsHeight: Double(bounds.height)
+        )
+        return CGRect(x: unionRect.x, y: unionRect.y, width: unionRect.width, height: unionRect.height)
+    }
+
     /// Live-probes ALL active iOS 27.1+ `UIView.reservedRegionsOfKind:` on BOTH `window` and `rootView`
     /// via `MMFoldableQueryActiveReservedRegions`, preserving every active `.occlusion` rect (for bounding
-    /// union in `DuoPostureLayoutMath.topEdgeOcclusionUnion`) and `.division` 40pt fold creases.
+    /// union in `DuoPostureLayoutMath.topEdgeOcclusionUnion` & `bottomEdgeOcclusionUnion`) and `.division` 40pt fold creases.
     /// NEVER caches empty probe results.
     public func probeReservedRegions(
         from windowScene: UIWindowScene?,
@@ -433,6 +471,9 @@ public final class MarcoFormFactorPostureCoordinator {
 
         switch kindCode {
         case .occlusion:
+            if layoutRect.minY >= h * DuoPostureLayoutMath.duoBottomEdgeOcclusionMinYFraction {
+                return DuoReservedRegion(kind: .bottomEdgeCameraOcclusion, rect: layoutRect)
+            }
             if layoutRect.minY <= max(180.0, h * 0.28)
                 || layoutRect.minX <= 8.0
                 || layoutRect.maxX >= w - 8.0 {

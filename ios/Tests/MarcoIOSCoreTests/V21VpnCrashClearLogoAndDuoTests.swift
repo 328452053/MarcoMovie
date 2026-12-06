@@ -144,8 +144,8 @@ final class V21VpnCrashClearLogoAndDuoTests: XCTestCase {
 
     func testV21TmdbClearLogoBudgetConstantsAndLanguageExpansion() {
         XCTAssertEqual(TmdbNetworkCoordinator.sharedIncludeImageLanguage, "zh,cn,tw,hk,null,en,ja,ko")
-        XCTAssertEqual(TmdbNetworkCoordinator.clearLogoMetadataTimeoutSeconds, 3.0, accuracy: 1e-6)
-        XCTAssertEqual(TmdbNetworkCoordinator.clearLogoImageDownloadTimeoutSeconds, 3.5, accuracy: 1e-6)
+        XCTAssertEqual(TmdbNetworkCoordinator.clearLogoMetadataTimeoutSeconds, 6.0, accuracy: 1e-6)
+        XCTAssertEqual(TmdbNetworkCoordinator.clearLogoImageDownloadTimeoutSeconds, 6.0, accuracy: 1e-6)
         XCTAssertEqual(StylizedTitleLogoService.missCacheTtlSeconds, 25.0, accuracy: 1e-6)
     }
 

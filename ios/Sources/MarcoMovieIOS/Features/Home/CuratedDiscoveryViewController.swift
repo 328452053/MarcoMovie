@@ -1312,8 +1312,8 @@ public final class CuratedHardcoverDeckStageView: UIView, UIGestureRecognizerDel
     private var isSettled: Bool = true
     private var dragStartScrollPosition: CGFloat = 0.0
 
-    private var stackSpread: CGFloat = 0.38 // 0.0 tight stack -> 1.0 wide fanned stack
-    private var pinchStartSpread: CGFloat = 0.38
+    private var stackSpread: CGFloat = 0.0 // 0.0 tight stack -> 1.0 wide fanned stack
+    private var pinchStartSpread: CGFloat = 0.0
     private var sortByRating: Bool = false
 
     private let bookStage = UIView()
@@ -4127,8 +4127,8 @@ private final class CuratedVarietyTurntableStageView: UIView, CuratedSpatialStag
     private var focusedIndex: Int = 0
     private var isPanning: Bool = false
 
-    private var spotlightZoom: CGFloat = 1.0
-    private var pinchStartZoom: CGFloat = 1.0
+    private var spotlightZoom: CGFloat = 0.85
+    private var pinchStartZoom: CGFloat = 0.85
 
     private let genreStrip = SpatialCapsuleStripView()
     private let turntableStage = UIView()
@@ -5229,7 +5229,8 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
         let isRegularH = traitCollection.horizontalSizeClass == .regular
         let effectiveW = targetSize?.width ?? (view.bounds.width > 1 ? view.bounds.width : snapshot.bounds.width)
         let effectiveH = targetSize?.height ?? (view.bounds.height > 1 ? view.bounds.height : snapshot.bounds.height)
-        let key = "\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(snapshot.verticalBarEdge.rawValue)|\(Int(effectiveW.rounded()))x\(Int(effectiveH.rounded()))|\(isCompactV)|\(isRegularH)"
+        let bOcc = snapshot.bottomEdgeOcclusionUnionRect
+        let key = "\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(snapshot.verticalBarEdge.rawValue)|\(snapshot.interfaceOrientationHint.rawValue)|\(Int(snapshot.verticalRailBottomClearance.rounded()))|\(Int((snapshot.verticalRailLowerBias * 100.0).rounded()))|\(Int(bOcc.minX.rounded())):\(Int(bOcc.minY.rounded())):\(Int(bOcc.width.rounded())):\(Int(bOcc.height.rounded()))|\(Int(effectiveW.rounded()))x\(Int(effectiveH.rounded()))|\(isCompactV)|\(isRegularH)"
         if !force && key == lastCuratedPostureKey && lastLayoutWasCompactVertical == isCompactV && lastLayoutWasRegularHorizontal == isRegularH {
             return
         }
@@ -5306,11 +5307,14 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
 
                 let estimatedRailH = 12.0 + btnSize * 3.0 + curatedVerticalRailStack.spacing * 2.0
                 let topClearance = CGFloat(header.verticalRailTopClearance)
-                let bottomMargin: CGFloat = isCompactRail
+                let baseBottomMargin: CGFloat = isCompactRail
                     ? (max(view.safeAreaInsets.bottom, 12.0) + 8.0)
                     : (max(view.safeAreaInsets.bottom, 16.0) + 12.0)
+                let bottomMargin = max(baseBottomMargin, CGFloat(header.verticalRailBottomClearance))
                 let availableBandH = max(0.0, effectiveH - topClearance - bottomMargin)
-                let railTopY = topClearance + max(0.0, (availableBandH - estimatedRailH) * CGFloat(header.verticalRailLowerBias))
+                let maxRailTopY = max(8.0, effectiveH - bottomMargin - estimatedRailH)
+                let rawRailTopY = topClearance + max(0.0, (availableBandH - estimatedRailH) * CGFloat(header.verticalRailLowerBias))
+                let railTopY = min(rawRailTopY, maxRailTopY)
                 curatedVerticalRailTopConstraint?.constant = railTopY
 
                 let extraLead = snapshot.additionalLeadingInsetInsideSafeArea(physicalSafeLeft: view.safeAreaInsets.left, defaultMargin: 0)
@@ -5334,7 +5338,26 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
             let captionHeight: CGFloat = headerSubtitleLabel.isHidden ? 28.0 : 44.0
             let targetStageMinY = max(belowStatusMinY, rowCenterY + backSize * 0.5 + 8.0) + captionHeight + 8.0
             stageTopConstraint?.constant = max(48.0, targetStageMinY - safeTop)
-            stageBottomConstraint?.constant = snapshot.usesBottomFloatingDock ? -76.0 : -16.0
+            if snapshot.usesBottomFloatingDock {
+                if !snapshot.bottomEdgeOcclusionUnionRect.isEmpty {
+                    let liftedDockMargin = CGFloat(
+                        DuoPostureLayoutMath.bottomFloatingDockBottomMargin(
+                            for: snapshot.metrics,
+                            safeAreaBottom: Double(view.safeAreaInsets.bottom),
+                            isCompactLandscape: isCompactV
+                        )
+                    )
+                    let dockHeight: CGFloat = isCompactV
+                        ? MarcoFloatingDockView.compactLandscapeHeight
+                        : MarcoFloatingDockView.expandedHeight
+                    let requiredStageBottom = max(76.0, liftedDockMargin + dockHeight + 12.0 - view.safeAreaInsets.bottom)
+                    stageBottomConstraint?.constant = -requiredStageBottom
+                } else {
+                    stageBottomConstraint?.constant = -76.0
+                }
+            } else {
+                stageBottomConstraint?.constant = -16.0
+            }
             return
         }
 
