@@ -343,7 +343,7 @@ final class V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests: XCTestCase {
             safeAreaBottom: 0.0,
             safeAreaLeft: 0.0,
             safeAreaRight: 84.0,
-            displayOcclusions: [rightRailOcc],
+            detectedReservedRegions: [DuoReservedRegion(kind: .topRightCameraOrDynamicIsland, rect: rightRailOcc)],
             simulatedOverride: .duoOuter
         )
         let outerHeader = outerWithRightRailOcc.statusHeaderGeometry
@@ -378,7 +378,7 @@ final class V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests: XCTestCase {
             safeAreaBottom: 0.0,
             safeAreaLeft: 84.0,
             safeAreaRight: 0.0,
-            displayOcclusions: [leftRailOcc],
+            detectedReservedRegions: [DuoReservedRegion(kind: .topRightCameraOrDynamicIsland, rect: leftRailOcc)],
             simulatedOverride: .duoOuterLandscape
         )
         XCTAssertEqual(
@@ -407,7 +407,7 @@ final class V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests: XCTestCase {
             safeAreaBottom: 0.0,
             safeAreaLeft: 0.0,
             safeAreaRight: 84.0,
-            displayOcclusions: [wideRow1Occ],
+            detectedReservedRegions: [DuoReservedRegion(kind: .topRightCameraOrDynamicIsland, rect: wideRow1Occ)],
             simulatedOverride: .duoInnerLandscape
         )
         XCTAssertEqual(
