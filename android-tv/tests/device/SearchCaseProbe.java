@@ -145,6 +145,45 @@ public final class SearchCaseProbe extends Instrumentation {
     }
 
     void checkKeyboardFocus(GlobalSearchScreen screen) throws Exception {
+        for (String category :
+                new String[] {
+                    android.content.Intent.CATEGORY_LAUNCHER,
+                    android.content.Intent.CATEGORY_LEANBACK_LAUNCHER
+                }) {
+            android.content.Intent launcher =
+                    new android.content.Intent(android.content.Intent.ACTION_MAIN)
+                            .addCategory(category)
+                            .setPackage(a.getPackageName());
+            android.content.pm.ResolveInfo entry =
+                    a.getPackageManager().resolveActivity(launcher, 0);
+            android.graphics.drawable.Drawable icon = entry.loadIcon(a.getPackageManager());
+            check(
+                    "wide_launcher_" + category,
+                    icon.getIntrinsicWidth() * 9 == icon.getIntrinsicHeight() * 16);
+        }
+        for (int pass = 0; pass < 6; pass++) {
+            runOnMainSync(
+                    () -> screen.modeButtons.get(PinyinKeyboardModel.Mode.PINYIN).requestFocus());
+            for (int direction :
+                    new int[] {
+                        KeyEvent.KEYCODE_DPAD_RIGHT,
+                        KeyEvent.KEYCODE_DPAD_RIGHT,
+                        KeyEvent.KEYCODE_DPAD_RIGHT,
+                        KeyEvent.KEYCODE_DPAD_LEFT,
+                        KeyEvent.KEYCODE_DPAD_LEFT
+                    }) {
+                sendKeyDownUpSync(direction);
+                sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);
+                waitForIdleSync();
+                check(
+                        "mode_stays_focused_" + pass + "_" + direction,
+                        ui(
+                                () ->
+                                        focusedKey(
+                                                screen,
+                                                screen.modeButtons.get(screen.keyboard.mode()))));
+            }
+        }
         for (PinyinKeyboardModel.Mode mode : PinyinKeyboardModel.Mode.values()) {
             runOnMainSync(
                     () -> {

@@ -769,13 +769,21 @@ final class TvDetailHost {
             host.setMinimumHeight(Math.max(a.dp(280), a.windowHeight() - a.dp(220)));
         }
 
+        boolean playingLine =
+                a.playbackControls != null
+                        && a.playbackControls.video == video
+                        && targetLine != null
+                        && targetLine == a.activeLine;
+        int playingIndex = playingLine ? a.playbackControls.episodeIndex() : -1;
         String savedEpisodeTag =
-                a.current != null
-                                && targetLine != null
-                                && targetLine.name != null
-                                && targetLine.name.equals(a.current.episodeFocusLine)
-                        ? "episode:" + targetLine.name + ":" + a.current.episodeFocus
-                        : null;
+                playingIndex >= 0
+                        ? "episode:" + targetLine.name + ":" + playingIndex
+                        : a.current != null
+                                        && targetLine != null
+                                        && targetLine.name != null
+                                        && targetLine.name.equals(a.current.episodeFocusLine)
+                                ? "episode:" + targetLine.name + ":" + a.current.episodeFocus
+                                : null;
         AppDialog dialog =
                 new AppDialog.Builder(a)
                         .setTitle("选线路与选集")

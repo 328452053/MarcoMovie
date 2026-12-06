@@ -7,7 +7,7 @@ import java.util.Map;
 final class StartupTransferRate {
     private static final long WINDOW_MS = 300;
     private static final long MAX_GAP_MS = 200;
-    private static final long MIN_START_US = 1_250_000;
+    private static final long MIN_START_US = 1_000_000;
     private static final long MIN_BYTES = 1024 * 1024;
     private volatile Object active;
     private boolean opened;
@@ -97,10 +97,16 @@ final class StartupTransferRate {
         if (fileLength > 0 && durationUs > 0)
             mediaBps = Math.max(mediaBps, fileLength * 8_000_000.0 / durationUs);
         if (mediaBps <= 0) return false;
-        double required = mediaBps * 1.4;
-        if (Math.min(previousWindowBps, lastWindowBps) < required) return false;
-        // Catch a newly slowing or stalled connection between completed samples.
+        // These are bytes consumed by the extractor, which can read more slowly than the
+        // connection during codec startup. The real playable second above is the primary signal.
+        // Still keep the normal reserve on a consistently weak or newly collapsing transfer.
+        if (previousWindowBps <= 0 || lastWindowBps <= 0) return false;
+        double weak = mediaBps * (2.0 / 3.0);
+        if ((previousWindowBps + (double) lastWindowBps) / 2 < weak
+                || lastWindowBps < Math.min(mediaBps, previousWindowBps * 0.6)) return false;
         long partialMs = now - startMs;
-        return partialMs < WINDOW_MS / 2 || windowBytes * 8000.0 / partialMs >= required;
+        if (partialMs < WINDOW_MS / 2) return true;
+        double recent = windowBytes * 8000.0 / partialMs;
+        return recent >= Math.min(mediaBps, lastWindowBps * 0.6) && recent >= weak;
     }
 }

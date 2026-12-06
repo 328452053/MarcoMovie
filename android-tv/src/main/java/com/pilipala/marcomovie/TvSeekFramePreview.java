@@ -43,6 +43,7 @@ final class TvSeekFramePreview {
     private final TvSeekPreviewAnchor anchor;
     private final String address;
     private final boolean network;
+    private final Map<String, String> playbackHeaders;
     private final TvSeekStoryboard storyboard;
     private final TvHlsFramePreview hls;
     private final TvSeekPerf perf;
@@ -124,31 +125,17 @@ final class TvSeekFramePreview {
         }
         TvSeekStoryboard track = TvSeekStoryboard.from(address, vtt);
         TvHlsFramePreview hls = null;
+        Map<String, String> headers = java.util.Collections.emptyMap();
         if (!local && track == null) {
-            Map<String, String> headers = Cms.inheritedHeaders(site.api, address, site.headers);
+            headers = Cms.inheritedHeaders(site.api, address, site.headers);
             Cms.mergeHeaders(headers, episode.headers);
             hls = TvHlsFramePreview.from(address, headers);
-            if (hls == null && !TvPreviewRangeFile.isPublicFile(address, headers)) {
-                String path = uri.getPath();
-                String reason =
-                        uri.getEncodedQuery() != null
-                                ? "query_policy"
-                                : path != null
-                                                && (path.contains("/proxy/")
-                                                        || path.contains("/stream/"))
-                                        ? "proxy_path"
-                                        : "media_policy";
-                for (String name : headers.keySet()) {
-                    if (!"User-Agent".equalsIgnoreCase(name) && !"Accept".equalsIgnoreCase(name)) {
-                        reason = "headers_policy";
-                        break;
-                    }
-                }
-                TvSeekPerf.rejected(reason);
+            if (hls == null && !TvPreviewRangeFile.isPlaybackFile(address)) {
+                TvSeekPerf.rejected("media_policy");
                 return null;
             }
         }
-        return new TvSeekFramePreview(host, address, !local, track, hls, anchor);
+        return new TvSeekFramePreview(host, address, !local, track, hls, headers, anchor);
     }
 
     private TvSeekFramePreview(
@@ -157,12 +144,14 @@ final class TvSeekFramePreview {
             boolean network,
             TvSeekStoryboard track,
             TvHlsFramePreview hls,
+            Map<String, String> playbackHeaders,
             TvSeekPreviewAnchor anchor) {
         this.app = host.getApplicationContext();
         this.layer = host.playbackLayer;
         this.anchor = anchor;
         this.address = address;
         this.network = network;
+        this.playbackHeaders = playbackHeaders;
         this.storyboard = track;
         this.hls = hls;
         perf =
@@ -474,7 +463,8 @@ final class TvSeekFramePreview {
             if (hls != null) return hls.frame(position, currentBudget, perf);
             retriever = new MediaMetadataRetriever();
             if (network) {
-                TvPreviewRangeFile file = new TvPreviewRangeFile(new URL(address), currentBudget);
+                TvPreviewRangeFile file =
+                        new TvPreviewRangeFile(new URL(address), currentBudget, playbackHeaders);
                 remote =
                         new MediaDataSource() {
                             @Override

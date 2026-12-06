@@ -20,6 +20,7 @@ final class TvPreviewRangeFile implements Closeable {
     private static final Pattern RANGE =
             Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)", Pattern.CASE_INSENSITIVE);
     private final URL url;
+    private final Map<String, String> playbackHeaders;
     private final Budget budget;
     private final Pages pages;
     private byte[] bytes = new byte[0];
@@ -112,6 +113,11 @@ final class TvPreviewRangeFile implements Closeable {
     }
 
     TvPreviewRangeFile(URL url, Budget budget) {
+        this(url, budget, java.util.Collections.emptyMap());
+    }
+
+    TvPreviewRangeFile(URL url, Budget budget, Map<String, String> playbackHeaders) {
+        this.playbackHeaders = playbackHeaders;
         this.url = url;
         this.budget = budget;
         String address = url.toExternalForm();
@@ -141,6 +147,22 @@ final class TvPreviewRangeFile implements Closeable {
                     && !path.contains("/proxy/")
                     && !path.contains("/stream/");
         } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    // Called only for the URL selected by an active, unprotected playback session.
+    static boolean isPlaybackFile(String address) {
+        try {
+            URI uri = URI.create(address);
+            String path = uri.getPath().toLowerCase(Locale.ROOT);
+            return ("http".equalsIgnoreCase(uri.getScheme())
+                            || "https".equalsIgnoreCase(uri.getScheme()))
+                    && uri.getHost() != null
+                    && uri.getUserInfo() == null
+                    && uri.getRawFragment() == null
+                    && (path.endsWith(".mp4") || path.endsWith(".m4v") || path.endsWith(".mkv"));
+        } catch (RuntimeException invalid) {
             return false;
         }
     }
@@ -189,6 +211,17 @@ final class TvPreviewRangeFile implements Closeable {
             con.setReadTimeout(1500);
             con.setInstanceFollowRedirects(false);
             con.setUseCaches(false);
+            for (Map.Entry<String, String> entry : playbackHeaders.entrySet()) {
+                String name = entry.getKey();
+                if ("User-Agent".equalsIgnoreCase(name)
+                        || "Referer".equalsIgnoreCase(name)
+                        || "Origin".equalsIgnoreCase(name)
+                        || "Authorization".equalsIgnoreCase(name)
+                        || "Cookie".equalsIgnoreCase(name)
+                        || "Accept".equalsIgnoreCase(name)) {
+                    con.setRequestProperty(name, entry.getValue());
+                }
+            }
             con.setRequestProperty("Range", "bytes=" + at + "-" + end);
             con.setRequestProperty("Accept-Encoding", "identity");
             if (budget.userAgent != null) con.setRequestProperty("User-Agent", budget.userAgent);

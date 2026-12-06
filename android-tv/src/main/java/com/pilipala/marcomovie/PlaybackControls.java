@@ -3086,6 +3086,28 @@ final class PlaybackControls {
         Cms.Line line = video.lines.get(l);
         int total = line.episodes.size();
         int current = episodeIndex();
+        if (a.isTvDevice() && total > 0 && a.prefs.getBoolean(Prefs.TV_EPISODE_CARDS, true)) {
+            int page =
+                    EpisodeSelection.pageFor(
+                            Math.max(0, current),
+                            total,
+                            a.prefs.getBoolean(Prefs.EPISODES_DESCENDING, false));
+            dialogOpen = true;
+            TvDetailHost.showEpisodesDialog(
+                    a,
+                    site,
+                    video,
+                    l,
+                    page,
+                    () -> {
+                        dialogOpen = false;
+                        if (a.playbackControls == this) {
+                            restoreToolbarFocusAfterSubmenu();
+                            a.scheduleHide();
+                        }
+                    });
+            return;
+        }
         if (total <= EPISODE_GROUP_SIZE) {
             String[] labels = buildEpisodePickerLabels(line, 0, total);
             choose(

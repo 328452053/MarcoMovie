@@ -115,7 +115,7 @@ public final class HighQualityUpgradeChecks {
 
     private static void testMeasuredUhdStartup() {
         final long length = 312_500_000, durationUs = 100_000_000, videoBps = 25_000_000;
-        final long reserve = 1_250_000;
+        final long reserve = 1_000_000;
         Object stream = new Object();
         StartupTransferRate rate = new StartupTransferRate();
         rate.open(stream, true, length);
@@ -126,9 +126,9 @@ public final class HighQualityUpgradeChecks {
                         && !rate.sustained(600, reserve - 1, durationUs, videoBps),
                 "fast full transfer keeps an initial playable reserve with measured or derived bitrate");
         check(
-                !rate.sustained(600, reserve, durationUs, 38_000_000)
-                        && !rate.sustained(600, reserve, 60_000_000, videoBps),
-                "higher declared or full-file rate controls the required transfer margin");
+                !rate.sustained(600, reserve, durationUs, 65_000_000)
+                        && !rate.sustained(600, reserve, 40_000_000, videoBps),
+                "higher declared or full-file rate protects a stream too slow to sustain the movie");
         check(
                 !rate.sustained(800, reserve, durationUs, videoBps),
                 "a recently stopped fast link cannot start from a stale sample");
@@ -151,6 +151,17 @@ public final class HighQualityUpgradeChecks {
         check(
                 !rate.sustained(1200, reserve, durationUs, videoBps),
                 "a persistently slow link retains the original network threshold");
+        rate = new StartupTransferRate();
+        rate.open(stream, true, length);
+        sendRate(rate, stream, 0, 600, 20_000_000);
+        check(
+                rate.sustained(600, reserve, durationUs, videoBps)
+                        && !rate.sustained(600, reserve - 1, durationUs, videoBps),
+                "steady extractor consumption below the title average can start with one playable second");
+        sendRate(rate, stream, 610, 760, 6_000_000);
+        check(
+                !rate.sustained(760, reserve, durationUs, videoBps),
+                "an interrupted or sharply slowing transfer still needs the normal reserve");
         rate = new StartupTransferRate();
         rate.open(stream, true, -1);
         sendRate(rate, stream, 0, 600, 40_000_000);

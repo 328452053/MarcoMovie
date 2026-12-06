@@ -87,6 +87,12 @@ public final class TvPreviewRangeChecks {
                                     width, safeRight - safeLeft, safeTop, 20 * scale, gap, label)
                             == 0);
         }
+        check(
+                TvPreviewRangeFile.isPlaybackFile(
+                        "https://media.example/stream/film.mp4?signature=x"));
+        check(TvPreviewRangeFile.isPlaybackFile("https://media.example/film.mkv"));
+        check(!TvPreviewRangeFile.isPlaybackFile("file:///clip.mp4"));
+        check(!TvPreviewRangeFile.isPlaybackFile("https://media.example/index.m3u8"));
         check(TvPreviewRangeFile.isPublicFile("https://media.example/movie.MP4", null));
         for (String url :
                 new String[] {

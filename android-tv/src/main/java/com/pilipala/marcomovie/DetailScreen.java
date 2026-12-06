@@ -1215,8 +1215,17 @@ final class DetailScreen {
         Runnable play =
                 () -> {
                     if (inPicker && a.appDialog != null) a.appDialog.dismiss();
-                    a.resumeAt = 0;
-                    a.resolvePlayer(site, video, line, episode);
+                    PlaybackControls controls = a.playbackControls;
+                    if (inPicker
+                            && controls != null
+                            && controls.video == video
+                            && a.playbackLayer != null) {
+                        PlaybackControls.markSleepTimerInPlaceSwitch();
+                        a.changeEpisode(site, video, line, episode, 0);
+                    } else {
+                        a.resumeAt = 0;
+                        a.resolvePlayer(site, video, line, episode);
+                    }
                 };
         View card;
         if (compact != null) {

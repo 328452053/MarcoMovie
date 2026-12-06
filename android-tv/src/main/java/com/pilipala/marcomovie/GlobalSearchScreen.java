@@ -2801,6 +2801,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
                             a.toast("输入法文字尚未确认，请双击输入框继续或取消");
                             return;
                         }
+                        // Anchor focus before replacing a focused grid key (including pointer
+                        // activation).
+                        b.requestFocus();
                         keyboard.mode(mode);
                         candidatePage = 0;
                         rebuildKeys();
@@ -2829,10 +2832,15 @@ public final class GlobalSearchScreen implements AutoCloseable {
                     });
             b.setOnKeyListener(
                     (v, keyCode, event) -> {
-                        if (mode == PinyinKeyboardModel.Mode.NUMBERS
-                                && keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
-                                && event.getAction() == KeyEvent.ACTION_DOWN) {
-                            return focusRightFromLeft();
+                        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                                || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                                int step = keyCode == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1;
+                                View neighbor = row.getChildAt(row.indexOfChild(v) + step);
+                                if (neighbor != null && neighbor.isFocusable())
+                                    neighbor.requestFocus();
+                            }
+                            return true;
                         }
                         return physicalKey(keyCode, event);
                     });
