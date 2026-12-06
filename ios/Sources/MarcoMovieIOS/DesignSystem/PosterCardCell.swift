@@ -86,6 +86,7 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
     private var currentModelID: String?
     private var lastConfiguredModel: PosterCardModel?
     private var hasLoadedRealArtwork: Bool = false
+    private var isLoadingArtwork: Bool = false
     public private(set) var needsArtworkReload: Bool = false
     private var lastShadowBounds: CGRect = .zero
 
@@ -331,6 +332,7 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
         currentModelID = nil
         lastConfiguredModel = nil
         hasLoadedRealArtwork = false
+        isLoadingArtwork = false
         needsArtworkReload = false
         shadowContainerView.transform = .identity
         posterImageView.image = nil
@@ -355,6 +357,7 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
 
         imageToken?.cancel()
         imageToken = nil
+        isLoadingArtwork = false
         currentModelID = model.id
         lastConfiguredModel = model
         shadowContainerView.transform = .identity
@@ -470,6 +473,7 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
         posterImageView.image = placeholder
 
         let expectedID = model.id
+        isLoadingArtwork = true
         imageToken = PosterImageLoader.shared.loadImage(
             urlString: model.posterURL,
             headers: model.headers,
@@ -481,6 +485,8 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
             isAnime: effectiveAnime
         ) { [weak self] image in
             guard let self = self, self.currentModelID == expectedID else { return }
+            self.isLoadingArtwork = false
+            self.imageToken = nil
             if let image = image {
                 self.hasLoadedRealArtwork = true
                 self.needsArtworkReload = false
@@ -514,13 +520,42 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
         }
     }
 
-    /// Silently retries loading artwork after a VPN/network hot-switch if this cell is still on a placeholder/fallback.
-    public func reloadArtworkIfNeeded() {
-        guard needsArtworkReload,
-              !hasLoadedRealArtwork,
+    /// Instantly adopts mirrored RAM artwork (from Hero / Detail / Scrape backfill) or retries
+    /// loading artwork on `viewWillAppear`, `.marcoPosterArtworkDidResolve`, or network hot-switch.
+    public func reloadArtworkIfNeeded(force: Bool = false) {
+        guard !hasLoadedRealArtwork,
               let model = lastConfiguredModel,
               currentModelID == model.id
         else {
+            return
+        }
+        let animeDecision = AnimeContextResolver.resolve(
+            title: model.title,
+            tag: model.subtitle,
+            remarks: model.badge,
+            wantMotionComic: model.wantMotionComic ? true : nil
+        )
+        let effectiveMotionComic = model.wantMotionComic || animeDecision.isMotionComic
+        let effectiveAnime = !effectiveMotionComic && (model.isAnime || animeDecision.isAnime)
+        if let cached = PosterImageLoader.shared.cachedImage(
+            urlString: model.posterURL,
+            headers: model.headers,
+            isPrivate: model.isPrivate,
+            title: model.title,
+            year: model.year,
+            maxPixelDimension: 540,
+            wantMotionComic: effectiveMotionComic,
+            isAnime: effectiveAnime
+        ) {
+            imageToken?.cancel()
+            imageToken = nil
+            isLoadingArtwork = false
+            hasLoadedRealArtwork = true
+            needsArtworkReload = false
+            applyLoadedArtwork(cached)
+            return
+        }
+        guard needsArtworkReload, (force || !isLoadingArtwork) else {
             return
         }
         configure(with: model)
@@ -594,6 +629,7 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
     private var lastConfiguredModel: PosterCardModel?
     private var lastShowPlayGlyph: Bool = false
     private var hasLoadedRealArtwork: Bool = false
+    private var isLoadingArtwork: Bool = false
     public private(set) var needsArtworkReload: Bool = false
     private var lastShadowBounds: CGRect = .zero
 
@@ -829,6 +865,7 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
         lastConfiguredModel = nil
         lastShowPlayGlyph = false
         hasLoadedRealArtwork = false
+        isLoadingArtwork = false
         needsArtworkReload = false
         shadowContainerView.transform = .identity
         artworkImageView.image = nil
@@ -853,6 +890,7 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
 
         imageToken?.cancel()
         imageToken = nil
+        isLoadingArtwork = false
         currentModelID = model.id
         lastConfiguredModel = model
         lastShowPlayGlyph = showPlayGlyph
@@ -959,6 +997,7 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
         artworkImageView.image = placeholder
 
         let expectedID = model.id
+        isLoadingArtwork = true
         imageToken = PosterImageLoader.shared.loadImage(
             urlString: model.posterURL,
             headers: model.headers,
@@ -970,6 +1009,8 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
             isAnime: effectiveAnime
         ) { [weak self] image in
             guard let self = self, self.currentModelID == expectedID else { return }
+            self.isLoadingArtwork = false
+            self.imageToken = nil
             if let image = image {
                 self.hasLoadedRealArtwork = true
                 self.needsArtworkReload = false
@@ -1003,13 +1044,41 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
         }
     }
 
-    /// Silently retries loading artwork after a VPN/network hot-switch if this cell is still on a placeholder/fallback.
-    public func reloadArtworkIfNeeded() {
-        guard needsArtworkReload,
-              !hasLoadedRealArtwork,
+    /// Instantly adopts mirrored RAM artwork or retries loading on `viewWillAppear`, `.marcoPosterArtworkDidResolve`, or network switch.
+    public func reloadArtworkIfNeeded(force: Bool = false) {
+        guard !hasLoadedRealArtwork,
               let model = lastConfiguredModel,
               currentModelID == model.id
         else {
+            return
+        }
+        let animeDecision = AnimeContextResolver.resolve(
+            title: model.title,
+            tag: model.subtitle,
+            remarks: model.badge,
+            wantMotionComic: model.wantMotionComic ? true : nil
+        )
+        let effectiveMotionComic = model.wantMotionComic || animeDecision.isMotionComic
+        let effectiveAnime = !effectiveMotionComic && (model.isAnime || animeDecision.isAnime)
+        if let cached = PosterImageLoader.shared.cachedImage(
+            urlString: model.posterURL,
+            headers: model.headers,
+            isPrivate: model.isPrivate,
+            title: model.title,
+            year: model.year,
+            maxPixelDimension: 780,
+            wantMotionComic: effectiveMotionComic,
+            isAnime: effectiveAnime
+        ) {
+            imageToken?.cancel()
+            imageToken = nil
+            isLoadingArtwork = false
+            hasLoadedRealArtwork = true
+            needsArtworkReload = false
+            applyLoadedArtwork(cached)
+            return
+        }
+        guard needsArtworkReload, (force || !isLoadingArtwork) else {
             return
         }
         configure(with: model, showPlayGlyph: lastShowPlayGlyph)

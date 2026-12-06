@@ -2103,6 +2103,39 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
         self.backdropUrl = try c.decodeIfPresent(String.self, forKey: .backdropUrl) ?? ""
         self.logoUrl = try c.decodeIfPresent(String.self, forKey: .logoUrl) ?? ""
     }
+
+    /// Lowercased placeholder labels emitted by some spider/NAS sources for non-directory items
+    /// that must never leak into Home poster card badges or subtitles.
+    public static let nonDirectoryDirtyRemarkTokens: Set<String> = [
+        "folder",
+        "dir",
+        "directory",
+    ]
+
+    /// True when this video entry represents a browsable directory/folder item rather than a playable title.
+    public var isDirectoryItem: Bool {
+        tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "media-folder"
+    }
+
+    /// Strips dirty `"folder"` / `"dir"` / `"directory"` labels from non-directory video remarks or subtitles.
+    public static func sanitizeNonDirectoryLabel(_ raw: String, isDirectory: Bool) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if !isDirectory && nonDirectoryDirtyRemarkTokens.contains(trimmed.lowercased()) {
+            return ""
+        }
+        return trimmed
+    }
+
+    /// Remarks string with non-directory `"folder"` / `"dir"` / `"directory"` dirty values removed.
+    public var sanitizedRemarks: String {
+        Self.sanitizeNonDirectoryLabel(remarks, isDirectory: isDirectoryItem)
+    }
+
+    /// Tag string with non-directory `"folder"` / `"dir"` / `"directory"` dirty values removed.
+    public var sanitizedTag: String {
+        Self.sanitizeNonDirectoryLabel(tag, isDirectory: isDirectoryItem)
+    }
 }
 
 public struct CmsListing: Codable, Hashable, Sendable {
@@ -4208,6 +4241,84 @@ public enum DoubleTapZoneAction: String, Codable, CaseIterable, Hashable, Sendab
     }
 }
 
+/// Overlay corner position for the transparent stylized title ClearLogo in CinemaPlayerViewController.
+public enum PlayerClearLogoPosition: String, Codable, CaseIterable, Hashable, Sendable {
+    case topLeft = "top_left"
+    case bottomLeft = "bottom_left"
+    case bottomRight = "bottom_right"
+
+    public static func fromId(_ raw: String?) -> PlayerClearLogoPosition {
+        let lower = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch lower {
+        case "bottom_left", "bottomleft", "bl":
+            return .bottomLeft
+        case "bottom_right", "bottomright", "br":
+            return .bottomRight
+        case "top_left", "topleft", "tl":
+            return .topLeft
+        default:
+            return .topLeft
+        }
+    }
+
+    public var labelZh: String {
+        switch self {
+        case .topLeft: return "左上角"
+        case .bottomLeft: return "左下角"
+        case .bottomRight: return "右下角"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .topLeft: return "arrow.up.left.square"
+        case .bottomLeft: return "arrow.down.left.square"
+        case .bottomRight: return "arrow.down.right.square"
+        }
+    }
+}
+
+/// Visibility lifecycle mode for the transparent stylized title ClearLogo in CinemaPlayerViewController.
+public enum PlayerClearLogoVisibilityMode: String, Codable, CaseIterable, Hashable, Sendable {
+    case alwaysVisible = "always"
+    case fadeWithHud = "fade_with_hud"
+    case hidden = "hidden"
+
+    public static func fromId(_ raw: String?) -> PlayerClearLogoVisibilityMode {
+        let lower = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch lower {
+        case "always", "always_visible", "alwaysvisible", "on":
+            return .alwaysVisible
+        case "hidden", "off", "none", "disabled":
+            return .hidden
+        case "fade_with_hud", "fadewithhud", "fade", "auto_hide", "autohide":
+            return .fadeWithHud
+        default:
+            return .fadeWithHud
+        }
+    }
+
+    public var labelZh: String {
+        switch self {
+        case .alwaysVisible: return "常显"
+        case .fadeWithHud: return "渐隐"
+        case .hidden: return "不显"
+        }
+    }
+
+    public var shortLabel: String {
+        labelZh
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .alwaysVisible: return "eye.fill"
+        case .fadeWithHud: return "sparkles.rectangle.stack"
+        case .hidden: return "eye.slash"
+        }
+    }
+}
+
 public struct UserProfile: Codable, Hashable, Sendable {
     public static let presetAvatarIds: [String] = [
         "cinema_prism",
@@ -4324,6 +4435,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public var tmdbApiMirror: String
     public var tmdbImageMirror: String
     public var duoPosturePreviewMode: String
+    public var playerClearLogoPosition: PlayerClearLogoPosition
+    public var playerClearLogoVisibilityMode: PlayerClearLogoVisibilityMode
 
     public static let supportedDuoPosturePreviewModes: [String] = [
         "auto",
@@ -4369,6 +4482,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         case netdiskDriveOrder, prioritizeLoggedInDrives, liveAutoCategorize, liveHideUnreachable
         case doubleTapLeftAction, doubleTapCenterAction, doubleTapRightAction
         case tmdbApiMirror, tmdbImageMirror, duoPosturePreviewMode
+        case playerClearLogoPosition, playerClearLogoVisibilityMode
     }
 
     public static func normalizeNetdiskQuality(_ raw: String) -> String {
@@ -4515,7 +4629,9 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         doubleTapRightAction: DoubleTapZoneAction = .seekForward10,
         tmdbApiMirror: String = "",
         tmdbImageMirror: String = "",
-        duoPosturePreviewMode: String = "auto"
+        duoPosturePreviewMode: String = "auto",
+        playerClearLogoPosition: PlayerClearLogoPosition = .topLeft,
+        playerClearLogoVisibilityMode: PlayerClearLogoVisibilityMode = .fadeWithHud
     ) {
         self.skipIntroSec = min(max(skipIntroSec, 0), 600)
         self.skipOutroSec = min(max(skipOutroSec, 0), 600)
@@ -4577,6 +4693,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         self.tmdbApiMirror = tmdbApiMirror.trimmingCharacters(in: .whitespacesAndNewlines)
         self.tmdbImageMirror = tmdbImageMirror.trimmingCharacters(in: .whitespacesAndNewlines)
         self.duoPosturePreviewMode = Self.normalizeDuoPosturePreviewMode(duoPosturePreviewMode)
+        self.playerClearLogoPosition = playerClearLogoPosition
+        self.playerClearLogoVisibilityMode = playerClearLogoVisibilityMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -4591,6 +4709,10 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         let decodedTmdbApiMirror = try c.decodeIfPresent(String.self, forKey: .tmdbApiMirror) ?? ""
         let decodedTmdbImageMirror = try c.decodeIfPresent(String.self, forKey: .tmdbImageMirror) ?? ""
         let decodedDuoPosturePreviewMode = try c.decodeIfPresent(String.self, forKey: .duoPosturePreviewMode) ?? "auto"
+        let decodedClearLogoPosRaw = try? c.decodeIfPresent(String.self, forKey: .playerClearLogoPosition)
+        let decodedClearLogoPos = PlayerClearLogoPosition.fromId(decodedClearLogoPosRaw)
+        let decodedClearLogoVisRaw = try? c.decodeIfPresent(String.self, forKey: .playerClearLogoVisibilityMode)
+        let decodedClearLogoVis = PlayerClearLogoVisibilityMode.fromId(decodedClearLogoVisRaw)
         self.init(
             skipIntroSec: try c.decodeIfPresent(Int.self, forKey: .skipIntroSec) ?? 0,
             skipOutroSec: try c.decodeIfPresent(Int.self, forKey: .skipOutroSec) ?? 0,
@@ -4638,7 +4760,9 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
             doubleTapRightAction: decodedRight,
             tmdbApiMirror: decodedTmdbApiMirror,
             tmdbImageMirror: decodedTmdbImageMirror,
-            duoPosturePreviewMode: decodedDuoPosturePreviewMode
+            duoPosturePreviewMode: decodedDuoPosturePreviewMode,
+            playerClearLogoPosition: decodedClearLogoPos,
+            playerClearLogoVisibilityMode: decodedClearLogoVis
         )
     }
 }

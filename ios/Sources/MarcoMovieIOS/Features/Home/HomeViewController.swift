@@ -2020,11 +2020,12 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
         let resolvedYear = Self.firstNonEmpty(video.year, cardSubParsed?.year)
         let resolvedArea = Self.firstNonEmpty(video.area, cardSubParsed?.area)
+        let cleanRemarks = video.sanitizedRemarks
         let rawGenre = Self.firstNonEmpty(
-            video.tag,
+            video.sanitizedTag,
             CuratedDiscoveryService.genreFor(video),
             cardSubParsed?.genre,
-            Self.looksLikeGenreRemarks(video.remarks) ? video.remarks : nil
+            Self.looksLikeGenreRemarks(cleanRemarks) ? cleanRemarks : nil
         )
         let resolvedGenre = Self.formatGenreTokens(rawGenre)
 
@@ -2143,7 +2144,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         lastHeroConfig = (video, override, headers, tmdbApiKey, isPrivate, explicitPreferPortrait, targetAspectRatio)
         updatePadHeroFavoriteState(isFavorite: isFavorite)
 
-        let rawBadge = video.remarks.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawBadge = video.sanitizedRemarks
         remarksPill.text = rawBadge.isEmpty ? "影院推荐" : rawBadge
 
         let titleSpec = titleDimensions(for: snapshot)
@@ -2268,10 +2269,10 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             ) { @MainActor [weak self] cleanImage in
                 guard let self = self,
                       self.currentVideoId == expectedId,
-                      self.textlessRequestGeneration == expectedTextlessGen,
-                      let cleanImage = cleanImage
+                      self.textlessRequestGeneration == expectedTextlessGen
                 else { return }
                 self.textlessLoadToken = nil
+                guard let cleanImage = cleanImage else { return }
                 self.hasAppliedTextlessKeyArt = true
                 self.hasLoadedRealImage = true
                 self.needsArtworkReload = false
@@ -2354,7 +2355,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         } else {
             let placeholder = PosterImageLoader.makeStudioPlaceholder(
                 title: video.title,
-                subtitle: video.remarks,
+                subtitle: video.sanitizedRemarks,
                 seed: video.id,
                 aspectRatio: targetBucket == .landscape ? (16.0 / 9.0) : (4.0 / 5.0),
                 includeText: false
@@ -2405,9 +2406,10 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             },
             completion: { [weak self] loaded in
                 guard let self = self,
-                      self.currentVideoId == expectedId,
-                      !self.hasAppliedTextlessKeyArt
+                      self.currentVideoId == expectedId
                 else { return }
+                self.imageToken = nil
+                guard !self.hasAppliedTextlessKeyArt else { return }
                 guard let loaded = loaded else {
                     if !self.hasLoadedRealImage {
                         self.needsArtworkReload = true
@@ -2430,13 +2432,90 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         )
     }
 
-    func reloadArtworkIfNeeded() {
+    private func hasCachedArtworkInMemory(for cfg: (
+        video: CmsVideo,
+        override: SeriesScrapeOverride?,
+        headers: [String: String],
+        tmdbApiKey: String,
+        isPrivate: Bool,
+        explicitPreferPortrait: Bool?,
+        targetAspectRatio: Double?
+    )) -> Bool {
+        let snapshot = resolvedPostureSnapshot()
+        let isDualCabin = snapshot.isDuoUnfoldedDualCabin
+        let isPad = snapshot.isPad || UIDevice.current.userInterfaceIdiom == .pad
+        let heroMaxPixelDim: CGFloat = isPad ? 2800 : 2600
+        let targetBucket = currentArtworkAspectBucket ?? .portrait
+        let preferPortrait = currentPreferPortrait ?? (cfg.explicitPreferPortrait ?? (isDualCabin || targetBucket != .landscape))
+        let fallbackPreferPortrait = (targetBucket == .nearSquare)
+            ? true
+            : (cfg.explicitPreferPortrait ?? (isDualCabin || targetBucket != .landscape))
+        let overrideTitle = cfg.override?.matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lookupTitle = !overrideTitle.isEmpty ? overrideTitle : CanonicalTitleCleaner.clean(cfg.video.title)
+        let overrideYear = cfg.override?.matchedYear.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lookupYear: String? = !overrideYear.isEmpty
+            ? overrideYear
+            : CanonicalTitleCleaner.extractYear(from: cfg.video.title, fallbackYear: cfg.video.year)
+        let animeDecision = AnimeContextResolver.resolve(video: cfg.video, override: cfg.override)
+        let wantMotionComic = animeDecision.isMotionComic
+        let isAnime = animeDecision.isAnime
+
+        if !cfg.isPrivate,
+           !lookupTitle.isEmpty,
+           PosterImageLoader.shared.cachedTextlessKeyArt(
+               title: lookupTitle,
+               year: lookupYear,
+               preferPortrait: preferPortrait,
+               wantMotionComic: wantMotionComic,
+               isAnime: isAnime,
+               targetAspectRatio: cfg.targetAspectRatio
+           ) != nil
+        {
+            return true
+        }
+        if PosterImageLoader.shared.cachedImage(
+            urlString: cfg.video.poster,
+            headers: cfg.headers,
+            isPrivate: cfg.isPrivate,
+            title: cfg.video.title,
+            year: cfg.video.year,
+            preferHighRes: true,
+            maxPixelDimension: heroMaxPixelDim,
+            preferPortrait: fallbackPreferPortrait,
+            wantMotionComic: wantMotionComic,
+            isAnime: isAnime
+        ) != nil {
+            return true
+        }
+        if PosterImageLoader.shared.cachedImage(
+            urlString: cfg.video.poster,
+            headers: cfg.headers,
+            isPrivate: cfg.isPrivate,
+            title: cfg.video.title,
+            year: cfg.video.year,
+            preferHighRes: false,
+            maxPixelDimension: 1280,
+            preferPortrait: fallbackPreferPortrait,
+            wantMotionComic: wantMotionComic,
+            isAnime: isAnime
+        ) != nil {
+            return true
+        }
+        return false
+    }
+
+    func reloadArtworkIfNeeded(forceRestartInFlight: Bool = false) {
         guard needsArtworkReload,
               !hasLoadedRealImage,
               let cfg = lastHeroConfig,
               currentVideoId == cfg.video.id
         else {
             return
+        }
+        if !forceRestartInFlight && (imageToken != nil || textlessLoadToken != nil) {
+            guard hasCachedArtworkInMemory(for: cfg) else {
+                return
+            }
         }
         currentPosterUrl = ""
         configure(
@@ -4424,7 +4503,6 @@ public final class HomeViewController: UIViewController,
     private var lastAppliedTopFeatherProgress: CGFloat = -1.0
     private var lastSafeAreaTop: CGFloat = 0
     private var lastSafeAreaRight: CGFloat = 0
-    private var lastAppliedRightIndicatorInset: CGFloat = -1
     private var lastLayoutHeroHeight: CGFloat = 0
     private var lastLayoutBoundsWidth: CGFloat = 0
     private var lastAppliedGridDensity: String = ""
@@ -4454,6 +4532,9 @@ public final class HomeViewController: UIViewController,
     }
 
     private var networkObserver: NSObjectProtocol?
+    private var artworkResolveObserver: NSObjectProtocol?
+    private var isArtworkResolveReloadPending: Bool = false
+    private var isReloadingVisibleArtwork: Bool = false
 
     private func rotateHeroEnrichmentSession() {
         let previous = heroEnrichmentSession
@@ -4489,6 +4570,9 @@ public final class HomeViewController: UIViewController,
         if let observer = networkObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+        if let observer = artworkResolveObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -4519,6 +4603,7 @@ public final class HomeViewController: UIViewController,
         } else {
             updateFloatingHeaderControls()
         }
+        reloadVisibleArtworkIfNeeded()
         updateBrandTitleVisibility()
         restartHeroAutoScrollTimer()
     }
@@ -5549,6 +5634,8 @@ public final class HomeViewController: UIViewController,
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         collectionView.backgroundColor = .clear
         collectionView.contentInsetAdjustmentBehavior = .never
+        collectionView.showsVerticalScrollIndicator = false
+        collectionView.automaticallyAdjustsScrollIndicatorInsets = false
         collectionView.alwaysBounceVertical = true
         collectionView.delegate = self
         collectionView.prefetchDataSource = self
@@ -5972,29 +6059,13 @@ public final class HomeViewController: UIViewController,
         let bottomInset: CGFloat = isCompact
             ? (112 + view.safeAreaInsets.bottom)
             : (36 + view.safeAreaInsets.bottom)
-        let extraRightIndicatorInset: CGFloat = (!isDuoSplitStageActive && snapshot.usesVerticalSideDock && snapshot.verticalBarEdge == .trailing)
-            ? max(0.0, snapshot.contentRightInsetForVerticalDock - 16.0)
-            : 0.0
         let oldTop = collectionView.contentInset.top
         let contentInsetsChanged = abs(oldTop - topInset) > 0.5
             || abs(collectionView.contentInset.bottom - bottomInset) > 0.5
-        let indicatorChanged = abs(lastAppliedRightIndicatorInset - extraRightIndicatorInset) > 0.5
-        if contentInsetsChanged || indicatorChanged {
-            lastAppliedRightIndicatorInset = extraRightIndicatorInset
+        if contentInsetsChanged {
             let wasAtTop = collectionView.contentOffset.y <= -oldTop + 4
-            if contentInsetsChanged {
-                collectionView.contentInset = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
-            }
-            let indicatorTop = (hasActiveHero && !isDuoSplitStageActive)
-                ? (usesTopCapsuleShell ? (resolvedPadStatusBarClearance() + 56.0) : (view.safeAreaInsets.top + 56.0))
-                : topInset
-            collectionView.verticalScrollIndicatorInsets = UIEdgeInsets(
-                top: indicatorTop,
-                left: 0,
-                bottom: bottomInset,
-                right: extraRightIndicatorInset
-            )
-            if contentInsetsChanged && wasAtTop {
+            collectionView.contentInset = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
+            if wasAtTop {
                 collectionView.contentOffset = CGPoint(x: 0, y: -topInset)
             }
         }
@@ -6952,14 +7023,15 @@ public final class HomeViewController: UIViewController,
     }
 
     private func formattedCardSubtitle(for video: CmsVideo, siteName: String?, mode: String) -> String? {
+        let cleanRemarks = video.sanitizedRemarks
+        let cleanTag = video.sanitizedTag
         switch mode {
         case "none":
             return nil
         case "remarks":
-            let r = video.remarks.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !r.isEmpty { return r }
+            if !cleanRemarks.isEmpty { return cleanRemarks }
             let ya = [video.year, video.area].filter { !$0.isEmpty }.joined(separator: " · ")
-            return ya.isEmpty ? (video.tag.isEmpty ? nil : video.tag) : ya
+            return ya.isEmpty ? (cleanTag.isEmpty ? nil : cleanTag) : ya
         case "site":
             let s = siteName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !s.isEmpty { return s }
@@ -6968,12 +7040,11 @@ public final class HomeViewController: UIViewController,
         case "year_area":
             let ya = [video.year, video.area].filter { !$0.isEmpty }.joined(separator: " · ")
             if !ya.isEmpty { return ya }
-            return video.tag.isEmpty ? (video.remarks.isEmpty ? nil : video.remarks) : video.tag
+            return cleanTag.isEmpty ? (cleanRemarks.isEmpty ? nil : cleanRemarks) : cleanTag
         default:
-            let r = video.remarks.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !r.isEmpty { return r }
+            if !cleanRemarks.isEmpty { return cleanRemarks }
             let ya = [video.year, video.area].filter { !$0.isEmpty }.joined(separator: " · ")
-            return ya.isEmpty ? (video.tag.isEmpty ? nil : video.tag) : ya
+            return ya.isEmpty ? (cleanTag.isEmpty ? nil : cleanTag) : ya
         }
     }
 
@@ -7146,11 +7217,12 @@ public final class HomeViewController: UIViewController,
                 let sub = self.formattedCardSubtitle(for: video, siteName: "精选发现", mode: subtitleMode)
                 let backdrop = CuratedDiscoveryService.backdropFor(video)
                 let radarDecision = AnimeContextResolver.resolve(video: video)
+                let radarRemarks = video.sanitizedRemarks
                 let model = PosterCardModel(
                     id: "radar|\(video.id)",
                     title: video.title,
                     subtitle: sub,
-                    badge: video.doubanScore.flatMap { $0 > 0 ? String(format: "★ %.1f", $0) : nil } ?? video.remarks,
+                    badge: video.doubanScore.flatMap { $0 > 0 ? String(format: "★ %.1f", $0) : nil } ?? (radarRemarks.isEmpty ? nil : radarRemarks),
                     posterURL: backdrop.isEmpty ? video.poster : backdrop,
                     isPrivate: false,
                     year: video.year,
@@ -7268,11 +7340,12 @@ public final class HomeViewController: UIViewController,
                 let rating = video.doubanScore.flatMap { $0 > 0 ? String(format: "%.1f", $0) : nil }
                 let sub = self.formattedCardSubtitle(for: video, siteName: activeSiteName, mode: subtitleMode)
                 let gridDecision = AnimeContextResolver.resolve(video: video)
+                let gridRemarks = video.sanitizedRemarks
                 cell.configure(with: PosterCardModel(
                     id: "grid|\(video.id)",
                     title: video.title,
                     subtitle: sub,
-                    badge: video.remarks.isEmpty ? nil : video.remarks,
+                    badge: gridRemarks.isEmpty ? nil : gridRemarks,
                     rating: rating,
                     posterURL: video.poster,
                     headers: activeHeaders,
@@ -7999,13 +8072,23 @@ public final class HomeViewController: UIViewController,
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.rotateHeroEnrichmentSession()
-                self.reloadVisibleArtworkIfNeeded()
+                self.reloadVisibleArtworkIfNeeded(forceRestartInFlight: true)
                 if self.viewIfLoaded?.window != nil,
                    case .failed = self.catalogLoadState,
                    !self.isHomeFetchInFlight
                 {
                     self.loadInitialData()
                 }
+            }
+        }
+        artworkResolveObserver = nc.addObserver(
+            forName: .marcoPosterArtworkDidResolve,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isViewLoaded, self.view.window != nil else { return }
+                self.scheduleVisibleArtworkReloadIfNeeded()
             }
         }
         nc.addObserver(self, selector: #selector(handleDevicePostureDidChange), name: .marcoDevicePostureDidChange, object: nil)
@@ -8028,7 +8111,24 @@ public final class HomeViewController: UIViewController,
         view.setNeedsLayout()
     }
 
-    private func reloadVisibleArtworkIfNeeded() {
+    private func scheduleVisibleArtworkReloadIfNeeded() {
+        guard !isArtworkResolveReloadPending else { return }
+        isArtworkResolveReloadPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.isArtworkResolveReloadPending = false
+            guard self.isViewLoaded, self.view.window != nil else { return }
+            self.reloadVisibleArtworkIfNeeded()
+        }
+    }
+
+    private func reloadVisibleArtworkIfNeeded(forceRestartInFlight: Bool = false) {
+        guard !isReloadingVisibleArtwork else { return }
+        isReloadingVisibleArtwork = true
+        defer { isReloadingVisibleArtwork = false }
+        if isDuoSplitStageActive {
+            duoSplitHeroSlideView.reloadArtworkIfNeeded(forceRestartInFlight: forceRestartInFlight)
+        }
         guard let cv = collectionView else { return }
         for cell in cv.visibleCells {
             if let posterCell = cell as? PosterCardCell {
@@ -8036,7 +8136,7 @@ public final class HomeViewController: UIViewController,
             } else if let landscapeCell = cell as? LandscapeCardCell {
                 landscapeCell.reloadArtworkIfNeeded()
             } else if let heroCell = cell as? HomeHeroSlideCell {
-                heroCell.reloadArtworkIfNeeded()
+                heroCell.reloadArtworkIfNeeded(forceRestartInFlight: forceRestartInFlight)
             }
         }
     }

@@ -225,10 +225,16 @@ public final class CinemaPlayerViewController: UIViewController,
     private var lastLiveAiSubtitleErrorToastAt: CFTimeInterval = 0
     private var externalSubtitleFetchTask: Task<Void, Never>?
     private var aiSubtitleTask: Task<Void, Never>?
+    private var aiDanmuHuntTask: Task<Void, Never>?
+    private var aiSubtitleHuntTask: Task<Void, Never>?
     private var liveCueRefineTask: Task<Void, Never>?
     private var activeAiRefinedSrtTempUrl: URL?
     private var posterImageToken: PosterImageLoadToken?
     private var loadedPosterImage: UIImage?
+    private var playerClearLogoPosition: PlayerClearLogoPosition = .topLeft
+    private var playerClearLogoVisibilityMode: PlayerClearLogoVisibilityMode = .fadeWithHud
+    private var resolvedPlayerClearLogoImage: UIImage?
+    private var playerClearLogoFetchTask: Task<Void, Never>?
 
     private var resolveTask: Task<Void, Never>?
     private var danmuTask: Task<Void, Never>?
@@ -332,6 +338,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private var activePostureSnapshot: MarcoPostureSnapshot?
 
     private let gestureOverlayView = UIView()
+    private let clearLogoOverlayImageView = UIImageView()
     private let subtitleBackdropView = UIView()
     private let subtitleLabel = UILabel()
     private var subtitleBottomConstraint: NSLayoutConstraint?
@@ -411,8 +418,22 @@ public final class CinemaPlayerViewController: UIViewController,
     private let aiFloatingButton = CinemaHudButton(symbolName: "sparkles", pointSize: 16, diameter: 44)
     private enum PendingAiQuickAction: Equatable {
         case startSubtitleRefinement(AiSubtitleRefinementMode)
+        case huntAndMountDanmu
+        case huntAndRefineSubtitle
         case openCompanionPanel
         case openLabSettings
+        case openAiConfigSubpage
+        case openAiFeaturesSubpage
+        case openAiSourceWorkshop
+
+        var isLabNavigationAction: Bool {
+            switch self {
+            case .openLabSettings, .openAiConfigSubpage, .openAiFeaturesSubpage, .openAiSourceWorkshop:
+                return true
+            case .startSubtitleRefinement, .huntAndMountDanmu, .huntAndRefineSubtitle, .openCompanionPanel:
+                return false
+            }
+        }
     }
     private var pendingAiQuickAction: PendingAiQuickAction?
     private let bufferingContainer = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 20)
@@ -601,6 +622,18 @@ public final class CinemaPlayerViewController: UIViewController,
         makeDoubleTapZoneMenu()
     }
 
+    public var clearLogoOverlayImageViewForTesting: UIImageView {
+        clearLogoOverlayImageView
+    }
+
+    public func playerClearLogoMenuForTesting() -> UIMenu {
+        makePlayerClearLogoMenu()
+    }
+
+    public func aiFloatingMenuForTesting() -> UIMenu {
+        makeAiFloatingMenu()
+    }
+
     @discardableResult
     public func presentCascadingRouteSheetForTesting() -> UIViewController {
         openCascadingRouteSheet(animated: false)
@@ -722,6 +755,9 @@ public final class CinemaPlayerViewController: UIViewController,
         resolveTask?.cancel()
         danmuTask?.cancel()
         liveEpgTask?.cancel()
+        playerClearLogoFetchTask?.cancel()
+        aiDanmuHuntTask?.cancel()
+        aiSubtitleHuntTask?.cancel()
         posterImageToken?.cancel()
         demoTimer?.invalidate()
         skipCountdownTimer?.invalidate()
@@ -815,6 +851,8 @@ public final class CinemaPlayerViewController: UIViewController,
         updateResponsiveHudMetrics(force: true)
         applyPresentationModeAppearance(animated: false)
         loadPosterArtworkForNowPlaying()
+        loadPlayerClearLogoIfNeeded()
+        updatePlayerClearLogoPresentation(animated: false)
         startClockTimerIfNeeded()
 
         if context.isLive {
@@ -878,6 +916,8 @@ public final class CinemaPlayerViewController: UIViewController,
             CATransaction.setDisableActions(true)
             portraitAmbientGlowView.isHidden = true
             portraitAmbientGlowView.alpha = 0
+            clearLogoOverlayImageView.isHidden = true
+            clearLogoOverlayImageView.alpha = 0
             hudContainerView.isHidden = true
             hudContainerView.alpha = 0
             lockToggleButton.isHidden = true
@@ -904,6 +944,8 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.view.backgroundColor = .black
                     self.portraitAmbientGlowView.isHidden = true
                     self.portraitAmbientGlowView.alpha = 0
+                    self.clearLogoOverlayImageView.isHidden = true
+                    self.clearLogoOverlayImageView.alpha = 0
                     self.hudContainerView.isHidden = true
                     self.hudContainerView.alpha = 0
                     self.lockToggleButton.isHidden = true
@@ -932,6 +974,7 @@ public final class CinemaPlayerViewController: UIViewController,
             self.applyHudVisibilityStateForCurrentPosture()
             self.updateScrimFramesForCurrentPosture()
             self.view.layoutIfNeeded()
+            self.updatePlayerClearLogoLayout()
         })
     }
 
@@ -951,6 +994,7 @@ public final class CinemaPlayerViewController: UIViewController,
         updateResponsiveHudMetrics()
         updateStageLayoutForPresentationMode()
         updateScrimFramesForCurrentPosture()
+        updatePlayerClearLogoLayout()
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
@@ -977,6 +1021,8 @@ public final class CinemaPlayerViewController: UIViewController,
         experimentalHdr10NativeEdr = prefs.experimentalHdr10NativeEdr
         activeEngineMode = prefs.preferredDecoderTier?.engineMode ?? prefs.iosEngineMode
         alwaysShowClock = prefs.playerAlwaysShowClock
+        playerClearLogoPosition = prefs.playerClearLogoPosition
+        playerClearLogoVisibilityMode = prefs.playerClearLogoVisibilityMode
 
         danmuSettings = storage.danmuSettings()
         danmakuView.applySettings(danmuSettings)
@@ -1208,6 +1254,7 @@ public final class CinemaPlayerViewController: UIViewController,
             self.applyHudVisibilityStateForCurrentPosture()
             self.updateScrimFramesForCurrentPosture()
             self.view.layoutIfNeeded()
+            self.updatePlayerClearLogoLayout()
         }
         if animated && !UIAccessibility.isReduceMotionEnabled {
             UIView.animate(
@@ -1279,6 +1326,7 @@ public final class CinemaPlayerViewController: UIViewController,
             self.applyHudVisibilityStateForCurrentPosture()
             self.updateScrimFramesForCurrentPosture()
             self.view.layoutIfNeeded()
+            self.updatePlayerClearLogoLayout()
         }
 
         if animated && !UIAccessibility.isReduceMotionEnabled {
@@ -1377,6 +1425,8 @@ public final class CinemaPlayerViewController: UIViewController,
             CATransaction.setDisableActions(true)
             portraitAmbientGlowView.isHidden = true
             portraitAmbientGlowView.alpha = 0
+            clearLogoOverlayImageView.isHidden = true
+            clearLogoOverlayImageView.alpha = 0
             hudContainerView.isHidden = true
             hudContainerView.alpha = 0
             lockToggleButton.isHidden = true
@@ -1570,6 +1620,7 @@ public final class CinemaPlayerViewController: UIViewController,
             snapshot: snapshot
         )
         applyHudVisibilityStateForCurrentPosture()
+        updatePlayerClearLogoLayout()
     }
 
     private func reparentSubtitleAndDanmakuForPresentationMode(
@@ -1775,6 +1826,19 @@ public final class CinemaPlayerViewController: UIViewController,
             subtitleLabel.leadingAnchor.constraint(equalTo: subtitleBackdropView.leadingAnchor, constant: 14),
             subtitleLabel.trailingAnchor.constraint(equalTo: subtitleBackdropView.trailingAnchor, constant: -14),
         ])
+
+        // 4.5. Touch-passthrough Transparent ClearLogo Title Overlay (strictly above stage & gestureOverlay, below HUD)
+        clearLogoOverlayImageView.isUserInteractionEnabled = false
+        clearLogoOverlayImageView.contentMode = .scaleAspectFit
+        clearLogoOverlayImageView.clipsToBounds = false
+        clearLogoOverlayImageView.isHidden = true
+        clearLogoOverlayImageView.alpha = 0.0
+        clearLogoOverlayImageView.accessibilityIdentifier = "marco.player.clear_logo_overlay"
+        clearLogoOverlayImageView.layer.shadowColor = UIColor.black.cgColor
+        clearLogoOverlayImageView.layer.shadowOpacity = 0.55
+        clearLogoOverlayImageView.layer.shadowRadius = 6
+        clearLogoOverlayImageView.layer.shadowOffset = CGSize(width: 0, height: 2)
+        view.addSubview(clearLogoOverlayImageView)
 
         // 5. Soft Borderless Scrims & HUD Container
         topScrimLayer.colors = [
@@ -4190,12 +4254,23 @@ public final class CinemaPlayerViewController: UIViewController,
         if alwaysShowClock != prefs.playerAlwaysShowClock {
             startClockTimerIfNeeded()
         }
+        let clearLogoChanged = (playerClearLogoPosition != prefs.playerClearLogoPosition)
+            || (playerClearLogoVisibilityMode != prefs.playerClearLogoVisibilityMode)
+        if clearLogoChanged {
+            playerClearLogoPosition = prefs.playerClearLogoPosition
+            playerClearLogoVisibilityMode = prefs.playerClearLogoVisibilityMode
+            if playerClearLogoVisibilityMode != .hidden && resolvedPlayerClearLogoImage == nil {
+                loadPlayerClearLogoIfNeeded()
+            }
+            updatePlayerClearLogoPresentation(animated: true)
+            scheduleLegacyMenuUpdateIfNeeded([.more])
+        }
         aiSubtitleDisplayStyle = storage.aiConfig().subtitleDisplayStyle
         refreshFavoriteButtonAppearance()
         refreshAiFloatingButtonAppearance()
         if let pending = pendingAiQuickAction, presentedViewController == nil,
            AppStateStore.shared.isAiLabUnlocked,
-           (pending == .openLabSettings || hasUsableAiCredentials())
+           (pending.isLabNavigationAction || hasUsableAiCredentials())
         {
             pendingAiQuickAction = nil
             executePendingAiQuickAction(pending)
@@ -6189,9 +6264,262 @@ public final class CinemaPlayerViewController: UIViewController,
             danmakuSettingsAction,
         ]
         if !context.isLive {
+            children.append(makePlayerClearLogoMenu())
             children.append(makeSkipMenu())
         }
         return UIMenu(title: "更多播放设置", children: children)
+    }
+
+    // MARK: - Player Transparent ClearLogo Title Overlay (V26 Deliverable #5)
+
+    private func makePlayerClearLogoMenu() -> UIMenu {
+        let modeActions = PlayerClearLogoVisibilityMode.allCases.map { mode in
+            UIAction(
+                title: mode.labelZh,
+                image: MarcoSymbols.image(mode.symbolName, pointSize: 13),
+                state: playerClearLogoVisibilityMode == mode ? .on : .off
+            ) { [weak self] _ in
+                self?.applyPlayerClearLogoVisibilityMode(mode)
+            }
+        }
+        let modeGroup = UIMenu(title: "显示模式", options: .displayInline, children: modeActions)
+
+        let posActions = PlayerClearLogoPosition.allCases.map { pos in
+            UIAction(
+                title: pos.labelZh,
+                image: MarcoSymbols.image(pos.symbolName, pointSize: 13),
+                state: playerClearLogoPosition == pos ? .on : .off
+            ) { [weak self] _ in
+                self?.applyPlayerClearLogoPosition(pos)
+            }
+        }
+        let posGroup = UIMenu(title: "停靠位置", options: .displayInline, children: posActions)
+
+        return UIMenu(
+            title: "剧名透明艺术字",
+            image: MarcoSymbols.image("textformat.abc", pointSize: 14),
+            children: [modeGroup, posGroup]
+        )
+    }
+
+    private func applyPlayerClearLogoVisibilityMode(_ mode: PlayerClearLogoVisibilityMode) {
+        MarcoHaptics.selection()
+        playerClearLogoVisibilityMode = mode
+        storage.updatePreferences { prefs in
+            prefs.playerClearLogoVisibilityMode = mode
+        }
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: nil)
+        if mode != .hidden && resolvedPlayerClearLogoImage == nil {
+            loadPlayerClearLogoIfNeeded()
+        }
+        updatePlayerClearLogoPresentation(animated: true)
+        scheduleLegacyMenuUpdateIfNeeded([.more])
+        showToast("剧名艺术字：\(mode.labelZh)")
+    }
+
+    private func applyPlayerClearLogoPosition(_ position: PlayerClearLogoPosition) {
+        MarcoHaptics.selection()
+        playerClearLogoPosition = position
+        storage.updatePreferences { prefs in
+            prefs.playerClearLogoPosition = position
+        }
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: nil)
+        if playerClearLogoVisibilityMode != .hidden && resolvedPlayerClearLogoImage == nil {
+            loadPlayerClearLogoIfNeeded()
+        }
+        updatePlayerClearLogoPresentation(animated: true)
+        scheduleLegacyMenuUpdateIfNeeded([.more])
+        showToast("剧名艺术字位置：\(position.labelZh)")
+    }
+
+    private func loadPlayerClearLogoIfNeeded() {
+        playerClearLogoFetchTask?.cancel()
+        playerClearLogoFetchTask = nil
+
+        guard !context.isLive, playerClearLogoVisibilityMode != .hidden else {
+            updatePlayerClearLogoPresentation(animated: false)
+            return
+        }
+
+        let video = context.video
+        let isPrivate = context.isPrivate
+        let override: SeriesScrapeOverride? = {
+            guard let site = context.site else { return nil }
+            return SeriesScrapeSheetViewController.loadSeriesOverride(
+                storage: storage,
+                site: site,
+                video: video
+            )
+        }()
+
+        if let cached = StylizedTitleLogoService.shared.cachedLogo(
+            for: video,
+            override: override,
+            isPrivate: isPrivate
+        ), let image = UIImage(data: cached.imageData) {
+            resolvedPlayerClearLogoImage = image
+            clearLogoOverlayImageView.image = image
+            updatePlayerClearLogoPresentation(animated: false)
+            return
+        }
+
+        let headers = context.site?.headers ?? context.directHeaders
+        let tmdbApiKey = storage.tmdbApiKey()
+        playerClearLogoFetchTask = Task { [weak self] in
+            let resolved = await StylizedTitleLogoService.shared.resolveLogo(
+                for: video,
+                override: override,
+                headers: headers,
+                tmdbApiKey: tmdbApiKey,
+                isPrivate: isPrivate
+            )
+            guard !Task.isCancelled else { return }
+            let decodedImage = resolved.flatMap { UIImage(data: $0.imageData) }
+            await MainActor.run { [weak self] in
+                guard let self = self, !self.isDismissing else { return }
+                self.resolvedPlayerClearLogoImage = decodedImage
+                self.clearLogoOverlayImageView.image = decodedImage
+                self.updatePlayerClearLogoPresentation(animated: true)
+            }
+        }
+    }
+
+    private func updatePlayerClearLogoLayout() {
+        guard isViewLoaded,
+              !isReturningToMiniPortrait,
+              !context.isLive,
+              playerClearLogoVisibilityMode != .hidden,
+              let logoImage = resolvedPlayerClearLogoImage,
+              view.bounds.width > 40,
+              view.bounds.height > 40
+        else { return }
+
+        func toDuoRect(_ rect: CGRect) -> DuoLayoutRect {
+            guard !rect.isNull, !rect.isInfinite, rect.width > 0.5, rect.height > 0.5 else {
+                return .zero
+            }
+            return DuoLayoutRect(
+                x: Double(rect.origin.x),
+                y: Double(rect.origin.y),
+                width: Double(rect.size.width),
+                height: Double(rect.size.height)
+            )
+        }
+
+        let stageFrame: CGRect = {
+            if stageContainer.superview != nil && stageContainer.bounds.width > 40 && stageContainer.bounds.height > 40 {
+                return stageContainer.convert(stageContainer.bounds, to: view)
+            }
+            return view.bounds
+        }()
+        let aspect = Double(logoImage.size.width / max(logoImage.size.height, 1.0))
+        let topHudVisible = !topHudContainer.isHidden && topHudContainer.alpha > 0.01 && hudContainerView.alpha > 0.01
+        let topHudMaxY: Double = topHudVisible
+            ? Double(topHudContainer.convert(topHudContainer.bounds, to: view).maxY)
+            : 0.0
+        let bottomHudVisible = !bottomBarSurface.isHidden && bottomBarSurface.alpha > 0.01 && hudContainerView.alpha > 0.01
+        let bottomHudMinY: Double = bottomHudVisible
+            ? Double(bottomBarSurface.convert(bottomBarSurface.bounds, to: view).minY)
+            : Double(view.bounds.height)
+        let subRect: DuoLayoutRect = (!subtitleBackdropView.isHidden
+            && subtitleBackdropView.alpha > 0.01
+            && subtitleBackdropView.superview != nil)
+            ? toDuoRect(subtitleBackdropView.convert(subtitleBackdropView.bounds, to: view))
+            : .zero
+        let clockRect: DuoLayoutRect = (!alwaysClockSurface.isHidden
+            && alwaysClockSurface.alpha > 0.01
+            && alwaysClockSurface.superview != nil)
+            ? toDuoRect(alwaysClockSurface.convert(alwaysClockSurface.bounds, to: view))
+            : .zero
+        let snapshot = activePostureSnapshot ?? resolvedPostureSnapshot()
+
+        let layoutRect = DuoPostureLayoutMath.playerClearLogoOverlayRect(
+            position: playerClearLogoPosition,
+            stageRect: toDuoRect(stageFrame),
+            logoAspectRatio: aspect,
+            isPad: traitCollection.userInterfaceIdiom == .pad,
+            safeAreaTop: Double(view.safeAreaInsets.top),
+            safeAreaBottom: Double(view.safeAreaInsets.bottom),
+            safeAreaLeft: Double(view.safeAreaInsets.left),
+            safeAreaRight: Double(view.safeAreaInsets.right),
+            isHudVisible: isHudVisible,
+            topHudMaxY: topHudMaxY,
+            bottomHudMinY: bottomHudMinY,
+            subtitleRect: subRect,
+            topOcclusionRect: toDuoRect(snapshot.topEdgeOcclusionUnionRect),
+            bottomOcclusionRect: toDuoRect(snapshot.bottomEdgeOcclusionUnionRect),
+            hingeOcclusionRect: toDuoRect(snapshot.hingeOcclusionRect),
+            alwaysClockRect: clockRect
+        )
+        let targetFrame = CGRect(
+            x: layoutRect.x,
+            y: layoutRect.y,
+            width: layoutRect.width,
+            height: layoutRect.height
+        )
+        if !targetFrame.isEmpty {
+            clearLogoOverlayImageView.frame = targetFrame
+        }
+    }
+
+    private func updatePlayerClearLogoPresentation(animated: Bool) {
+        if isReturningToMiniPortrait
+            || context.isLive
+            || playerClearLogoVisibilityMode == .hidden
+            || resolvedPlayerClearLogoImage == nil
+        {
+            let hideChanges = {
+                self.clearLogoOverlayImageView.alpha = 0.0
+            }
+            if animated && !UIAccessibility.isReduceMotionEnabled && !clearLogoOverlayImageView.isHidden {
+                UIView.animate(
+                    withDuration: 0.22,
+                    delay: 0,
+                    options: [.allowUserInteraction, .beginFromCurrentState],
+                    animations: hideChanges,
+                    completion: { [weak self] _ in
+                        guard let self = self else { return }
+                        if self.clearLogoOverlayImageView.alpha < 0.01 {
+                            self.clearLogoOverlayImageView.isHidden = true
+                        }
+                    }
+                )
+            } else {
+                hideChanges()
+                clearLogoOverlayImageView.isHidden = true
+            }
+            return
+        }
+
+        if clearLogoOverlayImageView.image !== resolvedPlayerClearLogoImage {
+            clearLogoOverlayImageView.image = resolvedPlayerClearLogoImage
+        }
+        clearLogoOverlayImageView.isHidden = false
+        updatePlayerClearLogoLayout()
+
+        let targetAlpha: CGFloat
+        switch playerClearLogoVisibilityMode {
+        case .alwaysVisible:
+            targetAlpha = isHudVisible ? 0.94 : 0.84
+        case .fadeWithHud:
+            targetAlpha = isHudVisible ? 0.94 : 0.0
+        case .hidden:
+            targetAlpha = 0.0
+        }
+
+        let changes = {
+            self.clearLogoOverlayImageView.alpha = targetAlpha
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(
+                withDuration: 0.22,
+                delay: 0,
+                options: [.allowUserInteraction, .beginFromCurrentState],
+                animations: changes
+            )
+        } else {
+            changes()
+        }
     }
 
     private func selectAudioTrack(_ id: String?) {
@@ -6209,6 +6537,10 @@ public final class CinemaPlayerViewController: UIViewController,
         if isUsingPortraitHorizontalDeck || subtitleBackdropView.superview === portraitSubtitleDanmakuDeck {
             portraitSubtitleDanmakuDeck.alpha = 1.0
             portraitSubtitleDanmakuDeck.isHidden = false
+        }
+        if !clearLogoOverlayImageView.isHidden {
+            subtitleBackdropView.superview?.layoutIfNeeded()
+            updatePlayerClearLogoLayout()
         }
     }
 
@@ -7087,8 +7419,12 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func renderTimeSyncedExternalOrAiSubtitle(at positionMs: Int64) {
         guard isSubtitleVisible else {
+            let wasVisible = !subtitleBackdropView.isHidden
             subtitleBackdropView.isHidden = true
             subtitleLabel.text = nil
+            if wasVisible && !clearLogoOverlayImageView.isHidden {
+                updatePlayerClearLogoLayout()
+            }
             return
         }
         let activeCues: [SubtitleCueItem]
@@ -7110,8 +7446,12 @@ public final class CinemaPlayerViewController: UIViewController,
                 return
             }
         }
+        let wasVisible = !subtitleBackdropView.isHidden
         subtitleBackdropView.isHidden = true
         subtitleLabel.text = nil
+        if wasVisible && !clearLogoOverlayImageView.isHidden {
+            updatePlayerClearLogoLayout()
+        }
     }
 
     // MARK: - Floating AI Button Hub (Liquid Glass UIMenu), Strict 2-Layer Guided Flow & Plot Companion
@@ -7189,6 +7529,22 @@ public final class CinemaPlayerViewController: UIViewController,
         )
         primaryActions.append(styleMenu)
 
+        let danmuHuntAction = UIAction(
+            title: "AI 智能找弹幕并挂载",
+            image: MarcoSymbols.image("captions.bubble.fill", pointSize: 14)
+        ) { [weak self] _ in
+            self?.runAiGuardedAction(.huntAndMountDanmu)
+        }
+        primaryActions.append(danmuHuntAction)
+
+        let subtitleHuntAction = UIAction(
+            title: "AI 智能找字幕并精译挂载",
+            image: MarcoSymbols.image("text.magnifyingglass", pointSize: 14)
+        ) { [weak self] _ in
+            self?.runAiGuardedAction(.huntAndRefineSubtitle)
+        }
+        primaryActions.append(subtitleHuntAction)
+
         let companionAction = UIAction(
             title: "AI 剧情导览与观影问答",
             image: MarcoSymbols.image("bubble.left.and.text.bubble.right", pointSize: 14)
@@ -7213,17 +7569,47 @@ public final class CinemaPlayerViewController: UIViewController,
             labActionTitle = cleanName.isEmpty ? "AI 实验室与模型配置" : "AI 实验室配置（\(cleanName)）"
             labSymbol = "sparkles"
         }
-        let labSettingsAction = UIAction(
-            title: labActionTitle,
-            image: MarcoSymbols.image(labSymbol, pointSize: 14)
+
+        let configSubpageAction = UIAction(
+            title: "AI 模型与账号配置",
+            image: MarcoSymbols.image("slider.horizontal.3", pointSize: 14)
+        ) { [weak self] _ in
+            self?.runAiGuardedAction(.openAiConfigSubpage)
+        }
+        let featuresSubpageAction = UIAction(
+            title: "AI 智能功能中心",
+            image: MarcoSymbols.image("wand.and.stars", pointSize: 14)
+        ) { [weak self] _ in
+            self?.runAiGuardedAction(.openAiFeaturesSubpage)
+        }
+        let sourceWorkshopAction = UIAction(
+            title: "AI 多格式造源工坊",
+            image: MarcoSymbols.image("wrench.and.screwdriver", pointSize: 14)
+        ) { [weak self] _ in
+            self?.runAiGuardedAction(.openAiSourceWorkshop)
+        }
+        let labPortalAction = UIAction(
+            title: "AI 观影实验室门户",
+            image: MarcoSymbols.image("sparkles", pointSize: 14)
         ) { [weak self] _ in
             self?.runAiGuardedAction(.openLabSettings)
         }
 
+        let labSubmenu = UIMenu(
+            title: labActionTitle,
+            image: MarcoSymbols.image(labSymbol, pointSize: 14),
+            children: [
+                configSubpageAction,
+                featuresSubpageAction,
+                sourceWorkshopAction,
+                labPortalAction,
+            ]
+        )
+
         return UIMenu(
             title: "AI 观影与字幕精译",
             image: MarcoSymbols.image("sparkles", pointSize: 14),
-            children: [primaryGroup, labSettingsAction]
+            children: [primaryGroup, labSubmenu]
         )
     }
 
@@ -7239,9 +7625,9 @@ public final class CinemaPlayerViewController: UIViewController,
             promptAiLabPasscodeInPlayer(pendingAction: action)
             return
         }
-        if action == .openLabSettings {
+        if action.isLabNavigationAction {
             pendingAiQuickAction = nil
-            presentAiLabSettingsInPlayer(pendingAction: nil)
+            executePendingAiQuickAction(action)
             return
         }
         // Step 2 — Layer 2: Multi-instance API Key / OAuth / Local Credential Gate
@@ -7249,12 +7635,16 @@ public final class CinemaPlayerViewController: UIViewController,
             switch action {
             case .startSubtitleRefinement:
                 showToast("请先配置 AI 模型（API Key / OAuth / 本地模型），保存后自动开始精译")
+            case .huntAndMountDanmu:
+                showToast("请先配置 AI 模型（API Key / OAuth / 本地模型），保存后自动启动智能找弹幕")
+            case .huntAndRefineSubtitle:
+                showToast("请先配置 AI 模型（API Key / OAuth / 本地模型），保存后自动启动智能找字幕")
             case .openCompanionPanel:
                 showToast("请先配置 AI 模型（API Key / OAuth / 本地模型），保存后自动打开剧情导览")
-            case .openLabSettings:
+            case .openLabSettings, .openAiConfigSubpage, .openAiFeaturesSubpage, .openAiSourceWorkshop:
                 break
             }
-            presentAiLabSettingsInPlayer(pendingAction: action)
+            presentAiConfigurationSubpageInPlayer(pendingAction: action)
             return
         }
         // Step 3 — Execute action immediately
@@ -7288,14 +7678,14 @@ public final class CinemaPlayerViewController: UIViewController,
                 self.refreshAiFloatingButtonAppearance()
                 self.scheduleLegacyMenuUpdateIfNeeded([.aiFloating, .danmuSubtitle])
                 self.showToast("AI 实验室已解锁（\(claims.subject)）")
-                if pendingAction == .openLabSettings {
+                if pendingAction.isLabNavigationAction {
                     self.pendingAiQuickAction = nil
-                    self.presentAiLabSettingsInPlayer(pendingAction: nil)
+                    self.executePendingAiQuickAction(pendingAction)
                 } else if self.hasUsableAiCredentials() {
                     self.pendingAiQuickAction = nil
                     self.executePendingAiQuickAction(pendingAction)
                 } else {
-                    self.presentAiLabSettingsInPlayer(pendingAction: pendingAction)
+                    self.presentAiConfigurationSubpageInPlayer(pendingAction: pendingAction)
                 }
             case .failure(let err):
                 MarcoHaptics.error()
@@ -7307,19 +7697,27 @@ public final class CinemaPlayerViewController: UIViewController,
         MarcoModalPresenter.topPresenter(from: self).present(alert, animated: true)
     }
 
-    private func presentAiLabSettingsInPlayer(pendingAction: PendingAiQuickAction?) {
-        pendingAiQuickAction = pendingAction
+    private func presentModalSafely(_ viewController: UIViewController, sourceView: UIView? = nil) {
         cancelHudAutoHide()
-        let vc = AiLabSettingsViewController(
-            store: AppStateStore.shared
-        ) { [weak self] in
+        let options = makePostureAwareModalOptions(
+            detents: [.medium, .large],
+            preferredFormSheetSize: CGSize(width: 500, height: 600),
+            sourceView: sourceView ?? aiFloatingButton,
+            wrapInNavigationController: true
+        )
+        MarcoModalPresenter.present(viewController, from: self, options: options)
+        attachExternalModalDismissDelegateIfNeeded()
+    }
+
+    private func makeAiLabModalDismissHandler() -> (() -> Void) {
+        return { [weak self] in
             guard let self = self else { return }
             self.handlePresentedModalDidDismiss()
             self.refreshAiFloatingButtonAppearance()
             self.scheduleLegacyMenuUpdateIfNeeded([.aiFloating, .danmuSubtitle])
             if let pending = self.pendingAiQuickAction,
                AppStateStore.shared.isAiLabUnlocked,
-               self.hasUsableAiCredentials()
+               (pending.isLabNavigationAction || self.hasUsableAiCredentials())
             {
                 self.pendingAiQuickAction = nil
                 self.executePendingAiQuickAction(pending)
@@ -7327,24 +7725,212 @@ public final class CinemaPlayerViewController: UIViewController,
                 self.pendingAiQuickAction = nil
             }
         }
-        let options = makePostureAwareModalOptions(
-            detents: [.medium, .large],
-            preferredFormSheetSize: CGSize(width: 500, height: 600),
-            sourceView: aiFloatingButton,
-            wrapInNavigationController: true
+    }
+
+    private func presentAiLabSettingsInPlayer(pendingAction: PendingAiQuickAction?) {
+        pendingAiQuickAction = pendingAction
+        let vc = AiLabSettingsViewController(
+            store: AppStateStore.shared,
+            onDismissed: makeAiLabModalDismissHandler()
         )
-        MarcoModalPresenter.present(vc, from: self, options: options)
-        attachExternalModalDismissDelegateIfNeeded()
+        presentModalSafely(vc, sourceView: aiFloatingButton)
+    }
+
+    private func presentAiConfigurationSubpageInPlayer(pendingAction: PendingAiQuickAction?) {
+        pendingAiQuickAction = pendingAction
+        let vc = AiConfigurationSubpageViewController(
+            store: AppStateStore.shared,
+            onDismissed: makeAiLabModalDismissHandler()
+        )
+        presentModalSafely(vc, sourceView: aiFloatingButton)
+    }
+
+    private func presentAiFeaturesSubpageInPlayer(pendingAction: PendingAiQuickAction?) {
+        pendingAiQuickAction = pendingAction
+        let vc = AiFeaturesSubpageViewController(
+            store: AppStateStore.shared,
+            onDismissed: makeAiLabModalDismissHandler()
+        )
+        presentModalSafely(vc, sourceView: aiFloatingButton)
+    }
+
+    private func presentAiSourceWorkshopInPlayer(pendingAction: PendingAiQuickAction?) {
+        pendingAiQuickAction = pendingAction
+        let vc = AiSourceWorkshopViewController(
+            store: AppStateStore.shared,
+            onDismissed: makeAiLabModalDismissHandler()
+        )
+        presentModalSafely(vc, sourceView: aiFloatingButton)
     }
 
     private func executePendingAiQuickAction(_ action: PendingAiQuickAction) {
         switch action {
         case .startSubtitleRefinement(let mode):
             triggerAiSubtitleRefinement(mode: mode, showIntroToast: true)
+        case .huntAndMountDanmu:
+            triggerAiSmartDanmuHunt()
+        case .huntAndRefineSubtitle:
+            triggerAiSmartSubtitleHunt()
         case .openCompanionPanel:
             presentAiCompanionSheet()
         case .openLabSettings:
             presentAiLabSettingsInPlayer(pendingAction: nil)
+        case .openAiConfigSubpage:
+            presentAiConfigurationSubpageInPlayer(pendingAction: nil)
+        case .openAiFeaturesSubpage:
+            presentAiFeaturesSubpageInPlayer(pendingAction: nil)
+        case .openAiSourceWorkshop:
+            presentAiSourceWorkshopInPlayer(pendingAction: nil)
+        }
+    }
+
+    private func triggerAiSmartDanmuHunt() {
+        guard !context.isLive else { return }
+        if context.isPrivate {
+            showToast("隐私空间已硬性禁用外部 AI 联网请求")
+            return
+        }
+        let title = context.video.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else {
+            showToast("当前影片缺少剧名，无法检索弹幕")
+            return
+        }
+
+        aiDanmuHuntTask?.cancel()
+        showToast("AI 智能弹幕猎手正在搜索弹幕…")
+
+        let epIndex = currentEpisodeIndex + 1
+        let epName = currentEpisode()?.name ?? ""
+        let year = context.video.year
+        let settings = storage.danmuSettings()
+        let isPrivate = context.isPrivate
+        let hunter = AiSmartDanmuHunterService(
+            aiService: AppStateStore.shared.aiService,
+            danmuService: danmuService
+        )
+
+        aiDanmuHuntTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let result = try await hunter.huntAndMountComments(
+                    rawTitle: title,
+                    episodeIndex: epIndex,
+                    episodeName: epName,
+                    year: year,
+                    settings: settings,
+                    includePublicFallback: true,
+                    isPrivateSpace: isPrivate
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self = self, !self.isDismissing else { return }
+                    if !result.comments.isEmpty {
+                        if !self.danmakuView.isDanmakuEnabled {
+                            self.danmakuView.isDanmakuEnabled = true
+                            self.danmuSettings.enabled = true
+                            self.storage.saveDanmuSettings(self.danmuSettings)
+                            self.refreshDanmakuButtonAppearance()
+                            self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+                        }
+                        self.danmakuView.load(comments: result.comments)
+                        self.danmakuView.updatePlaybackTime(ms: self.currentPositionMs, isPlaying: self.isPlaying)
+                        MarcoHaptics.success()
+                        self.showToast(result.sourceSummary)
+                    } else {
+                        self.showToast(result.sourceSummary)
+                    }
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self = self, !self.isDismissing else { return }
+                    MarcoHaptics.error()
+                    self.showToast("AI 找弹幕失败：\(AiService.redactSecret(error.localizedDescription))")
+                }
+            }
+        }
+    }
+
+    private func triggerAiSmartSubtitleHunt() {
+        guard !context.isLive else { return }
+        if context.isPrivate {
+            showToast("隐私空间已硬性禁用外部 AI 联网请求")
+            return
+        }
+        let title = context.video.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else {
+            showToast("当前影片缺少剧名，无法检索字幕")
+            return
+        }
+
+        aiSubtitleHuntTask?.cancel()
+        showToast("AI 智能字幕猎手正在检索并精译字幕…")
+
+        let epIndex = currentEpisodeIndex + 1
+        let epName = currentEpisode()?.name ?? ""
+        let year = context.video.year
+        let durationMs = currentDurationMs
+        let aiCfg = storage.aiConfig()
+        let displayStyle = aiCfg.subtitleDisplayStyle
+        let refinementMode: AiSubtitleRefinementMode = aiCfg.subtitleRefinementMode == .off
+            ? .overwriteIncomplete
+            : aiCfg.subtitleRefinementMode
+        let isPrivate = context.isPrivate
+        let hunter = AiSmartSubtitleHunterService(
+            aiService: AppStateStore.shared.aiService,
+            refinementService: aiSubtitleRefiner
+        )
+
+        aiSubtitleHuntTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let result = try await hunter.huntAndRefineSubtitle(
+                    rawTitle: title,
+                    year: year,
+                    episodeIndex: epIndex,
+                    episodeName: epName,
+                    videoDurationMs: durationMs,
+                    enableBilingualRefinement: true,
+                    displayStyle: displayStyle,
+                    refinementMode: refinementMode,
+                    isPrivateSpace: isPrivate
+                )
+                guard !Task.isCancelled else { return }
+                let rawText = (try? String(contentsOf: result.localUtf8FileUrl, encoding: .utf8))
+                    ?? SubtitleDocumentCodec.serializeSrt(result.cues, style: displayStyle)
+                await MainActor.run { [weak self] in
+                    guard let self = self, !self.isDismissing else { return }
+                    let key = Self.externalSubtitleKey(for: result.track)
+                    self.parsedExternalCuesByKey[key] = result.cues
+                    self.rawExternalTextByKey[key] = rawText
+                    self.localUtf8FileUrlByKey[key] = result.localUtf8FileUrl
+                    self.locallyImportedExternalSubtitles.removeAll { Self.externalSubtitleKey(for: $0) == key }
+                    self.locallyImportedExternalSubtitles.insert(result.track, at: 0)
+                    self.availableExternalSubtitles = self.resolvedExternalSubtitlesForCurrentEpisode()
+                    self.selectExternalSubtitleTrack(result.track, displayIndex: 0, showBannerToast: false)
+                    if result.wasAiRefined {
+                        self.aiRefinedSubtitleCues = result.cues
+                        self.isUsingAiRefinedSubtitle = true
+                        self.aiSubtitleDisplayStyle = displayStyle
+                        self.renderTimeSyncedExternalOrAiSubtitle(at: self.currentPositionMs)
+                        self.refreshAiFloatingButtonAppearance()
+                        self.scheduleLegacyMenuUpdateIfNeeded([.aiFloating, .danmuSubtitle])
+                    }
+                    MarcoHaptics.success()
+                    self.showToast("已挂载字幕（\(result.sourceSummary)）")
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self = self, !self.isDismissing else { return }
+                    MarcoHaptics.error()
+                    self.showToast("AI 找字幕失败：\(AiService.redactSecret(error.localizedDescription))")
+                }
+            }
         }
     }
 
@@ -7361,11 +7947,10 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         guard hasUsableAiCredentials() else {
             showToast("请先配置 AI 模型（API Key / OAuth / 本地模型），保存后自动打开剧情导览")
-            presentAiLabSettingsInPlayer(pendingAction: .openCompanionPanel)
+            presentAiConfigurationSubpageInPlayer(pendingAction: .openCompanionPanel)
             return
         }
         _ = ensureAiSubtitleConfigEnabledIfCredsReady()
-        cancelHudAutoHide()
         let epName = currentEpisode()?.name ?? ""
         let epNumber = currentEpisodeIndex + 1
         let companion = CinemaAiCompanionSheetViewController(
@@ -7381,14 +7966,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 self?.handlePresentedModalDidDismiss()
             }
         )
-        let options = makePostureAwareModalOptions(
-            detents: [.medium, .large],
-            preferredFormSheetSize: CGSize(width: 500, height: 600),
-            sourceView: aiFloatingButton,
-            wrapInNavigationController: true
-        )
-        MarcoModalPresenter.present(companion, from: self, options: options)
-        attachExternalModalDismissDelegateIfNeeded()
+        presentModalSafely(companion, sourceView: aiFloatingButton)
     }
 
     // MARK: - Live TV Channel Switching & EPG Deck

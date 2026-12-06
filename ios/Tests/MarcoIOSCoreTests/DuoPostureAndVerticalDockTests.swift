@@ -146,9 +146,9 @@ final class DuoPostureAndVerticalDockTests: XCTestCase {
             XCTAssertEqual(metrics.leadingPaneRect, metrics.bounds)
             XCTAssertEqual(metrics.trailingPaneRect, .zero)
 
-            // Top-row trailing avoidance reserves V23 calibrated 156pt status/camera clearance
+            // Top-row trailing avoidance reserves V26 camera-hugging 116pt inner clearance
             let trailingAvoid = DuoPostureLayoutMath.duoTopRowTrailingAvoidance(for: metrics)
-            XCTAssertEqual(trailingAvoid, 156.0, accuracy: 1e-6)
+            XCTAssertEqual(trailingAvoid, 116.0, accuracy: 1e-6)
         }
     }
 
@@ -178,7 +178,7 @@ final class DuoPostureAndVerticalDockTests: XCTestCase {
         XCTAssertEqual(metrics.contentRightInsetForVerticalDock, 0.0, accuracy: 1e-6)
         XCTAssertEqual(metrics.topNavAnchorRect, .zero)
         XCTAssertEqual(DuoPostureLayoutMath.duoInnerPortraitBottomDockMaxWidth, 430.0, accuracy: 1e-6)
-        XCTAssertEqual(DuoPostureLayoutMath.duoTopRowTrailingAvoidance(for: metrics), 156.0, accuracy: 1e-6)
+        XCTAssertEqual(DuoPostureLayoutMath.duoTopRowTrailingAvoidance(for: metrics), 116.0, accuracy: 1e-6)
     }
 
     // MARK: - 4. Partially Folded Tabletop (Simulated & Runtime-Reflected Horizontal Crease)

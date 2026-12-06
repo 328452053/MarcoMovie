@@ -195,8 +195,8 @@ final class V23DuoOfficialAlignmentAndRotationTests: XCTestCase {
         XCTAssertEqual(outerWithSplitOcclusion.topRightCameraReservedRect, expectedUnion)
         XCTAssertEqual(outerWithSplitOcclusion.statusHeaderGeometry.topEdgeOcclusionUnionRect, expectedUnion)
 
-        // Trailing avoidance must clear the leftmost split occlusion (482 - 248 + 12 = 246pt > baseline 208pt)
-        let expectedTrailingAvoid = (482.0 - 248.0) + 12.0
+        // Trailing avoidance must clear the leftmost split occlusion (482 - 248 + 10 = 244pt > baseline 88pt)
+        let expectedTrailingAvoid = (482.0 - 248.0) + 10.0
         XCTAssertEqual(
             outerWithSplitOcclusion.statusHeaderGeometry.topRowTrailingAvoidance,
             expectedTrailingAvoid,
@@ -208,10 +208,10 @@ final class V23DuoOfficialAlignmentAndRotationTests: XCTestCase {
             accuracy: 1e-6
         )
 
-        // contentBelowStatusMinY must clear occlusion union bottom + 12pt (80 + 12 = 92pt > baseline 86pt)
+        // contentBelowStatusMinY must clear top-bar horizontal occlusion bottom + 10pt (80 + 10 = 90pt > baseline 76pt)
         XCTAssertEqual(
             outerWithSplitOcclusion.statusHeaderGeometry.contentBelowStatusMinY,
-            92.0,
+            90.0,
             accuracy: 1e-6
         )
 
@@ -251,14 +251,14 @@ final class V23DuoOfficialAlignmentAndRotationTests: XCTestCase {
         XCTAssertEqual(opGeo.rowCenterY, 48.0, accuracy: 1e-6)
         XCTAssertEqual(opGeo.statusBandHeight, 54.0, accuracy: 1e-6)
         XCTAssertEqual(opGeo.topRowLeadingAvoidance, 20.0, accuracy: 1e-6)
-        XCTAssertEqual(opGeo.topRowTrailingAvoidance, 208.0, accuracy: 1e-6)
+        XCTAssertEqual(opGeo.topRowTrailingAvoidance, 88.0, accuracy: 1e-6)
         XCTAssertEqual(opGeo.verticalRailWidth, 56.0, accuracy: 1e-6)
         XCTAssertEqual(opGeo.verticalRailEdgeOffset, 20.0, accuracy: 1e-6)
         XCTAssertEqual(opGeo.verticalRailEdgeOffset + opGeo.verticalRailWidth * 0.5, 48.0, accuracy: 1e-6)
         XCTAssertEqual(opGeo.verticalRailLowerBias, 0.62, accuracy: 1e-6)
         XCTAssertEqual(opGeo.verticalRailTopClearance, 182.0, accuracy: 1e-6)
         XCTAssertEqual(opGeo.leadingBackButtonSize, 48.0, accuracy: 1e-6)
-        XCTAssertEqual(opGeo.contentBelowStatusMinY, 88.0, accuracy: 1e-6)
+        XCTAssertEqual(opGeo.contentBelowStatusMinY, 76.0, accuracy: 1e-6)
         XCTAssertEqual(opGeo.verticalRailEdge, .trailing)
         XCTAssertFalse(opGeo.isCompactRailDensity)
 
@@ -268,7 +268,7 @@ final class V23DuoOfficialAlignmentAndRotationTests: XCTestCase {
             width: opGeo.leadingBackButtonSize,
             height: opGeo.leadingBackButtonSize
         )
-        let opCameraCluster = DuoLayoutRect(x: 482.0 - 196.0, y: 21.0, width: 184.0, height: 54.0) // centerY = 48, height = 54
+        let opCameraCluster = DuoLayoutRect(x: 482.0 - 78.0, y: 21.0, width: 66.0, height: 54.0) // centerY = 48, height = 54
         let opSearchBar = DuoLayoutRect(x: 12.0, y: opGeo.contentBelowStatusMinY, width: 482.0 - 112.0, height: 38.0)
         XCTAssertEqual(opBackButton.midY, opCameraCluster.midY, accuracy: 1e-6)
         XCTAssertFalse(opBackButton.intersects(opCameraCluster))
@@ -292,7 +292,7 @@ final class V23DuoOfficialAlignmentAndRotationTests: XCTestCase {
         XCTAssertEqual(olTrailGeo.rowCenterY, 40.0, accuracy: 1e-6)
         XCTAssertEqual(olTrailGeo.statusBandHeight, 46.0, accuracy: 1e-6)
         XCTAssertEqual(olTrailGeo.topRowLeadingAvoidance, 20.0, accuracy: 1e-6)
-        XCTAssertEqual(olTrailGeo.topRowTrailingAvoidance, 100.0, accuracy: 1e-6)
+        XCTAssertEqual(olTrailGeo.topRowTrailingAvoidance, 88.0, accuracy: 1e-6)
         XCTAssertEqual(olTrailGeo.verticalRailWidth, 52.0, accuracy: 1e-6)
         XCTAssertEqual(olTrailGeo.verticalRailEdgeOffset, 22.0, accuracy: 1e-6)
         XCTAssertEqual(olTrailGeo.verticalRailEdgeOffset + olTrailGeo.verticalRailWidth * 0.5, 48.0, accuracy: 1e-6)
@@ -316,7 +316,7 @@ final class V23DuoOfficialAlignmentAndRotationTests: XCTestCase {
         )
         let olLeadGeo = outerLandLeading.statusHeaderGeometry
         XCTAssertEqual(olLeadGeo.rowCenterY, 40.0, accuracy: 1e-6)
-        XCTAssertEqual(olLeadGeo.topRowLeadingAvoidance, 100.0, accuracy: 1e-6)
+        XCTAssertEqual(olLeadGeo.topRowLeadingAvoidance, 88.0, accuracy: 1e-6)
         XCTAssertEqual(olLeadGeo.topRowTrailingAvoidance, 20.0, accuracy: 1e-6)
         XCTAssertEqual(olLeadGeo.verticalRailEdge, .leading)
         XCTAssertEqual(outerLandLeading.verticalSideDockRect.midX, 48.0, accuracy: 1e-6)
@@ -336,18 +336,18 @@ final class V23DuoOfficialAlignmentAndRotationTests: XCTestCase {
         XCTAssertEqual(ilGeo.rowCenterY, 48.0, accuracy: 1e-6)
         XCTAssertEqual(ilGeo.statusBandHeight, 44.0, accuracy: 1e-6)
         XCTAssertEqual(ilGeo.topRowLeadingAvoidance, 20.0, accuracy: 1e-6)
-        XCTAssertEqual(ilGeo.topRowTrailingAvoidance, 156.0, accuracy: 1e-6)
+        XCTAssertEqual(ilGeo.topRowTrailingAvoidance, 116.0, accuracy: 1e-6)
         XCTAssertEqual(ilGeo.verticalRailWidth, 56.0, accuracy: 1e-6)
         XCTAssertEqual(ilGeo.verticalRailEdgeOffset, 20.0, accuracy: 1e-6)
         XCTAssertEqual(ilGeo.verticalRailLowerBias, 0.62, accuracy: 1e-6)
         XCTAssertEqual(ilGeo.verticalRailTopClearance, 136.0, accuracy: 1e-6)
         XCTAssertEqual(ilGeo.leadingBackButtonSize, 44.0, accuracy: 1e-6)
-        XCTAssertEqual(ilGeo.contentBelowStatusMinY, 78.0, accuracy: 1e-6)
+        XCTAssertEqual(ilGeo.contentBelowStatusMinY, 76.0, accuracy: 1e-6)
         XCTAssertEqual(ilGeo.verticalRailEdge, .trailing)
         XCTAssertFalse(ilGeo.isCompactRailDensity)
 
         let ilTopRightPills = DuoLayoutRect(x: 950.0 - ilGeo.topRowTrailingAvoidance - 180.0, y: ilGeo.rowCenterY - 20.0, width: 180.0, height: 40.0)
-        let ilCameraStatus = DuoLayoutRect(x: 950.0 - 144.0, y: 26.0, width: 132.0, height: 44.0) // centerY = 48
+        let ilCameraStatus = DuoLayoutRect(x: 950.0 - 106.0, y: 26.0, width: 94.0, height: 44.0) // centerY = 48
         let ilRightDetailPane = DuoLayoutRect(x: 300.0, y: ilGeo.contentBelowStatusMinY, width: 550.0, height: 600.0)
         XCTAssertEqual(ilTopRightPills.midY, ilCameraStatus.midY, accuracy: 1e-6)
         XCTAssertFalse(ilTopRightPills.intersects(ilCameraStatus))
@@ -368,11 +368,11 @@ final class V23DuoOfficialAlignmentAndRotationTests: XCTestCase {
         XCTAssertEqual(ipGeo.rowCenterY, 48.0, accuracy: 1e-6)
         XCTAssertEqual(ipGeo.statusBandHeight, 44.0, accuracy: 1e-6)
         XCTAssertEqual(ipGeo.topRowLeadingAvoidance, 20.0, accuracy: 1e-6)
-        XCTAssertEqual(ipGeo.topRowTrailingAvoidance, 156.0, accuracy: 1e-6)
+        XCTAssertEqual(ipGeo.topRowTrailingAvoidance, 116.0, accuracy: 1e-6)
         XCTAssertEqual(ipGeo.verticalRailWidth, 0.0, accuracy: 1e-6)
         XCTAssertEqual(ipGeo.verticalRailEdge, .none)
         XCTAssertEqual(ipGeo.leadingBackButtonSize, 44.0, accuracy: 1e-6)
-        XCTAssertEqual(ipGeo.contentBelowStatusMinY, 78.0, accuracy: 1e-6)
+        XCTAssertEqual(ipGeo.contentBelowStatusMinY, 76.0, accuracy: 1e-6)
 
         // 3E. Tabletop Hover (678 × 950, Horizontal Crease 455..495)
         let tabletop = DuoPostureLayoutMath.resolvePosture(
@@ -388,8 +388,8 @@ final class V23DuoOfficialAlignmentAndRotationTests: XCTestCase {
         let ttGeo = tabletop.statusHeaderGeometry
         XCTAssertEqual(ttGeo.rowCenterY, 48.0, accuracy: 1e-6)
         XCTAssertEqual(ttGeo.statusBandHeight, 44.0, accuracy: 1e-6)
-        XCTAssertEqual(ttGeo.topRowTrailingAvoidance, 156.0, accuracy: 1e-6)
-        XCTAssertEqual(ttGeo.contentBelowStatusMinY, 78.0, accuracy: 1e-6)
+        XCTAssertEqual(ttGeo.topRowTrailingAvoidance, 116.0, accuracy: 1e-6)
+        XCTAssertEqual(ttGeo.contentBelowStatusMinY, 76.0, accuracy: 1e-6)
         XCTAssertEqual(ttGeo.leadingBackButtonSize, 44.0, accuracy: 1e-6)
         XCTAssertEqual(ttGeo.verticalRailEdge, .none)
 
@@ -412,12 +412,12 @@ final class V23DuoOfficialAlignmentAndRotationTests: XCTestCase {
         XCTAssertEqual(bkGeo.rowCenterY, 48.0, accuracy: 1e-6)
         XCTAssertEqual(bkGeo.statusBandHeight, 44.0, accuracy: 1e-6)
         XCTAssertEqual(bkGeo.topRowLeadingAvoidance, 20.0, accuracy: 1e-6)
-        XCTAssertEqual(bkGeo.topRowTrailingAvoidance, 156.0, accuracy: 1e-6)
+        XCTAssertEqual(bkGeo.topRowTrailingAvoidance, 116.0, accuracy: 1e-6)
         XCTAssertEqual(bkGeo.verticalRailWidth, 56.0, accuracy: 1e-6)
         XCTAssertEqual(bkGeo.verticalRailEdgeOffset, 20.0, accuracy: 1e-6)
         XCTAssertEqual(bkGeo.verticalRailLowerBias, 0.62, accuracy: 1e-6)
         XCTAssertEqual(bkGeo.leadingBackButtonSize, 44.0, accuracy: 1e-6)
-        XCTAssertEqual(bkGeo.contentBelowStatusMinY, 78.0, accuracy: 1e-6)
+        XCTAssertEqual(bkGeo.contentBelowStatusMinY, 76.0, accuracy: 1e-6)
         XCTAssertEqual(bkGeo.verticalRailEdge, .trailing)
 
         let bookRightDetail = DuoLayoutRect(
@@ -426,7 +426,7 @@ final class V23DuoOfficialAlignmentAndRotationTests: XCTestCase {
             width: book.trailingPaneRect.width,
             height: 678.0 - bkGeo.contentBelowStatusMinY
         )
-        let bookCameraCluster = DuoLayoutRect(x: 951.0 - 144.0, y: 26.0, width: 132.0, height: 44.0)
+        let bookCameraCluster = DuoLayoutRect(x: 951.0 - 106.0, y: 26.0, width: 94.0, height: 44.0)
         XCTAssertFalse(bookRightDetail.intersects(book.hingeOcclusionRect))
         XCTAssertFalse(bookRightDetail.intersects(bookCameraCluster))
         XCTAssertFalse(bookRightDetail.intersects(book.verticalSideDockRect))

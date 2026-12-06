@@ -933,11 +933,127 @@ public enum LogoTitleContentVerifier {
         "颁奖", "电影周", "金鸡", "百花", "金爵", "金像", "金马",
     ]
 
+    /// Corporate, industrial, institutional, and trademark terms rejected when absent from the movie/series
+    /// target/original/aka titles. ASCII terms use strict word-boundary token membership (so `"inception"`
+    /// is never flagged as `"inc"`); CJK terms and `®`/`™` symbols use script-normalized substring matching.
+    public static let corporateTrademarkBlacklist: [String] = [
+        // English corporate / industry / trademark terms
+        "maritime", "shipping", "logistics", "holdings", "capital", "ventures",
+        "consulting", "solutions", "technologies", "technology", "industries", "industrial",
+        "enterprise", "enterprises", "corporation", "corp", "inc", "llc",
+        "ltd", "limited", "gmbh", "plc", "group", "bank",
+        "banking", "finance", "financial", "insurance", "telecom", "motors",
+        "automotive", "airlines", "airways", "aviation", "pharma", "pharmaceutical",
+        "healthcare", "medical", "realty", "properties", "construction", "engineering",
+        "energy", "petroleum", "mining", "chemicals", "manufacturing", "electronics",
+        "software", "systems", "networks", "partners", "associates", "foundation",
+        "institute", "university", "college", "hospital", "clinic", "hotel",
+        "resort", "restaurant", "foods", "beverages", "brewery", "winery",
+        "apparel", "cosmetics", "retail", "supermarket", "wholesale", "trademark",
+        "registered", "®", "™",
+        // Chinese corporate / industry / institutional terms
+        "有限公司", "有限责任公司", "股份有限公司", "集团", "实业", "科技",
+        "商贸", "贸易", "物流", "航运", "海运", "金融",
+        "证券", "基金", "保险", "银行", "地产", "房产",
+        "置业", "建筑", "工程", "建材", "能源", "化工",
+        "医药", "医疗", "医院", "教育", "培训", "学校",
+        "学院", "大学", "律师", "律所", "咨询", "餐饮",
+        "酒店", "汽车", "航空", "商标", "企业",
+    ]
+
+    /// Tight allowlist of genuine film/TV qualifier words permitted alongside short (`<= 2` core words)
+    /// Latin/English titles during OCR verification.
+    public static let allowedShortTitleFilmTvQualifierWords: Set<String> = [
+        "movie", "film", "films", "series", "season", "part", "episode", "chapter",
+        "official", "original", "cinema", "pictures", "animated", "animation",
+        "special", "edition", "vol", "volume", "collection", "trilogy", "saga",
+        "chronicles", "story", "tale", "legend", "tv", "hd", "imax", "uncut",
+        "extended", "remastered",
+    ]
+
+    private static let allowedShortTitleRomanNumerals: Set<String> = [
+        "ii", "iii", "iv", "vi", "vii", "viii", "ix",
+        "xi", "xii", "xiii", "xiv", "xv", "xvi", "xvii", "xviii", "xix", "xx",
+    ]
+
+    private static let shortTitleSeasonOrFormatCodeRegex = try! NSRegularExpression(
+        pattern: #"^(?:s\d{1,2}|ep\d{1,3}|pt\d{1,2}|2d|3d|4k|8k)$"#,
+        options: []
+    )
+
     private static let ocrMaxPixelSize = 680
 
     private static let englishStopwords: Set<String> = [
         "the", "of", "a", "an", "and", "in", "to", "for", "on", "at", "by",
     ]
+
+    private static func isAllowedShortTitleNumeralOrCode(_ token: String) -> Bool {
+        guard !token.isEmpty else { return false }
+        if token.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            return true
+        }
+        if allowedShortTitleRomanNumerals.contains(token) {
+            return true
+        }
+        let range = NSRange(token.startIndex..., in: token)
+        return shortTitleSeasonOrFormatCodeRegex.firstMatch(in: token, range: range) != nil
+    }
+
+    private static func firstUnknownExtraShortTitleLatinWord(
+        in recognizedLatinTokens: [String],
+        targetAllLatinTokenSet: Set<String>,
+        targetAllCompactForms: Set<String>
+    ) -> String? {
+        for token in recognizedLatinTokens where token.count >= 2 {
+            if targetAllLatinTokenSet.contains(token)
+                || targetAllCompactForms.contains(token)
+                || englishStopwords.contains(token)
+                || allowedShortTitleFilmTvQualifierWords.contains(token)
+                || isAllowedShortTitleNumeralOrCode(token)
+            {
+                continue
+            }
+            return token
+        }
+        return nil
+    }
+
+    private static func firstBlockedCorporateTrademarkTerm(
+        recognizedText: String,
+        rawNormalizedRecognized: String,
+        rawCompact: String,
+        recognizedNorm: String,
+        rawRecognizedLatinTokenSet: Set<String>,
+        rawTargetJoined: String,
+        targetRawCompactCombined: String,
+        rawTargetLatinTokenSet: Set<String>
+    ) -> String? {
+        for term in corporateTrademarkBlacklist {
+            if term == "®" || term == "™" {
+                if (recognizedText.contains(term) || rawNormalizedRecognized.contains(term))
+                    && !rawTargetJoined.contains(term)
+                {
+                    return term
+                }
+            } else if term.unicodeScalars.allSatisfy({ $0.isASCII }) {
+                let lowerTerm = term.lowercased()
+                if rawRecognizedLatinTokenSet.contains(lowerTerm)
+                    && !rawTargetLatinTokenSet.contains(lowerTerm)
+                {
+                    return term
+                }
+            } else {
+                let normTerm = compactWithoutNoiseStripping(term)
+                guard !normTerm.isEmpty else { continue }
+                if (rawCompact.contains(normTerm) || recognizedNorm.contains(normTerm))
+                    && !targetRawCompactCombined.contains(normTerm)
+                {
+                    return term
+                }
+            }
+        }
+        return nil
+    }
 
     private static let noiseRegexes: [NSRegularExpression] = [
         try! NSRegularExpression(
@@ -1081,6 +1197,7 @@ public enum LogoTitleContentVerifier {
             rawTargetParts.append(orig)
         }
         rawTargetParts.append(contentsOf: akaTitles)
+        let targetRawJoined = rawTargetParts.joined(separator: " ")
         let targetRawCombined = rawTargetParts
             .map { compactWithoutNoiseStripping($0) }
             .filter { !$0.isEmpty }
@@ -1101,6 +1218,30 @@ public enum LogoTitleContentVerifier {
             }
         }
 
+        let rawNormalizedRecognized = normalizeScriptAndCase(recognizedText)
+        let rawRecognizedLatinTokenSet = Set(extractLatinTokens(from: rawNormalizedRecognized))
+        var rawTargetLatinTokenSet = Set<String>()
+        for part in rawTargetParts {
+            rawTargetLatinTokenSet.formUnion(extractLatinTokens(from: normalizeScriptAndCase(part)))
+        }
+        if let blockedCorporate = firstBlockedCorporateTrademarkTerm(
+            recognizedText: recognizedText,
+            rawNormalizedRecognized: rawNormalizedRecognized,
+            rawCompact: rawCompact,
+            recognizedNorm: recognizedNorm,
+            rawRecognizedLatinTokenSet: rawRecognizedLatinTokenSet,
+            rawTargetJoined: targetRawJoined,
+            targetRawCompactCombined: targetRawCombined,
+            rawTargetLatinTokenSet: rawTargetLatinTokenSet
+        ) {
+            return LogoTitleVerificationResult(
+                accepted: false,
+                recognizedText: recognizedText,
+                matchedRatio: 0.0,
+                reason: "corporate_trademark_rejected:\(blockedCorporate)"
+            )
+        }
+
         let candidateForms = buildCandidateTargetForms(
             targetTitle: targetTitle,
             originalTitle: originalTitle,
@@ -1115,6 +1256,21 @@ public enum LogoTitleContentVerifier {
             )
         }
 
+        var targetAllLatinTokenSet = rawTargetLatinTokenSet
+        var targetAllCompactForms = Set<String>()
+        for form in candidateForms {
+            let formBoundary = stripNoisePreservingBoundaries(form)
+            let formLatinTokens = extractLatinTokens(from: formBoundary)
+            targetAllLatinTokenSet.formUnion(formLatinTokens)
+            let formCoreTokens = filterCoreLatinWords(formLatinTokens)
+            if !formLatinTokens.isEmpty {
+                targetAllCompactForms.insert(formLatinTokens.joined())
+            }
+            if !formCoreTokens.isEmpty {
+                targetAllCompactForms.insert(formCoreTokens.joined())
+            }
+        }
+
         let recognizedHan = extractHanCharacters(from: recognizedNorm)
         let recognizedHanAndKana = extractHanAndKanaCharacters(from: recognizedNorm)
         let recognizedWordBoundary = stripNoisePreservingBoundaries(recognizedText)
@@ -1124,6 +1280,7 @@ public enum LogoTitleContentVerifier {
 
         var bestRatio = 0.0
         var sawExcessiveText = false
+        var firstShortTitleUnknownWord: String?
 
         for form in candidateForms {
             let formNorm = normalizeForTitleComparison(form)
@@ -1307,6 +1464,27 @@ public enum LogoTitleContentVerifier {
                 }
 
                 if tokenCountMatched {
+                    // Short Title (<= 2 core words) Zero Unknown Extra Word Gate:
+                    // Reject corporate/industry/unrelated brand logos (e.g. "FJORD MARITIME" for "Fjord")
+                    // if OCR contains any unknown Latin token >= 2 chars outside target titles, stopwords,
+                    // numerals/years/season-codes/Roman-numerals, and genuine film/TV qualifiers.
+                    if meaningfulTokens.count <= 2 {
+                        let exactCompactTitleMatch = recognizedLatinCompact == targetLatinCompact
+                            || targetAllCompactForms.contains(recognizedLatinCompact)
+                        if !exactCompactTitleMatch,
+                           let unknownWord = firstUnknownExtraShortTitleLatinWord(
+                               in: recognizedLatinTokens,
+                               targetAllLatinTokenSet: targetAllLatinTokenSet,
+                               targetAllCompactForms: targetAllCompactForms
+                           )
+                        {
+                            if firstShortTitleUnknownWord == nil {
+                                firstShortTitleUnknownWord = unknownWord
+                            }
+                            continue
+                        }
+                    }
+
                     let maxAllowedLatin = max(meaningfulTokens.count * 4, meaningfulTokens.count + 10)
                     if recognizedLatinTokens.count <= maxAllowedLatin {
                         return LogoTitleVerificationResult(
@@ -1322,11 +1500,20 @@ public enum LogoTitleContentVerifier {
             }
         }
 
+        let rejectionReason: String
+        if let unknownWord = firstShortTitleUnknownWord {
+            rejectionReason = "short_title_unknown_extra_word:\(unknownWord)"
+        } else if sawExcessiveText {
+            rejectionReason = "excessive_non_title_text"
+        } else {
+            rejectionReason = "title_mismatch"
+        }
+
         return LogoTitleVerificationResult(
             accepted: false,
             recognizedText: recognizedText,
             matchedRatio: bestRatio,
-            reason: sawExcessiveText ? "excessive_non_title_text" : "title_mismatch"
+            reason: rejectionReason
         )
     }
 
@@ -1460,7 +1647,10 @@ public enum LogoTitleContentVerifier {
             originalTitle: originalTitle,
             akaTitles: akaTitles
         )
-        if primaryResult.accepted || primaryResult.reason.hasPrefix("watermark_or_spam_rejected") {
+        if primaryResult.accepted
+            || primaryResult.reason.hasPrefix("watermark_or_spam_rejected")
+            || primaryResult.reason.hasPrefix("corporate_trademark_rejected")
+        {
             return primaryResult
         }
 
@@ -1490,7 +1680,9 @@ public enum LogoTitleContentVerifier {
             if secondaryResult.accepted {
                 return secondaryResult
             }
-            if secondaryResult.reason.hasPrefix("watermark_or_spam_rejected") {
+            if secondaryResult.reason.hasPrefix("watermark_or_spam_rejected")
+                || secondaryResult.reason.hasPrefix("corporate_trademark_rejected")
+            {
                 return secondaryResult
             }
             if !secondaryText.isEmpty && primaryText.isEmpty {
@@ -4338,13 +4530,52 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     // MARK: - Pure Static Parsers & Language Gates (Deterministic & Testable)
 
     private static let bingLogoSpamTokens: [String] = [
-        "教育", "培训", "有限公司", "集团", "科技", "学校", "学院", "医院", "招聘",
+        "教育", "培训", "有限公司", "有限责任公司", "股份有限公司", "集团", "科技", "学校", "学院", "医院", "招聘",
         "银行", "房产", "律师", "地产", "建材", "医疗", "装修", "餐饮", "物流",
+        "航运", "海运", "企业", "商标", "实业", "商贸",
+        "maritime", "holdings", "logistics", "corporation", "trademark", "consulting", "industries", "manufacturing", "pharmaceutical", "supermarket", "wholesale",
         "素材", "模板", "千图", "摄图", "昵图", "包图", "我图", "觅知", "千库",
         "58pic", "ibaotu", "699pic", "nipic", "51miz", "pngtree", "vecteezy",
         "电影节", "国际电影节", "film festival", "filmfestival", "展映",
         "颁奖", "电影周", "金鸡", "百花", "金爵", "金像", "金马",
     ]
+
+    private static let bingCorporateWordBoundaryTokens: [String] = [
+        "maritime", "shipping", "holdings", "logistics", "corp", "corporation",
+        "llc", "ltd", "limited", "inc", "gmbh", "plc", "group", "bank",
+        "banking", "finance", "financial", "insurance", "company", "brand",
+        "trademark", "ventures", "solutions",
+    ]
+
+    /// Target-aware spam & corporate brand filter for Bing logo candidate metadata and domestic SSR cards.
+    /// Skips any term that legitimately appears inside `targetTitle` (e.g. `"Monsters, Inc."`, `"The Bank Job"`),
+    /// and enforces word-boundary matching for short English corporate suffixes (`inc`, `ltd`, `corp`, `llc`, `bank`, `group`).
+    private static func containsBingLogoSpam(
+        in rawText: String,
+        targetTitle: String = "",
+        checkWordBoundaryCorporate: Bool
+    ) -> Bool {
+        let lowerText = rawText.lowercased()
+        let lowerTarget = targetTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for token in bingLogoSpamTokens {
+            if lowerText.contains(token) {
+                if !lowerTarget.isEmpty && lowerTarget.contains(token) {
+                    continue
+                }
+                return true
+            }
+        }
+        if checkWordBoundaryCorporate {
+            let textTokens = extractWordBoundaryLatinTokens(from: rawText)
+            let targetTokens = extractWordBoundaryLatinTokens(from: targetTitle)
+            for token in bingCorporateWordBoundaryTokens {
+                if textTokens.contains(token) && !targetTokens.contains(token) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
 
     private static let bingEntertainmentCues: [String] = [
         "电影", "电视", "剧集", "动漫", "番剧", "动画", "影院", "片名", "海报",
@@ -4535,8 +4766,17 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 continue
             }
 
-            let metaLower = "\(cardTitle) \(cardDesc) \(cardPurl) \(murl) \(turl)".lowercased()
-            if bingLogoSpamTokens.contains(where: { metaLower.contains($0) }) {
+            let cardMetaRaw = "\(cardTitle) \(cardDesc) \(cardPurl) \(murl)"
+            let metaLower = "\(cardMetaRaw) \(turl)".lowercased()
+            if containsBingLogoSpam(
+                in: cardMetaRaw,
+                targetTitle: targetTitle,
+                checkWordBoundaryCorporate: true
+            ) || containsBingLogoSpam(
+                in: turl,
+                targetTitle: targetTitle,
+                checkWordBoundaryCorporate: false
+            ) {
                 continue
             }
 
@@ -5280,8 +5520,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             }
 
             let cardContext = extractEnclosingCardContext(in: html, around: fullSwiftRange)
-            let contextLower = cardContext.lowercased()
-            if bingLogoSpamTokens.contains(where: { contextLower.contains($0) }) {
+            if containsBingLogoSpam(
+                in: cardContext,
+                targetTitle: effectiveTarget,
+                checkWordBoundaryCorporate: false
+            ) {
                 continue
             }
 
@@ -5357,8 +5600,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let winStart = html.index(tagSwiftRange.lowerBound, offsetBy: -350, limitedBy: html.startIndex) ?? html.startIndex
             let winEnd = html.index(tagSwiftRange.upperBound, offsetBy: 350, limitedBy: html.endIndex) ?? html.endIndex
             let cardContext = stripHtmlTags(decodeHtmlEntities(String(html[winStart..<winEnd])))
-            let contextLower = cardContext.lowercased()
-            if bingLogoSpamTokens.contains(where: { contextLower.contains($0) }) {
+            if containsBingLogoSpam(
+                in: cardContext,
+                targetTitle: effectiveTarget,
+                checkWordBoundaryCorporate: false
+            ) {
                 continue
             }
             let titleScore = cardTitleMatchScore(explicitTitles: altTitles, cardContext: cardContext)
@@ -5679,10 +5925,126 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         "disney+_logo", "bilibili_logo", "imdb_logo", "douban_logo",
     ]
 
+    private static let wikimediaCorporateWordBoundaryTokens: [String] = [
+        "maritime", "shipping", "holdings", "logistics", "corp", "corporation",
+        "llc", "ltd", "limited", "inc", "gmbh", "plc", "group", "bank",
+        "banking", "finance", "financial", "insurance", "company", "brand",
+        "trademark", "ventures", "consulting", "solutions", "industries",
+        "telecom", "airlines", "airways", "motors", "automotive", "pharma",
+        "pharmaceutical", "realty", "construction", "engineering", "energy",
+        "petroleum", "chemicals", "university", "college", "hospital", "clinic",
+        "hotel", "resort", "brewery", "winery", "supermarket", "wholesale",
+    ]
+
+    private static let wikimediaCorporateCjkTokens: [String] = [
+        "有限公司", "有限责任公司", "股份有限公司", "集团", "航运", "海运",
+        "企业", "商标", "银行", "实业", "商贸", "物流", "金融", "证券",
+        "保险", "地产", "房产", "医院", "大学", "学院", "酒店", "航空",
+    ]
+
+    private static let wikimediaFilmTvPageTitleCues: [String] = [
+        "(film)", "(movie)", "(tv series)", "(miniseries)", "(animated series)",
+        "(anime)", "(television)", "(电影)", "(电视剧)", "(动画)", "(动漫)",
+        "(网络剧)", "(网剧)", "(纪录片)", "(综艺)", "年电影)", "年电视剧)",
+    ]
+
+    private static let wikimediaCorporatePageTitleDisambiguators: [String] = [
+        "(company)", "(corporation)", "(bank)", "(brand)", "(organization)",
+        "(airline)", "(university)", "(公司)", "(企业)", "(品牌)", "(银行)", "(集团)",
+    ]
+
+    private static let bingCorporateNegativeTokens: [String] = [
+        "有限公司", "集团", "企业", "商标",
+        "company", "corp", "inc", "ltd", "maritime", "bank",
+    ]
+
+    private static let bingCjkCorporateNegativeTokens: [String] = [
+        "有限公司", "集团", "企业", "商标",
+    ]
+
+    /// Extracts lowercase ASCII word tokens (`[a-z0-9]+`) with camelCase boundary splitting so
+    /// `"FjordMaritimeLogo"` yields `{"fjord", "maritime", "logo"}` while `"InceptionLogo"` yields
+    /// `{"inception", "logo"}` without falsely matching `"inc"`.
+    private static func extractWordBoundaryLatinTokens(from raw: String) -> Set<String> {
+        guard !raw.isEmpty else { return [] }
+        let scalars = Array(raw.unicodeScalars)
+        var tokens = Set<String>()
+        var current = ""
+        current.reserveCapacity(16)
+
+        func flush() {
+            if !current.isEmpty {
+                tokens.insert(current.lowercased())
+                current.removeAll(keepingCapacity: true)
+            }
+        }
+
+        func isUpper(_ v: UInt32) -> Bool { (0x41...0x5A).contains(v) }
+        func isLower(_ v: UInt32) -> Bool { (0x61...0x7A).contains(v) }
+        func isDigit(_ v: UInt32) -> Bool { (0x30...0x39).contains(v) }
+
+        for i in 0..<scalars.count {
+            let s = scalars[i]
+            let v = s.value
+            if isUpper(v) || isLower(v) || isDigit(v) {
+                if isUpper(v) && !current.isEmpty {
+                    let prevV = scalars[i - 1].value
+                    let nextIsLower = (i + 1 < scalars.count) && isLower(scalars[i + 1].value)
+                    if isLower(prevV) || isDigit(prevV) || (isUpper(prevV) && nextIsLower) {
+                        flush()
+                    }
+                }
+                current.unicodeScalars.append(s)
+            } else {
+                flush()
+            }
+        }
+        flush()
+        return tokens
+    }
+
+    /// Returns `true` when `rawFileTitle` contains a corporate/industry trademark token
+    /// that does not belong to the target movie/series titles.
+    private static func containsBlockedWikimediaCorporateToken(
+        in rawFileTitle: String,
+        targetTitle: String = "",
+        originalTitle: String? = nil,
+        akaTitles: [String] = []
+    ) -> Bool {
+        var targetParts: [String] = []
+        if !targetTitle.isEmpty { targetParts.append(targetTitle) }
+        if let orig = originalTitle, !orig.isEmpty { targetParts.append(orig) }
+        targetParts.append(contentsOf: akaTitles)
+        let targetCombined = targetParts.joined(separator: " ")
+        let targetLower = targetCombined.lowercased()
+        let targetTokens = extractWordBoundaryLatinTokens(from: targetCombined)
+
+        let fileLower = rawFileTitle.lowercased()
+        for cjk in wikimediaCorporateCjkTokens {
+            if fileLower.contains(cjk) && !targetLower.contains(cjk) {
+                return true
+            }
+        }
+
+        let fileTokens = extractWordBoundaryLatinTokens(from: rawFileTitle)
+        for token in wikimediaCorporateWordBoundaryTokens {
+            if fileTokens.contains(token) && !targetTokens.contains(token) {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Returns `true` when a MediaWiki `File:` title represents a candidate transparent PNG/SVG title logo
-    /// while strictly rejecting system/wiki/maintenance icons (`commons-logo`, `wiki`, `ambox`, `flag_of`,
-    /// `padlock`, `question_book`, `edit-clear`, `star_full`, `disambig`, `portal`, etc.).
-    public static func isEligibleWikimediaLogoFileTitle(_ rawFileTitle: String) -> Bool {
+    /// while strictly rejecting system/wiki/maintenance icons and corporate/trademark logos
+    /// (`maritime`, `holdings`, `logistics`, `corp`, `llc`, `ltd`, `inc`, `group`, `bank`, `有限公司`, `集团`, etc.,
+    /// unless present in the movie/series title itself).
+    public static func isEligibleWikimediaLogoFileTitle(
+        _ rawFileTitle: String,
+        targetTitle: String = "",
+        originalTitle: String? = nil,
+        akaTitles: [String] = []
+    ) -> Bool {
         let trimmed = rawFileTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
@@ -5707,14 +6069,94 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             }
         }
 
+        let bareWithoutExt = String(bareName.dropLast(4))
+        if containsBlockedWikimediaCorporateToken(
+            in: bareWithoutExt,
+            targetTitle: targetTitle,
+            originalTitle: originalTitle,
+            akaTitles: akaTitles
+        ) {
+            return false
+        }
+
         return wikimediaLogoNameCues.contains { cue in
             lower.contains(cue) || normalizedSpaces.contains(cue)
         }
     }
 
+    /// Builds ordered Wikipedia page titles for `prop=images` discovery, pairing explicit film/TV
+    /// disambiguated titles (`(电影)` / `(电视剧)` / `(film)` / `(TV series)`) alongside the base title.
+    public static func buildWikimediaWikipediaTitleCandidates(
+        for title: String,
+        isChineseWiki: Bool,
+        year: String = ""
+    ) -> [String] {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        let trimmedYear = extractFourDigitYear(year)
+        var rawCandidates: [String] = []
+        let alreadyDisambiguated = trimmed.contains("(") || trimmed.contains("（")
+
+        if isChineseWiki {
+            if !alreadyDisambiguated {
+                rawCandidates.append("\(trimmed) (电影)")
+                rawCandidates.append("\(trimmed) (电视剧)")
+                if !trimmedYear.isEmpty {
+                    rawCandidates.append("\(trimmed) (\(trimmedYear)年电影)")
+                    rawCandidates.append("\(trimmed) (\(trimmedYear)年电视剧)")
+                }
+            }
+            rawCandidates.append(trimmed)
+        } else {
+            if !alreadyDisambiguated {
+                rawCandidates.append("\(trimmed) (film)")
+                rawCandidates.append("\(trimmed) (TV series)")
+                if !trimmedYear.isEmpty {
+                    rawCandidates.append("\(trimmed) (\(trimmedYear) film)")
+                }
+            }
+            rawCandidates.append(trimmed)
+        }
+
+        var seen = Set<String>()
+        var out: [String] = []
+        for candidate in rawCandidates {
+            if seen.insert(candidate.lowercased()).inserted {
+                out.append(candidate)
+            }
+        }
+        return out
+    }
+
+    /// Builds a Wikimedia Commons `srsearch` query with explicit film/TV qualifiers to suppress
+    /// corporate brand/trademark logos sharing a short title.
+    public static func buildWikimediaCommonsSearchQuery(
+        for title: String,
+        wantMotionComic: Bool = false,
+        englishOnlyQualifiers: Bool = false
+    ) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if englishOnlyQualifiers {
+            return wantMotionComic
+                ? "\"\(trimmed)\" (anime OR animation OR series) logo"
+                : "\"\(trimmed)\" (film OR movie OR series OR television) logo"
+        }
+        return wantMotionComic
+            ? "\"\(trimmed)\" 动态漫画 (动画 OR 动漫 OR series OR 电视剧) logo"
+            : "\"\(trimmed)\" (film OR movie OR series OR 电影 OR 电视剧) logo"
+    }
+
     /// Parses MediaWiki `action=query&prop=images&titles=...&redirects=1&format=json` payloads and returns
-    /// eligible `File:` titles for transparent title logos.
-    public static func parseWikimediaPageImagesFileTitles(data: Data) -> [String] {
+    /// eligible `File:` titles for transparent title logos, prioritizing film/TV disambiguated Wikipedia pages
+    /// and filtering corporate/brand pages & filenames.
+    public static func parseWikimediaPageImagesFileTitles(
+        data: Data,
+        targetTitle: String = "",
+        originalTitle: String? = nil,
+        akaTitles: [String] = []
+    ) -> [String] {
         guard !data.isEmpty,
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let query = root["query"] as? [String: Any]
@@ -5724,8 +6166,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
         var pages: [[String: Any]] = []
         if let pagesDict = query["pages"] as? [String: Any] {
-            for value in pagesDict.values {
-                if let page = value as? [String: Any] {
+            for key in pagesDict.keys.sorted() {
+                if let page = pagesDict[key] as? [String: Any] {
                     pages.append(page)
                 }
             }
@@ -5733,14 +6175,46 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             pages = pagesArray
         }
 
+        let targetCombinedLower = ([targetTitle, originalTitle ?? ""] + akaTitles)
+            .joined(separator: " ")
+            .lowercased()
+
+        // Prioritize film/TV disambiguated pages first, and skip obvious corporate/company pages.
+        let orderedPages: [[String: Any]] = pages
+            .enumerated()
+            .filter { _, page in
+                let pageTitleLower = ((page["title"] as? String) ?? "").lowercased()
+                guard !pageTitleLower.isEmpty else { return true }
+                for corpDisambig in wikimediaCorporatePageTitleDisambiguators {
+                    if pageTitleLower.contains(corpDisambig) && !targetCombinedLower.contains(corpDisambig) {
+                        return false
+                    }
+                }
+                return true
+            }
+            .sorted { lhs, rhs in
+                let lhsTitle = ((lhs.element["title"] as? String) ?? "").lowercased()
+                let rhsTitle = ((rhs.element["title"] as? String) ?? "").lowercased()
+                let lhsFilm = wikimediaFilmTvPageTitleCues.contains { lhsTitle.contains($0) }
+                let rhsFilm = wikimediaFilmTvPageTitleCues.contains { rhsTitle.contains($0) }
+                if lhsFilm != rhsFilm { return lhsFilm }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+
         var out: [String] = []
         var seen = Set<String>()
-        for page in pages {
+        for page in orderedPages {
             guard let images = page["images"] as? [[String: Any]] else { continue }
             for entry in images {
                 guard let title = entry["title"] as? String else { continue }
                 let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard isEligibleWikimediaLogoFileTitle(trimmed),
+                guard isEligibleWikimediaLogoFileTitle(
+                    trimmed,
+                    targetTitle: targetTitle,
+                    originalTitle: originalTitle,
+                    akaTitles: akaTitles
+                ),
                       seen.insert(trimmed.lowercased()).inserted
                 else {
                     continue
@@ -5753,7 +6227,12 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
     /// Parses Wikimedia Commons `action=query&list=search&srnamespace=6&...&format=json` payloads
     /// and returns eligible `File:` titles for transparent title logos.
-    public static func parseWikimediaCommonsSearchFileTitles(data: Data) -> [String] {
+    public static func parseWikimediaCommonsSearchFileTitles(
+        data: Data,
+        targetTitle: String = "",
+        originalTitle: String? = nil,
+        akaTitles: [String] = []
+    ) -> [String] {
         guard !data.isEmpty,
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let query = root["query"] as? [String: Any],
@@ -5767,7 +6246,12 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         for entry in results {
             guard let title = entry["title"] as? String else { continue }
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard isEligibleWikimediaLogoFileTitle(trimmed),
+            guard isEligibleWikimediaLogoFileTitle(
+                trimmed,
+                targetTitle: targetTitle,
+                originalTitle: originalTitle,
+                akaTitles: akaTitles
+            ),
                   seen.insert(trimmed.lowercased()).inserted
             else {
                 continue
@@ -5782,7 +6266,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         _ titles: [String],
         targetTitle: String,
         originalTitle: String? = nil,
-        expectsChineseScript: Bool = false
+        expectsChineseScript: Bool = false,
+        akaTitles: [String] = []
     ) -> [String] {
         let normTarget = CuratedDiscoveryService.normalizeMatchKey(targetTitle)
         let normOrig = CuratedDiscoveryService.normalizeMatchKey(originalTitle ?? "")
@@ -5792,7 +6277,12 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
         for (idx, raw) in titles.enumerated() {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard isEligibleWikimediaLogoFileTitle(trimmed),
+            guard isEligibleWikimediaLogoFileTitle(
+                trimmed,
+                targetTitle: targetTitle,
+                originalTitle: originalTitle,
+                akaTitles: akaTitles
+            ),
                   seen.insert(trimmed.lowercased()).inserted
             else {
                 continue
@@ -5920,7 +6410,29 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         return out
     }
 
-    /// Builds ordered Bing transparent logo fallback query variants for Stage B retrieval.
+    private static func buildBingCorporateNegativeClause(
+        tokens: [String],
+        excluding titles: [String]
+    ) -> String {
+        let combined = titles.joined(separator: " ")
+        let lowerCombined = combined.lowercased()
+        let tokenSet = extractWordBoundaryLatinTokens(from: combined)
+        var terms: [String] = []
+        for tok in tokens {
+            if tok.unicodeScalars.allSatisfy({ $0.isASCII }) {
+                if !tokenSet.contains(tok.lowercased()) {
+                    terms.append("-\(tok)")
+                }
+            } else if !lowerCombined.contains(tok) {
+                terms.append("-\(tok)")
+            }
+        }
+        return terms.joined(separator: " ")
+    }
+
+    /// Builds ordered Bing transparent logo fallback query variants for Stage B retrieval,
+    /// enforcing explicit film/TV qualifiers (`电影`/`电视剧`/`剧集`, `movie`/`film`/`tv series`)
+    /// and negative corporate/trademark filters.
     public static func buildBingFallbackQueries(
         cleanedTitle: String,
         year: String = "",
@@ -5931,23 +6443,35 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         guard !trimmedTitle.isEmpty else { return [] }
 
         let trimmedYear = extractFourDigitYear(year)
+        let excludedTitles = [trimmedTitle, originalTitle ?? ""].filter { !$0.isEmpty }
+        let corpNegClause = buildBingCorporateNegativeClause(
+            tokens: bingCorporateNegativeTokens,
+            excluding: excludedTitles
+        )
+        let cjkCorpNegClause = buildBingCorporateNegativeClause(
+            tokens: bingCjkCorporateNegativeTokens,
+            excluding: excludedTitles
+        )
+        let corpNegSuffix = corpNegClause.isEmpty ? "" : " \(corpNegClause)"
+        let cjkCorpNegSuffix = cjkCorpNegClause.isEmpty ? "" : " \(cjkCorpNegClause)"
+
         var queries: [String] = []
         if wantMotionComic {
             if !trimmedYear.isEmpty {
-                queries.append("\"\(trimmedTitle)\" 动态漫画 \(trimmedYear) 透明 png logo -教育 -培训 -公司")
+                queries.append("\"\(trimmedTitle)\" 动态漫画 \(trimmedYear) (电影 OR 电视剧 OR 剧集) 透明 png logo -教育 -培训 -公司\(corpNegSuffix)")
             } else {
-                queries.append("\"\(trimmedTitle)\" 动态漫画 透明 png logo -教育 -培训 -公司")
+                queries.append("\"\(trimmedTitle)\" 动态漫画 (电影 OR 电视剧 OR 剧集) 透明 png logo -教育 -培训 -公司\(corpNegSuffix)")
             }
-            queries.append("\"\(trimmedTitle)\" 动态漫画 剧名 logo 透明 png -水印 -素材")
-            queries.append("\"\(trimmedTitle)\" 动态漫画 clearlogo transparent png")
+            queries.append("\"\(trimmedTitle)\" 动态漫画 剧名 logo 透明 png -水印 -素材\(cjkCorpNegSuffix)")
+            queries.append("\"\(trimmedTitle)\" 动态漫画 (movie OR film OR tv series) clearlogo transparent png\(corpNegSuffix)")
         } else {
             if !trimmedYear.isEmpty {
-                queries.append("\"\(trimmedTitle)\" \(trimmedYear) 透明 png logo -教育 -培训 -公司")
+                queries.append("\"\(trimmedTitle)\" \(trimmedYear) (电影 OR 电视剧 OR 剧集) 透明 png logo -教育 -培训 -公司\(corpNegSuffix)")
             } else {
-                queries.append("\"\(trimmedTitle)\" 透明 png logo -教育 -培训 -公司")
+                queries.append("\"\(trimmedTitle)\" (电影 OR 电视剧 OR 剧集) 透明 png logo -教育 -培训 -公司\(corpNegSuffix)")
             }
-            queries.append("\"\(trimmedTitle)\" 剧名 logo 透明 png -水印 -素材")
-            queries.append("\"\(trimmedTitle)\" clearlogo transparent png")
+            queries.append("\"\(trimmedTitle)\" (电影 OR 电视剧 OR 剧集) 剧名 logo 透明 png -水印 -素材\(cjkCorpNegSuffix)")
+            queries.append("\"\(trimmedTitle)\" (movie OR film OR tv series) clearlogo transparent png\(corpNegSuffix)")
         }
 
         if let rawOrig = originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -5956,7 +6480,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let normTitle = CuratedDiscoveryService.normalizeMatchKey(trimmedTitle)
             let normOrig = CuratedDiscoveryService.normalizeMatchKey(rawOrig)
             if normOrig != normTitle {
-                queries.append(wantMotionComic ? "\"\(rawOrig)\" 动态漫画 clearlogo png" : "\"\(rawOrig)\" clearlogo png")
+                queries.append(
+                    wantMotionComic
+                        ? "\"\(rawOrig)\" 动态漫画 clearlogo png (movie OR film OR tv series)\(corpNegSuffix)"
+                        : "\"\(rawOrig)\" clearlogo png (movie OR film OR tv series)\(corpNegSuffix)"
+                )
             }
         }
         return queries
@@ -6733,17 +7261,24 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         // 1. Discover candidate File: names concurrently across Wikipedia page images & Wikimedia Commons search
         var discoveryRequests: [(host: String, isCommonsSearch: Bool, url: URL)] = []
 
-        if let zhUrl = Self.makeWikimediaApiUrl(
-            host: Self.zhWikipediaHost,
-            queryItems: [
-                URLQueryItem(name: "action", value: "query"),
-                URLQueryItem(name: "prop", value: "images"),
-                URLQueryItem(name: "imlimit", value: "30"),
-                URLQueryItem(name: "titles", value: effectiveTitle),
-                URLQueryItem(name: "redirects", value: "1"),
-                URLQueryItem(name: "format", value: "json"),
-            ]
-        ) {
+        let zhTitleQuery = Self.buildWikimediaWikipediaTitleCandidates(
+            for: effectiveTitle,
+            isChineseWiki: true,
+            year: year
+        ).joined(separator: "|")
+        if !zhTitleQuery.isEmpty,
+           let zhUrl = Self.makeWikimediaApiUrl(
+               host: Self.zhWikipediaHost,
+               queryItems: [
+                   URLQueryItem(name: "action", value: "query"),
+                   URLQueryItem(name: "prop", value: "images"),
+                   URLQueryItem(name: "imlimit", value: "50"),
+                   URLQueryItem(name: "titles", value: zhTitleQuery),
+                   URLQueryItem(name: "redirects", value: "1"),
+                   URLQueryItem(name: "format", value: "json"),
+               ]
+           )
+        {
             discoveryRequests.append((Self.zhWikipediaHost, false, zhUrl))
         }
 
@@ -6753,55 +7288,74 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             }
             return expectsChineseScript ? nil : effectiveTitle
         }()
-        if let enTitle = enQueryTitle,
-           let enUrl = Self.makeWikimediaApiUrl(
-               host: Self.enWikipediaHost,
-               queryItems: [
-                   URLQueryItem(name: "action", value: "query"),
-                   URLQueryItem(name: "prop", value: "images"),
-                   URLQueryItem(name: "imlimit", value: "30"),
-                   URLQueryItem(name: "titles", value: enTitle),
-                   URLQueryItem(name: "redirects", value: "1"),
-                   URLQueryItem(name: "format", value: "json"),
-               ]
-           )
-        {
-            discoveryRequests.append((Self.enWikipediaHost, false, enUrl))
+        if let enTitle = enQueryTitle {
+            let enTitleQuery = Self.buildWikimediaWikipediaTitleCandidates(
+                for: enTitle,
+                isChineseWiki: false,
+                year: year
+            ).joined(separator: "|")
+            if !enTitleQuery.isEmpty,
+               let enUrl = Self.makeWikimediaApiUrl(
+                   host: Self.enWikipediaHost,
+                   queryItems: [
+                       URLQueryItem(name: "action", value: "query"),
+                       URLQueryItem(name: "prop", value: "images"),
+                       URLQueryItem(name: "imlimit", value: "50"),
+                       URLQueryItem(name: "titles", value: enTitleQuery),
+                       URLQueryItem(name: "redirects", value: "1"),
+                       URLQueryItem(name: "format", value: "json"),
+                   ]
+               )
+            {
+                discoveryRequests.append((Self.enWikipediaHost, false, enUrl))
+            }
         }
 
-        let commonsSearchQuery = wantMotionComic
-            ? "\"\(effectiveTitle)\" 动态漫画 logo"
-            : "\"\(effectiveTitle)\" logo"
-        if let commonsUrl = Self.makeWikimediaApiUrl(
-            host: Self.wikimediaCommonsHost,
-            queryItems: [
-                URLQueryItem(name: "action", value: "query"),
-                URLQueryItem(name: "list", value: "search"),
-                URLQueryItem(name: "srnamespace", value: "6"),
-                URLQueryItem(name: "srlimit", value: "12"),
-                URLQueryItem(name: "srsearch", value: commonsSearchQuery),
-                URLQueryItem(name: "format", value: "json"),
-            ]
-        ) {
-            discoveryRequests.append((Self.wikimediaCommonsHost, true, commonsUrl))
-        }
-
-        if let orig = cleanedOriginal,
-           !expectsChineseScript,
-           orig.lowercased() != effectiveTitle.lowercased(),
-           let commonsOrigUrl = Self.makeWikimediaApiUrl(
+        let commonsSearchQuery = Self.buildWikimediaCommonsSearchQuery(
+            for: effectiveTitle,
+            wantMotionComic: wantMotionComic,
+            englishOnlyQualifiers: false
+        )
+        if !commonsSearchQuery.isEmpty,
+           let commonsUrl = Self.makeWikimediaApiUrl(
                host: Self.wikimediaCommonsHost,
                queryItems: [
                    URLQueryItem(name: "action", value: "query"),
                    URLQueryItem(name: "list", value: "search"),
                    URLQueryItem(name: "srnamespace", value: "6"),
                    URLQueryItem(name: "srlimit", value: "12"),
-                   URLQueryItem(name: "srsearch", value: "\"\(orig)\" logo"),
+                   URLQueryItem(name: "srsearch", value: commonsSearchQuery),
                    URLQueryItem(name: "format", value: "json"),
                ]
            )
         {
-            discoveryRequests.append((Self.wikimediaCommonsHost, true, commonsOrigUrl))
+            discoveryRequests.append((Self.wikimediaCommonsHost, true, commonsUrl))
+        }
+
+        if let orig = cleanedOriginal,
+           !expectsChineseScript,
+           orig.lowercased() != effectiveTitle.lowercased()
+        {
+            let commonsOrigQuery = Self.buildWikimediaCommonsSearchQuery(
+                for: orig,
+                wantMotionComic: wantMotionComic,
+                englishOnlyQualifiers: true
+            )
+            if !commonsOrigQuery.isEmpty,
+               let commonsOrigUrl = Self.makeWikimediaApiUrl(
+                   host: Self.wikimediaCommonsHost,
+                   queryItems: [
+                       URLQueryItem(name: "action", value: "query"),
+                       URLQueryItem(name: "list", value: "search"),
+                       URLQueryItem(name: "srnamespace", value: "6"),
+                       URLQueryItem(name: "srlimit", value: "12"),
+                       URLQueryItem(name: "srsearch", value: commonsOrigQuery),
+                       URLQueryItem(name: "format", value: "json"),
+                   ]
+               )
+            {
+                discoveryRequests.append((Self.wikimediaCommonsHost, true, commonsOrigUrl))
+            }
         }
 
         let discoveryAggregate: (byHost: [String: [String]], hadHttpResponse: Bool, hadNetworkError: Bool) =
@@ -6816,8 +7370,18 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                                 titles = []
                             } else {
                                 titles = spec.isCommonsSearch
-                                    ? Self.parseWikimediaCommonsSearchFileTitles(data: data)
-                                    : Self.parseWikimediaPageImagesFileTitles(data: data)
+                                    ? Self.parseWikimediaCommonsSearchFileTitles(
+                                        data: data,
+                                        targetTitle: effectiveTitle,
+                                        originalTitle: cleanedOriginal,
+                                        akaTitles: akaTitles
+                                    )
+                                    : Self.parseWikimediaPageImagesFileTitles(
+                                        data: data,
+                                        targetTitle: effectiveTitle,
+                                        originalTitle: cleanedOriginal,
+                                        akaTitles: akaTitles
+                                    )
                             }
                             return WikimediaDiscoveryStepResult(
                                 host: spec.host,
@@ -6887,7 +7451,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 discoveredByHost[host] ?? [],
                 targetTitle: effectiveTitle,
                 originalTitle: cleanedOriginal,
-                expectsChineseScript: expectsChineseScript
+                expectsChineseScript: expectsChineseScript,
+                akaTitles: akaTitles
             ).filter { fileTitle in
                 SeriesScraperService.isAllowedArtworkCandidate(
                     wantMotionComic: wantMotionComic,

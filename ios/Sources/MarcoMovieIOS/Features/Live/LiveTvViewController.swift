@@ -964,6 +964,9 @@ public final class LiveTvViewController: UIViewController,
     private var groupRailWidthConstraint: NSLayoutConstraint?
     private let dividerView = UIView()
     private var dividerWidthConstraint: NSLayoutConstraint?
+    private var preferredGroupRailWidth: CGFloat = 86.0
+    private var preferredDividerWidth: CGFloat = 1.0
+    private var preferredDividerColor: UIColor = MarcoColors.separator
     private var channelsCollectionView: UICollectionView!
     private var channelsDataSource: UICollectionViewDiffableDataSource<ChannelSection, LiveChannel>!
 
@@ -1397,8 +1400,8 @@ public final class LiveTvViewController: UIViewController,
         let duoH = inlineHeaderView.heightAnchor.constraint(equalToConstant: 44.0)
         duoH.priority = UILayoutPriority(999)
         let duoLead = inlineHeaderView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20.0)
-        let duoTrail = sourcePickerGlass.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -156.0)
-        let duoSearchTop = inlineSearchBar.topAnchor.constraint(equalTo: view.topAnchor, constant: 78.0)
+        let duoTrail = sourcePickerGlass.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -116.0)
+        let duoSearchTop = inlineSearchBar.topAnchor.constraint(equalTo: view.topAnchor, constant: 76.0)
         let duoSearchLead = inlineSearchBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12.0)
         let duoSearchTrail = inlineSearchBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -100.0)
         duoInlineHeaderCenterYConstraint = duoCY
@@ -1975,8 +1978,7 @@ public final class LiveTvViewController: UIViewController,
 
             let header = snapshot.statusHeaderGeometry
             let row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 48.0))
-            let statusBandH = CGFloat(header.statusBandHeight)
-            let belowStatusMinY = max(CGFloat(header.contentBelowStatusMinY), row1CenterY + statusBandH * 0.5 + 4.0)
+            let belowStatusMinY = max(CGFloat(header.contentBelowStatusMinY), row1CenterY + 22.0)
             let physSafeLeft = view.window?.safeAreaInsets.left ?? view.safeAreaInsets.left
             let physSafeRight = view.window?.safeAreaInsets.right ?? view.safeAreaInsets.right
             let dockBand = CGFloat(DuoPostureLayoutMath.defaultVerticalDockPhysicalBandWidth)
@@ -1989,16 +1991,16 @@ public final class LiveTvViewController: UIViewController,
                 ? (max(physSafeRight, dockBand) + dockGap)
                 : 0.0
 
-            let headerLead = max(contentLeadClear, max(20.0, CGFloat(header.topRowLeadingAvoidance)))
-            let headerTrail = max(contentTrailClear, max(20.0, CGFloat(header.topRowTrailingAvoidance)))
+            let headerLead = max(20.0, CGFloat(header.topRowLeadingAvoidance))
+            let headerTrail = max(20.0, CGFloat(header.topRowTrailingAvoidance))
             let searchLead = max(contentLeadClear, 12.0)
             let searchTrail = max(contentTrailClear, 12.0)
 
             if let cy = duoInlineHeaderCenterYConstraint, abs(cy.constant - row1CenterY) > 0.5 {
                 cy.constant = row1CenterY
             }
-            if let h = duoInlineHeaderHeightConstraint, abs(h.constant - statusBandH) > 0.5 {
-                h.constant = statusBandH
+            if let h = duoInlineHeaderHeightConstraint, abs(h.constant - 44.0) > 0.5 {
+                h.constant = 44.0
             }
             if let lead = duoInlineHeaderLeadingConstraint, abs(lead.constant - headerLead) > 0.5 {
                 lead.constant = headerLead
@@ -2063,22 +2065,13 @@ public final class LiveTvViewController: UIViewController,
             if snapshot.isDuoBook && snapshot.leadingPaneRect.width > 1 && snapshot.hingeOcclusionRect.width > 1 {
                 let leftPaneW = max(120.0, snapshot.leadingPaneRect.maxX - contentLeadClear)
                 let creaseW = snapshot.hingeOcclusionRect.width
-                if let rw = groupRailWidthConstraint, abs(rw.constant - leftPaneW) > 0.5 {
-                    rw.constant = leftPaneW
-                }
-                if let dw = dividerWidthConstraint, abs(dw.constant - creaseW) > 0.5 {
-                    dw.constant = creaseW
-                }
-                dividerView.backgroundColor = .clear
+                preferredGroupRailWidth = leftPaneW
+                preferredDividerWidth = creaseW
+                preferredDividerColor = .clear
             } else {
-                let targetRailW: CGFloat = (snapshot.isDuoInnerLandscape || snapshot.isDuoInnerPortrait) ? 168.0 : 86.0
-                if let rw = groupRailWidthConstraint, abs(rw.constant - targetRailW) > 0.5 {
-                    rw.constant = targetRailW
-                }
-                if let dw = dividerWidthConstraint, abs(dw.constant - pixelW) > 0.5 {
-                    dw.constant = pixelW
-                }
-                dividerView.backgroundColor = MarcoColors.separator
+                preferredGroupRailWidth = (snapshot.isDuoInnerLandscape || snapshot.isDuoInnerPortrait) ? 168.0 : 86.0
+                preferredDividerWidth = pixelW
+                preferredDividerColor = MarcoColors.separator
             }
         } else {
             NSLayoutConstraint.deactivate(duoHeaderConstraints)
@@ -2103,10 +2096,12 @@ public final class LiveTvViewController: UIViewController,
             NSLayoutConstraint.activate(dualColumnSafeHorizontalConstraints)
 
             inlineHeaderView.isHidden = isPadRegularNav
-            groupRailWidthConstraint?.constant = isPadRegularNav ? 184 : 86
-            dividerWidthConstraint?.constant = pixelW
-            dividerView.backgroundColor = MarcoColors.separator
+            preferredGroupRailWidth = isPadRegularNav ? 184.0 : 86.0
+            preferredDividerWidth = pixelW
+            preferredDividerColor = MarcoColors.separator
         }
+
+        updateEmptyGroupRailVisibility()
 
         if previousRegular != isPadRegularNav {
             rebuildSourceDropdownMenu()
@@ -2394,6 +2389,51 @@ public final class LiveTvViewController: UIViewController,
 
     // MARK: - Dual-Column Snapshot Application
 
+    private var hasLiveChannelsToDisplay: Bool {
+        let hideUnreachable = store.storage.preferences().liveHideUnreachable
+        let displayGroups = hideUnreachable
+            ? groups.filter { $0.name != LiveChannelOrganizer.failedGroupName }
+            : groups
+        guard !displayGroups.isEmpty else { return false }
+        if hideUnreachable {
+            return displayGroups.contains { group in
+                group.channels.contains { $0.health != .unreachable }
+            }
+        }
+        return displayGroups.contains { !$0.channels.isEmpty }
+    }
+
+    private func updateEmptyGroupRailVisibility() {
+        guard isViewLoaded,
+              let groupTree = groupTreeCollectionView
+        else { return }
+        let showGroupRail = hasLiveChannelsToDisplay
+        let targetRailW: CGFloat = showGroupRail ? preferredGroupRailWidth : 0.0
+        let targetDividerW: CGFloat = showGroupRail ? preferredDividerWidth : 0.0
+
+        if groupTree.isHidden != !showGroupRail {
+            groupTree.isHidden = !showGroupRail
+        }
+        if dividerView.isHidden != !showGroupRail {
+            dividerView.isHidden = !showGroupRail
+        }
+        dividerView.backgroundColor = showGroupRail ? preferredDividerColor : .clear
+
+        var layoutChanged = false
+        if let rw = groupRailWidthConstraint, abs(rw.constant - targetRailW) > 0.5 {
+            rw.constant = targetRailW
+            layoutChanged = true
+        }
+        if let dw = dividerWidthConstraint, abs(dw.constant - targetDividerW) > 0.01 {
+            dw.constant = targetDividerW
+            layoutChanged = true
+        }
+        if layoutChanged {
+            groupTree.collectionViewLayout.invalidateLayout()
+            channelsCollectionView?.collectionViewLayout.invalidateLayout()
+        }
+    }
+
     private func applyGroupsAndChannels() {
         let hideUnreachable = store.storage.preferences().liveHideUnreachable
         let displayGroups = hideUnreachable
@@ -2403,6 +2443,9 @@ public final class LiveTvViewController: UIViewController,
         if !displayGroups.isEmpty && !displayGroups.contains(where: { $0.name == selectedGroupName }) {
             selectedGroupName = displayGroups.first?.name ?? ""
         }
+
+        // Restore or collapse left group rail BEFORE applying snapshots so dequeued rail cells see the live width.
+        updateEmptyGroupRailVisibility()
 
         // Update Left Vertical Group Rail
         var gSnap = NSDiffableDataSourceSnapshot<GroupSection, String>()
@@ -2440,11 +2483,13 @@ public final class LiveTvViewController: UIViewController,
         cSnap.appendItems(baseChannels, toSection: .channels)
         channelsDataSource.apply(cSnap, animatingDifferences: false)
 
-        if baseChannels.isEmpty && groups.isEmpty {
+        if baseChannels.isEmpty && !hasLiveChannelsToDisplay {
             let emptyContainer = UIView()
             let empty = UILabel()
             empty.translatesAutoresizingMaskIntoConstraints = false
-            empty.text = "暂无直播源。点击右上角「直播源 ▾」添加您自有的 M3U / TXT 直播源地址，或导入包含直播的订阅源。"
+            empty.text = groups.isEmpty
+                ? "暂无直播源。点击右上角「直播源 ▾」添加您自有的 M3U / TXT 直播源地址，或导入包含直播的订阅源。"
+                : "当前直播源暂无可用频道。点击右上角「直播源 ▾」切换直播源、重新测速或取消隐藏失效频道。"
             empty.font = MarcoTypography.body
             empty.textColor = MarcoColors.secondaryText
             empty.textAlignment = .center

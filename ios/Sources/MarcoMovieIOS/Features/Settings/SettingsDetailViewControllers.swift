@@ -100,6 +100,108 @@ public class MarcoBaseSettingsTableController: UITableViewController {
         popover.sourceRect = anchor?.bounds ?? CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
         popover.permittedArrowDirections = [.up, .down]
     }
+
+    func presentAlertSafely(_ alert: UIAlertController, retriesRemaining: Int = 20) {
+        if let dismissing = presentedViewController, dismissing.isBeingDismissed {
+            if let coordinator = dismissing.transitionCoordinator {
+                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                    DispatchQueue.main.async {
+                        self?.presentAlertSafely(alert, retriesRemaining: max(0, retriesRemaining - 1))
+                    }
+                }
+                return
+            }
+            if retriesRemaining > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+                    self?.presentAlertSafely(alert, retriesRemaining: retriesRemaining - 1)
+                }
+                return
+            }
+        }
+        guard alert.presentingViewController == nil else { return }
+        if presentedViewController == nil {
+            present(alert, animated: true)
+        } else if let top = presentedViewController, !top.isBeingDismissed {
+            top.present(alert, animated: true)
+        }
+    }
+
+    func applyAiLockedRowAppearance(to cell: UITableViewCell, isToggleRow: Bool = false) {
+        cell.textLabel?.textColor = MarcoColors.tertiaryText
+        cell.detailTextLabel?.textColor = MarcoColors.tertiaryText
+        if !isToggleRow {
+            cell.accessoryType = .none
+            let lockIcon = UIImageView(
+                image: MarcoSymbols.image(
+                    "lock.fill",
+                    pointSize: 13,
+                    weight: .semibold,
+                    hierarchicalColor: MarcoColors.tertiaryText
+                )
+            )
+            lockIcon.sizeToFit()
+            cell.accessoryView = lockIcon
+        }
+    }
+
+    func aiCredentialSummary(for instance: AiProviderInstance) -> String {
+        if instance.authMode == .localNoAuth || AiService.isLoopbackBaseUrl(instance.baseUrl) {
+            return "本地免密钥"
+        }
+        if instance.authMode.isOAuthMode {
+            if let bundle = store.storage.aiOAuthTokenBundle(forInstanceId: instance.id), bundle.hasAccessToken {
+                let label = !instance.accountLabel.isEmpty ? instance.accountLabel : bundle.accountLabel
+                return label.isEmpty ? "OAuth 已授权" : "已授权（\(label)）"
+            }
+            let fallbackSecret = store.storage.aiSecret(forProfileId: instance.id).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !fallbackSecret.isEmpty {
+                return "OAuth 密钥已就绪"
+            }
+            return "未授权"
+        }
+        let secret = store.storage.aiSecret(forProfileId: instance.id).trimmingCharacters(in: .whitespacesAndNewlines)
+        return secret.isEmpty ? "未填 API Key" : "API Key 已就绪"
+    }
+
+    func promptAiLabPasscodeUnlock(
+        onBeforeClear: (() -> Void)? = nil,
+        onStateChanged: (() -> Void)? = nil
+    ) {
+        let alert = UIAlertController(
+            title: "Ed25519 AI 实验室口令",
+            message: "粘贴官方签发的 MMAILAB1.<payload>.<signature> 口令进行离线验签。",
+            preferredStyle: .alert
+        )
+        alert.addTextField {
+            $0.placeholder = "MMAILAB1..."
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if store.isAiLabUnlocked {
+            alert.addAction(UIAlertAction(title: "清除口令并锁定", style: .destructive) { [weak self] _ in
+                onBeforeClear?()
+                self?.store.clearAiLabPasscode()
+                self?.tableView.reloadData()
+                onStateChanged?()
+            })
+        }
+        alert.addAction(UIAlertAction(title: "验签解锁", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let token = alert?.textFields?.first?.text ?? ""
+            switch self.store.unlockAiLab(passcode: token) {
+            case .success(let claims):
+                MarcoHaptics.success()
+                self.tableView.reloadData()
+                onStateChanged?()
+                self.showMessage(title: "解锁成功", message: "已通过 Ed25519 离线验签，欢迎使用 AI 观影实验室（\(claims.subject)）。")
+            case .failure(let err):
+                MarcoHaptics.error()
+                self.showMessage(title: "验签失败", message: err.localizedDescription)
+            }
+        })
+        presentAlertSafely(alert)
+    }
 }
 
 // MARK: - 1. 片源与订阅管理
@@ -912,6 +1014,25 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
         super.init(pageTitle: "播放与解码内核", store: store)
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleExternalStateChanged),
+            name: .marcoStateDidChange,
+            object: nil
+        )
+    }
+
+    @objc private func handleExternalStateChanged() {
+        guard isViewLoaded else { return }
+        tableView.reloadData()
+    }
+
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         tableView.reloadData()
@@ -947,7 +1068,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
         case 0: return 2
         case 1: return 3
         case 2: return 6
-        case 3: return 6
+        case 3: return 8
         case 4: return 3
         default: return 0
         }
@@ -1041,7 +1162,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                 return makeStepperCell(title: "默认跳过片尾", valueSec: prefs.skipOutroSec) { [weak self] sec in
                     self?.updatePlaybackPreference { $0.skipOutroSec = sec }
                 }
-            default:
+            case 5:
                 return makeToggleCell(
                     title: "常驻显示系统时间 HUD",
                     subtitle: "全屏播放时在顶栏持续显示当前系统时钟",
@@ -1049,6 +1170,22 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                 ) { [weak self] on in
                     self?.updatePlaybackPreference { $0.playerAlwaysShowClock = on }
                 }
+            case 6:
+                let cell = makeValueCell(
+                    title: "播放页剧名艺术字显示",
+                    detail: prefs.playerClearLogoVisibilityMode.labelZh,
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.playback.clear_logo_visibility"
+                return cell
+            default:
+                let cell = makeValueCell(
+                    title: "播放页剧名艺术字位置",
+                    detail: prefs.playerClearLogoPosition.labelZh,
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.playback.clear_logo_position"
+                return cell
             }
 
         default:
@@ -1211,6 +1348,44 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                 sheet.addAction(UIAlertAction(title: mode.displayTitle, style: .default) { [weak self] _ in
                     self?.updatePlaybackPreference { $0.defaultAspectMode = mode.rawValue }
                     self?.tableView.reloadData()
+                })
+            }
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            present(sheet, animated: true)
+
+        case (3, 6):
+            let currentMode = store.storage.preferences().playerClearLogoVisibilityMode
+            let sheet = UIAlertController(
+                title: "播放页剧名艺术字显示",
+                message: "选择全屏播放时透明剧名艺术字 ClearLogo 的显示策略，修改后立即同步至播放器",
+                preferredStyle: .actionSheet
+            )
+            anchorActionSheet(sheet, to: tappedCell)
+            for mode in PlayerClearLogoVisibilityMode.allCases {
+                let label = (mode == currentMode) ? "✓ \(mode.labelZh)" : mode.labelZh
+                sheet.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in
+                    MarcoHaptics.selection()
+                    self?.updatePlaybackPreference { $0.playerClearLogoVisibilityMode = mode }
+                    self?.tableView.reloadRows(at: [indexPath], with: .none)
+                })
+            }
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            present(sheet, animated: true)
+
+        case (3, 7):
+            let currentPos = store.storage.preferences().playerClearLogoPosition
+            let sheet = UIAlertController(
+                title: "播放页剧名艺术字位置",
+                message: "选择全屏播放时透明剧名艺术字停靠角落，自动避让 HUD、字幕与摄像头挖孔",
+                preferredStyle: .actionSheet
+            )
+            anchorActionSheet(sheet, to: tappedCell)
+            for pos in PlayerClearLogoPosition.allCases {
+                let label = (pos == currentPos) ? "✓ \(pos.labelZh)" : pos.labelZh
+                sheet.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in
+                    MarcoHaptics.selection()
+                    self?.updatePlaybackPreference { $0.playerClearLogoPosition = pos }
+                    self?.tableView.reloadRows(at: [indexPath], with: .none)
                 })
             }
             sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
@@ -2157,7 +2332,234 @@ private final class AiRemoteModelPickerViewController: UITableViewController, UI
     }
 }
 
-public final class AiLabSettingsViewController: MarcoBaseSettingsTableController, ASWebAuthenticationPresentationContextProviding {
+public final class AiLabSettingsViewController: MarcoBaseSettingsTableController {
+    private let onDismissed: (() -> Void)?
+
+    public init(
+        store: AppStateStore = .shared,
+        onDismissed: (() -> Void)? = nil
+    ) {
+        self.onDismissed = onDismissed
+        super.init(pageTitle: "AI 观影实验室", store: store)
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleStateOrPrivacyDidChange),
+            name: .marcoPrivacyDidChange,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleStateOrPrivacyDidChange),
+            name: .marcoStateDidChange,
+            object: nil
+        )
+        if presentingViewController != nil, navigationController?.viewControllers.first === self {
+            navigationItem.rightBarButtonItem = UIBarButtonItem(
+                title: "完成",
+                style: .done,
+                target: self,
+                action: #selector(handleModalDoneTapped)
+            )
+        }
+    }
+
+    @objc private func handleModalDoneTapped() {
+        let cb = onDismissed
+        dismiss(animated: true) {
+            cb?()
+        }
+    }
+
+    @objc private func handleStateOrPrivacyDidChange() {
+        guard isViewLoaded else { return }
+        tableView.reloadData()
+    }
+
+    override func showMessage(title: String, message: String) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好的", style: .default))
+        presentAlertSafely(alert)
+    }
+
+    private func resolvedActiveInstance() -> AiProviderInstance {
+        let saved = store.storage.aiProviderInstances()
+        let activeId = store.storage.aiConfig().activeProfileId
+        if let matched = saved.first(where: { $0.id == activeId }) {
+            return matched
+        }
+        return saved.first ?? store.aiService.activeProviderInstance()
+    }
+
+    private func enabledFeatureSummary(for cfg: AiConfig) -> String {
+        guard cfg.enabled else {
+            return "AI 总开关未开启 · 含智能弹幕猎手 / 字幕猎手 / 精译策略"
+        }
+        let toggles: [Bool] = [
+            cfg.nlSearchEnabled,
+            cfg.danmuMatchEnabled,
+            cfg.subtitleTranslateEnabled,
+            cfg.autoOverwriteIncompleteSubtitles,
+            cfg.spoilerFreeRecapEnabled,
+            cfg.moodCurationEnabled,
+            cfg.smartDiagnosticsEnabled,
+        ]
+        let onCount = toggles.filter { $0 }.count
+        return "已启用 \(onCount)/\(toggles.count) 项能力 · 智能弹幕 / 字幕猎手 / 精译策略"
+    }
+
+    // MARK: - UITableViewDataSource
+
+    public override func numberOfSections(in tableView: UITableView) -> Int { 4 }
+
+    public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        switch section {
+        case 0: return "实验室通行证（Ed25519 严格验签）"
+        case 1: return "AI 观影实验室核心模块"
+        case 2: return "AI 实战工坊快捷入口"
+        case 3: return "本月用量统计"
+        default: return nil
+        }
+    }
+
+    public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        if section == 0 {
+            guard store.isPrivacySpaceUnlocked else { return nil }
+            return "隐私空间安全硬熔断生效中：当前处于隐私空间，所有外部 AI 联网请求已被强制拦截。"
+        }
+        return nil
+    }
+
+    public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        switch section {
+        case 0: return 1
+        case 1: return 2
+        case 2: return 1
+        case 3: return 1
+        default: return 0
+        }
+    }
+
+    public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let unlocked = store.isAiLabUnlocked
+        let cfg = store.storage.aiConfig()
+
+        switch indexPath.section {
+        case 0:
+            let sub: String
+            if unlocked {
+                let subject = store.cachedAiLabClaims?.subject ?? "AI Lab"
+                let expiryPart: String = {
+                    if let exp = store.cachedAiLabClaims?.expiresAtUnix, exp > 0 {
+                        let df = DateFormatter()
+                        df.locale = Locale(identifier: "en_US_POSIX")
+                        df.dateFormat = "yyyy-MM-dd"
+                        return " · 有效至 \(df.string(from: Date(timeIntervalSince1970: TimeInterval(exp))))"
+                    }
+                    return " · 永久有效"
+                }()
+                sub = "已通过 Ed25519 验签（\(subject)\(expiryPart)）· 点击更换或清除口令"
+            } else {
+                sub = "请先粘贴官方签发的 MMAILAB1.<payload>.<signature> 口令进行离线验签解锁"
+            }
+            return makeSubtitleCell(
+                title: unlocked ? "AI 实验室已解锁" : "输入 Ed25519 口令解锁",
+                subtitle: sub,
+                accessory: .disclosureIndicator
+            )
+
+        case 1:
+            if indexPath.row == 0 {
+                let active = resolvedActiveInstance()
+                let instName = active.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "默认实例"
+                    : active.name
+                let cred = aiCredentialSummary(for: active)
+                let cell = makeSubtitleCell(
+                    title: "AI 模型与账号配置",
+                    subtitle: unlocked
+                        ? "\(instName) · \(active.authMode.displayLabelZh) · \(cred)"
+                        : "输入 Ed25519 口令解锁后管理多实例、\(AiService.presets.count) 组预设与 OAuth 订阅",
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.ai.portal.configuration"
+                if !unlocked { applyAiLockedRowAppearance(to: cell) }
+                return cell
+            } else {
+                let cell = makeSubtitleCell(
+                    title: "AI 智能功能中心",
+                    subtitle: unlocked
+                        ? enabledFeatureSummary(for: cfg)
+                        : "输入 Ed25519 口令解锁后管理观影能力开关与智能弹幕 / 字幕猎手",
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.ai.portal.features"
+                if !unlocked { applyAiLockedRowAppearance(to: cell) }
+                return cell
+            }
+
+        case 2:
+            let cell = makeSubtitleCell(
+                title: "AI 多格式智能造源工坊",
+                subtitle: unlocked
+                    ? "上传 .zip/.py/.js/.json/.txt/.m3u/.md · 6 路测速合成导入"
+                    : "输入 Ed25519 口令解锁后可用 · 多格式解析、6 路测速合成导入",
+                accessory: .disclosureIndicator
+            )
+            cell.accessibilityIdentifier = "marco.settings.ai.portal.workshop"
+            if !unlocked { applyAiLockedRowAppearance(to: cell) }
+            return cell
+
+        default:
+            let usage = store.storage.aiUsage()
+            let c = makeValueCell(
+                title: "累计消耗 Tokens",
+                detail: "\(usage.totalTokens)（\(usage.requestCount) 次请求）"
+            )
+            c.selectionStyle = .none
+            return c
+        }
+    }
+
+    public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+
+        if indexPath.section == 0 && indexPath.row == 0 {
+            promptAiLabPasscodeUnlock()
+            return
+        }
+
+        guard store.isAiLabUnlocked else {
+            if indexPath.section != 3 {
+                promptAiLabPasscodeUnlock()
+            }
+            return
+        }
+
+        switch (indexPath.section, indexPath.row) {
+        case (1, 0):
+            let vc = AiConfigurationSubpageViewController(store: store)
+            navigationController?.pushViewController(vc, animated: true)
+        case (1, 1):
+            let vc = AiFeaturesSubpageViewController(store: store)
+            navigationController?.pushViewController(vc, animated: true)
+        case (2, 0):
+            let vc = AiSourceWorkshopViewController(store: store)
+            navigationController?.pushViewController(vc, animated: true)
+        default:
+            break
+        }
+    }
+}
+
+public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableController, ASWebAuthenticationPresentationContextProviding {
     private struct PendingPkceContext {
         let request: AiPkceAuthorizationRequest
         let instanceId: String
@@ -2180,7 +2582,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         onDismissed: (() -> Void)? = nil
     ) {
         self.onDismissed = onDismissed
-        super.init(pageTitle: "AI 观影实验室", store: store)
+        super.init(pageTitle: "AI 模型与账号配置", store: store)
     }
 
     deinit {
@@ -2349,31 +2751,6 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         tableView.reloadData()
     }
 
-    private func presentAlertSafely(_ alert: UIAlertController, retriesRemaining: Int = 20) {
-        if let dismissing = presentedViewController, dismissing.isBeingDismissed {
-            if let coordinator = dismissing.transitionCoordinator {
-                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-                    DispatchQueue.main.async {
-                        self?.presentAlertSafely(alert, retriesRemaining: max(0, retriesRemaining - 1))
-                    }
-                }
-                return
-            }
-            if retriesRemaining > 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
-                    self?.presentAlertSafely(alert, retriesRemaining: retriesRemaining - 1)
-                }
-                return
-            }
-        }
-        guard alert.presentingViewController == nil else { return }
-        if presentedViewController == nil {
-            present(alert, animated: true)
-        } else if let top = presentedViewController, !top.isBeingDismissed {
-            top.present(alert, animated: true)
-        }
-    }
-
     override func showMessage(title: String, message: String) {
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "好的", style: .default))
@@ -2381,54 +2758,26 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
     }
 
     private func credentialSummary(for instance: AiProviderInstance) -> String {
-        if instance.authMode == .localNoAuth || AiService.isLoopbackBaseUrl(instance.baseUrl) {
-            return "本地免密钥"
-        }
-        if instance.authMode.isOAuthMode {
-            if let bundle = store.storage.aiOAuthTokenBundle(forInstanceId: instance.id), bundle.hasAccessToken {
-                let label = !instance.accountLabel.isEmpty ? instance.accountLabel : bundle.accountLabel
-                return label.isEmpty ? "OAuth 已授权" : "已授权（\(label)）"
-            }
-            let fallbackSecret = store.storage.aiSecret(forProfileId: instance.id).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !fallbackSecret.isEmpty {
-                return "OAuth 密钥已就绪"
-            }
-            return "未授权"
-        }
-        let secret = store.storage.aiSecret(forProfileId: instance.id).trimmingCharacters(in: .whitespacesAndNewlines)
-        return secret.isEmpty ? "未填 API Key" : "API Key 已就绪"
+        aiCredentialSummary(for: instance)
     }
 
-    private func applyLockedRowAppearance(to cell: UITableViewCell, isToggleRow: Bool = false) {
-        cell.textLabel?.textColor = MarcoColors.tertiaryText
-        cell.detailTextLabel?.textColor = MarcoColors.tertiaryText
-        if !isToggleRow {
-            cell.accessoryType = .none
-            let lockIcon = UIImageView(
-                image: MarcoSymbols.image(
-                    "lock.fill",
-                    pointSize: 13,
-                    weight: .semibold,
-                    hierarchicalColor: MarcoColors.tertiaryText
-                )
-            )
-            lockIcon.sizeToFit()
-            cell.accessoryView = lockIcon
-        }
+    private func promptPasscodeUnlock() {
+        promptAiLabPasscodeUnlock(
+            onBeforeClear: { [weak self] in
+                self?.cancelActiveDeviceCodePoll(showNotice: false)
+            }
+        )
     }
 
     // MARK: - UITableViewDataSource
 
-    public override func numberOfSections(in tableView: UITableView) -> Int { 6 }
+    public override func numberOfSections(in tableView: UITableView) -> Int { 3 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
-        case 0: return "实验室通行证（Ed25519 严格验签）"
-        case 1: return "AI 服务实例（多实例管理）"
-        case 2: return "当前实例配置与 BYOK 工具（\(AiService.presets.count) 组预设）"
-        case 3: return "OAuth 与订阅账号登录"
-        case 4: return "AI 观影能力开关"
-        case 5: return "本月用量统计"
+        case 0: return "AI 服务实例（多实例管理）"
+        case 1: return "当前实例配置与 BYOK 工具（\(AiService.presets.count) 组预设）"
+        case 2: return "OAuth 与订阅账号登录"
         default: return nil
         }
     }
@@ -2436,9 +2785,9 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
     public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         if section == 0 {
             guard store.isPrivacySpaceUnlocked else { return nil }
-            return "隐私空间安全硬熔断生效中：当前处于隐私空间，所有外部 AI 联网请求已被强制拦截。"
+            return "隐私空间安全硬熔断生效中：当前处于隐私空间，所有外部 AI 联网请求与订阅授权已被强制拦截。"
         }
-        if section == 3 && store.isAiLabUnlocked {
+        if section == 2 && store.isAiLabUnlocked {
             return "OpenRouter 与 GitHub Copilot 采用官方公开授权；第三方订阅登录需先确认服务商条款与账号风险，所有密钥与令牌仅保存在本机系统 Keychain。"
         }
         return nil
@@ -2447,54 +2796,27 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         let unlocked = store.isAiLabUnlocked
         switch section {
-        case 0: return 1
-        case 1: return unlocked ? (loadAllInstances().count + 1) : 1
-        case 2: return 8
-        case 3: return 3
-        case 4: return 9
-        case 5: return 1
+        case 0: return unlocked ? (loadAllInstances().count + 1) : 1
+        case 1: return 8
+        case 2: return 3
         default: return 0
         }
     }
 
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let unlocked = store.isAiLabUnlocked
-        let cfg = store.storage.aiConfig()
         let instances = loadAllInstances()
         let active = resolvedActiveInstance(from: instances)
 
         switch indexPath.section {
         case 0:
-            let sub: String
-            if unlocked {
-                let subject = store.cachedAiLabClaims?.subject ?? "AI Lab"
-                let expiryPart: String = {
-                    if let exp = store.cachedAiLabClaims?.expiresAtUnix, exp > 0 {
-                        let df = DateFormatter()
-                        df.locale = Locale(identifier: "en_US_POSIX")
-                        df.dateFormat = "yyyy-MM-dd"
-                        return " · 有效至 \(df.string(from: Date(timeIntervalSince1970: TimeInterval(exp))))"
-                    }
-                    return " · 永久有效"
-                }()
-                sub = "已通过 Ed25519 验签（\(subject)\(expiryPart)）· 点击更换或清除口令"
-            } else {
-                sub = "请先粘贴官方签发的 MMAILAB1.<payload>.<signature> 口令进行离线验签解锁"
-            }
-            return makeSubtitleCell(
-                title: unlocked ? "AI 实验室已解锁" : "输入 Ed25519 口令解锁",
-                subtitle: sub,
-                accessory: .disclosureIndicator
-            )
-
-        case 1:
             guard unlocked else {
                 let cell = makeSubtitleCell(
                     title: "多实例配置已锁定",
                     subtitle: "输入 Ed25519 口令解锁后即可管理多个 BYOK、本地模型与 OAuth 订阅实例",
                     accessory: .disclosureIndicator
                 )
-                applyLockedRowAppearance(to: cell)
+                applyAiLockedRowAppearance(to: cell)
                 return cell
             }
             if indexPath.row < instances.count {
@@ -2516,7 +2838,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
             addCell.textLabel?.textColor = MarcoColors.accentTint
             return addCell
 
-        case 2:
+        case 1:
             switch indexPath.row {
             case 0:
                 let matchedPreset = AiService.presets.first(where: { $0.id == active.presetId })?.name
@@ -2527,7 +2849,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                     detail: unlocked ? matchedPreset : "需先解锁",
                     accessory: .disclosureIndicator
                 )
-                if !unlocked { applyLockedRowAppearance(to: cell) }
+                if !unlocked { applyAiLockedRowAppearance(to: cell) }
                 return cell
 
             case 1:
@@ -2537,7 +2859,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                     detail: unlocked ? credentialSummary(for: active) : "需先解锁",
                     accessory: .disclosureIndicator
                 )
-                if !unlocked { applyLockedRowAppearance(to: cell) }
+                if !unlocked { applyAiLockedRowAppearance(to: cell) }
                 return cell
 
             case 2:
@@ -2550,7 +2872,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                     subtitle: unlocked ? "\(urlPreview)\n主模型：\(modelPreview) · \(fastPreview)" : "输入 Ed25519 口令解锁后配置",
                     accessory: .disclosureIndicator
                 )
-                if !unlocked { applyLockedRowAppearance(to: cell) }
+                if !unlocked { applyAiLockedRowAppearance(to: cell) }
                 return cell
 
             case 3:
@@ -2571,7 +2893,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                     next.appendV1Suffix = on
                     self.upsertInstance(next, makeActive: true)
                 }
-                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
+                if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
                 return cell
 
             case 4:
@@ -2581,7 +2903,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                     detail: unlocked ? (uaText.isEmpty ? "系统默认" : uaText) : "需先解锁",
                     accessory: .disclosureIndicator
                 )
-                if !unlocked { applyLockedRowAppearance(to: cell) }
+                if !unlocked { applyAiLockedRowAppearance(to: cell) }
                 return cell
 
             case 5:
@@ -2590,7 +2912,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                     subtitle: unlocked ? modelsStatusNote : "输入 Ed25519 口令解锁后可用",
                     accessory: .disclosureIndicator
                 )
-                if !unlocked { applyLockedRowAppearance(to: cell) }
+                if !unlocked { applyAiLockedRowAppearance(to: cell) }
                 return cell
 
             case 6:
@@ -2599,7 +2921,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                     subtitle: unlocked ? aiTestNote : "输入 Ed25519 口令解锁后可用",
                     accessory: .disclosureIndicator
                 )
-                if !unlocked { applyLockedRowAppearance(to: cell) }
+                if !unlocked { applyAiLockedRowAppearance(to: cell) }
                 return cell
 
             default:
@@ -2611,12 +2933,12 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                 if unlocked {
                     cell.textLabel?.textColor = MarcoColors.destructive
                 } else {
-                    applyLockedRowAppearance(to: cell)
+                    applyAiLockedRowAppearance(to: cell)
                 }
                 return cell
             }
 
-        case 3:
+        default:
             switch indexPath.row {
             case 0:
                 let cell = makeSubtitleCell(
@@ -2624,7 +2946,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                     subtitle: unlocked ? "官方 PKCE 浏览器授权签发独立密钥，零中转（iOS 12+ 兼容）" : "需先输入 Ed25519 口令解锁",
                     accessory: .disclosureIndicator
                 )
-                if !unlocked { applyLockedRowAppearance(to: cell) }
+                if !unlocked { applyAiLockedRowAppearance(to: cell) }
                 return cell
 
             case 1:
@@ -2638,7 +2960,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                         : "需先输入 Ed25519 口令解锁",
                     accessory: .disclosureIndicator
                 )
-                if !unlocked { applyLockedRowAppearance(to: cell) }
+                if !unlocked { applyAiLockedRowAppearance(to: cell) }
                 return cell
 
             default:
@@ -2652,94 +2974,14 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                         : "需先输入 Ed25519 口令解锁",
                     accessory: .disclosureIndicator
                 )
-                if !unlocked { applyLockedRowAppearance(to: cell) }
+                if !unlocked { applyAiLockedRowAppearance(to: cell) }
                 return cell
             }
-
-        case 4:
-            switch indexPath.row {
-            case 0:
-                let cell = makeToggleCell(
-                    title: "启用 AI 观影能力",
-                    subtitle: unlocked ? nil : "需先输入 Ed25519 口令解锁实验室",
-                    isOn: unlocked && cfg.enabled
-                ) { [weak self] on in
-                    self?.updateAiToggle(on) { $0.enabled = on }
-                }
-                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
-                return cell
-            case 1:
-                let cell = makeToggleCell(title: "AI 自然语言语义找片", isOn: unlocked && cfg.nlSearchEnabled) { [weak self] on in
-                    self?.updateAiToggle(on) { $0.nlSearchEnabled = on }
-                }
-                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
-                return cell
-            case 2:
-                let cell = makeToggleCell(title: "智能弹幕剧集匹配", isOn: unlocked && cfg.danmuMatchEnabled) { [weak self] on in
-                    self?.updateAiToggle(on) { $0.danmuMatchEnabled = on }
-                }
-                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
-                return cell
-            case 3:
-                let cell = makeToggleCell(
-                    title: "AI 字幕精译（替换 / 残缺覆盖）",
-                    subtitle: "已有匹配字幕可替换为 AI 精译版，残缺字幕直接覆盖",
-                    isOn: unlocked && cfg.subtitleTranslateEnabled
-                ) { [weak self] on in
-                    self?.updateAiToggle(on) { $0.subtitleTranslateEnabled = on }
-                }
-                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
-                return cell
-            case 4:
-                let cell = makeValueCell(
-                    title: "AI 字幕精译策略",
-                    detail: unlocked ? cfg.subtitleRefinementMode.title : "需先解锁",
-                    accessory: .disclosureIndicator
-                )
-                if !unlocked { applyLockedRowAppearance(to: cell) }
-                return cell
-            case 5:
-                let cell = makeToggleCell(
-                    title: "残缺字幕自动直接覆盖",
-                    isOn: unlocked && cfg.autoOverwriteIncompleteSubtitles
-                ) { [weak self] on in
-                    self?.updateAiToggle(on) { $0.autoOverwriteIncompleteSubtitles = on }
-                }
-                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
-                return cell
-            case 6:
-                let cell = makeToggleCell(title: "无剧透观影导览", isOn: unlocked && cfg.spoilerFreeRecapEnabled) { [weak self] on in
-                    self?.updateAiToggle(on) { $0.spoilerFreeRecapEnabled = on }
-                }
-                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
-                return cell
-            case 7:
-                let cell = makeToggleCell(title: "AI 情绪片单策展", isOn: unlocked && cfg.moodCurationEnabled) { [weak self] on in
-                    self?.updateAiToggle(on) { $0.moodCurationEnabled = on }
-                }
-                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
-                return cell
-            default:
-                let cell = makeToggleCell(title: "AI 播放异常智能诊断", isOn: unlocked && cfg.smartDiagnosticsEnabled) { [weak self] on in
-                    self?.updateAiToggle(on) { $0.smartDiagnosticsEnabled = on }
-                }
-                if !unlocked { applyLockedRowAppearance(to: cell, isToggleRow: true) }
-                return cell
-            }
-
-        default:
-            let usage = store.storage.aiUsage()
-            let c = makeValueCell(
-                title: "累计消耗 Tokens",
-                detail: "\(usage.totalTokens)（\(usage.requestCount) 次请求）"
-            )
-            c.selectionStyle = .none
-            return c
         }
     }
 
     public override func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
-        guard store.isAiLabUnlocked, indexPath.section == 1 else { return false }
+        guard store.isAiLabUnlocked, indexPath.section == 0 else { return false }
         let instances = loadAllInstances()
         return indexPath.row < instances.count && instances.count > 1
     }
@@ -2749,37 +2991,17 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         commit editingStyle: UITableViewCell.EditingStyle,
         forRowAt indexPath: IndexPath
     ) {
-        guard editingStyle == .delete, store.isAiLabUnlocked, indexPath.section == 1 else { return }
+        guard editingStyle == .delete, store.isAiLabUnlocked, indexPath.section == 0 else { return }
         let instances = loadAllInstances()
         guard indexPath.row < instances.count else { return }
         deleteInstance(instances[indexPath.row])
     }
 
-    private func updateAiToggle(_ on: Bool, mutation: (inout AiConfig) -> Void) {
-        guard store.isAiLabUnlocked else {
-            tableView.reloadSections(IndexSet(integer: 4), with: .none)
-            promptPasscodeUnlock()
-            return
-        }
-        var next = store.storage.aiConfig()
-        mutation(&next)
-        store.storage.saveAiConfig(next)
-        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
-    }
-
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
 
-        if indexPath.section == 0 && indexPath.row == 0 {
-            promptPasscodeUnlock()
-            return
-        }
-
-        // Strict Layer 1 gate: EVERY interactive row outside section 0 requires verified Ed25519 unlock.
         guard store.isAiLabUnlocked else {
-            if indexPath.section != 5 {
-                promptPasscodeUnlock()
-            }
+            promptPasscodeUnlock()
             return
         }
 
@@ -2788,14 +3010,14 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         let active = resolvedActiveInstance(from: instances)
 
         switch indexPath.section {
-        case 1:
+        case 0:
             if indexPath.row < instances.count {
                 switchActiveInstance(to: instances[indexPath.row])
             } else {
                 presentAddInstanceSheet(sourceView: tappedCell)
             }
 
-        case 2:
+        case 1:
             switch indexPath.row {
             case 0:
                 presentPresetPicker(for: active, creatingNewInstance: false, sourceView: tappedCell)
@@ -2821,7 +3043,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                 break
             }
 
-        case 3:
+        default:
             switch indexPath.row {
             case 0:
                 startOpenRouterPkceFlow()
@@ -2838,67 +3060,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                     presentThirdPartySubscriptionPicker(sourceView: tappedCell)
                 }
             }
-
-        case 4:
-            if indexPath.row == 4 {
-                let current = store.storage.aiConfig().subtitleRefinementMode
-                let sheet = UIAlertController(
-                    title: "AI 字幕精译策略",
-                    message: "选择已有匹配字幕与残缺字幕的处理策略",
-                    preferredStyle: .actionSheet
-                )
-                for mode in AiSubtitleRefinementMode.allCases {
-                    let mark = mode == current ? " ✓" : ""
-                    sheet.addAction(UIAlertAction(title: "\(mode.title)\(mark)", style: .default) { [weak self] _ in
-                        self?.updateAiToggle(true) { $0.subtitleRefinementMode = mode }
-                        self?.tableView.reloadSections(IndexSet(integer: 4), with: .none)
-                    })
-                }
-                sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-                anchorActionSheet(sheet, to: tappedCell)
-                present(sheet, animated: true)
-            }
-
-        default:
-            break
         }
-    }
-
-    // MARK: - Layer 1: Ed25519 Passcode Unlock
-
-    private func promptPasscodeUnlock() {
-        let alert = UIAlertController(
-            title: "Ed25519 AI 实验室口令",
-            message: "粘贴官方签发的 MMAILAB1.<payload>.<signature> 口令进行离线验签。",
-            preferredStyle: .alert
-        )
-        alert.addTextField {
-            $0.placeholder = "MMAILAB1..."
-            $0.autocapitalizationType = .none
-            $0.autocorrectionType = .no
-        }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if store.isAiLabUnlocked {
-            alert.addAction(UIAlertAction(title: "清除口令并锁定", style: .destructive) { [weak self] _ in
-                self?.cancelActiveDeviceCodePoll(showNotice: false)
-                self?.store.clearAiLabPasscode()
-                self?.tableView.reloadData()
-            })
-        }
-        alert.addAction(UIAlertAction(title: "验签解锁", style: .default) { [weak self, weak alert] _ in
-            guard let self = self else { return }
-            let token = alert?.textFields?.first?.text ?? ""
-            switch self.store.unlockAiLab(passcode: token) {
-            case .success(let claims):
-                MarcoHaptics.success()
-                self.tableView.reloadData()
-                self.showMessage(title: "解锁成功", message: "已通过 Ed25519 离线验签，欢迎使用 AI 观影实验室（\(claims.subject)）。")
-            case .failure(let err):
-                MarcoHaptics.error()
-                self.showMessage(title: "验签失败", message: err.localizedDescription)
-            }
-        })
-        present(alert, animated: true)
     }
 
     // MARK: - Layer 2: Multi-Instance Creation, Presets, BYOK, GET /models & Connectivity Test
@@ -3110,14 +3272,14 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         }
         isFetchingModels = true
         modelsStatusNote = "正在向 \(instance.name) 拉取模型列表（GET /models）…"
-        tableView.reloadSections(IndexSet(integer: 2), with: .none)
+        tableView.reloadSections(IndexSet(integer: 1), with: .none)
 
         Task { [weak self] in
             guard let self = self else { return }
             defer {
                 self.isFetchingModels = false
                 if self.isViewLoaded {
-                    self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                    self.tableView.reloadSections(IndexSet(integer: 1), with: .none)
                 }
             }
             do {
@@ -3174,14 +3336,14 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
 
         isTestingAi = true
         aiTestNote = "正在向 \(instance.name) 发送连通性探测请求…"
-        tableView.reloadSections(IndexSet(integer: 2), with: .none)
+        tableView.reloadSections(IndexSet(integer: 1), with: .none)
 
         Task { [weak self] in
             guard let self = self else { return }
             defer {
                 self.isTestingAi = false
                 if self.isViewLoaded {
-                    self.tableView.reloadSections(IndexSet(integersIn: 2...5), with: .none)
+                    self.tableView.reloadSections(IndexSet(integersIn: 1...2), with: .none)
                 }
             }
             do {
@@ -3608,7 +3770,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         termsConfirmed: Bool
     ) {
         oauthStatusNote = "正在与 \(request.provider.displayNameZh) 交换本地授权令牌…"
-        tableView.reloadSections(IndexSet(integer: 3), with: .none)
+        tableView.reloadSections(IndexSet(integer: 2), with: .none)
         Task { [weak self] in
             guard let self = self else { return }
             do {
@@ -3629,7 +3791,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                 let msg = AiService.redactSecret(error.localizedDescription)
                 self.oauthStatusNote = "授权失败：\(msg)"
                 MarcoHaptics.error()
-                self.tableView.reloadSections(IndexSet(integer: 3), with: .none)
+                self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
                 self.showMessage(title: "\(request.provider.displayNameZh) 授权失败", message: msg)
             }
         }
@@ -3652,7 +3814,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         )
         activeDeviceFlowProvider = provider
         oauthStatusNote = "正在向 \(provider.displayNameZh) 申请一次性设备授权码…"
-        tableView.reloadSections(IndexSet(integer: 3), with: .none)
+        tableView.reloadSections(IndexSet(integer: 2), with: .none)
 
         deviceCodePollTask = Task { [weak self] in
             guard let self = self else { return }
@@ -3665,7 +3827,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                 )
                 guard !Task.isCancelled else { return }
                 self.oauthStatusNote = "等待 \(provider.displayNameZh) 授权中 · 授权码：\(deviceSession.userCode)"
-                self.tableView.reloadSections(IndexSet(integer: 3), with: .none)
+                self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
                 self.presentDeviceCodeAlert(deviceSession: deviceSession, provider: provider)
 
                 let bundle = try await self.store.aiService.oauthCoordinator.pollDeviceCodeToken(
@@ -3688,7 +3850,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                 self.deviceCodePollTask = nil
                 self.oauthStatusNote = "已取消设备码授权"
                 if self.isViewLoaded {
-                    self.tableView.reloadSections(IndexSet(integer: 3), with: .none)
+                    self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
                 }
             } catch {
                 self.activeDeviceFlowProvider = nil
@@ -3697,7 +3859,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                 self.oauthStatusNote = "设备码登录失败：\(msg)"
                 MarcoHaptics.error()
                 if self.isViewLoaded {
-                    self.tableView.reloadSections(IndexSet(integer: 3), with: .none)
+                    self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
                     self.showMessage(title: "\(provider.displayNameZh) 设备码登录失败", message: msg)
                 }
             }
@@ -3739,7 +3901,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         if hadActive {
             oauthStatusNote = "已取消设备码授权"
             if isViewLoaded {
-                tableView.reloadSections(IndexSet(integer: 3), with: .none)
+                tableView.reloadSections(IndexSet(integer: 2), with: .none)
             }
             if showNotice {
                 showMessage(title: "已取消授权", message: "设备码后台轮询已停止。")
@@ -3773,6 +3935,454 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
             title: "\(provider.displayNameZh) 授权成功",
             message: "已切换至「\(target.name)」并启用 AI 观影能力，令牌仅保存在本机系统 Keychain。\(acctSuffix)"
         )
+    }
+}
+
+public final class AiFeaturesSubpageViewController: MarcoBaseSettingsTableController {
+    private let onDismissed: (() -> Void)?
+    private var isHuntingDanmu: Bool = false
+    private var danmuHunterNote: String = "AI 规范片名集号 · 并发搜自定弹幕源、弹弹Play 与 B站番剧"
+    private var danmuHuntTask: Task<Void, Never>?
+
+    private var isHuntingSubtitle: Bool = false
+    private var subtitleHunterNote: String = "公网搜索在线字幕 · 自动解包转码 UTF-8 并可选 AI 双语精译"
+    private var subtitleHuntTask: Task<Void, Never>?
+
+    public init(
+        store: AppStateStore = .shared,
+        onDismissed: (() -> Void)? = nil
+    ) {
+        self.onDismissed = onDismissed
+        super.init(pageTitle: "AI 智能功能中心", store: store)
+    }
+
+    deinit {
+        danmuHuntTask?.cancel()
+        subtitleHuntTask?.cancel()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleStateOrPrivacyDidChange),
+            name: .marcoPrivacyDidChange,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleStateOrPrivacyDidChange),
+            name: .marcoStateDidChange,
+            object: nil
+        )
+        if presentingViewController != nil, navigationController?.viewControllers.first === self {
+            navigationItem.rightBarButtonItem = UIBarButtonItem(
+                title: "完成",
+                style: .done,
+                target: self,
+                action: #selector(handleModalDoneTapped)
+            )
+        }
+    }
+
+    @objc private func handleModalDoneTapped() {
+        let cb = onDismissed
+        dismiss(animated: true) {
+            cb?()
+        }
+    }
+
+    @objc private func handleStateOrPrivacyDidChange() {
+        guard isViewLoaded else { return }
+        tableView.reloadData()
+    }
+
+    override func showMessage(title: String, message: String) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好的", style: .default))
+        presentAlertSafely(alert)
+    }
+
+    private func updateAiToggle(_ on: Bool, mutation: (inout AiConfig) -> Void) {
+        guard store.isAiLabUnlocked else {
+            tableView.reloadSections(IndexSet(integer: 0), with: .none)
+            promptAiLabPasscodeUnlock()
+            return
+        }
+        var next = store.storage.aiConfig()
+        mutation(&next)
+        store.storage.saveAiConfig(next)
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+    }
+
+    // MARK: - UITableViewDataSource
+
+    public override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+
+    public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        switch section {
+        case 0: return "AI 观影能力开关"
+        case 1: return "AI 实战智能工具"
+        default: return nil
+        }
+    }
+
+    public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        if section == 0 {
+            guard store.isPrivacySpaceUnlocked else { return nil }
+            return "隐私空间安全硬熔断生效中：当前处于隐私空间，所有外部 AI 联网请求与智能检索已被强制拦截。"
+        }
+        return nil
+    }
+
+    public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        switch section {
+        case 0: return 9
+        case 1: return 3
+        default: return 0
+        }
+    }
+
+    public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let unlocked = store.isAiLabUnlocked
+        let cfg = store.storage.aiConfig()
+
+        switch indexPath.section {
+        case 0:
+            switch indexPath.row {
+            case 0:
+                let cell = makeToggleCell(
+                    title: "启用 AI 观影能力",
+                    subtitle: unlocked ? nil : "需先输入 Ed25519 口令解锁实验室",
+                    isOn: unlocked && cfg.enabled
+                ) { [weak self] on in
+                    self?.updateAiToggle(on) { $0.enabled = on }
+                }
+                if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
+            case 1:
+                let cell = makeToggleCell(title: "AI 自然语言语义找片", isOn: unlocked && cfg.nlSearchEnabled) { [weak self] on in
+                    self?.updateAiToggle(on) { $0.nlSearchEnabled = on }
+                }
+                if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
+            case 2:
+                let cell = makeToggleCell(title: "智能弹幕剧集匹配", isOn: unlocked && cfg.danmuMatchEnabled) { [weak self] on in
+                    self?.updateAiToggle(on) { $0.danmuMatchEnabled = on }
+                }
+                if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
+            case 3:
+                let cell = makeToggleCell(
+                    title: "AI 字幕精译（替换 / 残缺覆盖）",
+                    subtitle: "已有匹配字幕可替换为 AI 精译版，残缺字幕直接覆盖",
+                    isOn: unlocked && cfg.subtitleTranslateEnabled
+                ) { [weak self] on in
+                    self?.updateAiToggle(on) { $0.subtitleTranslateEnabled = on }
+                }
+                if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
+            case 4:
+                let cell = makeValueCell(
+                    title: "AI 字幕精译策略",
+                    detail: unlocked ? cfg.subtitleRefinementMode.title : "需先解锁",
+                    accessory: .disclosureIndicator
+                )
+                if !unlocked { applyAiLockedRowAppearance(to: cell) }
+                return cell
+            case 5:
+                let cell = makeToggleCell(
+                    title: "残缺字幕自动直接覆盖",
+                    isOn: unlocked && cfg.autoOverwriteIncompleteSubtitles
+                ) { [weak self] on in
+                    self?.updateAiToggle(on) { $0.autoOverwriteIncompleteSubtitles = on }
+                }
+                if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
+            case 6:
+                let cell = makeToggleCell(title: "无剧透观影导览", isOn: unlocked && cfg.spoilerFreeRecapEnabled) { [weak self] on in
+                    self?.updateAiToggle(on) { $0.spoilerFreeRecapEnabled = on }
+                }
+                if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
+            case 7:
+                let cell = makeToggleCell(title: "AI 情绪片单策展", isOn: unlocked && cfg.moodCurationEnabled) { [weak self] on in
+                    self?.updateAiToggle(on) { $0.moodCurationEnabled = on }
+                }
+                if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
+            default:
+                let cell = makeToggleCell(title: "AI 播放异常智能诊断", isOn: unlocked && cfg.smartDiagnosticsEnabled) { [weak self] on in
+                    self?.updateAiToggle(on) { $0.smartDiagnosticsEnabled = on }
+                }
+                if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
+            }
+
+        default:
+            switch indexPath.row {
+            case 0:
+                let cell = makeSubtitleCell(
+                    title: isHuntingDanmu ? "AI 智能弹幕猎手（检索中…）" : "AI 智能弹幕猎手",
+                    subtitle: unlocked ? danmuHunterNote : "需先输入 Ed25519 口令解锁",
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.ai.features.danmu_hunter"
+                if !unlocked { applyAiLockedRowAppearance(to: cell) }
+                return cell
+
+            case 1:
+                let cell = makeSubtitleCell(
+                    title: isHuntingSubtitle ? "AI 智能字幕猎手（检索与精译中…）" : "AI 智能字幕猎手",
+                    subtitle: unlocked ? subtitleHunterNote : "需先输入 Ed25519 口令解锁",
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.ai.features.subtitle_hunter"
+                if !unlocked { applyAiLockedRowAppearance(to: cell) }
+                return cell
+
+            default:
+                let cell = makeSubtitleCell(
+                    title: "AI 多格式智能造源工坊",
+                    subtitle: unlocked
+                        ? "上传 .zip/.py/.js/.json/.txt/.m3u/.md · 6 路并发探活合成导入"
+                        : "需先输入 Ed25519 口令解锁",
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.ai.features.source_workshop"
+                if !unlocked { applyAiLockedRowAppearance(to: cell) }
+                return cell
+            }
+        }
+    }
+
+    // MARK: - UITableViewDelegate
+
+    public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+
+        guard store.isAiLabUnlocked else {
+            promptAiLabPasscodeUnlock()
+            return
+        }
+
+        let tappedCell = tableView.cellForRow(at: indexPath)
+        switch (indexPath.section, indexPath.row) {
+        case (0, 4):
+            let current = store.storage.aiConfig().subtitleRefinementMode
+            let sheet = UIAlertController(
+                title: "AI 字幕精译策略",
+                message: "选择已有匹配字幕与残缺字幕的处理策略",
+                preferredStyle: .actionSheet
+            )
+            for mode in AiSubtitleRefinementMode.allCases {
+                let mark = mode == current ? " ✓" : ""
+                sheet.addAction(UIAlertAction(title: "\(mode.title)\(mark)", style: .default) { [weak self] _ in
+                    self?.updateAiToggle(true) { $0.subtitleRefinementMode = mode }
+                    self?.tableView.reloadSections(IndexSet(integer: 0), with: .none)
+                })
+            }
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            anchorActionSheet(sheet, to: tappedCell)
+            present(sheet, animated: true)
+
+        case (1, 0):
+            promptSmartDanmuHunter()
+
+        case (1, 1):
+            promptSmartSubtitleHunter()
+
+        case (1, 2):
+            let vc = AiSourceWorkshopViewController(store: store)
+            navigationController?.pushViewController(vc, animated: true)
+
+        default:
+            break
+        }
+    }
+
+    // MARK: - AI Live Tools (Smart Danmu Hunter & Smart Subtitle Hunter)
+
+    private func promptSmartDanmuHunter() {
+        guard !isHuntingDanmu else {
+            showMessage(title: "正在检索弹幕", message: "AI 智能弹幕猎手正在并发检索中，请稍候。")
+            return
+        }
+        guard !store.isPrivacySpaceUnlocked else {
+            showMessage(title: "隐私空间已熔断", message: "隐私空间解锁期间，所有 AI 外部请求与弹幕猎手均被拦截。")
+            return
+        }
+
+        let alert = UIAlertController(
+            title: "AI 智能弹幕猎手",
+            message: "输入剧名与集数，AI 将规范片名/别名并并发检索自定弹幕源、弹弹Play 与哔哩哔哩番剧弹幕。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.placeholder = "剧名（如：三体 / 葬送的芙莉莲）"
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addTextField { field in
+            field.placeholder = "集数（默认 1）"
+            field.text = "1"
+            field.keyboardType = .numberPad
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "开始搜弹幕", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let rawTitle = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !rawTitle.isEmpty else {
+                self.showMessage(title: "请输入剧名", message: "剧名不能为空。")
+                return
+            }
+            let rawEp = alert?.textFields?.last?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "1"
+            let epIndex = max(1, Int(rawEp) ?? 1)
+            self.runSmartDanmuHunter(title: rawTitle, episodeIndex: epIndex)
+        })
+        presentAlertSafely(alert)
+    }
+
+    private func runSmartDanmuHunter(title: String, episodeIndex: Int) {
+        danmuHuntTask?.cancel()
+        isHuntingDanmu = true
+        danmuHunterNote = "正在为《\(title)》第 \(episodeIndex) 集并发搜弹幕…"
+        tableView.reloadSections(IndexSet(integer: 1), with: .none)
+
+        let hunter = AiSmartDanmuHunterService(
+            aiService: store.aiService,
+            danmuService: store.danmuService
+        )
+        let settings = store.storage.danmuSettings()
+        let isPriv = store.isPrivacySpaceUnlocked
+        danmuHuntTask = Task { [weak self] in
+            guard let self = self else { return }
+            defer {
+                self.isHuntingDanmu = false
+                if self.isViewLoaded {
+                    self.tableView.reloadSections(IndexSet(integer: 1), with: .none)
+                }
+            }
+            do {
+                let result = try await hunter.huntAndMountComments(
+                    rawTitle: title,
+                    episodeIndex: episodeIndex,
+                    settings: settings,
+                    includePublicFallback: true,
+                    isPrivateSpace: isPriv
+                )
+                guard !Task.isCancelled else { return }
+                self.danmuHunterNote = result.sourceSummary
+                MarcoHaptics.success()
+
+                let sourceLabel = result.selectedCandidate?.sourceKind.labelZh ?? "未命中"
+                let seasonPart = result.plan.seasonNumber.map { "第 \($0) 季 · " } ?? ""
+                let aiTag = result.plan.usedAiNormalization ? "已启用 AI 规范化" : "本地规则规范化"
+                self.showMessage(
+                    title: "AI 智能弹幕猎手结果",
+                    message: "规范剧名：《\(result.plan.canonicalTitle)》（\(seasonPart)第 \(result.plan.episodeIndex) 集 · \(aiTag)）\n命中来源：\(sourceLabel)\n候选总数：\(result.candidates.count) 条\n拉取弹幕：\(result.comments.count) 条\n\n\(result.sourceSummary)"
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                let msg = AiService.redactSecret(error.localizedDescription)
+                self.danmuHunterNote = "检索失败：\(msg)"
+                MarcoHaptics.error()
+                self.showMessage(title: "AI 智能弹幕猎手失败", message: msg)
+            }
+        }
+    }
+
+    private func promptSmartSubtitleHunter() {
+        guard !isHuntingSubtitle else {
+            showMessage(title: "正在检索字幕", message: "AI 智能字幕猎手正在搜索并精译字幕，请稍候。")
+            return
+        }
+        guard !store.isPrivacySpaceUnlocked else {
+            showMessage(title: "隐私空间已熔断", message: "隐私空间解锁期间，所有 AI 外部请求与字幕猎手均被拦截。")
+            return
+        }
+
+        let alert = UIAlertController(
+            title: "AI 智能字幕猎手",
+            message: "输入剧名与集数，将并发搜索公网字幕、自动解包转码 UTF-8 并按设置执行 AI 双语精译。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.placeholder = "剧名（如：沙丘 / 权力的游戏）"
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addTextField { field in
+            field.placeholder = "集数（电影可留空，剧集填数字）"
+            field.keyboardType = .numberPad
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "开始找字幕", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let rawTitle = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !rawTitle.isEmpty else {
+                self.showMessage(title: "请输入剧名", message: "剧名不能为空。")
+                return
+            }
+            let rawEp = alert?.textFields?.last?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let epIndex: Int? = Int(rawEp).flatMap { $0 > 0 ? $0 : nil }
+            self.runSmartSubtitleHunter(title: rawTitle, episodeIndex: epIndex)
+        })
+        presentAlertSafely(alert)
+    }
+
+    private func runSmartSubtitleHunter(title: String, episodeIndex: Int?) {
+        subtitleHuntTask?.cancel()
+        isHuntingSubtitle = true
+        let epText = episodeIndex.map { "第 \($0) 集" } ?? "正片"
+        subtitleHunterNote = "正在为《\(title)》（\(epText)）检索并精译字幕…"
+        tableView.reloadSections(IndexSet(integer: 1), with: .none)
+
+        let refiner = AiSubtitleRefinementService(aiService: store.aiService)
+        let hunter = AiSmartSubtitleHunterService(
+            aiService: store.aiService,
+            refinementService: refiner
+        )
+        let cfg = store.storage.aiConfig()
+        let isPriv = store.isPrivacySpaceUnlocked
+        subtitleHuntTask = Task { [weak self] in
+            guard let self = self else { return }
+            defer {
+                self.isHuntingSubtitle = false
+                if self.isViewLoaded {
+                    self.tableView.reloadSections(IndexSet(integer: 1), with: .none)
+                }
+            }
+            do {
+                let result = try await hunter.huntAndRefineSubtitle(
+                    rawTitle: title,
+                    episodeIndex: episodeIndex,
+                    enableBilingualRefinement: true,
+                    displayStyle: cfg.subtitleDisplayStyle,
+                    refinementMode: cfg.subtitleRefinementMode == .off ? .overwriteIncomplete : cfg.subtitleRefinementMode,
+                    isPrivateSpace: isPriv
+                )
+                guard !Task.isCancelled else { return }
+                self.subtitleHunterNote = result.sourceSummary
+                MarcoHaptics.success()
+
+                let provider = result.selectedCandidate?.provider ?? "公网字幕源"
+                let matchedName = result.selectedCandidate?.title ?? result.track.title
+                let unpackLabel = result.wasArchiveUnpacked ? "已自动解包压缩包" : "直链字幕文件"
+                let refineLabel = result.wasAiRefined ? "已完成 AI 双语精译" : "已转码标准 UTF-8"
+                self.showMessage(
+                    title: "AI 智能字幕猎手结果",
+                    message: "匹配字幕：\(matchedName)\n来源平台：\(provider)\n编码转换：\(result.detectedEncoding) → UTF-8（\(unpackLabel)）\n处理状态：\(refineLabel)\n时间轴条目：\(result.cues.count) 条\n\n\(result.sourceSummary)"
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                let msg = AiService.redactSecret(error.localizedDescription)
+                self.subtitleHunterNote = "检索失败：\(msg)"
+                MarcoHaptics.error()
+                self.showMessage(title: "AI 智能字幕猎手失败", message: msg)
+            }
+        }
     }
 }
 
@@ -4401,14 +5011,14 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     }
 
     private var currentVersionString: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.6"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.7"
     }
 
     private var currentBuildNumber: Int {
         if let raw = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, let n = Int(raw) {
             return n
         }
-        return 113
+        return 114
     }
 
     public override func numberOfSections(in tableView: UITableView) -> Int { 2 }

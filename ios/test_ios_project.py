@@ -216,8 +216,8 @@ def _make_synthetic_macho(
 def _make_mock_ios_app(
     app_dir: Path,
     *,
-    version: str = "0.8.6",
-    build: str = "113",
+    version: str = "0.8.7",
+    build: str = "114",
     min_ios: str = "15.0",
     macho_bytes: bytes | None = None,
     include_dsym: bool = True,
@@ -578,22 +578,22 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             original_macho = _make_synthetic_macho(minos_packed=0x000F0000)
             app_dir = _make_mock_ios_app(
                 tmp_path / "MarcoMovieIOS.app",
-                version="0.8.6",
-                build="113",
+                version="0.8.7",
+                build="114",
                 min_ios="15.0",
                 macho_bytes=original_macho,
                 include_dsym=True,
             )
-            ipa_out = tmp_path / "MarcoMovie-0.8.6-ios-unsigned.ipa"
+            ipa_out = tmp_path / "MarcoMovie-0.8.7-ios-unsigned.ipa"
             patch_ios_ipa.main(
                 [
                     str(app_dir),
                     "--min-ios",
                     "15.0",
                     "--expected-version",
-                    "0.8.6",
+                    "0.8.7",
                     "--expected-build",
-                    "113",
+                    "114",
                     "--skip-codesign",
                     "--ipa",
                     str(ipa_out),
@@ -617,16 +617,16 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             tmp_path = Path(tmp)
             app14 = _make_mock_ios_app(
                 tmp_path / "MarcoMovieIOS.app",
-                version="0.8.6",
-                build="113",
+                version="0.8.7",
+                build="114",
                 min_ios="14.0",
                 macho_bytes=_make_synthetic_macho(minos_packed=0x000E0000, use_version_min_cmd=True),
             )
             report14 = patch_ios_ipa.validate_app(
                 app14,
                 max_min_ios="14.0",
-                expected_version="0.8.6",
-                expected_build="113",
+                expected_version="0.8.7",
+                expected_build="114",
             )
             self.assertEqual(report14["min_ios"], "14.0")
             self.assertEqual(report14["verified_binaries"], ["MarcoMovieIOS"])
@@ -663,15 +663,15 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
 
         # Negative case 4: reject wrong expected version
         with tempfile.TemporaryDirectory() as tmp:
-            app_dir = _make_mock_ios_app(Path(tmp) / "MarcoMovieIOS.app", version="0.8.5", build="113")
+            app_dir = _make_mock_ios_app(Path(tmp) / "MarcoMovieIOS.app", version="0.8.6", build="114")
             with self.assertRaisesRegex(ValueError, "CFBundleShortVersionString"):
-                patch_ios_ipa.validate_app(app_dir, max_min_ios="15.0", expected_version="0.8.6")
+                patch_ios_ipa.validate_app(app_dir, max_min_ios="15.0", expected_version="0.8.7")
 
         # Negative case 5: reject wrong expected build
         with tempfile.TemporaryDirectory() as tmp:
-            app_dir = _make_mock_ios_app(Path(tmp) / "MarcoMovieIOS.app", version="0.8.6", build="112")
+            app_dir = _make_mock_ios_app(Path(tmp) / "MarcoMovieIOS.app", version="0.8.7", build="113")
             with self.assertRaisesRegex(ValueError, "CFBundleVersion"):
-                patch_ios_ipa.validate_app(app_dir, max_min_ios="15.0", expected_build="113")
+                patch_ios_ipa.validate_app(app_dir, max_min_ios="15.0", expected_build="114")
 
     def test_apple_silicon_mac_ipa_compatibility(self) -> None:
         # 1. Generated Info.plist & project.pbxproj must explicitly enable Apple Silicon Mac (Designed for iPad)
@@ -1693,8 +1693,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         """V16 regression guardrails for CatPaw/Guard, Hero UHD & ClearLogo race, Kuaiying mini-player recovery, HUD zero-flicker, and Dolby Vision."""
         # Version & Bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.6")
-        self.assertEqual(ed["ios"]["buildNumber"], 113)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.7")
+        self.assertEqual(ed["ios"]["buildNumber"], 114)
 
         # Task 1: CatPaw sandbox migration, installer, self-heal, HTTP T4 GET, Guard aliases & probe timeout
         catpaw_src = (
@@ -2149,8 +2149,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         """V18 regression guardrails for UC Dual QR, subtitle pipeline, mounted libraries toggle, and Quark/Baidu 0.7.12 parity."""
         # Version & Bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.6")
-        self.assertEqual(ed["ios"]["buildNumber"], 113)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.7")
+        self.assertEqual(ed["ios"]["buildNumber"], 114)
 
         pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
         pbx = plistlib.loads(pbx_path.read_bytes())
@@ -2337,8 +2337,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         """V19 regression guardrails covering all 5 real-device fixes across Dolby Vision, toolbar/AI button, subtitles, and Home Hero/ClearLogo."""
         # Version & Bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.6")
-        self.assertEqual(ed["ios"]["buildNumber"], 113)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.7")
+        self.assertEqual(ed["ios"]["buildNumber"], 114)
 
         pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
         pbx = plistlib.loads(pbx_path.read_bytes())
@@ -2512,16 +2512,16 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         )
 
     def test_v20_version_monotonic_bump_hdr10_ai_lab_player_menu_and_anime_artwork_guardrails(self) -> None:
-        """V20-V25 (0.8.6 / 113) regression guardrails across version monotonic bump, HDR10 composite math, strict AI Lab + OAuth, player AI menu + modal chaining, and anime artwork."""
+        """V20-V26 (0.8.7 / 114) regression guardrails across version monotonic bump, HDR10 composite math, strict AI Lab + OAuth, player AI menu + modal chaining, and anime artwork."""
         # 1. Version monotonic bump & bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
         cur_version = str(ed["ios"]["versionName"])
         cur_build = int(ed["ios"]["buildNumber"])
         cur_ver_tuple = tuple(int(part) for part in cur_version.split("."))
-        self.assertGreater(cur_ver_tuple, (0, 8, 5), f"iOS version must bump strictly above 0.8.5 (got {cur_version})")
-        self.assertEqual(cur_ver_tuple, (0, 8, 6))
-        self.assertGreater(cur_build, 112, f"iOS buildNumber must bump strictly above 112 (got {cur_build})")
-        self.assertEqual(cur_build, 113)
+        self.assertGreater(cur_ver_tuple, (0, 8, 6), f"iOS version must bump strictly above 0.8.6 (got {cur_version})")
+        self.assertEqual(cur_ver_tuple, (0, 8, 7))
+        self.assertGreater(cur_build, 113, f"iOS buildNumber must bump strictly above 113 (got {cur_build})")
+        self.assertEqual(cur_build, 114)
 
         git_prev = subprocess.run(
             ["git", "show", "ios-v0.8.0:ios/edition-versions.json"],
@@ -2542,43 +2542,44 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             )
 
         prep_src = (IOS_DIR / "prepare_ios.py").read_text(encoding="utf-8")
-        self.assertIn('version = "0.8.6"', prep_src, "prepare_ios.py fallback version must match 0.8.6")
-        self.assertIn('build = "113"', prep_src, "prepare_ios.py fallback build must match 113")
+        self.assertIn('version = "0.8.7"', prep_src, "prepare_ios.py fallback version must match 0.8.7")
+        self.assertIn('build = "114"', prep_src, "prepare_ios.py fallback build must match 114")
         self.assertIn('BUNDLE_IDENTIFIER = "com.pilipala.marcoMovie"', prep_src)
 
         settings_detail_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
         ).read_text(encoding="utf-8")
-        self.assertIn('?? "0.8.6"', settings_detail_src, "SettingsDetailViewControllers.swift version fallback must be 0.8.6")
-        self.assertIn("return 113", settings_detail_src, "SettingsDetailViewControllers.swift build fallback must be 113")
+        self.assertIn('?? "0.8.7"', settings_detail_src, "SettingsDetailViewControllers.swift version fallback must be 0.8.7")
+        self.assertIn("return 114", settings_detail_src, "SettingsDetailViewControllers.swift build fallback must be 114")
 
         settings_split_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsSplitViewController.swift"
         ).read_text(encoding="utf-8")
-        self.assertIn(': "0.8.6"', settings_split_src, "SettingsSplitViewController.swift version fallback must be 0.8.6")
-        self.assertIn(': "113"', settings_split_src, "SettingsSplitViewController.swift build fallback must be 113")
+        self.assertIn(': "0.8.7"', settings_split_src, "SettingsSplitViewController.swift version fallback must be 0.8.7")
+        self.assertIn(': "114"', settings_split_src, "SettingsSplitViewController.swift build fallback must be 114")
 
         connectors_src = (
             IOS_DIR / "Sources" / "MarcoIOSCore" / "MediaLibrary" / "MediaLibraryConnectors.swift"
         ).read_text(encoding="utf-8")
         self.assertIn("public static var clientAppVersion: String", connectors_src)
-        self.assertIn('return bundled.isEmpty ? "0.8.6" : bundled', connectors_src)
+        self.assertIn('return bundled.isEmpty ? "0.8.7" : bundled', connectors_src)
         self.assertNotIn('"0.8.0"', connectors_src, "MediaLibraryConnectors.swift must not keep stale 0.8.0 literal")
 
         readme_src = (IOS_DIR / "README.md").read_text(encoding="utf-8")
         for token in (
-            "--expected-version 0.8.6",
-            "--expected-build 113",
-            "MarcoMovie-0.8.6-ios-unsigned.ipa",
-            "MarcoMovie-0.8.6-ios14-unsigned.ipa",
+            "--expected-version 0.8.7",
+            "--expected-build 114",
+            "MarcoMovie-0.8.7-ios-unsigned.ipa",
+            "MarcoMovie-0.8.7-ios14-unsigned.ipa",
         ):
-            self.assertIn(token, readme_src, f"ios/README.md missing updated V25 example {token}")
+            self.assertIn(token, readme_src, f"ios/README.md missing updated V26 example {token}")
         self.assertNotIn("0.8.0", readme_src, "ios/README.md must not retain stale 0.8.0 examples")
         self.assertNotIn("0.8.1", readme_src, "ios/README.md must not retain stale 0.8.1 examples")
         self.assertNotIn("0.8.2", readme_src, "ios/README.md must not retain stale 0.8.2 examples")
         self.assertNotIn("0.8.3", readme_src, "ios/README.md must not retain stale 0.8.3 examples")
         self.assertNotIn("0.8.4", readme_src, "ios/README.md must not retain stale 0.8.4 examples")
         self.assertNotIn("0.8.5", readme_src, "ios/README.md must not retain stale 0.8.5 examples")
+        self.assertNotIn("0.8.6", readme_src, "ios/README.md must not retain stale 0.8.6 examples")
 
         info_plist = plistlib.loads((IOS_DIR / "RunnerProject" / "Info.plist").read_bytes())
         self.assertEqual(info_plist.get("CFBundleIdentifier"), "com.pilipala.marcoMovie")
@@ -3021,8 +3022,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
 
         # 1. Version bump (0.8.6 / 113) & bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.6")
-        self.assertEqual(ed["ios"]["buildNumber"], 113)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.7")
+        self.assertEqual(ed["ios"]["buildNumber"], 114)
 
         # 2. Pure-Core 6-posture geometry & dual-edge 48pt axis math (V22/V23/V24 calibrated)
         duo_math_src = (
@@ -3041,7 +3042,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "duoInnerPortraitRow1CenterY: Double = 48.0",
             "duoOuterPortraitRow1CenterY: Double = 48.0",
             "duoOuterLandscapeRow1CenterY: Double = 40.0",
-            "duoInnerPortraitTopRightAvoidance: Double = 156.0",
+            "duoInnerPortraitTopRightAvoidance: Double = 116.0",
             "duoDetailSymmetricalContentMargin: Double = 24.0",
             "detailTrailingPaneRect",
             "inferAsymmetricVerticalBarEdge(",
@@ -3213,15 +3214,15 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
 
         # 1. Version bump (0.8.6 / 113), bundle ID invariance & Copilot OAuth editor header sync
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.6")
-        self.assertEqual(ed["ios"]["buildNumber"], 113)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.7")
+        self.assertEqual(ed["ios"]["buildNumber"], 114)
         info_plist = plistlib.loads((IOS_DIR / "RunnerProject" / "Info.plist").read_bytes())
         self.assertEqual(info_plist.get("CFBundleIdentifier"), "com.pilipala.marcoMovie")
         ai_oauth_src = (
             IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiOAuthCoordinator.swift"
         ).read_text(encoding="utf-8")
-        self.assertIn('"Editor-Version": "MarcoMovie/0.8.6"', ai_oauth_src)
-        self.assertIn('"Editor-Plugin-Version": "MarcoMovie/0.8.6"', ai_oauth_src)
+        self.assertIn('"Editor-Version": "MarcoMovie/0.8.7"', ai_oauth_src)
+        self.assertIn('"Editor-Plugin-Version": "MarcoMovie/0.8.7"', ai_oauth_src)
 
         # 2. Outer cover rotation unlock: AppDelegate delegates cleanly to RootNavigationCoordinator
         app_delegate_src = (
@@ -3247,7 +3248,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(token, root_nav_src, f"RootNavigationCoordinator.swift missing V23 token {token}")
 
-        # 3. Multi-.occlusion union & calibrated DuoStatusHeaderGeometry (V24 48.0pt symmetric hardware grid)
+        # 3. Multi-.occlusion union & calibrated DuoStatusHeaderGeometry (V24/V26 48.0pt symmetric hardware grid)
         duo_math_src = (
             IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "DuoPostureLayoutMath.swift"
         ).read_text(encoding="utf-8")
@@ -3265,13 +3266,13 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "duoOuterPortraitStatusBandHeight: Double = 54.0",
             "duoOuterLandscapeStatusBandHeight: Double = 46.0",
             "duoInnerStatusBandHeight: Double = 44.0",
-            "duoOuterPortraitTopRightAvoidance: Double = 208.0",
-            "duoInnerTopRightAvoidance: Double = 156.0",
+            "duoOuterPortraitTopRightAvoidance: Double = 88.0",
+            "duoInnerTopRightAvoidance: Double = 116.0",
             "duoDefaultVerticalRailLowerBias: Double = 0.62",
             "duoOuterLandscapeVerticalRailLowerBias: Double = 0.58",
-            "duoOuterPortraitContentBelowStatusMinY: Double = 88.0",
+            "duoOuterPortraitContentBelowStatusMinY: Double = 76.0",
             "duoOuterLandscapeContentBelowStatusMinY: Double = 76.0",
-            "duoInnerContentBelowStatusMinY: Double = 78.0",
+            "duoInnerContentBelowStatusMinY: Double = 76.0",
             "duoOuterPortraitBackButtonSize: Double = 48.0",
             "duoDefaultBackButtonSize: Double = 44.0",
         ):
@@ -3425,8 +3426,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
 
         # 1. Version bump (0.8.6 / 113) & bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.6")
-        self.assertEqual(ed["ios"]["buildNumber"], 113)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.7")
+        self.assertEqual(ed["ios"]["buildNumber"], 114)
         info_plist = plistlib.loads((IOS_DIR / "RunnerProject" / "Info.plist").read_bytes())
         self.assertEqual(info_plist.get("CFBundleIdentifier"), "com.pilipala.marcoMovie")
 
@@ -3438,8 +3439,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "duoInnerLandscapeRow1CenterY: Double = 48.0",
             "duoInnerPortraitRow1CenterY: Double = 48.0",
             "duoOuterPortraitRow1CenterY: Double = 48.0",
-            "duoInnerContentBelowStatusMinY: Double = 78.0",
-            "duoOuterPortraitContentBelowStatusMinY: Double = 88.0",
+            "duoInnerContentBelowStatusMinY: Double = 76.0",
+            "duoOuterPortraitContentBelowStatusMinY: Double = 76.0",
             "duoBrandLogoCompactOpticalCenterYOffset: Double = 2.5",
             "duoBrandLogoStandardOpticalCenterYOffset: Double = 3.0",
             "duoBrandLogoOpticalCenterYOffset(",
@@ -3570,8 +3571,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
 
         # 1. Version 0.8.6 (113) & bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.6")
-        self.assertEqual(ed["ios"]["buildNumber"], 113)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.7")
+        self.assertEqual(ed["ios"]["buildNumber"], 114)
         info_plist = plistlib.loads((IOS_DIR / "RunnerProject" / "Info.plist").read_bytes())
         self.assertEqual(info_plist.get("CFBundleIdentifier"), "com.pilipala.marcoMovie")
 
@@ -3873,6 +3874,233 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             f"../{v25_test_path.relative_to(IOS_DIR).as_posix()}",
             referenced_paths,
             "V25ClearLogoAntiStillLandscapeLeftAndBottomCameraTests.swift must be registered in project.pbxproj",
+        )
+
+    def test_v26_duo_header_curated_poster_clearlogo_and_ai_workshop_guardrails(self) -> None:
+        """V26 (0.8.7 / 114) regression guardrails across Home scroll indicator/dirty labels, Duo side-rail occlusion separation & camera-hugging header, Curated coaxial stage/3D perspective fixes, Poster backfill/purity/anti-corporate ClearLogo, Player transparent ClearLogo overlay, and AI Lab dual-subpage split + Smart Danmu/Subtitle Hunters + Multi-Format Source Workshop."""
+        pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
+        pbx = plistlib.loads(pbx_path.read_bytes())
+        referenced_paths = {
+            obj.get("path")
+            for obj in pbx["objects"].values()
+            if isinstance(obj, dict) and obj.get("isa") == "PBXFileReference"
+        }
+
+        # 0. Version 0.8.7 (114) & bundle ID invariance
+        ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
+        self.assertEqual(ed["ios"]["versionName"], "0.8.7")
+        self.assertEqual(ed["ios"]["buildNumber"], 114)
+        info_plist = plistlib.loads((IOS_DIR / "RunnerProject" / "Info.plist").read_bytes())
+        self.assertEqual(info_plist.get("CFBundleIdentifier"), "com.pilipala.marcoMovie")
+
+        # 1. Deliverable 1: Home scroll indicator cleanup + dirty folder/dir/directory remark sanitization
+        home_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "HomeViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "collectionView.showsVerticalScrollIndicator = false",
+            "collectionView.automaticallyAdjustsScrollIndicatorInsets = false",
+            "video.sanitizedRemarks",
+            "video.sanitizedTag",
+            ".marcoPosterArtworkDidResolve",
+            "reloadVisibleArtworkIfNeeded()",
+        ):
+            self.assertIn(token, home_src, f"HomeViewController.swift missing V26 token {token}")
+        self.assertNotIn(
+            "extraRightIndicatorInset",
+            home_src,
+            "HomeViewController.swift must remove extraRightIndicatorInset double indentation",
+        )
+        models_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "nonDirectoryDirtyRemarkTokens",
+            "sanitizeNonDirectoryLabel(",
+            "public var sanitizedRemarks: String",
+            "public enum PlayerClearLogoPosition",
+            "public enum PlayerClearLogoVisibilityMode",
+            "public var playerClearLogoPosition: PlayerClearLogoPosition",
+            "public var playerClearLogoVisibilityMode: PlayerClearLogoVisibilityMode",
+        ):
+            self.assertIn(token, models_src, f"MarcoModels.swift missing V26 token {token}")
+
+        # 2. Deliverable 2: Duo side-rail vertical occlusion separation + camera-hugging Row-1 + Live empty group column hide
+        duo_math_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "DuoPostureLayoutMath.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "duoSideRailOcclusionEdgeBand: Double = 92.0",
+            "duoRow1OcclusionPadding: Double = 10.0",
+            "duoOuterPortraitTopRightAvoidance: Double = 88.0",
+            "duoInnerTopRightAvoidance: Double = 116.0",
+            "duoOuterPortraitContentBelowStatusMinY: Double = 76.0",
+            "duoInnerContentBelowStatusMinY: Double = 76.0",
+            "public static func isSideRailVerticalOcclusion(",
+            "public static func sideRailVerticalOcclusionUnion(",
+            "public static func topBarHorizontalOcclusionUnion(",
+            "public static func row1DynamicEdgeAvoidances(",
+            "public static func curatedDuoStageLayout(",
+            "public static func curatedGoldChronicleCardLayout(",
+            "public static func curatedHardcoverDeckHorizontalLayout(",
+            "public static func playerClearLogoOverlayRect(",
+        ):
+            self.assertIn(token, duo_math_src, f"DuoPostureLayoutMath.swift missing V26 token {token}")
+
+        live_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Live" / "LiveTvViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "hasLiveChannelsToDisplay",
+            "updateEmptyGroupRailVisibility()",
+            "groupTreeCollectionView.isHidden",
+        ):
+            self.assertIn(token, live_src, f"LiveTvViewController.swift missing V26 token {token}")
+
+        search_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Search" / "SearchViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "MarcoInlinePageHeaderView",
+            "touchReservedRegionsForUIKitTracking(",
+            ".marcoDevicePostureDidChange",
+            ".marcoPosterArtworkDidResolve",
+            "reloadVisibleArtworkIfNeeded(",
+        ):
+            self.assertIn(token, search_src, f"SearchViewController.swift missing V26 token {token}")
+
+        library_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Library" / "LibraryViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            ".marcoPosterArtworkDidResolve",
+            "reloadVisibleArtworkIfNeeded(",
+            "reloadVisibleRecentArtworkIfNeeded(",
+        ):
+            self.assertIn(token, library_src, f"LibraryViewController.swift missing V26 token {token}")
+
+        # 3. Deliverable 3: Curated coaxial stage directly pinned to view edges + safeAreaInsets key + 3D perspective fixes
+        curated_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "CuratedDiscoveryViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "stageDuoConstraints",
+            "stageDuoTopConstraint",
+            "viewSafeAreaInsetsDidChange()",
+            "DuoPostureLayoutMath.curatedDuoStageLayout(",
+            "DuoPostureLayoutMath.curatedGoldChronicleCardLayout(",
+            "DuoPostureLayoutMath.curatedHardcoverDeckHorizontalLayout(",
+        ):
+            self.assertIn(token, curated_src, f"CuratedDiscoveryViewController.swift missing V26 token {token}")
+
+        # 4. Deliverable 4: Poster backfill/reflow/purity + ClearLogo anti-corporate wordmark hardening
+        loader_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "PosterImageLoader.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "static let marcoPosterArtworkDidResolve",
+            "mirrorPortraitArtworkToBackfillCache(",
+            "mirrorScrapedPortraitArtwork(",
+            "DoubanRequestThrottle",
+            "fetchDoubanRexxarSubjectPicLargeUrl(",
+            "isBaiduBaikeFilmTvEntityPage(",
+            "extractBaiduBaikeFilmTvPolysemyUrl(",
+            "isSocialGossipOrIdiomUrl(",
+            "isImpurePosterByVisionOcrAsync(",
+            "fetchTmdbOfficialPortraitBackfillUrls(",
+        ):
+            self.assertIn(token, loader_src, f"PosterImageLoader.swift missing V26 token {token}")
+
+        book_filter_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "BookCoverArtworkFilter.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "baikeIdiomOrDictionaryCues",
+            "isBaiduBaikeFilmTvEntityPage(",
+            "extractBaiduBaikeFilmTvPolysemyUrl(",
+            "socialGossipBlockedHostTokens",
+            "socialGossipAndIdiomMarkers",
+            "isSocialGossipOrIdiomUrl(",
+            "isImpurePosterByVisionOcr(",
+            "isImpurePosterByVisionOcrAsync(",
+        ):
+            self.assertIn(token, book_filter_src, f"BookCoverArtworkFilter.swift missing V26 token {token}")
+
+        logo_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "StylizedTitleLogoService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "corporateTrademarkBlacklist",
+            "allowedShortTitleFilmTvQualifierWords",
+            "firstUnknownExtraShortTitleLatinWord(",
+            "short_title_unknown_extra_word:",
+            "corporate_trademark_rejected:",
+            "buildWikimediaWikipediaTitleCandidates(",
+            "buildWikimediaCommonsSearchQuery(",
+        ):
+            self.assertIn(token, logo_src, f"StylizedTitleLogoService.swift missing V26 token {token}")
+
+        # 5. Deliverable 5: Player transparent ClearLogo overlay & bidirectional settings sync
+        player_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "CinemaPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "clearLogoOverlayImageView",
+            "makePlayerClearLogoMenu()",
+            "applyPlayerClearLogoVisibilityMode(",
+            "applyPlayerClearLogoPosition(",
+            "DuoPostureLayoutMath.playerClearLogoOverlayRect(",
+            "triggerAiSmartDanmuHunt()",
+            "triggerAiSmartSubtitleHunt()",
+            "AiConfigurationSubpageViewController",
+            "AiFeaturesSubpageViewController",
+            "AiSourceWorkshopViewController",
+        ):
+            self.assertIn(token, player_src, f"CinemaPlayerViewController.swift missing V26 token {token}")
+
+        settings_detail_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "PlayerClearLogoVisibilityMode.allCases",
+            "PlayerClearLogoPosition.allCases",
+            "public final class AiConfigurationSubpageViewController",
+            "public final class AiFeaturesSubpageViewController",
+            "AiSourceWorkshopViewController(store: store)",
+            "AiSmartDanmuHunterService(",
+            "AiSmartSubtitleHunterService(",
+        ):
+            self.assertIn(token, settings_detail_src, f"SettingsDetailViewControllers.swift missing V26 token {token}")
+
+        # 6. Deliverable 6 & 7: New Core services, Workshop VC & V26 Core unit test exist, UIKit-free where required, and registered in project.pbxproj
+        core_new_files = [
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Parser" / "MarcoZipArchiveReader.swift",
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiSmartDanmuHunterService.swift",
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiSmartSubtitleHunterService.swift",
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiMultiFormatSourceBuilderService.swift",
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests.swift",
+        ]
+        for path in core_new_files:
+            self.assertTrue(path.is_file(), f"Missing V26 Core/Test file: {path}")
+            src = path.read_text(encoding="utf-8")
+            self.assertIsNone(
+                re.search(r"(?m)^\s*import\s+UIKit\b", src),
+                f"{path.name} must remain strictly UIKit-free for macOS swift test",
+            )
+            self.assertIn(
+                f"../{path.relative_to(IOS_DIR).as_posix()}",
+                referenced_paths,
+                f"{path.name} must be registered in project.pbxproj",
+            )
+
+        workshop_vc_path = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "AiSourceWorkshopViewController.swift"
+        )
+        self.assertTrue(workshop_vc_path.is_file(), "AiSourceWorkshopViewController.swift must exist")
+        self.assertIn(
+            f"../{workshop_vc_path.relative_to(IOS_DIR).as_posix()}",
+            referenced_paths,
+            "AiSourceWorkshopViewController.swift must be registered in project.pbxproj",
         )
 
 

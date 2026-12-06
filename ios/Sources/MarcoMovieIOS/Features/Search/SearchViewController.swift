@@ -233,6 +233,7 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
     private var currentGroupId: String?
     private var hasLoadedRealArtwork: Bool = false
     private var needsArtworkReload: Bool = false
+    private var isLoadingArtwork: Bool = false
     private var lastConfig: (group: AggregatedWorkGroup, expanded: Bool, headers: [String: String], isPrivate: Bool)?
 
     var onSelectSource: ((WorkSourceRef, UIView?) -> Void)?
@@ -380,6 +381,7 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
         currentGroupId = nil
         hasLoadedRealArtwork = false
         needsArtworkReload = false
+        isLoadingArtwork = false
         lastConfig = nil
         posterImageView.image = nil
     }
@@ -390,6 +392,7 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
 
         imageToken?.cancel()
         imageToken = nil
+        isLoadingArtwork = false
         currentGroupId = group.id
         lastConfig = (group, expanded, headers, isPrivate)
         titleLabel.text = group.displayTitle
@@ -479,6 +482,7 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
         posterImageView.image = placeholder
 
         let expectedId = group.id
+        isLoadingArtwork = true
         imageToken = PosterImageLoader.shared.loadImage(
             urlString: group.poster,
             headers: headers,
@@ -488,6 +492,7 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
             maxPixelDimension: 480
         ) { [weak self] img in
             guard let self = self, self.currentGroupId == expectedId else { return }
+            self.isLoadingArtwork = false
             if let img = img {
                 self.hasLoadedRealArtwork = true
                 self.needsArtworkReload = false
@@ -505,12 +510,36 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
         }
     }
 
-    func reloadArtworkIfNeeded() {
+    func reloadArtworkIfNeeded(force: Bool = false) {
         guard needsArtworkReload,
               !hasLoadedRealArtwork,
               let cfg = lastConfig,
               currentGroupId == cfg.group.id
         else {
+            return
+        }
+        let cleanedPosterTitle = CanonicalTitleCleaner.clean(cfg.group.displayTitle)
+        let effectivePosterTitle = cleanedPosterTitle.isEmpty ? cfg.group.displayTitle : cleanedPosterTitle
+        let effectivePosterYear = CanonicalTitleCleaner.extractYear(
+            from: cfg.group.primarySource.video.title,
+            fallbackYear: cfg.group.year
+        ) ?? cfg.group.year
+        if let cached = PosterImageLoader.shared.cachedImage(
+            urlString: cfg.group.poster,
+            headers: cfg.headers,
+            isPrivate: cfg.isPrivate,
+            title: effectivePosterTitle,
+            year: effectivePosterYear
+        ) {
+            imageToken?.cancel()
+            imageToken = nil
+            isLoadingArtwork = false
+            hasLoadedRealArtwork = true
+            needsArtworkReload = false
+            posterImageView.image = cached
+            return
+        }
+        if !force && isLoadingArtwork {
             return
         }
         configure(group: cfg.group, expanded: cfg.expanded, headers: cfg.headers, isPrivate: cfg.isPrivate)
@@ -729,6 +758,9 @@ public final class SearchViewController: UIViewController,
 
     // MARK: - UI Controls
 
+    private let inlineHeaderView = MarcoInlinePageHeaderView(title: "搜索")
+    private var duoBackGlassButton: UIView?
+    private var duoFilterGlassButton: UIView?
     private let topControlsStack = UIStackView()
     private let searchBar = UISearchBar()
     private let modeAndAiRow = UIStackView()
@@ -754,7 +786,28 @@ public final class SearchViewController: UIViewController,
     private let emptyStateView = UIStackView()
     private let emptyTitleLabel = UILabel()
     private let emptySubtitleLabel = UILabel()
+
+    // Adaptive Duo vs standard layout constraints
+    private var defaultTopControlsConstraints: [NSLayoutConstraint] = []
+    private var defaultCollectionHorizontalConstraints: [NSLayoutConstraint] = []
+    private var duoHeaderConstraints: [NSLayoutConstraint] = []
+    private var duoBodyConstraints: [NSLayoutConstraint] = []
+    private var duoBackCenterYConstraint: NSLayoutConstraint?
+    private var duoBackLeadingConstraint: NSLayoutConstraint?
+    private var duoHeaderCenterYConstraint: NSLayoutConstraint?
+    private var duoHeaderHeightConstraint: NSLayoutConstraint?
+    private var duoHeaderLeadingConstraint: NSLayoutConstraint?
+    private var duoHeaderTrailingConstraint: NSLayoutConstraint?
+    private var duoTopControlsTopConstraint: NSLayoutConstraint?
+    private var duoTopControlsLeadingConstraint: NSLayoutConstraint?
+    private var duoTopControlsTrailingConstraint: NSLayoutConstraint?
+    private var duoCollectionLeadingConstraint: NSLayoutConstraint?
+    private var duoCollectionTrailingConstraint: NSLayoutConstraint?
+    private var isDuoLayoutActive: Bool?
+
     private var networkObserver: NSObjectProtocol?
+    private var postureObserver: NSObjectProtocol?
+    private var artworkResolveObserver: NSObjectProtocol?
 
     // MARK: - Locked Public API
 
@@ -774,6 +827,12 @@ public final class SearchViewController: UIViewController,
         searchTask?.cancel()
         for t in retryTasks.values { t.cancel() }
         if let observer = networkObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = postureObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = artworkResolveObserver {
             NotificationCenter.default.removeObserver(observer)
         }
         NotificationCenter.default.removeObserver(self)
@@ -809,31 +868,46 @@ public final class SearchViewController: UIViewController,
 
         syncSearchableSiteSelection(resetAll: true)
         setupNavigationItems()
+        setupInlineDuoHeader()
         setupTopControls()
         setupCollectionView()
         setupEmptyStateOverlay()
         configureDataSource()
+        applyAdaptiveLayout(for: traitCollection)
         updateBottomInsets()
 
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(handleStateOrPrivacyChanged), name: .marcoPrivacyDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateOrPrivacyChanged), name: .marcoStateDidChange, object: nil)
+        postureObserver = nc.addObserver(
+            forName: .marcoDevicePostureDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isViewLoaded else { return }
+                self.applyAdaptiveLayout(for: self.traitCollection)
+                self.updateBottomInsets()
+                self.collectionView?.collectionViewLayout.invalidateLayout()
+            }
+        }
         networkObserver = nc.addObserver(
             forName: .marcoNetworkEnvironmentDidChange,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self = self, let cv = self.collectionView else { return }
-                for cell in cv.visibleCells {
-                    if let posterCell = cell as? PosterCardCell {
-                        posterCell.reloadArtworkIfNeeded()
-                    } else if let landscapeCell = cell as? LandscapeCardCell {
-                        landscapeCell.reloadArtworkIfNeeded()
-                    } else if let workCell = cell as? AggregatedWorkCardCell {
-                        workCell.reloadArtworkIfNeeded()
-                    }
-                }
+                self?.reloadVisibleArtworkIfNeeded(force: true)
+            }
+        }
+        artworkResolveObserver = nc.addObserver(
+            forName: .marcoPosterArtworkDidResolve,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isViewLoaded, self.view.window != nil else { return }
+                self.reloadVisibleArtworkIfNeeded()
             }
         }
         nc.addObserver(self, selector: #selector(handleKeyboardWillChangeFrame(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
@@ -852,6 +926,8 @@ public final class SearchViewController: UIViewController,
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        applyAdaptiveLayout(for: traitCollection)
+        updateBottomInsets()
         if needsStateRefreshWhenVisible {
             needsStateRefreshWhenVisible = false
             lastKnownPrivacyUnlocked = store.isPrivacySpaceUnlocked
@@ -864,6 +940,29 @@ public final class SearchViewController: UIViewController,
             }
             applySnapshot()
         }
+        reloadVisibleArtworkIfNeeded()
+    }
+
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        applyAdaptiveLayout(for: traitCollection)
+        updateBottomInsets()
+    }
+
+    public override func updateViewConstraints() {
+        MarcoFormFactorPostureCoordinator.shared.touchReservedRegionsForUIKitTracking(on: view)
+        super.updateViewConstraints()
+    }
+
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        applyAdaptiveLayout(for: traitCollection)
+    }
+
+    public override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        applyAdaptiveLayout(for: traitCollection)
+        updateBottomInsets()
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -872,6 +971,7 @@ public final class SearchViewController: UIViewController,
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
             || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
         {
+            applyAdaptiveLayout(for: traitCollection)
             updateBottomInsets()
             collectionView?.collectionViewLayout.invalidateLayout()
         }
@@ -885,18 +985,35 @@ public final class SearchViewController: UIViewController,
         guard isViewLoaded else { return }
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self, self.isViewLoaded else { return }
-            self.updateBottomInsets()
+            self.applyAdaptiveLayout(for: self.traitCollection, targetSize: size)
+            self.updateBottomInsets(targetSize: size)
             self.collectionView?.collectionViewLayout.invalidateLayout()
         })
     }
 
-    private func updateBottomInsets() {
+    private func reloadVisibleArtworkIfNeeded(force: Bool = false) {
+        guard isViewLoaded, let cv = collectionView else { return }
+        for cell in cv.visibleCells {
+            if let posterCell = cell as? PosterCardCell {
+                posterCell.reloadArtworkIfNeeded()
+            } else if let landscapeCell = cell as? LandscapeCardCell {
+                landscapeCell.reloadArtworkIfNeeded()
+            } else if let workCell = cell as? AggregatedWorkCardCell {
+                workCell.reloadArtworkIfNeeded(force: force)
+            }
+        }
+    }
+
+    private func updateBottomInsets(targetSize: CGSize? = nil) {
         guard isViewLoaded, let collectionView = collectionView else { return }
+        let snapshot = MarcoFormFactorPostureCoordinator.shared.snapshot(for: self, overrideSize: targetSize)
         let isRegular = traitCollection.horizontalSizeClass == .regular
-        let baseBottom: CGFloat = isRegular ? 36 : 24
+        let baseBottom: CGFloat = snapshot.usesBottomFloatingDock ? 96.0 : (isRegular ? 36 : 24)
         let bottomInset = max(baseBottom, keyboardBottomOverlap + 12)
-        collectionView.contentInset.bottom = bottomInset
-        collectionView.verticalScrollIndicatorInsets.bottom = bottomInset
+        if abs(collectionView.contentInset.bottom - bottomInset) > 0.5 {
+            collectionView.contentInset.bottom = bottomInset
+            collectionView.verticalScrollIndicatorInsets.bottom = bottomInset
+        }
     }
 
     @objc private func handleKeyboardWillChangeFrame(_ notification: Notification) {
@@ -931,6 +1048,151 @@ public final class SearchViewController: UIViewController,
         )
         filterItem.accessibilityLabel = "筛选参与搜索的片源"
         navigationItem.rightBarButtonItem = filterItem
+    }
+
+    private func setupInlineDuoHeader() {
+        let backGlassBtn = MarcoInlinePageHeaderView.makeGlassActionButton(
+            symbol: "chevron.backward",
+            title: nil,
+            accessibilityLabel: "返回"
+        ) { [weak self] in
+            MarcoHaptics.selection()
+            self?.navigationController?.popViewController(animated: true)
+        }
+        backGlassBtn.translatesAutoresizingMaskIntoConstraints = false
+        backGlassBtn.isHidden = true
+        view.addSubview(backGlassBtn)
+        duoBackGlassButton = backGlassBtn
+
+        let filterGlassBtn = MarcoInlinePageHeaderView.makeGlassActionButton(
+            symbol: "line.horizontal.3.decrease.circle",
+            title: nil,
+            accessibilityLabel: "筛选参与搜索的片源"
+        ) { [weak self] in
+            guard let self = self else { return }
+            MarcoHaptics.selection()
+            self.presentFilterSheet(barButtonItem: nil, sourceView: self.duoFilterGlassButton)
+        }
+        duoFilterGlassButton = filterGlassBtn
+        inlineHeaderView.setTrailingViews([filterGlassBtn])
+        inlineHeaderView.translatesAutoresizingMaskIntoConstraints = false
+        inlineHeaderView.isHidden = true
+        view.addSubview(inlineHeaderView)
+
+        let backCY = backGlassBtn.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 48.0)
+        let backLead = backGlassBtn.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20.0)
+        let duoCY = inlineHeaderView.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 48.0)
+        let duoH = inlineHeaderView.heightAnchor.constraint(equalToConstant: 44.0)
+        duoH.priority = UILayoutPriority(999)
+        let duoLead = inlineHeaderView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20.0)
+        let duoTrail = inlineHeaderView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -116.0)
+
+        duoBackCenterYConstraint = backCY
+        duoBackLeadingConstraint = backLead
+        duoHeaderCenterYConstraint = duoCY
+        duoHeaderHeightConstraint = duoH
+        duoHeaderLeadingConstraint = duoLead
+        duoHeaderTrailingConstraint = duoTrail
+        duoHeaderConstraints = [backCY, backLead, duoCY, duoH, duoLead, duoTrail]
+    }
+
+    private func applyAdaptiveLayout(for traits: UITraitCollection, targetSize: CGSize? = nil) {
+        guard isViewLoaded else { return }
+        let snapshot = MarcoFormFactorPostureCoordinator.shared.snapshot(for: self, overrideSize: targetSize)
+        let isPadRegularNav = snapshot.usesTopGlassCapsuleNav
+            || (!snapshot.isAnyDuoPosture && traits.horizontalSizeClass == .regular)
+        let isDuoManaged = snapshot.isAnyDuoPosture && !isPadRegularNav
+        let modeChanged = (isDuoLayoutActive != isDuoManaged)
+        isDuoLayoutActive = isDuoManaged
+
+        if let nav = navigationController, nav.topViewController === self {
+            if nav.isNavigationBarHidden != isDuoManaged {
+                nav.setNavigationBarHidden(isDuoManaged, animated: false)
+            }
+        }
+
+        var horizontalChanged = modeChanged
+
+        if isDuoManaged {
+            if modeChanged {
+                NSLayoutConstraint.deactivate(defaultTopControlsConstraints)
+                NSLayoutConstraint.deactivate(defaultCollectionHorizontalConstraints)
+                NSLayoutConstraint.activate(duoHeaderConstraints)
+                NSLayoutConstraint.activate(duoBodyConstraints)
+            }
+            inlineHeaderView.isHidden = false
+
+            let header = snapshot.statusHeaderGeometry
+            let row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 48.0))
+            let belowStatusMinY = max(CGFloat(header.contentBelowStatusMinY), row1CenterY + 22.0)
+            let physSafeLeft = view.window?.safeAreaInsets.left ?? view.safeAreaInsets.left
+            let physSafeRight = view.window?.safeAreaInsets.right ?? view.safeAreaInsets.right
+            let dockBand = CGFloat(DuoPostureLayoutMath.defaultVerticalDockPhysicalBandWidth)
+
+            let headerLead = max(20.0, CGFloat(header.topRowLeadingAvoidance))
+            let headerTrail = max(20.0, CGFloat(header.topRowTrailingAvoidance))
+            let isPushed = (navigationController?.viewControllers.count ?? 0) > 1
+            duoBackGlassButton?.isHidden = !isPushed
+            let titleLead = isPushed ? (headerLead + 46.0) : headerLead
+
+            let dockLeftClear: CGFloat = (snapshot.usesVerticalSideDock && snapshot.verticalBarEdge == .leading)
+                ? max(physSafeLeft, dockBand)
+                : 0.0
+            let dockRightClear: CGFloat = (snapshot.usesVerticalSideDock && snapshot.verticalBarEdge == .trailing)
+                ? max(physSafeRight, dockBand)
+                : 0.0
+
+            if let backCY = duoBackCenterYConstraint, abs(backCY.constant - row1CenterY) > 0.5 {
+                backCY.constant = row1CenterY
+            }
+            if let backLead = duoBackLeadingConstraint, abs(backLead.constant - headerLead) > 0.5 {
+                backLead.constant = headerLead
+            }
+            if let cy = duoHeaderCenterYConstraint, abs(cy.constant - row1CenterY) > 0.5 {
+                cy.constant = row1CenterY
+            }
+            if let h = duoHeaderHeightConstraint, abs(h.constant - 44.0) > 0.5 {
+                h.constant = 44.0
+            }
+            if let lead = duoHeaderLeadingConstraint, abs(lead.constant - titleLead) > 0.5 {
+                lead.constant = titleLead
+            }
+            if let trail = duoHeaderTrailingConstraint, abs(trail.constant - (-headerTrail)) > 0.5 {
+                trail.constant = -headerTrail
+            }
+            if let topC = duoTopControlsTopConstraint, abs(topC.constant - belowStatusMinY) > 0.5 {
+                topC.constant = belowStatusMinY
+            }
+            if let leadC = duoTopControlsLeadingConstraint, abs(leadC.constant - dockLeftClear) > 0.5 {
+                leadC.constant = dockLeftClear
+                horizontalChanged = true
+            }
+            if let trailC = duoTopControlsTrailingConstraint, abs(trailC.constant - (-dockRightClear)) > 0.5 {
+                trailC.constant = -dockRightClear
+                horizontalChanged = true
+            }
+            if let cvLead = duoCollectionLeadingConstraint, abs(cvLead.constant - dockLeftClear) > 0.5 {
+                cvLead.constant = dockLeftClear
+                horizontalChanged = true
+            }
+            if let cvTrail = duoCollectionTrailingConstraint, abs(cvTrail.constant - (-dockRightClear)) > 0.5 {
+                cvTrail.constant = -dockRightClear
+                horizontalChanged = true
+            }
+        } else {
+            inlineHeaderView.isHidden = true
+            duoBackGlassButton?.isHidden = true
+            if modeChanged {
+                NSLayoutConstraint.deactivate(duoHeaderConstraints)
+                NSLayoutConstraint.deactivate(duoBodyConstraints)
+                NSLayoutConstraint.activate(defaultTopControlsConstraints)
+                NSLayoutConstraint.activate(defaultCollectionHorizontalConstraints)
+            }
+        }
+
+        if horizontalChanged {
+            collectionView?.collectionViewLayout.invalidateLayout()
+        }
     }
 
     private func setupTopControls() {
@@ -1095,11 +1357,15 @@ public final class SearchViewController: UIViewController,
         topControlsStack.addArrangedSubview(verificationBanner)
 
         let guide = view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
+        defaultTopControlsConstraints = [
             topControlsStack.topAnchor.constraint(equalTo: guide.topAnchor, constant: 4),
             topControlsStack.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
             topControlsStack.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
-        ])
+        ]
+        duoTopControlsTopConstraint = topControlsStack.topAnchor.constraint(equalTo: view.topAnchor, constant: 76.0)
+        duoTopControlsLeadingConstraint = topControlsStack.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        duoTopControlsTrailingConstraint = topControlsStack.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        NSLayoutConstraint.activate(defaultTopControlsConstraints)
     }
 
     private func wrapHorizontal(_ child: UIView, inset: CGFloat) -> UIView {
@@ -1206,12 +1472,26 @@ public final class SearchViewController: UIViewController,
         view.addSubview(collectionView)
 
         let guide = view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            collectionView.topAnchor.constraint(equalTo: topControlsStack.bottomAnchor, constant: 6),
+        defaultCollectionHorizontalConstraints = [
             collectionView.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
             collectionView.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+        ]
+        let cvDuoLead = collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        let cvDuoTrail = collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        duoCollectionLeadingConstraint = cvDuoLead
+        duoCollectionTrailingConstraint = cvDuoTrail
+        duoBodyConstraints = [
+            duoTopControlsTopConstraint,
+            duoTopControlsLeadingConstraint,
+            duoTopControlsTrailingConstraint,
+            cvDuoLead,
+            cvDuoTrail,
+        ].compactMap { $0 }
+
+        NSLayoutConstraint.activate([
+            collectionView.topAnchor.constraint(equalTo: topControlsStack.bottomAnchor, constant: 6),
             collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
+        ] + defaultCollectionHorizontalConstraints)
     }
 
     private func setupEmptyStateOverlay() {
@@ -2282,6 +2562,10 @@ public final class SearchViewController: UIViewController,
     }
 
     @objc private func openFilterSheet(_ sender: UIBarButtonItem) {
+        presentFilterSheet(barButtonItem: sender, sourceView: nil)
+    }
+
+    private func presentFilterSheet(barButtonItem: UIBarButtonItem?, sourceView: UIView?) {
         syncSearchableSiteSelection(resetAll: false)
         let sites = eligibleSearchableSites()
         let prev = selectedSiteKeys
@@ -2298,7 +2582,8 @@ public final class SearchViewController: UIViewController,
         let options = MarcoModalOptions(
             detents: [.medium, .large],
             preferredFormSheetSize: CGSize(width: 420, height: 520),
-            barButtonItem: sender,
+            sourceView: sourceView,
+            barButtonItem: barButtonItem,
             wrapInNavigationController: true
         )
         MarcoModalPresenter.present(vc, from: self, options: options)

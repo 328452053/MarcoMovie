@@ -772,6 +772,7 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
     private var currentItemKey: String = ""
     private var hasLoadedRealArtwork: Bool = false
     private var needsArtworkReload: Bool = false
+    private var isLoadingArtwork: Bool = false
     private var lastConfig: (item: WatchHistoryItem, headers: [String: String], isPrivate: Bool)?
 
     private let titleLabel = UILabel()
@@ -906,6 +907,7 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
         currentItemKey = ""
         hasLoadedRealArtwork = false
         needsArtworkReload = false
+        isLoadingArtwork = false
         lastConfig = nil
         currentProgressFraction = 0
         progressFill.frame = .zero
@@ -933,6 +935,7 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
 
         imageToken?.cancel()
         imageToken = nil
+        isLoadingArtwork = false
         placeholderIcon.isHidden = true
 
         if let cached = PosterImageLoader.shared.cachedImage(
@@ -965,6 +968,7 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
         )
 
         if !item.poster.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !item.title.isEmpty {
+            isLoadingArtwork = true
             imageToken = PosterImageLoader.shared.loadImage(
                 urlString: item.poster,
                 headers: headers,
@@ -973,6 +977,7 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
                 maxPixelDimension: 480
             ) { [weak self] img in
                 guard let self = self, self.currentItemKey == expectedKey else { return }
+                self.isLoadingArtwork = false
                 if let img = img {
                     self.hasLoadedRealArtwork = true
                     self.needsArtworkReload = false
@@ -991,12 +996,30 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
         }
     }
 
-    func reloadArtworkIfNeeded() {
+    func reloadArtworkIfNeeded(force: Bool = false) {
         guard needsArtworkReload,
               !hasLoadedRealArtwork,
               let cfg = lastConfig,
               currentItemKey == "\(cfg.item.key)|\(cfg.item.poster)|\(cfg.isPrivate ? 1 : 0)"
         else {
+            return
+        }
+        if let cached = PosterImageLoader.shared.cachedImage(
+            urlString: cfg.item.poster,
+            headers: cfg.headers,
+            isPrivate: cfg.isPrivate,
+            title: cfg.item.title,
+            maxPixelDimension: 480
+        ) {
+            imageToken?.cancel()
+            imageToken = nil
+            isLoadingArtwork = false
+            hasLoadedRealArtwork = true
+            needsArtworkReload = false
+            posterImageView.image = cached
+            return
+        }
+        if !force && isLoadingArtwork {
             return
         }
         configure(item: cfg.item, headers: cfg.headers, isPrivate: cfg.isPrivate)
@@ -1390,6 +1413,7 @@ public final class FavoritesCollectionViewController: UIViewController,
     private var needsDataRefresh = false
     private var hasLoadedInitialData = false
     private var networkObserver: NSObjectProtocol?
+    private var artworkResolveObserver: NSObjectProtocol?
 
     public init(store: AppStateStore = .shared) {
         self.store = store
@@ -1403,6 +1427,9 @@ public final class FavoritesCollectionViewController: UIViewController,
 
     deinit {
         if let observer = networkObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = artworkResolveObserver {
             NotificationCenter.default.removeObserver(observer)
         }
         NotificationCenter.default.removeObserver(self)
@@ -1425,14 +1452,17 @@ public final class FavoritesCollectionViewController: UIViewController,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self = self, let cv = self.collectionView else { return }
-                for cell in cv.visibleCells {
-                    if let posterCell = cell as? PosterCardCell {
-                        posterCell.reloadArtworkIfNeeded()
-                    } else if let landscapeCell = cell as? LandscapeCardCell {
-                        landscapeCell.reloadArtworkIfNeeded()
-                    }
-                }
+                self?.reloadVisibleArtworkIfNeeded()
+            }
+        }
+        artworkResolveObserver = nc.addObserver(
+            forName: .marcoPosterArtworkDidResolve,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isViewLoaded, self.view.window != nil else { return }
+                self.reloadVisibleArtworkIfNeeded()
             }
         }
         hasLoadedInitialData = true
@@ -1446,6 +1476,18 @@ public final class FavoritesCollectionViewController: UIViewController,
             hasLoadedInitialData = true
             needsDataRefresh = false
             reloadFavorites()
+        }
+        reloadVisibleArtworkIfNeeded()
+    }
+
+    private func reloadVisibleArtworkIfNeeded() {
+        guard isViewLoaded, let cv = collectionView else { return }
+        for cell in cv.visibleCells {
+            if let posterCell = cell as? PosterCardCell {
+                posterCell.reloadArtworkIfNeeded()
+            } else if let landscapeCell = cell as? LandscapeCardCell {
+                landscapeCell.reloadArtworkIfNeeded()
+            }
         }
     }
 
@@ -1675,6 +1717,7 @@ public final class WatchHistoryListViewController: UIViewController,
     private var lastDeletedHistory: WatchHistoryItem?
     private var undoHideTask: Task<Void, Never>?
     private var networkObserver: NSObjectProtocol?
+    private var artworkResolveObserver: NSObjectProtocol?
 
     public init(store: AppStateStore = .shared) {
         self.store = store
@@ -1689,6 +1732,9 @@ public final class WatchHistoryListViewController: UIViewController,
     deinit {
         undoHideTask?.cancel()
         if let observer = networkObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = artworkResolveObserver {
             NotificationCenter.default.removeObserver(observer)
         }
         NotificationCenter.default.removeObserver(self)
@@ -1713,14 +1759,17 @@ public final class WatchHistoryListViewController: UIViewController,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self = self, let cv = self.collectionView else { return }
-                for cell in cv.visibleCells {
-                    if let historyCell = cell as? HistoryPosterWallCell {
-                        historyCell.reloadArtworkIfNeeded()
-                    } else if let posterCell = cell as? PosterCardCell {
-                        posterCell.reloadArtworkIfNeeded()
-                    }
-                }
+                self?.reloadVisibleArtworkIfNeeded(force: true)
+            }
+        }
+        artworkResolveObserver = nc.addObserver(
+            forName: .marcoPosterArtworkDidResolve,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isViewLoaded, self.view.window != nil else { return }
+                self.reloadVisibleArtworkIfNeeded()
             }
         }
         hasLoadedInitialData = true
@@ -1734,6 +1783,18 @@ public final class WatchHistoryListViewController: UIViewController,
             hasLoadedInitialData = true
             needsDataRefresh = false
             reloadHistory()
+        }
+        reloadVisibleArtworkIfNeeded()
+    }
+
+    private func reloadVisibleArtworkIfNeeded(force: Bool = false) {
+        guard isViewLoaded, let cv = collectionView else { return }
+        for cell in cv.visibleCells {
+            if let historyCell = cell as? HistoryPosterWallCell {
+                historyCell.reloadArtworkIfNeeded(force: force)
+            } else if let posterCell = cell as? PosterCardCell {
+                posterCell.reloadArtworkIfNeeded()
+            }
         }
     }
 
@@ -2551,6 +2612,7 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
     private var currentItemKey: String = ""
     private var hasLoadedRealArtwork: Bool = false
     private var needsArtworkReload: Bool = false
+    private var isLoadingArtwork: Bool = false
     private var lastConfig: (item: WatchHistoryItem, headers: [String: String], isPrivate: Bool)?
     private let titleLabel = UILabel()
     private var imageToken: PosterImageLoadToken?
@@ -2678,6 +2740,7 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
         currentItemKey = ""
         hasLoadedRealArtwork = false
         needsArtworkReload = false
+        isLoadingArtwork = false
         lastConfig = nil
         currentProgressFraction = 0
         progressFill.frame = .zero
@@ -2702,6 +2765,7 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
 
         imageToken?.cancel()
         imageToken = nil
+        isLoadingArtwork = false
 
         if let cached = PosterImageLoader.shared.cachedImage(
             urlString: item.poster,
@@ -2733,6 +2797,7 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
         )
 
         if !item.poster.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !item.title.isEmpty {
+            isLoadingArtwork = true
             imageToken = PosterImageLoader.shared.loadImage(
                 urlString: item.poster,
                 headers: headers,
@@ -2741,6 +2806,7 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
                 maxPixelDimension: 420
             ) { [weak self] img in
                 guard let self = self, self.currentItemKey == expectedKey else { return }
+                self.isLoadingArtwork = false
                 if let img = img {
                     self.hasLoadedRealArtwork = true
                     self.needsArtworkReload = false
@@ -2759,12 +2825,30 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
         }
     }
 
-    func reloadArtworkIfNeeded() {
+    func reloadArtworkIfNeeded(force: Bool = false) {
         guard needsArtworkReload,
               !hasLoadedRealArtwork,
               let cfg = lastConfig,
               currentItemKey == "\(cfg.item.key)|\(cfg.item.poster)|\(cfg.isPrivate ? 1 : 0)"
         else {
+            return
+        }
+        if let cached = PosterImageLoader.shared.cachedImage(
+            urlString: cfg.item.poster,
+            headers: cfg.headers,
+            isPrivate: cfg.isPrivate,
+            title: cfg.item.title,
+            maxPixelDimension: 420
+        ) {
+            imageToken?.cancel()
+            imageToken = nil
+            isLoadingArtwork = false
+            hasLoadedRealArtwork = true
+            needsArtworkReload = false
+            thumbImageView.image = cached
+            return
+        }
+        if !force && isLoadingArtwork {
             return
         }
         configure(item: cfg.item, headers: cfg.headers, isPrivate: cfg.isPrivate)
@@ -2880,9 +2964,9 @@ private final class MineRecentWatchStripCell: UITableViewCell, UICollectionViewD
         return cell
     }
 
-    func reloadVisibleArtworkIfNeeded() {
+    func reloadVisibleArtworkIfNeeded(force: Bool = false) {
         for cell in collectionView.visibleCells {
-            (cell as? RecentWatchMiniCardCell)?.reloadArtworkIfNeeded()
+            (cell as? RecentWatchMiniCardCell)?.reloadArtworkIfNeeded(force: force)
         }
     }
 
@@ -3195,6 +3279,7 @@ public final class LibraryViewController: UIViewController,
 
     private var networkObserver: NSObjectProtocol?
     private var postureObserver: NSObjectProtocol?
+    private var artworkResolveObserver: NSObjectProtocol?
 
     public init(store: AppStateStore = .shared) {
         self.store = store
@@ -3211,6 +3296,9 @@ public final class LibraryViewController: UIViewController,
             NotificationCenter.default.removeObserver(observer)
         }
         if let observer = postureObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = artworkResolveObserver {
             NotificationCenter.default.removeObserver(observer)
         }
         NotificationCenter.default.removeObserver(self)
@@ -3285,6 +3373,7 @@ public final class LibraryViewController: UIViewController,
             needsDataRefresh = false
             reloadAllData()
         }
+        reloadVisibleRecentArtworkIfNeeded()
     }
 
     public override func viewDidAppear(_ animated: Bool) {
@@ -3344,7 +3433,7 @@ public final class LibraryViewController: UIViewController,
 
         let guide = view.safeAreaLayoutGuide
         compactTableTopConstraint = tableView.topAnchor.constraint(equalTo: inlineHeaderView.bottomAnchor, constant: 4)
-        duoTableTopConstraint = tableView.topAnchor.constraint(equalTo: view.topAnchor, constant: 78.0)
+        duoTableTopConstraint = tableView.topAnchor.constraint(equalTo: view.topAnchor, constant: 76.0)
         regularTableTopConstraint = tableView.topAnchor.constraint(equalTo: guide.topAnchor)
 
         compactHeaderConstraints = [
@@ -3357,7 +3446,7 @@ public final class LibraryViewController: UIViewController,
         let duoH = inlineHeaderView.heightAnchor.constraint(equalToConstant: 44.0)
         duoH.priority = UILayoutPriority(999)
         let duoLead = inlineHeaderView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20.0)
-        let duoTrail = inlineHeaderView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -156.0)
+        let duoTrail = inlineHeaderView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -116.0)
         duoHeaderCenterYConstraint = duoCY
         duoHeaderHeightConstraint = duoH
         duoHeaderLeadingConstraint = duoLead
@@ -3413,32 +3502,20 @@ public final class LibraryViewController: UIViewController,
             compactTableTopConstraint?.isActive = false
             let header = snapshot.statusHeaderGeometry
             let row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 48.0))
-            let statusBandH = CGFloat(header.statusBandHeight)
-            let belowStatusMinY = max(CGFloat(header.contentBelowStatusMinY), row1CenterY + statusBandH * 0.5 + 4.0)
+            let belowStatusMinY = max(CGFloat(header.contentBelowStatusMinY), row1CenterY + 22.0)
             let physSafeLeft = view.window?.safeAreaInsets.left ?? view.safeAreaInsets.left
             let physSafeRight = view.window?.safeAreaInsets.right ?? view.safeAreaInsets.right
             let dockBand = CGFloat(DuoPostureLayoutMath.defaultVerticalDockPhysicalBandWidth)
-            let dockGap = CGFloat(DuoPostureLayoutMath.defaultVerticalDockContentGap)
 
-            let leadAvoid: CGFloat
-            let trailAvoid: CGFloat
-            if snapshot.usesVerticalSideDock && snapshot.verticalBarEdge == .leading {
-                leadAvoid = max(max(physSafeLeft, dockBand) + dockGap, CGFloat(header.topRowLeadingAvoidance))
-                trailAvoid = max(20.0, CGFloat(header.topRowTrailingAvoidance))
-            } else if snapshot.usesVerticalSideDock {
-                leadAvoid = max(20.0, CGFloat(header.topRowLeadingAvoidance))
-                trailAvoid = max(max(physSafeRight, dockBand) + dockGap, CGFloat(header.topRowTrailingAvoidance))
-            } else {
-                leadAvoid = max(20.0, CGFloat(header.topRowLeadingAvoidance))
-                trailAvoid = max(20.0, CGFloat(header.topRowTrailingAvoidance))
-            }
+            let leadAvoid = max(20.0, CGFloat(header.topRowLeadingAvoidance))
+            let trailAvoid = max(20.0, CGFloat(header.topRowTrailingAvoidance))
 
             if let cy = duoHeaderCenterYConstraint {
                 if abs(cy.constant - row1CenterY) > 0.5 { cy.constant = row1CenterY }
                 cy.isActive = true
             }
             if let h = duoHeaderHeightConstraint {
-                if abs(h.constant - statusBandH) > 0.5 { h.constant = statusBandH }
+                if abs(h.constant - 44.0) > 0.5 { h.constant = 44.0 }
                 h.isActive = true
             }
             if let lead = duoHeaderLeadingConstraint {
@@ -3493,6 +3570,13 @@ public final class LibraryViewController: UIViewController,
         }
     }
 
+    private func reloadVisibleRecentArtworkIfNeeded(force: Bool = false) {
+        guard isViewLoaded else { return }
+        for cell in tableView.visibleCells {
+            (cell as? MineRecentWatchStripCell)?.reloadVisibleArtworkIfNeeded(force: force)
+        }
+    }
+
     // MARK: - Observation & Data Loading
 
     private func observeUpdates() {
@@ -3516,10 +3600,17 @@ public final class LibraryViewController: UIViewController,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                for cell in self.tableView.visibleCells {
-                    (cell as? MineRecentWatchStripCell)?.reloadVisibleArtworkIfNeeded()
-                }
+                self?.reloadVisibleRecentArtworkIfNeeded(force: true)
+            }
+        }
+        artworkResolveObserver = nc.addObserver(
+            forName: .marcoPosterArtworkDidResolve,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isViewLoaded, self.view.window != nil else { return }
+                self.reloadVisibleRecentArtworkIfNeeded()
             }
         }
     }

@@ -227,8 +227,8 @@ final class V24DuoRotationWifiAxisAndSmartArtworkTests: XCTestCase {
         XCTAssertEqual(DuoPostureLayoutMath.duoInnerPortraitRow1CenterY, 48.0, accuracy: 1e-6)
         XCTAssertEqual(DuoPostureLayoutMath.duoOuterPortraitRow1CenterY, 48.0, accuracy: 1e-6)
         XCTAssertEqual(DuoPostureLayoutMath.duoOuterLandscapeRow1CenterY, 40.0, accuracy: 1e-6)
-        XCTAssertEqual(DuoPostureLayoutMath.duoInnerContentBelowStatusMinY, 78.0, accuracy: 1e-6)
-        XCTAssertEqual(DuoPostureLayoutMath.duoOuterPortraitContentBelowStatusMinY, 88.0, accuracy: 1e-6)
+        XCTAssertEqual(DuoPostureLayoutMath.duoInnerContentBelowStatusMinY, 76.0, accuracy: 1e-6)
+        XCTAssertEqual(DuoPostureLayoutMath.duoOuterPortraitContentBelowStatusMinY, 76.0, accuracy: 1e-6)
 
         // Official wordmark optical centerY compensation (+2.5pt compact, +3.0pt standard, 0.0pt icon-only)
         XCTAssertEqual(DuoPostureLayoutMath.duoBrandLogoCompactOpticalCenterYOffset, 2.5, accuracy: 1e-6)
@@ -286,7 +286,7 @@ final class V24DuoRotationWifiAxisAndSmartArtworkTests: XCTestCase {
         )
         XCTAssertEqual(innerWithLowOcc.statusHeaderGeometry.rowCenterY, 52.0, accuracy: 1e-6)
         XCTAssertEqual(innerWithLowOcc.topRowCenterY, 52.0, accuracy: 1e-6)
-        XCTAssertGreaterThanOrEqual(innerWithLowOcc.statusHeaderGeometry.contentBelowStatusMinY, lowOcclusion.maxY + 12.0 - 1e-6)
+        XCTAssertGreaterThanOrEqual(innerWithLowOcc.statusHeaderGeometry.contentBelowStatusMinY, lowOcclusion.maxY + 10.0 - 1e-6)
     }
 
     // MARK: - 2. Folded Outer Screen Rotation Stability & Hardware Session Latch
