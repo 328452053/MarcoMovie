@@ -152,7 +152,8 @@ final class SourceController {
                                         s,
                                         () -> {
                                             ensureProxy(a, siteCfg);
-                                            return new CspEngine(a.getApplication(), siteCfg, s, requestedSite);
+                                            return new CspEngine(
+                                                    a.getApplication(), siteCfg, s, requestedSite);
                                         });
                     } else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && !JsEngine.eligible(s)

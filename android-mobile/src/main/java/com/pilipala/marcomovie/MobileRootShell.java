@@ -351,6 +351,20 @@ final class MobileRootShell {
     }
 
     private static int currentEffectiveDockPosition(MainActivity a) {
+        if (a != null && a.windowTracker != null) {
+            MobileWindowState.WindowSnapshot snap = a.windowTracker.currentSnapshot();
+            if (snap != null && snap.widthPx > 0 && snap.heightPx > 0) {
+                float widthDp = snap.widthDp();
+                float heightDp = snap.heightDp();
+                boolean portrait = snap.widthPx < snap.heightPx;
+                int pref = a.mobilePrefs().getInt(Prefs.TABLET_DOCK_POSITION, DOCK_POS_AUTO);
+                boolean tabletOrFold =
+                        isTabletOrFoldable(a)
+                                || Math.min(widthDp, heightDp) >= 540f
+                                || snap.foldFeature.present;
+                return resolveDockPosition(pref, tabletOrFold, widthDp, portrait);
+            }
+        }
         float density =
                 a.getResources() != null && a.getResources().getDisplayMetrics() != null
                         ? Math.max(1f, a.getResources().getDisplayMetrics().density)
@@ -358,6 +372,75 @@ final class MobileRootShell {
         float widthDp = a.windowWidth() / density;
         int pref = a.mobilePrefs().getInt(Prefs.TABLET_DOCK_POSITION, DOCK_POS_AUTO);
         return resolveDockPosition(pref, isTabletOrFoldable(a), widthDp, a.isPortrait());
+    }
+
+    int getSideRailLeftPx() {
+        if (activeDockPosition != DOCK_POS_LEFT) return 0;
+        if (sideRailWrap != null && sideRailWrap.getWidth() > 0) {
+            return sideRailWrap.getWidth();
+        }
+        return Math.max(0, lastInsetLeft) + a.dp(94);
+    }
+
+    int getSideRailRightPx() {
+        if (activeDockPosition != DOCK_POS_RIGHT) return 0;
+        if (sideRailWrap != null && sideRailWrap.getWidth() > 0) {
+            return sideRailWrap.getWidth();
+        }
+        return Math.max(0, lastInsetRight) + a.dp(94);
+    }
+
+    int getTopDockClearancePx() {
+        if (activeDockPosition != DOCK_POS_TOP) return 0;
+        int topInset = Math.max(a.statusBarHeight(), lastInsetTop);
+        int dockH =
+                floatingDockWrap != null && floatingDockWrap.getHeight() > 0
+                        ? floatingDockWrap.getHeight()
+                        : a.dp(64);
+        return topInset + dockH + a.dp(10);
+    }
+
+    int getBottomDockClearancePx() {
+        if (activeDockPosition != DOCK_POS_BOTTOM) return 0;
+        int botInset = Math.max(a.navigationBarHeight(), lastInsetBottom);
+        int dockH =
+                floatingDockWrap != null && floatingDockWrap.getHeight() > 0
+                        ? floatingDockWrap.getHeight()
+                        : a.dp(64);
+        return botInset + dockH + a.dp(14);
+    }
+
+    private boolean pendingPostureRebuild;
+
+    void onPostureSnapshotChanged(MobileWindowState.WindowSnapshot snapshot) {
+        if (a == null
+                || a.isFinishing()
+                || (Build.VERSION.SDK_INT >= 17 && a.isDestroyed())
+                || shellRoot == null
+                || a.root != shellRoot) {
+            return;
+        }
+        int nextDockPos = currentEffectiveDockPosition(a);
+        if (nextDockPos != activeDockPosition) {
+            if (pendingPostureRebuild) return;
+            pendingPostureRebuild = true;
+            MobileHomePage.captureHeroStateForRelayout();
+            a.ui.post(
+                    () -> {
+                        pendingPostureRebuild = false;
+                        if (!a.isFinishing()
+                                && (Build.VERSION.SDK_INT < 17 || !a.isDestroyed())
+                                && a.root == shellRoot
+                                && a.current != null
+                                && a.current.home) {
+                            show(a);
+                        }
+                    });
+            return;
+        }
+        if (activeTab == TAB_HOME) {
+            MobileHomePage.relayoutForCurrentPosture(a);
+        }
     }
 
     private boolean dockCollapseFullHide;
@@ -494,6 +577,7 @@ final class MobileRootShell {
     static void resetStaticState() {
         activeTab = TAB_HOME;
         MobileLivePage.clearRelayoutState();
+        MobileHomePage.clearHeroRelayoutState();
         librarySubTab = 0;
         settingsSubPage = 0;
         settingsHighlightKey = "";
@@ -604,6 +688,9 @@ final class MobileRootShell {
             activeTab = TAB_LIVE;
         }
         if (a != null && a.mobileShell != null && a.mobileShell.contentContainer != null) {
+            if (activeTab == TAB_HOME) {
+                MobileHomePage.captureHeroStateForRelayout();
+            }
             if (activeTab == TAB_LIVE) {
                 MobileLivePage.captureForRelayout();
             }

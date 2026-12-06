@@ -1,21 +1,32 @@
 package com.pilipala.marcomovie;
 
 import android.content.SharedPreferences;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.URL;
 import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509TrustManager;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -93,6 +104,9 @@ final class TmdbService {
         final int tmdbId;
         final boolean isTv;
         final String title;
+        final String originalTitle;
+        final String originalLanguage;
+        final List<String> originCountries;
         final String overview;
         final String posterUrl;
         final String backdropUrl;
@@ -113,9 +127,45 @@ final class TmdbService {
                 String releaseYear,
                 String genres,
                 String castLine) {
+            this(
+                    tmdbId,
+                    isTv,
+                    title,
+                    "",
+                    "",
+                    Collections.<String>emptyList(),
+                    overview,
+                    posterUrl,
+                    backdropUrl,
+                    voteAverage,
+                    releaseYear,
+                    genres,
+                    castLine);
+        }
+
+        EnrichedMeta(
+                int tmdbId,
+                boolean isTv,
+                String title,
+                String originalTitle,
+                String originalLanguage,
+                List<String> originCountries,
+                String overview,
+                String posterUrl,
+                String backdropUrl,
+                double voteAverage,
+                String releaseYear,
+                String genres,
+                String castLine) {
             this.tmdbId = tmdbId;
             this.isTv = isTv;
             this.title = title;
+            this.originalTitle = originalTitle == null ? "" : originalTitle;
+            this.originalLanguage = originalLanguage == null ? "" : originalLanguage;
+            this.originCountries =
+                    originCountries == null || originCountries.isEmpty()
+                            ? Collections.<String>emptyList()
+                            : Collections.unmodifiableList(new ArrayList<>(originCountries));
             this.overview = overview;
             this.posterUrl = posterUrl;
             this.backdropUrl = backdropUrl;
@@ -196,6 +246,55 @@ final class TmdbService {
         return !key.isEmpty();
     }
 
+    static boolean isAllowedForArtwork(MainActivity a) {
+        return a != null && !a.privateMode && isConfigured(a);
+    }
+
+    static JSONObject fetchImagesJsonSync(MainActivity a, int tmdbId, boolean isTv) {
+        if (!isAllowedForArtwork(a) || tmdbId <= 0) return null;
+        try {
+            String prefLang = a.mobilePrefs().getString(Prefs.TMDB_LANGUAGE, "zh-CN");
+            StringBuilder langs = new StringBuilder("zh,zh-CN,zh-TW,zh-HK,cn,en,ja,null");
+            if (prefLang != null && !prefLang.trim().isEmpty()) {
+                String clean = prefLang.trim();
+                String shortIso =
+                        clean.contains("-") ? clean.substring(0, clean.indexOf('-')) : clean;
+                if (!langs.toString().contains(clean)) {
+                    langs.append(',').append(URLEncoder.encode(clean, "UTF-8"));
+                }
+                if (!shortIso.isEmpty() && !langs.toString().contains(shortIso)) {
+                    langs.append(',').append(URLEncoder.encode(shortIso, "UTF-8"));
+                }
+            }
+            String path =
+                    (isTv ? "/tv/" : "/movie/")
+                            + tmdbId
+                            + "/images?include_image_language="
+                            + langs;
+            return getJson(a, path, 86400_000L);
+        } catch (Exception e) {
+            AppLog.w("TmdbService", "fetchImagesJsonSync failed", e);
+            return null;
+        }
+    }
+
+    static JSONObject searchMultiSync(MainActivity a, String query) {
+        if (!isAllowedForArtwork(a) || query == null || query.trim().isEmpty()) return null;
+        try {
+            String lang = a.mobilePrefs().getString(Prefs.TMDB_LANGUAGE, "zh-CN");
+            String safeLang = (lang == null || lang.trim().isEmpty()) ? "zh-CN" : lang.trim();
+            String path =
+                    "/search/multi?language="
+                            + URLEncoder.encode(safeLang, "UTF-8")
+                            + "&include_adult=false&query="
+                            + URLEncoder.encode(query.trim(), "UTF-8");
+            return getJson(a, path, 86400_000L);
+        } catch (Exception e) {
+            AppLog.w("TmdbService", "searchMultiSync failed", e);
+            return null;
+        }
+    }
+
     static String apiBase(MainActivity a) {
         String proxy = a.mobilePrefs().getString(Prefs.TMDB_API_PROXY, "").trim();
         String base = proxy.isEmpty() ? "https://api.themoviedb.org/3" : proxy;
@@ -264,13 +363,21 @@ final class TmdbService {
             final String rawTitle,
             final int seasonNumber,
             final Callback<EnrichedMeta> callback) {
-        if (!isConfigured(a) || rawTitle == null || callback == null) return;
+        if (a == null
+                || a.privateMode
+                || !isConfigured(a)
+                || rawTitle == null
+                || callback == null) {
+            return;
+        }
         final int ticket = a.generation;
         final SeasonParser.SeasonMeta sMeta = SeasonParser.parseSeasonMeta(rawTitle);
         final String query = EpisodeNameCleaner.cleanSearchTitle(sMeta.baseTitle);
         if (query.isEmpty()) return;
         final int targetSeason = Math.max(1, seasonNumber > 0 ? seasonNumber : sMeta.seasonNumber);
         final String lang = a.mobilePrefs().getString(Prefs.TMDB_LANGUAGE, "zh-CN");
+        final String wantYear = MobileClearLogoAudit.extractFourDigitYear(rawTitle);
+        final String wantType = (seasonNumber > 1 || sMeta.seasonNumber > 1) ? "tv" : "";
 
         a.worker.execute(
                 () -> {
@@ -286,13 +393,28 @@ final class TmdbService {
                         if (results == null || results.length() == 0) return;
 
                         JSONObject hit = null;
+                        int bestScore = Integer.MIN_VALUE;
                         for (int i = 0; i < results.length(); i++) {
                             JSONObject item = results.optJSONObject(i);
                             if (item == null) continue;
-                            String mediaType = item.optString("media_type", "tv");
-                            if ("movie".equals(mediaType) || "tv".equals(mediaType)) {
+                            String mediaType = item.optString("media_type", "");
+                            if (!"movie".equals(mediaType) && !"tv".equals(mediaType)) continue;
+                            boolean itemIsTv = "tv".equals(mediaType);
+                            String candTitle = item.optString(itemIsTv ? "name" : "title", "");
+                            String candOrig =
+                                    item.optString(
+                                            itemIsTv ? "original_name" : "original_title", "");
+                            String candDate =
+                                    item.optString(
+                                            itemIsTv ? "first_air_date" : "release_date", "");
+                            String candYear = MobileClearLogoAudit.extractFourDigitYear(candDate);
+                            int score =
+                                    MobileClearLogoAudit.scoreTmdbWorkMatch(
+                                            query, wantYear, wantType, candTitle, candOrig,
+                                            candYear, mediaType);
+                            if (score >= 45 && score > bestScore) {
+                                bestScore = score;
                                 hit = item;
-                                break;
                             }
                         }
                         if (hit == null) return;
@@ -316,6 +438,16 @@ final class TmdbService {
                                 detail.optString(
                                         isTv ? "name" : "title",
                                         hit.optString(isTv ? "name" : "title", query));
+                        String originalTitle =
+                                detail.optString(
+                                        isTv ? "original_name" : "original_title",
+                                        hit.optString(
+                                                isTv ? "original_name" : "original_title", ""));
+                        String originalLanguage =
+                                detail.optString(
+                                        "original_language",
+                                        hit.optString("original_language", ""));
+                        List<String> originCountries = extractOriginCountries(detail, hit);
                         String overview = detail.optString("overview", "");
                         String poster = imageUrl(a, detail.optString("poster_path", ""), "w500");
                         String backdrop =
@@ -355,6 +487,9 @@ final class TmdbService {
                                         id,
                                         isTv,
                                         title,
+                                        originalTitle,
+                                        originalLanguage,
+                                        originCountries,
                                         overview,
                                         poster,
                                         backdrop,
@@ -594,6 +729,102 @@ final class TmdbService {
         }
     }
 
+    private static volatile okhttp3.OkHttpClient tmdbOkClient;
+
+    private static List<String> extractOriginCountries(JSONObject detail, JSONObject fallback) {
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        collectCountryCodes(detail, out);
+        if (out.isEmpty() && fallback != null && fallback != detail) {
+            collectCountryCodes(fallback, out);
+        }
+        return out.isEmpty() ? Collections.<String>emptyList() : new ArrayList<>(out);
+    }
+
+    private static void collectCountryCodes(JSONObject obj, Set<String> dest) {
+        if (obj == null) return;
+        JSONArray origin = obj.optJSONArray("origin_country");
+        if (origin != null) {
+            for (int i = 0; i < origin.length(); i++) {
+                String c = origin.optString(i, "").trim().toUpperCase(Locale.ROOT);
+                if (!c.isEmpty() && !"NULL".equals(c)) dest.add(c);
+            }
+        }
+        if (dest.isEmpty()) {
+            JSONArray prod = obj.optJSONArray("production_countries");
+            if (prod != null) {
+                for (int i = 0; i < prod.length(); i++) {
+                    JSONObject item = prod.optJSONObject(i);
+                    if (item == null) continue;
+                    String iso = item.optString("iso_3166_1", "").trim().toUpperCase(Locale.ROOT);
+                    if (!iso.isEmpty() && !"NULL".equals(iso)) dest.add(iso);
+                }
+            }
+        }
+    }
+
+    private static boolean shouldUseDohForHost(String host) {
+        if (host == null || host.isEmpty()) return false;
+        String lower = host.toLowerCase(Locale.ROOT);
+        return lower.equals("api.themoviedb.org")
+                || lower.equals("image.tmdb.org")
+                || lower.endsWith(".themoviedb.org")
+                || lower.endsWith(".tmdb.org");
+    }
+
+    private static okhttp3.OkHttpClient getTmdbOkHttpClient() {
+        okhttp3.OkHttpClient existing = tmdbOkClient;
+        if (existing != null) return existing;
+        synchronized (TmdbService.class) {
+            if (tmdbOkClient != null) return tmdbOkClient;
+            Cms.ensureApi23RootTrust();
+            okhttp3.Dns dohDns =
+                    hostname -> {
+                        if (shouldUseDohForHost(hostname)) {
+                            List<InetAddress> doh = Cms.resolveViaDoh(hostname);
+                            if (doh != null && !doh.isEmpty()) {
+                                return doh;
+                            }
+                        }
+                        return okhttp3.Dns.SYSTEM.lookup(hostname);
+                    };
+            okhttp3.OkHttpClient.Builder b =
+                    new okhttp3.OkHttpClient.Builder()
+                            .dns(dohDns)
+                            .connectTimeout(6000, TimeUnit.MILLISECONDS)
+                            .readTimeout(10000, TimeUnit.MILLISECONDS)
+                            .writeTimeout(6000, TimeUnit.MILLISECONDS)
+                            .followRedirects(true)
+                            .followSslRedirects(true)
+                            .retryOnConnectionFailure(true)
+                            .connectionPool(new okhttp3.ConnectionPool(6, 3, TimeUnit.MINUTES));
+            int sdk = 0;
+            try {
+                sdk = Class.forName("android.os.Build$VERSION").getField("SDK_INT").getInt(null);
+            } catch (Throwable ignored) {
+            }
+            if (sdk >= 14 && sdk < 24) {
+                try {
+                    SSLSocketFactory compat = Cms.buildCompositeIsrgSocketFactory();
+                    if (compat != null) {
+                        TrustManagerFactory tmf =
+                                TrustManagerFactory.getInstance(
+                                        TrustManagerFactory.getDefaultAlgorithm());
+                        tmf.init((java.security.KeyStore) null);
+                        for (TrustManager tm : tmf.getTrustManagers()) {
+                            if (tm instanceof X509TrustManager) {
+                                b.sslSocketFactory(compat, (X509TrustManager) tm);
+                                break;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            tmdbOkClient = b.build();
+            return tmdbOkClient;
+        }
+    }
+
     private static JSONObject getJson(MainActivity a, String pathAndQuery, long maxAgeMs)
             throws Exception {
         SharedPreferences secrets = a.secretsPrefs();
@@ -601,8 +832,10 @@ final class TmdbService {
         if (apiKey.isEmpty()) return null;
 
         String cacheKey = "tmdb_" + sha256(pathAndQuery);
-        String cached = readCache(a, cacheKey, maxAgeMs);
-        if (cached != null) return new JSONObject(cached);
+        if (!a.privateMode) {
+            String cached = readCache(a, cacheKey, maxAgeMs);
+            if (cached != null) return new JSONObject(cached);
+        }
 
         String base = apiBase(a);
         Map<String, String> headers = new HashMap<>();
@@ -617,12 +850,49 @@ final class TmdbService {
         }
         String body = httpGet(fullUrl, headers);
         if (body == null || body.isEmpty()) return null;
-        writeCache(a, cacheKey, body);
-        return new JSONObject(body);
+        JSONObject parsed = new JSONObject(body);
+        if (!a.privateMode) {
+            writeCache(a, cacheKey, body);
+        }
+        return parsed;
     }
 
     static String httpGet(String urlStr, Map<String, String> headers) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        URL u = new URL(urlStr);
+        if (shouldUseDohForHost(u.getHost())) {
+            okhttp3.Request.Builder rb =
+                    new okhttp3.Request.Builder()
+                            .url(u)
+                            .header("Accept", "application/json")
+                            .header("User-Agent", Cms.USER_AGENT);
+            if (headers != null) {
+                for (Map.Entry<String, String> e : headers.entrySet()) {
+                    if (e.getKey() != null && e.getValue() != null) {
+                        rb.header(e.getKey(), e.getValue());
+                    }
+                }
+            }
+            okhttp3.Call call = getTmdbOkHttpClient().newCall(rb.build());
+            Runnable cancelHook = call::cancel;
+            RequestScope.onCancel(cancelHook);
+            try (okhttp3.Response resp = call.execute()) {
+                int code = resp.code();
+                if (code < 200 || code >= 300) {
+                    throw new IOException("HTTP " + code);
+                }
+                okhttp3.ResponseBody rbBody = resp.body();
+                if (rbBody == null) return "";
+                byte[] bytes = rbBody.bytes();
+                if (bytes.length > 1024 * 1024) {
+                    throw new IOException("Response too large");
+                }
+                return new String(bytes, StandardCharsets.UTF_8);
+            } finally {
+                RequestScope.offCancel(cancelHook);
+            }
+        }
+        Cms.ensureApi23RootTrust();
+        HttpURLConnection conn = ProxyAddress.openHttpConnection(u);
         conn.setConnectTimeout(10000);
         conn.setReadTimeout(15000);
         conn.setRequestProperty("Accept", "application/json");
@@ -632,16 +902,153 @@ final class TmdbService {
                 conn.setRequestProperty(e.getKey(), e.getValue());
             }
         }
-        int code = conn.getResponseCode();
-        if (code < 200 || code >= 300) {
-            conn.disconnect();
-            throw new java.io.IOException("HTTP " + code);
-        }
-        try (InputStream in = conn.getInputStream()) {
-            return Cms.read(in, 512 * 1024);
+        RequestScope.attach(conn);
+        try {
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                throw new IOException("HTTP " + code);
+            }
+            try (InputStream in = conn.getInputStream()) {
+                return Cms.read(in, 512 * 1024);
+            }
         } finally {
+            RequestScope.detach(conn);
             conn.disconnect();
         }
+    }
+
+    /**
+     * Fetches image bytes with TMDB DoH + API 23 TLS support via OkHttp3, or general HTTP(S)
+     * redirect & artwork header support for direct CMS/Emby URLs. Returns {@code null} on
+     * definitive HTTP 404/410; throws {@link IOException} on transient network/timeout errors.
+     */
+    static byte[] fetchImageBytesSync(
+            MainActivity a, String rawUrl, int connectMs, int readMs, int maxBytes)
+            throws IOException {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return null;
+        Cms.ImageRequest source = Cms.imageRequest(rawUrl.trim());
+        String resolvedUrl;
+        try {
+            resolvedUrl = Cms.normalizeHttp(source.url);
+        } catch (Exception e) {
+            throw new IOException("Invalid image URL", e);
+        }
+        if (resolvedUrl.startsWith("//")) resolvedUrl = "https:" + resolvedUrl;
+        if (a != null && resolvedUrl.startsWith("catpaw://")) {
+            try {
+                resolvedUrl = new com.pilipala.catpaw.CatPawHost(a).resolve(resolvedUrl);
+            } catch (Exception e) {
+                throw new IOException("catpaw resolve failed", e);
+            }
+        }
+        if (!Cms.isHttp(resolvedUrl)) return null;
+
+        URL initialUrl = new URL(resolvedUrl);
+        if (shouldUseDohForHost(initialUrl.getHost())) {
+            okhttp3.OkHttpClient client =
+                    getTmdbOkHttpClient()
+                            .newBuilder()
+                            .connectTimeout(connectMs, TimeUnit.MILLISECONDS)
+                            .readTimeout(readMs, TimeUnit.MILLISECONDS)
+                            .build();
+            okhttp3.Request.Builder rb =
+                    new okhttp3.Request.Builder()
+                            .url(initialUrl)
+                            .header("Accept", "image/png,image/webp,image/jpeg,*/*;q=0.8")
+                            .header("User-Agent", Cms.USER_AGENT);
+            for (Map.Entry<String, String> h : source.headers.entrySet()) {
+                if (h.getKey() != null && h.getValue() != null) {
+                    rb.header(h.getKey(), h.getValue());
+                }
+            }
+            okhttp3.Call call = client.newCall(rb.build());
+            Runnable cancelHook = call::cancel;
+            RequestScope.onCancel(cancelHook);
+            try (okhttp3.Response resp = call.execute()) {
+                int code = resp.code();
+                if (code == 404 || code == 410) return null;
+                if (code < 200 || code >= 300) {
+                    throw new IOException("HTTP " + code);
+                }
+                okhttp3.ResponseBody body = resp.body();
+                if (body == null) return null;
+                try (InputStream in = body.byteStream()) {
+                    return readBoundedBytes(in, maxBytes);
+                }
+            } finally {
+                RequestScope.offCancel(cancelHook);
+            }
+        }
+
+        Cms.ensureApi23RootTrust();
+        String currentUrl = resolvedUrl;
+        for (int hop = 0; hop < 4; hop++) {
+            HttpURLConnection conn = null;
+            try {
+                URL u = new URL(currentUrl);
+                conn = ProxyAddress.openHttpConnection(u);
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(connectMs);
+                conn.setReadTimeout(readMs);
+                conn.setRequestProperty("Accept", "image/png,image/webp,image/jpeg,*/*;q=0.8");
+                conn.setRequestProperty("User-Agent", Cms.USER_AGENT);
+                for (Map.Entry<String, String> h : source.headers.entrySet()) {
+                    if (h.getKey() != null && h.getValue() != null) {
+                        conn.setRequestProperty(h.getKey(), h.getValue());
+                    }
+                }
+                String fragment = u.getRef();
+                if (a != null && fragment != null && fragment.startsWith("mm-emby=")) {
+                    try {
+                        MobileEmbyLibrary library =
+                                MobileEmbyAccounts.open(
+                                        a, "emby://account/" + fragment.substring(8));
+                        for (Map.Entry<String, String> h :
+                                library.imageHeaders(currentUrl).entrySet()) {
+                            conn.setRequestProperty(h.getKey(), h.getValue());
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                ImageLoader.applyArtworkHeaders(conn, currentUrl, source.headers);
+                RequestScope.attach(conn);
+                int code = conn.getResponseCode();
+                if (code >= 300 && code < 400 && code != 304) {
+                    String loc = conn.getHeaderField("Location");
+                    if (loc == null || loc.trim().isEmpty()) return null;
+                    currentUrl = new URL(u, loc.trim()).toString();
+                    continue;
+                }
+                if (code == 404 || code == 410) return null;
+                if (code < 200 || code >= 300) {
+                    throw new IOException("HTTP " + code);
+                }
+                try (InputStream in = conn.getInputStream()) {
+                    return readBoundedBytes(in, maxBytes);
+                }
+            } finally {
+                if (conn != null) {
+                    RequestScope.detach(conn);
+                    conn.disconnect();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static byte[] readBoundedBytes(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            RequestScope.checkCurrent();
+            if (out.size() + n > maxBytes) {
+                throw new IOException("Image exceeds max size");
+            }
+            out.write(buf, 0, n);
+        }
+        byte[] data = out.toByteArray();
+        return data.length > 0 ? data : null;
     }
 
     private static File cacheDir(MainActivity a) {
@@ -661,10 +1068,30 @@ final class TmdbService {
     }
 
     private static void writeCache(MainActivity a, String key, String data) {
-        File f = new File(cacheDir(a), key + ".json");
-        try (OutputStream out = new FileOutputStream(f)) {
-            out.write(data.getBytes("UTF-8"));
+        if (a == null || a.privateMode || data == null) return;
+        File dir = cacheDir(a);
+        File target = new File(dir, key + ".json");
+        File tmp = new File(dir, key + "." + Thread.currentThread().getId() + ".tmp");
+        try (OutputStream out = new FileOutputStream(tmp)) {
+            out.write(data.getBytes(StandardCharsets.UTF_8));
+            out.flush();
         } catch (Exception ignored) {
+            try {
+                tmp.delete();
+            } catch (Throwable ignored2) {
+            }
+            return;
+        }
+        if (!tmp.renameTo(target)) {
+            try (OutputStream out = new FileOutputStream(target)) {
+                out.write(data.getBytes(StandardCharsets.UTF_8));
+            } catch (Exception ignored) {
+            } finally {
+                try {
+                    tmp.delete();
+                } catch (Throwable ignored2) {
+                }
+            }
         }
     }
 

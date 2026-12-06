@@ -504,11 +504,29 @@ final class MobileBottomSheet {
      */
     static Dialog showPlayerSheet(
             MainActivity a, String title, View content, boolean preferSideInLandscape) {
-        return showPlayerHandle(a, title, content, preferSideInLandscape).dialog;
+        return showPlayerHandle(a, title, content, preferSideInLandscape, null).dialog;
+    }
+
+    static Dialog showPlayerSheet(
+            MainActivity a,
+            String title,
+            View content,
+            boolean preferSideInLandscape,
+            Runnable onBack) {
+        return showPlayerHandle(a, title, content, preferSideInLandscape, onBack).dialog;
     }
 
     static SheetHandle showPlayerHandle(
             MainActivity a, String title, View content, boolean preferSideInLandscape) {
+        return showPlayerHandle(a, title, content, preferSideInLandscape, null);
+    }
+
+    static SheetHandle showPlayerHandle(
+            MainActivity a,
+            String title,
+            View content,
+            boolean preferSideInLandscape,
+            final Runnable onBack) {
         if (isActivityGone(a)) {
             return new SheetHandle(null, null, null, null);
         }
@@ -564,6 +582,24 @@ final class MobileBottomSheet {
         if (title != null && !title.isEmpty()) {
             LinearLayout header = a.row();
             header.setGravity(Gravity.CENTER_VERTICAL);
+            if (onBack != null) {
+                FrameLayout backBtn = new FrameLayout(a);
+                backBtn.setTag("mobile-sheet-back-btn");
+                backBtn.setContentDescription("返回上一级");
+                backBtn.setBackground(a.bg(0x22FFFFFF, 999));
+                backBtn.addView(
+                        MobileIcons.create(a, MobileIcons.IC_BACK, 16f, 0xFFF3F5F9),
+                        new FrameLayout.LayoutParams(a.dp(16), a.dp(16), Gravity.CENTER));
+                MobileMotion.bindPress(backBtn, 0.90f);
+                backBtn.setOnClickListener(
+                        v -> {
+                            dlg.dismiss();
+                            onBack.run();
+                        });
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(a.dp(30), a.dp(30));
+                blp.rightMargin = a.dp(10);
+                header.addView(backBtn, blp);
+            }
             TextView titleView = a.text(title, 16.5f, 0xFFF3F5F9);
             titleView.setTypeface(null, Typeface.BOLD);
             titleView.setSingleLine(true);
