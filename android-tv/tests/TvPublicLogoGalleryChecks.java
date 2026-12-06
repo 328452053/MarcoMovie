@@ -130,11 +130,11 @@ public final class TvPublicLogoGalleryChecks {
                 gallery(
                         en
                                 + card("ja", "JP", CDN + "original/jp.png", ZH)
-                                + card("zh", "CN", "https://example.org/fake.png", ZH)
+                                + card("zh", "CN", "https://fixture.invalid/fake.png", ZH)
                                 + card(
                                         "zh",
                                         "CN",
-                                        "https://image.tmdb.org.example.org/t/p/original/fake.png",
+                                        "https://image.tmdb.org.fixture.invalid/t/p/original/fake.png",
                                         ZH)
                                 + card("zh", "CN", CDN + "original/poster.jpg", ZH)
                                 + cn.replace("title_logo", "poster"));
@@ -164,7 +164,7 @@ public final class TvPublicLogoGalleryChecks {
         s.chinese = "<html>Retry later</html>";
         expect(null, s.lookup(ZH, false));
         s.status = 302;
-        s.redirect = "https://example.org/logos";
+        s.redirect = "https://fixture.invalid/logos";
         int before = s.requests.size();
         expect(null, s.lookup(ZH, false));
         if (s.requests.size() != before + 1)
